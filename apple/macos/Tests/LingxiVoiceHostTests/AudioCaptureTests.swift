@@ -21,6 +21,17 @@ struct AudioCaptureTests {
         for await _ in stream {}
     }
 
+    @Test func testAudioLevelReportsFromConversionWorker() async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
+        let levels = LevelProbe()
+        capture.onAudioLevel = { _, level in levels.record(level) }
+        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        source.emit(marker: 0.75)
+        await capture.stop()
+        for await _ in stream {}
+        #expect(abs((levels.latest ?? 0) - 0.75) < 0.001)
+    }
     @Test func testConversionProduces16kMonoFloat32() throws {
         let inputFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 4_800)!
@@ -188,6 +199,23 @@ struct AudioCaptureTests {
         for _ in 0..<500 where !condition() {
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
+    }
+}
+
+private final class LevelProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values = [Double]()
+
+    var latest: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values.last
+    }
+
+    func record(_ value: Double) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
     }
 }
 

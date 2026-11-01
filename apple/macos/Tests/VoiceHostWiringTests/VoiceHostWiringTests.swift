@@ -2,6 +2,7 @@ import AppKit
 import CloudAI
 import Foundation
 import HostSupport
+import InputMethodKit
 import LingxiVoiceHost
 import Testing
 @testable import InputController
@@ -58,6 +59,36 @@ struct WiringRouteRefiner: VoiceRefining {
 struct WiringClock: VoiceClock {
     var nowMilliseconds: UInt64 { 0 }
     func sleep(milliseconds: UInt64) async {}
+}
+
+private final class WiringTextInput: NSObject, IMKTextInput {
+    var lineRect = NSRect.zero
+    var firstRectValue = NSRect.zero
+
+    func insertText(_ string: Any!, replacementRange: NSRange) {}
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 4, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString() }
+    func length() -> Int { 4 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode, inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = self.lineRect
+        return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.inputmethod.test" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "wiring-client" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer!) -> NSRect {
+        actualRange?.pointee = range
+        return firstRectValue
+    }
 }
 
 @MainActor
@@ -228,6 +259,49 @@ struct VoiceHostWiringTests {
         #expect(environment.admissionCount == 1)
         host.cancel()
         #expect(environment.discardCount == 1)
+    }
+
+    @Test
+    func testProductionHotkeyMonitorFollowsActivationAndHostTakeLifecycle() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let hotkey = VoiceHotkey(keyCode: 40, modifiers: 1 << 20)
+        let monitor = VoiceHotkeyMonitor(hotkey: hotkey, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, hotkey: hotkey)
+        )
+        let pipeline = VoicePipeline(
+            host: host,
+            settingsStore: VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            targetAdapter: VoicePipelineTargetAdapter(secureInputProvider: { false }),
+            overlayPresentation: .headless,
+            hotkeyMonitor: monitor
+        )
+
+        pipeline.activate(client: WiringTextInput())
+        #expect(driver.installCount == 1)
+        #expect(driver.send(.keyDown(keyCode: 40, modifiers: 1 << 20)))
+        #expect(host.currentTake != nil)
+        #expect(driver.send(.keyUp(keyCode: 40, modifiers: 1 << 20)))
+        #expect(host.currentTake == nil)
+        pipeline.deactivate()
+        #expect(driver.removeCount >= 1)
+        #expect(pipeline.menuItem().isEnabled)
+        #expect(pipeline.settingsMenuItem().isEnabled)
+    }
+
+    @Test
+    func testTargetAdapterUsesLineRectThenFirstRectForOverlayAnchor() {
+        let client = WiringTextInput()
+        client.lineRect = CGRect(x: 120, y: 240, width: 3, height: 20)
+        let adapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        adapter.activate(client: client)
+        #expect(adapter.currentOverlayAnchor()?.cursorRect == client.lineRect)
+
+        client.lineRect = .zero
+        client.firstRectValue = CGRect(x: 150, y: 300, width: 2, height: 18)
+        #expect(adapter.currentOverlayAnchor()?.cursorRect == client.firstRectValue)
     }
 
     @Test

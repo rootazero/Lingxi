@@ -22,10 +22,15 @@ public protocol VoiceRefinementLifecycle: AnyObject {
 public final class VoiceHost {
     public var settings: VoiceSettings
     public private(set) var state: VoiceHostState = .idle {
-        didSet { onStateChange?(state) }
+        didSet {
+            onStateChange?(state)
+            for observer in stateObservers.values { observer(state) }
+        }
     }
     public private(set) var currentTake: VoiceTake?
     public var onStateChange: ((VoiceHostState) -> Void)?
+
+    private var stateObservers: [UUID: (VoiceHostState) -> Void] = [:]
 
     private let bridge: any VoiceHostBridge
     private let capture: any AudioCapturing
@@ -44,6 +49,15 @@ public final class VoiceHost {
         refiner: refiner
     )
 
+    public func addStateObserver(_ observer: @escaping (VoiceHostState) -> Void) -> UUID {
+        let id = UUID()
+        stateObservers[id] = observer
+        return id
+    }
+
+    public func removeStateObserver(_ id: UUID) {
+        stateObservers.removeValue(forKey: id)
+    }
     public init(
         bridge: any VoiceHostBridge,
         capture: any AudioCapturing,

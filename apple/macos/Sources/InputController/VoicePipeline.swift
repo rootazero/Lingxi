@@ -25,6 +25,8 @@ public final class VoicePipeline: NSObject {
     private let routeSettingsStore: L2SettingsStore?
     private let overlayPresentation: VoiceOverlayPresentation
     private let openPreferences: (VoicePipeline) -> Void
+    private let hotkeyMonitor: VoiceHotkeyMonitor?
+    private var isActivated = false
     private var routeProvider: ProviderPolicy = .local
     private var routeAIEnabled = false
     private var routeConfigurationRevision: UInt64 = 0
@@ -39,6 +41,7 @@ public final class VoicePipeline: NSObject {
         cloudSettingsStore: CloudAISettingsStore? = nil,
         routeSettingsStore: L2SettingsStore? = nil,
         overlayPresentation: VoiceOverlayPresentation = .normal,
+        hotkeyMonitor: VoiceHotkeyMonitor? = nil,
         openPreferences: @escaping (VoicePipeline) -> Void = { pipeline in
             PreferencesWindowController.shared.configureVoice(pipeline: pipeline)
             PreferencesWindowController.shared.show(category: .voice)
@@ -53,7 +56,12 @@ public final class VoicePipeline: NSObject {
         self.routeSettingsStore = routeSettingsStore
         self.overlayPresentation = overlayPresentation
         self.openPreferences = openPreferences
+        self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
+        self.hotkeyMonitor?.onStart = { [weak self] in self?.start() }
+        self.hotkeyMonitor?.onStop = { [weak self] in self?.stop() }
+        self.hotkeyMonitor?.onCancel = { [weak self] in self?.cancel() }
+        _ = host.addStateObserver { [weak self] state in self?.updateHotkeyTakeState(for: state) }
         overlay.setPlacement(host.settings.overlayPlacement)
         refreshRefinementRoute(loadPolicy: false)
     }
@@ -103,15 +111,25 @@ public final class VoicePipeline: NSObject {
             cloudSettingsStore: cloudSettingsStore,
             routeSettingsStore: routeSettingsStore
         )
+        capture.onAudioLevel = { [weak self] take, level in
+            Task { @MainActor [weak self] in
+                guard let self, self.host.currentTake == take else { return }
+                self.overlay.updateAudioLevel(level)
+            }
+        }
         update(settings: settings)
         PreferencesWindowController.shared.configureVoice(pipeline: self)
     }
 
     public func activate(client: any IMKTextInput) {
         targetAdapter.activate(client: client)
+        isActivated = true
+        syncHotkeyMonitor()
     }
 
     public func deactivate() {
+        isActivated = false
+        hotkeyMonitor?.stop()
         host.cancel()
         targetAdapter.deactivate()
         refreshRefinementRoute(loadPolicy: false)
@@ -124,6 +142,8 @@ public final class VoicePipeline: NSObject {
             overlay.show()
             return
         }
+        let anchor = targetAdapter.currentOverlayAnchor()
+        overlay.show(anchor: anchor)
         if let modelController {
             let locale = Locale(identifier: host.settings.selectedLocaleIdentifier)
             Task { [weak self] in
@@ -147,6 +167,8 @@ public final class VoicePipeline: NSObject {
         canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
         host.settings = canonical
         overlay.setPlacement(canonical.overlayPlacement)
+        _ = hotkeyMonitor?.update(hotkey: canonical.hotkey)
+        syncHotkeyMonitor()
         refreshRefinementRoute()
         try? settingsStore.save(canonical)
     }
@@ -160,6 +182,29 @@ public final class VoicePipeline: NSObject {
         routeAIEnabled = aiEnabled
         routeConfigurationRevision = configurationRevision
         refreshRefinementRoute(loadPolicy: false)
+    }
+
+    private func syncHotkeyMonitor() {
+        guard let hotkeyMonitor, isActivated else { return }
+        if host.settings.enabled {
+            guard hotkeyMonitor.status != .running else { return }
+            _ = hotkeyMonitor.start()
+        } else {
+            guard hotkeyMonitor.status != .stopped else { return }
+            hotkeyMonitor.stop()
+        }
+    }
+
+    private func updateHotkeyTakeState(for state: VoiceHostState) {
+        let active: Bool
+        switch state {
+        case .idle, .completed, .cancelled, .failed:
+            active = false
+        case .preparing, .capturing, .finalizing, .awaitingRefinement, .publishing:
+            active = true
+        }
+        hotkeyMonitor?.setTakeActive(active)
+        if !active { overlay.updateAudioLevel(0) }
     }
 
     private func refreshRefinementRoute(loadPolicy: Bool = true) {
@@ -258,6 +303,32 @@ public final class VoicePipelineTargetAdapter: NSObject, IMKVoiceTargetSource, I
 
     public func currentTarget() -> VoiceTargetToken? { token }
     public func isSecureInputEnabled() -> Bool { secureInputProvider() }
+
+    public func currentOverlayAnchor() -> VoiceOverlayAnchor? {
+        guard let client else { return nil }
+        let selected = client.selectedRange()
+        let index = selected.location == NSNotFound
+            ? 0
+            : max(selected.location + selected.length - 1, 0)
+        var lineRect = NSRect.zero
+        _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
+        var cursorRect = lineRect
+        if cursorRect.isEmpty {
+            let location = selected.location == NSNotFound ? client.length() : selected.location + selected.length
+            var actualRange = NSRange()
+            cursorRect = client.firstRect(
+                forCharacterRange: NSRange(location: max(location, 0), length: 0),
+                actualRange: &actualRange
+            )
+        }
+        let screen = NSScreen.screens.first {
+            $0.frame.contains(NSPoint(x: cursorRect.midX, y: cursorRect.midY))
+        } ?? NSScreen.main
+        let screenFrame = screen.map {
+            VoiceScreenFrame(identifier: $0.localizedName, frame: $0.frame, visibleFrame: $0.visibleFrame)
+        }
+        return VoiceOverlayAnchor(cursorRect: cursorRect.isEmpty ? nil : cursorRect, screen: screenFrame)
+    }
 
     public func insertText(_ text: String) {
         client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))

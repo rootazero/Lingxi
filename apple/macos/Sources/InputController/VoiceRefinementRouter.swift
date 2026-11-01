@@ -100,12 +100,14 @@ public final class VoiceRefinementRouter: VoiceRefining {
 
     private final class PendingCloud {
         let requestID: UUID
+        let attemptID: UUID
         var task: (any VoiceCloudTask)?
         var continuation: CheckedContinuation<String, Error>?
         var completed = false
 
-        init(requestID: UUID, continuation: CheckedContinuation<String, Error>) {
+        init(requestID: UUID, attemptID: UUID, continuation: CheckedContinuation<String, Error>) {
             self.requestID = requestID
+            self.attemptID = attemptID
             self.continuation = continuation
         }
 
@@ -227,19 +229,21 @@ public final class VoiceRefinementRouter: VoiceRefining {
         requestID: UUID,
         snapshot: VoiceRefinementRouteState
     ) async throws -> String {
-        try await withTaskCancellationHandler {
+        let attemptID = UUID()
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 startCloud(
                     text: text,
                     locale: locale,
                     requestID: requestID,
+                    attemptID: attemptID,
                     snapshot: snapshot,
                     continuation: continuation
                 )
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancelCloud(requestID: requestID)
+                self?.cancelCloud(requestID: requestID, attemptID: attemptID)
             }
         }
     }
@@ -248,10 +252,16 @@ public final class VoiceRefinementRouter: VoiceRefining {
         text: String,
         locale: Locale,
         requestID: UUID,
+        attemptID: UUID,
         snapshot: VoiceRefinementRouteState,
         continuation: CheckedContinuation<String, Error>
     ) {
-        let pending = PendingCloud(requestID: requestID, continuation: continuation)
+        let pending = PendingCloud(requestID: requestID, attemptID: attemptID, continuation: continuation)
+        if let previous = pendingCloud {
+            pendingCloud = nil
+            previous.task?.cancel()
+            previous.resume(.failure(VoiceRefinementError.requestInvalidated))
+        }
         pendingCloud = pending
         let system = """
         Refine speech recognition text in its original language. Preserve intent, names, numbers, and format. Correct only confident recognition errors, repetitions, false starts, and punctuation. Return only the refined text. Do not translate, answer, continue, add facts, or add a title or instructions.
@@ -262,11 +272,18 @@ public final class VoiceRefinementRouter: VoiceRefining {
                 redacted: text,
                 gate: { [weak self] in
                     guard let self else { return false }
-                    return self.isCloudRequestValid(requestID: requestID, snapshot: snapshot)
+                    return self.pendingCloud === pending
+                        && self.isCloudRequestValid(requestID: requestID, snapshot: snapshot)
                 },
                 completion: { [weak self] result in
                     Task { @MainActor [weak self] in
-                        self?.finishCloud(result, locale: locale, raw: text, requestID: requestID)
+                        self?.finishCloud(
+                            result,
+                            locale: locale,
+                            raw: text,
+                            requestID: requestID,
+                            attemptID: attemptID
+                        )
                     }
                 }
             )
@@ -285,9 +302,12 @@ public final class VoiceRefinementRouter: VoiceRefining {
         _ result: Result<String, CloudAIServiceError>,
         locale: Locale,
         raw: String,
-        requestID: UUID
+        requestID: UUID,
+        attemptID: UUID
     ) {
-        guard let pending = pendingCloud, pending.requestID == requestID else { return }
+        guard let pending = pendingCloud,
+              pending.requestID == requestID,
+              pending.attemptID == attemptID else { return }
         pendingCloud = nil
         let validated: Result<String, Error>
         switch result {
@@ -303,8 +323,10 @@ public final class VoiceRefinementRouter: VoiceRefining {
         pending.resume(validated)
     }
 
-    private func cancelCloud(requestID: UUID) {
-        guard let pending = pendingCloud, pending.requestID == requestID else { return }
+    private func cancelCloud(requestID: UUID, attemptID: UUID) {
+        guard let pending = pendingCloud,
+              pending.requestID == requestID,
+              pending.attemptID == attemptID else { return }
         pendingCloud = nil
         pending.task?.cancel()
         pending.resume(.failure(CancellationError()))

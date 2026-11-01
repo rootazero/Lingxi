@@ -56,7 +56,19 @@ public enum VoiceRefinementPolicy {
     }
 
     private static func sentenceBoundaryCount(in text: String) -> Int {
-        text.unicodeScalars.filter { "。！？!?".unicodeScalars.contains($0) }.count
+        let scalars = Array(text.unicodeScalars)
+        return scalars.indices.reduce(into: 0) { count, index in
+            let scalar = scalars[index]
+            if "。！？!?".unicodeScalars.contains(scalar) {
+                count += 1
+                return
+            }
+            guard scalar == "." else { return }
+            let isDecimal = index > 0 && index + 1 < scalars.count
+                && CharacterSet.decimalDigits.contains(scalars[index - 1])
+                && CharacterSet.decimalDigits.contains(scalars[index + 1])
+            if !isDecimal { count += 1 }
+        }
     }
 
     private static func scriptName(of scalar: Unicode.Scalar) -> String? {

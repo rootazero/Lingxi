@@ -57,6 +57,34 @@ struct VoiceRefinementPolicyTests {
     }
 
     @Test
+    func rejectsPeriodContinuation() {
+        #expect(throws: VoiceRefinementError.sourceNotPreserved) {
+            try VoiceRefinementPolicy.validated(
+                "Hello world. Bye.",
+                raw: "Hello world",
+                locale: Locale(identifier: "en-US")
+            )
+        }
+    }
+
+    @Test
+    func preservesDecimalAndAbbreviationPeriods() throws {
+        let decimal = try VoiceRefinementPolicy.validated(
+            "Version 2.0",
+            raw: "Version 2.0",
+            locale: Locale(identifier: "en-US")
+        )
+        let abbreviation = try VoiceRefinementPolicy.validated(
+            "Dr. Smith",
+            raw: "Dr. Smith",
+            locale: Locale(identifier: "en-US")
+        )
+
+        #expect(decimal == "Version 2.0")
+        #expect(abbreviation == "Dr. Smith")
+    }
+
+    @Test
     func rejectsEmptyTextAndInvalidLocale() {
         #expect(throws: VoiceRefinementError.sourceNotPreserved) {
             try VoiceRefinementPolicy.validated(

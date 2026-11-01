@@ -208,6 +208,21 @@ public final class VoicePipeline: NSObject {
         syncHotkeyMonitor()
     }
 
+    /// Fn/Globe fallback for IMK `flagsChanged` while Lingxi is the active input method.
+    /// The global tap needs an Accessibility grant that ad-hoc rebuilds silently invalidate;
+    /// IMK events need no grant. When the tap runs it already owns the key, so skip here.
+    public func handleInputMethodModifierFlags(_ flags: UInt) {
+        guard let hotkeyMonitor, isActivated, !isRecordingHotkey, host.settings.enabled,
+              host.settings.hotkey == .functionGlobe else { return }
+        switch hotkeyMonitor.status {
+        case .running, .paused:
+            return
+        case .stopped, .permissionRequired, .tapDisabled:
+            let function = flags & NSEvent.ModifierFlags.function.rawValue != 0
+            hotkeyMonitor.receive(.flagsChanged(modifiers: function ? VoiceHotkey.functionModifier : 0))
+        }
+    }
+
     private func syncHotkeyMonitor() {
         guard let hotkeyMonitor else { return }
         if isRecordingHotkey {

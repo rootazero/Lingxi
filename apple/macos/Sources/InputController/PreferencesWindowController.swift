@@ -1340,7 +1340,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .paused:
             voiceHotkeyStatusLabel.stringValue = "正在录制新快捷键，语音监听已暂停。"
         case .permissionRequired:
-            voiceHotkeyStatusLabel.stringValue = "无法监听快捷键。请在系统设置 → 隐私与安全性 → 辅助功能中允许“灵犀”，再切回灵犀输入法重试；仍可通过菜单开始语音输入。"
+            voiceHotkeyStatusLabel.stringValue = voiceSettings.hotkey == .functionGlobe
+                ? "全局快捷键监听未获授权；灵犀输入法激活时仍可按住 Fn/Globe 说话。如需自定义组合键，请在系统设置 → 隐私与安全性 → 辅助功能中移除并重新添加“灵犀”，再点重试。"
+                : "无法监听快捷键。请在系统设置 → 隐私与安全性 → 辅助功能中移除并重新添加“灵犀”，再切回灵犀输入法重试；仍可通过菜单开始语音输入。"
         case .tapDisabled:
             voiceHotkeyStatusLabel.stringValue = "快捷键监听已中断，请重试；仍可通过菜单开始语音输入。"
         case .stopped:

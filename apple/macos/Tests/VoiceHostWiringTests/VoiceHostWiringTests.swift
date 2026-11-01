@@ -135,6 +135,49 @@ struct VoiceHostWiringTests {
     }
 
     @Test
+    func testInputMethodFnEventsStartVoiceWhenGlobalListenerIsUnavailable() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        driver.canInstall = false
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: directory.appendingPathComponent("voice-settings.json")
+        ), overlayPresentation: .headless, hotkeyMonitor: monitor)
+        let controller = PreferencesWindowController(presentation: .headless)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.select(category: .voice)
+
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake == nil)
+
+        pipeline.activate(client: WiringTextInput())
+        #expect(monitor.status == .permissionRequired)
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let status = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyStatus" } as? NSTextField)
+        #expect(status.stringValue.contains("灵犀输入法激活时仍可按住 Fn/Globe"))
+
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        let take = try #require(host.currentTake)
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake == take)
+        pipeline.handleInputMethodModifierFlags(0)
+        #expect(host.currentTake == nil)
+
+        driver.canInstall = true
+        pipeline.retryHotkey()
+        #expect(monitor.status == .running)
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake == nil)
+    }
+
+    @Test
     func testRecordingShortcutPausesListenerAndDoesNotRestartInactivePipeline() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

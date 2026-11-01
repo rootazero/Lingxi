@@ -72,7 +72,7 @@ Expected: compilation or assertion failures because the new field and persistenc
 
 - [ ] **Step 3: Implement the settings contract**
 
-In `VoiceTypes.swift`, add the constants, normalization function, stored property, and initializer defaults described above. In `VoiceSettingsStore.StoredSettings`, decode `overlayDismissDelaySeconds` as optional, normalize it during `load()`, and persist the normalized integer during `save()`. Keep the existing `overlayPlacement` field and legacy default decoding intact. Update both `VoiceSettingsView` copies to carry the field without adding a second settings model.
+In `VoiceTypes.swift`, add the constants, normalization function, stored property, and initializer defaults described above. In `VoiceSettingsStore.StoredSettings`, decode `overlayDismissDelaySeconds` and the legacy `overlayPlacement` field as optional, normalize both values during `load()`, and persist the normalized dismissal delay and `.bottomCenter` placement during `save()`. Update both `VoiceSettingsView` copies to carry the field without adding a second settings model.
 
 - [ ] **Step 4: Run the focused settings tests and verify they pass**
 

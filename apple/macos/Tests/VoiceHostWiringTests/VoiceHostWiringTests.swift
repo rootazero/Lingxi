@@ -431,7 +431,7 @@ struct VoiceHostWiringTests {
     }
 
     @Test
-    func testUpdateCanonicalizesDismissDelayAndPersistsItWithoutChangingPlacementCompatibility() throws {
+    func testUpdateCanonicalizesDismissDelayAndNormalizesLegacyPlacement() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
@@ -448,7 +448,7 @@ struct VoiceHostWiringTests {
         pipeline.update(settings: settings)
         #expect(host.settings.enabled == false)
         #expect(host.settings.hotkey == settings.hotkey)
-        #expect(host.settings.overlayPlacement == .cursorPreferred)
+        #expect(host.settings.overlayPlacement == .bottomCenter)
         #expect(host.settings.overlayDismissDelaySeconds == 30)
         #expect(try store.load() == host.settings)
         #expect(try store.load().overlayDismissDelaySeconds == 30)

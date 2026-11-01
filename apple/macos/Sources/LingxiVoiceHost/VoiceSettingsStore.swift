@@ -35,7 +35,8 @@ public final class VoiceSettingsStore {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return VoiceSettings(
                 selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(Locale.current.identifier),
-                refinementEnabled: false
+                refinementEnabled: false,
+                overlayPlacement: .bottomCenter
             )
         }
         let stored = try JSONDecoder().decode(StoredSettings.self, from: Data(contentsOf: fileURL))
@@ -43,7 +44,7 @@ public final class VoiceSettingsStore {
             enabled: stored.enabled ?? true,
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(stored.selectedLocaleIdentifier),
             refinementEnabled: stored.refinementEnabled,
-            overlayPlacement: stored.overlayPlacement ?? .cursorPreferred,
+            overlayPlacement: .bottomCenter,
             hotkey: stored.hotkey ?? .functionGlobe,
             overlayDismissDelaySeconds: VoiceSettings.normalizedOverlayDismissDelaySeconds(stored.overlayDismissDelaySeconds)
         )
@@ -56,7 +57,7 @@ public final class VoiceSettingsStore {
             enabled: settings.enabled,
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
             refinementEnabled: settings.refinementEnabled,
-            overlayPlacement: settings.overlayPlacement,
+            overlayPlacement: .bottomCenter,
             hotkey: settings.hotkey,
             overlayDismissDelaySeconds: VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
         )

@@ -177,6 +177,7 @@ public final class VoicePipeline: NSObject {
 
     public func update(settings: VoiceSettings) {
         var canonical = settings
+        canonical.overlayPlacement = .bottomCenter
         canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
         canonical.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
         host.settings = canonical

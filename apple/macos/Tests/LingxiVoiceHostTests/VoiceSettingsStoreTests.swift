@@ -15,9 +15,53 @@ struct VoiceSettingsStoreTests {
         #expect(settings.enabled)
         #expect(settings.selectedLocaleIdentifier == VoiceSettingsStore.canonicalLocaleIdentifier("fr-FR"))
         #expect(settings.refinementEnabled)
-        #expect(settings.overlayPlacement == .cursorPreferred)
+        #expect(settings.overlayPlacement == .bottomCenter)
         #expect(settings.overlayDismissDelaySeconds == 15)
         #expect(settings.hotkey == .functionGlobe)
+    }
+
+    @Test
+    func testMissingFileLoadsBottomCenterPlacement() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent("voice-settings.json")
+
+        let settings = try VoiceSettingsStore(fileURL: url).load()
+
+        #expect(settings.overlayPlacement == .bottomCenter)
+        #expect(settings.overlayDismissDelaySeconds == VoiceSettings.defaultOverlayDismissDelaySeconds)
+    }
+
+    @Test
+    func testLegacyPlacementNormalizesOnLoadAndSave() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("voice-settings.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"enabled":false,"selectedLocaleIdentifier":"fr-FR","refinementEnabled":true,"overlayPlacement":"cursorPreferred","hotkey":{"keyCode":40,"modifiers":1048576},"overlayDismissDelaySeconds":30}"#.utf8).write(to: url)
+
+        let store = VoiceSettingsStore(fileURL: url)
+        let loaded = try store.load()
+
+        #expect(!loaded.enabled)
+        #expect(loaded.selectedLocaleIdentifier == VoiceSettingsStore.canonicalLocaleIdentifier("fr-FR"))
+        #expect(loaded.refinementEnabled)
+        #expect(loaded.overlayPlacement == .bottomCenter)
+        #expect(loaded.overlayDismissDelaySeconds == 30)
+
+        try store.save(VoiceSettings(
+            enabled: false,
+            selectedLocaleIdentifier: "fr-FR",
+            refinementEnabled: true,
+            overlayPlacement: .cursorPreferred,
+            hotkey: loaded.hotkey,
+            overlayDismissDelaySeconds: 30
+        ))
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+
+        #expect(object["overlayPlacement"] as? String == "bottomCenter")
+        #expect(try store.load().overlayPlacement == .bottomCenter)
+        #expect(try store.load().overlayDismissDelaySeconds == 30)
     }
 
     @Test
@@ -107,7 +151,7 @@ struct VoiceSettingsStoreTests {
 
         #expect(loaded.selectedLocaleIdentifier == VoiceSettingsStore.canonicalLocaleIdentifier("zh_cn"))
         #expect(loaded.enabled)
-        #expect(loaded.overlayPlacement == .cursorPreferred)
+        #expect(loaded.overlayPlacement == .bottomCenter)
         #expect(loaded.overlayDismissDelaySeconds == 15)
         #expect(loaded.hotkey == .functionGlobe)
         let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])

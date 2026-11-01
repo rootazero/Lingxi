@@ -6,6 +6,12 @@ import os
 
 let voiceDiagnosticsLog = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
 
+/// Type, domain and code only: framework error descriptions may embed contextual data.
+func voiceDiagnosticErrorCode(_ error: any Error) -> String {
+    let nsError = error as NSError
+    return "\(type(of: error)) \(nsError.domain)#\(nsError.code)"
+}
+
 /// Audio-time span of one recognizer segment, normalized to microseconds so it is a plain
 /// Sendable value. Native `SpeechTranscriber.Result.range` is the segment identity: a volatile
 /// result and its later final share (or overlap) this span, and aggregate text is ordered by it.
@@ -129,7 +135,6 @@ actor AnalyzerInputFeeder {
     // Diagnostics only: counts and peak amplitude, never sample content.
     private var forwardedBuffers = 0
     private var forwardedFrames = 0
-    private var peakSample: Int16 = 0
 
     init(
         audio: AsyncStream<AudioSegment>,
@@ -229,18 +234,11 @@ actor AnalyzerInputFeeder {
     private func recordDiagnostics(_ buffer: AVAudioPCMBuffer) {
         forwardedBuffers += 1
         forwardedFrames += Int(buffer.frameLength)
-        guard let channels = buffer.int16ChannelData else { return }
-        for channel in 0..<Int(buffer.format.channelCount) {
-            for frame in 0..<Int(buffer.frameLength) {
-                let magnitude = channels[channel][frame].magnitude
-                if magnitude > peakSample.magnitude { peakSample = Int16(clamping: magnitude) }
-            }
-        }
     }
 
     private func close(throwing error: SpeechRecognitionBackendError?) {
         guard !closed else { return }
-        voiceDiagnosticsLog.notice("feeder closed buffers=\(self.forwardedBuffers) frames=\(self.forwardedFrames) peak=\(self.peakSample) error=\(String(describing: error), privacy: .public)")
+        voiceDiagnosticsLog.notice("feeder closed buffers=\(self.forwardedBuffers) frames=\(self.forwardedFrames) error=\(String(describing: error), privacy: .public)")
         closed = true
         output.finish(throwing: error)
     }
@@ -392,7 +390,7 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
         do {
             try await analyzer.start(inputSequence: input)
         } catch {
-            voiceDiagnosticsLog.notice("analysis failed error=\(String(describing: error), privacy: .public)")
+            voiceDiagnosticsLog.notice("analysis failed error=\(voiceDiagnosticErrorCode(error), privacy: .public)")
             resultContinuation.finish(throwing: error)
         }
     }
@@ -425,7 +423,7 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
             }
             resultContinuation.finish()
         } catch {
-            voiceDiagnosticsLog.notice("results failed error=\(String(describing: error), privacy: .public)")
+            voiceDiagnosticsLog.notice("results failed error=\(voiceDiagnosticErrorCode(error), privacy: .public)")
             resultContinuation.finish(throwing: error)
         }
     }

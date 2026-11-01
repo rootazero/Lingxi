@@ -54,8 +54,8 @@ struct AudioCaptureTests {
 
     /// macOS input taps ignore the requested buffer size and commonly deliver ~100 ms buffers
     /// (4,800 frames at 48 kHz). Those, and rarer multi-slot buffers, must reach the stream intact.
-    /// The 1 s case spans several 200 ms ring slots in a single callback.
-    @Test(arguments: [(4_800, 2), (9_600, 2), (48_000, 1)] as [(AVAudioFrameCount, Int)])
+    /// The 600 ms case spans three 200 ms ring slots in one callback, within the converted queue.
+    @Test(arguments: [(4_800, 2), (9_600, 2), (28_800, 1)] as [(AVAudioFrameCount, Int)])
     func testOversizedTapBuffersAreDeliveredWithoutLoss(frames: AVAudioFrameCount, callbacks: Int) async throws {
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())

@@ -31,6 +31,7 @@ public final class VoicePipeline: NSObject {
     public var onHotkeyStatusChange: ((VoiceHotkeyMonitorStatus) -> Void)?
     public var hotkeyStatus: VoiceHotkeyMonitorStatus { hotkeyMonitor?.status ?? .stopped }
     private var isRecordingHotkey = false
+    private var lastLoggedPhase = ""
     private var isActivated = false
     private var routeProvider: ProviderPolicy = .local
     private var routeAIEnabled = false
@@ -224,15 +225,15 @@ public final class VoicePipeline: NSObject {
     }
 
     /// Esc cancels an active take when the global tap (which normally owns Esc) is not running,
-    /// and otherwise closes a finished capsule left on screen. Returns true only when it did one
-    /// of those, so IMK consumes Esc just in that case.
-    public func handleInputMethodEscape() -> Bool {
+    /// and otherwise closes a finished capsule left on screen. Returns true when IMK should consume
+    /// Esc; a dismissed capsule leaves Esc to L1 while it has an active composition.
+    public func handleInputMethodEscape(compositionActive: Bool = false) -> Bool {
         Self.startupLog.notice("escape active=\(self.isActivated) recording=\(self.isRecordingHotkey) monitor=\(String(describing: self.hotkeyMonitor?.status), privacy: .public) take=\(self.host.currentTake != nil)")
         guard let hotkeyMonitor, isActivated, !isRecordingHotkey else { return false }
         if host.currentTake == nil {
             guard overlay.isShown else { return false }
             overlay.hide()
-            return true
+            return !compositionActive
         }
         switch hotkeyMonitor.status {
         case .running, .paused:
@@ -257,7 +258,12 @@ public final class VoicePipeline: NSObject {
     }
 
     private func updateHotkeyTakeState(for state: VoiceHostState) {
-        Self.startupLog.notice("host state=\(Self.diagnosticDescription(of: state), privacy: .public)")
+        let description = Self.diagnosticDescription(of: state)
+        let phase = String(description.prefix { $0 != " " })
+        if phase != lastLoggedPhase {
+            lastLoggedPhase = phase
+            Self.startupLog.notice("host state=\(description, privacy: .public)")
+        }
         let active: Bool
         switch state {
         case .idle, .completed, .cancelled, .failed:
@@ -280,7 +286,9 @@ public final class VoicePipeline: NSObject {
         case .publishing: "publishing"
         case let .completed(text): "completed textLength=\(text?.count ?? -1)"
         case .cancelled: "cancelled"
-        case let .failed(reason, text): "failed reason=\(reason) textLength=\(text?.count ?? -1)"
+        case let .failed(reason, text):
+            // Host reasons are snake_case codes; anything else may carry error text.
+            "failed reason=\(reason.allSatisfy { $0.isASCII && ($0.isLowercase || $0 == "_") } ? reason : "other") textLength=\(text?.count ?? -1)"
         }
     }
 

@@ -135,6 +135,13 @@ struct VoiceHostWiringTests {
         #expect(pipeline.handleInputMethodEscape())
         #expect(!pipeline.overlay.isShown)
         #expect(!pipeline.handleInputMethodEscape())
+
+        // With pinyin composing, the capsule still closes but Esc stays with L1.
+        pipeline.start()
+        pipeline.cancel()
+        #expect(pipeline.overlay.isShown)
+        #expect(!pipeline.handleInputMethodEscape(compositionActive: true))
+        #expect(!pipeline.overlay.isShown)
     }
 
     @Test

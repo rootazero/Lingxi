@@ -32,6 +32,8 @@ pub struct AiRuntime {
     pub(crate) session_store: SessionStore,
     registry: RequestRegistry,
     continuation: Option<Continuation>,
+    /// Once issued, a take cannot start another refinement, even after delivery or cancellation.
+    voice_refinement_requested: bool,
     voice_raw_final: Option<(SessionId, String)>,
     suggestion: Option<CorrectionSuggestion>,
     privacy_context: PrivacyContext,
@@ -58,6 +60,7 @@ impl AiRuntime {
             session_store: SessionStore::new(),
             registry: RequestRegistry::new(),
             continuation: None,
+            voice_refinement_requested: false,
             voice_raw_final: None,
             suggestion: None,
             privacy_context: PrivacyContext::local_only(),
@@ -151,19 +154,6 @@ impl AiRuntime {
             && !self.privacy_context.secure_input
     }
 
-    /// 派发非语音生命周期 Intent；隐私策略是 Scheduler 的必经入口。
-    ///
-    /// 宿主传入的 `generation` 只用于调度去重。Scheduler 接受新调度时使用
-    /// runtime 统一推进后的 generation，避免语音路径已推进后复用旧值。
-    pub fn dispatch_at(
-        &mut self,
-        intent: Intent,
-        generation: Generation,
-        now_ms: u64,
-    ) -> Vec<SchedulerEffect> {
-        self.dispatch_at_inner(intent, generation, now_ms, None)
-    }
-
     /// 派发语音 final 的即时 Track C 精炼请求。
     /// session identity 只保存在内存 registry，不进入 ProviderRequest。
     pub(crate) fn dispatch_voice_final(
@@ -215,7 +205,7 @@ impl AiRuntime {
         let effects = self
             .scheduler
             .schedule_correction(generation, signal.now_ms(), input);
-        self.finish_scheduler_step(effects, previous, None, None)
+        self.finish_scheduler_step(effects, previous, None)
     }
 
     #[must_use]
@@ -280,7 +270,7 @@ impl AiRuntime {
 
     ///
     /// 候选只允许本地 provider;隐私固定为 `LocalOnly`,永不进入云端。新的
-    /// 快照会取消同一槽位上的旧候选请求，且语音 Track B 占用时退回 L1。
+    /// 快照会取消同一槽位上的旧候选请求。
     pub fn schedule_candidate_ranking(
         &mut self,
         snapshot: CandidateSnapshot,
@@ -291,7 +281,7 @@ impl AiRuntime {
         let generation = Generation::new(self.generation.get().saturating_add(1));
         let input = CandidateRankingInput::new(snapshot, context, RequestPrivacy::LocalOnly);
         let effects = self.scheduler.schedule_candidate(generation, now_ms, input);
-        self.finish_scheduler_step(effects, previous, None, None)
+        self.finish_scheduler_step(effects, previous, None)
     }
 
     /// L2 (Task 2) 入口：host 推送一次新的按键/L1 视图。
@@ -316,7 +306,7 @@ impl AiRuntime {
         let effects = self
             .scheduler
             .schedule_l2(generation, now_ms, input, privacy);
-        self.finish_scheduler_step(effects, previous, None, None)
+        self.finish_scheduler_step(effects, previous, None)
     }
 
     /// 宿主已按 Rust 的 Track B debounce 唤醒；不再开启第二个 debounce。
@@ -445,17 +435,18 @@ impl AiRuntime {
         if !self.can_refine_voice(session_id, &text) {
             return Vec::new();
         }
-        self.dispatch_voice_final(text, session_id, self.generation, locale)
+        let effects = self.dispatch_voice_final(text, session_id, self.generation, locale);
+        self.voice_refinement_requested = effects
+            .iter()
+            .any(|effect| matches!(effect, SchedulerEffect::ProviderRequest(_)));
+        effects
     }
 
     pub(crate) fn can_refine_voice(&self, session_id: SessionId, text: &str) -> bool {
-        self.session_store
-            .tombstone()
-            .is_some_and(|tombstone| tombstone.session_id == session_id)
-            && self
-                .session_store
-                .tombstone()
-                .is_some_and(|tombstone| tombstone.state == VoiceState::Completed)
+        !self.voice_refinement_requested
+            && self.session_store.tombstone().is_some_and(|tombstone| {
+                tombstone.session_id == session_id && tombstone.state == VoiceState::Completed
+            })
             && self
                 .voice_raw_final
                 .as_ref()
@@ -464,12 +455,15 @@ impl AiRuntime {
                 })
     }
 
-    fn dispatch_at_inner(
+    /// 派发非语音生命周期 Intent；隐私策略是 Scheduler 的必经入口。
+    ///
+    /// 宿主传入的 `generation` 只用于调度去重。Scheduler 接受新调度时使用
+    /// runtime 统一推进后的 generation，避免语音路径已推进后复用旧值。
+    pub fn dispatch_at(
         &mut self,
         intent: Intent,
         generation: Generation,
         now_ms: u64,
-        session_id: Option<crate::SessionId>,
     ) -> Vec<SchedulerEffect> {
         // 在 match 之前捕获 original_text，确保 Rejected 路径也能传给 record_effects
         let original_text_precheck = intent_text(&intent).map(str::to_owned);
@@ -481,7 +475,6 @@ impl AiRuntime {
                     vec![self.scheduler_noop()],
                     previous,
                     original_text_precheck,
-                    session_id,
                 );
             }
         };
@@ -498,25 +491,15 @@ impl AiRuntime {
         if self.scheduler.current_generation() != previous {
             self.last_dispatch_key = generation;
         }
-        self.finish_scheduler_step(effects, previous, original_text, session_id)
+        self.finish_scheduler_step(effects, previous, original_text)
     }
 
     pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
-        self.timer_fired_with_context(generation, now_ms, None, None)
-    }
-
-    fn timer_fired_with_context(
-        &mut self,
-        generation: Generation,
-        now_ms: u64,
-        original_text: Option<String>,
-        session_id: Option<crate::SessionId>,
-    ) -> Vec<SchedulerEffect> {
         let cloud_allowed = self.cloud_requests_allowed();
         let effects = self
             .scheduler
             .timer_fired(generation, now_ms, cloud_allowed);
-        self.record_effects(&effects, original_text, session_id)
+        self.record_effects(&effects, None, None)
     }
 
     /// 接收宿主返回的 provider 结果。
@@ -786,9 +769,8 @@ impl AiRuntime {
         effects: Vec<SchedulerEffect>,
         previous: Generation,
         original_text: Option<String>,
-        session_id: Option<crate::SessionId>,
     ) -> Vec<SchedulerEffect> {
-        let mut effects = self.record_effects(&effects, original_text, session_id);
+        let mut effects = self.record_effects(&effects, original_text, None);
         let current = self.scheduler.current_generation();
         if current != previous {
             self.generation = self.generation.max(current);

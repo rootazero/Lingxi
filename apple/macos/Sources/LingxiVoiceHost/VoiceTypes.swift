@@ -18,24 +18,37 @@ public enum VoiceOverlayPlacement: String, Codable, Equatable, Sendable {
 }
 
 public struct VoiceSettings: Equatable, Sendable {
+    public static let supportedOverlayDismissDelaySeconds = [10, 15, 20, 30]
+    public static let defaultOverlayDismissDelaySeconds = 15
+
+    public static func normalizedOverlayDismissDelaySeconds(_ value: Int?) -> Int {
+        guard let value, supportedOverlayDismissDelaySeconds.contains(value) else {
+            return defaultOverlayDismissDelaySeconds
+        }
+        return value
+    }
+
     public var enabled: Bool
     public var selectedLocaleIdentifier: String
     public var refinementEnabled: Bool
     public var overlayPlacement: VoiceOverlayPlacement
     public var hotkey: VoiceHotkey
+    public var overlayDismissDelaySeconds: Int
 
     public init(
         enabled: Bool,
         selectedLocaleIdentifier: String,
         refinementEnabled: Bool,
         overlayPlacement: VoiceOverlayPlacement,
-        hotkey: VoiceHotkey
+        hotkey: VoiceHotkey,
+        overlayDismissDelaySeconds: Int = VoiceSettings.defaultOverlayDismissDelaySeconds
     ) {
         self.enabled = enabled
         self.selectedLocaleIdentifier = selectedLocaleIdentifier
         self.refinementEnabled = refinementEnabled
         self.overlayPlacement = overlayPlacement
         self.hotkey = hotkey
+        self.overlayDismissDelaySeconds = overlayDismissDelaySeconds
     }
 
     public init(
@@ -43,14 +56,16 @@ public struct VoiceSettings: Equatable, Sendable {
         refinementEnabled: Bool,
         enabled: Bool = true,
         overlayPlacement: VoiceOverlayPlacement = .cursorPreferred,
-        hotkey: VoiceHotkey = .functionGlobe
+        hotkey: VoiceHotkey = .functionGlobe,
+        overlayDismissDelaySeconds: Int = VoiceSettings.defaultOverlayDismissDelaySeconds
     ) {
         self.init(
             enabled: enabled,
             selectedLocaleIdentifier: selectedLocaleIdentifier,
             refinementEnabled: refinementEnabled,
             overlayPlacement: overlayPlacement,
-            hotkey: hotkey
+            hotkey: hotkey,
+            overlayDismissDelaySeconds: overlayDismissDelaySeconds
         )
     }
 }

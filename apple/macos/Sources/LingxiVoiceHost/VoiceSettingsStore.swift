@@ -22,6 +22,7 @@ public final class VoiceSettingsStore {
         let refinementEnabled: Bool
         let overlayPlacement: VoiceOverlayPlacement?
         let hotkey: VoiceHotkey?
+        let overlayDismissDelaySeconds: Int?
     }
 
     public let fileURL: URL
@@ -43,7 +44,8 @@ public final class VoiceSettingsStore {
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(stored.selectedLocaleIdentifier),
             refinementEnabled: stored.refinementEnabled,
             overlayPlacement: stored.overlayPlacement ?? .cursorPreferred,
-            hotkey: stored.hotkey ?? .functionGlobe
+            hotkey: stored.hotkey ?? .functionGlobe,
+            overlayDismissDelaySeconds: VoiceSettings.normalizedOverlayDismissDelaySeconds(stored.overlayDismissDelaySeconds)
         )
     }
 
@@ -55,7 +57,8 @@ public final class VoiceSettingsStore {
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
             refinementEnabled: settings.refinementEnabled,
             overlayPlacement: settings.overlayPlacement,
-            hotkey: settings.hotkey
+            hotkey: settings.hotkey,
+            overlayDismissDelaySeconds: VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
         )
         let data = try JSONEncoder().encode(stored)
         try data.write(to: fileURL, options: .atomic)

@@ -29,7 +29,7 @@ public struct VoiceOverlayDisplayState: Equatable, Sendable {
 public enum VoiceOverlayPresentation: Equatable, Sendable { case normal, offscreen, headless }
 
 public enum VoiceOverlayLayout {
-    public static let capsuleSize = CGSize(width: 300, height: 72)
+    public static let capsuleSize = CGSize(width: 300, height: 104)
 
     public static func frame(size: CGSize = capsuleSize, anchor: VoiceOverlayAnchor?, placement: VoiceOverlayPlacement) -> CGRect {
         let visible = anchor?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -78,6 +78,8 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     private let settingsButton = NSButton(title: "Open Settings", target: nil, action: nil)
     private var timer: Timer?
     private var takeStartedAt: Date?
+    private var anchor: VoiceOverlayAnchor?
+    private var hasPendingAnchor = false
 
     public init(host: VoiceHost, openSystemSettings: @escaping () -> Void = {}, presentation: VoiceOverlayPresentation = .normal) {
         self.host = host; self.presentation = presentation; self.openSystemSettingsAction = openSystemSettings
@@ -99,13 +101,38 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         host.onStateChange = { [weak self] state in self?.apply(state) }; updateView()
     }
 
-    public func show(anchor: VoiceOverlayAnchor? = nil) {
+    isolated deinit {
+        timer?.invalidate()
+    }
+
+    /// Supplying an anchor (including nil) replaces the last supplied value.
+    public func show(anchor: VoiceOverlayAnchor?) {
+        self.anchor = anchor
+        hasPendingAnchor = host.currentTake == nil
+        show()
+    }
+
+    public func show() {
         panel.setFrame(VoiceOverlayLayout.frame(anchor: anchor, placement: placement), display: false)
         if presentation == .offscreen { panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000)) }
         if presentation != .headless { panel.orderFront(nil) }
     }
     public func hide() { panel.orderOut(nil) }
-    public func start() { guard host.currentTake == nil else { show(); return }; displayState = VoiceOverlayDisplayState(modelStatus: displayState.modelStatus); takeStartedAt = Date(); timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }; show(); host.start() }
+    public func start() {
+        guard host.currentTake == nil else { show(); return }
+        // Keep this take's latest anchor through terminal display, but never reuse it
+        // for a new take unless the caller supplies a fresh snapshot before starting.
+        if !hasPendingAnchor { anchor = nil }
+        hasPendingAnchor = false
+        displayState = VoiceOverlayDisplayState(modelStatus: displayState.modelStatus)
+        takeStartedAt = Date()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        show()
+        host.start()
+    }
     public func stop() { host.stop() }
     public func cancel() { host.cancel() }
     public func openSystemSettings() { openSystemSettingsAction() }

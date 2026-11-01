@@ -79,7 +79,9 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     }
 
     public func currentOverlayAnchor() -> VoiceOverlayAnchor? {
-        boundOverlayAnchor ?? target.currentOverlayAnchor()
+        // A missing cursor at admission is also a snapshot: never move the
+        // capsule to a cursor that becomes available partway through a take.
+        activeTake != nil ? boundOverlayAnchor : target.currentOverlayAnchor()
     }
 
     public func beginTake(_ take: VoiceTake) async -> IMKVoiceStartResult {

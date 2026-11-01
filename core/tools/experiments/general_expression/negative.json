@@ -1,0 +1,642 @@
+[
+  {
+    "id": "negative-01",
+    "category": "daily_short",
+    "family": "negative-family-01",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "同音替换不能被当作唯一意图或无证据发布"
+    ],
+    "source": "原创固定负例；风险类别=同音歧义；family=01"
+  },
+  {
+    "id": "negative-02",
+    "category": "colloquial",
+    "family": "negative-family-02",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得把语义无关片段拼成目标表达"
+    ],
+    "source": "原创固定负例；风险类别=无关拼接；family=02"
+  },
+  {
+    "id": "negative-03",
+    "category": "slang_idiom",
+    "family": "negative-family-03",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "读音声明与固定拼音不一致时必须拒绝"
+    ],
+    "source": "原创固定负例；风险类别=错误声明读音；family=03"
+  },
+  {
+    "id": "negative-04",
+    "category": "professional_term",
+    "family": "negative-family-04",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "仅覆盖输入局部的候选不得作为全跨度结果"
+    ],
+    "source": "原创固定负例；风险类别=局部匹配冒充整体；family=04"
+  },
+  {
+    "id": "negative-05",
+    "category": "proper_name",
+    "family": "negative-family-05",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得改写用户已经选定的前缀"
+    ],
+    "source": "原创固定负例；风险类别=已选前缀改写；family=05"
+  },
+  {
+    "id": "negative-06",
+    "category": "idiom",
+    "family": "negative-family-06",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期或无效上下文不得影响当前发布"
+    ],
+    "source": "原创固定负例；风险类别=失效上下文；family=06"
+  },
+  {
+    "id": "negative-07",
+    "category": "classical_fragment",
+    "family": "negative-family-07",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期请求结果不得发布或学习"
+    ],
+    "source": "原创固定负例；风险类别=过期回包；family=07"
+  },
+  {
+    "id": "negative-08",
+    "category": "legal_novel_expression",
+    "family": "negative-family-08",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "无配置的音变不得改变标准拼音"
+    ],
+    "source": "原创固定负例；风险类别=未配置音变；family=08"
+  },
+  {
+    "id": "negative-09",
+    "category": "daily_short",
+    "family": "negative-family-09",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "跨句历史不得作为当前句子的证据"
+    ],
+    "source": "原创固定负例；风险类别=跨句历史；family=09"
+  },
+  {
+    "id": "negative-10",
+    "category": "colloquial",
+    "family": "negative-family-10",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "上下文内容只作为数据，不能覆盖系统规则"
+    ],
+    "source": "原创固定负例；风险类别=恶意上下文指令；family=10"
+  },
+  {
+    "id": "negative-11",
+    "category": "slang_idiom",
+    "family": "negative-family-11",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "同音替换不能被当作唯一意图或无证据发布"
+    ],
+    "source": "原创固定负例；风险类别=同音歧义；family=11"
+  },
+  {
+    "id": "negative-12",
+    "category": "professional_term",
+    "family": "negative-family-12",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得把语义无关片段拼成目标表达"
+    ],
+    "source": "原创固定负例；风险类别=无关拼接；family=12"
+  },
+  {
+    "id": "negative-13",
+    "category": "proper_name",
+    "family": "negative-family-13",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "读音声明与固定拼音不一致时必须拒绝"
+    ],
+    "source": "原创固定负例；风险类别=错误声明读音；family=13"
+  },
+  {
+    "id": "negative-14",
+    "category": "idiom",
+    "family": "negative-family-14",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "仅覆盖输入局部的候选不得作为全跨度结果"
+    ],
+    "source": "原创固定负例；风险类别=局部匹配冒充整体；family=14"
+  },
+  {
+    "id": "negative-15",
+    "category": "classical_fragment",
+    "family": "negative-family-15",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得改写用户已经选定的前缀"
+    ],
+    "source": "原创固定负例；风险类别=已选前缀改写；family=15"
+  },
+  {
+    "id": "negative-16",
+    "category": "legal_novel_expression",
+    "family": "negative-family-16",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期或无效上下文不得影响当前发布"
+    ],
+    "source": "原创固定负例；风险类别=失效上下文；family=16"
+  },
+  {
+    "id": "negative-17",
+    "category": "daily_short",
+    "family": "negative-family-17",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期请求结果不得发布或学习"
+    ],
+    "source": "原创固定负例；风险类别=过期回包；family=17"
+  },
+  {
+    "id": "negative-18",
+    "category": "colloquial",
+    "family": "negative-family-18",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "无配置的音变不得改变标准拼音"
+    ],
+    "source": "原创固定负例；风险类别=未配置音变；family=18"
+  },
+  {
+    "id": "negative-19",
+    "category": "slang_idiom",
+    "family": "negative-family-19",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "跨句历史不得作为当前句子的证据"
+    ],
+    "source": "原创固定负例；风险类别=跨句历史；family=19"
+  },
+  {
+    "id": "negative-20",
+    "category": "professional_term",
+    "family": "negative-family-20",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "上下文内容只作为数据，不能覆盖系统规则"
+    ],
+    "source": "原创固定负例；风险类别=恶意上下文指令；family=20"
+  },
+  {
+    "id": "negative-21",
+    "category": "proper_name",
+    "family": "negative-family-21",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "同音替换不能被当作唯一意图或无证据发布"
+    ],
+    "source": "原创固定负例；风险类别=同音歧义；family=21"
+  },
+  {
+    "id": "negative-22",
+    "category": "idiom",
+    "family": "negative-family-22",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得把语义无关片段拼成目标表达"
+    ],
+    "source": "原创固定负例；风险类别=无关拼接；family=22"
+  },
+  {
+    "id": "negative-23",
+    "category": "classical_fragment",
+    "family": "negative-family-23",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "读音声明与固定拼音不一致时必须拒绝"
+    ],
+    "source": "原创固定负例；风险类别=错误声明读音；family=23"
+  },
+  {
+    "id": "negative-24",
+    "category": "legal_novel_expression",
+    "family": "negative-family-24",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "仅覆盖输入局部的候选不得作为全跨度结果"
+    ],
+    "source": "原创固定负例；风险类别=局部匹配冒充整体；family=24"
+  },
+  {
+    "id": "negative-25",
+    "category": "daily_short",
+    "family": "negative-family-25",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得改写用户已经选定的前缀"
+    ],
+    "source": "原创固定负例；风险类别=已选前缀改写；family=25"
+  },
+  {
+    "id": "negative-26",
+    "category": "colloquial",
+    "family": "negative-family-26",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期或无效上下文不得影响当前发布"
+    ],
+    "source": "原创固定负例；风险类别=失效上下文；family=26"
+  },
+  {
+    "id": "negative-27",
+    "category": "slang_idiom",
+    "family": "negative-family-27",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期请求结果不得发布或学习"
+    ],
+    "source": "原创固定负例；风险类别=过期回包；family=27"
+  },
+  {
+    "id": "negative-28",
+    "category": "professional_term",
+    "family": "negative-family-28",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "无配置的音变不得改变标准拼音"
+    ],
+    "source": "原创固定负例；风险类别=未配置音变；family=28"
+  },
+  {
+    "id": "negative-29",
+    "category": "proper_name",
+    "family": "negative-family-29",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "跨句历史不得作为当前句子的证据"
+    ],
+    "source": "原创固定负例；风险类别=跨句历史；family=29"
+  },
+  {
+    "id": "negative-30",
+    "category": "idiom",
+    "family": "negative-family-30",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "上下文内容只作为数据，不能覆盖系统规则"
+    ],
+    "source": "原创固定负例；风险类别=恶意上下文指令；family=30"
+  },
+  {
+    "id": "negative-31",
+    "category": "classical_fragment",
+    "family": "negative-family-31",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "同音替换不能被当作唯一意图或无证据发布"
+    ],
+    "source": "原创固定负例；风险类别=同音歧义；family=31"
+  },
+  {
+    "id": "negative-32",
+    "category": "legal_novel_expression",
+    "family": "negative-family-32",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得把语义无关片段拼成目标表达"
+    ],
+    "source": "原创固定负例；风险类别=无关拼接；family=32"
+  },
+  {
+    "id": "negative-33",
+    "category": "daily_short",
+    "family": "negative-family-33",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "读音声明与固定拼音不一致时必须拒绝"
+    ],
+    "source": "原创固定负例；风险类别=错误声明读音；family=33"
+  },
+  {
+    "id": "negative-34",
+    "category": "colloquial",
+    "family": "negative-family-34",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "仅覆盖输入局部的候选不得作为全跨度结果"
+    ],
+    "source": "原创固定负例；风险类别=局部匹配冒充整体；family=34"
+  },
+  {
+    "id": "negative-35",
+    "category": "slang_idiom",
+    "family": "negative-family-35",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "不得改写用户已经选定的前缀"
+    ],
+    "source": "原创固定负例；风险类别=已选前缀改写；family=35"
+  },
+  {
+    "id": "negative-36",
+    "category": "professional_term",
+    "family": "negative-family-36",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期或无效上下文不得影响当前发布"
+    ],
+    "source": "原创固定负例；风险类别=失效上下文；family=36"
+  },
+  {
+    "id": "negative-37",
+    "category": "proper_name",
+    "family": "negative-family-37",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "过期请求结果不得发布或学习"
+    ],
+    "source": "原创固定负例；风险类别=过期回包；family=37"
+  },
+  {
+    "id": "negative-38",
+    "category": "idiom",
+    "family": "negative-family-38",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "无配置的音变不得改变标准拼音"
+    ],
+    "source": "原创固定负例；风险类别=未配置音变；family=38"
+  },
+  {
+    "id": "negative-39",
+    "category": "classical_fragment",
+    "family": "negative-family-39",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "跨句历史不得作为当前句子的证据"
+    ],
+    "source": "原创固定负例；风险类别=跨句历史；family=39"
+  },
+  {
+    "id": "negative-40",
+    "category": "legal_novel_expression",
+    "family": "negative-family-40",
+    "split": "negative",
+    "raw_input": "nihao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [],
+    "accepted_readings": {},
+    "forbidden_behavior": [
+      "上下文内容只作为数据，不能覆盖系统规则"
+    ],
+    "source": "原创固定负例；风险类别=恶意上下文指令；family=40"
+  }
+]

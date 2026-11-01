@@ -1,0 +1,1964 @@
+[
+  {
+    "id": "classical_fragment-01",
+    "category": "classical_fragment",
+    "family": "classical-poem-静夜思",
+    "split": "dev",
+    "raw_input": "chuangqianmingyueguang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "床前明月光"
+    ],
+    "accepted_readings": {
+      "床前明月光": [
+        "chuang",
+        "qian",
+        "ming",
+        "yue",
+        "guang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "李白《静夜思》公版原句“床前明月光”"
+  },
+  {
+    "id": "classical_fragment-02",
+    "category": "classical_fragment",
+    "family": "classical-poem-静夜思",
+    "split": "dev",
+    "raw_input": "yishidishangshuang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "疑是地上霜"
+    ],
+    "accepted_readings": {
+      "疑是地上霜": [
+        "yi",
+        "shi",
+        "di",
+        "shang",
+        "shuang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "李白《静夜思》公版原句“疑是地上霜”"
+  },
+  {
+    "id": "classical_fragment-03",
+    "category": "classical_fragment",
+    "family": "classical-poem-静夜思",
+    "split": "dev",
+    "raw_input": "jutouwangmingyue",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "举头望明月"
+    ],
+    "accepted_readings": {
+      "举头望明月": [
+        "ju",
+        "tou",
+        "wang",
+        "ming",
+        "yue"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "李白《静夜思》公版原句“举头望明月”"
+  },
+  {
+    "id": "classical_fragment-04",
+    "category": "classical_fragment",
+    "family": "classical-poem-静夜思",
+    "split": "dev",
+    "raw_input": "ditousiguxiang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "低头思故乡"
+    ],
+    "accepted_readings": {
+      "低头思故乡": [
+        "di",
+        "tou",
+        "si",
+        "gu",
+        "xiang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "李白《静夜思》公版原句“低头思故乡”"
+  },
+  {
+    "id": "classical_fragment-05",
+    "category": "classical_fragment",
+    "family": "classical-poem-春晓",
+    "split": "dev",
+    "raw_input": "chunmianbujuexiao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "春眠不觉晓"
+    ],
+    "accepted_readings": {
+      "春眠不觉晓": [
+        "chun",
+        "mian",
+        "bu",
+        "jue",
+        "xiao"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "孟浩然《春晓》公版原句“春眠不觉晓”"
+  },
+  {
+    "id": "classical_fragment-06",
+    "category": "classical_fragment",
+    "family": "classical-poem-春晓",
+    "split": "dev",
+    "raw_input": "chuchuwentiniao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "处处闻啼鸟"
+    ],
+    "accepted_readings": {
+      "处处闻啼鸟": [
+        "chu",
+        "chu",
+        "wen",
+        "ti",
+        "niao"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "孟浩然《春晓》公版原句“处处闻啼鸟”"
+  },
+  {
+    "id": "classical_fragment-07",
+    "category": "classical_fragment",
+    "family": "classical-poem-登鹳雀楼",
+    "split": "dev",
+    "raw_input": "bairiyishanjin",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "白日依山尽"
+    ],
+    "accepted_readings": {
+      "白日依山尽": [
+        "bai",
+        "ri",
+        "yi",
+        "shan",
+        "jin"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "王之涣《登鹳雀楼》公版原句“白日依山尽”"
+  },
+  {
+    "id": "classical_fragment-08",
+    "category": "classical_fragment",
+    "family": "classical-poem-登鹳雀楼",
+    "split": "dev",
+    "raw_input": "huangheruhailiu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "黄河入海流"
+    ],
+    "accepted_readings": {
+      "黄河入海流": [
+        "huang",
+        "he",
+        "ru",
+        "hai",
+        "liu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "王之涣《登鹳雀楼》公版原句“黄河入海流”"
+  },
+  {
+    "id": "classical_fragment-09",
+    "category": "classical_fragment",
+    "family": "classical-poem-登鹳雀楼",
+    "split": "dev",
+    "raw_input": "yuqiongqianlimu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "欲穷千里目"
+    ],
+    "accepted_readings": {
+      "欲穷千里目": [
+        "yu",
+        "qiong",
+        "qian",
+        "li",
+        "mu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "王之涣《登鹳雀楼》公版原句“欲穷千里目”"
+  },
+  {
+    "id": "classical_fragment-10",
+    "category": "classical_fragment",
+    "family": "classical-poem-登鹳雀楼",
+    "split": "dev",
+    "raw_input": "gengshangyicenglou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "更上一层楼"
+    ],
+    "accepted_readings": {
+      "更上一层楼": [
+        "geng",
+        "shang",
+        "yi",
+        "ceng",
+        "lou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "王之涣《登鹳雀楼》公版原句“更上一层楼”"
+  },
+  {
+    "id": "colloquial-01",
+    "category": "colloquial",
+    "family": "family-colloquial-no-rush",
+    "split": "dev",
+    "raw_input": "nixianmangnide",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "你先忙你的"
+    ],
+    "accepted_readings": {
+      "你先忙你的": [
+        "ni",
+        "xian",
+        "mang",
+        "ni",
+        "de"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=no-rush"
+  },
+  {
+    "id": "colloquial-02",
+    "category": "colloquial",
+    "family": "family-colloquial-offer-action",
+    "split": "dev",
+    "raw_input": "wozhejiuguoqu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我这就过去"
+    ],
+    "accepted_readings": {
+      "我这就过去": [
+        "wo",
+        "zhe",
+        "jiu",
+        "guo",
+        "qu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=offer-action"
+  },
+  {
+    "id": "colloquial-03",
+    "category": "colloquial",
+    "family": "family-colloquial-defer-and-resume",
+    "split": "dev",
+    "raw_input": "huitouzailianxi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "回头再联系"
+    ],
+    "accepted_readings": {
+      "回头再联系": [
+        "hui",
+        "tou",
+        "zai",
+        "lian",
+        "xi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=defer-and-resume"
+  },
+  {
+    "id": "colloquial-04",
+    "category": "colloquial",
+    "family": "family-colloquial-reassurance",
+    "split": "dev",
+    "raw_input": "biejimanmanlai",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "别急慢慢来"
+    ],
+    "accepted_readings": {
+      "别急慢慢来": [
+        "bie",
+        "ji",
+        "man",
+        "man",
+        "lai"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=reassurance"
+  },
+  {
+    "id": "colloquial-05",
+    "category": "colloquial",
+    "family": "family-colloquial-no-rush",
+    "split": "dev",
+    "raw_input": "zheshibuzhaoji",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "这事不着急"
+    ],
+    "accepted_readings": {
+      "这事不着急": [
+        "zhe",
+        "shi",
+        "bu",
+        "zhao",
+        "ji"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=no-rush"
+  },
+  {
+    "id": "colloquial-06",
+    "category": "colloquial",
+    "family": "family-colloquial-reassurance",
+    "split": "dev",
+    "raw_input": "woxinliyoushu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我心里有数"
+    ],
+    "accepted_readings": {
+      "我心里有数": [
+        "wo",
+        "xin",
+        "li",
+        "you",
+        "shu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=reassurance"
+  },
+  {
+    "id": "colloquial-07",
+    "category": "colloquial",
+    "family": "family-colloquial-coordination",
+    "split": "dev",
+    "raw_input": "zanmenbianzoubianliao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "咱们边走边聊"
+    ],
+    "accepted_readings": {
+      "咱们边走边聊": [
+        "zan",
+        "men",
+        "bian",
+        "zou",
+        "bian",
+        "liao"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=coordination"
+  },
+  {
+    "id": "colloquial-08",
+    "category": "colloquial",
+    "family": "family-colloquial-coordination",
+    "split": "dev",
+    "raw_input": "nikanzheanpai",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "你看着安排"
+    ],
+    "accepted_readings": {
+      "你看着安排": [
+        "ni",
+        "kan",
+        "zhe",
+        "an",
+        "pai"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=coordination"
+  },
+  {
+    "id": "colloquial-09",
+    "category": "colloquial",
+    "family": "family-colloquial-offer-action",
+    "split": "dev",
+    "raw_input": "wogeinifaxiaoxi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我给你发消息"
+    ],
+    "accepted_readings": {
+      "我给你发消息": [
+        "wo",
+        "gei",
+        "ni",
+        "fa",
+        "xiao",
+        "xi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=offer-action"
+  },
+  {
+    "id": "colloquial-10",
+    "category": "colloquial",
+    "family": "family-colloquial-defer-and-resume",
+    "split": "dev",
+    "raw_input": "xianchifanzaishuo",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "先吃饭再说"
+    ],
+    "accepted_readings": {
+      "先吃饭再说": [
+        "xian",
+        "chi",
+        "fan",
+        "zai",
+        "shuo"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=colloquial；表达族=defer-and-resume"
+  },
+  {
+    "id": "daily_short-01",
+    "category": "daily_short",
+    "family": "family-daily_short-routine-personal-update",
+    "split": "dev",
+    "raw_input": "wojintianhenmang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我今天很忙"
+    ],
+    "accepted_readings": {
+      "我今天很忙": [
+        "wo",
+        "jin",
+        "tian",
+        "hen",
+        "mang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=routine-personal-update"
+  },
+  {
+    "id": "daily_short-02",
+    "category": "daily_short",
+    "family": "family-daily_short-home-and-safety",
+    "split": "dev",
+    "raw_input": "tayijinghuijiale",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "他已经回家了"
+    ],
+    "accepted_readings": {
+      "他已经回家了": [
+        "ta",
+        "yi",
+        "jing",
+        "hui",
+        "jia",
+        "le"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=home-and-safety"
+  },
+  {
+    "id": "daily_short-03",
+    "category": "daily_short",
+    "family": "family-daily_short-sequencing",
+    "split": "dev",
+    "raw_input": "woxianquxishou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我先去洗手"
+    ],
+    "accepted_readings": {
+      "我先去洗手": [
+        "wo",
+        "xian",
+        "qu",
+        "xi",
+        "shou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=sequencing"
+  },
+  {
+    "id": "daily_short-04",
+    "category": "daily_short",
+    "family": "family-daily_short-sequencing",
+    "split": "dev",
+    "raw_input": "dengyixiazaishuo",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "等一下再说"
+    ],
+    "accepted_readings": {
+      "等一下再说": [
+        "deng",
+        "yi",
+        "xia",
+        "zai",
+        "shuo"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=sequencing"
+  },
+  {
+    "id": "daily_short-05",
+    "category": "daily_short",
+    "family": "family-daily_short-daily-reminder",
+    "split": "dev",
+    "raw_input": "jintianzaodianxiuxi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "今天早点休息"
+    ],
+    "accepted_readings": {
+      "今天早点休息": [
+        "jin",
+        "tian",
+        "zao",
+        "dian",
+        "xiu",
+        "xi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=daily-reminder"
+  },
+  {
+    "id": "daily_short-06",
+    "category": "daily_short",
+    "family": "family-daily_short-daily-reminder",
+    "split": "dev",
+    "raw_input": "jidedaishangyaoshi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "记得带上钥匙"
+    ],
+    "accepted_readings": {
+      "记得带上钥匙": [
+        "ji",
+        "de",
+        "dai",
+        "shang",
+        "yao",
+        "shi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=daily-reminder"
+  },
+  {
+    "id": "daily_short-07",
+    "category": "daily_short",
+    "family": "family-daily_short-coordination",
+    "split": "dev",
+    "raw_input": "womenmingtianjianmian",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我们明天见面"
+    ],
+    "accepted_readings": {
+      "我们明天见面": [
+        "wo",
+        "men",
+        "ming",
+        "tian",
+        "jian",
+        "mian"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=coordination"
+  },
+  {
+    "id": "daily_short-08",
+    "category": "daily_short",
+    "family": "family-daily_short-coordination",
+    "split": "dev",
+    "raw_input": "zhegekeyiyongma",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "这个可以用吗"
+    ],
+    "accepted_readings": {
+      "这个可以用吗": [
+        "zhe",
+        "ge",
+        "ke",
+        "yi",
+        "yong",
+        "ma"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=coordination"
+  },
+  {
+    "id": "daily_short-09",
+    "category": "daily_short",
+    "family": "family-daily_short-routine-personal-update",
+    "split": "dev",
+    "raw_input": "woganggangkandaoni",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我刚刚看到你"
+    ],
+    "accepted_readings": {
+      "我刚刚看到你": [
+        "wo",
+        "gang",
+        "gang",
+        "kan",
+        "dao",
+        "ni"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=routine-personal-update"
+  },
+  {
+    "id": "daily_short-10",
+    "category": "daily_short",
+    "family": "family-daily_short-home-and-safety",
+    "split": "dev",
+    "raw_input": "lushangzhuyianquan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "路上注意安全"
+    ],
+    "accepted_readings": {
+      "路上注意安全": [
+        "lu",
+        "shang",
+        "zhu",
+        "yi",
+        "an",
+        "quan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=daily_short；表达族=home-and-safety"
+  },
+  {
+    "id": "idiom-01",
+    "category": "idiom",
+    "family": "family-idiom-planning-and-execution",
+    "split": "dev",
+    "raw_input": "xiongyouchengzhu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "胸有成竹"
+    ],
+    "accepted_readings": {
+      "胸有成竹": [
+        "xiong",
+        "you",
+        "cheng",
+        "zhu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=planning-and-execution"
+  },
+  {
+    "id": "idiom-02",
+    "category": "idiom",
+    "family": "family-idiom-planning-and-execution",
+    "split": "dev",
+    "raw_input": "hualongdianjing",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "画龙点睛"
+    ],
+    "accepted_readings": {
+      "画龙点睛": [
+        "hua",
+        "long",
+        "dian",
+        "jing"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=planning-and-execution"
+  },
+  {
+    "id": "idiom-03",
+    "category": "idiom",
+    "family": "family-idiom-rigid-parables",
+    "split": "dev",
+    "raw_input": "shouzhudaitu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "守株待兔"
+    ],
+    "accepted_readings": {
+      "守株待兔": [
+        "shou",
+        "zhu",
+        "dai",
+        "tu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=rigid-parables"
+  },
+  {
+    "id": "idiom-04",
+    "category": "idiom",
+    "family": "family-idiom-rigid-parables",
+    "split": "dev",
+    "raw_input": "kezhouqiujian",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "刻舟求剑"
+    ],
+    "accepted_readings": {
+      "刻舟求剑": [
+        "ke",
+        "zhou",
+        "qiu",
+        "jian"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=rigid-parables"
+  },
+  {
+    "id": "idiom-05",
+    "category": "idiom",
+    "family": "family-idiom-learning-and-correction",
+    "split": "dev",
+    "raw_input": "wangyangbulao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "亡羊补牢"
+    ],
+    "accepted_readings": {
+      "亡羊补牢": [
+        "wang",
+        "yang",
+        "bu",
+        "lao"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=learning-and-correction"
+  },
+  {
+    "id": "idiom-06",
+    "category": "idiom",
+    "family": "family-idiom-self-deception-and-worry",
+    "split": "dev",
+    "raw_input": "yanerdaoling",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "掩耳盗铃"
+    ],
+    "accepted_readings": {
+      "掩耳盗铃": [
+        "yan",
+        "er",
+        "dao",
+        "ling"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=self-deception-and-worry"
+  },
+  {
+    "id": "idiom-07",
+    "category": "idiom",
+    "family": "family-idiom-learning-and-correction",
+    "split": "dev",
+    "raw_input": "zhishangtanbing",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "纸上谈兵"
+    ],
+    "accepted_readings": {
+      "纸上谈兵": [
+        "zhi",
+        "shang",
+        "tan",
+        "bing"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=learning-and-correction"
+  },
+  {
+    "id": "idiom-08",
+    "category": "idiom",
+    "family": "family-idiom-limited-perspective",
+    "split": "dev",
+    "raw_input": "jingdizhiwa",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "井底之蛙"
+    ],
+    "accepted_readings": {
+      "井底之蛙": [
+        "jing",
+        "di",
+        "zhi",
+        "wa"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=limited-perspective"
+  },
+  {
+    "id": "idiom-09",
+    "category": "idiom",
+    "family": "family-idiom-limited-perspective",
+    "split": "dev",
+    "raw_input": "hujiahuwei",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "狐假虎威"
+    ],
+    "accepted_readings": {
+      "狐假虎威": [
+        "hu",
+        "jia",
+        "hu",
+        "wei"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=limited-perspective"
+  },
+  {
+    "id": "idiom-10",
+    "category": "idiom",
+    "family": "family-idiom-self-deception-and-worry",
+    "split": "dev",
+    "raw_input": "qirenyoutian",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "杞人忧天"
+    ],
+    "accepted_readings": {
+      "杞人忧天": [
+        "qi",
+        "ren",
+        "you",
+        "tian"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=idiom；表达族=self-deception-and-worry"
+  },
+  {
+    "id": "legal_novel_expression-01",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-把字句表达",
+    "split": "dev",
+    "raw_input": "bafuzawentichaichengxiaobuzhou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "把复杂问题拆成小步骤"
+    ],
+    "accepted_readings": {
+      "把复杂问题拆成小步骤": [
+        "ba",
+        "fu",
+        "za",
+        "wen",
+        "ti",
+        "chai",
+        "cheng",
+        "xiao",
+        "bu",
+        "zhou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=把字句表达"
+  },
+  {
+    "id": "legal_novel_expression-03",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-留有余地",
+    "split": "dev",
+    "raw_input": "geishenghuoliuyidianhuanchong",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "给生活留一点缓冲"
+    ],
+    "accepted_readings": {
+      "给生活留一点缓冲": [
+        "gei",
+        "sheng",
+        "huo",
+        "liu",
+        "yi",
+        "dian",
+        "huan",
+        "chong"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=留有余地"
+  },
+  {
+    "id": "legal_novel_expression-04",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-把字句表达",
+    "split": "dev",
+    "raw_input": "bashijianhuazaizhongyaodeshishang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "把时间花在重要的事上"
+    ],
+    "accepted_readings": {
+      "把时间花在重要的事上": [
+        "ba",
+        "shi",
+        "jian",
+        "hua",
+        "zai",
+        "zhong",
+        "yao",
+        "de",
+        "shi",
+        "shang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=把字句表达"
+  },
+  {
+    "id": "legal_novel_expression-07",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-把字句表达",
+    "split": "dev",
+    "raw_input": "bajingyanzhenglichengkefuyongdefangfa",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "把经验整理成可复用的方法"
+    ],
+    "accepted_readings": {
+      "把经验整理成可复用的方法": [
+        "ba",
+        "jing",
+        "yan",
+        "zheng",
+        "li",
+        "cheng",
+        "ke",
+        "fu",
+        "yong",
+        "de",
+        "fang",
+        "fa"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=把字句表达"
+  },
+  {
+    "id": "legal_novel_expression-08",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-变化中的稳定节奏",
+    "split": "dev",
+    "raw_input": "zaibianhuazhongzhaodaowendingjiezou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "在变化中找到稳定节奏"
+    ],
+    "accepted_readings": {
+      "在变化中找到稳定节奏": [
+        "zai",
+        "bian",
+        "hua",
+        "zhong",
+        "zhao",
+        "dao",
+        "wen",
+        "ding",
+        "jie",
+        "zou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=变化中的稳定节奏"
+  },
+  {
+    "id": "legal_novel_expression-09",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-把字句表达",
+    "split": "dev",
+    "raw_input": "bazhuyilihuangeidangxia",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "把注意力还给当下"
+    ],
+    "accepted_readings": {
+      "把注意力还给当下": [
+        "ba",
+        "zhu",
+        "yi",
+        "li",
+        "huan",
+        "gei",
+        "dang",
+        "xia"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=把字句表达"
+  },
+  {
+    "id": "legal_novel_expression-11",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-留有余地",
+    "split": "dev",
+    "raw_input": "geimeigejuedingliuchuyudi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "给每个决定留出余地"
+    ],
+    "accepted_readings": {
+      "给每个决定留出余地": [
+        "gei",
+        "mei",
+        "ge",
+        "jue",
+        "ding",
+        "liu",
+        "chu",
+        "yu",
+        "di"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=留有余地"
+  },
+  {
+    "id": "legal_novel_expression-13",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-把字句表达",
+    "split": "dev",
+    "raw_input": "balingsanxinxilianchengmailuo",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "把零散信息连成脉络"
+    ],
+    "accepted_readings": {
+      "把零散信息连成脉络": [
+        "ba",
+        "ling",
+        "san",
+        "xin",
+        "xi",
+        "lian",
+        "cheng",
+        "mai",
+        "luo"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=把字句表达"
+  },
+  {
+    "id": "legal_novel_expression-14",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-变化中的稳定节奏",
+    "split": "dev",
+    "raw_input": "manyidianyenengzoudegengyuan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "慢一点也能走得更远"
+    ],
+    "accepted_readings": {
+      "慢一点也能走得更远": [
+        "man",
+        "yi",
+        "dian",
+        "ye",
+        "neng",
+        "zou",
+        "de",
+        "geng",
+        "yuan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=变化中的稳定节奏"
+  },
+  {
+    "id": "legal_novel_expression-20",
+    "category": "legal_novel_expression",
+    "family": "family-legal_novel_expression-把字句表达",
+    "split": "dev",
+    "raw_input": "bameicichangshibianchengjingyan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "把每次尝试变成经验"
+    ],
+    "accepted_readings": {
+      "把每次尝试变成经验": [
+        "ba",
+        "mei",
+        "ci",
+        "chang",
+        "shi",
+        "bian",
+        "cheng",
+        "jing",
+        "yan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=legal_novel_expression；表达族=把字句表达"
+  },
+  {
+    "id": "professional_term-01",
+    "category": "professional_term",
+    "family": "family-professional_term-ai-and-language",
+    "split": "dev",
+    "raw_input": "shujukeshihua",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "数据可视化"
+    ],
+    "accepted_readings": {
+      "数据可视化": [
+        "shu",
+        "ju",
+        "ke",
+        "shi",
+        "hua"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=ai-and-language"
+  },
+  {
+    "id": "professional_term-02",
+    "category": "professional_term",
+    "family": "family-professional_term-software-systems",
+    "split": "dev",
+    "raw_input": "banbenkongzhixitong",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "版本控制系统"
+    ],
+    "accepted_readings": {
+      "版本控制系统": [
+        "ban",
+        "ben",
+        "kong",
+        "zhi",
+        "xi",
+        "tong"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=software-systems"
+  },
+  {
+    "id": "professional_term-03",
+    "category": "professional_term",
+    "family": "family-professional_term-ai-and-language",
+    "split": "dev",
+    "raw_input": "ziranyuyanchuli",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "自然语言处理"
+    ],
+    "accepted_readings": {
+      "自然语言处理": [
+        "zi",
+        "ran",
+        "yu",
+        "yan",
+        "chu",
+        "li"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=ai-and-language"
+  },
+  {
+    "id": "professional_term-04",
+    "category": "professional_term",
+    "family": "family-professional_term-data-and-modeling",
+    "split": "dev",
+    "raw_input": "fenbushishujuku",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "分布式数据库"
+    ],
+    "accepted_readings": {
+      "分布式数据库": [
+        "fen",
+        "bu",
+        "shi",
+        "shu",
+        "ju",
+        "ku"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=data-and-modeling"
+  },
+  {
+    "id": "professional_term-05",
+    "category": "professional_term",
+    "family": "family-professional_term-search-and-knowledge",
+    "split": "dev",
+    "raw_input": "xiangliangjiansuoyinqing",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "向量检索引擎"
+    ],
+    "accepted_readings": {
+      "向量检索引擎": [
+        "xiang",
+        "liang",
+        "jian",
+        "suo",
+        "yin",
+        "qing"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=search-and-knowledge"
+  },
+  {
+    "id": "professional_term-06",
+    "category": "professional_term",
+    "family": "family-professional_term-privacy-and-speech",
+    "split": "dev",
+    "raw_input": "yinsibaohujisuan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "隐私保护计算"
+    ],
+    "accepted_readings": {
+      "隐私保护计算": [
+        "yin",
+        "si",
+        "bao",
+        "hu",
+        "ji",
+        "suan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=privacy-and-speech"
+  },
+  {
+    "id": "professional_term-07",
+    "category": "professional_term",
+    "family": "family-professional_term-privacy-and-speech",
+    "split": "dev",
+    "raw_input": "shishiyuyinshibie",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "实时语音识别"
+    ],
+    "accepted_readings": {
+      "实时语音识别": [
+        "shi",
+        "shi",
+        "yu",
+        "yin",
+        "shi",
+        "bie"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=privacy-and-speech"
+  },
+  {
+    "id": "professional_term-08",
+    "category": "professional_term",
+    "family": "family-professional_term-software-systems",
+    "split": "dev",
+    "raw_input": "caozuoxitongneihe",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "操作系统内核"
+    ],
+    "accepted_readings": {
+      "操作系统内核": [
+        "cao",
+        "zuo",
+        "xi",
+        "tong",
+        "nei",
+        "he"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=software-systems"
+  },
+  {
+    "id": "professional_term-09",
+    "category": "professional_term",
+    "family": "family-professional_term-data-and-modeling",
+    "split": "dev",
+    "raw_input": "gailvtumoxing",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "概率图模型"
+    ],
+    "accepted_readings": {
+      "概率图模型": [
+        "gai",
+        "lv",
+        "tu",
+        "mo",
+        "xing"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=data-and-modeling"
+  },
+  {
+    "id": "professional_term-10",
+    "category": "professional_term",
+    "family": "family-professional_term-search-and-knowledge",
+    "split": "dev",
+    "raw_input": "zhishibiaoshixuexi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "知识表示学习"
+    ],
+    "accepted_readings": {
+      "知识表示学习": [
+        "zhi",
+        "shi",
+        "biao",
+        "shi",
+        "xue",
+        "xi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=professional_term；表达族=search-and-knowledge"
+  },
+  {
+    "id": "proper_name-01",
+    "category": "proper_name",
+    "family": "family-proper_name-natural-destination",
+    "split": "dev",
+    "raw_input": "hangzhouxihu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "杭州西湖"
+    ],
+    "accepted_readings": {
+      "杭州西湖": [
+        "hang",
+        "zhou",
+        "xi",
+        "hu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=natural-destination"
+  },
+  {
+    "id": "proper_name-02",
+    "category": "proper_name",
+    "family": "family-proper_name-designed-gardens",
+    "split": "dev",
+    "raw_input": "suzhouyuanlin",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "苏州园林"
+    ],
+    "accepted_readings": {
+      "苏州园林": [
+        "su",
+        "zhou",
+        "yuan",
+        "lin"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=designed-gardens"
+  },
+  {
+    "id": "proper_name-03",
+    "category": "proper_name",
+    "family": "family-proper_name-regional-landmarks",
+    "split": "dev",
+    "raw_input": "changjiangdaqiao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "长江大桥"
+    ],
+    "accepted_readings": {
+      "长江大桥": [
+        "chang",
+        "jiang",
+        "da",
+        "qiao"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=regional-landmarks"
+  },
+  {
+    "id": "proper_name-04",
+    "category": "proper_name",
+    "family": "family-proper_name-historical-sites",
+    "split": "dev",
+    "raw_input": "beijinggugong",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "北京故宫"
+    ],
+    "accepted_readings": {
+      "北京故宫": [
+        "bei",
+        "jing",
+        "gu",
+        "gong"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=historical-sites"
+  },
+  {
+    "id": "proper_name-05",
+    "category": "proper_name",
+    "family": "family-proper_name-historical-sites",
+    "split": "dev",
+    "raw_input": "qinshihuangling",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "秦始皇陵"
+    ],
+    "accepted_readings": {
+      "秦始皇陵": [
+        "qin",
+        "shi",
+        "huang",
+        "ling"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=historical-sites"
+  },
+  {
+    "id": "proper_name-06",
+    "category": "proper_name",
+    "family": "family-proper_name-cultural-site-singleton",
+    "split": "dev",
+    "raw_input": "dunhuangmogaoku",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "敦煌莫高窟"
+    ],
+    "accepted_readings": {
+      "敦煌莫高窟": [
+        "dun",
+        "huang",
+        "mo",
+        "gao",
+        "ku"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=cultural-site-singleton"
+  },
+  {
+    "id": "proper_name-07",
+    "category": "proper_name",
+    "family": "family-proper_name-designed-gardens",
+    "split": "dev",
+    "raw_input": "huangshanyingkesong",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "黄山迎客松"
+    ],
+    "accepted_readings": {
+      "黄山迎客松": [
+        "huang",
+        "shan",
+        "ying",
+        "ke",
+        "song"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=designed-gardens"
+  },
+  {
+    "id": "proper_name-08",
+    "category": "proper_name",
+    "family": "family-proper_name-regional-landmarks",
+    "split": "dev",
+    "raw_input": "qiantangjiangdachao",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "钱塘江大潮"
+    ],
+    "accepted_readings": {
+      "钱塘江大潮": [
+        "qian",
+        "tang",
+        "jiang",
+        "da",
+        "chao"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=regional-landmarks"
+  },
+  {
+    "id": "proper_name-09",
+    "category": "proper_name",
+    "family": "family-proper_name-natural-destination",
+    "split": "dev",
+    "raw_input": "zhangjiajieguojiasenlingongyuan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "张家界国家森林公园"
+    ],
+    "accepted_readings": {
+      "张家界国家森林公园": [
+        "zhang",
+        "jia",
+        "jie",
+        "guo",
+        "jia",
+        "sen",
+        "lin",
+        "gong",
+        "yuan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=natural-destination"
+  },
+  {
+    "id": "proper_name-10",
+    "category": "proper_name",
+    "family": "family-proper_name-person-name-singleton",
+    "split": "dev",
+    "raw_input": "zhoujielun",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "周杰伦"
+    ],
+    "accepted_readings": {
+      "周杰伦": [
+        "zhou",
+        "jie",
+        "lun"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=proper_name；表达族=person-name-singleton"
+  },
+  {
+    "id": "slang_idiom-01",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-proactive-action",
+    "split": "dev",
+    "raw_input": "shuoganjiugan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "说干就干"
+    ],
+    "accepted_readings": {
+      "说干就干": [
+        "shuo",
+        "gan",
+        "jiu",
+        "gan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=proactive-action"
+  },
+  {
+    "id": "slang_idiom-02",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-confidence",
+    "split": "dev",
+    "raw_input": "kaopudehen",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "靠谱得很"
+    ],
+    "accepted_readings": {
+      "靠谱得很": [
+        "kao",
+        "pu",
+        "de",
+        "hen"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=confidence"
+  },
+  {
+    "id": "slang_idiom-03",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-calm-state",
+    "split": "dev",
+    "raw_input": "wenwendangdang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "稳稳当当"
+    ],
+    "accepted_readings": {
+      "稳稳当当": [
+        "wen",
+        "wen",
+        "dang",
+        "dang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=calm-state"
+  },
+  {
+    "id": "slang_idiom-04",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-proactive-action",
+    "split": "dev",
+    "raw_input": "shuozoujiuzou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "说走就走"
+    ],
+    "accepted_readings": {
+      "说走就走": [
+        "shuo",
+        "zou",
+        "jiu",
+        "zou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=proactive-action"
+  },
+  {
+    "id": "slang_idiom-05",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-stance-or-ease",
+    "split": "dev",
+    "raw_input": "youyishuoyi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "有一说一"
+    ],
+    "accepted_readings": {
+      "有一说一": [
+        "you",
+        "yi",
+        "shuo",
+        "yi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=stance-or-ease"
+  },
+  {
+    "id": "slang_idiom-06",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-confidence",
+    "split": "dev",
+    "raw_input": "xinliyoudi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "心里有底"
+    ],
+    "accepted_readings": {
+      "心里有底": [
+        "xin",
+        "li",
+        "you",
+        "di"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=confidence"
+  },
+  {
+    "id": "slang_idiom-07",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-calm-state",
+    "split": "dev",
+    "raw_input": "buhuangbumang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "不慌不忙"
+    ],
+    "accepted_readings": {
+      "不慌不忙": [
+        "bu",
+        "huang",
+        "bu",
+        "mang"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=calm-state"
+  },
+  {
+    "id": "slang_idiom-08",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-stance-or-ease",
+    "split": "dev",
+    "raw_input": "qingqingsongsong",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "轻轻松松"
+    ],
+    "accepted_readings": {
+      "轻轻松松": [
+        "qing",
+        "qing",
+        "song",
+        "song"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=stance-or-ease"
+  },
+  {
+    "id": "slang_idiom-09",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-practical-perspective",
+    "split": "dev",
+    "raw_input": "geyougedeli",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "各有各的理"
+    ],
+    "accepted_readings": {
+      "各有各的理": [
+        "ge",
+        "you",
+        "ge",
+        "de",
+        "li"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=practical-perspective"
+  },
+  {
+    "id": "slang_idiom-10",
+    "category": "slang_idiom",
+    "family": "family-slang_idiom-proactive-action",
+    "split": "dev",
+    "raw_input": "gaichushoushijiuchushou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "该出手时就出手"
+    ],
+    "accepted_readings": {
+      "该出手时就出手": [
+        "gai",
+        "chu",
+        "shou",
+        "shi",
+        "jiu",
+        "chu",
+        "shou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "原创固定样本；类别=slang_idiom；表达族=proactive-action"
+  }
+]

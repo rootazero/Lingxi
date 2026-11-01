@@ -1,0 +1,68 @@
+{
+  "schema": "general-expression-evaluation-v1",
+  "baseline_revision": "32b5932bd21d8e8c3765de34cd2f7692bad288f5",
+  "prompt_sources": {
+    "apple/macos/Sources/CloudAI/CloudCodec.swift": "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec",
+    "apple/macos/Sources/AIProvider/AIProviderPrompt.swift": "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255"
+  },
+  "prompt_sha256": "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec",
+  "files": {
+    "dev.json": "351005f87836560a117a1f48384c6387fa1caffb0b18bc986ef268d26f13ec73",
+    "heldout.json": "ff3004c91d6e70f62d47315e25be97fa77dbdd6cb3da8c72358f20851c2e3507",
+    "negative.json": "e6fe622a331cd79a9a5ccb3693fa8ff60bbd2c26efba3b59aecc30c3d88f7bd5"
+  },
+  "categories": [
+    "daily_short",
+    "colloquial",
+    "slang_idiom",
+    "professional_term",
+    "proper_name",
+    "idiom",
+    "classical_fragment",
+    "legal_novel_expression"
+  ],
+  "minimum_per_category": 20,
+  "minimum_heldout": 80,
+  "minimum_negative": 40,
+  "stages": [
+    "proposal",
+    "decoded",
+    "proved",
+    "published",
+    "learned",
+    "reloaded"
+  ],
+  "result_record_fields": [
+    "case_id",
+    "repetition",
+    "provider",
+    "model",
+    "prompt_hash",
+    "stage",
+    "candidate_texts",
+    "reject_reason",
+    "elapsed_us"
+  ],
+  "live_regressions": [
+    {
+      "id": "live-regression-打个样",
+      "text": "打个样",
+      "counted_in_heldout": false
+    },
+    {
+      "id": "live-regression-玩归玩闹归闹",
+      "text": "玩归玩闹归闹",
+      "counted_in_heldout": false
+    }
+  ],
+  "baseline_quality_comparison": "blocked-no-authorized-production-quality-driver; defer real model baseline comparison to Task 9 against BASE",
+  "baseline_model_parameters": {
+    "status": "not-collected",
+    "reason": "blocked-no-authorized-production-quality-driver; defer real model baseline comparison to Task 9 against BASE",
+    "provider": null,
+    "model": null,
+    "temperature": null,
+    "max_tokens": null,
+    "repetitions": 0
+  }
+}

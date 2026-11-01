@@ -107,6 +107,15 @@ final class GeneralExpressionQualityTests: XCTestCase {
             .lowercased().split(separator: " ").map(String.init)
     }
 
+    private func selectVisibleCandidate(_ text: String, from harness: CloudL2HostHarness) -> Bool {
+        guard let frame = harness.panel.currentFrame,
+              let index = frame.candidates.firstIndex(where: { $0.text == text }),
+              let payload = harness.panel.visibleSnapshot?.payload(forAbsolute: frame.windowStart + UInt32(index)) else {
+            return false
+        }
+        return harness.controller.selectCandidate(payload: payload)
+    }
+
     func testSameTextPersonalCandidateAndAISupplementUseProductionDedup() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("expression-dedup-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -326,7 +335,10 @@ final class GeneralExpressionQualityTests: XCTestCase {
                     .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let proposals = (raw?["words"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
                 let projected = h.coordinator.l2Overlay?.candidates.map(\.text) ?? []
-                let published = h.panel.l2Supplements.map(\.text)
+                let l1Texts = h.panel.currentFrame?.candidates.map(\.text) ?? []
+                let published = (l1Texts + h.panel.l2Supplements.map(\.text)).reduce(into: [String]()) { result, text in
+                    if !result.contains(text) { result.append(text) }
+                }
                 var stages: [(String, [String])] = [("proposal", proposals),
                     ("decoded", decoded?.words.map(\.text) ?? []), ("proved", projected), ("published", published)]
                 // Ambiguity fixtures exercise first-choice replacement, not supplements.
@@ -336,12 +348,14 @@ final class GeneralExpressionQualityTests: XCTestCase {
                         h.panel.l2Supplements.first { $0.tokenID == view.tokenID }.map { [$0.text] }
                     } ?? [])
                 }
-                if let payload = h.panel.l2SelectionPayload(at: 0) {
-                    _ = h.controller.selectCandidate(payload: payload)
+                let selectedForLearning = negative == nil && sample.accepted_texts.contains {
+                    selectVisibleCandidate($0, from: h)
                 }
                 h.type(String(UnicodeScalar(27)) + sample.raw_input)
-                let immediate = h.panel.currentFrame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? []
-                stages.append(("learned", immediate))
+                let learned = selectedForLearning
+                    ? (h.panel.currentFrame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? [])
+                    : []
+                stages.append(("learned", learned))
                 try h.host.persist()
                 let config = HostConfig(dictPath: dict.path, learnDir: h.learningDirectory.path, pageSize: 45,
                     scheme: sample.scheme == "shuangpin_xiaohe" ? HostConfig.schemeXiaohe : HostConfig.schemeQuanpin)
@@ -349,12 +363,23 @@ final class GeneralExpressionQualityTests: XCTestCase {
                     emojiPath: dir.appendingPathComponent("none-emoji").path)
                 defer { reopened.destroy() }
                 let frame = try sample.raw_input.utf8.reduce(nil as FrameSnapshot?) { _, byte in try reopened.process(.char(byte, nowMs: 1)) }
-                stages.append(("reloaded", frame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? []))
+                let reloaded = frame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? []
+                stages.append(("reloaded", reloaded))
                 for (stage, texts) in stages {
+                    let rejectReason: String? = texts.isEmpty ? {
+                        switch stage {
+                        case "proposal": return "provider-returned-no-proposal"
+                        case "decoded": return "decoder-rejected-or-returned-no-word"
+                        case "proved": return "local-reading-proof-rejected"
+                        case "published": return "overlay-and-visible-l1-empty"
+                        case "learned": return selectedForLearning ? "selection-produced-no-personal-expression" : "selection-not-attempted"
+                        case "reloaded": return "reopen-produced-no-personal-expression"
+                        default: return "stage-produced-no-candidate"
+                        }
+                    }() : nil
                     observations.append(Observation(case_id: sample.id, repetition: repetition, provider: provider, model: model,
                         prompt_hash: prompt, stage: stage, candidate_texts: texts,
-                        reject_reason: texts.isEmpty ? "production-observed-empty" : nil,
-                        elapsed_us: (DispatchTime.now().uptimeNanoseconds - start) / 1000))
+                        reject_reason: rejectReason, elapsed_us: (DispatchTime.now().uptimeNanoseconds - start) / 1000))
                 }
                 } catch {
                     unavailable.append("\(sample.id):\(repetition):runner-error:\(error)")

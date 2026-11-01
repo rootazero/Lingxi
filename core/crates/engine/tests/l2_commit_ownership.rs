@@ -265,11 +265,19 @@ fn key_fingerprints_distinguish_raw_audit_from_canonical_key_binding() {
 fn exact_coverage_and_source_cannot_be_forged_by_provider_shape_validation() {
     let (e, log) = setup(b"nihao");
     let s = e.l2_registration_stamp();
-    let mut oov = candidate("好你", &s);
+    let mut oov = candidate("你号", &s);
     oov.proof_digest = oov.digest_for(&s);
     assert!(
         e.prove_l2_candidate(&oov, &s).is_ok(),
         "OOV text uses exact key coverage"
+    );
+
+    let mut wrong_oov = candidate("号你", &s);
+    wrong_oov.proof_digest = wrong_oov.digest_for(&s);
+    assert_eq!(
+        e.prove_l2_candidate(&wrong_oov, &s).err(),
+        Some(L2TokenError::Reading),
+        "unknown whole-word text cannot override known per-character readings"
     );
 
     let mut wrong_order = candidate("你好", &s);

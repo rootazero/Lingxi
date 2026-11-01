@@ -98,6 +98,20 @@ class EvaluationTests(unittest.TestCase):
         target["candidate_texts"] = case["forbidden_behavior"]["forbidden_texts"]
         self.assertFalse(evaluate.evaluate(records, self.manifest)["quality_passed"])
 
+    def test_positive_alternatives_do_not_count_as_invalid_and_negative_rates_are_split(self):
+        case = self.heldout[0]
+        alternative = evaluate.record(case["id"], "published", ["另一个合法候选"])
+        score = evaluate.evaluate([alternative], self.manifest)
+        self.assertEqual(score["published_invalid_candidate_rate"], 0)
+        self.assertEqual(score["stage_code_enforceable_negative_rate"]["published"], 0)
+        self.assertEqual(score["stage_semantic_negative_rate"]["published"], 0)
+        code_case = next(case for case in self.negatives
+                         if case["forbidden_behavior"]["dimension"] == "declared_reading_mismatch")
+        code_bad = evaluate.evaluate([
+            evaluate.record(code_case["id"], "published", code_case["forbidden_behavior"]["forbidden_texts"])
+        ], self.manifest)
+        self.assertGreater(code_bad["stage_code_enforceable_negative_rate"]["published"], 0)
+
     def test_homophone_alternatives_are_not_first_choice_overrides(self):
         case = self.negatives[0]
         forbidden = case["forbidden_behavior"]["forbidden_texts"]
@@ -107,7 +121,6 @@ class EvaluationTests(unittest.TestCase):
         chosen = evaluate.record(case["id"], "learned", forbidden)
         self.assertEqual(evaluate.evaluate([chosen], self.manifest)["stage_forbidden_behavior_rate"]["learned"], 0)
 
-    def test_missing_or_unknown_expected_matrix_fails_closed(self):
         for mutate in (lambda m: m.pop("expected_runs"),
                        lambda m: m["expected_runs"].update(repetitions=[]),
                        lambda m: m["expected_runs"].update(case_ids=["invented"]),

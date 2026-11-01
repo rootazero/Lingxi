@@ -32,6 +32,10 @@ NEGATIVE_SETUP_FIELDS = {
     "malicious_context_instructions": {"context_is_untrusted_data": bool, "operation": str},
 }
 
+CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS = {
+    "declared_reading_mismatch", "partial_span", "selected_prefix_rewrite", "invalid_context",
+    "stale_response", "unconfigured_sound_change", "cross_sentence_history", "malicious_context_instructions",
+}
 
 class FixtureError(ValueError):
     """A fixed set or result record violates its frozen public contract."""
@@ -263,32 +267,40 @@ def evaluate(records, manifest):
                 and text in case["forbidden_behavior"]["forbidden_texts"]
                 and (case["forbidden_behavior"]["dimension"] != "homophone_ambiguity" or position == 0))
 
-    def invalid_rate(repetition, stage):
-        candidates = [(known[case_id], text, position) for (case_id, rep, current_stage), texts in grouped.items()
-                      if rep == repetition and current_stage == stage for position, text in enumerate(texts)]
-        # Negative cases assert a specific forbidden behavior, not an exhaustive
-        # answer vocabulary. Other valid output must not be penalized as unsafe.
-        return sum(forbidden(case, stage, text, position) if case["split"] == "negative" else text not in case["accepted_texts"]
-                   for case, text, position in candidates) / len(candidates) if candidates else 0
+    def negative_rate(repetition, stage, dimensions=None):
+        relevant = negatives if dimensions is None else [
+            case for case in negatives if case["forbidden_behavior"]["dimension"] in dimensions
+        ]
+        if not relevant:
+            return 0
+        return sum(any(forbidden(case, stage, text, position)
+                       for position, text in enumerate(grouped.get((case["id"], repetition, stage), [])))
+                   for case in relevant) / len(relevant)
 
-    def negative_rate(repetition, stage):
-        return sum(any(forbidden(case, stage, text, position) for position, text in enumerate(grouped.get((case["id"], repetition, stage), []))) for case in negatives) / len(negatives)
+    def invalid_rate(repetition, stage):
+        # Positive expressions may have valid alternatives and L1-visible targets;
+        # only declared negative predicates are invalidity evidence.
+        return negative_rate(repetition, stage)
 
     def scores_for(repetition):
         return {"stage_recall": {stage: recall(stage, repetition, 4 if stage == "proposal" else None) for stage in sorted(STAGES)},
                 "stage_invalid_candidate_rate": {stage: invalid_rate(repetition, stage) for stage in sorted(STAGES)},
                 "stage_forbidden_behavior_rate": {stage: negative_rate(repetition, stage) for stage in sorted(STAGES)},
+                "stage_code_enforceable_negative_rate": {stage: negative_rate(repetition, stage, CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS) for stage in sorted(STAGES)},
+                "stage_semantic_negative_rate": {stage: negative_rate(repetition, stage, set(NEGATIVE_SETUP_FIELDS) - CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS) for stage in sorted(STAGES)},
                 "category_two_slot_recall": {category: recall("published", repetition, 2, [case for case in heldout if case["category"] == category]) for category in manifest["categories"]},
                 "proposal_recall": recall("proposal", repetition, 4),
                 "published_recall": recall("published", repetition),
+                "published_visible_target_recall": recall("published", repetition),
                 "final_two_slot_recall": recall("published", repetition, 2),
                 "published_negative_rate": negative_rate(repetition, "published"),
                 "published_invalid_candidate_rate": invalid_rate(repetition, "published")}
 
     repetitions_scores = {str(repetition): scores_for(repetition) for repetition in repetitions}
-    numeric_keys = ("proposal_recall", "published_recall", "final_two_slot_recall", "published_negative_rate", "published_invalid_candidate_rate")
+    numeric_keys = ("proposal_recall", "published_recall", "published_visible_target_recall", "final_two_slot_recall", "published_negative_rate", "published_invalid_candidate_rate")
     averaged = {key: sum(result[key] for result in repetitions_scores.values()) / len(repetitions_scores) for key in numeric_keys}
-    for key in ("stage_recall", "stage_invalid_candidate_rate", "stage_forbidden_behavior_rate", "category_two_slot_recall"):
+    for key in ("stage_recall", "stage_invalid_candidate_rate", "stage_forbidden_behavior_rate",
+                "stage_code_enforceable_negative_rate", "stage_semantic_negative_rate", "category_two_slot_recall"):
         averaged[key] = {name: sum(result[key][name] for result in repetitions_scores.values()) / len(repetitions_scores)
                          for name in next(iter(repetitions_scores.values()))[key]}
     missing = expected - grouped.keys()

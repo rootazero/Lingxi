@@ -74,9 +74,11 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             var now: UInt64 = 100
             let initial = try XCTUnwrap(host.process(.reset(nowMs: now)))
             var pending: (AIL2Request, AIRequestStamp)?
+            var providerRequests = 0
             let bridge = RustAIHostBridge(host: host, handleEpoch: 7, clock: { now })
             let port = TrackBProviderPort(rank: { _ in XCTFail("legacy rank") }, continuation: { _ in XCTFail("legacy continuation") },
-                cancel: { _ in }, revoke: { _ in }, invalidate: {}, l2: { pending = ($0, $1) })
+                cancel: { _ in }, revoke: { _ in }, invalidate: {},
+                l2: { providerRequests += 1; pending = ($0, $1) })
             let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 7, provider: port, timers: timers, clock: { now })
             let publisher = ExpressionPerformancePublisher()
             coordinator.publisher = publisher
@@ -99,6 +101,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             var validation: [Double] = []
             var maintenance: [Double] = []
             var missingRequests = 0
+            var missingRequestReasons: [String: Int] = [:]
             var rejectedDeliveries = 0
             var before = rusage()
             getrusage(RUSAGE_SELF, &before)
@@ -142,6 +145,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                     else if iteration >= warmups { validation.append(elapsed) }
                     publisher.overlays.removeAll(keepingCapacity: true)
                 } else {
+                    missingRequestReasons["provider-port-not-called", default: 0] += 1
                     missingRequests += 1
                 }
                 if scenario == "continuous_commits" {
@@ -166,8 +170,10 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             }
             var record: [String: Any] = ["scenario": scenario, "warmups": warmups, "host_key": distribution(key),
                 "offscreen_first_candidates": distribution(visible), "l2_validate_apply": distribution(validation),
-                "missing_l2_requests_including_warmups": missingRequests, "rejected_l2_deliveries": rejectedDeliveries,
+                "provider_requests": providerRequests, "missing_l2_requests_including_warmups": missingRequests,
+                "missing_l2_request_reasons": missingRequestReasons,
                 "lifecycle_rejected_events": coordinator.rejectedEvents,
+                "lifecycle_rejection_reason": coordinator.rejectedEvents == 0 ? NSNull() : "coordinator-exposes-count-only",
                 "cpu_seconds": cpu(after) - cpu(before), "process_lifetime_peak_rss_bytes": after.ru_maxrss,
                 "per_key_allocations": NSNull(), "allocation_limitation": "No cumulative allocation counter; RSS is not allocation count",
                 "scope": "release Rust FFI + Swift host + offscreen production panel; not foreground IMK latency"]

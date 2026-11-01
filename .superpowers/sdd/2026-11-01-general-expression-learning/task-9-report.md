@@ -6,12 +6,17 @@ Branch: `candidate-learning`
 Starting HEAD: `79a890b9adf1ae55f6900aa400d986d953cd44ec`
 Known frozen baseline: `32b5932`; initially integrated main: `89c6eac`; current main synchronized by merge commit `dd4c26c` to `3476391`.
 
-Task 9 remains incomplete. This attempt preserved the existing evidence and made only two bounded harness/documentation corrections:
+Task 9 remains incomplete. This report now includes the controller’s bounded fix wave while preserving the frozen corpus and thresholds. The replay harness records visible L1 plus L2 publication, selects only actually accepted non-negative candidates, and records stage-specific rejection reasons. The evaluator separates code-enforceable negative predicates from semantic/model negatives. Exact OOV validation rejects known-character reading mismatches while preserving unknown-character OOV. No configured-provider quality pass or release-quality pass is claimed.
 
-- `core/tools/experiments/general_expression/README.md` now uses the exact control method filter `GeneralExpressionL1ControlTests.testConfiguredOrdinaryL1Controls`, matching the already exact replay and configured-quality filters.
-- `core/tools/experiments/general_expression/evaluate.py` no longer has a trailing blank line that failed `git diff --check`.
+## Current fix-wave evidence
 
-No product behavior, frozen corpus, thresholds, evaluator quality semantics, or failure evidence was changed. No broad Swift suite or full quality matrix was rerun.
+- Python evaluator suite passed 14/14 and `python3 -m py_compile evaluate.py` passed.
+- Rust focused suites passed: engine `l2_commit_ownership` 24/24; AI `l2_provider_contract` 16/16; sentence candidates 6/6.
+- Authorized `GeneralExpressionQualityTests.testFrozenReplay` passed with 0 failures in 83.516 seconds. `/tmp/lingxi-task9/replay-fix.jsonl` contains 3,600 complete rows, 600 per stage. Reject reasons are: 558 `selection-not-attempted`, 558 `reopen-produced-no-personal-expression`, 126 local-reading-proof rejections, 60 decoder rejections, and 12 empty publication stages; learned and reloaded each have 42 nonempty rows.
+- `/tmp/lingxi-task9/replay-fix-score.json` is complete but fails the quality gate: visible-target recall is 1.0, two-slot recall is 0.075 because visible L1 distractors precede the target, aggregate published forbidden behavior is 0.2, code-enforceable published negatives are 0.125, and semantic published negatives are 0.5. This is synthetic integration evidence only.
+- After rebuilding the current candidate FFI archive with `/tmp/lingxi-cargo-dual-wrap.sh cargo build -p ffi --release --locked --offline --target-dir target`, the authorized replay was rerun as `/tmp/lingxi-task9/replay-fix-current.jsonl`. It passed with 0 failures and produced 3,600 rows. The current-head score is complete but still fails: visible-target recall 1.0, two-slot recall 0.075, published forbidden behavior 0.1, code-enforceable published negatives 0.0, and semantic published negatives 0.5. This remains synthetic integration evidence, not a quality pass.
+- The focused performance run now records provider request counts and `provider-port-not-called` for missing requests, and explicitly records that the production coordinator exposes rejection counts without rejection reasons. It still fails: `full_homophone_bucket` and `maintenance` each miss 1,100 requests, `continuous_commits` misses 1, and each scenario records one lifecycle rejection. Artifacts: `/tmp/lingxi-task9/perf-fix.json` and `/tmp/lingxi-task9/perf-fix.log`.
+
 
 ## Passed checks
 

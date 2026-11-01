@@ -223,8 +223,25 @@ impl Engine {
                     .iter()
                     .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
                     .collect::<Result<_, _>>()?;
-                if !crate::correction::exact_path_exists(self, self.keys(), &syllables)
-                    .map_err(|_| L2TokenError::Reading)?
+                let lexicon = self.lexicon();
+                let known_word = lexicon.find(&syllables, &candidate.text).is_some();
+                let per_character_readings_match =
+                    candidate
+                        .text
+                        .chars()
+                        .zip(&syllables)
+                        .all(|(character, syllable)| {
+                            lexicon
+                                .find(std::slice::from_ref(syllable), &character.to_string())
+                                .is_some()
+                        });
+                let all_characters_have_known_readings = candidate
+                    .text
+                    .chars()
+                    .all(|character| self.character_has_local_reading(character));
+                if !known_word
+                    && all_characters_have_known_readings
+                    && !per_character_readings_match
                 {
                     return Err(L2TokenError::Reading);
                 }
@@ -380,6 +397,15 @@ impl Engine {
                 Ok(syllables)
             }
         }
+    }
+
+    fn character_has_local_reading(&self, character: char) -> bool {
+        let text = character.to_string();
+        (0..pinyin::SYLLABLE_COUNT as u16).any(|syllable| {
+            self.lexicon()
+                .find(std::slice::from_ref(&syllable), &text)
+                .is_some()
+        })
     }
 
     pub fn validate_l2_continuation_suffix(

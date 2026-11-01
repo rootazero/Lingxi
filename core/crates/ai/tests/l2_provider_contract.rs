@@ -429,13 +429,13 @@ fn exact_coverage_accepts_oov_text_without_making_registration_selectable() {
     // Both Han candidates cover the complete current pinyin. The local lexicon
     // must not decide which one exists: L2 fills that gap.
     let out = validate(
-        &response(vec![word("好你", "ni hao"), word("拟好", "ni hao")]),
+        &response(vec![word("你号", "ni hao"), word("拟好", "ni hao")]),
         &e,
         &s,
     );
     let (candidates, registration) = out.registration_input();
     assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].text, "好你");
+    assert_eq!(candidates[0].text, "你号");
     assert_eq!(candidates[1].text, "拟好");
     let ids = e.register_l2_candidates(candidates, &registration).unwrap();
     assert!(

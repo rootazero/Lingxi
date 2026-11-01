@@ -185,6 +185,15 @@ struct VoiceHostWiringTests {
         pipeline.handleInputMethodModifierFlags(0)
         #expect(host.currentTake == nil)
 
+        #expect(!pipeline.handleInputMethodEscape())
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake != nil)
+        #expect(pipeline.handleInputMethodEscape())
+        #expect(host.currentTake == nil)
+        #expect(host.state == .cancelled)
+        pipeline.handleInputMethodModifierFlags(0)
+        #expect(host.state == .cancelled)
+
         driver.canInstall = true
         pipeline.retryHotkey()
         #expect(monitor.status == .running)

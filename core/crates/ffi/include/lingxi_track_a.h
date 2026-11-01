@@ -1290,6 +1290,25 @@ extern "C" {
 #endif // __cplusplus
 
 /**
+ * Acknowledge the most recent canonical Engine output; no host text crosses this boundary.
+ * # Safety
+ * `host` must be null or a live keyboard handle, serialized with other calls.
+ */
+LxStatus lx_host_observe_expression_output(struct lx_host *host,
+                                           uint64_t receipt_id,
+                                           uint64_t expected_generation,
+                                           uint64_t field_scope,
+                                           uint64_t now_ms,
+                                           uint32_t verified);
+
+/**
+ * Clear ephemeral output facts, including any delayed acknowledgement.
+ * # Safety
+ * `host` follows the same lifetime and serialization contract as process.
+ */
+LxStatus lx_host_clear_expression_memory(struct lx_host *host);
+
+/**
  * `lx_host_select_l2_candidate`：选择一枚已发布 L2 token 并上屏（普通候选提交，
  * 不要求 L3 原子替换回执，不伪造 receipt）。
  *

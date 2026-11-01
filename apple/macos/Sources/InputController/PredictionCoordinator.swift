@@ -381,6 +381,15 @@ public final class TrackBCoordinator {
         }
     }
 
+    /// Empty Space/Enter and native edits only close the existing semantic segment.
+    func closeSemanticSegment() { userHistoryContext.closeSegment() }
+
+    /// Direct host output has no Rust canonical fact; reuse the existing own-output metadata route.
+    func committedSemanticBoundary(frameGeneration: UInt64, receipt: OwnCommitReceipt?) {
+        committed(frameGeneration: frameGeneration, receipt: receipt)
+        userHistoryContext.closeSegment()
+    }
+
     /// 宿主上屏回执：回读核实成功 → Success + proof；否则 Unknown + nil（fail-closed）。
     public func committed(frameGeneration: UInt64, receipt: OwnCommitReceipt?) {
         committed(frameGeneration: frameGeneration, outcome: receipt == nil ? .unknown : .success, receipt: receipt)
@@ -398,7 +407,7 @@ public final class TrackBCoordinator {
         let id = advance(frameGeneration: frameGeneration)
         let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
-        os_log(.error, log: logger, "[COORD-COMMIT] outcome=%{public}@ receipt=%{public}@ proof=%{public}@ cloudSecure=%{public}d", String(describing: outcome), String(describing: receipt), String(describing: proof), cloudSecure)
+        os_log(.error, log: logger, "[COORD-COMMIT] verified=%{public}d cloudSecure=%{public}d", proof != nil, cloudSecure)
 
         // 只有成功提交且有 proof 时才更新 cloudOwnCommitVerified；失败时保留上一次成功的 proof。
         if outcome == .success, proof != nil, !cloudSecure {

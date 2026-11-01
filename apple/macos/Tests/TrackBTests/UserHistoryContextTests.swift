@@ -14,7 +14,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testConsecutiveCommitsMergeIntoOneOpenSegment() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "你好", now: 1)
         append(&history, "世界", now: 2)
         append(&history, "朋友", now: 3)
@@ -27,7 +27,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testSentenceEndClosesSegmentAndNextCommitStartsNewOne() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "今天天气不错", now: 1)
         append(&history, "。", now: 2)
         append(&history, "我们去公园", now: 3)
@@ -38,7 +38,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testASCIIQuestionAndEnterAlsoCloseSegment() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "are you ready", now: 1)
         append(&history, "?", now: 2)
         append(&history, "ok", now: 3)
@@ -48,8 +48,28 @@ final class UserHistoryContextTests: XCTestCase {
         XCTAssertEqual(history.segmentTexts, ["are you ready?", "ok\n", "next"])
     }
 
+    func testPlainPunctuationAndWhitespaceCloseVerifiedSemanticSegment() {
+        for boundary in [",", "，", " ", "\n"] {
+            var history = UserHistoryContext(persist: false)
+            append(&history, "你好", now: 1)
+            append(&history, boundary, now: 2)
+            append(&history, "世界", now: 3)
+            XCTAssertEqual(history.segmentTexts, ["你好" + boundary, "世界"])
+        }
+    }
+
+    func testNativeBoundaryClosesWithoutFabricatingTextOrReceipt() {
+        var history = UserHistoryContext(persist: false)
+        append(&history, "你好", now: 1)
+        history.closeSegment()
+        history.closeSegment()
+        XCTAssertEqual(history.segmentTexts, ["你好"])
+        append(&history, "世界", now: 2)
+        XCTAssertEqual(history.segmentTexts, ["你好", "世界"])
+    }
+
     func testDuplicateReceiptIsIgnoredEvenAfterAnotherCommit() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         let first = receipt("你好", location: 10)
         history.append(text: first.text, receipt: first, now: 1)
         append(&history, "世界", now: 2)
@@ -59,7 +79,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testUnverifiedOrMismatchedReceiptIsIgnored() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         history.append(text: "偷偷", receipt: nil, now: 1)
         history.append(text: "偷偷", receipt: receipt("别的"), now: 2)
         history.append(text: "", receipt: receipt(""), now: 3)
@@ -68,7 +88,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testSingleSegmentOverByteCapIsDiscardedWholeWithoutTruncation() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         let tooLong = String(repeating: "字", count: UserHistoryContext.maxSegmentBytes / 3 + 1)
         append(&history, tooLong, now: 1)
         XCTAssertTrue(history.isEmpty, "单段超 1024 bytes 必须整段丢弃")
@@ -79,7 +99,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testTotalByteCapEvictsOldestCompleteSegmentOnly() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         let chunk = String(repeating: "文", count: 133) + "。" // 402 bytes，句末关闭
         append(&history, chunk, now: 1)
         append(&history, chunk, now: 2)
@@ -91,7 +111,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testSegmentCountCapKeepsNewestSixteenSegments() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         for index in 1...17 {
             append(&history, "a\(index).", now: UInt64(index))
         }
@@ -102,7 +122,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testTTLExpiresOldSegmentsAndClosesOpenSegment() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "旧句子。", now: 1_000)
         append(&history, "新句子", now: 301_000)
 
@@ -112,7 +132,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testAppendAfterTTLStartsNewOpenSegment() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "未完成", now: 1_000)
         append(&history, "后续", now: 301_000)
 
@@ -120,7 +140,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testSensitiveHistoryIsFilteredFromContextRecord() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "Bearer sk-abc。", now: 1)
         append(&history, "明天开会", now: 2)
 
@@ -129,7 +149,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testClearDropsEverything() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         append(&history, "保留", now: 1)
         XCTAssertFalse(history.isEmpty)
 
@@ -142,7 +162,7 @@ final class UserHistoryContextTests: XCTestCase {
     }
 
     func testRecordIsChronologicalAndBounded() {
-        var history = UserHistoryContext()
+        var history = UserHistoryContext(persist: false)
         for index in 1...20 {
             append(&history, "段\(index)。", now: UInt64(index))
         }

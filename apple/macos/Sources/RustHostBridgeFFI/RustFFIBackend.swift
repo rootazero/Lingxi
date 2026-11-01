@@ -204,6 +204,18 @@ public final class RustFFIBackend: HostBackend {
         guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
     }
 
+    public func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_observe_expression_output(handle, receiptID, generation, fieldScope, nowMs, verified ? 1 : 0))
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+    }
+
+    public func clearExpressionMemory() throws {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_clear_expression_memory(handle))
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+    }
+
     public func statistics() throws -> StatisticsSnapshot {
         guard let handle else { throw Self.destroyed() }
         let zeroLevel = LxVocabularyLevel(level: (0, 0), total: 0, seen: 0, familiar: 0, committed: 0)

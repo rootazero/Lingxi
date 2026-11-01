@@ -3,9 +3,7 @@
 use dict::WordId;
 
 use crate::candidates::sentence::{Part, Sentence};
-use crate::constants::{
-    EXPRESSION_MAX_BYTES, EXPRESSION_MAX_CHARS, EXPRESSION_MIN_CHARS, USER_WORD_MAX_CHARS,
-};
+use crate::constants::{EXPRESSION_MAX_BYTES, EXPRESSION_MAX_CHARS, USER_WORD_MAX_CHARS};
 use crate::learner::{CommittedSegment, ConfirmedExpression, JoinedWord, SegmentSource};
 use crate::lexicon::{Lexicon, is_user};
 use crate::types::{Candidate, CandidateKind, TextRef};
@@ -128,7 +126,7 @@ pub(crate) fn confirmed_expression(segments: &[CommittedSegment]) -> Option<Conf
         .map(|s| s.text.chars().count())
         .sum::<usize>();
     let bytes = segments.iter().map(|s| s.text.len()).sum::<usize>();
-    if !(EXPRESSION_MIN_CHARS..=EXPRESSION_MAX_CHARS).contains(&chars)
+    if !(1..=EXPRESSION_MAX_CHARS).contains(&chars)
         || bytes > EXPRESSION_MAX_BYTES
         || segments.iter().any(|s| {
             !matches!(

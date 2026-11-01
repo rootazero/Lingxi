@@ -3,6 +3,52 @@ use crate::ai_host;
 use crate::host::ffi_guard;
 use crate::{LxBytes, LxFrame, LxHost, LxStatus};
 
+/// Acknowledge the most recent canonical Engine output; no host text crosses this boundary.
+/// # Safety
+/// `host` must be null or a live keyboard handle, serialized with other calls.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_observe_expression_output(
+    host: *mut LxHost,
+    receipt_id: u64,
+    expected_generation: u64,
+    field_scope: u64,
+    now_ms: u64,
+    verified: u32,
+) -> LxStatus {
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || unsafe {
+            crate::host::observe_expression_output_impl(
+                host,
+                receipt_id,
+                expected_generation,
+                field_scope,
+                now_ms,
+                verified,
+            )
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Clear ephemeral output facts, including any delayed acknowledgement.
+/// # Safety
+/// `host` follows the same lifetime and serialization contract as process.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_clear_expression_memory(host: *mut LxHost) -> LxStatus {
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || unsafe { crate::host::clear_expression_memory_impl(host) },
+        LxStatus::Internal,
+    )
+}
+
 /// 本地身份戳，size 120 / align 8；不是 LE payload。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -16,6 +16,7 @@ pub mod engine;
 pub mod english;
 pub mod error;
 pub mod explain;
+mod expression_memory;
 pub mod l2_token;
 pub mod lattice;
 pub mod learner;

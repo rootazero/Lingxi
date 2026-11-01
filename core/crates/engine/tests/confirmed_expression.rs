@@ -261,7 +261,7 @@ fn expression_length_boundaries_use_real_engine_and_preserve_word_events() {
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].segments.len(), length);
         assert_eq!(frame.commit.as_deref(), Some(text.as_str()));
-        if (2..=16).contains(&length) {
+        if (1..=16).contains(&length) {
             assert_expression(&frame, &log, &text, &vec!["a"; length].join(" "));
         } else {
             assert!(commits[0].confirmed.is_none());

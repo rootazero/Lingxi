@@ -58,6 +58,9 @@ struct UserHistoryContext: Equatable {
     private var nextSegmentID: UInt64 = 1
     /// 最后一段是否仍可继续并入（尚未遇到句末）。
     private var openSegment = false
+    private let persists: Bool
+
+    init(persist: Bool = true) { self.persists = persist }
 
     var isEmpty: Bool { stored.isEmpty }
     var segmentCount: Int { stored.count }
@@ -128,6 +131,9 @@ struct UserHistoryContext: Equatable {
         openSegment = false
     }
 
+    /// A native editing boundary closes the segment without inventing a receipt or text.
+    mutating func closeSegment() { openSegment = false }
+
     /// 仅接受已核实（非空且与 receipt 文本一致）的上屏回执。
     /// `receipt == nil`、空文本、secure 路径（根本不产生 receipt）或超单段上限一律忽略。
     mutating func append(text: String, receipt: OwnCommitReceipt?, now: UInt64) {
@@ -163,7 +169,8 @@ struct UserHistoryContext: Equatable {
         }
         enforceBounds()
 
-        // 异步持久化到文件
+        // 异步持久化到文件；内存测试与非持久化调用方显式禁用。
+        guard persists else { return }
         UserHistoryPersistence.append(entry: UserHistoryPersistence.Entry(
             timestamp: Date().timeIntervalSince1970,
             text: text,
@@ -189,7 +196,8 @@ struct UserHistoryContext: Equatable {
     private mutating func closeIfSentenceEnded(in mergedText: String) {
         guard let last = mergedText.last else { return }
         let rawASCIIContext = String(mergedText.dropLast())
-        if SentenceBoundaryClassifier.classify(last, rawASCIIContext: rawASCIIContext) != nil {
+        if last.isWhitespace || last.unicodeScalars.allSatisfy({ CharacterSet.punctuationCharacters.contains($0) })
+            || SentenceBoundaryClassifier.classify(last, rawASCIIContext: rawASCIIContext) != nil {
             openSegment = false
         }
     }

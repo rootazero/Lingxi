@@ -66,6 +66,7 @@ pub struct Engine {
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
     adopted_snapshot: Option<LexiconSnapshot>,
     personal_expressions: std::cell::RefCell<personal_expressions::Registry>,
+    expression_memory: crate::expression_memory::ExpressionMemory,
 }
 
 /// 一条已登记的纠错：token 一次性，select 消费或失效后回收。
@@ -130,6 +131,7 @@ impl Engine {
             ai_commits: crate::l2_token::CommitRegistry::new(),
             adopted_snapshot: None,
             personal_expressions: Self::expression_registry(),
+            expression_memory: Default::default(),
         }
     }
 
@@ -138,6 +140,7 @@ impl Engine {
     /// Commit targets are cleared with AI registrations because their document anchor belongs to
     /// the replaced frame; the host must set a fresh target before requesting L2 preview again.
     pub fn reload_base(&mut self, base: Base) -> Frame {
+        self.clear_expression_memory();
         self.base = base;
         self.composition.clear();
         self.lattice = Lattice::new(Context::Start);
@@ -193,6 +196,7 @@ impl Engine {
         if self.config.scheme.same_behavior(&scheme) {
             return self.frame();
         }
+        self.clear_expression_memory();
         self.config.scheme = scheme;
         if !self.composition.is_empty() {
             self.advance_revision();
@@ -211,6 +215,7 @@ impl Engine {
         if self.config.jianpin_enabled == enabled {
             return self.frame();
         }
+        self.clear_expression_memory();
         self.config.jianpin_enabled = enabled;
         if !self.composition.is_empty() {
             self.advance_revision();
@@ -228,6 +233,7 @@ impl Engine {
         if self.config.fuzzy == fuzzy {
             return self.frame();
         }
+        self.clear_expression_memory();
         self.config.fuzzy = fuzzy;
         if !self.composition.is_empty() {
             self.advance_revision();
@@ -244,6 +250,7 @@ impl Engine {
         if self.config.max_candidates == max {
             return self.frame();
         }
+        self.clear_expression_memory();
         self.config.max_candidates = max;
         if !self.composition.is_empty() {
             self.advance_revision();
@@ -415,7 +422,38 @@ impl Engine {
         self.last_commit.as_ref()
     }
 
+    /// Confirm a host-verified output using only the canonical commit fact.
+    pub fn observe_expression_output(&mut self, receipt_id: u64, field_scope: u64, now_ms: u64) {
+        if self
+            .expression_memory
+            .observe(receipt_id, field_scope, now_ms)
+        {
+            self.advance_revision();
+        }
+    }
+
+    pub fn clear_expression_memory(&mut self) {
+        if self.expression_memory.clear() {
+            self.advance_revision();
+        }
+    }
+
+    pub fn advance_expression_time(&mut self, now_ms: u64) {
+        if self.expression_memory.advance(now_ms) {
+            self.advance_revision();
+        }
+    }
+
     pub fn handle(&mut self, event: KeyEvent) -> Frame {
+        if self.expression_memory.pending.is_some()
+            || matches!(
+                event,
+                KeyEvent::Backspace | KeyEvent::Escape | KeyEvent::Enter
+            )
+            || matches!(event, KeyEvent::Space) && self.composition.is_empty()
+        {
+            self.clear_expression_memory();
+        }
         let commit = match event {
             KeyEvent::Char(key) => {
                 self.push_key(key);
@@ -445,6 +483,7 @@ impl Engine {
     }
 
     pub fn reset(&mut self) {
+        self.clear_expression_memory();
         self.advance_revision();
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();

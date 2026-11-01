@@ -43,6 +43,7 @@ impl Engine {
     /// 挂上学习层（spec §7.5）。不挂时引擎行为与分期 3.5 逐字节相同。
     pub fn with_learner(mut self, learner: Box<dyn Learner>) -> Engine {
         // Replacement can change the dictionary even when the new numeric epoch matches.
+        self.clear_expression_memory();
         self.advance_revision();
         self.user_epoch = learner.user_words_epoch();
         self.learner = Some(learner);
@@ -53,6 +54,9 @@ impl Engine {
     /// 学习开关（默认开）。关时不调 `on_commit`、不推进 tick，用户词仍可查；宿主在密码框与安全
     /// 输入场景关闭，离开后恢复（spec §7.5 宿主契约）。
     pub fn set_learning(&mut self, enabled: bool) {
+        if !enabled {
+            self.clear_expression_memory();
+        }
         self.learning = enabled;
     }
 
@@ -136,6 +140,7 @@ impl Engine {
         }
         // 维护窗口顺带回收已失效的纠错登记项（只推进 revision 的那条路径）。
         self.reclaim_corrections();
+        self.clear_expression_memory();
         self.last_commit = None;
         let Some(learner) = self.learner.as_mut() else {
             // 没有 learner 也要重放：`last_commit` 已清，词图里的旧前文必须一起丢掉。
@@ -178,6 +183,10 @@ impl Engine {
         let confirmed = (allow_learning && self.learning)
             .then(|| confirmed_expression(&segments))
             .flatten();
+        if confirmed.is_none() {
+            self.clear_expression_memory();
+        }
+        self.expression_memory.pending = confirmed.clone();
         let context = self.last_commit.as_ref().map(|w| w.text.clone());
         self.composition.clear();
         self.last_commit = last;

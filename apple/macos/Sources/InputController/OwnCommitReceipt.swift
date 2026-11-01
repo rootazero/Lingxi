@@ -62,11 +62,9 @@ public struct OwnCommitReceipt: Equatable, Sendable {
         let selectedRange = client.selectedRange()
         os_log(.error, log: logger, "[RECEIPT] capture: text.count=%{public}d selectedRange=%{public}@", text.utf16.count, NSStringFromRange(selectedRange))
         let result = verify(text: text, postInsertSelection: selectedRange) { range in
-            let substring = client.attributedSubstring(from: range)?.string
-            os_log(.error, log: logger, "[RECEIPT] readback range=%{public}@ result=%{public}@", NSStringFromRange(range), substring ?? "<nil>")
-            return substring
+            client.attributedSubstring(from: range)?.string
         }
-        os_log(.error, log: logger, "[RECEIPT] verify result: %{public}@", String(describing: result))
+        os_log(.error, log: logger, "[RECEIPT] verified=%{public}d", result != nil)
         return result
     }
 }

@@ -5,7 +5,7 @@ use super::Engine;
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::{Part, Sentence};
 use crate::commit::LastWord;
-use crate::constants::EXPRESSION_MAX_CHARS;
+use crate::constants::{EXPRESSION_MAX_CHARS, EXPRESSION_RESULTS_PER_KEY};
 use crate::dag::{SpellingStats, paths_from};
 use crate::learner::{CommittedSegment, PersonalExpression, SENTENCE_START, SegmentSource};
 use crate::lexicon::{is_user, user_index};
@@ -112,7 +112,11 @@ impl Engine {
                 continue;
             }
             let key = path.specs.iter().map(|spec| spec.lo).collect::<Vec<_>>();
-            for expression in learner.personal_expressions(&key) {
+            for expression in learner
+                .personal_expressions(&key)
+                .into_iter()
+                .chain(self.expression_memory.matching(&key))
+            {
                 if candidates.iter().any(|candidate| {
                     let TextRef::Static { word_id } = candidate.text else {
                         return false;
@@ -129,7 +133,9 @@ impl Engine {
                     continue;
                 }
                 if let Some(existing) = recalled.iter_mut().find(|row| {
-                    row.expression == expression && usize::from(row.span) == path.key_end()
+                    row.expression.text == expression.text
+                        && row.expression.syllables == expression.syllables
+                        && usize::from(row.span) == path.key_end()
                 }) {
                     existing.exact = true;
                     continue;
@@ -224,7 +230,15 @@ impl Engine {
                 .then(a.expression.syllables.cmp(&b.expression.syllables))
         });
         let mut seen = std::collections::HashSet::new();
-        recalled.retain(|row| seen.insert(row.expression.text.clone()));
+        let mut counts = std::collections::HashMap::<Vec<u16>, usize>::new();
+        recalled.retain(|row| {
+            let count = counts.entry(row.expression.syllables.clone()).or_default();
+            if *count >= EXPRESSION_RESULTS_PER_KEY || !seen.insert(row.expression.text.clone()) {
+                return false;
+            }
+            *count += 1;
+            true
+        });
         let mut priority = Vec::new();
         for row in recalled {
             // Replace a mechanical sentence with the proven current reading, never a real word owner.

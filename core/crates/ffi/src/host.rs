@@ -223,6 +223,7 @@ pub(crate) struct LxHostInner {
     projection_scratch: Vec<u8>,
     /// 宿主注入的最近事件时间（`now_ms`），仅用于投影超时判定。
     last_event_ms: u64,
+    expression_output_generation: Option<u64>,
     /// 导航 epoch：任何导航（即使没有改变高亮）都递增，冻结迟到的 apply。
     navigation_epoch: u64,
     /// 风险维度测量状态。生产恒为 `Unmeasured`（= 拒绝），只有测试构造的已验证
@@ -519,6 +520,12 @@ impl LxHostInner {
             self.highlight = self.window_start;
         }
 
+        if engine_frame.commit.is_some() {
+            self.expression_output_generation = engine_frame
+                .confirmed_expression
+                .as_ref()
+                .map(|_| self.generation);
+        }
         let mut frame = engine_frame.clone();
         if let Some(usage) = frame.usage.take()
             && self.statistics_day != 0
@@ -1122,6 +1129,7 @@ unsafe fn create_impl_with_domain(
         projection_stable_id_floor: 0,
         projection_scratch: Vec::new(),
         last_event_ms: 0,
+        expression_output_generation: None,
         navigation_epoch: 0,
         promotion_risk_runner_up: ai::RiskSignal::UNMEASURED,
         promotion_risk_habit: ai::RiskSignal::UNMEASURED,
@@ -1299,6 +1307,8 @@ unsafe fn process_impl(
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
     inner.last_event_ms = event_now_ms(&decoded);
+    inner.engine.advance_expression_time(inner.last_event_ms);
+    inner.expression_output_generation = None;
 
     match decoded {
         DecodedEvent::Reset { .. } => {
@@ -2452,6 +2462,53 @@ pub unsafe extern "C" fn lx_host_record_english_exposure(
     )
 }
 
+pub(crate) unsafe fn observe_expression_output_impl(
+    host: *mut LxHost,
+    receipt_id: u64,
+    expected_generation: u64,
+    field_scope: u64,
+    now_ms: u64,
+    verified: u32,
+) -> LxStatus {
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let pending = inner.expression_output_generation.take();
+    if verified != 1
+        || field_scope == 0
+        || receipt_id == 0
+        || pending != Some(expected_generation)
+        || inner.generation != expected_generation
+        || now_ms < inner.last_event_ms
+        || now_ms.saturating_sub(inner.last_event_ms) >= engine::constants::EXPRESSION_MEMORY_TTL_MS
+    {
+        inner.engine.clear_expression_memory();
+        inner.invalidate_candidates();
+        return if verified > 1 {
+            LxStatus::InvalidArgument
+        } else {
+            LxStatus::Ok
+        };
+    }
+    inner
+        .engine
+        .observe_expression_output(receipt_id, field_scope, now_ms);
+    inner.invalidate_candidates();
+    LxStatus::Ok
+}
+
+pub(crate) unsafe fn clear_expression_memory_impl(host: *mut LxHost) -> LxStatus {
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    inner.expression_output_generation = None;
+    inner.engine.clear_expression_memory();
+    inner.invalidate_candidates();
+    LxStatus::Ok
+}
+
 /// Record text inserted by a direct host commit path.
 ///
 /// # Safety
@@ -2625,9 +2682,9 @@ unsafe fn maintain_impl(host: *mut LxHost, now_ms: u64) -> Result<*const LxFrame
     if host.is_null() {
         return Err(LxStatus::InvalidArgument);
     }
-    // 记录契约参数：Track A 的维护不消费时间。
-    let _ = now_ms;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    inner.engine.advance_expression_time(now_ms);
+    inner.expression_output_generation = None;
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     #[cfg(test)]

@@ -332,6 +332,33 @@ fn l1_preview_is_read_only_and_confirmation_learns_exactly_once() {
 }
 
 #[test]
+fn atomic_sentence_receipt_returns_canonical_fact_without_selecting_internal_parts() {
+    let (mut e, log) = setup_with(b"nihao", &[("你", "ni"), ("好", "hao")]);
+    let p = default(&e);
+    assert_eq!(p.selected_text(), "你好");
+    let outcome = e.confirm_commit(p.clone(), receipt(&p, 1)).unwrap();
+    let event = outcome.learner_event.unwrap();
+    assert_eq!(event, log.commits()[0]);
+    let fact = event.confirmed.as_ref().unwrap();
+    assert_eq!(fact.text, "你好");
+    assert_eq!(
+        fact.syllables,
+        vec![
+            engine::syllable_id("ni").unwrap(),
+            engine::syllable_id("hao").unwrap()
+        ]
+    );
+    assert!(
+        event
+            .segments
+            .iter()
+            .all(|s| s.source == SegmentSource::Sentence && !s.selected)
+    );
+    assert!(e.confirm_commit(p.clone(), receipt(&p, 2)).is_err());
+    assert_eq!(log.commits().len(), 1);
+}
+
+#[test]
 fn usage_select_l2_candidate_is_same_event_and_no_leak() {
     let (mut engine, _) = setup(b"nihao");
     let (stamp, ids) = register(&mut engine, &["你好"]);

@@ -46,6 +46,10 @@ pub const USER_WORD_MAX_CHARS: usize = 8;
 pub const EXPRESSION_MIN_CHARS: usize = 2;
 pub const EXPRESSION_MAX_CHARS: usize = 16;
 pub const EXPRESSION_MAX_BYTES: usize = 64;
+pub const EXPRESSION_MEMORY_COMMITS: usize = 4;
+pub const EXPRESSION_RESULTS_PER_KEY: usize = 4;
+pub const EXPRESSION_MEMORY_SPANS: usize = 16;
+pub const EXPRESSION_MEMORY_TTL_MS: u64 = 300_000;
 
 /// 键盘纠错核验（云端 L2 纠错候选 spec §2.1/§2.3，Task 1）的容量与密度上限；不进 `TUNABLES`。
 /// 原/纠正键串的绝对上限；实际还受 `EngineConfig::max_keys` 更小值限制。

@@ -443,6 +443,7 @@ public final class InputController: IMKInputController {
     /// 使隐私开关在同一会话内立即生效。
     public func reloadConfigurationMirrorFromStore() {
         loadConfiguration()
+        clearExpressionChain()
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
     }
     
@@ -451,6 +452,10 @@ public final class InputController: IMKInputController {
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
     /// `hostContext.sync` 读；写入由 ``process`` / ``apply`` 路径负责。
     var lastAppliedGeneration: UInt64 = 0
+    /// The common output route shares the event clock; tests inject fixed milliseconds.
+    var expressionClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
+    private var expressionReceiptID: UInt64 = 0
+    private var expressionEnd: Int?
     /// 当帧快照的 candidate / layout revision（供协调器在 ``navigate`` / ``reconcile``
     /// 校验；这两个值由本控制器在 `apply` 与 `invalidate*` 路径管理）。
     var lastAppliedCandidateRevision: UInt64 = 0
@@ -1827,7 +1832,7 @@ public final class InputController: IMKInputController {
             return false
         }
 
-        let nowMs = Self.monotonicMilliseconds()
+        let nowMs = expressionClock()
         let senderClient = sender as? any IMKTextInput
         let candidatePanel = panel
         let panelHasCandidates = MainActor.assumeIsolated {
@@ -1839,7 +1844,15 @@ public final class InputController: IMKInputController {
             }
             return (session?.hasComposition ?? false, hasAcceptedCandidates || panelHasCandidates)
         }
+        if !hasComposition, [UInt16(123), 124, 125, 126, 115, 119, 116, 121].contains(event.keyCode) {
+            clearExpressionChain()
+        }
+        if !hasComposition, let end = expressionEnd,
+           senderClient == nil || hostContext.sync({ session?.client !== senderClient }) || senderClient?.selectedRange() != NSRange(location: end, length: 0) {
+            clearExpressionChain()
+        }
         if SecureInputState.isSecure() {
+            clearExpressionChain()
             l2Feedback.reset()
             l2PendingEdit = nil
         } else {
@@ -3251,6 +3264,7 @@ public final class InputController: IMKInputController {
         punctuation.reset()
         // 隐私本地上下文同样是会话级：绝不跨 activate / deactivate / reset 残留。
         resetPrivacyContext()
+        expressionEnd = nil
     }
 
     /// 应用一个有效帧（§7.1：先 commit，再把 Pending/Raw 写为 marked text）。
@@ -3267,11 +3281,36 @@ public final class InputController: IMKInputController {
                 client: IMKProducedSpanReadback(client: client))
         }
     }
+    private func clearExpressionChain(closeSemanticSegment: Bool = true) {
+        expressionEnd = nil
+        try? bridge?.clearExpressionMemory()
+        guard closeSemanticSegment else { return }
+        let coordinator = trackB
+        MainActor.assumeIsolated { coordinator?.closeSemanticSegment() }
+    }
+
+    private func observeExpressionOutput(frame: FrameSnapshot, receipt: OwnCommitReceipt?, expectedStart: Int?, client: any IMKTextInput, secure: Bool) {
+        let field = hostContext.sync { session?.client === client ? currentActivation : 0 }
+        let verified = !secure && lastPrivacyDecision?.learningAllowed == true && field != 0 && receipt != nil
+            && expectedStart != nil && receipt == l2VerifiedFeedbackReceipt
+        if let end = expressionEnd, expectedStart != end { clearExpressionChain() }
+        guard expressionReceiptID < UInt64.max else { clearExpressionChain(); return }
+        expressionReceiptID += 1
+        do {
+            try bridge?.observeExpressionOutput(receiptID: expressionReceiptID, generation: frame.generation,
+                                               fieldScope: field, nowMs: expressionClock(), verified: verified)
+        } catch { clearExpressionChain(); return }
+        expressionEnd = verified ? client.selectedRange().location : nil
+        if !verified { clearExpressionChain() }
+    }
+
     private func invalidateL3ProducedSpans(reason: UInt32) {
+        clearExpressionChain()
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
     }
     internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
+        clearExpressionChain(closeSemanticSegment: false)
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
@@ -3282,6 +3321,8 @@ public final class InputController: IMKInputController {
         let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
+        let coordinator = trackB
+        MainActor.assumeIsolated { coordinator?.committedSemanticBoundary(frameGeneration: generation, receipt: receipt) }
         refreshPrivacyPolicy(client: client)
         if !secure && lastPrivacyDecision?.learningAllowed == true {
             updateStatisticsDayIfNeeded()
@@ -3311,7 +3352,7 @@ public final class InputController: IMKInputController {
         }
         refreshPrivacyPolicy(client: client)
 
-        guard let client else { return nil }
+        guard let client else { clearExpressionChain(); return nil }
         var receipt: OwnCommitReceipt?
 
         hostContext.sync {
@@ -3322,7 +3363,7 @@ public final class InputController: IMKInputController {
         if let commit = frame.commit, !commit.isEmpty {
             let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
             let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
-            os_log(.error, log: logger, "[IC-COMMIT] before insertText: commit=%{public}@ replacementRange=NSNotFound,0", commit)
+            os_log(.error, log: logger, "[IC-COMMIT] insertText units=%{public}d", commit.utf16.count)
             client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的文本。
             os_log(.error, log: logger, "[IC-COMMIT] after insertText, before capture")
@@ -3331,7 +3372,8 @@ public final class InputController: IMKInputController {
                client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
                 l2VerifiedFeedbackReceipt = receipt
             }
-            os_log(.error, log: logger, "[IC-COMMIT] capture result: receipt=%{public}@ secure=%{public}d", String(describing: receipt), secure)
+            os_log(.error, log: logger, "[IC-COMMIT] verified=%{public}d secure=%{public}d", receipt != nil, secure)
+            observeExpressionOutput(frame: frame, receipt: receipt, expectedStart: expectedStart, client: client, secure: secure)
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {

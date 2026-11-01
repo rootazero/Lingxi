@@ -212,6 +212,7 @@ public final class CandidatePanelController {
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
     /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
     /// 测试可注入隔离 `UserDefaults`。绝不写入 `UserDefaults`，也不触及 Rust FFI。
+    private let presentsWindows: Bool
     private let readPreferences: @MainActor () -> CandidateLayoutPreferences
     /// 胶囊强调色来源（2026-10-13，spec §11.3）；每个新组合按当前客户端重新解析到 ``accent``。
     private let accentSource: CandidateAccentSource
@@ -281,8 +282,10 @@ public final class CandidatePanelController {
         theme: CandidateTheme = .system,
         preferences: CandidateLayoutPreferences? = nil,
         readPreferences: (@MainActor () -> CandidateLayoutPreferences)? = nil,
-        accentSource: CandidateAccentSource? = nil
+        accentSource: CandidateAccentSource? = nil,
+        presentsWindows: Bool = true
     ) {
+        self.presentsWindows = presentsWindows
         let provider = readPreferences ?? { CandidateLayoutPreferences() }
         self.readPreferences = provider
         self.accentSource = accentSource ?? CandidateAccentSource()
@@ -864,7 +867,7 @@ public final class CandidatePanelController {
         self.panel = panel
         refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen)
         // 非激活面板：不抢焦点，直接前置。
-        panel.orderFrontRegardless()
+        if presentsWindows { panel.orderFrontRegardless() }
         // 首次展示时 `refresh` 早于 orderFront（此时 panel 尚不可见），布局完成后
         // 在这里补一次真实首行上报；同一 `(generation, count)` 不会重复回调。
         reportLayoutApplied()

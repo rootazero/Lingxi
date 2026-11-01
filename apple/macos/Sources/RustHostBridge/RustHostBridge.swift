@@ -64,6 +64,8 @@ public protocol HostBackend: AnyObject {
     func setStatisticsDay(_ day: UInt32) throws
     func recordEnglishExposure(generation: UInt64, word: String) throws
     func recordTextCommit(_ text: String, kind: UInt32) throws
+    func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws
+    func clearExpressionMemory() throws
     func statistics() throws -> StatisticsSnapshot
     /// 空闲维护。
     func maintain(nowMs: UInt64) throws -> FrameSnapshot
@@ -171,6 +173,12 @@ public protocol HostBackend: AnyObject {
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
 public extension HostBackend {
+    func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+    func clearExpressionMemory() throws {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
     func setStatisticsDay(_ day: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func recordEnglishExposure(generation: UInt64, word: String) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func recordTextCommit(_ text: String, kind: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
@@ -339,6 +347,14 @@ public final class RustHostBridge {
 
     public func recordTextCommit(_ text: String, kind: UInt32) throws {
         try performOnQueue { try backend.recordTextCommit(text, kind: kind) }
+    }
+
+    public func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws {
+        try performOnQueue { try backend.observeExpressionOutput(receiptID: receiptID, generation: generation, fieldScope: fieldScope, nowMs: nowMs, verified: verified) }
+    }
+
+    public func clearExpressionMemory() throws {
+        try performOnQueue { try backend.clearExpressionMemory() }
     }
 
     public func statistics() throws -> StatisticsSnapshot {

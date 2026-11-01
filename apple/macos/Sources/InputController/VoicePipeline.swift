@@ -16,7 +16,6 @@ public final class VoicePipeline: NSObject {
     public let host: VoiceHost
     public private(set) lazy var overlay = VoiceOverlayController(
         host: host,
-        openSystemSettings: { [weak self] in self?.showSettings() },
         presentation: overlayPresentation
     )
     public let settingsStore: VoiceSettingsStore
@@ -74,7 +73,6 @@ public final class VoicePipeline: NSObject {
             self.onHotkeyStatusChange?(status)
         }
         _ = host.addStateObserver { [weak self] state in self?.updateHotkeyTakeState(for: state) }
-        overlay.setPlacement(host.settings.overlayPlacement)
         refreshRefinementRoute(loadPolicy: false)
     }
 
@@ -180,12 +178,12 @@ public final class VoicePipeline: NSObject {
     public func update(settings: VoiceSettings) {
         var canonical = settings
         canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
+        canonical.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
         host.settings = canonical
-        overlay.setPlacement(canonical.overlayPlacement)
+        try? settingsStore.save(canonical)
         _ = hotkeyMonitor?.update(hotkey: canonical.hotkey)
         syncHotkeyMonitor()
         refreshRefinementRoute()
-        try? settingsStore.save(canonical)
     }
 
     public func updateRoute(

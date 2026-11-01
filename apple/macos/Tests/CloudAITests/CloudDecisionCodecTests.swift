@@ -92,35 +92,35 @@ import Testing
     @Test(arguments: ["correct", "replace", "unknown", "PROMOTE"])
     func refusesActionsOutsideTheFrozenSet(_ action: String) throws {
         let content = """
-        {"schema_version":1,"words":[],"decision":{"action":"\(action)","target":"阻止",\
+        {"schema_version":1,"words":[{"text":"阻止","pinyin":"zu zhi"}],"decision":{"action":"\(action)","target":"阻止",\
         "pinyin":"zu zhi","context_quote":"我赶紧组织人群","model_confidence":0.9}}
         """
-        #expect(throws: CloudL2CodecError.self) {
-            _ = try CloudL2Codec.decodeL2(try Self.response(content), request: Self.request())
-        }
+        let decoded = try CloudL2Codec.decodeL2(try Self.response(content), request: Self.request())
+        #expect(decoded.words.map(\.text) == ["阻止"])
+        #expect(decoded.decision == nil)
     }
 
     @Test func refusesOversizedContextQuote() throws {
         let oversized = String(repeating: "观", count: 33) // 99 UTF-8 bytes > 96
         #expect(oversized.utf8.count > 96)
         let content = """
-        {"schema_version":1,"words":[],"decision":{"action":"supplement","target":"阻止",\
+        {"schema_version":1,"words":[{"text":"阻止","pinyin":"zu zhi"}],"decision":{"action":"supplement","target":"阻止",\
         "pinyin":"zu zhi","context_quote":"\(oversized)","model_confidence":0.4}}
         """
-        #expect(throws: CloudL2CodecError.self) {
-            _ = try CloudL2Codec.decodeL2(try Self.response(content), request: Self.request())
-        }
+        let decoded = try CloudL2Codec.decodeL2(try Self.response(content), request: Self.request())
+        #expect(decoded.words.map(\.text) == ["阻止"])
+        #expect(decoded.decision == nil)
     }
 
     @Test func refusesNonFiniteOrOutOfRangeConfidence() throws {
         // 1e39 is a finite JSON number but not representable as `Float` → NaN bits.
         let content = """
-        {"schema_version":1,"words":[],"decision":{"action":"supplement","target":"阻止",\
+        {"schema_version":1,"words":[{"text":"阻止","pinyin":"zu zhi"}],"decision":{"action":"supplement","target":"阻止",\
         "pinyin":"zu zhi","context_quote":"我赶紧组织人群","model_confidence":1e39}}
         """
-        #expect(throws: CloudL2CodecError.self) {
-            _ = try CloudL2Codec.decodeL2(try Self.response(content), request: Self.request())
-        }
+        let decoded = try CloudL2Codec.decodeL2(try Self.response(content), request: Self.request())
+        #expect(decoded.words.map(\.text) == ["阻止"])
+        #expect(decoded.decision == nil)
     }
 
     @Test func dropsDecisionWhenRequestCarriesNoContext() throws {

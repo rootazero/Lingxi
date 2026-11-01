@@ -155,9 +155,9 @@ import Testing
         #expect(prompt.contains("ordinary exact/correction words remain available"))
         #expect(prompt.contains("bounded lexical continuation, not a sentence_candidate"))
         #expect(prompt.contains("only preceding text already committed by Lingxi"))
-        #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one lexical retrieval query."))
-        #expect(prompt.contains("春天电脑医院"))
-        #expect(prompt.contains("For inputs of 5 or more syllables, apply this whole-intent test more strictly"))
+        #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one complete-expression recognition query."))
+        #expect(prompt.contains("Reject arbitrary concatenations of unrelated words"))
+        #expect(prompt.contains("Apply the same full-input coverage and reading requirements at every length."))
         #expect(prompt.contains("do not mechanically segment it into locally plausible words and concatenate them."))
         let raw = try JSONSerialization.jsonObject(with: body)
         let outer = try #require(raw as? [String: Any])
@@ -263,7 +263,9 @@ import Testing
             #"{"text":"她发的信息","typed_syllables":["ta","fa"],"normalized_syllables":["ta","fa","de","xin","xi"],"source_span":{"start":0,"end":6},"completion_span":{"start":6,"end":15},"context_anchor":{"revision":1,"digest":"0101010101010101010101010101010101010101010101010101010101010101"},"terminal":true,"authority":true}"#
         ] {
             let body = try Self.response(#"{"schema_version":1,"words":[],"sentence_candidate":"# + candidate + #"}"#)
-            #expect(throws: (any Error).self) { _ = try CloudL2Codec.decodeL2(body, request: request) }
+            let decoded = try CloudL2Codec.decodeL2(body, request: request)
+            #expect(decoded.words.isEmpty)
+            #expect(decoded.sentence_candidate == nil)
         }
     }
 

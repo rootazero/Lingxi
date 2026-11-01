@@ -1,6 +1,6 @@
 # 2026-10-31 macOS 图标与标准安装包修复
 
-用户确认的交付要求：App / Dock 改用更具象的犀牛形象；默认构建标准 `.pkg`，双击安装或升级；应用显示中文名“灵犀”。旧 Desktop DMG 已被用户排除，不作为设计或安装参考。
+用户确认的交付要求：App / Dock 改用更具象的犀牛形象；DMG 内含标准 `.pkg`，双击安装或升级；应用显示中文名“灵犀”。旧 Desktop DMG 已被用户排除，不作为设计或安装参考。
 
 ## 根因与决定
 
@@ -8,6 +8,7 @@
 - App SVG 复用现有菜单栏的完整犀牛头轮廓，保留原 App 青蓝紫配色和深色底板。重新生成 ICNS 的 10 个表示；菜单栏 TIFF 不变。
 - 正常构建先用 `make-app-icon.sh --check` 临时渲染并比较入库资源，防止只改 SVG 而漏导出。
 - 默认发布产物为标准 Installer product pkg；`.app` 为中间产物。产品只启用 `CurrentUserHomeDirectory`，组件根路径中的 `Library/Input Methods/Lingxi.app` 映射到用户主目录。该历史决定已由 `docs/decisions/2026-11-01-macos-system-installer.md` superseded，正式发布包现只启用 `localSystem`。
+- 2026-11-01 起，正式交付只生成一个 DMG；pkg 仅作为 DMG 内部中间内容，不单独留在 dist 或单独分发。DMG 卷使用 AppIcon.icns 作为灵犀 Logo，具体流程见 `docs/decisions/2026-11-01-macos-dmg-delivery.md`。
 - 固定 package ID `com.lingxi.inputmethod.TrackA.pkg`；禁止 bundle 重定位；整包 upgrade 覆盖且允许同版本重装。没有安装脚本，不触碰 `Application Support/Lingxi`；注销登录后加载新进程与图标。
 - `--app-only` 保留现有开发调试与直接安装能力；`--no-sign` 不产出 pkg/DMG。发布产物继承现有干净源码、签名与 manifest 校验要求。
 - 用户随后要求 pkg 本身使用灵犀 Logo，并参考 `/Volumes/Lingxi 2` 的分发结构。构建使用 `NSWorkspace.setIcon` 给 pkg 写入自定义图标；默认再生成 HFS+ 压缩 DMG，包含 pkg、`README-安装说明.txt` 和“许可与来源”。使用保留资源叉/扩展属性的 `ditto` 暂存 pkg，确保挂载后仍有自定义图标。

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# build-input-method.sh — 构建 macOS 输入法、标准 .pkg 和带说明/许可的分发 DMG。
+# build-input-method.sh — 构建 macOS 输入法和带说明/许可的分发 DMG。
+# DMG 内含标准 Installer pkg；正式 dist 只保留 DMG。
 #
 # 为什么需要这个脚本（SwiftPM 契约缺口）：
 #   SwiftPM **没有** `.app` 产物类型——`Package.swift` 只能声明 executable / library。
@@ -18,8 +19,8 @@
 #        Lingxi.app/Contents/Resources/            ← seed.lx / NOTICE-seed.txt / english-words.tsv /
 #                                                      AppIcon.icns / MenuBarIcon.tiff
 #   3) `plutil -lint` 校验 plist，`codesign` 做 ad-hoc 签名（TIS 要求已签名 bundle）；
-#   4) 默认打包 `<dist>/Lingxi-<version>-<arch>.pkg` 和同名 `.dmg`；
-#      pkg 使用灵犀 Logo，DMG 带安装说明与许可，安装目标为系统级 `/Library/Input Methods`；
+#   4) 默认只在 `<dist>` 打包 `<version>-<arch>.dmg`；pkg 作为中间文件嵌入 DMG，
+#      DMG 使用灵犀 Logo 作为卷图标，带安装说明与许可，安装目标为系统级 `/Library/Input Methods`；
 #      `--app-only` 留给开发调试，可选 `--install` 直接安装本机副本。
 #
 # 导航交付门禁（T10，全部在任何 `--install` 替换之前完成）：
@@ -521,11 +522,12 @@ fi
 if [[ "${DO_PACKAGE}" -eq 1 ]]; then
   VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_DIR}/Contents/Info.plist")"
   ARCH="$(lipo -archs "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" | tr ' ' '-')"
-  step "生成标准 pkg 安装包"
-  bash "${SCRIPT_DIR}/make-installer-pkg.sh" "${APP_DIR}" "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.pkg" \
+  PACKAGE_TEMP="${BUILD_TEMP}/Lingxi-${VERSION}-${ARCH}.pkg"
+  step "生成 DMG 内部的标准 pkg"
+  bash "${SCRIPT_DIR}/make-installer-pkg.sh" "${APP_DIR}" "${PACKAGE_TEMP}" \
     || fail "pkg 安装包生成失败"
-  step "生成包含 pkg、安装说明与许可的 DMG"
-  bash "${SCRIPT_DIR}/make-installer-dmg.sh" "${APP_DIR}" "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.pkg" \
+  step "生成唯一分发 DMG（包含 pkg、安装说明与许可）"
+  bash "${SCRIPT_DIR}/make-installer-dmg.sh" "${APP_DIR}" "${PACKAGE_TEMP}" \
     "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.dmg" || fail "分发 DMG 生成失败"
 fi
 
@@ -575,5 +577,5 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   echo "已安装。在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」，"
   echo "或注销/重新登录后由 TIS 重新扫描。"
 else
-  echo "未安装。打开 dist 中的 DMG，双击其中的 pkg 安装/升级；开发调试可使用 --app-only --install。"
+  echo "未安装。打开 dist 中唯一的 DMG，双击其中的 pkg 安装/升级；开发调试可使用 --app-only --install。"
 fi

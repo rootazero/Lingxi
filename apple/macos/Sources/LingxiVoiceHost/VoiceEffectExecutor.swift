@@ -12,7 +12,6 @@ final class VoiceEffectExecutor {
 
     private let clock: any VoiceClock
     private let refiner: (any VoiceRefining)?
-    private let timeoutMilliseconds: UInt64
     private var timerTask: Task<Void, Never>?
     private var timerGeneration: UInt64?
     private var requests: [UUID: PendingRequest] = [:]
@@ -21,13 +20,16 @@ final class VoiceEffectExecutor {
     var onTimer: ((UInt64) -> Void)?
     var onResult: ((VoiceProviderResult) -> Void)?
 
-    init(clock: any VoiceClock, refiner: (any VoiceRefining)?, timeoutMilliseconds: UInt64) {
+    init(clock: any VoiceClock, refiner: (any VoiceRefining)?, timeoutMilliseconds: UInt64 = 750) {
         self.clock = clock
         self.refiner = refiner
-        self.timeoutMilliseconds = timeoutMilliseconds
+        _ = timeoutMilliseconds
     }
 
     func execute(_ effects: [VoiceEffect], take: VoiceTake) {
+        if currentTakeID != take.takeID {
+            cancelTimer()
+        }
         currentTakeID = take.takeID
         for effect in effects {
             switch effect {
@@ -96,7 +98,7 @@ final class VoiceEffectExecutor {
                 return .failed(errorCode: "refinement_failed")
             }
         }
-        let timeout = Task { [clock, timeoutMilliseconds] in
+        let timeout = Task { [clock, timeoutMilliseconds = milliseconds(for: refiner.timeout)] in
             await clock.sleep(milliseconds: timeoutMilliseconds)
             return VoiceProviderStatus.timedOut
         }
@@ -109,6 +111,13 @@ final class VoiceEffectExecutor {
             let status = await timeout.value
             self?.finish(request: request, take: take, token: token, status: status)
         }
+    }
+
+    private func milliseconds(for duration: Duration) -> UInt64 {
+        let components = duration.components
+        let seconds = max(components.seconds, 0)
+        let attoseconds = max(components.attoseconds, 0)
+        return UInt64(seconds) * 1_000 + UInt64(attoseconds / 1_000_000_000_000_000)
     }
 
     private func cancel(requestID: UUID, generation: UInt64) {

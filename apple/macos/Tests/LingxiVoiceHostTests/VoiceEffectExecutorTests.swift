@@ -7,7 +7,22 @@ struct ExecutorRefiner: VoiceRefining {
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { try result.get() }
 }
 
+final class BudgetExecutorRefiner: VoiceRefining, @unchecked Sendable {
+    let timeout: Duration
+    let gate = TestGate()
+
+    init(timeout: Duration) {
+        self.timeout = timeout
+    }
+
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        await gate.wait()
+        return "late"
+    }
+}
+
 final class BlockingExecutorRefiner: VoiceRefining, @unchecked Sendable {
+    let timeout: Duration = .milliseconds(100)
     let gate = TestGate()
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
         await gate.wait()
@@ -22,6 +37,47 @@ final class ExecutorResults: @unchecked Sendable {
 
 @MainActor
 struct VoiceEffectExecutorTests {
+    @Test
+    func testRefinementTimeoutUsesCurrentRefinerBudget() async {
+        for (timeout, expectedMilliseconds) in [(Duration.milliseconds(750), UInt64(750)), (Duration.seconds(8), UInt64(8_000))] {
+            let clock = ManualVoiceClock()
+            let box = ExecutorResults()
+            let refiner = BudgetExecutorRefiner(timeout: timeout)
+            let take = makeVoiceTake()
+            let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 1)
+            executor.onResult = { box.results.append($0) }
+            let request = VoiceProviderRequest(requestID: UUID(), generation: take.generation, localeIdentifier: "en-US", text: "x")
+
+            executor.execute([.providerRequest(request)], take: take)
+            #expect(await eventually { clock.sleeperCount == 1 })
+            clock.advance(milliseconds: expectedMilliseconds - 1)
+            try? await Task.sleep(for: .milliseconds(5))
+            #expect(box.results.isEmpty)
+            clock.advance(milliseconds: 1)
+            #expect(await eventually { box.results.count == 1 })
+            #expect(box.results.first?.status == .timedOut)
+            refiner.gate.open()
+        }
+    }
+
+    @Test
+    func testTimerFromPreviousTakeCannotFireForCurrentTake() async {
+        let clock = ManualVoiceClock()
+        let box = ExecutorResults()
+        let executor = VoiceEffectExecutor(clock: clock, refiner: nil, timeoutMilliseconds: 100)
+        executor.onTimer = { box.generations.append($0) }
+        let first = makeVoiceTake()
+        let second = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: first.generation + 1)
+
+        executor.execute([.wakeAt(generation: first.generation, deadlineMilliseconds: 100)], take: first)
+        #expect(await eventually { clock.sleeperCount == 1 })
+        executor.execute([], take: second)
+        clock.advance(milliseconds: 100)
+        try? await Task.sleep(for: .milliseconds(5))
+
+        #expect(box.generations.isEmpty)
+    }
+
     @Test
     func testLatestWakeReplacesEarlierTimer() async {
         let clock = ManualVoiceClock()

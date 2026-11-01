@@ -28,7 +28,6 @@ public final class VoiceHost {
     private let output: any VoiceTextOutput
     private let clock: any VoiceClock
     private let refiner: (any VoiceRefining)?
-    private let refinementTimeoutMilliseconds: UInt64
     private var session: VoiceSessionState?
     private var pipelineTask: Task<Void, Never>?
     private var publicationTask: Task<Void, Never>?
@@ -36,8 +35,7 @@ public final class VoiceHost {
     private var generation: UInt64 = 0
     private lazy var executor = VoiceEffectExecutor(
         clock: clock,
-        refiner: refiner,
-        timeoutMilliseconds: refinementTimeoutMilliseconds
+        refiner: refiner
     )
 
     public init(
@@ -59,7 +57,7 @@ public final class VoiceHost {
         self.clock = clock
         self.refiner = refiner
         self.settings = settings
-        self.refinementTimeoutMilliseconds = refinementTimeoutMilliseconds
+        _ = refinementTimeoutMilliseconds
     }
 
     public func start() {

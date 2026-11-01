@@ -282,6 +282,36 @@ struct VoiceHostWiringTests {
     }
 
     @Test
+    func testVoicePreferencesPersistDismissDelayAndUpdatePipeline() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false,
+                                     overlayDismissDelaySeconds: 20))
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: store, overlayPresentation: .headless)
+        let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.show(category: .voice)
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let dismissDelay = try #require(views.first {
+            $0.accessibilityIdentifier() == "Preferences.voiceOverlayDismissDelay"
+        } as? NSPopUpButton)
+        #expect(dismissDelay.itemArray.compactMap { $0.representedObject as? Int } == [10, 15, 20, 30])
+        #expect(dismissDelay.selectedItem?.representedObject as? Int == 20)
+        #expect(views.allSatisfy { $0.accessibilityIdentifier() != "Preferences.voicePlacement" })
+        dismissDelay.selectItem(at: 3)
+        NSApplication.shared.sendAction(dismissDelay.action!, to: dismissDelay.target, from: dismissDelay)
+        #expect(host.settings.overlayDismissDelaySeconds == 30)
+        #expect(try store.load().overlayDismissDelaySeconds == 30)
+    }
+
+    @Test
     func testSettingsMenuActionOpensMainVoicePreferencesWithoutUtilityWindow() {
         let host = VoiceHost(
             bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),

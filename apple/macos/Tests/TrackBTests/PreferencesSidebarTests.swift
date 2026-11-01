@@ -100,7 +100,7 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(PreferencesCategory.voice.displayName, "语音输入")
         XCTAssertEqual(PreferencesCategory.voice.pageIdentifier, "PreferencesPage.voice")
         XCTAssertEqual(Set(PreferencesCategory.voice.itemIdentifiers), Set([
-            "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voicePlacement",
+            "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voiceOverlayDismissDelay",
             "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
             "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
             "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
@@ -191,7 +191,8 @@ final class PreferencesSidebarTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
-        try store.save(VoiceSettings(selectedLocaleIdentifier: "it-IT", refinementEnabled: false))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "it-IT", refinementEnabled: false,
+                                      overlayDismissDelaySeconds: 20))
         let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store,
             speechModelController: SpeechModelController(assetInventory: PreferencesSpeechInventory()))
         controller.show(category: .voice)
@@ -200,9 +201,14 @@ final class PreferencesSidebarTests: XCTestCase {
         enabled.performClick(nil)
         let refinement = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceRefinement" } as? NSButton)
         refinement.performClick(nil)
-        let placement = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voicePlacement" } as? NSPopUpButton)
-        placement.selectItem(at: 1)
-        NSApplication.shared.sendAction(placement.action!, to: placement.target, from: placement)
+        let dismissDelay = try XCTUnwrap(views.first {
+            $0.accessibilityIdentifier() == "Preferences.voiceOverlayDismissDelay"
+        } as? NSPopUpButton)
+        XCTAssertEqual(dismissDelay.itemArray.compactMap { $0.representedObject as? Int }, [10, 15, 20, 30])
+        XCTAssertEqual(dismissDelay.selectedItem?.representedObject as? Int, 20)
+        XCTAssertFalse(views.contains { $0.accessibilityIdentifier() == "Preferences.voicePlacement" })
+        dismissDelay.selectItem(at: 3)
+        NSApplication.shared.sendAction(dismissDelay.action!, to: dismissDelay.target, from: dismissDelay)
         let hotkey = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkey" } as? VoicePreferencesHotkeyRecorder)
         var recording = [Bool]()
         controller.onVoiceHotkeyRecordingChange = { recording.append($0) }
@@ -222,7 +228,7 @@ final class PreferencesSidebarTests: XCTestCase {
         var saved = try store.load()
         XCTAssertFalse(saved.enabled)
         XCTAssertTrue(saved.refinementEnabled)
-        XCTAssertEqual(saved.overlayPlacement, .bottomCenter)
+        XCTAssertEqual(saved.overlayDismissDelaySeconds, 30)
         XCTAssertEqual(saved.selectedLocaleIdentifier, "it-IT")
         XCTAssertEqual(saved.hotkey.keyCode, 2)
         let reset = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyReset" } as? NSButton)

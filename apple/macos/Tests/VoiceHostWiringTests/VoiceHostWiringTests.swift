@@ -114,6 +114,30 @@ struct VoiceHostWiringTests {
     }
 
     @Test
+    func testEscapeClosesFinishedCapsuleOnlyWhenNoTakeIsActive() {
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ), overlayPresentation: .headless, hotkeyMonitor: VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: FakeVoiceHotkeyEventTapDriver()))
+        defer { pipeline.deactivate() }
+        pipeline.activate(client: WiringTextInput())
+        #expect(!pipeline.handleInputMethodEscape())
+
+        pipeline.start()
+        pipeline.cancel()
+        #expect(host.state == .cancelled)
+        #expect(pipeline.overlay.isShown)
+
+        #expect(pipeline.handleInputMethodEscape())
+        #expect(!pipeline.overlay.isShown)
+        #expect(!pipeline.handleInputMethodEscape())
+    }
+
+    @Test
     func testHotkeyFailureIsVisibleAndRetryRestoresListener() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -185,6 +209,8 @@ struct VoiceHostWiringTests {
         pipeline.handleInputMethodModifierFlags(0)
         #expect(host.currentTake == nil)
 
+        // The released take left its capsule on screen: the first Esc closes it, the next reaches L1.
+        #expect(pipeline.handleInputMethodEscape())
         #expect(!pipeline.handleInputMethodEscape())
         pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
         #expect(host.currentTake != nil)

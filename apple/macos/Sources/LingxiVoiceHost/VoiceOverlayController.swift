@@ -112,12 +112,15 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         show()
     }
 
+    public private(set) var isShown = false
+
     public func show() {
+        isShown = true
         panel.setFrame(VoiceOverlayLayout.frame(anchor: anchor, placement: placement), display: false)
         if presentation == .offscreen { panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000)) }
         if presentation != .headless { panel.orderFront(nil) }
     }
-    public func hide() { panel.orderOut(nil) }
+    public func hide() { isShown = false; panel.orderOut(nil) }
     public func start() {
         guard host.currentTake == nil else { show(); return }
         // Keep this take's latest anchor through terminal display, but never reuse it

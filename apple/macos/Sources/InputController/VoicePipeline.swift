@@ -223,11 +223,17 @@ public final class VoicePipeline: NSObject {
         }
     }
 
-    /// Esc cancels an active take when the global tap (which normally owns Esc) is not running.
-    /// Returns true only when a take was cancelled, so IMK consumes Esc just in that case.
+    /// Esc cancels an active take when the global tap (which normally owns Esc) is not running,
+    /// and otherwise closes a finished capsule left on screen. Returns true only when it did one
+    /// of those, so IMK consumes Esc just in that case.
     public func handleInputMethodEscape() -> Bool {
         Self.startupLog.notice("escape active=\(self.isActivated) recording=\(self.isRecordingHotkey) monitor=\(String(describing: self.hotkeyMonitor?.status), privacy: .public) take=\(self.host.currentTake != nil)")
         guard let hotkeyMonitor, isActivated, !isRecordingHotkey else { return false }
+        if host.currentTake == nil {
+            guard overlay.isShown else { return false }
+            overlay.hide()
+            return true
+        }
         switch hotkeyMonitor.status {
         case .running, .paused:
             return false

@@ -134,12 +134,18 @@ struct VoiceHostWiringTests {
 
         #expect(!pipeline.handleInputMethodEscape())
 
-        // With pinyin composing, an already hidden capsule leaves Esc with L1.
-        pipeline.start()
-        pipeline.cancel()
+        host.onStateChange?(.completed(text: "finished"))
+        pipeline.overlay.show()
+        #expect(pipeline.overlay.isShown)
+        #expect(pipeline.handleInputMethodEscape())
         #expect(!pipeline.overlay.isShown)
+
+        host.onStateChange?(.completed(text: "finished"))
+        pipeline.overlay.show()
+        #expect(pipeline.overlay.isShown)
         #expect(!pipeline.handleInputMethodEscape(compositionActive: true))
         #expect(!pipeline.overlay.isShown)
+        #expect(!pipeline.handleInputMethodEscape())
     }
 
     @Test
@@ -364,12 +370,16 @@ struct VoiceHostWiringTests {
             refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
         )
         let targetAdapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
         let pipeline = VoicePipeline(
             host: host,
             settingsStore: VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
             targetAdapter: targetAdapter,
-            overlayPresentation: .headless
+            overlayPresentation: .headless,
+            hotkeyMonitor: monitor
         )
+        defer { pipeline.deactivate() }
         let client = WiringTextInput()
         let visible = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         client.lineRect = CGRect(x: visible.minX + 20, y: visible.minY + 20, width: 3, height: 20)

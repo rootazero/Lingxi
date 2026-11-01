@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LingxiVoiceHost
 
@@ -12,6 +13,12 @@ public protocol IMKVoiceTargetSource {
     var targetRevision: UInt64 { get }
     func currentTarget() -> VoiceTargetToken?
     func isSecureInputEnabled() -> Bool
+    /// Platform adapter supplies this once at take admission; the host only sees value types.
+    func currentOverlayAnchor() -> VoiceOverlayAnchor?
+}
+
+public extension IMKVoiceTargetSource {
+    func currentOverlayAnchor() -> VoiceOverlayAnchor? { nil }
 }
 
 public enum IMKVoiceStartRejection: Equatable, Sendable {
@@ -45,6 +52,7 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     private var boundTargetRevision: UInt64 = 0
     private var authorizedTake = false
     private var takeInvalidated = false
+    private var boundOverlayAnchor: VoiceOverlayAnchor?
 
     public init(
         permissions: any IMKVoicePermissionSource,
@@ -70,6 +78,10 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
         target.currentTarget()
     }
 
+    public func currentOverlayAnchor() -> VoiceOverlayAnchor? {
+        boundOverlayAnchor ?? target.currentOverlayAnchor()
+    }
+
     public func beginTake(_ take: VoiceTake) async -> IMKVoiceStartResult {
         guard !target.isSecureInputEnabled() else {
             return .rejected(.secureInput)
@@ -92,6 +104,7 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
         self.activeTake = take
         boundTarget = currentTarget
         boundTargetRevision = target.targetRevision
+        boundOverlayAnchor = target.currentOverlayAnchor()
         authorizedTake = true
         takeInvalidated = false
         return .started(currentTarget)
@@ -146,6 +159,7 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
         activeTake = nil
         boundTarget = nil
         boundTargetRevision = 0
+        boundOverlayAnchor = nil
         authorizedTake = false
     }
 }

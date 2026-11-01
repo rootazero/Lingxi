@@ -63,10 +63,12 @@ public final class SystemVoiceHotkeyEventTapDriver: VoiceHotkeyEventTapDriver {
             return false
         }
         self.tap = tap
-        self.source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        if let source {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            remove()
+            return false
         }
+        self.source = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         return true
     }
@@ -116,6 +118,8 @@ public final class VoiceHotkeyMonitor {
     private var reducer: VoiceHotkeyReducer
     private var paused = false
     private var takeActive = false
+    // Preserve the consumed key-up even when the required modifier is released first.
+    private var triggerKeyConsumed = false
 
     public init(hotkey: VoiceHotkey, driver: any VoiceHotkeyEventTapDriver = SystemVoiceHotkeyEventTapDriver()) {
         self.hotkey = hotkey
@@ -130,11 +134,15 @@ public final class VoiceHotkeyMonitor {
             return false
         }
         guard hotkey.isValid else {
+            driver.remove()
+            cancelActiveTake()
             setStatus(.permissionRequired)
             return false
         }
         let installed = driver.install { [weak self] event in self?.receive(event) ?? false }
         guard installed else {
+            driver.remove()
+            cancelActiveTake()
             setStatus(.permissionRequired)
             return false
         }
@@ -144,18 +152,14 @@ public final class VoiceHotkeyMonitor {
 
     public func stop() {
         driver.remove()
-        reducer.reset()
-        if takeActive {
-            takeActive = false
-            onCancel?()
-        }
+        cancelActiveTake()
         setStatus(.stopped)
     }
 
     public func pause() {
         paused = true
         driver.remove()
-        reducer.reset()
+        cancelActiveTake()
         setStatus(.paused)
     }
 
@@ -185,18 +189,12 @@ public final class VoiceHotkeyMonitor {
         switch event {
         case .tapDisabled:
             driver.remove()
-            reducer.reset()
-            if takeActive {
-                takeActive = false
-                onCancel?()
-            }
+            cancelActiveTake()
             setStatus(.tapDisabled)
             return true
         case .escape:
             guard takeActive else { return false }
-            takeActive = false
-            reducer.reset()
-            onCancel?()
+            cancelActiveTake()
             return true
         case let .keyDown(keyCode, modifiers):
             return handle(.keyDown(keyCode: keyCode, modifiers: modifiers))
@@ -208,25 +206,39 @@ public final class VoiceHotkeyMonitor {
     }
 
     private func handle(_ event: VoiceHotkeyEvent) -> Bool {
-        let relevant: Bool
+        let action = reducer.reduce(event)
+        let consumed: Bool
         switch event {
-        case let .keyDown(keyCode, _), let .keyUp(keyCode, _):
-            relevant = keyCode == hotkey.keyCode
+        case let .keyDown(keyCode, _):
+            consumed = keyCode == hotkey.keyCode && (reducer.isPressed || triggerKeyConsumed)
+            if consumed { triggerKeyConsumed = true }
+        case let .keyUp(keyCode, _):
+            consumed = keyCode == hotkey.keyCode && triggerKeyConsumed
+            if keyCode == hotkey.keyCode { triggerKeyConsumed = false }
         case .flagsChanged:
-            relevant = hotkey == .functionGlobe || hotkey.modifiers != 0
+            consumed = action != nil
+            if reducer.isPressed && hotkey != .functionGlobe { triggerKeyConsumed = true }
         }
-        guard let action = reducer.reduce(event) else { return relevant }
+        guard let action else { return consumed }
         switch action {
         case .start:
-            guard !takeActive else { return true }
+            guard !takeActive else { return consumed }
             takeActive = true
             onStart?()
         case .stop:
-            guard takeActive else { return true }
+            guard takeActive else { return consumed }
             takeActive = false
             onStop?()
         }
-        return true
+        return consumed
+    }
+
+    private func cancelActiveTake() {
+        reducer.reset()
+        triggerKeyConsumed = false
+        guard takeActive else { return }
+        takeActive = false
+        onCancel?()
     }
 
     private func setStatus(_ value: VoiceHotkeyMonitorStatus) {

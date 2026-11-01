@@ -2,6 +2,9 @@ import AVFAudio
 import CoreMedia
 import Foundation
 import Speech
+import os
+
+let voiceDiagnosticsLog = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
 
 /// Audio-time span of one recognizer segment, normalized to microseconds so it is a plain
 /// Sendable value. Native `SpeechTranscriber.Result.range` is the segment identity: a volatile
@@ -123,6 +126,10 @@ actor AnalyzerInputFeeder {
     private var converter: AudioFormatConverter?
     private var forwardTask: Task<Void, Never>?
     private var closed = false
+    // Diagnostics only: counts and peak amplitude, never sample content.
+    private var forwardedBuffers = 0
+    private var forwardedFrames = 0
+    private var peakSample: Int16 = 0
 
     init(
         audio: AsyncStream<AudioSegment>,
@@ -176,6 +183,7 @@ actor AnalyzerInputFeeder {
                 fail(.incompatibleAudioFormat)
                 return
             }
+            recordDiagnostics(compatible)
             switch output.yield(AnalyzerInput(buffer: compatible)) {
             case .enqueued:
                 continue
@@ -218,8 +226,21 @@ actor AnalyzerInputFeeder {
         onFailure(error)
     }
 
+    private func recordDiagnostics(_ buffer: AVAudioPCMBuffer) {
+        forwardedBuffers += 1
+        forwardedFrames += Int(buffer.frameLength)
+        guard let channels = buffer.int16ChannelData else { return }
+        for channel in 0..<Int(buffer.format.channelCount) {
+            for frame in 0..<Int(buffer.frameLength) {
+                let magnitude = channels[channel][frame].magnitude
+                if magnitude > peakSample.magnitude { peakSample = Int16(clamping: magnitude) }
+            }
+        }
+    }
+
     private func close(throwing error: SpeechRecognitionBackendError?) {
         guard !closed else { return }
+        voiceDiagnosticsLog.notice("feeder closed buffers=\(self.forwardedBuffers) frames=\(self.forwardedFrames) peak=\(self.peakSample) error=\(String(describing: error), privacy: .public)")
         closed = true
         output.finish(throwing: error)
     }
@@ -267,6 +288,7 @@ public struct AppleSpeechRecognitionBackend: SpeechRecognitionBackend {
             throw SpeechRecognitionBackendError.unavailable
         }
         let target = SpeechAudioFormat(bestFormat)
+        voiceDiagnosticsLog.notice("analyzer locale=\(locale.identifier, privacy: .public) format=\(String(describing: target), privacy: .public)")
         guard target.isAnalyzerInputCompatible else {
             throw SpeechRecognitionBackendError.incompatibleAudioFormat
         }
@@ -370,13 +392,19 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
         do {
             try await analyzer.start(inputSequence: input)
         } catch {
+            voiceDiagnosticsLog.notice("analysis failed error=\(String(describing: error), privacy: .public)")
             resultContinuation.finish(throwing: error)
         }
     }
 
     private func forwardResults() async {
+        var count = 0
+        var finalCount = 0
+        defer { voiceDiagnosticsLog.notice("results ended count=\(count) final=\(finalCount)") }
         do {
             for try await result in transcriber.results {
+                count += 1
+                if result.isFinal { finalCount += 1 }
                 let mapped = SpeechRecognitionResult(
                     range: SpeechTimeRange(result.range),
                     text: String(result.text.characters),
@@ -397,6 +425,7 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
             }
             resultContinuation.finish()
         } catch {
+            voiceDiagnosticsLog.notice("results failed error=\(String(describing: error), privacy: .public)")
             resultContinuation.finish(throwing: error)
         }
     }

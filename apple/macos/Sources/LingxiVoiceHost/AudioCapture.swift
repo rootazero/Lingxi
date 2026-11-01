@@ -229,6 +229,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
         terminalBackpressureTake = nil
         lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
+        voiceDiagnosticsLog.notice("capture start input=\(String(describing: self.source.inputFormat), privacy: .public)")
 
         source.installTap(bufferSize: source.bufferFrameCapacity) { [weak takeState] buffer, time in
             takeState?.receive(buffer: buffer, time: time)
@@ -410,6 +411,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
             return
         }
         let isBackpressured = take.isBackpressured()
+        voiceDiagnosticsLog.notice("capture finish backpressure=\(isBackpressured)")
         if take.needsGraphCleanup() {
             stopGraphLocked(for: take)
         }

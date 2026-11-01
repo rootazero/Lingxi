@@ -166,6 +166,7 @@ private final class AudioCaptureTake: @unchecked Sendable {
 public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked Sendable {
     public static let ringCapacity = 8
     public static let convertedQueueCapacity = 4
+    static let slotDurationSeconds = 0.2
 
     public var onAudioLevel: (@Sendable (VoiceTake, Double) -> Void)?
 
@@ -220,7 +221,12 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
             ring: AudioRingBuffer(
                 format: source.inputFormat,
                 capacity: Self.ringCapacity,
-                frameCapacity: source.bufferFrameCapacity
+                // The tap's real callback size is device-chosen (often 100 ms), not the requested
+                // `bufferFrameCapacity`; size slots for 200 ms so one callback fits in one slot.
+                frameCapacity: max(
+                    source.bufferFrameCapacity,
+                    AVAudioFrameCount((source.inputFormat.sampleRate * Self.slotDurationSeconds).rounded(.up))
+                )
             ),
             channel: BoundedAudioChannel(capacity: Self.convertedQueueCapacity),
             continuation: streamContinuation
@@ -229,6 +235,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
         terminalBackpressureTake = nil
         lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
+        voiceDiagnosticsLog.notice("capture start input=\(String(describing: self.source.inputFormat), privacy: .public)")
 
         source.installTap(bufferSize: source.bufferFrameCapacity) { [weak takeState] buffer, time in
             takeState?.receive(buffer: buffer, time: time)
@@ -410,6 +417,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
             return
         }
         let isBackpressured = take.isBackpressured()
+        voiceDiagnosticsLog.notice("capture finish backpressure=\(isBackpressured)")
         if take.needsGraphCleanup() {
             stopGraphLocked(for: take)
         }
@@ -494,33 +502,51 @@ private final class AudioRingBuffer: @unchecked Sendable {
         }
     }
 
+    /// macOS input taps ignore the requested buffer size (commonly ~100 ms per callback), so a
+    /// buffer larger than one slot is split across consecutive slots. All slots are reserved up
+    /// front: the buffer is written completely or recorded as overflow, never partially or silently.
     @discardableResult
     func write(buffer: AVAudioPCMBuffer, hostTime: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard queued < slots.count, !slots[writeIndex].occupied else {
+        let frames = Int(buffer.frameLength)
+        let slotFrames = Int(slots[0].buffer.frameCapacity)
+        guard frames > 0, slotFrames > 0 else { return false }
+        let chunks = (frames + slotFrames - 1) / slotFrames
+        guard queued + chunks <= slots.count else {
             overflowed = true
             return false
         }
-        let slot = slots[writeIndex]
-        guard buffer.frameLength <= slot.buffer.frameCapacity else { return false }
-        slot.buffer.frameLength = buffer.frameLength
         let sourceList = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
-        let destinationList = UnsafeMutableAudioBufferListPointer(slot.buffer.mutableAudioBufferList)
-        guard sourceList.count == destinationList.count else { return false }
-        for index in sourceList.indices {
-            let source = sourceList[index]
-            guard source.mDataByteSize <= destinationList[index].mDataByteSize else { return false }
-            memcpy(destinationList[index].mData, source.mData, Int(source.mDataByteSize))
-            destinationList[index].mDataByteSize = source.mDataByteSize
+        for chunk in 0..<chunks {
+            let slot = slots[(writeIndex + chunk) % slots.count]
+            let destinationList = UnsafeMutableAudioBufferListPointer(slot.buffer.mutableAudioBufferList)
+            guard !slot.occupied, sourceList.count == destinationList.count else {
+                overflowed = true
+                return false
+            }
         }
-        slot.buffer.frameLength = buffer.frameLength
-        slot.sequence = nextSequence
-        slot.hostTime = hostTime
-        slot.occupied = true
-        nextSequence &+= 1
-        writeIndex = (writeIndex + 1) % slots.count
-        queued += 1
+        for chunk in 0..<chunks {
+            let slot = slots[writeIndex]
+            let startFrame = chunk * slotFrames
+            let chunkFrames = min(slotFrames, frames - startFrame)
+            let destinationList = UnsafeMutableAudioBufferListPointer(slot.buffer.mutableAudioBufferList)
+            for index in sourceList.indices {
+                let source = sourceList[index]
+                // Bytes per frame differ for interleaved (all channels) and planar (one channel) data.
+                let bytesPerFrame = Int(source.mDataByteSize) / frames
+                let byteCount = chunkFrames * bytesPerFrame
+                memcpy(destinationList[index].mData, source.mData!.advanced(by: startFrame * bytesPerFrame), byteCount)
+                destinationList[index].mDataByteSize = UInt32(byteCount)
+            }
+            slot.buffer.frameLength = AVAudioFrameCount(chunkFrames)
+            slot.sequence = nextSequence
+            slot.hostTime = hostTime
+            slot.occupied = true
+            nextSequence &+= 1
+            writeIndex = (writeIndex + 1) % slots.count
+            queued += 1
+        }
         return true
     }
 

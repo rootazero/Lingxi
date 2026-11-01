@@ -52,6 +52,32 @@ struct AudioCaptureTests {
         #expect(abs(samples[1_200] - 2) < 0.05)
     }
 
+    /// macOS input taps ignore the requested buffer size and commonly deliver ~100 ms buffers
+    /// (4,800 frames at 48 kHz). Those, and rarer multi-slot buffers, must reach the stream intact.
+    /// The 600 ms case spans three 200 ms ring slots in one callback, within the converted queue.
+    @Test(arguments: [(4_800, 2), (9_600, 2), (28_800, 1)] as [(AVAudioFrameCount, Int)])
+    func testOversizedTapBuffersAreDeliveredWithoutLoss(frames: AVAudioFrameCount, callbacks: Int) async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
+        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        // Consume concurrently like the recognizer feeder; the converted queue is deliberately bounded.
+        let collected = Task {
+            var samples: [Float] = []
+            for await segment in stream {
+                guard let buffer = segment.consumeBuffer() else { continue }
+                samples.append(contentsOf: UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+            }
+            return samples
+        }
+        for callback in 0..<callbacks {
+            source.emitRamp(frames: frames, offset: Float(callback) * Float(frames))
+        }
+
+        await capture.stop()
+
+        #expect(await collected.value == (0..<Int(frames) * callbacks).map(Float.init))
+    }
+
     @Test func testStopDrainsAcceptedAudioBeforeClosing() async throws {
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
@@ -296,6 +322,13 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
 
     func emit(marker: Float) {
         emit(to: handler, marker: marker)
+    }
+
+    func emitRamp(frames: AVAudioFrameCount, offset: Float = 0) {
+        let buffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frames)!
+        buffer.frameLength = frames
+        for frame in 0..<Int(frames) { buffer.floatChannelData![0][frame] = offset + Float(frame) }
+        handler?(buffer, AVAudioTime(sampleTime: 0, atRate: inputFormat.sampleRate))
     }
 
     func emitLate(handlerIndex: Int, marker: Float) {

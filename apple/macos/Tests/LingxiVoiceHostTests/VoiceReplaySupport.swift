@@ -108,16 +108,22 @@ final class ReplayBridge: VoiceHostBridge {
     let bridge = try! RustVoiceBridge()
     var inputs: [VoiceInput] = []
     var frames: [VoiceFrame] = []
+    var trace: [String] = []
     func process(_ input: VoiceInput) throws -> VoiceFrame {
         inputs.append(input)
         let frame = try bridge.process(input)
         frames.append(frame)
+        trace.append("process \(input.payload) -> \(Self.describe(frame))")
         return frame
     }
     func deliver(_ result: VoiceProviderResult) throws -> VoiceFrame {
         let frame = try bridge.deliver(result)
         frames.append(frame)
+        trace.append("deliver \(result.status) -> \(Self.describe(frame))")
         return frame
+    }
+    private static func describe(_ frame: VoiceFrame) -> String {
+        "terminal=\(frame.terminal) final=\(frame.final?.count ?? -1) source=\(String(describing: frame.finalSource)) outcome=\(frame.outcome) effects=\(frame.effects.count)"
     }
 }
 

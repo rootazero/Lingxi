@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LingxiVoiceHost
+import os
 
 @MainActor
 public protocol IMKVoicePermissionSource {
@@ -145,7 +146,10 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     }
 
     public func admitTake(_ take: VoiceTake) async -> Bool {
-        if case .started = await beginTake(take) { return true }
+        let result = await beginTake(take)
+        Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
+            .notice("admit result=\(String(describing: result), privacy: .public)")
+        if case .started = result { return true }
         return false
     }
 

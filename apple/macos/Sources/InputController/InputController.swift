@@ -1828,10 +1828,20 @@ public final class InputController: IMKInputController {
             return false  // 不消费，让系统继续处理
         }
         guard event.type == .keyDown else { return false }
+        let senderClient = sender as? any IMKTextInput
+        // Voice is independent of L1, so Esc reaches it before the dictionary guard. An active take
+        // owns Esc; a finished capsule yields Esc to an L1 composition.
         if event.keyCode == 53 {
             let pipeline = voicePipeline
-            // Esc belongs to an active voice take first; otherwise it continues to L1.
-            if MainActor.assumeIsolated({ pipeline?.handleInputMethodEscape() ?? false }) { return true }
+            let composing = hostContext.sync {
+                guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
+                    return false
+                }
+                return session?.hasComposition ?? false
+            }
+            if MainActor.assumeIsolated({ pipeline?.handleInputMethodEscape(compositionActive: composing) ?? false }) {
+                return true
+            }
         }
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
@@ -1841,7 +1851,6 @@ public final class InputController: IMKInputController {
         }
 
         let nowMs = expressionClock()
-        let senderClient = sender as? any IMKTextInput
         let candidatePanel = panel
         let panelHasCandidates = MainActor.assumeIsolated {
             candidatePanel.currentFrame?.candidates.isEmpty == false || candidatePanel.visibleSnapshot?.absoluteIndices.isEmpty == false

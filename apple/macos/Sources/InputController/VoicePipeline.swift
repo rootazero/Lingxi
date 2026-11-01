@@ -31,6 +31,7 @@ public final class VoicePipeline: NSObject {
     public var onHotkeyStatusChange: ((VoiceHotkeyMonitorStatus) -> Void)?
     public var hotkeyStatus: VoiceHotkeyMonitorStatus { hotkeyMonitor?.status ?? .stopped }
     private var isRecordingHotkey = false
+    private var lastLoggedPhase = ""
     private var isActivated = false
     private var routeProvider: ProviderPolicy = .local
     private var routeAIEnabled = false
@@ -223,10 +224,17 @@ public final class VoicePipeline: NSObject {
         }
     }
 
-    /// Esc cancels an active take when the global tap (which normally owns Esc) is not running.
-    /// Returns true only when a take was cancelled, so IMK consumes Esc just in that case.
-    public func handleInputMethodEscape() -> Bool {
+    /// Esc cancels an active take when the global tap (which normally owns Esc) is not running,
+    /// and otherwise closes a finished capsule left on screen. Returns true when IMK should consume
+    /// Esc; a dismissed capsule leaves Esc to L1 while it has an active composition.
+    public func handleInputMethodEscape(compositionActive: Bool = false) -> Bool {
+        Self.startupLog.notice("escape active=\(self.isActivated) recording=\(self.isRecordingHotkey) monitor=\(String(describing: self.hotkeyMonitor?.status), privacy: .public) take=\(self.host.currentTake != nil)")
         guard let hotkeyMonitor, isActivated, !isRecordingHotkey else { return false }
+        if host.currentTake == nil {
+            guard overlay.isShown else { return false }
+            overlay.hide()
+            return !compositionActive
+        }
         switch hotkeyMonitor.status {
         case .running, .paused:
             return false
@@ -250,6 +258,22 @@ public final class VoicePipeline: NSObject {
     }
 
     private func updateHotkeyTakeState(for state: VoiceHostState) {
+        let phase: String
+        switch state {
+        case .idle: phase = "idle"
+        case .preparing: phase = "preparing"
+        case .capturing: phase = "capturing"
+        case .finalizing: phase = "finalizing"
+        case .awaitingRefinement: phase = "awaitingRefinement"
+        case .publishing: phase = "publishing"
+        case .completed: phase = "completed"
+        case .cancelled: phase = "cancelled"
+        case .failed: phase = "failed"
+        }
+        if phase != lastLoggedPhase {
+            lastLoggedPhase = phase
+            Self.startupLog.notice("host state=\(Self.diagnosticDescription(of: state), privacy: .public)")
+        }
         let active: Bool
         switch state {
         case .idle, .completed, .cancelled, .failed:
@@ -259,6 +283,26 @@ public final class VoicePipeline: NSObject {
         }
         hotkeyMonitor?.setTakeActive(active)
         if !active { overlay.updateAudioLevel(0) }
+    }
+
+    /// Phase and failure reason only; never transcript text.
+    private static func diagnosticDescription(of state: VoiceHostState) -> String {
+        switch state {
+        case .idle: return "idle"
+        case .preparing: return "preparing"
+        case let .capturing(preview): return "capturing previewLength=\(preview.count)"
+        case let .finalizing(preview): return "finalizing previewLength=\(preview.count)"
+        case .awaitingRefinement: return "awaitingRefinement"
+        case .publishing: return "publishing"
+        case let .completed(text): return "completed textLength=\(text?.count ?? -1)"
+        case .cancelled: return "cancelled"
+        case let .failed(reason, text):
+            let safeReasons: Set<String> = [
+                "secure_input", "no_target", "start_failed", "stale_take", "permission_denied",
+                "model_unavailable", "bridge_failed", "final_timeout"
+            ]
+            return "failed reason=\(safeReasons.contains(reason) ? reason : "other") textLength=\(text?.count ?? -1)"
+        }
     }
 
     private func refreshRefinementRoute(loadPolicy: Bool = true) {

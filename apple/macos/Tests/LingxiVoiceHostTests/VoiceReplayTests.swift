@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LingxiVoiceHost
 
@@ -77,6 +78,30 @@ struct VoiceReplayTests {
         #expect(replay.bridge.frames.contains { $0.final == "refined text" && $0.finalSource == .refined && $0.terminal })
     }
 
+    /// A long sentence must still reach the text field when local refinement rejects or misses it.
+    @Test(arguments: [ReplayRefinementOutcome.rejected, .timedOut])
+    func realBridgeLongSentencePublishesRawWhenRefinementDoesNotApply(outcome: ReplayRefinementOutcome) async throws {
+        let raw = "今天下午我们在会议室讨论了新版本的语音输入功能，以及下周发布之前还需要完成的测试工作"
+        let replay = try VoiceReplay(locale: "zh-CN", refiner: ReplayOutcomeRefiner(outcome: outcome))
+        let session = try await replay.start()
+        await session.emit("今天下午我们在会议室讨论了新版本的语音输入功能，", final: true, start: 0)
+        await session.setTail("以及下周发布之前还需要完成的测试工作", start: 100_000)
+        replay.host.stop()
+        if outcome == .timedOut {
+            try #require(await replayEventually { replay.host.state == .awaitingRefinement && replay.clock.sleeperCount > 0 })
+            // The stale finish wake and refinement timeout are independent sleepers; wake whichever
+            // registered first, then give the refinement timeout a chance to register as well.
+            for _ in 0..<3 {
+                replay.clock.advance(milliseconds: 2_000)
+                await Task.yield()
+                if replay.host.state == .completed(text: raw) { break }
+            }
+        }
+        let published = await replayEventually { replay.host.state == .completed(text: raw) }
+        #expect(published, "state=\(replay.host.state) trace=\(replay.bridge.trace.joined(separator: " | "))")
+        #expect(replay.output.texts == [raw])
+    }
+
     @Test
     func restartedTakeRejectsOldBackendResults() async throws {
         let replay = try VoiceReplay()
@@ -93,5 +118,24 @@ struct VoiceReplayTests {
         try await replay.finish(current, text: "current final")
         #expect(replay.output.texts == ["current final"])
         #expect(!replay.bridge.inputs.contains { $0.payload == .final("old late text") })
+    }
+}
+
+enum ReplayRefinementOutcome: Sendable {
+    case rejected
+    case timedOut
+}
+
+struct ReplayOutcomeRefiner: VoiceRefining {
+    let outcome: ReplayRefinementOutcome
+    var timeout: Duration { .seconds(2) }
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        switch outcome {
+        case .rejected:
+            throw VoiceRefinementError.sourceNotPreserved
+        case .timedOut:
+            try await Task.sleep(for: .seconds(60))
+            return text
+        }
     }
 }

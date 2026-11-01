@@ -59,6 +59,7 @@ const fn candidate_kind(kind: CandidateKind) -> u32 {
         CandidateKind::Raw => LX_CAND_KIND_RAW,
         CandidateKind::Completion => LX_CAND_KIND_COMPLETION,
         CandidateKind::Emoji => LX_CAND_KIND_EMOJI,
+        CandidateKind::PersonalExpression { .. } => crate::abi::LX_CAND_KIND_PERSONAL_EXPRESSION,
     }
 }
 

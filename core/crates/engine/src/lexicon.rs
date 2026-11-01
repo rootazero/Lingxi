@@ -19,6 +19,10 @@ pub const DOMAIN_WORD_TAG: u32 = 0x2000_0000;
 /// 合成非空时，可见性与已发布 id 的文本/规范键必须保持稳定；隐藏、删除、槽复用或
 /// 合并使旧 id 失效时，提供方须推进 learner epoch，让引擎在合成清空后重解析上下文。
 pub trait UserLexicon {
+    /// True only for a currently visible derived expression alias; legacy providers keep ownership.
+    fn is_personal_expression(&self, _local_id: u32) -> bool {
+        false
+    }
     /// 返回逐位匹配的可见 id；同音同字只返回一个，增量版本优先。
     fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32>;
     /// 仅解析当前可见的本地 id；无效或隐藏 id 返回 None。

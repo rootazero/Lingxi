@@ -34,6 +34,10 @@ pub enum TextRef {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateKind {
+    /// Engine-owned local expression identity; the token never crosses the C ABI.
+    PersonalExpression {
+        token_id: u64,
+    },
     Sentence,
     Word,
     Char,

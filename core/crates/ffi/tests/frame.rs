@@ -159,6 +159,25 @@ fn publish_maps_fields_text_and_kinds() {
 }
 
 #[test]
+fn personal_expression_is_owned_kind_six_without_exporting_token() {
+    let mut store = FrameStore::new();
+    let frame = Frame {
+        candidates: vec![Candidate {
+            text: TextRef::Owned("好好".into()),
+            key_span: 6,
+            kind: CandidateKind::PersonalExpression { token_id: u64::MAX },
+        }],
+        ..Frame::default()
+    };
+    let ptr = store.publish(&frame, 1, 2, 0, 0, resolve);
+    let candidate = unsafe { &*(*ptr).candidates_ptr };
+    assert_eq!(candidate.kind, LX_CAND_KIND_PERSONAL_EXPRESSION);
+    assert_eq!(candidate.source, LX_CAND_SOURCE_OWNED);
+    assert_eq!(candidate.flags, 0);
+    assert_eq!(unsafe { read_str(candidate.text) }, "好好");
+}
+
+#[test]
 fn empty_frame_has_null_pointers() {
     let mut store = FrameStore::new();
     let frame = Frame::default();

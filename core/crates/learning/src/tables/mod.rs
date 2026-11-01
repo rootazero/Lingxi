@@ -542,6 +542,13 @@ impl Tables {
 }
 
 impl UserLexicon for Tables {
+    fn is_personal_expression(&self, local_id: u32) -> bool {
+        self.expressions.get(local_id).is_some_and(|row| {
+            row.syllables.len() <= engine::MAX_SYLLABLES
+                && self.find(&row.syllables, &row.text) == Some(local_id)
+        })
+    }
+
     fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32> {
         let mut ids = self.words.lookup_delta(specs, &self.interner);
         if let Some(dict) = self.words.dict() {

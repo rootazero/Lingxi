@@ -1,0 +1,354 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use engine::{
+    Base, CandidateKind, Commit, CommittedSegment, ConfirmedExpression, Engine, EngineConfig,
+    InputScheme, KeyEvent, Learner, SegmentSource, SyllableSpec, TextRef, UserLexicon, syllable_id,
+};
+use learning::{FileLearner, LearnerConfig};
+
+fn key(reading: &str) -> Vec<u16> {
+    reading
+        .split_whitespace()
+        .map(|s| syllable_id(s).unwrap())
+        .collect()
+}
+fn confirm(learner: &mut FileLearner, text: &str, reading: &str) {
+    let syllables = key(reading);
+    learner.on_commit(&Commit {
+        context: None,
+        segments: vec![CommittedSegment {
+            text: text.into(),
+            syllables: syllables.clone(),
+            source: SegmentSource::L2Candidate,
+            selected: true,
+        }],
+        joined: None,
+        confirmed: Some(ConfirmedExpression {
+            text: text.into(),
+            syllables,
+            sources: vec![SegmentSource::L2Candidate],
+        }),
+    });
+}
+fn engine(learner: FileLearner, scheme: &str) -> Engine {
+    Engine::new(
+        Base::from_dictionary(
+            dict::Dictionary::parse_tsv("好\thao\t100\n我\two\t100\n先\txian\t100\n").unwrap(),
+        ),
+        EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
+    )
+    .with_learner(Box::new(learner))
+}
+fn type_keys(engine: &mut Engine, keys: &str) {
+    for b in keys.bytes() {
+        engine.handle(KeyEvent::Char(b));
+    }
+}
+fn choose(engine: &mut Engine, text: &str) -> engine::Frame {
+    let at = engine
+        .candidates(0, 1000)
+        .iter()
+        .position(|c| engine.resolve(&c.text) == text)
+        .unwrap();
+    engine.handle(KeyEvent::Select(at as u32))
+}
+
+#[test]
+fn learned_expression_is_selectable_without_ai() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(
+        &mut learner,
+        "好好好好好好好好好",
+        "hao hao hao hao hao hao hao hao hao",
+    );
+    let mut engine = engine(learner, "quanpin");
+    type_keys(&mut engine, "haohaohaohaohaohaohaohaohao");
+    let candidate = &engine.frame().candidates[0];
+    assert_eq!(engine.resolve(&candidate.text), "好好好好好好好好好");
+    assert!(matches!(
+        candidate.kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+    assert!(matches!(candidate.text, TextRef::Owned(_)));
+    let frame = choose(&mut engine, "好好好好好好好好好");
+    assert_eq!(frame.commit.as_deref(), Some("好好好好好好好好好"));
+    assert_eq!(
+        frame.confirmed_expression.unwrap().syllables,
+        key("hao hao hao hao hao hao hao hao hao")
+    );
+    assert_eq!(frame.usage.unwrap().usage.commits, 1);
+    assert_eq!(engine.learning_statistics().tick, 2);
+    engine.persist().unwrap();
+    let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(
+        reopened.personal_expressions(&key("hao hao hao hao hao hao hao hao hao"))[0].uses,
+        2
+    );
+}
+
+#[test]
+fn personal_expression_preserves_alternate_readings_and_paths() {
+    for (scheme, raw, reading) in [
+        ("quanpin", "xian", "xi an"),
+        ("quanpin", "xi'an", "xi an"),
+        ("xiaohe", "xian", "xi an"),
+        ("quanpin", "hanghang", "hang hang"),
+        ("quanpin", "xingxing", "xing xing"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        for (text, reading) in [
+            ("西安", "xi an"),
+            ("行行", "hang hang"),
+            ("行行", "xing xing"),
+        ] {
+            confirm(&mut learner, text, reading);
+        }
+        let mut engine = engine(learner, scheme);
+        type_keys(&mut engine, raw);
+        let text = if reading == "xi an" {
+            "西安"
+        } else {
+            "行行"
+        };
+        let candidate = engine
+            .candidates(0, 1000)
+            .into_iter()
+            .find(|c| engine.resolve(&c.text) == text)
+            .unwrap();
+        assert!(
+            matches!(candidate.kind, CandidateKind::PersonalExpression { .. }),
+            "{scheme} {raw}"
+        );
+        let frame = choose(&mut engine, text);
+        assert_eq!(frame.confirmed_expression.unwrap().syllables, key(reading));
+        engine.persist().unwrap();
+        let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+        assert_eq!(reopened.personal_expressions(&key(reading))[0].uses, 2);
+        let other = if reading == "hang hang" {
+            "xing xing"
+        } else {
+            "hang hang"
+        };
+        assert_eq!(reopened.personal_expressions(&key(other))[0].uses, 1);
+    }
+}
+
+#[test]
+fn short_range_alias_is_owned_personal_candidate() {
+    for raw in ["hh", "haoha", "haohao"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        confirm(&mut learner, "好好", "hao hao");
+        let view = learner.user_words().unwrap();
+        let id = view.find(&key("hao hao"), "好好").unwrap();
+        assert!(view.is_personal_expression(id));
+        assert!(!view.is_personal_expression(u32::MAX));
+        let mut engine = engine(learner, "quanpin");
+        type_keys(&mut engine, raw);
+        let candidates = engine.candidates(0, 1000);
+        assert!(
+            candidates.iter().all(|candidate| !matches!(candidate.text,
+            TextRef::Static { word_id } if engine::lexicon::is_user(word_id))),
+            "derived aliases must never retain a public Word identity: {raw}"
+        );
+        let found = candidates
+            .into_iter()
+            .filter(|c| engine.resolve(&c.text) == "好好")
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1);
+        assert!(
+            matches!(found[0].kind, CandidateKind::PersonalExpression { .. }),
+            "{raw}"
+        );
+        assert_eq!(
+            choose(&mut engine, "好好")
+                .confirmed_expression
+                .unwrap()
+                .syllables,
+            key("hao hao")
+        );
+    }
+}
+
+#[test]
+fn legacy_and_static_ownership_are_preserved() {
+    let dictionary = dict::Dictionary::parse_tsv("好好\thao hao\t1\n").unwrap();
+    let id = UserLexicon::find(&dictionary, &key("hao hao"), "好好").unwrap();
+    assert!(!dictionary.is_personal_expression(id));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("words.tsv"),
+        "# learning v1 tick=1\nhao hao\t好好\t1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("counts.tsv"),
+        "# learning v1 tick=1\n好好\t2\t1\n",
+    )
+    .unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "好好", "hao hao");
+    let view = learner.user_words().unwrap();
+    let id = view.find(&key("hao hao"), "好好").unwrap();
+    assert!(!view.is_personal_expression(id));
+    let mut engine = engine(learner, "quanpin");
+    type_keys(&mut engine, "haohao");
+    let found = engine
+        .candidates(0, 1000)
+        .into_iter()
+        .filter(|c| engine.resolve(&c.text) == "好好")
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1);
+    assert!(matches!(found[0].kind, CandidateKind::Word));
+}
+
+#[test]
+fn personal_expression_selection_rejects_stale_frame() {
+    use format::ai_contract::digest;
+    use format::commit_contract::{CursorAnchor, DocumentAnchor};
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "行行", "hang hang");
+    let mut engine = engine(learner, "quanpin");
+    let target = |engine: &mut Engine, document_revision| {
+        engine.set_commit_target(
+            DocumentAnchor {
+                document_id: digest(b"field"),
+                document_revision,
+                target_prefix_utf8_digest: digest(b""),
+                target_suffix_utf8_digest: digest(b""),
+            },
+            CursorAnchor {
+                document_id: digest(b"field"),
+                utf16_offset: 0,
+                selection_empty: true,
+                surrounding_utf8_digest: digest(b""),
+            },
+        )
+    };
+    target(&mut engine, 1);
+    type_keys(&mut engine, "hanghang");
+    let index = engine
+        .candidates(0, 1000)
+        .iter()
+        .position(|c| engine.resolve(&c.text) == "行行")
+        .unwrap() as u32;
+    let identity = engine.l1_candidate_identity(index).unwrap();
+    assert!(identity.l1_base_id.is_none());
+    assert!(identity.l2_token_id.is_none());
+    let preview = engine.preview_l1_candidate(identity.clone()).unwrap();
+    assert_eq!(preview.normalized_reading(), key("hang hang"));
+    target(&mut engine, 2);
+    assert!(engine.preview_l1_candidate(identity).is_err());
+    assert_eq!(engine.learning_statistics().tick, 1);
+}
+
+#[test]
+fn capped_bucket_and_static_duplicate_keep_source_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    for text in ["好好", "好号", "好浩", "号好", "浩好", "号浩"] {
+        confirm(&mut learner, text, "hao hao");
+    }
+    let expected = learner
+        .personal_expressions(&key("hao hao"))
+        .into_iter()
+        .map(|row| row.text)
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 4);
+    let mut engine = engine(learner, "quanpin");
+    type_keys(&mut engine, "hh");
+    let actual = engine
+        .candidates(0, 1000)
+        .iter()
+        .filter(|candidate| matches!(candidate.kind, CandidateKind::PersonalExpression { .. }))
+        .map(|candidate| engine.resolve(&candidate.text).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "好好", "hao hao");
+    let mut engine = Engine::new(
+        Base::from_dictionary(
+            dict::Dictionary::parse_tsv("好好\thao hao\t100\n好\thao\t100\n").unwrap(),
+        ),
+        EngineConfig::default(),
+    )
+    .with_learner(Box::new(learner));
+    type_keys(&mut engine, "haohao");
+    let actual = engine
+        .candidates(0, 1000)
+        .into_iter()
+        .filter(|candidate| engine.resolve(&candidate.text) == "好好")
+        .collect::<Vec<_>>();
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].kind, CandidateKind::Word);
+    assert!(matches!(actual[0].text, TextRef::Static { .. }));
+}
+
+#[test]
+fn evicted_alias_uses_current_epoch_and_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "好的", "hao de");
+    let old_id = learner
+        .user_words()
+        .unwrap()
+        .find(&key("hao de"), "好的")
+        .unwrap();
+    let old_epoch = learner.user_words_epoch();
+    for i in 0..4096 {
+        let text = format!(
+            "好{}{}",
+            char::from_u32(0x4e00 + i / 100).unwrap(),
+            char::from_u32(0x4e00 + i % 100).unwrap()
+        );
+        confirm(&mut learner, &text, "hao hao hao");
+    }
+    assert_ne!(learner.user_words_epoch(), old_epoch);
+    let view = learner.user_words().unwrap();
+    assert!(view.find(&key("hao de"), "好的").is_none());
+    if view.is_personal_expression(old_id) {
+        assert_ne!(view.key_of(old_id), Some(key("hao de")));
+        let current = view.text(old_id).unwrap();
+        assert!(
+            learner
+                .personal_expressions(&view.key_of(old_id).unwrap())
+                .iter()
+                .any(|row| row.text == current)
+        );
+    }
+}
+
+#[test]
+fn derived_provenance_expires_on_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "好好", "hao hao");
+    let id = learner
+        .user_words()
+        .unwrap()
+        .lookup(&[SyllableSpec::exact(key("hao")[0]); 2])[0];
+    assert!(learner.user_words().unwrap().is_personal_expression(id));
+    learner.clear_personal_expressions().unwrap();
+    assert!(
+        learner
+            .user_words()
+            .is_none_or(|view| !view.is_personal_expression(id))
+    );
+}
+
+#[test]
+fn selection_preserves_committed_prefix_and_paused_learning() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "好好", "hao hao");
+    let mut engine = engine(learner, "quanpin");
+    type_keys(&mut engine, "wohaohao");
+    assert_eq!(choose(&mut engine, "我").commit, None);
+    engine.set_learning(false);
+    let frame = choose(&mut engine, "好好");
+    assert_eq!(frame.commit.as_deref(), Some("我好好"));
+    assert_eq!(engine.learning_statistics().tick, 1);
+}

@@ -215,6 +215,8 @@ pub const LX_CAND_KIND_RAW: u32 = 3;
 pub const LX_CAND_KIND_COMPLETION: u32 = 4;
 /// 本地 emoji 注释候选（Rust 生成、`LX_CAND_SOURCE_OWNED`、无英文 flag、无 AI 星标）。
 pub const LX_CAND_KIND_EMOJI: u32 = 5;
+/// Engine-owned confirmed local expression; opaque token remains inside Rust.
+pub const LX_CAND_KIND_PERSONAL_EXPRESSION: u32 = 6;
 
 // === candidate source（`lx_candidate.source`）===
 /// 候选来源（`lx_candidate.source`）。

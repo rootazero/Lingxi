@@ -61,6 +61,9 @@ impl Engine {
         binding.extend_from_slice(&self.revision.to_le_bytes());
         binding.extend_from_slice(&index.to_le_bytes());
         binding.extend_from_slice(text.as_bytes());
+        if let crate::CandidateKind::PersonalExpression { token_id } = candidate.kind {
+            binding.extend_from_slice(&token_id.to_le_bytes());
+        }
         let identity = CandidateIdentity {
             frame_id: self.revision.checked_add(1)?,
             id: u64::from(index) + 1,
@@ -120,7 +123,12 @@ impl Engine {
         if usize::from(candidate.key_span) < self.keys().len() {
             return Err(CommitPreviewError::NoDefaultCandidate);
         }
-        let (parts, last) = candidate_segments(&candidate, &sentences, &self.lexicon());
+        let (parts, last) = match candidate.kind {
+            crate::CandidateKind::PersonalExpression { token_id } => self
+                .personal_expression_parts(token_id)
+                .ok_or(CommitPreviewError::StaleComposition)?,
+            _ => candidate_segments(&candidate, &sentences, &self.lexicon()),
+        };
         let mut segments = self.composition.committed_segments();
         segments.extend(parts);
         self.prepare_commit(

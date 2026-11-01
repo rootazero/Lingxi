@@ -66,6 +66,31 @@ final class L2SelectionPanelTests: XCTestCase {
         return CGPoint(x: cell.frame.midX, y: cell.frame.midY)
     }
 
+    /// Explicitly headless: update the production view without show/present or an NSPanel.
+    func testHeadlessPersonalExpressionUsesL1PayloadAndOnlyAIHasStars() throws {
+        let local = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [.init(text: "好好", keySpan: 6, kind: .personalExpression, source: .owned)],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        panel.update(frame: local)
+        XCTAssertNil(panel.listView.window)
+        let layout = try XCTUnwrap(panel.listView.currentLayout())
+        let cell = try XCTUnwrap(layout.cells.first)
+        XCTAssertNil(panel.listView.promotionStarRect(for: cell))
+        let payload = try XCTUnwrap(visible(generation: 1, indices: [0]).payload(forAbsolute: 0))
+        XCTAssertEqual(payload.target, .l1)
+        XCTAssertEqual(payload.absoluteIndex, 0)
+        XCTAssertFalse(payload.isL2)
+        for count in 1...2 {
+            panel.setL2Supplements((0..<count).map { selectable("补充\($0)", token: UInt64(77 + $0)) })
+            let supplemented = try XCTUnwrap(panel.listView.currentLayout())
+            XCTAssertEqual(supplemented.cells.map(\.absoluteIndex), layout.cells.map(\.absoluteIndex))
+            XCTAssertEqual(supplemented.supplementCells.count, count)
+            XCTAssertNil(panel.listView.promotionStarRect(for: cell))
+            XCTAssertTrue(supplemented.supplementCells.allSatisfy { panel.listView.supplementStarRect(for: $0) != nil })
+            XCTAssertNil(panel.listView.window)
+        }
+    }
+
     func testVisibleNumberSlotsSelectL1ThenL2IncludingZero() throws {
         panel.hide()
         let widePreferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 800)

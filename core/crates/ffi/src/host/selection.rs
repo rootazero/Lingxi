@@ -21,6 +21,7 @@ pub(super) struct TrustedTarget {
     pub(super) geometry_revision: u64,
     pub(super) stable_id: u64,
     pub(super) target: TrustedTargetKind,
+    personal_token: Option<u64>,
 }
 
 /// 已完成全部分配/真实 token 解析的 owned 视图；commit 只移动，不再构造目标。
@@ -76,6 +77,19 @@ impl PreparedV2View {
                     geometry_revision: order.geometry_revision,
                     stable_id: item.stable_id,
                     target,
+                    personal_token: match item.target {
+                        ai::DisplayTarget::L1 { base_index } => bases
+                            .iter()
+                            .position(|base| *base == base_index)
+                            .and_then(|index| l1.get(index))
+                            .and_then(|candidate| match candidate.kind {
+                                engine::CandidateKind::PersonalExpression { token_id } => {
+                                    Some(token_id)
+                                }
+                                _ => None,
+                            }),
+                        _ => None,
+                    },
                 })
             })
             .collect::<Result<Vec<_>, LxStatus>>()?;
@@ -241,12 +255,24 @@ impl LxHostInner {
                     && target.geometry_revision == selection.geometry_revision
                     && target.stable_id == selection.stable_id
             })
-            .map(|target| target.target)
+            .copied()
             .ok_or(LxStatus::StaleResult)?;
-        match target {
-            TrustedTargetKind::L1(base) => self
-                .handle_key(engine::KeyEvent::Select(base), false)
-                .map(|(frame, _)| frame),
+        match target.target {
+            TrustedTargetKind::L1(base) => {
+                // Keep the published local identity across the generation/index boundary.
+                // A field or learner epoch change can revoke it without changing its text.
+                if let Some(token) = target.personal_token {
+                    let current = self.engine.candidates(base as usize, 1);
+                    if !current.first().is_some_and(|candidate| {
+                        matches!(candidate.kind,
+                        engine::CandidateKind::PersonalExpression { token_id } if token_id == token)
+                    }) {
+                        return Err(LxStatus::StaleResult);
+                    }
+                }
+                self.handle_key(engine::KeyEvent::Select(base), false)
+                    .map(|(frame, _)| frame)
+            }
             TrustedTargetKind::Correction(token) => {
                 self.invalidate_candidates();
                 self.generation = self.generation.wrapping_add(1);
@@ -363,9 +389,143 @@ impl LxHostInner {
             geometry_revision: selection.geometry_revision,
             stable_id: selection.stable_id,
             target,
+            personal_token: match target {
+                TrustedTargetKind::L1(base) => self
+                    .engine
+                    .candidates(base as usize, 1)
+                    .first()
+                    .and_then(|candidate| match candidate.kind {
+                        engine::CandidateKind::PersonalExpression { token_id } => Some(token_id),
+                        _ => None,
+                    }),
+                _ => None,
+            },
         });
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod personal_expression_tests {
+    use super::*;
+    use crate::abi::LxBytes;
+    use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_select_candidate_v2};
+    use crate::host::{LxHost, lx_host_destroy};
+
+    #[test]
+    fn published_personal_selection_rejects_field_change_at_unchanged_host_generation() {
+        for changed_field in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("expressions-v1.tsv"),
+                "# learning v1 tick=1\nhao hao\t好好\t1\t1\n",
+            )
+            .unwrap();
+            let (host, _) = tests::setup();
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            inner.engine = engine::Engine::new(
+                engine::Base::from_dictionary(
+                    dict::Dictionary::parse_tsv("好\thao\t100\n").unwrap(),
+                ),
+                engine::EngineConfig::default(),
+            )
+            .with_learner(Box::new(learning::FileLearner::open(
+                directory.path(),
+                learning::LearnerConfig::default(),
+            )));
+            for byte in b"haohao" {
+                inner
+                    .handle_key(engine::KeyEvent::Char(*byte), false)
+                    .unwrap();
+            }
+            inner.ensure_candidates().unwrap();
+            let base = inner
+                .engine
+                .candidates(0, 100)
+                .iter()
+                .position(|candidate| {
+                    matches!(
+                        candidate.kind,
+                        engine::CandidateKind::PersonalExpression { .. }
+                    )
+                })
+                .unwrap() as u32;
+            let identity = LxAiIdentity {
+                session_id: 1,
+                generation: 1,
+                request_id: 1,
+                cohort_id: 1,
+                client_token: 1,
+                activation_token: 1,
+                input_epoch: 1,
+                composition_revision: 1,
+                context_revision: 1,
+                candidate_revision: inner.ai.candidate_revision().unwrap(),
+                publication_revision: 7,
+                anchor_revision: 1,
+                frame_generation: inner.generation,
+                transaction_id: 0,
+                apply_nonce: 0,
+            };
+            inner.ai.set_last_identity(identity);
+            let selection = SelectionRecordV2 {
+                identity: crate::ai_host::from_lx_identity(identity),
+                display_revision: 7,
+                geometry_revision: 9,
+                stable_id: 1001,
+            };
+            inner.install_trusted_for_test(selection, TrustedTargetKind::L1(base));
+            let generation = inner.generation;
+            if changed_field {
+                // The production context/field lifecycle invalidates Engine identities even
+                // when the same keys and candidate text remain on the host frame.
+                inner.invalidate_l2();
+                inner.advance_l2_context_revision(inner.l2_context_revision() + 1);
+            }
+            assert_eq!(inner.generation, generation);
+            let payload = crate::ai_wire::encode_selection_v2(&selection).unwrap();
+            let event = LxAiEvent {
+                size: size_of::<LxAiEvent>() as u32,
+                version: 1,
+                identity,
+                kind: 24,
+                flags: 0,
+                now_ms: 0,
+                payload: LxBytes {
+                    ptr: payload.as_ptr(),
+                    len: payload.len() as u32,
+                    _pad: 0,
+                },
+                reserved0: 0,
+                reserved1: 0,
+            };
+            let mut output = unsafe { *inner.publish_frame(&inner.engine.frame(), 9).unwrap() };
+            let status = unsafe { lx_host_select_candidate_v2(host, &event, &mut output) };
+            assert_eq!(
+                status,
+                if changed_field {
+                    LxStatus::StaleResult
+                } else {
+                    LxStatus::Ok
+                }
+            );
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            if changed_field {
+                assert_eq!(inner.engine.keys(), b"haohao");
+                assert_eq!(inner.engine.learning_statistics().tick, 1);
+                assert_eq!(inner.generation, generation);
+            } else {
+                assert_eq!(
+                    unsafe {
+                        core::slice::from_raw_parts(output.commit.ptr, output.commit.len as usize)
+                    },
+                    "好好".as_bytes()
+                );
+                assert_eq!(inner.engine.learning_statistics().tick, 2);
+            }
+            unsafe { lx_host_destroy(host.cast::<LxHost>()) };
+        }
+    }
+}

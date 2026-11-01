@@ -63,10 +63,11 @@ fn texts(engine: &Engine, frame: &Frame) -> Vec<String> {
         .collect()
 }
 
-/// 候选里有用户词典的「豪的」（`Static` 且 id 带用户标记）；整句拼出的同文本不算。
+/// 确认表达使用 Owned＋私有 token；真实旧用户词仍保留 Static 身份。
 fn offers_user_haode(engine: &Engine, frame: &Frame) -> bool {
     frame.candidates.iter().any(|c| {
-        matches!(c.text, TextRef::Static { word_id } if is_user(word_id))
+        (matches!(c.kind, CandidateKind::PersonalExpression { .. })
+            || matches!(c.text, TextRef::Static { word_id } if is_user(word_id)))
             && engine.resolve(&c.text) == "豪的"
     })
 }
@@ -144,7 +145,10 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
             .position(|text| text == "豪的")
             .unwrap();
         assert!(
-            matches!(frame.candidates[index].text, TextRef::Static { word_id } if is_user(word_id))
+            matches!(
+                frame.candidates[index].kind,
+                CandidateKind::PersonalExpression { .. }
+            ) && matches!(frame.candidates[index].text, TextRef::Owned(_))
         );
         engine.handle(KeyEvent::Escape);
         engine.persist().unwrap();
@@ -174,7 +178,9 @@ fn assert_user_word_leads(engine: &mut Engine) {
     let first = frame
         .candidates
         .iter()
-        .find(|c| !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw))
+        .find(|c| {
+            c.key_span == 5 && !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw)
+        })
         .unwrap();
     assert_eq!(engine.resolve(&first.text), "豪的");
     assert_eq!(first.key_span, 5);
@@ -389,7 +395,10 @@ fn promoted_word_survives_persist_reopen() {
             scheme.canonical_name().unwrap()
         );
         assert!(
-            matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id))
+            matches!(
+                frame.candidates[0].kind,
+                CandidateKind::PersonalExpression { .. }
+            ) && matches!(frame.candidates[0].text, TextRef::Owned(_))
         );
         assert_eq!(
             engine.handle(KeyEvent::Space).commit.as_deref(),
@@ -406,7 +415,10 @@ fn promoted_word_survives_persist_reopen() {
         let frame = type_keys(&mut reopened, keys);
         assert_eq!(texts(&reopened, &frame)[0], "豪的");
         assert!(
-            matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id))
+            matches!(
+                frame.candidates[0].kind,
+                CandidateKind::PersonalExpression { .. }
+            ) && matches!(frame.candidates[0].text, TextRef::Owned(_))
         );
         reopened.handle(KeyEvent::Space);
         let last = reopened.last_commit().unwrap();
@@ -446,7 +458,10 @@ fn hidden_word_requires_manual_rejoin_before_promotion() {
         .position(|text| text == "豪的")
         .unwrap();
     assert!(
-        matches!(frame.candidates[index].text, TextRef::Static { word_id } if is_user(word_id))
+        matches!(
+            frame.candidates[index].kind,
+            CandidateKind::PersonalExpression { .. }
+        ) && matches!(frame.candidates[index].text, TextRef::Owned(_))
     );
 }
 

@@ -261,6 +261,9 @@ fn direct_with(scheme: &str, keys: &str, emoji: bool) -> Vec<(String, u32, u32, 
                 CandidateKind::Completion => (LX_CAND_KIND_COMPLETION, 0),
                 CandidateKind::English => (LX_CAND_KIND_WORD, LX_CAND_FLAG_ENGLISH),
                 CandidateKind::Emoji => (LX_CAND_KIND_EMOJI, 0),
+                CandidateKind::PersonalExpression { .. } => {
+                    (ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION, 0)
+                }
             };
             (
                 engine.resolve(&c.text).to_owned(),

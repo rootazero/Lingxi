@@ -340,6 +340,73 @@ fn query_empty_composition_returns_empty_tail_only_at_zero() {
 }
 
 #[test]
+fn frozen_navigation_does_not_move_selected_expression() {
+    use ffi::abi::{LX_CAND_KIND_PERSONAL_EXPRESSION, LX_CAND_SOURCE_OWNED};
+    for (raw, reading, text) in [
+        ("haohao", "hao hao", "好好"),
+        ("hh", "hao hao", "好好"),
+        ("haoha", "hao hao", "好好"),
+        (
+            "haohaohaohaohaohaohaohaohao",
+            "hao hao hao hao hao hao hao hao hao",
+            "好好好好好好好好好",
+        ),
+    ] {
+        let (dir, dict) = sample_dict();
+        std::fs::write(&dict, "好\thao\t100\n").unwrap();
+        let learn = dir.path().join("learn");
+        std::fs::create_dir(&learn).unwrap();
+        std::fs::write(
+            learn.join("expressions-v1.tsv"),
+            format!("# learning v1 tick=1\n{reading}\t{text}\t1\t1\n"),
+        )
+        .unwrap();
+        let path = learn.to_str().unwrap();
+        let mut cfg = config(&dict);
+        cfg.learn_dir = LxBytes {
+            ptr: path.as_ptr(),
+            len: path.len() as u32,
+            _pad: 0,
+        };
+        let host = create_host(&cfg);
+        let frame = feed(host, raw);
+        let generation = frame.generation;
+        let request = slice_req(generation, 0, 45);
+        let mut result = ptr::null();
+        assert_eq!(
+            unsafe { lx_host_query_slice(host, &request, &mut result) },
+            LxStatus::Ok
+        );
+        let snap = unsafe { copy_slice(result) };
+        let at = snap.texts.iter().position(|value| value == text).unwrap();
+        let item = unsafe { &*(*result).items.add(at) };
+        assert_eq!(item.kind, LX_CAND_KIND_PERSONAL_EXPRESSION, "{raw}");
+        assert_eq!(item.source, LX_CAND_SOURCE_OWNED);
+        assert_eq!(item.flags, 0);
+        let mut view = ptr::null();
+        assert_eq!(
+            unsafe { lx_host_set_view(host, &view_req(generation, 0, at as u32), &mut view) },
+            LxStatus::Ok
+        );
+        let view = unsafe { copy_frame(view) };
+        assert!(view.generation >= generation);
+        assert_eq!(view.highlight, at as u32);
+        let request = slice_req(view.generation, 0, 45);
+        assert_eq!(query(host, &request).unwrap().texts, snap.texts);
+        let selected = process(host, &event(LX_EV_SELECT, at as u64, 0));
+        assert_eq!(selected.commit, text.as_bytes());
+        assert_eq!(query(host, &request), Err(LxStatus::StaleResult));
+        assert_eq!(unsafe { ffi::host::lx_host_persist(host) }, LxStatus::Ok);
+        let persisted = std::fs::read_to_string(learn.join("expressions-v1.tsv")).unwrap();
+        assert!(
+            persisted.contains(&format!("{reading}\t{text}\t2\t2\n")),
+            "{persisted}"
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[test]
 fn query_rejections_follow_structure_generation_range_order() {
     let (_dir, dict) = sample_dict();
     let host = create_host(&config(&dict));

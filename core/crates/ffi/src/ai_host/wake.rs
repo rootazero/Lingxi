@@ -237,7 +237,7 @@ fn track_candidate(candidate: &Candidate, text: &str, stable_id: u64, base: u32)
 /// engine 候选种类与 ai 同名变体显式映射，不 cast。
 fn candidate_kind(kind: CandidateKind) -> AiKind {
     match kind {
-        CandidateKind::Sentence => AiKind::Sentence,
+        CandidateKind::Sentence | CandidateKind::PersonalExpression { .. } => AiKind::Sentence,
         CandidateKind::Word => AiKind::Word,
         CandidateKind::Char => AiKind::Char,
         CandidateKind::Raw => AiKind::Raw,

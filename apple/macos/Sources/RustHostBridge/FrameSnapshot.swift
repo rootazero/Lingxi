@@ -33,6 +33,8 @@ public struct CandidateItem: Equatable, Sendable {
         case completion = 4
         /// 本地 emoji 候选（`LX_CAND_KIND_EMOJI`）；普通可选候选，绝不带英文 flag。
         case emoji = 5
+        /// Confirmed local expression; selected through the ordinary L1 generation/index route.
+        case personalExpression = 6
     }
 
     public enum Source: UInt32, Sendable {

@@ -513,7 +513,9 @@ impl LxHostInner {
 
     fn ai_candidate_kind(kind: engine::CandidateKind) -> CandidateKind {
         match kind {
-            engine::CandidateKind::Sentence => CandidateKind::Sentence,
+            engine::CandidateKind::Sentence | engine::CandidateKind::PersonalExpression { .. } => {
+                CandidateKind::Sentence
+            }
             engine::CandidateKind::Word => CandidateKind::Word,
             engine::CandidateKind::Char => CandidateKind::Char,
             engine::CandidateKind::Raw => CandidateKind::Raw,

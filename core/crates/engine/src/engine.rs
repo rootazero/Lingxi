@@ -4,6 +4,7 @@
 mod l2;
 mod learning;
 mod parse_proof;
+mod personal_expressions;
 mod preview;
 
 use std::path::Path;
@@ -64,6 +65,7 @@ pub struct Engine {
     pending_confirmed_expression: Option<crate::ConfirmedExpression>,
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
     adopted_snapshot: Option<LexiconSnapshot>,
+    personal_expressions: std::cell::RefCell<personal_expressions::Registry>,
 }
 
 /// 一条已登记的纠错：token 一次性，select 消费或失效后回收。
@@ -127,6 +129,7 @@ impl Engine {
             pending_confirmed_expression: None,
             ai_commits: crate::l2_token::CommitRegistry::new(),
             adopted_snapshot: None,
+            personal_expressions: Self::expression_registry(),
         }
     }
 
@@ -558,9 +561,10 @@ impl Engine {
         // R2：前缀词与补全合池，按统一归并键一次排序
         let mut pool = rank(&scorer, &self.config, keys, self.context());
         pool.extend(completions(&self.lattice, &scorer, &self.config));
+        let pool = merge(pool, &lexicon);
         let candidates = assemble_with_resources(
             &sentences,
-            &merge(pool, &lexicon),
+            &pool,
             &lexicon,
             self.base.english.as_ref(),
             self.base.emoji.as_ref(),
@@ -568,10 +572,12 @@ impl Engine {
             self.config.english_candidates_enabled,
             self.config.emoji_candidates_enabled,
         );
+        let candidates = self.personal_candidates(candidates, &pool, &sentences);
         if !candidates.iter().any(|candidate| {
             matches!(
                 candidate.kind,
-                CandidateKind::Sentence
+                CandidateKind::PersonalExpression { .. }
+                    | CandidateKind::Sentence
                     | CandidateKind::Word
                     | CandidateKind::Char
                     | CandidateKind::Completion
@@ -599,7 +605,7 @@ impl Engine {
         if fallback.is_empty() {
             return None;
         }
-        Some(assemble_shuangpin_fallback_with_resources(
+        let candidates = assemble_shuangpin_fallback_with_resources(
             &fallback,
             lexicon,
             self.base.english.as_ref(),
@@ -607,7 +613,8 @@ impl Engine {
             keys,
             self.config.english_candidates_enabled,
             self.config.emoji_candidates_enabled,
-        ))
+        );
+        Some(self.personal_candidates(candidates, &fallback, &[]))
     }
 
     fn context_word(&self) -> Option<WordId> {
@@ -699,6 +706,9 @@ impl Engine {
 
     /// 取中选候选后的提交分支（全覆盖上屏 / 部分候选成段重放）；不另建排序路径。
     fn select_candidate(&mut self, candidate: Candidate, sentences: &[Sentence]) -> Option<String> {
+        if let CandidateKind::PersonalExpression { token_id } = candidate.kind {
+            return self.select_personal_expression(token_id);
+        }
         self.advance_revision();
         let text = self.resolve(&candidate.text).to_string();
         let (segments, last) = candidate_segments(&candidate, sentences, &self.lexicon());

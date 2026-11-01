@@ -523,6 +523,8 @@ if [[ "${DO_PACKAGE}" -eq 1 ]]; then
   VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_DIR}/Contents/Info.plist")"
   ARCH="$(lipo -archs "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" | tr ' ' '-')"
   PACKAGE_TEMP="${BUILD_TEMP}/Lingxi-${VERSION}-${ARCH}.pkg"
+  # 清理旧版本的独立 pkg，避免历史构建产物继续伪装成正式交付物。
+  find "${DIST_DIR}" -maxdepth 1 -type f -name 'Lingxi-*.pkg' -delete
   step "生成 DMG 内部的标准 pkg"
   bash "${SCRIPT_DIR}/make-installer-pkg.sh" "${APP_DIR}" "${PACKAGE_TEMP}" \
     || fail "pkg 安装包生成失败"

@@ -183,6 +183,9 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.good_build()
 
     def test_default_build_produces_system_dmg_with_embedded_signed_payload(self):
+        dist = self.repo / 'apple/macos/dist'
+        dist.mkdir(parents=True)
+        (dist / 'Lingxi-old.pkg').write_bytes(b'stale standalone package')
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stdout)
         images = list((self.repo / 'apple/macos/dist').glob('Lingxi-*.dmg'))

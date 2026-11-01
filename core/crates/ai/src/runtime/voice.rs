@@ -11,7 +11,7 @@ use crate::{
 };
 
 impl AiRuntime {
-    /// 安全输入收紧时终止活动会话，并回收该会话的语音 Track B 请求。
+    /// 安全输入收紧时终止活动会话，并回收该会话的语音 Provider 请求。
     pub(crate) fn cancel_active_voice_for_privacy(&mut self) -> Vec<SchedulerEffect> {
         let Some(session_id) = self
             .session_store

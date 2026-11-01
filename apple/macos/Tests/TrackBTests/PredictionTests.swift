@@ -266,7 +266,7 @@ final class TrackBTests: XCTestCase {
     }
 
     func testContinuationPanelPostsTokenBoundAcceptAndCloseOnlyWhileShown() {
-        let panel = ContinuationPanelController()
+        let panel = ContinuationPanelController(presentation: .headless)
         var actions: [ContinuationPanelAction] = []
         let observer = NotificationCenter.default.addObserver(forName: ContinuationPanelAction.notificationName,
                                                               object: panel, queue: nil) { note in
@@ -279,6 +279,8 @@ final class TrackBTests: XCTestCase {
             width: 1, height: 18), targetScreen: nil)
         panel.performAccept()
         panel.performClose()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(panel.current, ContinuationDisplay(prefix: "你", suffix: "好", token: 9))
         XCTAssertEqual(actions, [.accept(token: 9), .close(token: 9)])
         panel.hide()
         panel.performClose()

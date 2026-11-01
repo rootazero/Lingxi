@@ -179,7 +179,7 @@ final class FirstRowPanelReportTests: XCTestCase {
         preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         panel = CandidatePanelController(preferences: preferences, readPreferences: { [preferences] in
             preferences ?? CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
-        })
+        }, presentation: .offscreen)
     }
 
     override func tearDown() async throws {

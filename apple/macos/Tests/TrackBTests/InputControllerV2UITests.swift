@@ -511,7 +511,9 @@ private final class RealUIHarness {
     // 窄横排确保纠错进入首页时，真实 L1 尾项被挤到下一行。
     let panel = CandidatePanelController(readPreferences: {
         CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
-    })
+    },
+        presentation: .offscreen
+    )
     let client = UIClient()
     var delivered: OwnedAIBatch?
     let clock = TestClock()
@@ -636,7 +638,7 @@ private final class RealUIHarness {
 private final class UIHarness {
     let backend = UIBackend()
     let client = UIClient()
-    let panel = CandidatePanelController()
+    let panel = CandidatePanelController(presentation: .offscreen)
     let controller: InputController
 
     init() {

@@ -107,7 +107,9 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
     func testPreferenceAppliesAtNextComposition() {
         let controller = CandidatePanelController(readPreferences: {
             CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore)
-        })
+        },
+            presentation: .offscreen
+        )
         XCTAssertTrue(controller.beginCompositionIfNeeded())
         XCTAssertFalse(controller.layoutPreferences.showPinyinInPanel)
         CandidateLayoutPreferences.setShowPinyinInPanel(true, configStore: configStore)
@@ -123,7 +125,9 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         _ = NSApplication.shared
         let controller = CandidatePanelController(readPreferences: {
             CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore)
-        })
+        },
+            presentation: .offscreen
+        )
         XCTAssertTrue(controller.beginCompositionIfNeeded())
         let frame = FrameSnapshot(generation: 1, sessionId: 1,
             preedit: [.init(text: "ni", kind: .raw)],

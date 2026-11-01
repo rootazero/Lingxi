@@ -1,5 +1,6 @@
 import AVFAudio
 import AppKit
+import CloudAI
 import Foundation
 import InputMethodKit
 import LingxiVoiceHost
@@ -11,24 +12,58 @@ import HostSupport
 @MainActor
 public final class VoicePipeline: NSObject {
     public let host: VoiceHost
-    public let overlay: VoiceOverlayController
+    public private(set) lazy var overlay = VoiceOverlayController(
+        host: host,
+        openSystemSettings: { [weak self] in self?.showSettings() },
+        presentation: overlayPresentation
+    )
     public let settingsStore: VoiceSettingsStore
     public let targetAdapter: VoicePipelineTargetAdapter
+    public private(set) var refinementRouter: VoiceRefinementRouter?
     private let modelController: SpeechModelController?
-    private var settingsWindow: NSWindow?
+    private let cloudSettingsStore: CloudAISettingsStore?
+    private let routeSettingsStore: L2SettingsStore?
+    private let overlayPresentation: VoiceOverlayPresentation
+    private let openPreferences: (VoicePipeline) -> Void
+    private let hotkeyMonitor: VoiceHotkeyMonitor?
+    private var isActivated = false
+    private var routeProvider: ProviderPolicy = .local
+    private var routeAIEnabled = false
+    private var routeConfigurationRevision: UInt64 = 0
+    private var cloudTransportSignature: String?
 
     public init(
         host: VoiceHost,
         settingsStore: VoiceSettingsStore,
         targetAdapter: VoicePipelineTargetAdapter = VoicePipelineTargetAdapter(),
-        modelController: SpeechModelController? = nil
+        modelController: SpeechModelController? = nil,
+        refinementRouter: VoiceRefinementRouter? = nil,
+        cloudSettingsStore: CloudAISettingsStore? = nil,
+        routeSettingsStore: L2SettingsStore? = nil,
+        overlayPresentation: VoiceOverlayPresentation = .normal,
+        hotkeyMonitor: VoiceHotkeyMonitor? = nil,
+        openPreferences: @escaping (VoicePipeline) -> Void = { pipeline in
+            PreferencesWindowController.shared.configureVoice(pipeline: pipeline)
+            PreferencesWindowController.shared.show(category: .voice)
+        }
     ) {
         self.host = host
         self.settingsStore = settingsStore
         self.targetAdapter = targetAdapter
         self.modelController = modelController
-        overlay = VoiceOverlayController(host: host, openSystemSettings: Self.openSystemSettings)
+        self.refinementRouter = refinementRouter
+        self.cloudSettingsStore = cloudSettingsStore
+        self.routeSettingsStore = routeSettingsStore
+        self.overlayPresentation = overlayPresentation
+        self.openPreferences = openPreferences
+        self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
+        self.hotkeyMonitor?.onStart = { [weak self] in self?.start() }
+        self.hotkeyMonitor?.onStop = { [weak self] in self?.stop() }
+        self.hotkeyMonitor?.onCancel = { [weak self] in self?.cancel() }
+        _ = host.addStateObserver { [weak self] state in self?.updateHotkeyTakeState(for: state) }
+        overlay.setPlacement(host.settings.overlayPlacement)
+        refreshRefinementRoute(loadPolicy: false)
     }
 
     public convenience init(
@@ -46,6 +81,17 @@ public final class VoicePipeline: NSObject {
         let output = IMKVoiceTextOutput(client: targetAdapter, environment: environment)
         let capture = AudioCapture()
         let modelController = SpeechModelController()
+        let cloudSettingsStore = CloudAISettingsStore()
+        let routeSettingsStore = L2SettingsStore()
+        let cloudConfiguration = (try? cloudSettingsStore.load().configuration())
+            ?? (try! CloudAIConfiguration())
+        let router = VoiceRefinementRouter(
+            local: FoundationVoiceRefinementProvider(),
+            cloudTransport: CloudRewriteTransport(
+                configuration: cloudConfiguration,
+                settingsStore: cloudSettingsStore
+            )
+        )
         let host = VoiceHost(
             bridge: try RustVoiceBridge(),
             capture: capture,
@@ -53,31 +99,51 @@ public final class VoicePipeline: NSObject {
             environment: environment,
             output: output,
             clock: VoicePipelineClock(),
-            refiner: FoundationVoiceRefinementProvider(),
+            refiner: router,
             settings: settings
         )
         self.init(
             host: host,
             settingsStore: settingsStore,
             targetAdapter: targetAdapter,
-            modelController: modelController
+            modelController: modelController,
+            refinementRouter: router,
+            cloudSettingsStore: cloudSettingsStore,
+            routeSettingsStore: routeSettingsStore
         )
+        capture.onAudioLevel = { [weak self] take, level in
+            Task { @MainActor [weak self] in
+                guard let self, self.host.currentTake == take else { return }
+                self.overlay.updateAudioLevel(level)
+            }
+        }
+        update(settings: settings)
+        PreferencesWindowController.shared.configureVoice(pipeline: self)
     }
 
     public func activate(client: any IMKTextInput) {
         targetAdapter.activate(client: client)
+        isActivated = true
+        syncHotkeyMonitor()
     }
 
     public func deactivate() {
+        isActivated = false
+        hotkeyMonitor?.stop()
         host.cancel()
         targetAdapter.deactivate()
+        refreshRefinementRoute(loadPolicy: false)
     }
 
     public func start() {
+        refreshRefinementRoute()
+        guard host.settings.enabled else { return }
         guard host.currentTake == nil else {
             overlay.show()
             return
         }
+        let anchor = targetAdapter.currentOverlayAnchor()
+        overlay.show(anchor: anchor)
         if let modelController {
             let locale = Locale(identifier: host.settings.selectedLocaleIdentifier)
             Task { [weak self] in
@@ -97,17 +163,101 @@ public final class VoicePipeline: NSObject {
     }
 
     public func update(settings: VoiceSettings) {
-        let canonical = VoiceSettings(
-            selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled
-        )
+        var canonical = settings
+        canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
         host.settings = canonical
+        overlay.setPlacement(canonical.overlayPlacement)
+        _ = hotkeyMonitor?.update(hotkey: canonical.hotkey)
+        syncHotkeyMonitor()
+        refreshRefinementRoute()
         try? settingsStore.save(canonical)
+    }
+
+    public func updateRoute(
+        provider: ProviderPolicy,
+        aiEnabled: Bool,
+        configurationRevision: UInt64
+    ) {
+        routeProvider = provider
+        routeAIEnabled = aiEnabled
+        routeConfigurationRevision = configurationRevision
+        refreshRefinementRoute(loadPolicy: false)
+    }
+
+    private func syncHotkeyMonitor() {
+        guard let hotkeyMonitor, isActivated else { return }
+        if host.settings.enabled {
+            guard hotkeyMonitor.status != .running else { return }
+            _ = hotkeyMonitor.start()
+        } else {
+            guard hotkeyMonitor.status != .stopped else { return }
+            hotkeyMonitor.stop()
+        }
+    }
+
+    private func updateHotkeyTakeState(for state: VoiceHostState) {
+        let active: Bool
+        switch state {
+        case .idle, .completed, .cancelled, .failed:
+            active = false
+        case .preparing, .capturing, .finalizing, .awaitingRefinement, .publishing:
+            active = true
+        }
+        hotkeyMonitor?.setTakeActive(active)
+        if !active { overlay.updateAudioLevel(0) }
+    }
+
+    private func refreshRefinementRoute(loadPolicy: Bool = true) {
+        guard let router = refinementRouter else { return }
+        if loadPolicy {
+            let settings = (routeSettingsStore ?? L2SettingsStore()).load()
+            routeProvider = settings.provider
+            routeAIEnabled = settings.aiMasterEnabled && settings.l2Enabled
+            routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
+        }
+        let cloudSettings = cloudSettingsStore?.load()
+        let cloudConfiguration = cloudSettings.flatMap { try? $0.configuration() }
+        let endpoint = cloudConfiguration?.endpoint ?? CloudAIConfiguration.defaultEndpoint
+        let model = cloudConfiguration?.model ?? CloudAIConfiguration.defaultModel
+        let signature = endpoint + "\n" + model
+        let transport: (any VoiceCloudTransport)?
+        if let cloudSettingsStore, let cloudConfiguration {
+            if cloudTransportSignature != signature {
+                transport = CloudRewriteTransportAdapter(CloudRewriteTransport(
+                    configuration: cloudConfiguration,
+                    settingsStore: cloudSettingsStore
+                ))
+                cloudTransportSignature = signature
+            } else {
+                transport = nil
+            }
+        } else {
+            transport = nil
+            if cloudSettingsStore != nil {
+                cloudTransportSignature = nil
+                router.replaceCloudTransport(nil)
+            }
+        }
+        router.update(
+            state: VoiceRefinementRouteState(
+                voiceEnabled: host.settings.enabled,
+                refinementEnabled: host.settings.refinementEnabled,
+                aiEnabled: routeAIEnabled,
+                provider: routeProvider,
+                configurationRevision: routeConfigurationRevision,
+                secureInputEnabled: targetAdapter.isSecureInputEnabled(),
+                target: targetAdapter.currentTarget(),
+                cloudEndpoint: endpoint,
+                cloudModel: model
+            ),
+            cloudTransport: transport
+        )
     }
 
     public func menuItem() -> NSMenuItem {
         let item = NSMenuItem(title: "Voice Input…", action: #selector(startFromMenu(_:)), keyEquivalent: "")
         item.target = self
+        item.isEnabled = host.settings.enabled
         return item
     }
 
@@ -118,75 +268,19 @@ public final class VoicePipeline: NSObject {
     }
 
     public func showSettings() {
-        let view = settingsView()
-        let window = settingsWindow ?? NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 140),
-            styleMask: [.titled, .closable, .utilityWindow],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Voice Settings"
-        window.contentView = view
-        settingsWindow = window
-        window.center()
-        window.makeKeyAndOrderFront(nil)
+        openPreferences(self)
     }
 
-    public func settingsView() -> VoiceSettingsView {
-        let settings = (try? settingsStore.load()) ?? host.settings
-        let candidates = [Locale.current.identifier, "en-US", "zh-CN", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES"]
-            .map(VoiceSettingsStore.canonicalLocaleIdentifier)
-            .reduce(into: [String]()) { result, identifier in
-                if !result.contains(identifier) { result.append(identifier) }
-            }
-        let languages = candidates.map {
-            VoiceLanguageOption(localeIdentifier: $0, displayName: Locale(identifier: $0).localizedString(forIdentifier: $0) ?? $0, modelStatus: .unavailable(reason: "Checking availability…"))
-        }
-        let view = VoiceSettingsView(settings: settings, languages: languages)
-        view.onSettingsChange = { [weak self] settings in self?.update(settings: settings) }
-        if let modelController {
-            Task { [weak view] in
-                let options = await Self.languageOptions(candidates: candidates, modelController: modelController)
-                view?.update(languages: options)
-            }
-        }
-        return view
-    }
-
-    private static func languageOptions(candidates: [String], modelController: SpeechModelController) async -> [VoiceLanguageOption] {
-        await withTaskGroup(of: VoiceLanguageOption.self, returning: [VoiceLanguageOption].self) { group in
-            for identifier in candidates {
-                group.addTask {
-                    let locale = Locale(identifier: identifier)
-                    return VoiceLanguageOption(
-                        localeIdentifier: identifier,
-                        displayName: locale.localizedString(forIdentifier: identifier) ?? identifier,
-                        modelStatus: await modelController.status(locale: locale)
-                    )
-                }
-            }
-            var options = [VoiceLanguageOption]()
-            for await option in group { options.append(option) }
-            return options.sorted { $0.localeIdentifier < $1.localeIdentifier }
-        }
-    }
+    public var speechModelController: SpeechModelController? { modelController }
 
     @objc private func showSettingsFromMenu(_ sender: Any?) {
         showSettings()
     }
 
-
     @objc private func startFromMenu(_ sender: Any?) {
         start()
     }
 
-    private static func openSystemSettings() {
-        let destination = SFSpeechRecognizer.authorizationStatus() == .denied || SFSpeechRecognizer.authorizationStatus() == .restricted
-            ? "Privacy_SpeechRecognition"
-            : "Privacy_Microphone"
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(destination)")!
-        NSWorkspace.shared.open(url)
-    }
 }
 
 @MainActor
@@ -216,6 +310,32 @@ public final class VoicePipelineTargetAdapter: NSObject, IMKVoiceTargetSource, I
 
     public func currentTarget() -> VoiceTargetToken? { token }
     public func isSecureInputEnabled() -> Bool { secureInputProvider() }
+
+    public func currentOverlayAnchor() -> VoiceOverlayAnchor? {
+        guard let client else { return nil }
+        let selected = client.selectedRange()
+        let index = selected.location == NSNotFound
+            ? 0
+            : max(selected.location + selected.length - 1, 0)
+        var lineRect = NSRect.zero
+        _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
+        var cursorRect = lineRect
+        if cursorRect.isEmpty {
+            let location = selected.location == NSNotFound ? client.length() : selected.location + selected.length
+            var actualRange = NSRange()
+            cursorRect = client.firstRect(
+                forCharacterRange: NSRange(location: max(location, 0), length: 0),
+                actualRange: &actualRange
+            )
+        }
+        let screen = NSScreen.screens.first {
+            $0.frame.contains(NSPoint(x: cursorRect.midX, y: cursorRect.midY))
+        } ?? NSScreen.main
+        let screenFrame = screen.map {
+            VoiceScreenFrame(identifier: $0.localizedName, frame: $0.frame, visibleFrame: $0.visibleFrame)
+        }
+        return VoiceOverlayAnchor(cursorRect: cursorRect.isEmpty ? nil : cursorRect, screen: screenFrame)
+    }
 
     public func insertText(_ text: String) {
         client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))

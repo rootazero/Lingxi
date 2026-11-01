@@ -140,7 +140,9 @@ final class CollapsedPanelVisualTests: XCTestCase {
     func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
         _ = NSApplication.shared
         let preferences = collapsed398
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         defer { panel.hide() }
         let snapshot = frame()
         panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
@@ -179,7 +181,9 @@ final class CollapsedPanelVisualTests: XCTestCase {
     func testControlCollapseTrimsViewportToHighlightedRowWithoutEmptyLayout() throws {
         _ = NSApplication.shared
         let preferences = collapsed398
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         defer { panel.hide() }
         let measurement = try XCTUnwrap(panel.navigationMeasurement(total: 12))
         let items = (0..<6).map { CandidateLayoutItem(absoluteIndex: UInt32($0), text: "原创", width: 50) }

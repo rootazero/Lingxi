@@ -22,7 +22,7 @@ Locale 是用户明确选择的 Apple Speech Locale。当前固定 replay 覆盖
 
 ## 精炼和终稿
 
-识别终稿首先形成 raw 文本。之后可以请求本地 Track C 精炼；精炼不可用、超时或失败时应回退到 raw 文本。精炼不走云端 ASR，不自动引入 Voice Track B continuation，也不修改用户已经确认的键盘输入。
+识别终稿首先形成 raw 文本。之后可以请求精炼，复用键盘输入的统一 AI 路由选择本地 Provider 或用户配置且通过安全门禁的第三方云端 Provider。云端只处理完整 transcript 的文本精炼，不承担云端 ASR；精炼不可用、超时或失败时回退到 raw 文本。语音设置只保存语音开关、Locale、快捷键和界面状态，不复制统一配置中的 endpoint、model 或 API key，也不自动引入 Voice Track B continuation。
 
 当前集成验证覆盖了精炼执行器的虚拟 750 ms deadline 和 raw fallback 计时。真实 Rust bridge 的精炼链路现在区分 Rust runtime generation 与 Swift `VoiceTake` identity：`VoiceEffectExecutor` 以 request ID 和当前 take ID 验证请求，runtime generation 只用于 Rust provider 请求的匹配。Rust 在携带 pending provider request 的 refinement acknowledgement 上返回非 terminal 帧；refined delivery 完成后才发布一次终稿。精炼失败或超时仍回退到 raw 文本。
 
@@ -32,6 +32,6 @@ Locale 是用户明确选择的 Apple Speech Locale。当前固定 replay 覆盖
 
 ## 当前边界和后续验证
 
-本版本的默认测试证明的是确定性传输和状态机行为：三种 Locale、preview/stable/final/accepted、stop drain、cancel no output、old-take isolation，以及 20 次完成后的对象释放观察。性能输出包含样本数、P50/P95/P99、机型、macOS 版本和测试环境；这些是观测记录，不是未经实测的产品门槛，也没有把调试构建的结果当作 Apple Speech 冷启动目标。
+本版本的默认测试证明的是确定性传输和状态机行为：三种 Locale、preview/stable/final/accepted、stop drain、cancel no output、old-take isolation，以及 20 次完成后的对象释放观察。fake ASR、debug SwiftPM、无网络环境下的性能观测为：executor timeout n=20，P50/P95/P99 为 3.035/3.081/3.122 ms；preview→overlay n=20 为 0.081/0.114/0.180 ms；stop→raw accepted n=20 为 2.283/2.694/3.165 ms；warm start n=19 为 0.535/1.042/1.042 ms；cold start n=1 为 8.105 ms；release observation n=20 为 8.704/9.837/88.559 ms。release observation 和 RSS/CPU 高水位只是观测，不能证明无泄漏或达到产品门槛。
 
 仍需在真实受支持的 macOS 环境中验证不同麦克风、静音、短句、长句、停顿、权限撤销、模型安装/取消、应用焦点、富文本和多个目标应用的实际可见性。未来独立 App 可以复用 Voice Host、Apple Provider、模型准备和输出端口；当前 IMK 适配器、输入法生命周期和语音面板仍属于 Lingxi 集成层。

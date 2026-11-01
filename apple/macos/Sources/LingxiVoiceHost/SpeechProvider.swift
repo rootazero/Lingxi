@@ -38,7 +38,12 @@ public protocol SpeechProvider: Actor {
 }
 
 public protocol VoiceRefining: Sendable {
+    var timeout: Duration { get }
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String
+}
+
+public extension VoiceRefining {
+    var timeout: Duration { .milliseconds(750) }
 }
 
 public protocol VoiceClock: Sendable {

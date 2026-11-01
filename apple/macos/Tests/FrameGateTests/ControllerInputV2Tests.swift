@@ -387,7 +387,7 @@ final class ControllerInputV2Tests: XCTestCase {
         let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
                                     backend: try RustFFIBackend(config: config))
         let client = RecordingInsertionClient()
-        let controller = InputController(bridge: bridge, panel: CandidatePanelController(), client: client,
+        let controller = InputController(bridge: bridge, panel: CandidatePanelController(presentation: .offscreen), client: client,
                                          configStore: LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json")))
         return (controller, client, directory)
     }
@@ -1255,7 +1255,7 @@ final class ControllerInputV2Tests: XCTestCase {
                                                 englishFlags: backendEnglishFlags,
                                                 emitsCandidateSlices: backendEmitsSlices,
                                                 displayPinyin: backendDisplayPinyin)
-        let panel = CandidatePanelController()
+        let panel = CandidatePanelController(presentation: .offscreen)
         let bridge = RustHostBridge(
             config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
                                scheme: HostConfig.schemeQuanpin),

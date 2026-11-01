@@ -197,6 +197,20 @@ final class BlockingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
     }
 }
 
+final class BudgetBlockingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
+    let timeout: Duration
+    let gate = TestGate()
+
+    init(timeout: Duration) {
+        self.timeout = timeout
+    }
+
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        await gate.wait()
+        return "late"
+    }
+}
+
 @MainActor
 struct VoiceHostTests {
     private func makeHost(
@@ -332,9 +346,28 @@ struct VoiceHostTests {
         #expect(await eventually { await blockingProvider.started })
         await blockingProvider.emit(.final((await blockingProvider.take)!, "原文"))
         #expect(await eventually { clock.sleeperCount == 1 })
-        clock.advance(milliseconds: 750)
+        clock.advance(milliseconds: 749)
+        try? await Task.sleep(for: .milliseconds(5))
+        #expect(blockingOutput.texts.isEmpty)
+        clock.advance(milliseconds: 1)
         #expect(await eventually { await MainActor.run { blockingOutput.texts == ["原文"] } })
         blockingRefiner.gate.open()
+
+        let cloudProvider = VoiceHostTestProvider()
+        let cloudOutput = VoiceHostTestOutput()
+        let cloudRefiner = BudgetBlockingVoiceHostRefiner(timeout: .seconds(8))
+        let cloudClock = ManualVoiceClock()
+        let cloudHost = makeHost(provider: cloudProvider, output: cloudOutput, clock: cloudClock, refiner: cloudRefiner, refinementEnabled: true)
+        cloudHost.start()
+        #expect(await eventually { await cloudProvider.started })
+        await cloudProvider.emit(.final((await cloudProvider.take)!, "原文"))
+        #expect(await eventually { cloudClock.sleeperCount == 1 })
+        cloudClock.advance(milliseconds: 7_999)
+        try? await Task.sleep(for: .milliseconds(5))
+        #expect(cloudOutput.texts.isEmpty)
+        cloudClock.advance(milliseconds: 1)
+        #expect(await eventually { await MainActor.run { cloudOutput.texts == ["原文"] } })
+        cloudRefiner.gate.open()
     }
 
     @Test
@@ -439,10 +472,12 @@ struct VoiceHostTests {
         await provider.emit(.final((await provider.take)!, "原文"))
         #expect(await eventually { await MainActor.run { host.state == .awaitingRefinement } })
         host.cancel()
+        #expect(await eventually { await provider.cancelCount == 1 })
         refiner.gate.open()
         try? await Task.sleep(for: .milliseconds(20))
         #expect(output.texts.isEmpty)
         #expect(host.state == .cancelled)
+        #expect(await provider.cancelCount == 1)
     }
 
     @Test

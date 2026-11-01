@@ -30,7 +30,9 @@ final class ExpandedPanelDrawingTests: XCTestCase {
     private func expandedPanel() throws -> CandidatePanelController {
         _ = NSApplication.shared
         let preferences = self.preferences
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         let viewport = try gridViewport()
         XCTAssertTrue(panel.expandCandidates())
         let visible = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1, candidateRevision: 1,
@@ -44,7 +46,9 @@ final class ExpandedPanelDrawingTests: XCTestCase {
     @MainActor
     func testExpandedViewportUsesLayoutItemTextBeyondShortFrame() throws {
         _ = NSApplication.shared
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { self.preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { self.preferences },
+            presentation: .offscreen
+        )
         let viewport = try gridViewport()
         XCTAssertTrue(panel.expandCandidates())
         let visible = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,

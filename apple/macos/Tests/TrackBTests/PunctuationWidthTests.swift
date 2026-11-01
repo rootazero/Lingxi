@@ -1166,7 +1166,7 @@ final class PunctuationWidthTests: XCTestCase {
         )
         let controller = InputController(
             bridge: bridge,
-            panel: CandidatePanelController(),
+            panel: CandidatePanelController(presentation: .offscreen),
             client: client,
             configStore: store
         )

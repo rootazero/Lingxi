@@ -39,7 +39,9 @@ final class PanelRenderHarnessTests: XCTestCase {
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: spec.width)
         let source = CandidateAccentSource(systemAccentIsExplicit: { true }, loadClientAccent: { _ in nil })
         let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
-                                             accentSource: source)
+                                             accentSource: source,
+                                                 presentation: .offscreen
+                                             )
         defer { panel.hide() }
         if expanded { XCTAssertTrue(panel.expandCandidates()) }
         let total = UInt32(spec.candidates.count)

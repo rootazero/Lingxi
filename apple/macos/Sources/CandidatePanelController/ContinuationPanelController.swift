@@ -46,6 +46,13 @@ public struct ContinuationDisplay: Equatable, Sendable {
     }
 }
 
+/// 续写面板的展示策略；`.offscreen` 保留真实可见状态与布局回调，但把窗口置于屏幕外；`.headless` 保留真实布局与状态更新但不把窗口置前。
+public enum ContinuationPanelPresentation: Equatable, Sendable {
+    case normal
+    case offscreen
+    case headless
+}
+
 /// 候选列表之外的 AI 续写独立区：「AI 续写」标识 + 全文（前缀弱化、续写正文）+「接受续写」/关闭。
 ///
 /// 非激活面板，不抢焦点；不进入候选 AX 树、编号或命中映射；不写 marked text。
@@ -68,7 +75,11 @@ public final class ContinuationPanelController {
     private lazy var acceptButton = NSButton(title: "接受续写", target: self, action: #selector(acceptClicked))
     private lazy var closeButton = NSButton(title: "关闭", target: self, action: #selector(closeClicked))
 
-    public init() {}
+    private let presentation: ContinuationPanelPresentation
+
+    public init(presentation: ContinuationPanelPresentation = .normal) {
+        self.presentation = presentation
+    }
 
     public var isVisible: Bool { current != nil && (panel?.isVisible ?? false) }
 
@@ -82,7 +93,12 @@ public final class ContinuationPanelController {
         let screen = targetScreen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: size.width, height: size.height)
         panel.setFrame(Self.placement(anchor: cursorRect, size: size, visibleFrame: visible), display: true)
-        panel.orderFrontRegardless()
+        if presentation == .offscreen {
+            panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        }
+        if presentation != .headless {
+            panel.orderFrontRegardless()
+        }
     }
 
     /// 隐藏并丢弃当前续写；旧 token 随之失效。

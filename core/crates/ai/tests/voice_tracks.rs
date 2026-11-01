@@ -73,6 +73,77 @@ fn explicit_voice_refinement_issues_track_c() {
 }
 
 #[test]
+fn repeated_final_refinement_preserves_the_original_track_c_request() {
+    let mut runtime = cloud_rt();
+    runtime.apply_voice(start(1));
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("原始".into())));
+    let request = explicit_voice_request(&mut runtime, "原始");
+
+    let duplicate = runtime.apply_voice(voice_input(
+        1,
+        3,
+        0,
+        VoicePayload::Refine {
+            text: "原始".into(),
+            locale: "und".into(),
+        },
+    ));
+    assert_eq!(
+        duplicate.outcome,
+        VoiceOutcome::Rejected(ai::VoiceRejection::InvalidState)
+    );
+    assert!(duplicate.effects.is_empty());
+    assert!(
+        runtime
+            .request_voice_refinement("原始".into(), ai::SessionId::new(1), "und".into())
+            .is_empty()
+    );
+
+    let frame = runtime
+        .deliver_voice(ProviderResult::new(
+            request.request_id(),
+            request.generation(),
+            Track::C,
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("精炼后".into())),
+            ProviderUsage::default(),
+        ))
+        .expect("duplicate must not cancel the original request");
+    assert_eq!(frame.final_text.unwrap().text, "精炼后");
+    assert!(
+        runtime
+            .request_voice_refinement("原始".into(), ai::SessionId::new(1), "und".into())
+            .is_empty()
+    );
+}
+
+#[test]
+fn cancelled_final_refinement_cannot_restart_until_a_new_session() {
+    let mut runtime = cloud_rt();
+    runtime.apply_voice(start(1));
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("原始".into())));
+    let request = explicit_voice_request(&mut runtime, "原始");
+    let cancelled = runtime.apply_voice(voice_input(1, 3, 0, VoicePayload::Cancel));
+    assert!(cancelled.effects.iter().any(|effect| {
+        matches!(effect, VoiceEffect::CancelRequest { request_id, .. }
+            if *request_id == request.request_id())
+    }));
+    assert!(
+        runtime
+            .request_voice_refinement("原始".into(), ai::SessionId::new(1), "und".into())
+            .is_empty()
+    );
+
+    runtime.apply_voice(start(2));
+    runtime.apply_voice(voice_input(2, 2, 0, VoicePayload::Final("原始".into())));
+    let effects =
+        runtime.request_voice_refinement("原始".into(), ai::SessionId::new(2), "und".into());
+    assert_eq!(effects.len(), 1);
+    assert!(matches!(&effects[0], SchedulerEffect::ProviderRequest(next)
+        if next.track() == Track::C && next.request_id() != request.request_id()));
+}
+
+#[test]
 fn voice_final_replaces_issued_track_c_and_emits_cancel() {
     let mut runtime = cloud_rt();
     runtime.apply_voice(start(1));

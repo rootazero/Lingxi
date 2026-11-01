@@ -13,13 +13,24 @@ public enum VoiceHostState: Equatable, Sendable {
 }
 
 @MainActor
+public protocol VoiceRefinementLifecycle: AnyObject {
+    func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken)
+    func cancel(requestID: UUID)
+}
+
+@MainActor
 public final class VoiceHost {
     public var settings: VoiceSettings
     public private(set) var state: VoiceHostState = .idle {
-        didSet { onStateChange?(state) }
+        didSet {
+            onStateChange?(state)
+            for observer in stateObservers.values { observer(state) }
+        }
     }
     public private(set) var currentTake: VoiceTake?
     public var onStateChange: ((VoiceHostState) -> Void)?
+
+    private var stateObservers: [UUID: (VoiceHostState) -> Void] = [:]
 
     private let bridge: any VoiceHostBridge
     private let capture: any AudioCapturing
@@ -28,7 +39,6 @@ public final class VoiceHost {
     private let output: any VoiceTextOutput
     private let clock: any VoiceClock
     private let refiner: (any VoiceRefining)?
-    private let refinementTimeoutMilliseconds: UInt64
     private var session: VoiceSessionState?
     private var pipelineTask: Task<Void, Never>?
     private var publicationTask: Task<Void, Never>?
@@ -36,10 +46,18 @@ public final class VoiceHost {
     private var generation: UInt64 = 0
     private lazy var executor = VoiceEffectExecutor(
         clock: clock,
-        refiner: refiner,
-        timeoutMilliseconds: refinementTimeoutMilliseconds
+        refiner: refiner
     )
 
+    public func addStateObserver(_ observer: @escaping (VoiceHostState) -> Void) -> UUID {
+        let id = UUID()
+        stateObservers[id] = observer
+        return id
+    }
+
+    public func removeStateObserver(_ id: UUID) {
+        stateObservers.removeValue(forKey: id)
+    }
     public init(
         bridge: any VoiceHostBridge,
         capture: any AudioCapturing,
@@ -59,7 +77,7 @@ public final class VoiceHost {
         self.clock = clock
         self.refiner = refiner
         self.settings = settings
-        self.refinementTimeoutMilliseconds = refinementTimeoutMilliseconds
+        _ = refinementTimeoutMilliseconds
     }
 
     public func start() {
@@ -286,7 +304,7 @@ public final class VoiceHost {
                   self.isCurrent(result.take) else { return }
             self.deliver(result)
         }
-        executor.execute(frame.effects, take: take)
+        executor.execute(frame.effects, take: take, target: session?.target ?? VoiceTargetToken())
         guard frame.terminal else { return }
         if let final = frame.final, !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if frame.finalSource == .refined || frame.finalSource == .refineFallback {

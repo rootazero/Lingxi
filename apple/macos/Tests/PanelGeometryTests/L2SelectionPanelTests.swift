@@ -23,7 +23,9 @@ final class L2SelectionPanelTests: XCTestCase {
         preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         panel = CandidatePanelController(preferences: preferences, readPreferences: { [preferences] in
             preferences ?? CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
-        })
+        },
+            presentation: .offscreen
+        )
     }
 
     override func tearDown() async throws {
@@ -69,7 +71,9 @@ final class L2SelectionPanelTests: XCTestCase {
     func testVisibleNumberSlotsSelectL1ThenL2IncludingZero() throws {
         panel.hide()
         let widePreferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 800)
-        panel = CandidatePanelController(preferences: widePreferences, readPreferences: { widePreferences })
+        panel = CandidatePanelController(preferences: widePreferences, readPreferences: { widePreferences },
+            presentation: .offscreen
+        )
         show(count: 8)
         panel.setL2Supplements([
             selectable("继续", token: 77),

@@ -311,7 +311,7 @@ final class CloudL2HostHarness {
     let stack: PredictionStack
     let controller: InputController
     let client = cloudClient()
-    let panel = CandidatePanelController()
+    let panel = CandidatePanelController(presentation: .offscreen)
     let store: L2SettingsStore
     var coordinator: TrackBCoordinator { stack.coordinator }
     var gate: CloudGatekeeper { stack.gate }

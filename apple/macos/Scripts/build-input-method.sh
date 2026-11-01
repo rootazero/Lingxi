@@ -320,6 +320,14 @@ mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
 cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
+# SwiftPM may emit a linker ad-hoc signature. Normalize the copied Mach-O
+# through the same entitlements/signature layout used below, then remove the
+# temporary signature so manifest bytes round-trip after the bundle is signed.
+codesign --remove-signature "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null 2>&1 || true
+codesign --force --sign - --timestamp=none --pagesize 4096 --entitlements "${ENTITLEMENTS_SRC}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null \
+  || fail "无法规范化 SwiftPM linker signature"
+codesign --remove-signature "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null \
+  || fail "无法移除临时 linker signature"
 cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
 cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
 if [[ -n "${FULL_DICT_DIR}" ]]; then

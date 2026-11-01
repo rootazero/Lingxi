@@ -2,13 +2,23 @@ import Foundation
 import Speech
 
 public protocol SpeechAssetInventory: Sendable {
+    func supportedLocales() async -> [Locale]
     func canonicalLocale(for locale: Locale) async -> Locale?
     func status(for locale: Locale) async -> SpeechModelStatus
     func download(locale: Locale) async throws -> SpeechModelStatus
 }
 
+public extension SpeechAssetInventory {
+    func supportedLocales() async -> [Locale] { [] }
+}
+
 public struct AppleSpeechAssetInventory: SpeechAssetInventory {
     public init() {}
+
+    public func supportedLocales() async -> [Locale] {
+        guard SpeechTranscriber.isAvailable else { return [] }
+        return await SpeechTranscriber.supportedLocales
+    }
 
     public func canonicalLocale(for locale: Locale) async -> Locale? {
         guard SpeechTranscriber.isAvailable else { return nil }
@@ -66,6 +76,18 @@ public actor SpeechModelController {
 
     public func canonicalLocale(for locale: Locale) async -> Locale? {
         await assetInventory.canonicalLocale(for: locale)
+    }
+
+    public func supportedLocales() async -> [Locale] {
+        let locales = await assetInventory.supportedLocales()
+        var identifiers = Set<String>()
+        var result = [Locale]()
+        for locale in locales {
+            guard let canonical = await canonicalLocale(for: locale),
+                  identifiers.insert(canonical.identifier(.bcp47)).inserted else { continue }
+            result.append(canonical)
+        }
+        return result.sorted { $0.identifier(.bcp47) < $1.identifier(.bcp47) }
     }
 
     public func status(locale: Locale) async -> SpeechModelStatus {

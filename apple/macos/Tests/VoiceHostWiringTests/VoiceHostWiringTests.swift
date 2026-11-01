@@ -55,6 +55,58 @@ struct WiringClock: VoiceClock {
 @MainActor
 struct VoiceHostWiringTests {
     @Test
+    func testSettingsAndErrorActionsOpenMainVoicePreferencesWithoutUtilityWindow() {
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let controller = PreferencesWindowController(presentation: .headless)
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ), overlayPresentation: .headless, openPreferences: { pipeline in
+            controller.configureVoice(pipeline: pipeline)
+            controller.show(category: .voice)
+        })
+        let windows = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        let item = pipeline.settingsMenuItem()
+        #expect(NSApplication.shared.sendAction(item.action!, to: item.target, from: item))
+        #expect(controller.selectedCategory == .voice)
+        controller.select(category: .general)
+        pipeline.overlay.openSystemSettings()
+        #expect(controller.selectedCategory == .voice)
+        #expect(!controller.window!.isVisible)
+        #expect(Set(NSApplication.shared.windows.map(ObjectIdentifier.init)) == windows)
+        controller.close()
+    }
+
+    @Test
+    func testUpdatePreservesAllSettingsAndDisabledStartDoesNotAdmitTake() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: store, overlayPresentation: .headless)
+        let settings = VoiceSettings(selectedLocaleIdentifier: "fr_FR", refinementEnabled: true,
+                                     enabled: false, overlayPlacement: .bottomCenter,
+                                     hotkey: VoiceHotkey(keyCode: 49, modifiers: 1 << 18))
+        pipeline.update(settings: settings)
+        #expect(host.settings.enabled == false)
+        #expect(host.settings.hotkey == settings.hotkey)
+        #expect(host.settings.overlayPlacement == .bottomCenter)
+        #expect(pipeline.overlay.placement == .bottomCenter)
+        #expect(host.settings.selectedLocaleIdentifier == "fr-FR")
+        #expect(try store.load() == host.settings)
+        pipeline.start()
+        #expect(host.currentTake == nil)
+        #expect(!pipeline.menuItem().isEnabled)
+    }
+
+    @Test
     func testVoiceMenuDoesNotDependOnKeyboardInputMode() throws {
         let host = VoiceHost(
             bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),

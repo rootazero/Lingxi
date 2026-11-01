@@ -24,9 +24,18 @@ final class BudgetExecutorRefiner: VoiceRefining, @unchecked Sendable {
 final class BlockingExecutorRefiner: VoiceRefining, @unchecked Sendable {
     let timeout: Duration = .milliseconds(100)
     let gate = TestGate()
+    private let lock = NSLock()
+    private var cancellations = 0
+
+    var cancellationCount: Int { lock.withLock { cancellations } }
+
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
-        await gate.wait()
-        return "late"
+        await withTaskCancellationHandler {
+            await gate.wait()
+            return "late"
+        } onCancel: {
+            self.lock.withLock { self.cancellations += 1 }
+        }
     }
 }
 
@@ -111,6 +120,49 @@ struct VoiceEffectExecutorTests {
         #expect(await eventually { box.results.count == 1 })
         #expect(box.results.first?.requestID == requestID)
         #expect(box.results.first?.status == .succeeded(text: "ok"))
+    }
+
+    @Test
+    func testTakeChangeCancelsBlockedRefinementAndRemovesPendingWork() async {
+        let clock = ManualVoiceClock()
+        let box = ExecutorResults()
+        let refiner = BlockingExecutorRefiner()
+        let first = makeVoiceTake()
+        let second = makeVoiceTake()
+        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
+        defer {
+            executor.cancelAll()
+            refiner.gate.open()
+        }
+        executor.onResult = { box.results.append($0) }
+        let old = VoiceProviderRequest(requestID: UUID(), generation: 3, localeIdentifier: "en-US", text: "old")
+        let current = VoiceProviderRequest(requestID: UUID(), generation: 4, localeIdentifier: "en-US", text: "current")
+
+        executor.execute([.providerRequest(old)], take: first)
+        #expect(await eventually { refiner.gate.enteredCount == 1 && clock.sleeperCount == 1 })
+        executor.execute([], take: first)
+        #expect(refiner.cancellationCount == 0)
+        #expect(executor.pendingRequestCount == 1)
+        #expect(clock.sleeperCount == 1)
+
+        executor.execute([], take: second)
+        #expect(refiner.cancellationCount == 1)
+        #expect(executor.pendingRequestCount == 0)
+        #expect(clock.sleeperCount == 0)
+        #expect(box.results.isEmpty)
+
+        executor.execute([.providerRequest(current)], take: second)
+        #expect(await eventually { refiner.gate.enteredCount == 2 && clock.sleeperCount == 1 })
+        executor.execute([], take: second)
+        #expect(refiner.cancellationCount == 1)
+        #expect(executor.pendingRequestCount == 1)
+        refiner.gate.open()
+        #expect(await eventually { box.results.count == 1 })
+        #expect(box.results.first?.take == second)
+        #expect(box.results.first?.requestID == current.requestID)
+        #expect(box.results.first?.status == .succeeded(text: "late"))
+        #expect(executor.pendingRequestCount == 0)
+        #expect(clock.sleeperCount == 0)
     }
 
     @Test

@@ -15,6 +15,9 @@ final class VoiceEffectExecutor {
     private var timerTask: Task<Void, Never>?
     private var timerGeneration: UInt64?
     private var requests: [UUID: PendingRequest] = [:]
+    #if DEBUG
+    var pendingRequestCount: Int { requests.count }
+    #endif
     private var currentTakeID: UUID?
 
     var onTimer: ((UInt64) -> Void)?
@@ -28,7 +31,7 @@ final class VoiceEffectExecutor {
 
     func execute(_ effects: [VoiceEffect], take: VoiceTake) {
         if currentTakeID != take.takeID {
-            cancelTimer()
+            cancelAll()
         }
         currentTakeID = take.takeID
         for effect in effects {

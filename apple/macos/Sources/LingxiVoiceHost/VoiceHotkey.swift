@@ -61,7 +61,7 @@ public struct VoiceHotkey: Codable, Equatable, Sendable {
         (1 << 20, "⌘")
     ]
 
-    private static let modifierKeyCodes: Set<UInt16> = [56, 57, 58, 59, 60, 61, 62]
+    private static let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
 
     private static let keyNames: [UInt16: String] = [
         0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",

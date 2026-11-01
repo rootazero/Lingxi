@@ -14,6 +14,23 @@ struct VoiceHotkeyTests {
     }
 
     @Test
+    func testModifierOnlyCommandAndFnKeysAreRejectedButDefaultFunctionGlobeRemainsValid() throws {
+        let command = UInt64(1 << 20)
+
+        #expect(VoiceHotkey.functionGlobe.isValid)
+        try VoiceHotkey.functionGlobe.validate()
+
+        for keyCode in [UInt16(54), 55, 63] {
+            let hotkey = VoiceHotkey(keyCode: keyCode, modifiers: command)
+
+            #expect(!hotkey.isValid)
+            #expect(throws: VoiceHotkeyValidationError.modifierKey) {
+                try hotkey.validate()
+            }
+        }
+    }
+
+    @Test
     func testReducerStartsWhenModifierCompletesHeldKey() {
         let hotkey = VoiceHotkey(keyCode: 40, modifiers: 1 << 20)
         var reducer = VoiceHotkeyReducer(hotkey: hotkey)

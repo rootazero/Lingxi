@@ -20,7 +20,7 @@ struct VoiceOverlayTests {
     @Test
     func testOverlayShowsOnlyReplaceablePreview() {
         let host = makeHost()
-        let overlay = VoiceOverlayController(host: host)
+        let overlay = VoiceOverlayController(host: host, presentation: .offscreen)
 
         host.onStateChange?(.capturing(preview: "preview"))
 
@@ -32,7 +32,7 @@ struct VoiceOverlayTests {
     @Test
     func testPanelIsNonactivatingAndFinalFailureTextIsAuthoritative() {
         let host = makeHost()
-        let overlay = VoiceOverlayController(host: host)
+        let overlay = VoiceOverlayController(host: host, presentation: .offscreen)
 
         #expect(overlay.panel.styleMask.contains(.nonactivatingPanel))
         host.onStateChange?(.capturing(preview: "preview"))
@@ -46,11 +46,13 @@ struct VoiceOverlayTests {
     @Test
     func testStartingAnotherTakeClearsPreviousDisplay() {
         let host = makeHost()
-        let overlay = VoiceOverlayController(host: host)
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
         host.onStateChange?(.completed(text: "old final"))
 
         overlay.start()
 
+        #expect(overlay.panel.isVisible == false)
+        #expect(overlay.displayState.phase == .preparing)
         #expect(overlay.displayState.finalText == nil)
         #expect(overlay.displayState.rawText == nil)
         #expect(overlay.displayState.previewText == nil)
@@ -60,7 +62,7 @@ struct VoiceOverlayTests {
     func testFailurePreservesLastRawTextAndExposesRecoveryAction() {
         let host = makeHost()
         var openedSettings = false
-        let overlay = VoiceOverlayController(host: host, openSystemSettings: { openedSettings = true })
+        let overlay = VoiceOverlayController(host: host, openSystemSettings: { openedSettings = true }, presentation: .offscreen)
 
         host.onStateChange?(.failed(reason: "permission_denied", text: "raw text"))
         overlay.openSystemSettings()

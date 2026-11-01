@@ -73,7 +73,7 @@ final class CorrectionSelectionTests: XCTestCase {
     @MainActor
     func testStaleMouseUpCannotSelectReplacement() throws {
         _ = NSApplication.shared
-        let panel = CandidatePanelController()
+        let panel = CandidatePanelController(presentation: .offscreen)
         defer { panel.hide() }
         let old = try XCTUnwrap(snapshot())
         panel.show(frame: frame, cursorRect: .zero, targetScreen: nil, visible: old)
@@ -95,7 +95,7 @@ final class CorrectionSelectionTests: XCTestCase {
     @MainActor
     func testNumberSpaceMouseAndAXResolveSameIdentity() throws {
         _ = NSApplication.shared
-        let panel = CandidatePanelController()
+        let panel = CandidatePanelController(presentation: .offscreen)
         defer { panel.hide() }
         panel.show(frame: frame, cursorRect: .zero, targetScreen: nil, visible: try XCTUnwrap(snapshot()))
         let visible = try XCTUnwrap(panel.visibleSnapshot)

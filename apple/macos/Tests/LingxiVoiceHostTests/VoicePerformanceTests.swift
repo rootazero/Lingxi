@@ -10,7 +10,7 @@ struct VoicePerformanceTests {
     func replayLatencyDistributionsWithoutTimingThresholds() async throws {
         _ = NSApplication.shared
         let replay = try VoiceReplay()
-        let overlay = VoiceOverlayController(host: replay.host)
+        let overlay = VoiceOverlayController(host: replay.host, presentation: .offscreen)
         var starts: [Double] = []
         var previews: [Double] = []
         var finals: [Double] = []

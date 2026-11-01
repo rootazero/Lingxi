@@ -158,7 +158,9 @@ final class PromotionControllerTests: XCTestCase {
         // 真实生产「竖排」路径：首帧即可展示并产出 visibleSnapshot（横排还需 navigation 测量）。
         // 组合开始会经 `readPreferences` 重读配置，因此两处都要给竖排。
         let vertical = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
-        let panel = CandidatePanelController(preferences: vertical, readPreferences: { vertical })
+        let panel = CandidatePanelController(preferences: vertical, readPreferences: { vertical },
+            presentation: .offscreen
+        )
         let bridge = RustHostBridge(
             config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
                               scheme: HostConfig.schemeQuanpin),

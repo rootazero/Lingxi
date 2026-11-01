@@ -30,7 +30,9 @@ final class PromotionProjectionPanelTests: XCTestCase {
 
     func testStarIsMetadataOnlyAndDoesNotTouchTextOrLayout() throws {
         let panel = CandidatePanelController(preferences: CandidateLayoutPreferences(
-            orientation: .vertical, horizontalWidth: 398))
+            orientation: .vertical, horizontalWidth: 398),
+                presentation: .offscreen
+            )
         let frame = frame()
         let plain = try XCTUnwrap(visibleSnapshot(promoted: []))
         panel.show(frame: frame, cursorRect: .zero, targetScreen: nil, visible: plain)
@@ -51,7 +53,9 @@ final class PromotionProjectionPanelTests: XCTestCase {
 
     func testStarDrawnOnlyForPromotedSlotAndStaysRightOfText() throws {
         let panel = CandidatePanelController(preferences: CandidateLayoutPreferences(
-            orientation: .vertical, horizontalWidth: 398))
+            orientation: .vertical, horizontalWidth: 398),
+                presentation: .offscreen
+            )
         let promoted = try XCTUnwrap(visibleSnapshot(promoted: [0]))
         panel.show(frame: frame(), cursorRect: .zero, targetScreen: nil, visible: promoted)
         let layout = try XCTUnwrap(panel.listView.currentLayout())
@@ -74,7 +78,9 @@ final class PromotionProjectionPanelTests: XCTestCase {
 
     func testStaleGenerationSnapshotDrawsNoStar() throws {
         let panel = CandidatePanelController(preferences: CandidateLayoutPreferences(
-            orientation: .vertical, horizontalWidth: 398))
+            orientation: .vertical, horizontalWidth: 398),
+                presentation: .offscreen
+            )
         // 上一帧的 promoted 标记（generation 9）不得画到 generation 10 的帧上。
         let stale = try XCTUnwrap(VisibleCandidateSnapshot(
             activation: 1, handleIdentity: 42, generation: 9,

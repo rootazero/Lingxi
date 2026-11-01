@@ -215,7 +215,7 @@ private final class StatisticsHarness {
     let bridge: RustHostBridge
     let controller: InputController
     let client = StatisticsClient()
-    let panel = CandidatePanelController()
+    let panel = CandidatePanelController(presentation: .offscreen)
 
     init(initialPrivacyDecision: InputPrivacyDecision? = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)) {
         backend = StatisticsTrackingBackend()

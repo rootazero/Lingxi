@@ -159,7 +159,9 @@ final class ExpandedGridLayoutTests: XCTestCase {
     func testNavigationMeasurementPackingFollowsExpansion() throws {
         _ = NSApplication.shared
         let preferences = self.preferences
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         defer { panel.hide() }
         XCTAssertEqual(try XCTUnwrap(panel.navigationMeasurement(total: 10)).packing, .greedy)
         XCTAssertTrue(panel.expandCandidates())

@@ -37,6 +37,12 @@ public struct VoiceOverlayDisplayState: Equatable, Sendable {
     }
 }
 
+public enum VoiceOverlayPresentation: Equatable, Sendable {
+    case normal
+    case offscreen
+    case headless
+}
+
 @MainActor
 public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     public let panel: NSPanel
@@ -45,6 +51,7 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     }
 
     private let host: VoiceHost
+    private let presentation: VoiceOverlayPresentation
     private let openSystemSettingsAction: () -> Void
     private let phaseLabel = NSTextField(labelWithString: "")
     private let previewLabel = NSTextField(labelWithString: "")
@@ -54,8 +61,13 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private let settingsButton = NSButton(title: "Open System Settings", target: nil, action: nil)
 
-    public init(host: VoiceHost, openSystemSettings: @escaping () -> Void = {}) {
+    public init(
+        host: VoiceHost,
+        openSystemSettings: @escaping () -> Void = {},
+        presentation: VoiceOverlayPresentation = .normal
+    ) {
         self.host = host
+        self.presentation = presentation
         self.openSystemSettingsAction = openSystemSettings
         panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 180),
@@ -109,7 +121,12 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
 
     public func show() {
         panel.center()
-        panel.orderFront(nil)
+        if presentation == .offscreen {
+            panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        }
+        if presentation != .headless {
+            panel.orderFront(nil)
+        }
     }
 
     public func hide() {

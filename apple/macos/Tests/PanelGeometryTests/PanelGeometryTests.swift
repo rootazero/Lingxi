@@ -1,5 +1,5 @@
 import AppKit
-import CandidatePanelController
+@testable import CandidatePanelController
 import HostSupport
 import RustHostBridge
 import XCTest
@@ -395,7 +395,8 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
 
     private func makeController(orientation: CandidateOrientation) -> CandidatePanelController {
         CandidatePanelController(
-            preferences: CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 420)
+            preferences: CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 420),
+            presentation: .offscreen
         )
     }
 
@@ -473,13 +474,20 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
     /// `show(frame:)`（生产路径）与 `update(frame:)` 必须共用同一「保留展开状态」
     /// 语义：展示新帧不得重置展开（spec §4.1 / review M2）。
     func testShowPreservesExpansion() {
-        let controller = makeController(orientation: .horizontal)
+        let controller = CandidatePanelController(
+            preferences: CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 420),
+            presentation: .headless
+        )
         XCTAssertTrue(controller.expandCandidates())
+        let frame = Self.frame()
         controller.show(
-            frame: Self.frame(),
+            frame: frame,
             cursorRect: NSRect(x: 100, y: 100, width: 0, height: 20),
             targetScreen: nil
         )
+        XCTAssertFalse(controller.listView.window?.isVisible ?? true)
+        XCTAssertEqual(controller.currentFrame, frame)
+        XCTAssertGreaterThan(controller.listView.frame.width, 0)
         XCTAssertTrue(controller.isExpanded, "show(frame:) 必须保留展开状态（与 update 语义一致）")
     }
 
@@ -488,7 +496,9 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
     func testCompositionBoundaryRereadsPreferencesButNotWithinComposition() {
         defaults.set(CandidateOrientation.horizontal.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
         defaults.set(420.0, forKey: CandidateLayoutPreferences.horizontalWidthKey)
-        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore) })
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore) },
+            presentation: .offscreen
+        )
         XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal)
 
         // 组合开始：读取当前配置。
@@ -512,7 +522,9 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
     /// `hide` 之后的下一次 `show` 重读。
     func testShowRereadsPreferencesOnlyAtNewComposition() {
         defaults.set(CandidateOrientation.horizontal.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
-        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore) })
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore) },
+            presentation: .offscreen
+        )
         let rect = NSRect(x: 0, y: 0, width: 0, height: 20)
 
         controller.show(frame: Self.frame(), cursorRect: rect, targetScreen: nil)

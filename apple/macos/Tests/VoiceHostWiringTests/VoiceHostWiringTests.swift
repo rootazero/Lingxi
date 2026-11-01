@@ -99,6 +99,21 @@ private final class WiringTextInput: NSObject, IMKTextInput {
 @MainActor
 struct VoiceHostWiringTests {
     @Test
+    func testSystemPermissionRequestsSurviveBackgroundCallbacks() async {
+        // Speech and microphone authorization callbacks arrive on arbitrary queues.
+        let permissions = SystemVoicePermissionSource(
+            requestSpeechAuthorization: { completion in
+                DispatchQueue.global().async { completion(.authorized) }
+            },
+            requestMicrophone: { completion in
+                DispatchQueue.global().async { completion(true) }
+            }
+        )
+
+        #expect(await permissions.requestPermissions() == .authorized)
+    }
+
+    @Test
     func testHotkeyFailureIsVisibleAndRetryRestoresListener() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

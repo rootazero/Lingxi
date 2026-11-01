@@ -386,7 +386,22 @@ public final class VoicePipelineTargetAdapter: NSObject, IMKVoiceTargetSource, I
 
 @MainActor
 public final class SystemVoicePermissionSource: IMKVoicePermissionSource {
-    public init() {}
+    // TCC invokes these completions on background queues. Keep them @Sendable so they never
+    // inherit the caller's MainActor isolation; an isolated closure traps in
+    // dispatch_assert_queue when the system calls it off-main.
+    public typealias SpeechAuthorizationRequest = (@escaping @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void) -> Void
+    public typealias MicrophoneRequest = (@escaping @Sendable (Bool) -> Void) -> Void
+
+    private let requestSpeechAuthorization: SpeechAuthorizationRequest
+    private let requestMicrophone: MicrophoneRequest
+
+    public init(
+        requestSpeechAuthorization: @escaping SpeechAuthorizationRequest = { SFSpeechRecognizer.requestAuthorization($0) },
+        requestMicrophone: @escaping MicrophoneRequest = { AVAudioApplication.requestRecordPermission(completionHandler: $0) }
+    ) {
+        self.requestSpeechAuthorization = requestSpeechAuthorization
+        self.requestMicrophone = requestMicrophone
+    }
 
     public func permissionStatus() -> VoicePermissionStatus {
         Self.status(
@@ -400,11 +415,11 @@ public final class SystemVoicePermissionSource: IMKVoicePermissionSource {
         let log = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
         log.notice("request speech permission")
         let speech = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            requestSpeechAuthorization { continuation.resume(returning: $0) }
         }
         log.notice("speech permission=\(speech.rawValue); request microphone permission")
         let microphone = await withCheckedContinuation { continuation in
-            AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
+            requestMicrophone { continuation.resume(returning: $0) }
         }
         log.notice("microphone permission=\(microphone)")
         return Self.status(speech: speech, microphoneDenied: !microphone, microphoneUndetermined: false)

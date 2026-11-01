@@ -12,13 +12,57 @@ public struct VoiceTake: Hashable, Sendable {
     }
 }
 
-public struct VoiceSettings: Equatable, Sendable {
+public enum VoiceOverlayPlacement: String, Codable, Equatable, Sendable {
+    case cursorPreferred
+    case bottomCenter
+}
+
+public struct VoiceSettings: Equatable, Sendable, CustomReflectable {
+    public var enabled: Bool
     public var selectedLocaleIdentifier: String
     public var refinementEnabled: Bool
+    public var overlayPlacement: VoiceOverlayPlacement
+    public var hotkey: VoiceHotkey
 
-    public init(selectedLocaleIdentifier: String, refinementEnabled: Bool) {
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "selectedLocaleIdentifier": selectedLocaleIdentifier,
+                "refinementEnabled": refinementEnabled
+            ],
+            displayStyle: .struct
+        )
+    }
+
+    public init(
+        enabled: Bool,
+        selectedLocaleIdentifier: String,
+        refinementEnabled: Bool,
+        overlayPlacement: VoiceOverlayPlacement,
+        hotkey: VoiceHotkey
+    ) {
+        self.enabled = enabled
         self.selectedLocaleIdentifier = selectedLocaleIdentifier
         self.refinementEnabled = refinementEnabled
+        self.overlayPlacement = overlayPlacement
+        self.hotkey = hotkey
+    }
+
+    public init(
+        selectedLocaleIdentifier: String,
+        refinementEnabled: Bool,
+        enabled: Bool = true,
+        overlayPlacement: VoiceOverlayPlacement = .cursorPreferred,
+        hotkey: VoiceHotkey = .functionGlobe
+    ) {
+        self.init(
+            enabled: enabled,
+            selectedLocaleIdentifier: selectedLocaleIdentifier,
+            refinementEnabled: refinementEnabled,
+            overlayPlacement: overlayPlacement,
+            hotkey: hotkey
+        )
     }
 }
 

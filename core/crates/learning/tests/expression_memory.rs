@@ -74,6 +74,38 @@ fn verified_singletons_join_only_in_memory_until_explicit_selection() {
 }
 
 #[test]
+fn failed_statistics_marker_write_preserves_confirmed_chain_and_pending_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("我\two\t100\n爱\tai\t100\n好\thao\t100\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    for (keys, text, id) in [("wo", "我", 1), ("ai", "爱", 2)] {
+        type_keys(&mut e, keys);
+        choose(&mut e, text);
+        e.observe_expression_output(id, 9, id * 10);
+    }
+    type_keys(&mut e, "hao");
+    choose(&mut e, "好");
+    std::fs::create_dir(dir.path().join("statistics.clear")).unwrap();
+    assert!(e.clear_learning_statistics().is_err());
+    e.observe_expression_output(3, 9, 30);
+    type_keys(&mut e, "woaihao");
+    assert!(
+        e.frame()
+            .candidates
+            .iter()
+            .any(|c| e.resolve(&c.text) == "我爱好"
+                && matches!(c.kind, CandidateKind::PersonalExpression { .. })),
+        "failed marker write must preserve both confirmed outputs and pending 好"
+    );
+}
+
+#[test]
 fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
     let dir = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());

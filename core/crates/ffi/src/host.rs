@@ -2474,11 +2474,18 @@ pub(crate) unsafe fn observe_expression_output_impl(
         return LxStatus::InvalidArgument;
     }
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    let pending = inner.expression_output_generation.take();
+    let Some(pending) = inner.expression_output_generation.take() else {
+        // An already-consumed acknowledgement has no new output to admit or invalidate.
+        return if verified > 1 {
+            LxStatus::InvalidArgument
+        } else {
+            LxStatus::Ok
+        };
+    };
     if verified != 1
         || field_scope == 0
         || receipt_id == 0
-        || pending != Some(expected_generation)
+        || pending != expected_generation
         || inner.generation != expected_generation
         || now_ms < inner.last_event_ms
         || now_ms.saturating_sub(inner.last_event_ms) >= engine::constants::EXPRESSION_MEMORY_TTL_MS

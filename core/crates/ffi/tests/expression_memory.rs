@@ -1,14 +1,17 @@
 //! Real public ABI: canonical output acknowledgements never accept host-supplied text.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use core::{mem::size_of, ptr, slice};
-use engine::Base;
+use engine::{Base, Learner, syllable_id};
 use ffi::abi::{
     LX_ABI_VERSION, LX_CAND_KIND_PERSONAL_EXPRESSION, LX_EV_CHAR, LX_EV_MOVE_SELECTION,
-    LX_EV_SPACE, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxEvent, LxFrame,
-    LxHostConfig, LxStatus,
+    LX_EV_SELECT, LX_EV_SPACE, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxEvent,
+    LxFrame, LxHostConfig, LxStatus,
 };
 use ffi::ai_abi::{lx_host_clear_expression_memory, lx_host_observe_expression_output};
-use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_process};
+use ffi::host::{
+    LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
+};
+use learning::{FileLearner, LearnerConfig};
 
 fn bytes(text: &str) -> LxBytes {
     LxBytes {
@@ -114,6 +117,51 @@ fn has_join(f: LxFrame) -> bool {
         })
 }
 #[test]
+fn repeated_consumed_ack_preserves_join_and_selection_promotes_once() {
+    let h = Host::new();
+    let first = h.output("wo", 1);
+    h.ack(first, 1, 9, 11, 1);
+    h.output("ai", 2);
+    assert_eq!(unsafe { lx_host_persist(h.raw) }, LxStatus::Ok);
+    let key = vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()];
+    let before = FileLearner::open(&h._dir.path().join("learn"), LearnerConfig::default());
+    let before_tick = before.tick();
+    let before_entries = before.personal_expressions(&key);
+    let frame = h.type_keys("woai", 30);
+    let at = unsafe { slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize) }
+        .iter()
+        .position(|c| c.kind == LX_CAND_KIND_PERSONAL_EXPRESSION);
+    let Some(at) = at else {
+        drop(h);
+        assert!(
+            at.is_some(),
+            "duplicate acknowledgement must retain 我 for adjacent 爱"
+        );
+        return;
+    };
+    let selected = h.event(LX_EV_SELECT, at as u64, 30);
+    h.ack(selected, 3, 9, 30, 1);
+    h.ack(selected, 3, 9, 31, 1);
+    assert_eq!(unsafe { lx_host_persist(h.raw) }, LxStatus::Ok);
+    let after = FileLearner::open(&h._dir.path().join("learn"), LearnerConfig::default());
+    drop(h);
+    assert_eq!(before_tick, 2, "acknowledgements create no learner event");
+    assert!(
+        before_entries.is_empty(),
+        "unselected join remains ephemeral"
+    );
+    assert_eq!(
+        after.tick(),
+        3,
+        "explicit selection creates exactly one event"
+    );
+    let expressions = after.personal_expressions(&key);
+    assert_eq!(expressions.len(), 1);
+    assert_eq!(expressions[0].text, "我爱");
+    assert_eq!(expressions[0].uses, 1);
+}
+
+#[test]
 fn verified_outputs_recall_without_ai_and_expire_on_injected_event_time() {
     let h = Host::new();
     h.output("wo", 1);
@@ -139,9 +187,9 @@ fn idle_maintenance_expires_current_recall_using_only_injected_time() {
 
 #[test]
 fn failures_stale_fields_and_pending_clear_never_resurrect_join() {
-    for boundary in 0..6 {
+    for boundary in 0..7 {
         let h = Host::new();
-        h.output("wo", 1);
+        let first = h.output("wo", 1);
         h.type_keys("ai", 20);
         let f = h.event(LX_EV_SPACE, 0, 20);
         match boundary {
@@ -156,7 +204,11 @@ fn failures_stale_fields_and_pending_clear_never_resurrect_join() {
                 h.event(LX_EV_MOVE_SELECTION, 0, 20);
                 h.ack(f, 2, 9, 20, 1);
             }
-            _ => h.ack(f, 2, 9, 300_020, 1),
+            5 => h.ack(f, 2, 9, 300_020, 1),
+            _ => {
+                h.ack(first, 1, 9, 20, 1);
+                h.ack(f, 2, 9, 20, 1);
+            }
         }
         assert!(
             !has_join(h.type_keys("woai", if boundary == 5 { 300_021 } else { 30 })),

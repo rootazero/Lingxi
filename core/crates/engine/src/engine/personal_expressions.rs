@@ -385,6 +385,41 @@ mod tests {
     use format::commit_contract::{CursorAnchor, DocumentAnchor};
 
     #[test]
+    fn failed_statistics_clear_preserves_spans_pending_fact_and_private_token() {
+        let mut engine = Engine::new(
+            Base::from_dictionary(sample_dictionary()),
+            EngineConfig::default(),
+        )
+        .with_learner(Box::new(FakeLearner::default()));
+        let key = vec![pinyin::syllable_id("hao").unwrap(); 2];
+        for id in 1..=3 {
+            for byte in b"hao" {
+                engine.handle(KeyEvent::Char(*byte));
+            }
+            assert_eq!(
+                engine.handle(KeyEvent::Select(0)).commit.as_deref(),
+                Some("好")
+            );
+            if id < 3 {
+                engine.observe_expression_output(id, 9, id * 10);
+            }
+        }
+        let spans = engine.expression_memory.matching(&key);
+        assert_eq!(spans.len(), 1);
+        let pending = engine.expression_memory.pending.clone().unwrap();
+        let token = engine.register_expression(spans[0].clone(), 6).unwrap();
+        let parts = engine.personal_expression_parts(token).unwrap();
+        let error = engine.clear_learning_statistics().unwrap_err();
+        assert!(
+            matches!(error, crate::Error::Learning(crate::LearnError::Io(e))
+            if e.kind() == std::io::ErrorKind::Unsupported)
+        );
+        assert_eq!(engine.expression_memory.matching(&key), spans);
+        assert_eq!(engine.expression_memory.pending.as_ref(), Some(&pending));
+        assert_eq!(engine.personal_expression_parts(token), Some(parts));
+    }
+
+    #[test]
     fn private_selection_rejects_changed_composition_scheme_epoch_and_field() {
         for change in 0..6 {
             let learner = FakeLearner::default();

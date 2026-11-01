@@ -140,7 +140,6 @@ impl Engine {
         }
         // 维护窗口顺带回收已失效的纠错登记项（只推进 revision 的那条路径）。
         self.reclaim_corrections();
-        self.clear_expression_memory();
         self.last_commit = None;
         let Some(learner) = self.learner.as_mut() else {
             // 没有 learner 也要重放：`last_commit` 已清，词图里的旧前文必须一起丢掉。

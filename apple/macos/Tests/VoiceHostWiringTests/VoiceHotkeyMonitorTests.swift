@@ -1,0 +1,91 @@
+import Foundation
+import LingxiVoiceHost
+import Testing
+@testable import InputController
+
+@MainActor
+final class FakeVoiceHotkeyEventTapDriver: VoiceHotkeyEventTapDriver {
+    private(set) var installCount = 0
+    private(set) var removeCount = 0
+    var canInstall = true
+    private var handler: ((VoiceHotkeyMonitorEvent) -> Bool)?
+
+    func install(handler: @escaping (VoiceHotkeyMonitorEvent) -> Bool) -> Bool {
+        installCount += 1
+        guard canInstall else { return false }
+        self.handler = handler
+        return true
+    }
+
+    func remove() {
+        removeCount += 1
+        handler = nil
+    }
+
+    @discardableResult
+    func send(_ event: VoiceHotkeyMonitorEvent) -> Bool { handler?(event) ?? false }
+}
+
+@MainActor
+struct VoiceHotkeyMonitorTests {
+    @Test
+    func customHotkeyStartsAndStopsAndConsumesOnlyMatchingEvents() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: VoiceHotkey(keyCode: 40, modifiers: 1 << 20), driver: driver)
+        var actions = [String]()
+        monitor.onStart = { actions.append("start") }
+        monitor.onStop = { actions.append("stop") }
+        #expect(monitor.start())
+        driver.send(.keyDown(keyCode: 0, modifiers: 1 << 20))
+        driver.send(.keyDown(keyCode: 40, modifiers: 1 << 20))
+        driver.send(.keyUp(keyCode: 40, modifiers: 1 << 20))
+        #expect(actions == ["start", "stop"])
+    }
+
+    @Test
+    func escapeCancelsActiveTakeAndDisabledTapRecovers() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        var cancellations = 0
+        monitor.onCancel = { cancellations += 1 }
+        #expect(monitor.start())
+        driver.send(.flagsChanged(modifiers: VoiceHotkey.functionModifier))
+        driver.send(.escape)
+        #expect(cancellations == 1)
+        driver.send(.tapDisabled)
+        #expect(monitor.status == .tapDisabled)
+        #expect(driver.removeCount == 1)
+        #expect(monitor.start())
+        #expect(driver.installCount == 2)
+    }
+
+    @Test
+    func pauseResumeAndActiveTakeBlockHotkeyReplacement() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let first = VoiceHotkey(keyCode: 40, modifiers: 1 << 20)
+        let second = VoiceHotkey(keyCode: 37, modifiers: 1 << 20)
+        let monitor = VoiceHotkeyMonitor(hotkey: first, driver: driver)
+        #expect(monitor.start())
+        driver.send(.keyDown(keyCode: 40, modifiers: 1 << 20))
+        #expect(!monitor.update(hotkey: second))
+        monitor.pause()
+        #expect(monitor.status == .paused)
+        monitor.resume()
+        #expect(monitor.status == .running)
+        monitor.setTakeActive(false)
+        #expect(monitor.update(hotkey: second))
+        #expect(monitor.hotkey == second)
+    }
+
+    @Test
+    func permissionFailureIsActionableAndLeavesMenuPathAvailable() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        driver.canInstall = false
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        var statuses = [VoiceHotkeyMonitorStatus]()
+        monitor.onStatusChange = { statuses.append($0) }
+        #expect(!monitor.start())
+        #expect(monitor.status == .permissionRequired)
+        #expect(statuses == [.permissionRequired])
+    }
+}

@@ -17,8 +17,11 @@ public struct VoiceLanguageOption: Equatable, Sendable {
 
 public final class VoiceSettingsStore {
     private struct StoredSettings: Codable {
+        let enabled: Bool?
         let selectedLocaleIdentifier: String
         let refinementEnabled: Bool
+        let overlayPlacement: VoiceOverlayPlacement?
+        let hotkey: VoiceHotkey?
     }
 
     public let fileURL: URL
@@ -29,12 +32,18 @@ public final class VoiceSettingsStore {
 
     public func load() throws -> VoiceSettings {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return VoiceSettings(selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(Locale.current.identifier), refinementEnabled: false)
+            return VoiceSettings(
+                selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(Locale.current.identifier),
+                refinementEnabled: false
+            )
         }
         let stored = try JSONDecoder().decode(StoredSettings.self, from: Data(contentsOf: fileURL))
         return VoiceSettings(
+            enabled: stored.enabled ?? true,
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(stored.selectedLocaleIdentifier),
-            refinementEnabled: stored.refinementEnabled
+            refinementEnabled: stored.refinementEnabled,
+            overlayPlacement: stored.overlayPlacement ?? .cursorPreferred,
+            hotkey: stored.hotkey ?? .functionGlobe
         )
     }
 
@@ -42,8 +51,11 @@ public final class VoiceSettingsStore {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let stored = StoredSettings(
+            enabled: settings.enabled,
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled
+            refinementEnabled: settings.refinementEnabled,
+            overlayPlacement: settings.overlayPlacement,
+            hotkey: settings.hotkey
         )
         let data = try JSONEncoder().encode(stored)
         try data.write(to: fileURL, options: .atomic)

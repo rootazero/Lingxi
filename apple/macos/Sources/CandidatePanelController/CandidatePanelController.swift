@@ -132,6 +132,13 @@ public struct CandidateLayoutReport: Equatable, Sendable {
     }
 }
 
+/// 候选面板的展示策略；`.offscreen` 保留真实布局、回调与可见状态，但把窗口置于屏幕外；`.headless` 保留布局与状态但不把窗口置前。
+public enum CandidatePanelPresentation: Equatable, Sendable {
+    case normal
+    case offscreen
+    case headless
+}
+
 /// 候选窗口控制器（Task 4：真实现；Task 8：可见快照 + payload 派发）。
 ///
 /// ## 范围
@@ -212,10 +219,10 @@ public final class CandidatePanelController {
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
     /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
     /// 测试可注入隔离 `UserDefaults`。绝不写入 `UserDefaults`，也不触及 Rust FFI。
-    private let presentsWindows: Bool
     private let readPreferences: @MainActor () -> CandidateLayoutPreferences
     /// 胶囊强调色来源（2026-10-13，spec §11.3）；每个新组合按当前客户端重新解析到 ``accent``。
     private let accentSource: CandidateAccentSource
+    private let presentation: CandidatePanelPresentation
     private var clientBundleIdentifier: String?
     private var accent: NSColor = .controlAccentColor
     /// Swift 侧镜像：自上次 ``hide()`` 后面板是否仍处于同一组合。
@@ -283,12 +290,12 @@ public final class CandidatePanelController {
         preferences: CandidateLayoutPreferences? = nil,
         readPreferences: (@MainActor () -> CandidateLayoutPreferences)? = nil,
         accentSource: CandidateAccentSource? = nil,
-        presentsWindows: Bool = true
+        presentation: CandidatePanelPresentation = .normal
     ) {
-        self.presentsWindows = presentsWindows
         let provider = readPreferences ?? { CandidateLayoutPreferences() }
         self.readPreferences = provider
         self.accentSource = accentSource ?? CandidateAccentSource()
+        self.presentation = presentation
         self.theme = theme
         let initial = preferences ?? provider()
         self.layoutPreferences = initial
@@ -866,8 +873,13 @@ public final class CandidatePanelController {
         let panel = panel ?? makePanel()
         self.panel = panel
         refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen)
-        // 非激活面板：不抢焦点，直接前置。
-        if presentsWindows { panel.orderFrontRegardless() }
+        if presentation == .offscreen {
+            panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        }
+        // 非激活面板：不抢焦点，直接前置；测试可保留真实布局而跳过此副作用。
+        if presentation != .headless {
+            panel.orderFrontRegardless()
+        }
         // 首次展示时 `refresh` 早于 orderFront（此时 panel 尚不可见），布局完成后
         // 在这里补一次真实首行上报；同一 `(generation, count)` 不会重复回调。
         reportLayoutApplied()

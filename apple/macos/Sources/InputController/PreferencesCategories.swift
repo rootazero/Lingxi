@@ -11,6 +11,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
     case chineseInput
     case fuzzy
     case cloud
+    case voice
     case dictionary
     case statistics
     case advanced
@@ -23,6 +24,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
         case .candidateWindow: return "候选窗口"
         case .chineseInput: return "中文输入"
         case .fuzzy: return "模糊音"
+        case .voice: return "语音输入"
         case .cloud: return "云服务"
         case .dictionary: return "词库"
         case .statistics: return "统计"
@@ -94,6 +96,13 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "cloudEndpoint",
                 "cloudModel",
                 "cloudAPIKey"
+            ]
+        case .voice:
+            return [
+                "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voicePlacement",
+                "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
+                "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
+                "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
             ]
         case .dictionary:
             return [

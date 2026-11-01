@@ -27,11 +27,11 @@ struct VoiceContractTests {
         #expect(associatedValues.isEmpty)
     }
 
-    @Test func testVoiceSettingsAreIndependentFromKeyboard() {
+    @Test func testVoiceSettingsExposeApprovedFiveFieldContract() {
         let settings = VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
         let labels = Set(Mirror(reflecting: settings).children.compactMap(\.label))
 
-        #expect(labels == ["selectedLocaleIdentifier", "refinementEnabled"])
+        #expect(labels == ["enabled", "selectedLocaleIdentifier", "refinementEnabled", "overlayPlacement", "hotkey"])
     }
 
     @Test func testVoiceInputCarriesEveryLifecyclePayload() {

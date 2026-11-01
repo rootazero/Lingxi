@@ -182,80 +182,86 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。
         self.good_build()
 
-    def test_default_build_produces_home_installer_with_exact_signed_payload(self):
+    def test_default_build_produces_system_dmg_with_embedded_signed_payload(self):
+        dist = self.repo / 'apple/macos/dist'
+        dist.mkdir(parents=True)
+        (dist / 'Lingxi-old.pkg').write_bytes(b'stale standalone package')
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stdout)
-        packages = list((self.repo / 'apple/macos/dist').glob('Lingxi-*.pkg'))
-        self.assertEqual(len(packages), 1, result.stdout)
-        finder_info = bytes.fromhex(self.cmd(['/usr/bin/xattr', '-px', 'com.apple.FinderInfo', str(packages[0])]))
-        self.assertTrue(int.from_bytes(finder_info[8:10], 'big') & 0x0400)
-        icon_fork = Path(str(packages[0]) + '/..namedfork/rsrc').read_bytes()
-        self.assertGreater(len(icon_fork), 0)
-        expanded = self.root / 'expanded'
-        self.cmd(['pkgutil', '--expand-full', str(packages[0]), str(expanded)])
-        distribution = ElementTree.parse(expanded / 'Distribution').getroot()
-        self.assertEqual(distribution.find('domains').attrib, {
-            'enable_anywhere': 'false', 'enable_currentUserHome': 'true', 'enable_localSystem': 'false',
-        })
-        self.assertEqual(distribution.find('allowed-os-versions/os-version').get('min'), '26.0')
-        component = expanded / 'Lingxi-component.pkg'
-        info = ElementTree.parse(component / 'PackageInfo').getroot()
-        self.assertEqual(info.get('identifier'), 'com.lingxi.inputmethod.TrackA.pkg')
-        self.assertEqual(info.get('version'), '0.1.0')
-        self.assertEqual(info.get('install-location'), '/')
-        self.assertIsNone(info.find('scripts'))
-        self.assertEqual(len(info.findall('bundle')), 1)
-        self.assertEqual(info.find('bundle').get('path'), './Library/Input Methods/Lingxi.app')
-        # Repeated installs replace the whole bundle even while CFBundleVersion is still 1.
-        self.assertEqual(len(info.findall('upgrade-bundle/bundle')), 1)
-        self.assertEqual(len(info.findall('strict-identifier/bundle')), 1)
-        self.assertEqual(info.get('relocatable'), 'false')
-        self.assertEqual(len(info.findall('relocate/bundle')), 0)
-        self.assertEqual(len(info.findall('bundle-version/bundle')), 0)
-        self.assertEqual(len(info.findall('update-bundle/bundle')), 0)
-        payload = component / 'Payload'
-        bundled = payload / 'Library/Input Methods/Lingxi.app'
-        original = self.manifest.parents[2]
-        with (bundled / 'Contents/Info.plist').open('rb') as source:
-            metadata = plistlib.load(source)
-        self.assertEqual(metadata['CFBundleName'], '灵犀')
-        self.assertEqual(metadata['CFBundleDisplayName'], '灵犀')
-        for locale in ['en', 'zh-Hans']:
-            strings = bundled / f'Contents/Resources/{locale}.lproj/InfoPlist.strings'
-            self.assertIn('"CFBundleName" = "灵犀";', strings.read_text())
-            self.assertIn('"CFBundleDisplayName" = "灵犀";', strings.read_text())
-        self.assertEqual(distribution.findtext('title'), '灵犀')
-        actual_files = sorted(str(p.relative_to(payload)) for p in payload.rglob('*') if p.is_file())
-        expected_files = sorted('Library/Input Methods/Lingxi.app/' + str(p.relative_to(original))
-                                for p in original.rglob('*') if p.is_file())
-        self.assertEqual(actual_files, expected_files)
-        for path in original.rglob('*'):
-            if path.is_file():
-                self.assertEqual(path.read_bytes(), (bundled / path.relative_to(original)).read_bytes())
-        self.cmd([REAL_CODESIGN, '--verify', '--deep', '--strict', str(bundled)])
-        image = packages[0].with_suffix('.dmg')
-        self.assertTrue(image.is_file(), result.stdout)
+        images = list((self.repo / 'apple/macos/dist').glob('Lingxi-*.dmg'))
+        self.assertEqual(len(images), 1, result.stdout)
+        self.assertEqual(list((self.repo / 'apple/macos/dist').glob('Lingxi-*.pkg')), [])
+        image = images[0]
         mounted = self.root / 'mounted'
         mounted.mkdir()
         self.cmd(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mounted), str(image)])
         try:
             self.assertEqual(sorted(p.name for p in mounted.iterdir() if not p.name.startswith('.')),
-                             sorted([packages[0].name, 'README-安装说明.txt', '许可与来源']))
-            installed_package = mounted / packages[0].name
-            self.assertEqual(installed_package.read_bytes(), packages[0].read_bytes())
-            self.assertEqual(Path(str(installed_package) + '/..namedfork/rsrc').read_bytes(), icon_fork)
-            mounted_info = bytes.fromhex(self.cmd(['/usr/bin/xattr', '-px', 'com.apple.FinderInfo', str(installed_package)]))
-            self.assertTrue(int.from_bytes(mounted_info[8:10], 'big') & 0x0400)
+                             sorted(['README-安装说明.txt', '许可与来源'] + [p.name for p in mounted.glob('*.pkg')]))
+            packages = list(mounted.glob('*.pkg'))
+            self.assertEqual(len(packages), 1)
+            package = packages[0]
+            finder_info = bytes.fromhex(self.cmd(['/usr/bin/xattr', '-px', 'com.apple.FinderInfo', str(package)]))
+            self.assertTrue(int.from_bytes(finder_info[8:10], 'big') & 0x0400)
+            icon_fork = Path(str(package) + '/..namedfork/rsrc').read_bytes()
+            self.assertGreater(len(icon_fork), 0)
+            volume_attributes = self.cmd(['/usr/bin/GetFileInfo', '-a', str(mounted)]).strip()
+            self.assertIn('C', volume_attributes)
+            volume_icon = mounted / '.VolumeIcon.icns'
+            self.assertEqual(volume_icon.read_bytes(),
+                             (self.manifest.parents[2] / 'Contents/Resources/AppIcon.icns').read_bytes())
+            expanded = self.root / 'expanded'
+            self.cmd(['pkgutil', '--expand-full', str(package), str(expanded)])
+            distribution = ElementTree.parse(expanded / 'Distribution').getroot()
+            self.assertEqual(distribution.find('domains').attrib, {
+                'enable_anywhere': 'false', 'enable_currentUserHome': 'false', 'enable_localSystem': 'true',
+            })
+            self.assertEqual(distribution.find('allowed-os-versions/os-version').get('min'), '26.0')
+            component = expanded / 'Lingxi-component.pkg'
+            info = ElementTree.parse(component / 'PackageInfo').getroot()
+            self.assertEqual(info.get('identifier'), 'com.lingxi.inputmethod.TrackA.pkg')
+            self.assertEqual(info.get('version'), '0.1.0')
+            self.assertEqual(info.get('install-location'), '/')
+            self.assertIsNone(info.find('scripts'))
+            self.assertEqual(len(info.findall('bundle')), 1)
+            self.assertEqual(info.find('bundle').get('path'), './Library/Input Methods/Lingxi.app')
+            # Repeated installs replace the whole bundle even while CFBundleVersion is still 1.
+            self.assertEqual(len(info.findall('upgrade-bundle/bundle')), 1)
+            self.assertEqual(len(info.findall('strict-identifier/bundle')), 1)
+            self.assertEqual(info.get('relocatable'), 'false')
+            self.assertEqual(len(info.findall('relocate/bundle')), 0)
+            self.assertEqual(len(info.findall('bundle-version/bundle')), 0)
+            self.assertEqual(len(info.findall('update-bundle/bundle')), 0)
+            payload = component / 'Payload'
+            bundled = payload / 'Library/Input Methods/Lingxi.app'
+            original = self.manifest.parents[2]
+            with (bundled / 'Contents/Info.plist').open('rb') as source:
+                metadata = plistlib.load(source)
+            self.assertEqual(metadata['CFBundleName'], '灵犀')
+            self.assertEqual(metadata['CFBundleDisplayName'], '灵犀')
+            for locale in ['en', 'zh-Hans']:
+                strings = bundled / f'Contents/Resources/{locale}.lproj/InfoPlist.strings'
+                self.assertIn('"CFBundleName" = "灵犀";', strings.read_text())
+                self.assertIn('"CFBundleDisplayName" = "灵犀";', strings.read_text())
+            self.assertEqual(distribution.findtext('title'), '灵犀')
+            actual_files = sorted(str(p.relative_to(payload)) for p in payload.rglob('*') if p.is_file())
+            expected_files = sorted('Library/Input Methods/Lingxi.app/' + str(p.relative_to(original))
+                                    for p in original.rglob('*') if p.is_file())
+            self.assertEqual(actual_files, expected_files)
+            for path in original.rglob('*'):
+                if path.is_file():
+                    self.assertEqual(path.read_bytes(), (bundled / path.relative_to(original)).read_bytes())
+            self.cmd([REAL_CODESIGN, '--verify', '--deep', '--strict', str(bundled)])
             notices = sorted(p.name for p in self.manifest.parent.glob('NOTICE-*.txt'))
             self.assertEqual(sorted(p.name for p in (mounted / '许可与来源').iterdir()), notices)
             for name in notices:
                 self.assertEqual((mounted / '许可与来源' / name).read_bytes(), (self.manifest.parent / name).read_bytes())
             readme = (mounted / 'README-安装说明.txt').read_text()
-            self.assertIn(packages[0].name, readme)
+            self.assertIn(package.name, readme)
             self.assertIn('0.1.0', readme)
             self.assertIn('macOS 26.0', readme)
-            self.assertIn('~/Library/Input Methods/Lingxi.app', readme)
-            self.assertIn('无需管理员授权', readme)
+            self.assertIn('/Library/Input Methods/Lingxi.app', readme)
+            self.assertIn('请求管理员授权', readme)
             self.assertIn(self.git('rev-parse', 'HEAD').strip(), readme)
         finally:
             self.cmd(['hdiutil', 'detach', '-quiet', str(mounted)])

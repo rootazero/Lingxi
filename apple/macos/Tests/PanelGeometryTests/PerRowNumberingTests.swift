@@ -60,7 +60,7 @@ final class PerRowNumberingTests: XCTestCase {
 
     @MainActor
     func testNumberWidthIsSingleDigitAcrossTotalsAndMeasurementMatchesRendering() throws {
-        let panel = CandidatePanelController()
+        let panel = CandidatePanelController(presentation: .offscreen)
         let view = CandidateListView()
         let scale = Double(NSScreen.main?.backingScaleFactor ?? 1)
         let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: view.theme.numberFont, scale: scale))
@@ -85,7 +85,9 @@ final class PerRowNumberingTests: XCTestCase {
     func testSlotsSelectHighlightedRowAndNeverSpillIntoNextRow() throws {
         _ = NSApplication.shared
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         let view = CandidateListView()
         view.preferences = preferences
         view.expanded = true
@@ -121,7 +123,9 @@ final class PerRowNumberingTests: XCTestCase {
     func testCollapsedSlotsRestartAtNavigatedHighlightedRow() throws {
         _ = NSApplication.shared
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         let snapshot = frame(start: 90, highlight: 92)
         panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
         defer { panel.hide() }
@@ -139,7 +143,9 @@ final class PerRowNumberingTests: XCTestCase {
     func testVerticalSlotsSelectPageNotHighlightedSingleCell() throws {
         _ = NSApplication.shared
         let preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 280)
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
         let snapshot = frame(highlight: 27)
         panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
         defer { panel.hide() }

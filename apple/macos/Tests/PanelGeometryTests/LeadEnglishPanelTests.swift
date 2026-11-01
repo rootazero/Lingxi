@@ -33,7 +33,9 @@ final class LeadEnglishPanelTests: XCTestCase {
     }
 
     private func makePanel(_ preferences: CandidateLayoutPreferences) -> CandidatePanelController {
-        CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
     }
 
     private func frame(generation: UInt64, count: Int = 2, highlight: UInt32 = 0) -> FrameSnapshot {

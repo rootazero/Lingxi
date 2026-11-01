@@ -6,6 +6,29 @@ import Testing
 @Suite
 @MainActor
 struct IMKVoiceEnvironmentTests {
+    @Test func anchorIncludingNilIsSnapshottedOncePerTake() async {
+        let target = FakeTarget(target: VoiceTargetToken(), secureInput: false)
+        let environment = IMKVoiceEnvironment(permissions: FakePermissions(status: .authorized), target: target)
+        let firstTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        #expect(await environment.beginTake(firstTake) != .rejected(.noTarget))
+        #expect(target.anchorReadCount == 1)
+        let anchor = VoiceOverlayAnchor(cursorRect: CGRect(x: 100, y: 200, width: 2, height: 20))
+        target.anchor = anchor
+        #expect(environment.currentOverlayAnchor() == nil)
+        #expect(environment.currentOverlayAnchor() == nil)
+        #expect(target.anchorReadCount == 1)
+        environment.cancelTake(firstTake)
+
+        let secondTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        #expect(await environment.beginTake(secondTake) != .rejected(.noTarget))
+        #expect(target.anchorReadCount == 2)
+        target.anchor = nil
+        #expect(environment.currentOverlayAnchor() == anchor)
+        #expect(target.anchorReadCount == 2)
+        environment.cancelTake(secondTake)
+        #expect(environment.currentOverlayAnchor() == nil)
+    }
+
     @Test func testSecureInputRejectsStart() async {
         let target = VoiceTargetToken()
         let permissions = FakePermissions(status: .authorized)
@@ -153,11 +176,18 @@ final class FakeTarget: IMKVoiceTargetSource {
         didSet { targetRevision += 1 }
     }
     var secureInput: Bool
+    var anchor: VoiceOverlayAnchor?
+    private(set) var anchorReadCount = 0
     private(set) var targetRevision: UInt64 = 0
 
     init(target: VoiceTargetToken?, secureInput: Bool) {
         self.target = target
         self.secureInput = secureInput
+    }
+
+    func currentOverlayAnchor() -> VoiceOverlayAnchor? {
+        anchorReadCount += 1
+        return anchor
     }
 
     func currentTarget() -> VoiceTargetToken? { target }

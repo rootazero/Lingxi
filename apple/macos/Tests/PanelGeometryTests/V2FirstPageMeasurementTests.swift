@@ -8,7 +8,9 @@ final class V2FirstPageMeasurementTests: XCTestCase {
     @MainActor
     private func panel(orientation: CandidateOrientation = .horizontal) -> CandidatePanelController {
         let preferences = CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 398)
-        return CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        return CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
     }
 
     private func frame(_ texts: [String]) -> FrameSnapshot {
@@ -108,7 +110,9 @@ final class V2FirstPageMeasurementTests: XCTestCase {
     func testMeasurementDoesNotStartCompositionOrPublishHiddenPanel() {
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         var reads = 0
-        let panel = CandidatePanelController(preferences: preferences, readPreferences: { reads += 1; return preferences })
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { reads += 1; return preferences },
+            presentation: .offscreen
+        )
         let bounds = panel.listView.frame
         for corrections in [false, true] {
             XCTAssertNotNil(panel.measureV2FirstPage(texts: ["晴湾", "晓舟"], hasCorrections: corrections))

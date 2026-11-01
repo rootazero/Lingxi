@@ -28,7 +28,9 @@ final class ScreenConstraintPanelTests: XCTestCase {
 
     private func panel(_ orientation: CandidateOrientation = .horizontal) -> CandidatePanelController {
         let preferences = preferences(orientation)
-        return CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        return CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
     }
 
     private func frame(texts: [String], preedit: String = "ni", generation: UInt64 = 1) -> FrameSnapshot {

@@ -87,7 +87,7 @@ final class PersonalExpressionCleanupTests: XCTestCase {
         let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue, backend: backend)
         let store = LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json"))
         try store.save(LingxiConfiguration())
-        let panel = CandidatePanelController(presentsWindows: false)
+        let panel = CandidatePanelController(presentation: .headless)
         let controller = InputController(bridge: bridge, panel: panel, client: CleanupClient(), configStore: store)
         controller.replaceL2SettingsStore(L2SettingsStore(configStore: store))
         return Harness(store: store, controller: controller, bridge: bridge, panel: panel, dir: dir)

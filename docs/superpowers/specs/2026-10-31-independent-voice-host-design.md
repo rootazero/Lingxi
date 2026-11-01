@@ -504,7 +504,7 @@ unpublished → publishing → accepted
 - 首版使用系统默认麦克风；权限拒绝和输入路由变化均显式处理。
 - 预览只在语音面板显示，终稿一次输出，不做目标应用 live typing。
 - 移除语音自动 Track B continuation；保留可选的显式 Track C 终稿精炼。
-- 精炼在 Final 后自动开始，使用语音独立设置和本地 AI；最多等待既有 Track C timeout，不可用时 raw fallback，不走云端。
+- 精炼在 Final 后自动开始，复用键盘输入的统一 AI 路由：本地 Provider 或用户已配置且通过安全门禁的第三方云端 Provider；语音设置只控制是否精炼，不复制 endpoint/model/key。云端只接收完整 transcript 的文本精炼请求，不承担 ASR；Provider 不可用、超时或失败时 raw fallback。
 - 当前 IMK 输出只承诺 accepted，不承诺 readback 可见；无返回值输出后不自动重试。
 - 目标在 start 时绑定，目标变化即取消，不重新绑定。
 - 音频溢出显式失败/降级，不静默丢弃。
@@ -515,6 +515,8 @@ unpublished → publishing → accepted
 Task 10 已补齐确定性离线 replay、固定 WAV 夹具、可选 Apple live smoke、性能/资源观测和 bundle 语音元数据门禁。默认 replay 使用真实 Swift 音频转换、AppleSpeechProvider transcript assembly、VoiceHost、overlay state 和 RustVoiceBridgeFFI，覆盖 `zh-CN`、`en-US`、`fr-FR` 的 start → preview/stable → final → accepted、cancel 无输出、stop drain 和 old-take 隔离。夹具为合成音调，只验证音频传输与格式，不验证 Apple ASR 准确率。
 
 `VoicePerformanceTests` 输出每项观测的样本数、P50/P95/P99、机型、macOS 版本和测试环境；20 次资源释放检查只记录 weak reference release observation，未把 process RSS 高水位当作泄漏证明，也未声称未实测的性能门槛达标。Apple live smoke 只有在 `LINGXI_VOICE_LIVE_TEST=1` 时运行，权限或模型不可用时明确跳过且不请求权限、不下载。
+
+Task 10 在 `voice-refine` 分支完成了应用接线：生产快捷键监控、IMK 光标锚点、胶囊音频电平和旧 take 隔离已接通，提交为 `b10d5ed` 与 `cef7fec`。语音精炼路由随后由 `ee612da` 接入统一本地/第三方云端 AI composition；真实麦克风、Apple Speech live 识别、真实 CGEvent tap 和真实云端请求仍不在默认验收中。
 
 构建验证现在检查源码 `Info.plist` 的麦克风/语音使用说明、`apple/macos/LingxiHost.entitlements` 的两个 voice entitlements，并在要求签名时检查 codesign 嵌入的 entitlement 内容。entitlement 文件位于 package 根目录，作为唯一构建来源；构建和测试不会安装应用或修改用户配置。
 

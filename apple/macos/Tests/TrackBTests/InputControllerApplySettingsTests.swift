@@ -243,7 +243,7 @@ final class InputControllerApplySettingsTests: XCTestCase {
         )
         let controller = InputController(
             bridge: bridge,
-            panel: CandidatePanelController(),
+            panel: CandidatePanelController(presentation: .offscreen),
             client: ApplySettingsClient(),
             configStore: store
         )

@@ -12,22 +12,27 @@ final class VoiceEffectExecutor {
 
     private let clock: any VoiceClock
     private let refiner: (any VoiceRefining)?
-    private let timeoutMilliseconds: UInt64
     private var timerTask: Task<Void, Never>?
     private var timerGeneration: UInt64?
     private var requests: [UUID: PendingRequest] = [:]
+    #if DEBUG
+    var pendingRequestCount: Int { requests.count }
+    #endif
     private var currentTakeID: UUID?
 
     var onTimer: ((UInt64) -> Void)?
     var onResult: ((VoiceProviderResult) -> Void)?
 
-    init(clock: any VoiceClock, refiner: (any VoiceRefining)?, timeoutMilliseconds: UInt64) {
+    init(clock: any VoiceClock, refiner: (any VoiceRefining)?, timeoutMilliseconds: UInt64 = 750) {
         self.clock = clock
         self.refiner = refiner
-        self.timeoutMilliseconds = timeoutMilliseconds
+        _ = timeoutMilliseconds
     }
 
-    func execute(_ effects: [VoiceEffect], take: VoiceTake) {
+    func execute(_ effects: [VoiceEffect], take: VoiceTake, target: VoiceTargetToken = VoiceTargetToken()) {
+        if currentTakeID != take.takeID {
+            cancelAll()
+        }
         currentTakeID = take.takeID
         for effect in effects {
             switch effect {
@@ -41,7 +46,7 @@ final class VoiceEffectExecutor {
                     self?.fireTimer(generation)
                 }
             case let .providerRequest(request):
-                start(request, take: take)
+                start(request, take: take, target: target)
             case let .cancelRequest(request):
                 cancel(requestID: request.requestID, generation: request.generation)
             }
@@ -59,6 +64,9 @@ final class VoiceEffectExecutor {
         requests.values.forEach {
             $0.refinement.cancel()
             $0.timeout.cancel()
+            if let lifecycle = refiner as? any VoiceRefinementLifecycle {
+                lifecycle.cancel(requestID: $0.request.requestID)
+            }
         }
         requests.removeAll()
         currentTakeID = nil
@@ -69,7 +77,7 @@ final class VoiceEffectExecutor {
         onTimer?(generation)
     }
 
-    private func start(_ request: VoiceProviderRequest, take: VoiceTake) {
+    private func start(_ request: VoiceProviderRequest, take: VoiceTake, target: VoiceTargetToken) {
         cancel(requestID: request.requestID, generation: request.generation)
         let token = UUID()
         guard let refiner else {
@@ -82,6 +90,9 @@ final class VoiceEffectExecutor {
             return
         }
 
+        if let lifecycle = refiner as? any VoiceRefinementLifecycle {
+            lifecycle.begin(requestID: request.requestID, take: take, target: target)
+        }
         let refinement = Task { () -> VoiceProviderStatus in
             do {
                 let value = try await refiner.refine(
@@ -96,7 +107,7 @@ final class VoiceEffectExecutor {
                 return .failed(errorCode: "refinement_failed")
             }
         }
-        let timeout = Task { [clock, timeoutMilliseconds] in
+        let timeout = Task { [clock, timeoutMilliseconds = milliseconds(for: refiner.timeout)] in
             await clock.sleep(milliseconds: timeoutMilliseconds)
             return VoiceProviderStatus.timedOut
         }
@@ -111,11 +122,21 @@ final class VoiceEffectExecutor {
         }
     }
 
+    private func milliseconds(for duration: Duration) -> UInt64 {
+        let components = duration.components
+        let seconds = max(components.seconds, 0)
+        let attoseconds = max(components.attoseconds, 0)
+        return UInt64(seconds) * 1_000 + UInt64(attoseconds / 1_000_000_000_000_000)
+    }
+
     private func cancel(requestID: UUID, generation: UInt64) {
         guard let pending = requests[requestID], pending.request.generation == generation,
               let removed = requests.removeValue(forKey: requestID) else { return }
         removed.refinement.cancel()
         removed.timeout.cancel()
+        if let lifecycle = refiner as? any VoiceRefinementLifecycle {
+            lifecycle.cancel(requestID: requestID)
+        }
     }
 
     private func finish(
@@ -131,6 +152,9 @@ final class VoiceEffectExecutor {
               pending.token == token else { return }
         pending.refinement.cancel()
         pending.timeout.cancel()
+        if let lifecycle = refiner as? any VoiceRefinementLifecycle {
+            lifecycle.cancel(requestID: request.requestID)
+        }
         onResult?(VoiceProviderResult(take: take, requestID: request.requestID, status: status))
     }
 }

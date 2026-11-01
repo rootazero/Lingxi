@@ -8,6 +8,11 @@ public protocol AudioCapturing: Sendable {
     func backpressure(for take: VoiceTake) -> AudioBackpressure?
 }
 
+/// Optional side channel for capsule metering. Audio consumers do not need to implement it.
+public protocol AudioLevelReporting: AnyObject {
+    var onAudioLevel: (@Sendable (VoiceTake, Double) -> Void)? { get set }
+}
+
 public protocol AudioCaptureSource: AnyObject {
     var inputFormat: AVAudioFormat { get }
     var bufferFrameCapacity: AVAudioFrameCount { get }
@@ -158,9 +163,11 @@ private final class AudioCaptureTake: @unchecked Sendable {
     }
 }
 
-public final class AudioCapture: AudioCapturing, @unchecked Sendable {
+public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked Sendable {
     public static let ringCapacity = 8
     public static let convertedQueueCapacity = 4
+
+    public var onAudioLevel: (@Sendable (VoiceTake, Double) -> Void)?
 
     private let source: AudioCaptureSource
     private let converter: AudioConverting
@@ -171,6 +178,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
     private var worker: Task<Void, Never>?
     private var nextGeneration: UInt64 = 0
     private var terminalBackpressureTake: VoiceTake?
+    private var lastAudioLevelReportNanoseconds: UInt64 = 0
 
     public init() {
         let engine = AVAudioEngine()
@@ -219,6 +227,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         )
         activeTake = takeState
         terminalBackpressureTake = nil
+        lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
 
         source.installTap(bufferSize: source.bufferFrameCapacity) { [weak takeState] buffer, time in
@@ -269,6 +278,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         activeTake = nil
         worker = nil
         terminalBackpressureTake = nil
+        lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
 
         takeState.channel.discard()
@@ -371,6 +381,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         do {
             let converted = try converter.convert(buffer)
             guard !take.isCancelled() else { return }
+            reportAudioLevel(for: converted, take: take.voiceTake)
             let segment = AudioSegment(buffer: converted, sequence: sequence, hostTime: hostTime)
             try take.channel.enqueue(segment)
             while let segment = take.channel.dequeue() {
@@ -405,8 +416,55 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         activeTake = nil
         worker = nil
         terminalBackpressureTake = isBackpressured ? take.voiceTake : nil
+        lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
         take.finishStream()
+    }
+
+    private func reportAudioLevel(for buffer: AVAudioPCMBuffer, take: VoiceTake) {
+        guard let onAudioLevel, buffer.frameLength > 0 else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        stateLock.lock()
+        guard now &- lastAudioLevelReportNanoseconds >= 50_000_000 else {
+            stateLock.unlock()
+            return
+        }
+        lastAudioLevelReportNanoseconds = now
+        stateLock.unlock()
+
+        let buffers = UnsafeMutableAudioBufferListPointer(
+            UnsafeMutablePointer(mutating: buffer.audioBufferList)
+        )
+        var sampleCount = 0
+        var sumSquares = 0.0
+        var peak = 0.0
+        for audioBuffer in buffers {
+            guard let data = audioBuffer.mData else { continue }
+            let samples = data.assumingMemoryBound(to: Float.self)
+            let count = Int(audioBuffer.mDataByteSize) / MemoryLayout<Float>.size
+            for index in 0..<count {
+                let value = Double(samples[index])
+                sumSquares += value * value
+                peak = max(peak, abs(value))
+            }
+            sampleCount += count
+        }
+        if sampleCount == 0, let channels = buffer.floatChannelData {
+            let frameCount = Int(buffer.frameLength)
+            let channelCount = Int(buffer.format.channelCount)
+            for channel in 0..<channelCount {
+                let samples = channels[channel]
+                for frame in 0..<frameCount {
+                    let value = Double(samples[frame])
+                    sumSquares += value * value
+                    peak = max(peak, abs(value))
+                }
+            }
+            sampleCount = frameCount * channelCount
+        }
+        guard sampleCount > 0 else { return }
+        let rms = sqrt(sumSquares / Double(sampleCount))
+        onAudioLevel(take, min(max(max(rms, peak), 0), 1))
     }
 }
 

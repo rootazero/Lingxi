@@ -1,4 +1,7 @@
 import AppKit
+import AVFAudio
+import Speech
+import LingxiVoiceHost
 import UniformTypeIdentifiers
 import CandidatePanelController
 import CloudAI
@@ -6,11 +9,93 @@ import HostSupport
 import RustHostBridge
 import RustHostBridgeFFI
 
+/// A focused button records only explicit, validated hold shortcuts; it never installs an event monitor.
+@MainActor
+final class VoicePreferencesHotkeyRecorder: NSButton {
+    var hotkey: VoiceHotkey = .functionGlobe { didSet { if !isRecording { title = hotkey.displayName } } }
+    var onChange: ((VoiceHotkey) -> Void)?
+    var onRecordingChange: ((Bool) -> Void)?
+    private(set) var isRecording = false {
+        didSet { if isRecording != oldValue { onRecordingChange?(isRecording) } }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        title = hotkey.displayName
+        bezelStyle = .rounded
+        target = self
+        action = #selector(beginRecording(_:))
+        setAccessibilityLabel("录制按住说话快捷键")
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var acceptsFirstResponder: Bool { true }
+
+    @objc private func beginRecording(_ sender: Any?) {
+        guard window?.makeFirstResponder(self) == true else { return }
+        isRecording = true
+        title = "请按快捷键（Esc 取消）"
+    }
+
+    func cancelRecording() {
+        isRecording = false
+        title = hotkey.displayName
+    }
+
+    override func resignFirstResponder() -> Bool {
+        cancelRecording()
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard isRecording else { super.keyDown(with: event); return }
+        if event.keyCode == 53 { cancelRecording(); return }
+        if !record(keyCode: event.keyCode, modifiers: event.modifierFlags.rawValue) {
+            title = "请使用 Fn/Globe 或有效的修饰键组合"
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecording, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        keyDown(with: event)
+        return true
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard isRecording, event.keyCode == 63, event.modifierFlags.contains(.function) else {
+            super.flagsChanged(with: event)
+            return
+        }
+        _ = record(keyCode: 63, modifiers: 0)
+    }
+
+    @discardableResult
+    func record(keyCode: UInt16, modifiers: UInt) -> Bool {
+        let flags = NSEvent.ModifierFlags(rawValue: modifiers).intersection([.command, .option, .control, .shift])
+        let candidate = keyCode == 63 ? VoiceHotkey.functionGlobe : VoiceHotkey(keyCode: keyCode, modifiers: UInt64(flags.rawValue))
+        // Keep common system/application commands available while the recorder has focus.
+        let reserved = (flags.contains(.command) && [0, 6, 7, 8, 9, 12, 13, 35, 37, 48, 49, 50].contains(keyCode))
+            || (flags == [.control] && [49, 123, 124, 125, 126].contains(keyCode))
+            || (flags.contains(.control) && flags.contains(.command) && keyCode == 12)
+            || (flags.contains(.command) && flags.contains(.option) && [36, 53].contains(keyCode))
+        guard candidate.isValid, !reserved else { return false }
+        hotkey = candidate
+        onChange?(candidate)
+        cancelRecording()
+        return true
+    }
+}
+
 struct PreferencesCandidateToggleDefinition: Equatable, Sendable {
     let identifier: String
     let title: String
     let help: String
     let accessibilityIdentifier: String
+}
+
+public enum PreferencesPresentation {
+    case normal
+    case headless
 }
 
 /// 同进程单例偏好窗口；仅保存持久值，不写客户端或提前修改组合快照。
@@ -30,6 +115,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             help: "控制 Emoji 候选。",
             accessibilityIdentifier: "Preferences.emojiCandidatesEnabled")
     ]
+
+    private let presentation: PreferencesPresentation
+    private var voiceSettingsStore: VoiceSettingsStore
+    private var speechModelController: SpeechModelController
+    private weak var voicePipeline: VoicePipeline?
+    public private(set) var voiceSettings = VoiceSettings(selectedLocaleIdentifier: Locale.current.identifier, refinementEnabled: false)
+    public var selectedCategory: PreferencesCategory { sidebarSelection.currentCategory }
+    public var isRecordingVoiceHotkey: Bool { voiceHotkeyRecorder.isRecording }
+    /// The process hotkey owner can pause/resume its existing monitor while recording.
+    public var onVoiceHotkeyRecordingChange: ((Bool) -> Void)?
+    private let voiceEnabledButton = NSButton(checkboxWithTitle: "启用语音输入", target: nil, action: nil)
+    private let voiceHotkeyRecorder = VoicePreferencesHotkeyRecorder()
+    private let voiceHotkeyStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let voicePlacementPopup = NSPopUpButton()
+    private let voiceLocalePopup = NSPopUpButton()
+    private let voiceModelStatusLabel = NSTextField(wrappingLabelWithString: "正在查询语音模型…")
+    private let voiceDownloadButton = NSButton(title: "下载语音模型", target: nil, action: nil)
+    private let voiceRefinementButton = NSButton(checkboxWithTitle: "识别后进行 AI 精修", target: nil, action: nil)
+    private let voiceRouteLabel = NSTextField(wrappingLabelWithString: "")
+    private let voicePermissionsLabel = NSTextField(wrappingLabelWithString: "")
+    private var voiceRefreshTask: Task<Void, Never>?
+    private var voiceDownloadTask: Task<Void, Never>?
+    private var voiceModelPreparing = false
 
     // MARK: - Existing controls
 
@@ -558,14 +666,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     static let personalExpressionsClearHelpText =
         "清空个人表达与近期表达上下文；旧用户词库、其它学习统计、聊天记忆、词典和设置均保留。"
 
-    init(configStore: LingxiConfigurationStore = .shared, presentsWindows: Bool = true,
+    public init(configStore: LingxiConfigurationStore = .shared, presentsWindows: Bool = true,
          activeController: @escaping () -> InputController? = { InputController.active },
-         confirmCleanup: ((String, String) -> Bool)? = nil) {
+         confirmCleanup: ((String, String) -> Bool)? = nil,
+         presentation: PreferencesPresentation = .normal,
+         voiceSettingsStore: VoiceSettingsStore = VoiceSettingsStore(),
+         speechModelController: SpeechModelController = SpeechModelController()) {
         self.configStore = configStore
         self.presentsWindows = presentsWindows
         self.settingsStore = CloudAISettingsStore(configStore: configStore)
         self.activeController = activeController
         self.confirmCleanup = confirmCleanup
+        self.presentation = presentsWindows ? presentation : .headless
+        self.voiceSettingsStore = voiceSettingsStore
+        self.speechModelController = speechModelController
+        _ = NSApplication.shared
         let window = presentsWindows ? PreferencesWindow(
             contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
             styleMask: [.titled, .closable],
@@ -1000,6 +1115,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .chineseInput: Self.makePage(category: .chineseInput, sections: [schemeStack]),
             .fuzzy: Self.makePage(category: .fuzzy, sections: [fuzzyStack]),
             .cloud: Self.makePage(category: .cloud, sections: [aiStack]),
+            .voice: Self.makePage(category: .voice, sections: [makeVoiceSection()]),
             .dictionary: Self.makePage(category: .dictionary, sections: [dictionarySection]),
             .statistics: Self.makePage(category: .statistics, sections: [statisticsSection]),
             .advanced: Self.makePage(category: .advanced, sections: [advancedStack]),
@@ -1101,16 +1217,292 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                                      byExtendingSelection: false)
     }
 
+    public func show(category: PreferencesCategory) {
+        select(category: category)
+        showWindow()
+    }
+
+    public func select(category: PreferencesCategory) {
+        sidebarTable.selectRowIndexes(IndexSet(integer: categoryIndex(of: category)), byExtendingSelection: false)
+        showPage(for: category)
+    }
+
+    /// Bind the live host without making Preferences own its lifetime.
+    public func configureVoice(pipeline: VoicePipeline) {
+        if voicePipeline !== pipeline {
+            voiceHotkeyRecorder.cancelRecording()
+            voicePipeline?.onHotkeyStatusChange = nil
+        }
+        voicePipeline = pipeline
+        voiceSettingsStore = pipeline.settingsStore
+        pipeline.onHotkeyStatusChange = { [weak self, weak pipeline] _ in
+            guard let self, self.voicePipeline === pipeline else { return }
+            self.refreshVoiceHotkeyStatus()
+        }
+        if let controller = pipeline.speechModelController { speechModelController = controller }
+        refreshVoiceControls()
+    }
+
     /// 切换右侧内容页并推进选中模型。
     private func showPage(for category: PreferencesCategory) {
         sidebarSelection.select(category)
         for (candidate, page) in pageViews {
             page.isHidden = candidate != category
         }
+        voiceHotkeyRecorder.cancelRecording()
+        if category == .voice {
+            refreshVoiceControls()
+            reloadVoiceModels()
+        }
     }
 
     private func categoryIndex(of category: PreferencesCategory) -> Int {
         PreferencesCategory.allCases.firstIndex(of: category) ?? 0
+    }
+
+    // MARK: - Voice preferences
+
+    private func makeVoiceSection() -> NSStackView {
+        voiceEnabledButton.target = self
+        voiceEnabledButton.action = #selector(voiceSettingsChanged(_:))
+        voiceEnabledButton.setAccessibilityIdentifier("Preferences.voiceEnabled")
+        voiceHotkeyRecorder.setAccessibilityIdentifier("Preferences.voiceHotkey")
+        voiceHotkeyRecorder.onRecordingChange = { [weak self] recording in
+            self?.voicePipeline?.setHotkeyRecording(recording)
+            self?.onVoiceHotkeyRecordingChange?(recording)
+        }
+        voiceHotkeyRecorder.onChange = { [weak self] hotkey in
+            guard let self else { return }
+            self.voiceSettings.hotkey = hotkey
+            self.saveVoiceSettings()
+        }
+        let reset = NSButton(title: "恢复默认 Fn/Globe", target: self, action: #selector(resetVoiceHotkey(_:)))
+        reset.setAccessibilityIdentifier("Preferences.voiceHotkeyReset")
+        let hotkeys = NSStackView(views: [voiceHotkeyRecorder, reset])
+        voiceHotkeyStatusLabel.setAccessibilityIdentifier("Preferences.voiceHotkeyStatus")
+        let retryHotkey = NSButton(title: "重试快捷键", target: self, action: #selector(retryVoiceHotkey(_:)))
+        retryHotkey.setAccessibilityIdentifier("Preferences.voiceHotkeyRetry")
+        let hotkeyPermissions = NSButton(title: "打开辅助功能权限…", target: self, action: #selector(openVoiceHotkeyPermissions(_:)))
+        hotkeyPermissions.setAccessibilityIdentifier("Preferences.voiceHotkeyPermissions")
+        let hotkeyActions = NSStackView(views: [retryHotkey, hotkeyPermissions])
+        voicePlacementPopup.addItems(withTitles: ["光标附近（不可用时屏幕下方）", "屏幕下方居中"])
+        voicePlacementPopup.target = self
+        voicePlacementPopup.action = #selector(voiceSettingsChanged(_:))
+        voicePlacementPopup.setAccessibilityIdentifier("Preferences.voicePlacement")
+        voiceLocalePopup.target = self
+        voiceLocalePopup.action = #selector(voiceLocaleChanged(_:))
+        voiceLocalePopup.setAccessibilityIdentifier("Preferences.voiceLocale")
+        voiceModelStatusLabel.setAccessibilityIdentifier("Preferences.voiceModelStatus")
+        voiceDownloadButton.target = self
+        voiceDownloadButton.action = #selector(downloadVoiceModel(_:))
+        voiceDownloadButton.setAccessibilityIdentifier("Preferences.voiceModelDownload")
+        voiceDownloadButton.isEnabled = false
+        voiceRefinementButton.target = self
+        voiceRefinementButton.action = #selector(voiceSettingsChanged(_:))
+        voiceRefinementButton.setAccessibilityIdentifier("Preferences.voiceRefinement")
+        voiceRouteLabel.setAccessibilityIdentifier("Preferences.voiceRoute")
+        let privacy = NSTextField(wrappingLabelWithString:
+            "语音识别在设备上完成，不保存原始音频。开启云端 AI 精修后，完整转写会发送至上方显示的服务商，按其隐私政策处理；本地模式不上传。AI 关闭或精修失败时保留原始识别结果。")
+        privacy.setAccessibilityIdentifier("Preferences.voicePrivacy")
+        privacy.textColor = .secondaryLabelColor
+        let cloud = NSButton(title: "打开云端 AI 设置…", target: self, action: #selector(openVoiceCloudSettings(_:)))
+        cloud.setAccessibilityIdentifier("Preferences.voiceCloudSettings")
+        voicePermissionsLabel.setAccessibilityIdentifier("Preferences.voicePermissions")
+        let permissions = NSButton(title: "打开系统权限设置…", target: self, action: #selector(openVoiceSystemSettings(_:)))
+        permissions.setAccessibilityIdentifier("Preferences.voiceSystemSettings")
+        let hint = NSTextField(wrappingLabelWithString: "点击快捷键后按下 Fn/Globe 或带修饰键的组合；Esc 取消录制。按住说话，松开完成。若 Fn/Globe 触发系统功能，可在系统设置 → 键盘中将其设为“不执行任何操作”，或改用组合键。")
+        hint.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [
+            voiceEnabledButton, Self.formRow(label: "按住快捷键", field: hotkeys), hint,
+            voiceHotkeyStatusLabel, hotkeyActions,
+            Self.formRow(label: "胶囊位置", field: voicePlacementPopup),
+            Self.formRow(label: "识别语言", field: voiceLocalePopup),
+            voiceModelStatusLabel, voiceDownloadButton, voicePermissionsLabel, permissions,
+            voiceRefinementButton, voiceRouteLabel, privacy, cloud
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.widthAnchor.constraint(equalToConstant: PreferencesLayout.pageWidth - 40).isActive = true
+        refreshVoiceControls()
+        return stack
+    }
+
+    private func refreshVoiceControls() {
+        voiceSettings = (try? voiceSettingsStore.load()) ?? voicePipeline?.host.settings
+            ?? VoiceSettings(selectedLocaleIdentifier: Locale.current.identifier, refinementEnabled: false)
+        voiceEnabledButton.state = voiceSettings.enabled ? .on : .off
+        voiceRefinementButton.state = voiceSettings.refinementEnabled ? .on : .off
+        voiceHotkeyRecorder.hotkey = voiceSettings.hotkey
+        refreshVoiceHotkeyStatus()
+        voicePlacementPopup.selectItem(at: voiceSettings.overlayPlacement == .cursorPreferred ? 0 : 1)
+        if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == voiceSettings.selectedLocaleIdentifier }) {
+            voiceLocalePopup.select(item)
+        }
+        voiceRouteLabel.stringValue = Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
+        let speech = SystemVoicePermissionSource().permissionStatus()
+        switch speech {
+        case .authorized: voicePermissionsLabel.stringValue = "麦克风与语音识别权限：已允许"
+        case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风与语音识别权限。"
+        case .denied: voicePermissionsLabel.stringValue = "麦克风或语音识别权限被拒绝，请在系统设置中允许。"
+        case .restricted: voicePermissionsLabel.stringValue = "系统限制了语音识别权限。"
+        }
+    }
+
+    private func refreshVoiceHotkeyStatus() {
+        guard voiceSettings.enabled else {
+            voiceHotkeyStatusLabel.stringValue = "语音输入已关闭。"
+            return
+        }
+        switch voicePipeline?.hotkeyStatus ?? .stopped {
+        case .running:
+            voiceHotkeyStatusLabel.stringValue = "快捷键已就绪：按住 \(voiceSettings.hotkey.displayName) 说话，松开完成。"
+        case .paused:
+            voiceHotkeyStatusLabel.stringValue = "正在录制新快捷键，语音监听已暂停。"
+        case .permissionRequired:
+            voiceHotkeyStatusLabel.stringValue = voiceSettings.hotkey == .functionGlobe
+                ? "全局快捷键监听未获授权；灵犀输入法激活时仍可按住 Fn/Globe 说话。如需自定义组合键，请在系统设置 → 隐私与安全性 → 辅助功能中移除并重新添加“灵犀”，再点重试。"
+                : "无法监听快捷键。请在系统设置 → 隐私与安全性 → 辅助功能中移除并重新添加“灵犀”，再切回灵犀输入法重试；仍可通过菜单开始语音输入。"
+        case .tapDisabled:
+            voiceHotkeyStatusLabel.stringValue = "快捷键监听已中断，请重试；仍可通过菜单开始语音输入。"
+        case .stopped:
+            voiceHotkeyStatusLabel.stringValue = "快捷键未监听，请切回灵犀输入法并聚焦文本框。菜单中的“Voice Input…”也可开始语音输入。"
+        }
+    }
+
+    @objc private func retryVoiceHotkey(_ sender: Any?) {
+        voicePipeline?.retryHotkey()
+        refreshVoiceHotkeyStatus()
+    }
+
+    @objc private func openVoiceHotkeyPermissions(_ sender: Any?) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func voiceRouteSummary(configuration: LingxiConfiguration) -> String {
+        let route = configuration.provider == .local
+            ? "本地 · Apple 系统模型（转写不离开设备）"
+            : "云端 · \(URL(string: configuration.cloudEndpoint)?.host ?? "无效目的地") · \(configuration.cloudModel)"
+        return configuration.aiEnabled ? "当前精修路由：\(route)" : "AI 总开关已关闭，使用原始识别结果。已选路由：\(route)"
+    }
+
+    private func reloadVoiceModels() {
+        voiceRefreshTask?.cancel()
+        voiceRefreshTask = Task { [weak self] in await self?.refreshVoiceModels() }
+    }
+
+    public func refreshVoiceModels() async {
+        let controller = speechModelController
+        let identifier = voiceSettings.selectedLocaleIdentifier
+        let locales = await controller.supportedLocales()
+        let canonical = await controller.canonicalLocale(for: Locale(identifier: identifier))
+        let status = await controller.status(locale: canonical ?? Locale(identifier: identifier))
+        guard !Task.isCancelled, identifier == voiceSettings.selectedLocaleIdentifier else { return }
+        let selectedIdentifier = canonical?.identifier(.bcp47) ?? identifier
+        if selectedIdentifier != identifier {
+            voiceSettings.selectedLocaleIdentifier = selectedIdentifier
+            saveVoiceSettings()
+        }
+        voiceLocalePopup.removeAllItems()
+        for locale in locales {
+            let id = locale.identifier(.bcp47)
+            voiceLocalePopup.addItem(withTitle: Locale.current.localizedString(forIdentifier: id) ?? id)
+            voiceLocalePopup.lastItem?.representedObject = id
+        }
+        if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == selectedIdentifier }) {
+            voiceLocalePopup.select(item)
+        } else {
+            // Keep an old/unsupported selection visible without pretending it is supported.
+            voiceLocalePopup.addItem(withTitle: "\(selectedIdentifier)（当前不可用）")
+            voiceLocalePopup.lastItem?.representedObject = selectedIdentifier
+            voiceLocalePopup.select(voiceLocalePopup.lastItem)
+        }
+        voiceLocalePopup.isEnabled = !locales.isEmpty
+        displayVoiceModelStatus(status)
+    }
+
+    private func displayVoiceModelStatus(_ status: SpeechModelStatus) {
+        voiceDownloadButton.isEnabled = status == .requiresDownload && !voiceModelPreparing
+        voiceDownloadButton.title = voiceModelPreparing ? "正在下载/准备…" : "下载语音模型"
+        if voiceModelPreparing {
+            voiceModelStatusLabel.stringValue = "正在下载/准备语音模型，完成后可重新开始语音输入。"
+            return
+        }
+        switch status {
+        case .ready: voiceModelStatusLabel.stringValue = "语音模型已安装，可离线识别。"
+        case .requiresDownload: voiceModelStatusLabel.stringValue = "此语言需要下载语音模型。"
+        case let .unavailable(reason): voiceModelStatusLabel.stringValue = "语音模型不可用：\(reason)"
+        }
+    }
+
+    private func saveVoiceSettings() {
+        do {
+            try voiceSettings.hotkey.validate()
+            try voiceSettingsStore.save(voiceSettings)
+            voicePipeline?.update(settings: voiceSettings)
+            refreshVoiceHotkeyStatus()
+        } catch {
+            refreshVoiceControls()
+            voiceModelStatusLabel.stringValue = "保存语音设置失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func voiceSettingsChanged(_ sender: Any?) {
+        voiceSettings.enabled = voiceEnabledButton.state == .on
+        voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+        voiceSettings.overlayPlacement = voicePlacementPopup.indexOfSelectedItem == 1 ? .bottomCenter : .cursorPreferred
+        saveVoiceSettings()
+    }
+
+    @objc private func voiceLocaleChanged(_ sender: Any?) {
+        guard let identifier = voiceLocalePopup.selectedItem?.representedObject as? String else { return }
+        voiceSettings.selectedLocaleIdentifier = identifier
+        saveVoiceSettings()
+        reloadVoiceModels()
+    }
+
+    @objc private func resetVoiceHotkey(_ sender: Any?) {
+        voiceHotkeyRecorder.cancelRecording()
+        voiceSettings.hotkey = .functionGlobe
+        voiceHotkeyRecorder.hotkey = .functionGlobe
+        saveVoiceSettings()
+    }
+
+    @objc private func downloadVoiceModel(_ sender: Any?) {
+        guard !voiceModelPreparing else { return }
+        voiceDownloadTask = Task { [weak self] in await self?.prepareVoiceModel() }
+    }
+
+    public func prepareVoiceModel() async {
+        guard !voiceModelPreparing else { return }
+        voiceModelPreparing = true
+        displayVoiceModelStatus(.requiresDownload)
+        let identifier = voiceSettings.selectedLocaleIdentifier
+        do {
+            let status = try await speechModelController.prepare(locale: Locale(identifier: identifier))
+            voiceModelPreparing = false
+            if identifier == voiceSettings.selectedLocaleIdentifier { displayVoiceModelStatus(status) }
+        } catch {
+            voiceModelPreparing = false
+            if identifier == voiceSettings.selectedLocaleIdentifier {
+                voiceModelStatusLabel.stringValue = "下载失败，可重试：\(error.localizedDescription)"
+                voiceDownloadButton.title = "重试下载"
+                voiceDownloadButton.isEnabled = true
+            }
+        }
+        if identifier != voiceSettings.selectedLocaleIdentifier { reloadVoiceModels() }
+    }
+
+    @objc private func openVoiceCloudSettings(_ sender: Any?) { select(category: .cloud) }
+
+    @objc private func openVoiceSystemSettings(_ sender: Any?) {
+        let destination = SFSpeechRecognizer.authorizationStatus() == .denied || SFSpeechRecognizer.authorizationStatus() == .restricted
+            ? "Privacy_SpeechRecognition" : "Privacy_Microphone"
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(destination)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     // MARK: - Input scheme / jianpin
@@ -1385,6 +1777,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 3. 保持 `.regular` 直到窗口关闭，确保粘贴功能正常
     public func showWindow() {
         readStoredValue()
+        refreshVoiceControls()
+        guard presentation == .normal else { return }
         
         // 保存原始策略并提升为 .regular 以允许窗口接受键盘焦点和粘贴
         originalActivationPolicy = NSApp.activationPolicy()
@@ -1404,9 +1798,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
     
     // MARK: - NSWindowDelegate
+
+    public func windowDidResignKey(_ notification: Notification) {
+        voiceHotkeyRecorder.cancelRecording()
+    }
     
     /// 窗口关闭时恢复原始激活策略
     public func windowWillClose(_ notification: Notification) {
+        voiceHotkeyRecorder.cancelRecording()
+        voiceRefreshTask?.cancel()
         if originalActivationPolicy == .accessory {
             NSApp.setActivationPolicy(.accessory)
         }

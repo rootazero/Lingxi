@@ -1,5 +1,8 @@
 import AppKit
+import CloudAI
 import Foundation
+import HostSupport
+import InputMethodKit
 import LingxiVoiceHost
 import Testing
 @testable import InputController
@@ -47,13 +50,335 @@ final class WiringBridge: VoiceHostBridge {
     func deliver(_ result: VoiceProviderResult) throws -> VoiceFrame { VoiceFrame(take: result.take) }
 }
 
+struct WiringRouteRefiner: VoiceRefining {
+    let timeout: Duration = .milliseconds(750)
+
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { text }
+}
+
 struct WiringClock: VoiceClock {
     var nowMilliseconds: UInt64 { 0 }
     func sleep(milliseconds: UInt64) async {}
 }
 
 @MainActor
+private func voicePreferenceViews(_ view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap(voicePreferenceViews)
+}
+
+private final class WiringTextInput: NSObject, IMKTextInput {
+    var lineRect = NSRect.zero
+    var firstRectValue = NSRect.zero
+
+    func insertText(_ string: Any!, replacementRange: NSRange) {}
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 4, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString() }
+    func length() -> Int { 4 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode, inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = self.lineRect
+        return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.inputmethod.test" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "wiring-client" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer!) -> NSRect {
+        actualRange?.pointee = range
+        return firstRectValue
+    }
+}
+
+@MainActor
 struct VoiceHostWiringTests {
+    @Test
+    func testSystemPermissionRequestsSurviveBackgroundCallbacks() async {
+        // Speech and microphone authorization callbacks arrive on arbitrary queues.
+        let permissions = SystemVoicePermissionSource(
+            requestSpeechAuthorization: { completion in
+                DispatchQueue.global().async { completion(.authorized) }
+            },
+            requestMicrophone: { completion in
+                DispatchQueue.global().async { completion(true) }
+            }
+        )
+
+        #expect(await permissions.requestPermissions() == .authorized)
+    }
+
+    @Test
+    func testHotkeyFailureIsVisibleAndRetryRestoresListener() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        driver.canInstall = false
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: directory.appendingPathComponent("voice-settings.json")
+        ), overlayPresentation: .headless, hotkeyMonitor: monitor)
+        let controller = PreferencesWindowController(presentation: .headless)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.select(category: .voice)
+        pipeline.activate(client: WiringTextInput())
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let status = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyStatus" } as? NSTextField)
+        let retry = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyRetry" } as? NSButton)
+        #expect(status.stringValue.contains("辅助功能"))
+        #expect(pipeline.menuItem().isEnabled)
+        driver.canInstall = true
+        retry.performClick(nil)
+        #expect(monitor.status == .running)
+        #expect(status.stringValue.contains("已就绪"))
+        driver.send(.tapDisabled)
+        #expect(status.stringValue.contains("中断"))
+        retry.performClick(nil)
+        #expect(monitor.status == .running)
+        #expect(status.stringValue.contains("已就绪"))
+    }
+
+    @Test
+    func testInputMethodFnEventsStartVoiceWhenGlobalListenerIsUnavailable() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        driver.canInstall = false
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: directory.appendingPathComponent("voice-settings.json")
+        ), overlayPresentation: .headless, hotkeyMonitor: monitor)
+        let controller = PreferencesWindowController(presentation: .headless)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.select(category: .voice)
+
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake == nil)
+
+        pipeline.activate(client: WiringTextInput())
+        #expect(monitor.status == .permissionRequired)
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let status = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyStatus" } as? NSTextField)
+        #expect(status.stringValue.contains("灵犀输入法激活时仍可按住 Fn/Globe"))
+
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        let take = try #require(host.currentTake)
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake == take)
+        pipeline.handleInputMethodModifierFlags(0)
+        #expect(host.currentTake == nil)
+
+        #expect(!pipeline.handleInputMethodEscape())
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake != nil)
+        #expect(pipeline.handleInputMethodEscape())
+        #expect(host.currentTake == nil)
+        #expect(host.state == .cancelled)
+        pipeline.handleInputMethodModifierFlags(0)
+        #expect(host.state == .cancelled)
+
+        driver.canInstall = true
+        pipeline.retryHotkey()
+        #expect(monitor.status == .running)
+        pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
+        #expect(host.currentTake == nil)
+    }
+
+    @Test
+    func testRecordingShortcutPausesListenerAndDoesNotRestartInactivePipeline() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: directory.appendingPathComponent("voice-settings.json")
+        ), overlayPresentation: .headless, hotkeyMonitor: monitor)
+        let controller = PreferencesWindowController(presentation: .headless)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.select(category: .voice)
+        pipeline.activate(client: WiringTextInput())
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let recorder = try #require(views
+            .first { $0.accessibilityIdentifier() == "Preferences.voiceHotkey" } as? VoicePreferencesHotkeyRecorder)
+        recorder.performClick(nil)
+        #expect(controller.isRecordingVoiceHotkey)
+        #expect(monitor.status == .paused)
+        #expect(!driver.send(.flagsChanged(modifiers: VoiceHotkey.functionModifier)))
+        #expect(host.currentTake == nil)
+        #expect(recorder.record(keyCode: 2, modifiers: NSEvent.ModifierFlags.control.rawValue))
+        #expect(monitor.status == .running)
+        #expect(monitor.hotkey == VoiceHotkey(keyCode: 2, modifiers: 1 << 18))
+        #expect(try pipeline.settingsStore.load().hotkey == monitor.hotkey)
+        recorder.performClick(nil)
+        pipeline.deactivate()
+        let installs = driver.installCount
+        let window = try #require(controller.window)
+        window.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        #expect(!controller.isRecordingVoiceHotkey)
+        #expect(monitor.status == .stopped)
+        #expect(driver.installCount == installs)
+        pipeline.activate(client: WiringTextInput())
+        #expect(monitor.status == .running)
+    }
+
+    @Test
+    func testSettingsAndErrorActionsOpenMainVoicePreferencesWithoutUtilityWindow() {
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let controller = PreferencesWindowController(presentation: .headless)
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ), overlayPresentation: .headless, openPreferences: { pipeline in
+            controller.configureVoice(pipeline: pipeline)
+            controller.show(category: .voice)
+        })
+        let windows = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        let item = pipeline.settingsMenuItem()
+        #expect(NSApplication.shared.sendAction(item.action!, to: item.target, from: item))
+        #expect(controller.selectedCategory == .voice)
+        controller.select(category: .general)
+        pipeline.overlay.openSystemSettings()
+        #expect(controller.selectedCategory == .voice)
+        #expect(!controller.window!.isVisible)
+        #expect(Set(NSApplication.shared.windows.map(ObjectIdentifier.init)) == windows)
+        controller.close()
+    }
+
+    @Test
+    func testProductionPipelineInjectsRouterAndRefreshesUnifiedRoute() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configStore = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        let routeStore = L2SettingsStore(configStore: configStore)
+        try routeStore.save(L2Settings(
+            aiMasterEnabled: true,
+            l2Enabled: true,
+            provider: .cloud,
+            behaviorRevision: 17
+        ))
+        let cloudStore = CloudAISettingsStore(configStore: configStore)
+        try cloudStore.save(CloudAISettings(
+            endpoint: "https://api.deepseek.com/v1",
+            model: "deepseek-chat-test",
+            apiKey: "test-key"
+        ))
+        let router = VoiceRefinementRouter(
+            local: WiringRouteRefiner(),
+            cloudTransport: CloudRewriteTransport(
+                configuration: try CloudAIConfiguration(endpoint: "https://api.deepseek.com/v1", model: "deepseek-chat-test"),
+                settingsStore: cloudStore
+            )
+        )
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: router,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true)
+        )
+        let pipeline = VoicePipeline(
+            host: host,
+            settingsStore: VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json")),
+            targetAdapter: VoicePipelineTargetAdapter(secureInputProvider: { false }),
+            refinementRouter: router,
+            cloudSettingsStore: cloudStore,
+            routeSettingsStore: routeStore,
+            overlayPresentation: .headless
+        )
+
+        #expect(pipeline.refinementRouter === router)
+        pipeline.update(settings: host.settings)
+        #expect(router.routeState.voiceEnabled)
+        #expect(router.routeState.refinementEnabled)
+        #expect(router.routeState.aiEnabled)
+        #expect(router.routeState.provider == .cloud)
+        #expect(router.routeState.configurationRevision >= 17)
+        #expect(!router.routeState.secureInputEnabled)
+        #expect(router.routeState.cloudModel == "deepseek-chat-test")
+
+        pipeline.updateRoute(provider: .local, aiEnabled: false, configurationRevision: 22)
+        #expect(router.routeState.provider == .local)
+        #expect(!router.routeState.aiEnabled)
+        #expect(router.routeState.configurationRevision == 22)
+    }
+
+    @Test
+    func testUpdatePreservesAllSettingsAndDisabledStartDoesNotAdmitTake() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: store, overlayPresentation: .headless)
+        let settings = VoiceSettings(selectedLocaleIdentifier: "fr_FR", refinementEnabled: true,
+                                     enabled: false, overlayPlacement: .bottomCenter,
+                                     hotkey: VoiceHotkey(keyCode: 49, modifiers: 1 << 18))
+        pipeline.update(settings: settings)
+        #expect(host.settings.enabled == false)
+        #expect(host.settings.hotkey == settings.hotkey)
+        #expect(host.settings.overlayPlacement == .bottomCenter)
+        #expect(pipeline.overlay.placement == .bottomCenter)
+        #expect(host.settings.selectedLocaleIdentifier == "fr-FR")
+        #expect(try store.load() == host.settings)
+        pipeline.start()
+        #expect(host.currentTake == nil)
+        #expect(!pipeline.menuItem().isEnabled)
+    }
+
+    @Test
+    func testSettingsViewPreservesNonRefinementFields() {
+        let first = VoiceSettings(
+            enabled: false,
+            selectedLocaleIdentifier: "en-US",
+            refinementEnabled: true,
+            overlayPlacement: .bottomCenter,
+            hotkey: VoiceHotkey(keyCode: 2, modifiers: 4)
+        )
+        let second = VoiceSettings(
+            enabled: true,
+            selectedLocaleIdentifier: "fr_FR",
+            refinementEnabled: false,
+            overlayPlacement: .cursorPreferred,
+            hotkey: .functionGlobe
+        )
+        let view = VoiceSettingsView(settings: first)
+        #expect(view.settings == first)
+        view.update(settings: second)
+        #expect(view.settings.enabled)
+        #expect(view.settings.selectedLocaleIdentifier == "fr-FR")
+        #expect(!view.settings.refinementEnabled)
+        #expect(view.settings.overlayPlacement == .cursorPreferred)
+        #expect(view.settings.hotkey == .functionGlobe)
+    }
+
     @Test
     func testVoiceMenuDoesNotDependOnKeyboardInputMode() throws {
         let host = VoiceHost(
@@ -63,7 +388,7 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        ))
+        ), overlayPresentation: .headless)
 
         let menuItem = pipeline.menuItem()
 
@@ -88,6 +413,49 @@ struct VoiceHostWiringTests {
     }
 
     @Test
+    func testProductionHotkeyMonitorFollowsActivationAndHostTakeLifecycle() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let hotkey = VoiceHotkey(keyCode: 40, modifiers: 1 << 20)
+        let monitor = VoiceHotkeyMonitor(hotkey: hotkey, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, hotkey: hotkey)
+        )
+        let pipeline = VoicePipeline(
+            host: host,
+            settingsStore: VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            targetAdapter: VoicePipelineTargetAdapter(secureInputProvider: { false }),
+            overlayPresentation: .headless,
+            hotkeyMonitor: monitor
+        )
+
+        pipeline.activate(client: WiringTextInput())
+        #expect(driver.installCount == 1)
+        #expect(driver.send(.keyDown(keyCode: 40, modifiers: 1 << 20)))
+        #expect(host.currentTake != nil)
+        #expect(driver.send(.keyUp(keyCode: 40, modifiers: 1 << 20)))
+        #expect(host.currentTake == nil)
+        pipeline.deactivate()
+        #expect(driver.removeCount >= 1)
+        #expect(pipeline.menuItem().isEnabled)
+        #expect(pipeline.settingsMenuItem().isEnabled)
+    }
+
+    @Test
+    func testTargetAdapterUsesLineRectThenFirstRectForOverlayAnchor() {
+        let client = WiringTextInput()
+        client.lineRect = CGRect(x: 120, y: 240, width: 3, height: 20)
+        let adapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        adapter.activate(client: client)
+        #expect(adapter.currentOverlayAnchor()?.cursorRect == client.lineRect)
+
+        client.lineRect = .zero
+        client.firstRectValue = CGRect(x: 150, y: 300, width: 2, height: 18)
+        #expect(adapter.currentOverlayAnchor()?.cursorRect == client.firstRectValue)
+    }
+
+    @Test
     func testMenuActionDoesNotReplaceActiveTake() {
         let host = VoiceHost(
             bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
@@ -96,7 +464,7 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        ))
+        ), overlayPresentation: .headless)
         pipeline.start()
         let firstTake = host.currentTake
         pipeline.start()
@@ -115,7 +483,7 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        ))
+        ), overlayPresentation: .headless)
 
         pipeline.deactivate()
 

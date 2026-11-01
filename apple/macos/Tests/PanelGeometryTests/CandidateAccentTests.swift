@@ -103,7 +103,9 @@ final class CandidateAccentTests: XCTestCase {
             loadClientAccent: { $0 == "com.example.notes" ? yellow : nil })
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
-                                             accentSource: source)
+                                             accentSource: source,
+                                                 presentation: .offscreen
+                                             )
         defer { panel.hide() }
         panel.setClientBundleIdentifier("com.example.notes")
         let frame = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
@@ -133,7 +135,9 @@ final class CandidateAccentTests: XCTestCase {
             loadClientAccent: { _ in yellow })
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
-                                             accentSource: source)
+                                             accentSource: source,
+                                                 presentation: .offscreen
+                                             )
         defer { panel.hide() }
         panel.setClientBundleIdentifier("com.example.notes")
         let frame = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],

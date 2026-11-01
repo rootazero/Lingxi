@@ -11,7 +11,7 @@ use crate::{
 };
 
 impl AiRuntime {
-    /// 安全输入收紧时终止活动会话，并回收该会话的语音 Track B 请求。
+    /// 安全输入收紧时终止活动会话，并回收该会话的语音 Provider 请求。
     pub(crate) fn cancel_active_voice_for_privacy(&mut self) -> Vec<SchedulerEffect> {
         let Some(session_id) = self
             .session_store
@@ -75,6 +75,7 @@ impl AiRuntime {
     fn start_session(&mut self, input: VoiceInput) -> VoiceFrame {
         self.advance_generation();
         self.voice_raw_final = None;
+        self.voice_refinement_requested = false;
         self.session_store
             .open(input.session_id, input.sequence, input.now_ms);
         stats::record_session_started(&mut self.stats);
@@ -427,7 +428,7 @@ impl AiRuntime {
         match result {
             Ok(preview) => {
                 stats::record_hypothesis(&mut self.stats, false);
-                self.finish_preview_update(preview, now_ms)
+                self.finish_preview_update(preview)
             }
             Err(reason) => {
                 stats::record_hypothesis(
@@ -465,12 +466,12 @@ impl AiRuntime {
             })
         };
         match result {
-            Ok(preview) => self.finish_preview_update(preview, now_ms),
+            Ok(preview) => self.finish_preview_update(preview),
             Err(reason) => self.frame(VoiceOutcome::Rejected(reason), None, None),
         }
     }
 
-    fn finish_preview_update(&mut self, preview: Option<String>, _now_ms: u64) -> VoiceFrame {
+    fn finish_preview_update(&mut self, preview: Option<String>) -> VoiceFrame {
         let Some(preview) = preview else {
             return self.frame(VoiceOutcome::Applied, None, None);
         };

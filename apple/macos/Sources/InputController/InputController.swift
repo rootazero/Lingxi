@@ -1821,10 +1821,18 @@ public final class InputController: IMKInputController {
         
         // 处理修饰键事件
         if event.type == .flagsChanged {
+            let pipeline = voicePipeline
+            let flags = event.modifierFlags.rawValue
+            MainActor.assumeIsolated { pipeline?.handleInputMethodModifierFlags(flags) }
             handleModifierKeys(event)
             return false  // 不消费，让系统继续处理
         }
         guard event.type == .keyDown else { return false }
+        if event.keyCode == 53 {
+            let pipeline = voicePipeline
+            // Esc belongs to an active voice take first; otherwise it continues to L1.
+            if MainActor.assumeIsolated({ pipeline?.handleInputMethodEscape() ?? false }) { return true }
+        }
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
         guard bridge != nil else {

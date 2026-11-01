@@ -93,7 +93,7 @@ final class QuickReplyRuntimeTests: XCTestCase {
         )
         return InputController(
             bridge: bridge,
-            panel: CandidatePanelController(),
+            panel: CandidatePanelController(presentation: .offscreen),
             client: QuickReplyRuntimeClient(),
             configStore: store
         )

@@ -1,11 +1,33 @@
 import XCTest
+import AppKit
+import LingxiVoiceHost
 import HostSupport
 @testable import InputController
 
-/// Task 7：偏好设置分类侧栏的纯值模型测试。
-///
-/// 只覆盖分类 / 目录项 id / 选择状态；不实例化 `PreferencesWindowController`
-/// 或任何 AppKit 窗口，避免测试依赖主线程 UI 生命周期。
+private actor PreferencesSpeechInventory: SpeechAssetInventory {
+    private(set) var downloads = [String]()
+    private var installed = false
+
+    func supportedLocales() async -> [Locale] {
+        [Locale(identifier: "en_US"), Locale(identifier: "en-US"), Locale(identifier: "it_IT")]
+    }
+    func canonicalLocale(for locale: Locale) async -> Locale? {
+        let identifier = locale.identifier(.bcp47)
+        if identifier == "it" { return Locale(identifier: "it-IT") }
+        return ["en-US", "it-IT"].contains(identifier) ? Locale(identifier: identifier) : nil
+    }
+    func status(for locale: Locale) async -> SpeechModelStatus {
+        installed ? .ready : .requiresDownload
+    }
+    func download(locale: Locale) async throws -> SpeechModelStatus {
+        downloads.append(locale.identifier(.bcp47))
+        if downloads.count == 1 { throw CocoaError(.fileReadUnknown) }
+        installed = true
+        return .ready
+    }
+}
+
+/// Category semantics and the real Preferences page, presented headlessly.
 final class PreferencesSidebarTests: XCTestCase {
     // MARK: - 方案目录
 
@@ -69,9 +91,172 @@ final class PreferencesSidebarTests: XCTestCase {
         let categories = Set(PreferencesCategory.allCases)
         XCTAssertEqual(categories, [
             .general, .candidateWindow, .chineseInput, .fuzzy,
-            .cloud, .dictionary, .statistics, .advanced, .about
+            .cloud, .voice, .dictionary, .statistics, .advanced, .about
         ])
         XCTAssertEqual(PreferencesCategory.allCases.count, categories.count)
+    }
+
+    func testVoicePageHasUniqueSettingsAndNoCloudCredentials() {
+        XCTAssertEqual(PreferencesCategory.voice.displayName, "语音输入")
+        XCTAssertEqual(PreferencesCategory.voice.pageIdentifier, "PreferencesPage.voice")
+        XCTAssertEqual(Set(PreferencesCategory.voice.itemIdentifiers), Set([
+            "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voicePlacement",
+            "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
+            "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
+            "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
+        ]))
+    }
+
+    @MainActor
+    func testVoicePageCanBeSelectedRefreshedAndShownHeadlessly() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "fr-FR", refinementEnabled: true, enabled: false))
+        let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store)
+        controller.show(category: .voice)
+        XCTAssertEqual(controller.selectedCategory, .voice)
+        XCTAssertFalse(try XCTUnwrap(controller.window).isVisible)
+        XCTAssertEqual(controller.voiceSettings.enabled, false)
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false))
+        controller.select(category: .cloud)
+        controller.select(category: .voice)
+        XCTAssertEqual(controller.voiceSettings.selectedLocaleIdentifier, "en-US")
+        XCTAssertFalse(controller.voiceSettings.refinementEnabled)
+        controller.close()
+    }
+
+    @MainActor
+    func testHotkeyRecorderRejectsPlainKeysAndReservedCombinations() {
+        let recorder = VoicePreferencesHotkeyRecorder()
+        XCTAssertFalse(recorder.record(keyCode: 0, modifiers: 0))
+        XCTAssertFalse(recorder.record(keyCode: 12, modifiers: NSEvent.ModifierFlags.command.rawValue))
+        XCTAssertFalse(recorder.record(keyCode: 53, modifiers: 0))
+        XCTAssertTrue(recorder.record(keyCode: 2, modifiers: NSEvent.ModifierFlags.control.rawValue))
+        XCTAssertEqual(recorder.hotkey, VoiceHotkey(keyCode: 2, modifiers: UInt64(NSEvent.ModifierFlags.control.rawValue)))
+        XCTAssertTrue(recorder.record(keyCode: 63, modifiers: 0))
+        XCTAssertEqual(recorder.hotkey, .functionGlobe)
+    }
+
+    @MainActor
+    func testVoicePageUsesCanonicalSupportedLocalesAndDownloadRetry() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "it", refinementEnabled: false))
+        let inventory = PreferencesSpeechInventory()
+        let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store,
+            speechModelController: SpeechModelController(assetInventory: inventory))
+        controller.select(category: .voice)
+        await controller.refreshVoiceModels()
+        let views = descendants(of: try XCTUnwrap(controller.window?.contentView))
+        let voicePage = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "PreferencesPage.voice" })
+        XCTAssertFalse(voicePage.isHidden)
+        let voiceViews = descendants(of: voicePage)
+        let ids = Set(voiceViews.compactMap { $0.accessibilityIdentifier() })
+        for identifier in PreferencesCategory.voice.itemIdentifiers {
+            XCTAssertTrue(ids.contains("Preferences.\(identifier)"), "Missing actual control: \(identifier)")
+        }
+        let locale = try XCTUnwrap(voiceViews.first { $0.accessibilityIdentifier() == "Preferences.voiceLocale" } as? NSPopUpButton)
+        XCTAssertEqual(locale.itemArray.compactMap { $0.representedObject as? String }, ["en-US", "it-IT"])
+        XCTAssertEqual(locale.selectedItem?.representedObject as? String, "it-IT")
+        XCTAssertEqual(try store.load().selectedLocaleIdentifier, "it-IT")
+        let status = try XCTUnwrap(voiceViews.first { $0.accessibilityIdentifier() == "Preferences.voiceModelStatus" } as? NSTextField)
+        let download = try XCTUnwrap(voiceViews.first { $0.accessibilityIdentifier() == "Preferences.voiceModelDownload" } as? NSButton)
+        XCTAssertTrue(download.isEnabled)
+        await controller.prepareVoiceModel()
+        XCTAssertTrue(status.stringValue.contains("下载失败"))
+        XCTAssertTrue(download.isEnabled)
+        await controller.prepareVoiceModel()
+        XCTAssertTrue(status.stringValue.contains("已安装"))
+        XCTAssertFalse(download.isEnabled)
+        let downloads = await inventory.downloads
+        XCTAssertEqual(downloads, ["it-IT", "it-IT"])
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "fr-FR", refinementEnabled: false))
+        controller.select(category: .voice)
+        await controller.refreshVoiceModels()
+        XCTAssertEqual(locale.selectedItem?.representedObject as? String, "fr-FR")
+        XCTAssertTrue(try XCTUnwrap(locale.selectedItem).title.contains("当前不可用"))
+        XCTAssertTrue(status.stringValue.contains("不可用"))
+        XCTAssertFalse(download.isEnabled)
+        let cloud = try XCTUnwrap(voiceViews.first { $0.accessibilityIdentifier() == "Preferences.voiceCloudSettings" } as? NSButton)
+        cloud.performClick(nil)
+        XCTAssertEqual(controller.selectedCategory, .cloud)
+        XCTAssertFalse(try XCTUnwrap(controller.window).isVisible)
+        controller.close()
+    }
+
+    @MainActor
+    func testVoiceControlsPersistAllFieldsAndResetHotkeyWithoutCloudCredentials() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "it-IT", refinementEnabled: false))
+        let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store,
+            speechModelController: SpeechModelController(assetInventory: PreferencesSpeechInventory()))
+        controller.show(category: .voice)
+        let views = descendants(of: try XCTUnwrap(controller.window?.contentView))
+        let enabled = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceEnabled" } as? NSButton)
+        enabled.performClick(nil)
+        let refinement = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceRefinement" } as? NSButton)
+        refinement.performClick(nil)
+        let placement = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voicePlacement" } as? NSPopUpButton)
+        placement.selectItem(at: 1)
+        NSApplication.shared.sendAction(placement.action!, to: placement.target, from: placement)
+        let hotkey = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkey" } as? VoicePreferencesHotkeyRecorder)
+        var recording = [Bool]()
+        controller.onVoiceHotkeyRecordingChange = { recording.append($0) }
+        hotkey.performClick(nil)
+        XCTAssertTrue(controller.isRecordingVoiceHotkey)
+        let reserved = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+            timestamp: 0, windowNumber: 0, context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12))
+        XCTAssertTrue(hotkey.performKeyEquivalent(with: reserved))
+        XCTAssertTrue(controller.isRecordingVoiceHotkey)
+        XCTAssertEqual(hotkey.hotkey, .functionGlobe)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        hotkey.keyDown(with: escape)
+        XCTAssertFalse(controller.isRecordingVoiceHotkey)
+        XCTAssertEqual(recording, [true, false])
+        XCTAssertTrue(hotkey.record(keyCode: 2, modifiers: NSEvent.ModifierFlags.control.rawValue))
+        var saved = try store.load()
+        XCTAssertFalse(saved.enabled)
+        XCTAssertTrue(saved.refinementEnabled)
+        XCTAssertEqual(saved.overlayPlacement, .bottomCenter)
+        XCTAssertEqual(saved.selectedLocaleIdentifier, "it-IT")
+        XCTAssertEqual(saved.hotkey.keyCode, 2)
+        let reset = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyReset" } as? NSButton)
+        reset.performClick(nil)
+        saved = try store.load()
+        XCTAssertEqual(saved.hotkey, .functionGlobe)
+        let data = try Data(contentsOf: directory.appendingPathComponent("voice-settings.json"))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(json["cloudApiKey"])
+        XCTAssertNil(json["cloudEndpoint"])
+        XCTAssertNil(json["cloudModel"])
+        controller.close()
+    }
+
+    @MainActor
+    func testVoiceRouteSummaryUsesUnifiedConfigAndDoesNotRevealKey() {
+        var configuration = LingxiConfiguration.default
+        configuration.aiEnabled = true
+        XCTAssertTrue(PreferencesWindowController.voiceRouteSummary(configuration: configuration).contains("本地"))
+        configuration.provider = .cloud
+        configuration.cloudEndpoint = "https://api.deepseek.com/v1/chat/completions"
+        configuration.cloudModel = "current-model"
+        configuration.cloudApiKey = "test-placeholder-never-display"
+        let summary = PreferencesWindowController.voiceRouteSummary(configuration: configuration)
+        XCTAssertTrue(summary.contains("api.deepseek.com"))
+        XCTAssertTrue(summary.contains("current-model"))
+        XCTAssertFalse(summary.contains("test-placeholder-never-display"))
+        configuration.aiEnabled = false
+        XCTAssertTrue(PreferencesWindowController.voiceRouteSummary(configuration: configuration).contains("AI 总开关已关闭"))
+    }
+
+    @MainActor
+    private func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
     }
 
     /// 回归保护：响应速度归入统一云端页；L2 不再有独立授权控件。

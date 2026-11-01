@@ -34,7 +34,7 @@ final class MixedInputUILatencyTests: XCTestCase {
         for scheme in [HostConfig.schemeQuanpin, HostConfig.schemeXiaohe] {
             for orientation in [CandidateOrientation.horizontal, .vertical] {
                 let preferences = CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 420)
-                let panel = CandidatePanelController(readPreferences: { preferences })
+                let panel = CandidatePanelController(readPreferences: { preferences }, presentation: .offscreen)
                 let config = HostConfig(dictPath: dict, learnDir: "", pageSize: 8, scheme: scheme)
                 let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
                     backend: try RustFFIBackend(config: config, englishPath: english, emojiPath: emoji))

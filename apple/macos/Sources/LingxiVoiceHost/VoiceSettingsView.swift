@@ -12,8 +12,11 @@ public final class VoiceSettingsView: NSView {
 
     public init(settings: VoiceSettings, languages: [VoiceLanguageOption] = []) {
         self.settings = VoiceSettings(
+            enabled: settings.enabled,
             selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled
+            refinementEnabled: settings.refinementEnabled,
+            overlayPlacement: settings.overlayPlacement,
+            hotkey: settings.hotkey
         )
         self.languages = languages
         super.init(frame: .zero)
@@ -41,8 +44,11 @@ public final class VoiceSettingsView: NSView {
 
     public func update(settings: VoiceSettings) {
         self.settings = VoiceSettings(
+            enabled: settings.enabled,
             selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled
+            refinementEnabled: settings.refinementEnabled,
+            overlayPlacement: settings.overlayPlacement,
+            hotkey: settings.hotkey
         )
         updateControls()
     }

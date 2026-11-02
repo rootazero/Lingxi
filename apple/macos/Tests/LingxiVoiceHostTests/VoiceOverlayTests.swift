@@ -170,6 +170,43 @@ struct VoiceOverlayTests {
     }
 
     @Test
+    func darkCapsuleUsesCircularCloseButtonAndHighContrastStyling() throws {
+        let overlay = VoiceOverlayController(host: makeHost(), presentation: .headless)
+        let content = try #require(overlay.panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let effect = try #require(content.subviews.first as? NSVisualEffectView)
+        let close = try #require(descendants(of: content).compactMap { $0 as? NSButton }.first)
+        #expect(effect.layer?.cornerRadius == 16)
+        #expect(effect.layer?.backgroundColor != nil)
+        #expect(close.superview?.frame.size == CGSize(width: 24, height: 24))
+        #expect(close.superview?.layer?.cornerRadius == 12)
+        #expect(close.superview?.layer?.borderColor != nil)
+        #expect(close.accessibilityLabel() == "Close")
+    }
+
+    @Test
+    func thinkingAnimationStartsOnceAndStopsWhenHiddenOrListening() throws {
+        let host = makeHost()
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        let content = try #require(overlay.panel.contentView)
+        let effect = try #require(content.subviews.first as? NSVisualEffectView)
+        overlay.show()
+        host.onStateChange?(.awaitingRefinement)
+
+        let gradient = try #require(effect.layer?.sublayers?.first)
+        #expect(gradient.animationKeys()?.filter { $0 == "voice-thinking-flow" }.count == 1)
+        host.onStateChange?(.awaitingRefinement)
+        #expect(gradient.animationKeys()?.filter { $0 == "voice-thinking-flow" }.count == 1)
+
+        overlay.hide()
+        #expect(gradient.animation(forKey: "voice-thinking-flow") == nil)
+
+        overlay.show()
+        host.onStateChange?(.capturing(preview: ""))
+        #expect(gradient.animation(forKey: "voice-thinking-flow") == nil)
+    }
+
+    @Test
     func audioLevelsAreClampedAndDriveTheBoundedWaveform() throws {
         let overlay = VoiceOverlayController(host: makeHost(), presentation: .headless)
         let content = try #require(overlay.panel.contentView)

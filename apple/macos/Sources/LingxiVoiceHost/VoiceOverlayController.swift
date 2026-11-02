@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 
 public enum VoiceOverlayPhase: Equatable, Sendable {
     case idle, preparing, listening, stopping, refining, completed, cancelled, failed
@@ -63,6 +64,7 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     private let phaseLabel = NSTextField(labelWithString: "")
     private let waveform = VoiceWaveformView(frame: .zero)
     private let closeButton = NSButton(title: "", target: nil, action: nil)
+    private let effectView = VoiceCapsuleEffectView()
     private var dismissTimer: Timer?
     private var anchor: VoiceOverlayAnchor?
     private var hasPendingAnchor = false
@@ -73,49 +75,60 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         panel = NSPanel(contentRect: CGRect(origin: .zero, size: VoiceOverlayLayout.capsuleSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         super.init()
         panel.isFloatingPanel = true; panel.hidesOnDeactivate = false; panel.level = .floating; panel.becomesKeyOnlyIfNeeded = true; panel.delegate = self
+        panel.contentMinSize = VoiceOverlayLayout.capsuleSize
+        panel.contentMaxSize = VoiceOverlayLayout.capsuleSize
         panel.hasShadow = true; panel.isOpaque = false; panel.backgroundColor = .clear
         phaseLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        phaseLabel.textColor = .labelColor
+        phaseLabel.textColor = NSColor.white.withAlphaComponent(0.92)
         waveform.setAccessibilityLabel("Audio level")
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")
         closeButton.setAccessibilityLabel("Close")
         closeButton.isBordered = false
+        closeButton.controlSize = .mini
+        closeButton.contentTintColor = NSColor.white.withAlphaComponent(0.95)
         closeButton.imageScaling = .scaleProportionallyDown
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
         if let cell = closeButton.cell as? NSButtonCell {
             cell.imageScaling = .scaleProportionallyDown
         }
-        NSLayoutConstraint.activate([
-            closeButton.widthAnchor.constraint(equalToConstant: 18),
-            closeButton.heightAnchor.constraint(equalToConstant: 18)
-        ])
         closeButton.target = self
         closeButton.action = #selector(close(_:))
-        let stack = NSStackView(views: [closeButton, phaseLabel, waveform])
+        let closeContainer = VoiceCapsuleCloseButtonContainer()
+        closeContainer.translatesAutoresizingMaskIntoConstraints = false
+        closeContainer.wantsLayer = true
+        closeContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        closeContainer.layer?.cornerRadius = 12
+        closeContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        closeContainer.layer?.borderWidth = 1
+        closeContainer.addSubview(closeButton)
+        NSLayoutConstraint.activate([
+            closeButton.leadingAnchor.constraint(equalTo: closeContainer.leadingAnchor),
+            closeButton.trailingAnchor.constraint(equalTo: closeContainer.trailingAnchor),
+            closeButton.topAnchor.constraint(equalTo: closeContainer.topAnchor),
+            closeButton.bottomAnchor.constraint(equalTo: closeContainer.bottomAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 24),
+            closeButton.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        let stack = NSStackView(views: [closeContainer, phaseLabel, waveform])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        let effect = NSVisualEffectView()
-        effect.material = .hudWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 16
-        effect.layer?.masksToBounds = true
-        effect.translatesAutoresizingMaskIntoConstraints = false
         panel.contentView = NSView()
+        effectView.translatesAutoresizingMaskIntoConstraints = false
         if let content = panel.contentView {
-            content.addSubview(effect)
-            effect.addSubview(stack)
+            content.addSubview(effectView)
+            effectView.addSubview(stack)
             NSLayoutConstraint.activate([
-                effect.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                effect.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                effect.topAnchor.constraint(equalTo: content.topAnchor),
-                effect.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-                stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 6),
-                stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -6),
-                stack.centerYAnchor.constraint(equalTo: effect.centerYAnchor),
-                closeButton.widthAnchor.constraint(equalToConstant: 24),
-                closeButton.heightAnchor.constraint(equalToConstant: 24),
+                effectView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                effectView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                effectView.topAnchor.constraint(equalTo: content.topAnchor),
+                effectView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                stack.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 6),
+                stack.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -6),
+                stack.centerYAnchor.constraint(equalTo: effectView.centerYAnchor),
+                closeContainer.widthAnchor.constraint(equalToConstant: 24),
+                closeContainer.heightAnchor.constraint(equalToConstant: 24),
                 waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
                 waveform.heightAnchor.constraint(equalToConstant: 24),
             ])
@@ -140,12 +153,14 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         isShown = true
         panel.setFrame(VoiceOverlayLayout.frame(anchor: anchor, placement: placement), display: false)
         if presentation == .offscreen { panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000)) }
+        updateView()
         if presentation != .headless { panel.orderFront(nil) }
     }
     public func hide() {
         dismissTimer?.invalidate()
         dismissTimer = nil
         isShown = false
+        effectView.setThinking(false)
         panel.orderOut(nil)
     }
     public func start() {
@@ -211,6 +226,7 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         waveform.isHidden = showingText
         waveform.samples = VoiceWaveform.samples(level: displayState.audioLevel)
         waveform.needsDisplay = true
+        effectView.setThinking(isShown && displayState.phase == .refining)
     }
     public static func durationText(_ milliseconds: UInt64) -> String { let seconds = milliseconds / 1000; return String(format: "%02d:%02d", seconds / 60, seconds % 60) }
     private var phaseTitle: String {
@@ -225,12 +241,71 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         case .failed:
             switch displayState.failureReason {
             case "permission_denied": return "Allow access"
-            case "model_unavailable": return "Model needed"
+            case "model_unavailable": return "Model"
             case "secure_input": return "Secure input"
-            case "no_target": return "No input target"
+            case "no_target": return "No target"
             default: return "Unavailable"
             }
         }
+    }
+}
+
+private final class VoiceCapsuleCloseButtonContainer: NSView {
+    override var intrinsicContentSize: NSSize { CGSize(width: 24, height: 24) }
+}
+
+private final class VoiceCapsuleEffectView: NSVisualEffectView {
+    private static let thinkingAnimationKey = "voice-thinking-flow"
+    private let gradientLayer = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = .hudWindow
+        state = .active
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
+        layer?.cornerRadius = 16
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+        gradientLayer.colors = [
+            NSColor.systemPink.withAlphaComponent(0.34).cgColor,
+            NSColor.systemPurple.withAlphaComponent(0.26).cgColor,
+            NSColor.systemBlue.withAlphaComponent(0.32).cgColor,
+            NSColor.systemTeal.withAlphaComponent(0.24).cgColor,
+        ]
+        gradientLayer.locations = [0, 0.34, 0.68, 1]
+        gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        gradientLayer.opacity = 0
+        gradientLayer.cornerRadius = 16
+        layer?.addSublayer(gradientLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        gradientLayer.frame = bounds
+    }
+
+    func setThinking(_ thinking: Bool) {
+        if thinking {
+            guard gradientLayer.animation(forKey: Self.thinkingAnimationKey) == nil else { return }
+            gradientLayer.opacity = 0.85
+            let animation = CABasicAnimation(keyPath: "locations")
+            animation.fromValue = [-1.0, -0.5, 0.0, 0.5]
+            animation.toValue = [0.5, 1.0, 1.5, 2.0]
+            animation.duration = 2.8
+            animation.repeatCount = .infinity
+            animation.timingFunction = CAMediaTimingFunction(name: .linear)
+            gradientLayer.add(animation, forKey: Self.thinkingAnimationKey)
+            return
+        }
+        gradientLayer.removeAnimation(forKey: Self.thinkingAnimationKey)
+        gradientLayer.opacity = 0
     }
 }
 

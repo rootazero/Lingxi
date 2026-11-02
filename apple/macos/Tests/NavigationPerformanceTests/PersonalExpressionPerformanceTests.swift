@@ -93,6 +93,42 @@ private struct ExpressionAllocationCounter {
     }
 }
 
+private struct ExpressionPerformanceScenario {
+    let name: String
+    let typedKeys: String
+    let text: String
+    let reading: [String]
+    let completion: Bool
+
+    static let legacy = ExpressionPerformanceScenario(name: "", typedKeys: "lilin", text: "砾林",
+        reading: ["li", "lin"], completion: false)
+
+    static let all = [
+        legacy.named("empty"), legacy.named("4096"), legacy.named("full_homophone_bucket"),
+        legacy.named("continuous_commits"), legacy.named("maintenance"),
+        ExpressionPerformanceScenario(name: "expression_completion_20", typedKeys: "liliyuanshang",
+            text: "离离原上草一岁一枯荣野火烧不尽春风吹又生",
+            reading: ["li", "li", "yuan", "shang", "cao", "yi", "sui", "yi", "ku", "rong",
+                      "ye", "huo", "shao", "bu", "jin", "chun", "feng", "chui", "you", "sheng"],
+            completion: true),
+        ExpressionPerformanceScenario(name: "expression_completion_64", typedKeys: "tiandixuanhuang",
+            text: "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳云腾致雨露结为霜金生丽水玉出昆冈剑号巨阙珠称夜光果珍李柰菜重芥姜",
+            reading: ["tian", "di", "xuan", "huang", "yu", "zhou", "hong", "huang",
+                      "ri", "yue", "ying", "ze", "chen", "xiu", "lie", "zhang",
+                      "han", "lai", "shu", "wang", "qiu", "shou", "dong", "cang",
+                      "run", "yu", "cheng", "sui", "lv", "lv", "tiao", "yang",
+                      "yun", "teng", "zhi", "yu", "lu", "jie", "wei", "shuang",
+                      "jin", "sheng", "li", "shui", "yu", "chu", "kun", "gang",
+                      "jian", "hao", "ju", "que", "zhu", "cheng", "ye", "guang",
+                      "guo", "zhen", "li", "nai", "cai", "zhong", "jie", "jiang"],
+            completion: true),
+    ]
+
+    func named(_ name: String) -> ExpressionPerformanceScenario {
+        ExpressionPerformanceScenario(name: name, typedKeys: typedKeys, text: text, reading: reading, completion: completion)
+    }
+}
+
 /// Actual release FFI and offscreen production panel. No microphone, AX or IMK activation.
 @MainActor
 final class PersonalExpressionPerformanceTests: XCTestCase {
@@ -106,21 +142,25 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
         guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
             throw XCTSkip("Expression performance requires an isolated synthetic home")
         }
-        let scenarios = ["empty", "4096", "full_homophone_bucket", "continuous_commits", "maintenance"]
+        let scenarios = ExpressionPerformanceScenario.all
         let selected = env["LINGXI_EXPRESSION_PERF_SCENARIO"]
-        if let selected { _ = try XCTUnwrap(scenarios.first { $0 == selected }, "Unknown performance scenario") }
+        if let selected { _ = try XCTUnwrap(scenarios.first { $0.name == selected }, "Unknown performance scenario") }
         let allocationCounter = env["LINGXI_EXPRESSION_ALLOCATIONS"] == "1" ? try ExpressionAllocationCounter() : nil
         var records: [[String: Any]] = []
-        for scenario in scenarios.filter({ selected == nil || $0 == selected }) {
+        for scenario in scenarios.filter({ selected == nil || $0.name == selected }) {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("expression-perf-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
             let dictionary = directory.appendingPathComponent("dict.tsv")
-            try "里\tli\t9000\n临\tlin\t9000\n砾\tli\t100\n林\tlin\t100\n好\thao\t100\n啊\ta\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
+            let completionWords = scenario.completion
+                ? zip(scenario.text, scenario.reading).map { "\($0.0)\t\($0.1)\t1\n" }.joined()
+                : ""
+            try ("里\tli\t9000\n临\tlin\t9000\n砾\tli\t100\n林\tlin\t100\n好\thao\t100\n啊\ta\t100\n" + completionWords)
+                .write(to: dictionary, atomically: true, encoding: .utf8)
             let sounds = ["hao", "li", "lin", "a"]
-            let count = scenario == "4096" ? 4096 : (scenario == "empty" ? 0 : 4)
+            let count = scenario.name == "4096" ? 4096 : (scenario.name == "empty" ? 0 : 4)
             let rows = (0..<count).map { index -> String in
-                let syllables = scenario == "4096" ? (0..<6).map { sounds[(index >> ($0 * 2)) & 3] } : ["li", "lin"]
+                let syllables = scenario.name == "4096" ? (0..<6).map { sounds[(index >> ($0 * 2)) & 3] } : ["li", "lin"]
                 let text = String(repeating: "好", count: syllables.count - 1) + String(UnicodeScalar(0x4e00 + index)!)
                 return "\(syllables.joined(separator: " "))\t\(text)\t1\t\(index + 1)\n"
             }.joined()
@@ -173,7 +213,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 var frame: FrameSnapshot?
                 var firstVisible: Double?
                 let first = DispatchTime.now().uptimeNanoseconds
-                for byte in "lilin".utf8 {
+                for byte in scenario.typedKeys.utf8 {
                     let start = DispatchTime.now().uptimeNanoseconds
                     if let allocationCounter, allocationCounter.begin() != 0 {
                         XCTFail("Allocation counter is unavailable, replaced or on the wrong thread")
@@ -206,24 +246,35 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 timers.now = now
                 timers.fire()
                 if let request = pending {
+                    let words: [AIL2ProviderRawWord] = scenario.completion
+                        ? [.init(text: scenario.text, typed_syllables: Array(scenario.reading.prefix(4)),
+                                 normalized_syllables: scenario.reading, type: .expressionCompletion)]
+                        : [.init(text: scenario.text, normalized_syllables: scenario.reading)]
                     let delivery = try AIL2WireResultEncoder.delivery(.init(stamp: request.0.stamp,
-                        words: [.init(text: "砾林", normalized_syllables: ["li", "lin"])], associations: []), owner: request.1)
+                        words: words, associations: []), owner: request.1)
                     let rejected = coordinator.rejectedEvents
                     let start = DispatchTime.now().uptimeNanoseconds
                     coordinator.deliverL2(delivery)
                     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-                    if coordinator.rejectedEvents != rejected || coordinator.l2Overlay == nil { rejectedDeliveries += 1 }
-                    else if iteration >= warmups { validation.append(elapsed) }
+                    if coordinator.rejectedEvents != rejected || coordinator.l2Overlay == nil {
+                        rejectedDeliveries += 1
+                    } else {
+                        if scenario.completion {
+                            XCTAssertTrue(coordinator.l2Overlay?.candidates.contains { $0.text == scenario.text } ?? false,
+                                "\(scenario.name): the Rust proof must publish the completion")
+                        }
+                        if iteration >= warmups { validation.append(elapsed) }
+                    }
                     publisher.overlays.removeAll(keepingCapacity: true)
                 } else {
                     missingRequestReasons["provider-port-not-called", default: 0] += 1
                     missingRequests += 1
                 }
-                if scenario == "continuous_commits" {
+                if scenario.name == "continuous_commits" {
                     let committed = try XCTUnwrap(host.process(.select(index: 0, nowMs: now)))
                     coordinator.committed(frameGeneration: committed.generation, receipt: nil)
                 }
-                if scenario == "maintenance" {
+                if scenario.name == "maintenance" {
                     let start = DispatchTime.now().uptimeNanoseconds
                     try host.persist()
                     if iteration >= warmups { maintenance.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000) }
@@ -240,7 +291,11 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             func cpu(_ value: rusage) -> Double {
                 Double(value.ru_utime.tv_sec + value.ru_stime.tv_sec) + Double(value.ru_utime.tv_usec + value.ru_stime.tv_usec) / 1_000_000
             }
-            var record: [String: Any] = ["scenario": scenario, "warmups": warmups, "host_key": distribution(key),
+            var record: [String: Any] = ["scenario": scenario.name, "warmups": warmups, "host_key": distribution(key),
+                "delivery": ["kind": scenario.completion ? "expression_completion" : "exact",
+                             "typed_syllables": scenario.completion ? scenario.reading.prefix(4).joined(separator: " ")
+                                 : scenario.reading.joined(separator: " "),
+                             "text_scalars": scenario.text.unicodeScalars.count],
                 "offscreen_first_candidates": distribution(visible), "l2_validate_apply": distribution(validation),
                 "provider_requests": providerRequests, "missing_l2_requests_including_warmups": missingRequests,
                 "missing_l2_request_reasons": missingRequestReasons,
@@ -254,7 +309,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 "per_key_allocations": NSNull(), "allocation_limitation": "Not instrumented; use the opt-in test profiling script",
                 "scope": "release Rust FFI + Swift host + offscreen production panel; not foreground IMK latency"]
             if allocationCounter != nil {
-                XCTAssertEqual(allocations.count, samples * 5)
+                XCTAssertEqual(allocations.count, samples * scenario.typedKeys.utf8.count)
                 let sorted = allocations.sorted()
                 record["per_key_allocations"] = ["samples": allocations.count,
                     "total_events": allocations.reduce(0, +), "events": allocations,
@@ -269,9 +324,9 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             // Preserve all independent scenarios even if one admission gate fails.
             try JSONSerialization.data(withJSONObject: records, options: [.sortedKeys, .prettyPrinted])
                 .write(to: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_PERF_OUTPUT"])))
-            XCTAssertEqual(missingRequests, 0, "Unmeasured L2 requests: \(scenario)")
-            XCTAssertEqual(rejectedDeliveries, 0, "Rejected L2 measurements: \(scenario)")
-            XCTAssertEqual(coordinator.rejectedEvents, 0, "Rejected scheduler events: \(scenario)")
+            XCTAssertEqual(missingRequests, 0, "Unmeasured L2 requests: \(scenario.name)")
+            XCTAssertEqual(rejectedDeliveries, 0, "Rejected L2 measurements: \(scenario.name)")
+            XCTAssertEqual(coordinator.rejectedEvents, 0, "Rejected scheduler events: \(scenario.name)")
         }
         let data = try JSONSerialization.data(withJSONObject: records, options: [.sortedKeys, .prettyPrinted])
         try data.write(to: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_PERF_OUTPUT"])))

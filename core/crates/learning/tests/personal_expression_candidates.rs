@@ -53,6 +53,48 @@ fn choose(engine: &mut Engine, text: &str) -> engine::Frame {
 }
 
 #[test]
+fn personal_expression_head_preserves_l2_pinyin_without_a_lattice_sentence() {
+    for (scheme, raw, text, reading) in [
+        ("quanpin", "lilin", "砾林", "li lin"),
+        ("xiaohe", "lilb", "砾林", "li lin"),
+        ("quanpin", "xian", "西安", "xi an"),
+        (
+            "quanpin",
+            "haohaohaohaohaohaohaohaohao",
+            "好好好好好好好好好",
+            "hao hao hao hao hao hao hao hao hao",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        confirm(&mut learner, text, reading);
+        let mut engine = engine(learner, scheme);
+        type_keys(&mut engine, raw);
+        let frame = engine.frame();
+        assert_eq!(
+            engine.resolve(&frame.candidates[0].text),
+            text,
+            "{scheme} {raw}"
+        );
+        assert!(matches!(
+            frame.candidates[0].kind,
+            CandidateKind::PersonalExpression { .. }
+        ));
+        assert!(
+            frame
+                .preedit
+                .iter()
+                .all(|segment| segment.kind == engine::PreeditKind::Pending)
+        );
+        assert_eq!(
+            engine.l2_request_pinyin().as_deref(),
+            Some(reading),
+            "{scheme} {raw}"
+        );
+    }
+}
+
+#[test]
 fn learned_expression_is_selectable_without_ai() {
     let dir = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());

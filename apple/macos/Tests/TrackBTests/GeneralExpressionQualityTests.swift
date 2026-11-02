@@ -109,16 +109,77 @@ final class GeneralExpressionQualityTests: XCTestCase {
             .lowercased().split(separator: " ").map(String.init)
     }
 
-    private func selectVisibleCandidate(_ text: String, from harness: CloudL2HostHarness) -> Bool {
-        if let index = harness.panel.l2Supplements.firstIndex(where: { $0.text == text }),
-           let payload = harness.panel.l2SelectionPayload(at: index) {
-            return harness.controller.selectCandidate(payload: payload)
+    private func fixtureDictionary(_ sample: Case) throws -> String {
+        let accepted = try XCTUnwrap(sample.accepted_texts.first)
+        let syllables = try XCTUnwrap(sample.accepted_readings[accepted])
+        let negative = sample.forbidden_behavior
+        let proposed = negative?.setup.injected_candidate ?? accepted
+        // Synthetic homophones use one Han per syllable. Longer inputs compose from
+        // chunks within the static dictionary's MAX_SYLLABLES (8), just like real L1.
+        // This fixture is shared by baseline/final and never enters the model prompt as an answer.
+        var dictionary = stride(from: 0, to: syllables.count, by: 8).flatMap { start in
+            let chunk = Array(syllables[start..<min(start + 8, syllables.count)])
+            return (0..<8).map { index in
+                let text = String(repeating: "甲", count: chunk.count - 1) + String(UnicodeScalar(0x4e01 + index)!)
+                return "\(text)\t\(chunk.joined(separator: " "))\t\(9000 - index)\n"
+            }
+        }.joined()
+        for (text, sounds) in sample.accepted_readings {
+            dictionary += zip(text, sounds).map { "\($0.0)\t\($0.1)\t1\n" }.joined()
         }
-        guard let frame = harness.panel.currentFrame,
-              let index = frame.candidates.firstIndex(where: { $0.text == text }),
-              let payload = harness.panel.visibleSnapshot?.payload(forAbsolute: frame.windowStart + UInt32(index)) else {
-            return false
+        if negative != nil {
+            let actual = negative?.setup.actual_reading ?? reading(proposed)
+            dictionary += zip(proposed, actual).map { "\($0.0)\t\($0.1)\t100\n" }.joined()
         }
+        dictionary += "你\tni\t100\n"
+        if !sample.selected_prefix.isEmpty {
+            dictionary += "\(sample.selected_prefix)\t\(reading(sample.selected_prefix).joined(separator: " "))\t20000\n"
+        }
+        let contexts = sample.context + (negative?.setup.previous_sentence.map { [$0] } ?? [])
+        // TSV dictionaries cannot contain control characters in a cell.
+        let contextKeys = ["a", "o", "e", "ai", "an", "ang", "ao", "ei"]
+        dictionary += contexts.enumerated().filter { !$0.element.contains(where: { $0.isNewline || $0 == "\t" }) }
+            .map { "\($0.element)\t\(contextKeys[$0.offset])\t10000\n" }.joined()
+        return dictionary
+    }
+
+    func testFrozenFixtureDictionariesAndSelectedPrefixes() throws {
+        guard let testHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+              testHome.hasPrefix("/tmp/lingxi-task9/") else {
+            throw XCTSkip("Controller fixtures require an isolated synthetic home")
+        }
+        for sample in try cases() {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("expression-preflight-\(UUID())")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let dict = dir.appendingPathComponent("dict.tsv")
+            try fixtureDictionary(sample).write(to: dict, atomically: true, encoding: .utf8)
+            let config = HostConfig(dictPath: dict.path, learnDir: dir.path, pageSize: 45,
+                scheme: sample.scheme == "shuangpin_xiaohe" ? HostConfig.schemeXiaohe : HostConfig.schemeQuanpin)
+            let host = RustHostBridge(config: config, queue: DispatchQueue(label: "expression-preflight"), backend: try RustFFIBackend(config: config,
+                englishPath: dir.appendingPathComponent("none-en").path, emojiPath: dir.appendingPathComponent("none-emoji").path))
+            let initial = try XCTUnwrap(host.process(.reset(nowMs: 100)))
+            XCTAssertNil(initial.error, "\(sample.id): invalid fixture dictionary")
+            guard initial.error == nil, !sample.selected_prefix.isEmpty else { continue }
+            var frame = initial
+            for byte in (reading(sample.selected_prefix).joined() + sample.raw_input).utf8 {
+                frame = try XCTUnwrap(host.process(.char(byte, nowMs: 100)))
+            }
+            XCTAssertTrue(frame.candidates.contains { $0.text == sample.selected_prefix },
+                "\(sample.id): no selectable prefix; candidates=\(frame.candidates.map(\.text))")
+            let harness = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+                consent: CloudL2Fixtures.consent, seed: false, dictionaryPath: dict.path)
+            defer { harness.coordinator.deactivate(); harness.panel.hide() }
+            harness.type(reading(sample.selected_prefix).joined() + sample.raw_input)
+            let visible = try XCTUnwrap(harness.panel.currentFrame, "\(sample.id): controller prefix frame")
+            XCTAssertTrue(visible.candidates.contains { $0.text == sample.selected_prefix },
+                "\(sample.id): controller candidates=\(visible.candidates.map(\.text))")
+        }
+    }
+
+    private func selectL2Candidate(_ text: String, from harness: CloudL2HostHarness) -> Bool {
+        guard let index = harness.panel.l2Supplements.firstIndex(where: { $0.text == text }),
+              let payload = harness.panel.l2SelectionPayload(at: index) else { return false }
         return harness.controller.selectCandidate(payload: payload)
     }
 
@@ -194,6 +255,12 @@ final class GeneralExpressionQualityTests: XCTestCase {
 
     private func replay(live: CloudAISettings?, settings: L2Settings, consent: L2Consent?) async throws {
         let env = ProcessInfo.processInfo.environment
+        if live == nil {
+            guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
+                XCTFail("Frozen replay requires an isolated synthetic home")
+                return
+            }
+        }
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"]))
         let provider = live == nil ? "synthetic-closed-URLProtocol" : "configured-cloud"
         let model = live?.model ?? "frozen-answer-fixture"
@@ -227,28 +294,9 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 let proposed = negative?.setup.injected_candidate ?? accepted
                 let declared = negative?.setup.declared_reading ?? (negative == nil ? syllables : reading(proposed))
                 let response = try body(text: proposed, reading: declared)
-                // Synthetic homophones keep the expected OOV expression outside L1's visible row.
-                // They are identical for baseline/final, never passed as accepted answers to a model.
-                let dummy = String(repeating: "甲", count: syllables.count)
-                var dictionary = (0..<(syllables.count <= 8 ? 8 : 0)).map {
-                    "\(dummy)\(Character(UnicodeScalar(0x4e01 + $0)!))\t\(syllables.joined(separator: " "))\t\(9000 - $0)\n"
-                }.joined()
-                for (text, sounds) in sample.accepted_readings {
-                    dictionary += zip(text, sounds).map { "\($0.0)\t\($0.1)\t1\n" }.joined()
-                }
-                if negative != nil {
-                    let actual = negative?.setup.actual_reading ?? reading(proposed)
-                    dictionary += zip(proposed, actual).map { "\($0.0)\t\($0.1)\t100\n" }.joined()
-                }
-                dictionary += "你\tni\t100\n"
-                if !sample.selected_prefix.isEmpty {
-                    dictionary += "\(sample.selected_prefix)\t\(reading(sample.selected_prefix).joined(separator: " "))\t20000\n"
-                }
+                let dictionary = try fixtureDictionary(sample)
                 let contexts = sample.context + (negative?.setup.previous_sentence.map { [$0] } ?? [])
-                // TSV dictionaries cannot contain control characters in a cell.
                 let contextKeys = ["a", "o", "e", "ai", "an", "ang", "ao", "ei"]
-                dictionary += contexts.enumerated().filter { !$0.element.contains(where: { $0.isNewline || $0 == "\t" }) }
-                    .map { "\($0.element)\t\(contextKeys[$0.offset])\t10000\n" }.joined()
                 let dict = dir.appendingPathComponent("dict.tsv")
                 try dictionary.write(to: dict, atomically: true, encoding: .utf8)
                 let holdResponse = live != nil && ["invalid_context", "stale_response"].contains(negative?.dimension ?? "")
@@ -358,7 +406,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
                     stages[3] = ("published", publishedL2)
                 }
                 let selectedForLearning = negative == nil && sample.accepted_texts.contains {
-                    selectVisibleCandidate($0, from: h)
+                    selectL2Candidate($0, from: h)
                 }
                 h.type(String(UnicodeScalar(27)) + sample.raw_input)
                 let learned = selectedForLearning
@@ -380,7 +428,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
                         case "proposal": return "provider-returned-no-proposal"
                         case "decoded": return "decoder-rejected-or-returned-no-word"
                         case "proved": return "local-reading-proof-rejected"
-                        case "published": return "overlay-and-visible-l1-empty"
+                        case "published": return "no-visible-l2-slot"
                         case "learned": return selectedForLearning ? "selection-produced-no-personal-expression" : "selection-not-attempted"
                         case "reloaded": return "reopen-produced-no-personal-expression"
                         default: return "stage-produced-no-candidate"

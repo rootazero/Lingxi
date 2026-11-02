@@ -342,8 +342,12 @@ final class CloudL2HostHarness {
         let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
                                 learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
         host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
-                              backend: try RustFFIBackend(config: config))
-        controller = InputController(bridge: host, panel: panel, client: client)
+                              backend: try RustFFIBackend(config: config,
+                                englishPath: temp.appendingPathComponent("none-en").path,
+                                emojiPath: temp.appendingPathComponent("none-emoji").path))
+        let configStore = ConfigTestSupport.makeStore(in: temp)
+        try configStore.save(.default)
+        controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore)
         let epoch = controller.navigation!.handleIdentity
         let clock = self.clock
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))

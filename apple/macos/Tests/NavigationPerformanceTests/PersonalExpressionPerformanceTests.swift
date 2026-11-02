@@ -22,6 +22,43 @@ private final class ExpressionPerformanceTimers: TrackBTimerScheduling {
     }
 }
 
+private final class ExpressionPerformanceBackend: HostBackend {
+    let inner: RustFFIBackend
+    var errors: [String: Int] = [:]
+    init(_ inner: RustFFIBackend) { self.inner = inner }
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot { try inner.process(event) }
+    func persist() throws { try inner.persist() }
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { try inner.maintain(nowMs: nowMs) }
+    func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
+        try inner.querySlice(expectedGeneration: expectedGeneration, start: start, limit: limit)
+    }
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        try inner.setView(expectedGeneration: expectedGeneration, start: start, highlight: highlight)
+    }
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot { try inner.setScheme(scheme) }
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot { try inner.setJianpin(enabled) }
+    func setLearningEnabled(_ enabled: Bool) { inner.setLearningEnabled(enabled) }
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
+        try inner.selectL2Candidate(tokenID: tokenID, generation: generation)
+    }
+    func destroy() { inner.destroy() }
+    func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
+        do { return try inner.aiProcess(event, nowMs: nowMs) }
+        catch { errors["aiProcess tag=\(event.tag): \(error)", default: 0] += 1; throw error }
+    }
+    func aiDeliver(_ result: AITransportResult, nowMs: UInt64) throws -> AITransportBatch {
+        do { return try inner.aiDeliver(result, nowMs: nowMs) }
+        catch { errors["aiDeliver: \(error)", default: 0] += 1; throw error }
+    }
+    func aiSnapshot() throws -> AITransportBatch { try inner.aiSnapshot() }
+    func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
+        try inner.aiSelectDisplayCandidate(event, nowMs: nowMs)
+    }
+    func setFirstRowCount(generation: UInt64, firstRowCount: UInt32) -> Bool {
+        inner.setFirstRowCount(generation: generation, firstRowCount: firstRowCount)
+    }
+}
+
 @MainActor
 private final class ExpressionPerformancePublisher: TrackBPublishing {
     var overlays: [AIL2ValidatedOverlay] = []
@@ -48,6 +85,11 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
         guard env["LINGXI_EXPRESSION_PERF"] == "1" else { throw XCTSkip("Explicit expression performance measurement") }
         let samples = 1000
         let warmups = 100
+        // activate() loads host-local history, so this opt-in measurement must run
+        // with an isolated Foundation home (also used by the replay driver).
+        guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
+            throw XCTSkip("Expression performance requires an isolated synthetic home")
+        }
         var records: [[String: Any]] = []
         for scenario in ["empty", "4096", "full_homophone_bucket", "continuous_commits", "maintenance"] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("expression-perf-\(UUID())")
@@ -66,13 +108,14 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 try ("# learning v1 tick=\(count)\n" + rows).write(to: directory.appendingPathComponent("expressions-v1.tsv"), atomically: true, encoding: .utf8)
             }
             let config = HostConfig(dictPath: dictionary.path, learnDir: directory.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
-            let host = RustHostBridge(config: config, queue: DispatchQueue(label: "expression-perf"), backend: try RustFFIBackend(config: config,
+            let backend = ExpressionPerformanceBackend(try RustFFIBackend(config: config,
                 englishPath: directory.appendingPathComponent("none-en").path, emojiPath: directory.appendingPathComponent("none-emoji").path))
+            let host = RustHostBridge(config: config, queue: DispatchQueue(label: "expression-perf"), backend: backend)
             let panel = CandidatePanelController(presentation: .offscreen)
             defer { panel.hide() }
             let timers = ExpressionPerformanceTimers()
             var now: UInt64 = 100
-            let initial = try XCTUnwrap(host.process(.reset(nowMs: now)))
+            _ = try XCTUnwrap(host.process(.reset(nowMs: now)))
             var pending: (AIL2Request, AIRequestStamp)?
             var providerRequests = 0
             let bridge = RustAIHostBridge(host: host, handleEpoch: 7, clock: { now })
@@ -82,14 +125,8 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 7, provider: port, timers: timers, clock: { now })
             let publisher = ExpressionPerformancePublisher()
             coordinator.publisher = publisher
-            coordinator.host = (session: 1, activation: 4, client: 3)
-            coordinator.generation = initial.generation
-            coordinator.inputEpoch = 1
-            coordinator.ingestKeyMetadata(.activate(identity: try XCTUnwrap(coordinator.idleStamp()).identity,
-                activation_token: 4, client_token: 3, session_id: 1), now_ms: now)
-            coordinator.ingestKeyMetadata(.configChanged(identity: try XCTUnwrap(coordinator.idleStamp()).identity,
-                config_revision: 1, provider_capability_revision: 1, local_enabled: true, continuation_enabled: false,
-                cloud_policy: .disabled), now_ms: now)
+            coordinator.activate(session: 1, activation: 4, client: 3,
+                config: TrackBConfig(localEnabled: true, continuationEnabled: false), secure: false)
             coordinator.cloudPolicy = CloudPolicy(targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .local,
                 consentRevision: 1, origin: "fixture", fieldScope: "fixture", consentGranted: true, configuration: nil)
             coordinator.updateL2Config(L2ConfigV2(configRevision: 1, capabilityRevision: 1, aiEnabled: true, mode: .local,
@@ -149,7 +186,8 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                     missingRequests += 1
                 }
                 if scenario == "continuous_commits" {
-                    _ = try XCTUnwrap(host.process(.select(index: 0, nowMs: now)))
+                    let committed = try XCTUnwrap(host.process(.select(index: 0, nowMs: now)))
+                    coordinator.committed(frameGeneration: committed.generation, receipt: nil)
                 }
                 if scenario == "maintenance" {
                     let start = DispatchTime.now().uptimeNanoseconds
@@ -173,7 +211,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 "provider_requests": providerRequests, "missing_l2_requests_including_warmups": missingRequests,
                 "missing_l2_request_reasons": missingRequestReasons,
                 "lifecycle_rejected_events": coordinator.rejectedEvents,
-                "lifecycle_rejection_reason": coordinator.rejectedEvents == 0 ? NSNull() : "coordinator-exposes-count-only",
+                "lifecycle_rejection_errors": backend.errors,
                 "cpu_seconds": cpu(after) - cpu(before), "process_lifetime_peak_rss_bytes": after.ru_maxrss,
                 "per_key_allocations": NSNull(), "allocation_limitation": "No cumulative allocation counter; RSS is not allocation count",
                 "scope": "release Rust FFI + Swift host + offscreen production panel; not foreground IMK latency"]

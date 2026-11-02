@@ -515,7 +515,19 @@ impl Engine {
                     s.text == self.resolve(&c.text) && s.key_span == usize::from(c.key_span)
                 })
             });
-        let preedit = build_preedit(&self.composition, sentence);
+        // Personal expressions need their own proven boundaries, including alternate readings.
+        let personal_bounds = candidates.first().and_then(|candidate| match candidate.kind {
+            CandidateKind::PersonalExpression { token_id } => {
+                self.personal_expression_bounds(token_id)
+            }
+            _ => None,
+        });
+        let preedit = build_preedit(
+            &self.composition,
+            personal_bounds
+                .as_deref()
+                .unwrap_or_else(|| sentence.map_or(&[], |s| s.bounds.as_slice())),
+        );
         let has_more = candidates.len() > self.config.max_candidates;
         Frame {
             preedit,

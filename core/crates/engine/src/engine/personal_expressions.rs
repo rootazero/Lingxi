@@ -3,7 +3,7 @@ use std::cell::RefCell;
 
 use super::Engine;
 use crate::candidates::prefix::Ranked;
-use crate::candidates::sentence::{Part, Sentence};
+use crate::candidates::sentence::{Bound, Part, Sentence};
 use crate::commit::LastWord;
 use crate::constants::{EXPRESSION_MAX_CHARS, EXPRESSION_RESULTS_PER_KEY};
 use crate::dag::{SpellingStats, paths_from};
@@ -333,6 +333,38 @@ impl Engine {
             .iter()
             .find(|entry| entry.id == token_id)
             .cloned()
+    }
+
+    /// A personal candidate can own a canonical path absent from the static lattice.
+    pub(super) fn personal_expression_bounds(&self, token_id: u64) -> Option<Vec<Bound>> {
+        let entry = self.expression_entry(token_id)?;
+        paths_from(
+            self.config.scheme.clone(),
+            &EdgeOptions {
+                abbrev: false,
+                ..EdgeOptions::PLAIN
+            },
+            &self.composition.keys,
+            0,
+            EXPRESSION_MAX_CHARS,
+            self.config.max_paths_per_start,
+        )
+        .into_iter()
+        .find(|path| {
+            path.key_end() == usize::from(entry.span)
+                && path.spelling.is_exact()
+                && path
+                    .specs
+                    .iter()
+                    .map(|spec| spec.lo)
+                    .eq(entry.expression.syllables.iter().copied())
+        })
+        .map(|path| {
+            path.bounds
+                .into_iter()
+                .map(|end| Bound { end, raw: false })
+                .collect()
+        })
     }
 
     pub(super) fn personal_expression_parts(

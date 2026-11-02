@@ -79,16 +79,16 @@ Task 9 remains incomplete. This report now includes the controller’s bounded f
 
   The historical JSONL files were re-scored with the explicit legacy compatibility mode, without overwriting the preserved output:
 
-```sh
-python3 core/tools/experiments/general_expression/evaluate.py --record-schema legacy-v1 \
-  /tmp/lingxi-task9/quality-final.jsonl \
-  --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
-  --controls /tmp/lingxi-task9/controls-final.json \
-  --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
-  --output /tmp/lingxi-task9/task9-quality-score-legacy-v1.json
-```
+  ```sh
+  python3 core/tools/experiments/general_expression/evaluate.py --record-schema legacy-v1 \
+    /tmp/lingxi-task9/quality-final.jsonl \
+    --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
+    --controls /tmp/lingxi-task9/controls-final.json \
+    --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
+    --output /tmp/lingxi-task9/task9-quality-score-legacy-v1.json
+  ```
 
-The command exited 1. The new output reports `record_schema: legacy-v1`, `visible_target_recall_available: false`, `complete: true`, `quality_passed: false`, and `release_quality_passed: false`. Recall metrics match the preserved historical L2 evaluation; current evaluator invalid-rate values are not directly comparable to the pre-fix artifact.
+  The earlier compatibility report says it exited 1; its original log has no retained exit ledger. The output reports `record_schema: legacy-v1`, `visible_target_recall_available: false`, `complete: true`, `quality_passed: false`, and `release_quality_passed: false`. Recall metrics match the preserved historical L2 evaluation; current evaluator invalid-rate values are not directly comparable to the pre-fix artifact.
 
 - The historical status ledger records process-level outcomes, not semantic approval: `/tmp/lingxi-task9/status` records `controls-final 0`, `controls-baseline 0`, `replay-baseline5 0`, `replay-final7 0`, `quality-baseline4 0`, `quality-final5 0`, and `performance-release-target2 0`, while `performance-final 1` and `swift-full-verified 1` remain failures. These entries are reported with their artifact results below and are not reinterpreted as feature success.
 
@@ -130,7 +130,7 @@ The configured-provider artifacts use model `deepseek-flash` at host `api.deepse
 - The `/tmp/lingxi-task9/quality-final.jsonl.metadata.json` and `/tmp/lingxi-task9/quality-baseline.jsonl.metadata.json` files record `synthetic_fixture_proposals: false` and complete expected matrices. The `production-observed-empty` rows are recorded provider attempts with empty observed results; they were not fabricated or silently converted to successful empty results.
 - The configured-provider artifacts are structurally complete but quality evidence is below threshold: final overall two-slot recall is 0.7625, legal-novel recall is 0.167, slang/idiom recall is 0.633, and learned recall is 0.733. The `.missing` files are empty because the rows are represented in the JSONL artifacts.
 
-The configured-provider quality result therefore remains failed closed. The comparison’s control summaries are complete with zero bad interventions, but that does not override the observed provider misses or the failed quality gate.
+The configured-provider quality result therefore remains failed closed. The comparison’s control summaries are complete with zero bad interventions, but that does not override the observed empty provider results or the failed quality gate.
 
 ## Performance and build blockers
 
@@ -149,7 +149,7 @@ The preserved release-target build logs show two distinct outcomes. `/tmp/lingxi
   - `Unmeasured L2 requests: maintenance` (1100 != 0)
   - `Rejected scheduler events: maintenance` (1 != 0)
 
-`/tmp/lingxi-task9/swift-full-verified.log` is preserved historical broad-suite evidence and was not rerun. Its known failures include `CloudL3DispatcherTests.testTimeoutFailsAndCancels`; the release test command also lacks `-Xswiftc -enable-testing`, which is why `VoiceEffectExecutorTests.swift` cannot access the internal `pendingRequestCount` property. No performance target or full Swift-suite success is claimed.
+`/tmp/lingxi-task9/swift-full-verified.log` is preserved historical broad-suite evidence and was not rerun. Its known failures include `CloudL3DispatcherTests.testTimeoutFailsAndCancels`; the release test build cannot see `VoiceEffectExecutor.pendingRequestCount` because the property is inside `#if DEBUG`. A new attempt with `-Xswiftc -enable-testing` reproduced this error; testability does not enable `DEBUG`. No performance target or full Swift-suite success is claimed.
 
 ## Review closure pointers
 
@@ -168,9 +168,55 @@ cd apple/macos
 swift build -c release --target NavigationPerformanceTests --jobs 2 -Xswiftc -enable-testing
 ```
 
-The full release `swift test -c release --filter PersonalExpressionPerformanceTests` still fails before the performance test completes: the release test build does not pass `-Xswiftc -enable-testing`, so `VoiceEffectExecutorTests.swift` cannot access the internal `VoiceEffectExecutor.pendingRequestCount`; the preserved run also contains the `CloudL3DispatcherTests.testTimeoutFailsAndCancels` timeout assertion failure. The previously recorded eight performance assertion failures remain unresolved; no performance pass is claimed.
+The full release `swift test -c release --filter PersonalExpressionPerformanceTests` still fails during compilation because `VoiceEffectExecutor.pendingRequestCount` is inside `#if DEBUG`, including when `-Xswiftc -enable-testing` is supplied. The preserved broad run also contains the `CloudL3DispatcherTests.testTimeoutFailsAndCancels` timeout assertion failure. The previously recorded eight performance assertion failures remain unresolved; no performance pass is claimed.
 
 
 The committed Task9 change set includes package test-target integration, supporting cloud/host tests, Rust expression behavior/tests, corpus CLI coverage, evaluator/report tooling, Task9 runner/performance files, and the frozen baseline adapter. The two required reports are also committed Task9 files. No other worktree or the frozen baseline commit was modified.
 
 Task 9 is **INCOMPLETE / BLOCKED** by the synthetic replay forbidden behavior rates, configured-provider response incompleteness, and performance assertion failures. The feature must not be labeled complete.
+
+## Single-writer harness/integration follow-up — 2026-11-02 (base `64f906a`)
+
+This follow-up contains code fixes; it does not close Task 9 or authorize a merge. No delegates, install, push, baseline mutation, or other-worktree mutation were performed. Prior reports/reviews and failed artifacts are retained. The doc review is copied to `/tmp/lingxi-task9/owner-fix/prior-doc-review.out`.
+
+### Causes and changes
+
+1. **Missing L2 requests are a product preedit defect, separate from lifecycle rejection.** `Engine::frame()` previously derived pending boundaries only from a static lattice sentence matching the first candidate. A recalled personal expression absent from that lattice became Raw preedit; `Engine::l2_request_pinyin()` consequently returned `None`, and the genuine scheduler emitted no L2 request. This accounts for the full homophone bucket and maintenance misses and the initial continuous-commit miss. The fix derives boundaries from the personal candidate's canonical exact path, including ambiguous segmentation, then passes those boundaries into the shared preedit builder. The new FileLearner regression covers quanpin, Xiaohe, `xian` → `xi an`, and a nine-syllable expression. **This Rust fix is not compiled or validated yet**, because the required build wrapper is blocked below.
+2. **The performance fixture also had an independent lifecycle defect.** A forwarding *backend* adapter now records exact errors while preserving the concrete `RustAIHostBridge` and real scheduler. Before the fixture change, each scenario recorded `aiProcess tag=71: BridgeError(status: 4, stage: 5, code: 4, detail: "结果过期")`. The fixture manually set lifecycle counters instead of using production activation. It now calls `TrackBCoordinator.activate(...)` and reports actual continuous commits through `committed(...)`. With the same old archive, all five rejection counts are now zero; missing-request assertions are unchanged and still fail. An earlier diagnostic protocol wrapper suppressed the concrete produced-span invalidation path; that diagnostic is retained but is explicitly not valid rejection evidence.
+3. **Selected-prefix failures were not invalid dictionary loads.** A real-FFI preflight loads all 200 frozen-case dictionaries and finds each of the four selected prefixes. The old cloud harness constructed `InputController` with the shared config store despite temporary settings/learning directories. The harness now injects a temporary default config store, disables optional bundled dictionaries, and controller runs use an isolated Foundation home. The controller prefix regression and full replay succeed with this deterministic setup. No real config/history was inspected to attribute the old failure to a particular external setting; that attribution remains unproven. Navigation assertions and the 45-page bound were retained.
+4. **Long homophone fixtures and learning now exercise the intended paths.** Synthetic distractors have matching Han/syllable counts and inputs longer than eight syllables compose from chunks of at most eight, respecting dictionary `MAX_SYLLABLES`. The frozen corpus, thresholds, and product prompt are unchanged. Learning selection accepts only a real visible L2 payload; the previous L1 fallback was removed. Published L2 slots and combined L1/L2 visible recall remain separate observations.
+5. The scoped doc findings are corrected: original and fresh legacy commands/output paths are distinguished, observed-empty rows are described accurately, the old unretained exit status is disclosed, and the release compilation failure is attributed to `#if DEBUG`, not missing testability.
+
+### Retained verification and limits
+
+All new artifacts are under `/tmp/lingxi-task9/owner-fix/`. Swift tests use this worktree's existing release archive, SHA-256 `752f5e36463c048a7752c7ea287abb73c01fe901bf44b989e8e394c660f7ee7c`, built before the Rust fix. They are Debug Swift tests linked to release Rust, not release Swift performance acceptance.
+
+- `swift-build6.log/.exit`: `LINGXI_FFI_ARCHIVE=<candidate>/core/target/release/libffi.a swift build --build-tests --jobs 2`, exit 0. Builds do not run tests.
+- `fixture6.log/.exit`: direct `xctest -XCTest GeneralExpressionQualityTests/testFrozenFixtureDictionariesAndSelectedPrefixes .build/out/Products/Debug/TrackBTests.xctest` under `CFFIXED_USER_HOME=/tmp/lingxi-task9/owner-fix/synthetic-home`, 1 test passed, exit 0.
+- `replay7.log/.exit`, `replay7.jsonl`, `replay7-score.json/.exit`: final actual frozen synthetic replay passed in 81.663 seconds, 3,600 records, no missing cells, 477 nonempty learned and reloaded rows each, including 54 long-expression reload observations. Evaluator exit 1: L2 slot recall 0.9875 versus combined visible recall 1.0; published forbidden behavior rate 0.1 (semantic subset 0.5), code-enforceable rate 0.0, and learned/reloaded forbidden rate 0.0. The quality gate still fails. Fixtures are not model-quality evidence.
+- `perf-concrete-red3.json/.log/.exit`: exact tag-71 errors and the original eight performance assertions are preserved. `perf-lifecycle5.json/.log/.exit`: actual test exit 1, now three missing-request assertions; zero lifecycle rejections in all five scenarios. Missing requests remain 1,100 / 1,100 / 1 in full bucket / maintenance / continuous commits with the pre-fix archive. No latency threshold pass is claimed; distributions remain in JSON.
+- `evaluator-tests.log/.exit`: `python3 -m unittest discover -s core/tools/experiments/general_expression -p 'test_*.py'`, 16 passed, exit 0. `quality-score-legacy-v1.json/.log/.exit` is a fresh compatibility rerun with retained actual exit 1; it does not overwrite historical artifacts.
+- The attempted full release Swift test still fails compilation on the unrelated DEBUG-only `VoiceEffectExecutor.pendingRequestCount`; its log remains `perf-red.log`. A malformed diagnostic command/compile attempt and a later replay invocation missing the output variable are preserved, not counted as passing tests.
+
+**Rust/resource blocker:** every cargo attempt used `/tmp/lingxi-cargo-dual-wrap.sh` from `core`. The wrapper remained waiting for existing `/tmp/lingxi-cargo.lock.d` / `/tmp/lingxi-cargo-build.lock.d` (observed timestamp 00:41), before cargo executed. Its final `exec` also means its EXIT cleanup trap does not survive into the guard; this is a source-level observation, not permission to modify the locks. No locks or wrapper were changed or bypassed. The owned waiting verification process group was stopped to prevent unattended later writes; `rust-verify.blocked.txt` records this. `cargo-fmt.log` is empty; the focused Rust regression and correct release archive rebuild did not start. Required remaining commands, once the controller resolves the resource/lock issue, are:
+
+```sh
+cd core
+/tmp/lingxi-cargo-dual-wrap.sh cargo fmt --all
+/tmp/lingxi-cargo-dual-wrap.sh cargo test -p learning --test personal_expression_candidates --locked --offline
+/tmp/lingxi-cargo-dual-wrap.sh cargo build -p ffi --release --locked --offline
+```
+
+Then rebuild Swift with that archive and rerun the real performance test, the expression dedup/roundtrip tests, and the frozen replay. The retained final offline replay command (run from `apple/macos` after building) is:
+
+```sh
+CFFIXED_USER_HOME=/tmp/lingxi-task9/owner-fix/synthetic-home \
+LINGXI_FFI_ARCHIVE="$PWD/../../core/target/release/libffi.a" \
+LINGXI_EXPRESSION_REPLAY=1 \
+LINGXI_EXPRESSION_OUTPUT=/tmp/lingxi-task9/owner-fix/replay7.jsonl \
+/Applications/Xcode.app/Contents/Developer/usr/bin/xctest \
+  -XCTest GeneralExpressionQualityTests/testFrozenReplay \
+  .build/out/Products/Debug/TrackBTests.xctest
+```
+
+Use a fresh output name for subsequent reruns. `replay7.sh` and `verify5.sh` retain the executed replay/performance invocations. Configured-provider, app-only, broad-suite, and quality acceptance blockers remain; no network or real-provider run was performed in this follow-up.

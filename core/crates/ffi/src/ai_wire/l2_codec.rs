@@ -872,6 +872,51 @@ mod tests {
         );
     }
 
+    /// Hand-written Exact candidate wire bytes: the encoder can never produce an
+    /// out-of-contract text, so the decoder's fail-closed bound is checked here.
+    fn raw_exact_result(text: &str) -> Vec<u8> {
+        let request = stamp();
+        let syllables: Vec<String> = text.chars().map(|_| "yi".to_owned()).collect();
+        encode_v2_l2(L2_RESULT_KIND, L2_OWNED_WIRE_BYTES, |w| {
+            write_stamp(w, &request)?;
+            w.list_bounded(std::slice::from_ref(&text), L2_MAX_CANDIDATES, |w, text| {
+                w.string_bounded(text, SENTENCE_TEXT_BYTES)?;
+                for _ in 0..2 {
+                    w.list_bounded(&syllables, SENTENCE_MAX_SYLLABLES, |w, syllable| {
+                        w.string_bounded(syllable, SYLLABLE_BYTES)
+                    })?;
+                }
+                w.list_bounded(&[] as &[String], SENTENCE_MAX_SYLLABLES, |_, _| Ok(()))?;
+                w.byte_span(&format::ai_contract::ByteSpan { start: 0, end: 0 })?;
+                w.digest(&[0; 32])?;
+                w.u32(0)?;
+                w.u32(0)?;
+                w.u32(0)
+            })?;
+            w.u32(0)?;
+            Ok(())
+        })
+        .expect("raw Exact result bytes")
+    }
+
+    #[test]
+    fn exact_candidate_longer_than_sixteen_characters_is_rejected_after_decode() {
+        let sixteen = "一二三四五六七八九十一二三四五六";
+        assert_eq!(sixteen.chars().count(), 16);
+        assert!(
+            decode_l2_result(&raw_exact_result(sixteen)).is_ok(),
+            "16 characters is still a valid non-sentence candidate"
+        );
+
+        let seventeen = "一二三四五六七八九十一二三四五六七";
+        assert_eq!(seventeen.chars().count(), 17);
+        assert_eq!(
+            decode_l2_result(&raw_exact_result(seventeen)),
+            Err(WireError::Header),
+            "decode must re-apply the non-sentence text bound"
+        );
+    }
+
     #[test]
     fn l2_reader_rejects_v2_schema_and_trailing_bytes() {
         let bytes = encode_l2_request(&envelope()).expect("valid L2 request");

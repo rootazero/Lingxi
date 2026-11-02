@@ -57,7 +57,7 @@ fn personal_expression_head_preserves_l2_pinyin_without_a_lattice_sentence() {
     for (scheme, raw, text, reading) in [
         ("quanpin", "lilin", "砾林", "li lin"),
         ("xiaohe", "lilb", "砾林", "li lin"),
-        ("quanpin", "xian", "西安", "xi an"),
+        ("quanpin", "xianxian", "西安西安", "xi an xi an"),
         (
             "quanpin",
             "haohaohaohaohaohaohaohaohao",
@@ -148,6 +148,11 @@ fn personal_expression_preserves_alternate_readings_and_paths() {
         }
         let mut engine = engine(learner, scheme);
         type_keys(&mut engine, raw);
+        if scheme == "quanpin" && raw == "xian" {
+            // A complete static word may outrank the learned ambiguous split.
+            assert_eq!(engine.resolve(&engine.frame().candidates[0].text), "先");
+            assert_eq!(engine.l2_request_pinyin().as_deref(), Some("xian"));
+        }
         let text = if reading == "xi an" {
             "西安"
         } else {

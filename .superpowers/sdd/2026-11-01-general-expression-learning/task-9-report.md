@@ -220,3 +220,45 @@ LINGXI_EXPRESSION_OUTPUT=/tmp/lingxi-task9/owner-fix/replay7.jsonl \
 ```
 
 Use a fresh output name for subsequent reruns. `replay7.sh` and `verify5.sh` retain the executed replay/performance invocations. Configured-provider, app-only, broad-suite, and quality acceptance blockers remain; no network or real-provider run was performed in this follow-up.
+
+## Guard-restored verification follow-up — 2026-11-02 (base `8f9626a`)
+
+The controller repaired the external dual-lock wrapper's EXIT cleanup and recovered official ignored build inputs, as recorded in `build-input-recovery.md`. This follow-up uses the repaired wrapper without changing or bypassing it. The earlier lock/unverified-Rust and missing-L2-request blockers are now resolved by the checks below. Task 9 remains **INCOMPLETE** because semantic quality and the other acceptance gates remain open.
+
+### Regression correction
+
+The initial regression incorrectly required learned `西安` to lead `xian`, even though the fixture contains the legitimate complete static word `先`. Both candidates belong to the complete-exact priority tier; their existing scores can put `先` first. Production ranking is unchanged. The personal-head regression now uses `xianxian` → `西安西安` with canonical `xi an xi an`, retaining a genuinely ambiguous path whose learned expression is actually first. The existing alternate-reading test additionally asserts that quanpin `xian` retains `先` first and request pinyin `xian`, while still finding/selecting learned `西安` with canonical `xi an`. The controller's prior failing run is retained; no ranking change was made to satisfy that bad precondition. The two controller rustfmt changes are included.
+
+### Fresh commands and evidence
+
+Artifacts are retained separately in `/tmp/lingxi-task9/owner-resume/`; previous artifacts are untouched. `rust.sh` runs the following sequentially from this worktree's `core/`, each through `/tmp/lingxi-cargo-dual-wrap.sh` with the existing dual locks and 4 GiB guard:
+
+```sh
+cargo fmt --all --check
+cargo test --locked --offline -p learning --test personal_expression_candidates --test personal_expressions
+cargo test --locked --offline -p engine -p ai
+cargo clippy --locked --offline -p learning -p engine -p ai -p ffi --all-targets --all-features -- -D warnings
+cargo build --locked --offline -p ffi --release
+```
+
+All commands exited 0 (`fmt`, `learning`, `engine-ai`, `clippy`, `archive` logs and `.exit` ledgers). Learning: 21 passed, zero failed/ignored. Engine/AI: 841 passed, zero failed, one existing ignored `navigation_perf` benchmark explicitly requiring a full release run. Scoped clippy passed without warnings; this is not workspace-wide clippy. The rebuilt candidate `core/target/release/libffi.a` SHA-256 is `41795ec32a34955503b5d81c7be2323df7fdd4d2821221f18d966852032cce96` (`archive.sha256`).
+
+`swift.sh` records the exact build and test commands. From `apple/macos`, `LINGXI_FFI_ARCHIVE=<candidate>/core/target/release/libffi.a swift build --build-tests --jobs 2` exited 0 and relinked the test products. Tests then use direct Xcode `xctest` with `CFFIXED_USER_HOME=/tmp/lingxi-task9/owner-resume/synthetic-home`, production components offscreen, synthetic config/history/dictionaries and closed URLProtocol fixtures. No configured-provider/model/network run was performed.
+
+- `fixture.log/.exit`: `GeneralExpressionQualityTests/testFrozenFixtureDictionariesAndSelectedPrefixes`, 1 passed, exit 0.
+- `dedup.log/.exit`: `GeneralExpressionQualityTests/testSameTextPersonalCandidateAndAISupplementUseProductionDedup`, 1 passed, exit 0; actual L1 selection and expression persistence assertions execute.
+- `performance.log/.exit`, `performance.json`: `PersonalExpressionPerformanceTests/testFivePersonalExpressionScenarios` with `LINGXI_EXPRESSION_PERF=1` and `LINGXI_EXPRESSION_PERF_OUTPUT=<artifact-dir>/performance.json`, 1 passed in 38.372 seconds, exit 0. Every scenario observes 1,100 provider requests including 100 warmups, zero missing requests, zero lifecycle rejections, no recorded backend errors, and 1,000 accepted measured L2 deliveries. Per scenario there are 5,000 measured host-key and 1,000 first-visible-frame samples.
+- `replay.log/.exit`, `replay.jsonl`: `GeneralExpressionQualityTests/testFrozenReplay` with `LINGXI_EXPRESSION_REPLAY=1` and `LINGXI_EXPRESSION_OUTPUT=<artifact-dir>/replay.jsonl`, 1 passed in 78.826 seconds, exit 0; 3,600 records, `.missing` empty, 477 nonempty learned/reloaded rows each, including 54 long-expression reload observations.
+- `python3 core/tools/experiments/general_expression/evaluate.py <artifact-dir>/replay.jsonl --output <artifact-dir>/replay-score.json` from the repository root exited **1**, retained in `replay-score.log/.exit`. Completeness and learning roundtrip are true; L2 slot recall is 0.9875, combined visible recall 1.0. Published forbidden behavior remains 0.1 overall / 0.5 semantic subset; code-enforceable and learned/reloaded forbidden rates remain zero. The scorer's quality failure is preserved.
+
+Fresh performance P95 (milliseconds):
+
+| Scenario | Host key | Offscreen first candidates | L2 validate/apply |
+| --- | ---: | ---: | ---: |
+| Empty | 0.022584 | 1.109833 | 0.146000 |
+| 4,096 expressions | 0.022875 | 1.003333 | 0.166958 |
+| Full homophone bucket | 0.044042 | 1.428667 | 0.172250 |
+| Continuous commits | 0.046250 | 1.024917 | 0.181416 |
+| Maintenance | 0.091667 | 6.954542 | 0.465208 |
+
+All measured P95 values are below the 5/20/2 ms thresholds in this **Debug Swift + release Rust, offscreen fixture** scope. JSON retains P50/P95/P99, CPU and process-lifetime peak RSS. Per-key allocation counts remain unavailable; RSS is not an allocation count. This does not establish release Swift or foreground IMK latency. The unrelated release Swift DEBUG-only test-property compilation issue, configured-provider quality, semantic failures, broad-suite and app-only gates remain unclosed. Frozen corpus, thresholds and product prompt are unchanged. No delegates, install, push, merge, main/baseline or other-worktree mutation occurred.

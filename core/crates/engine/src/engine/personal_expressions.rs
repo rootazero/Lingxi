@@ -353,11 +353,11 @@ impl Engine {
         .find(|path| {
             path.key_end() == usize::from(entry.span)
                 && path.spelling.is_exact()
-                && path
-                    .specs
+                && path.specs.iter().map(|spec| spec.lo).eq(entry
+                    .expression
+                    .syllables
                     .iter()
-                    .map(|spec| spec.lo)
-                    .eq(entry.expression.syllables.iter().copied())
+                    .copied())
         })
         .map(|path| {
             path.bounds

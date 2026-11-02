@@ -145,3 +145,26 @@ Fresh final evidence under `/tmp/lingxi-task9/owner-fix/`:
 | Guarded Rust checks/build | `rust-verify.blocked.txt`: no cargo command executed; no fresh archive or Rust test pass |
 
 All Swift evidence above uses the pre-change archive SHA-256 `752f5e36463c048a7752c7ea287abb73c01fe901bf44b989e8e394c660f7ee7c`. Earlier red/invalid diagnostic attempts and reviews are retained, including `prior-doc-review.out`; no model-quality, release-latency, full-suite, or app-only pass is claimed. The detailed causes, exact commands, limitations and restart commands are appended to `.superpowers/sdd/2026-11-01-general-expression-learning/task-9-report.md`. No real credentials, history, network run, install, push, merge, baseline change, or other-worktree mutation occurred in this follow-up.
+
+## Guard-restored fresh-archive verification (`8f9626a` follow-up)
+
+The repaired external wrapper now completes its dual-lock cleanup while retaining the 4 GiB guard. All cargo commands below ran through it from `core/`. The controller's initial failing regression exposed a test precondition error: a legitimate static `先` can outrank learned `西安` for `xian`. Ranking is unchanged. The regression now tests an actual personal head for ambiguous `xianxian` → `xi an xi an`; the alternate-reading test also verifies that `xian` retains static `先` first while learned `西安` remains selectable with its own canonical reading. Two controller rustfmt changes are included.
+
+Fresh evidence is under `/tmp/lingxi-task9/owner-resume/`, with exact commands in `rust.sh` and `swift.sh` and retained logs/exit ledgers. The rebuilt candidate release FFI archive SHA-256 is `41795ec32a34955503b5d81c7be2323df7fdd4d2821221f18d966852032cce96`.
+
+| Check | Fresh result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| Focused learning candidate/expression binaries | 21 passed, zero failed/ignored |
+| `cargo test --locked --offline -p engine -p ai` | 841 passed, zero failed; one existing ignored release-only `navigation_perf` benchmark |
+| Scoped clippy, all targets/features, `-D warnings` | Learning/engine/AI/FFI passed, exit 0 |
+| `cargo build --locked --offline -p ffi --release` | Exit 0; fresh archive above |
+| Debug Swift build linked to fresh release Rust | Exit 0; test products relinked |
+| Dictionary/controller prefix preflight and production dedup | One test each passed, exits 0 |
+| Five-scenario performance | One test passed in 38.372 seconds; all five have 1,100 provider requests, zero missing/rejected events, 1,000 measured accepted L2 deliveries |
+| Frozen synthetic replay | One test passed in 78.826 seconds; 3,600 rows, no missing cells; 477 learned/reloaded nonempty rows each, including 54 long reload observations |
+| Replay scorer | Exit **1**; completeness/roundtrip true, slots 0.9875, combined visible 1.0; forbidden published 0.1 overall / 0.5 semantic subset, code-enforceable and learned/reloaded forbidden rates zero |
+
+The worst observed P95 across the five scenarios is 0.091667 ms for host keys, 6.954542 ms for offscreen first candidates, and 0.465208 ms for L2 validate/apply, within 5/20/2 ms in this Debug Swift + release Rust fixture scope. `performance.json` retains each scenario's P50/P95/P99, CPU and process-lifetime peak RSS; per-key allocation counts remain unavailable. Runs use an isolated synthetic Foundation home, closed local transport fixtures and offscreen production components. No model/network call, real config/history access, delegates, main/other-worktree mutation, installation, push or merge occurred. The frozen corpus, thresholds and product prompt are unchanged.
+
+The earlier unverified Rust and missing-request blockers are resolved. **Task 9 remains incomplete:** synthetic semantic quality still fails, configured-provider quality and broader/app-only acceptance remain open, and these measurements do not establish release Swift or foreground IMK latency. The unrelated DEBUG-only release Swift test-property compilation issue remains. Detailed commands, full P95 table and limits are appended to the Task 9 report.

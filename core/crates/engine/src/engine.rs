@@ -516,12 +516,14 @@ impl Engine {
                 })
             });
         // Personal expressions need their own proven boundaries, including alternate readings.
-        let personal_bounds = candidates.first().and_then(|candidate| match candidate.kind {
-            CandidateKind::PersonalExpression { token_id } => {
-                self.personal_expression_bounds(token_id)
-            }
-            _ => None,
-        });
+        let personal_bounds = candidates
+            .first()
+            .and_then(|candidate| match candidate.kind {
+                CandidateKind::PersonalExpression { token_id } => {
+                    self.personal_expression_bounds(token_id)
+                }
+                _ => None,
+            });
         let preedit = build_preedit(
             &self.composition,
             personal_bounds

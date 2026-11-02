@@ -634,13 +634,18 @@ fn expression_completion_selects_and_learns_without_a_confirmed_expression() {
     let ids = engine.register_l2_candidates(&[candidate], &stamp).unwrap();
     engine.publish_l2_candidates(&stamp, &ids).unwrap();
 
-    let frame = engine.select_l2_candidate_with_learning(ids[0], true).unwrap();
+    let frame = engine
+        .select_l2_candidate_with_learning(ids[0], true)
+        .unwrap();
     assert_eq!(frame.commit.as_deref(), Some(text));
     assert_eq!(
         frame.confirmed_expression, None,
         "a 17-character completion never becomes a confirmed expression"
     );
-    assert!(engine.ai_commits.entries.is_empty(), "token is consumed once");
+    assert!(
+        engine.ai_commits.entries.is_empty(),
+        "token is consumed once"
+    );
 }
 
 #[test]

@@ -3699,9 +3699,7 @@ fn completion_result(
     let inner = host.inner();
     let mut claim = format::ai_contract::L2CandidateClaim {
         text: COMPLETION_TEXT.into(),
-        typed_syllables: ["chuang", "qian", "ming", "yue"]
-            .map(String::from)
-            .to_vec(),
+        typed_syllables: ["chuang", "qian", "ming", "yue"].map(String::from).to_vec(),
         normalized_syllables: ["chuang", "qian", "ming", "yue", "guang"]
             .map(String::from)
             .to_vec(),
@@ -3713,7 +3711,10 @@ fn completion_result(
     };
     claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
     let registration = stamp.registration_stamp();
-    let proof = inner.engine.prove_l2_candidate(&claim, &registration).unwrap();
+    let proof = inner
+        .engine
+        .prove_l2_candidate(&claim, &registration)
+        .unwrap();
     let candidate =
         format::ValidatedL2Candidate::from_local_proof(claim, &registration, &proof).unwrap();
     L2Result {
@@ -3744,7 +3745,11 @@ fn expression_completion_target_is_never_a_pending_promotion() {
     let pinyin = host.inner().engine.display_pinyin();
     let claim = promote_claim(&stamp, l1_target, &pinyin, &source);
     arm_promotion(&host, &source, l1_target);
-    assert_eq!(host.deliver(&completion_result(&host, &stamp, Some(claim))).0, LxStatus::Ok);
+    assert_eq!(
+        host.deliver(&completion_result(&host, &stamp, Some(claim)))
+            .0,
+        LxStatus::Ok
+    );
     assert!(
         host.inner().l2_pending_promotion.is_some(),
         "control: a plain L1 target still stages a promotion"
@@ -3756,7 +3761,11 @@ fn expression_completion_target_is_never_a_pending_promotion() {
     let pinyin = host.inner().engine.display_pinyin();
     let claim = promote_claim(&stamp, completion_target, &pinyin, &source);
     arm_promotion(&host, &source, completion_target);
-    assert_eq!(host.deliver(&completion_result(&host, &stamp, Some(claim))).0, LxStatus::Ok);
+    assert_eq!(
+        host.deliver(&completion_result(&host, &stamp, Some(claim)))
+            .0,
+        LxStatus::Ok
+    );
     let inner = host.inner();
     assert!(
         inner.l2_pending_promotion.is_none(),
@@ -3771,4 +3780,3 @@ fn expression_completion_target_is_never_a_pending_promotion() {
         "no slot is promoted"
     );
 }
-

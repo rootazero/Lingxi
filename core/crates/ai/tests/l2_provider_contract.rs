@@ -946,12 +946,9 @@ fn a_same_text_non_completion_keeps_the_slot_from_a_completion() {
     };
 
     let revalidated = result
-        .revalidate_locally(
-            &request,
-            None,
-            Some(continuation_claim),
-            |claim, stamp| Some(ranking_proof(claim, stamp)),
-        )
+        .revalidate_locally(&request, None, Some(continuation_claim), |claim, stamp| {
+            Some(ranking_proof(claim, stamp))
+        })
         .unwrap();
 
     assert_eq!(

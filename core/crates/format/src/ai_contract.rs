@@ -252,7 +252,10 @@ impl ValidatedL2Candidate {
 impl L2CandidateClaim {
     /// Structural validation is not a reading proof. Engine independently re-proves it.
     pub fn validate(&self) -> Result<(), ContractError> {
-        let sentence = self.proof_kind == ProofKind::ContextSentence;
+        let sentence = matches!(
+            self.proof_kind,
+            ProofKind::ContextSentence | ProofKind::ExpressionCompletion
+        );
         clean_text(
             &self.text,
             if sentence {
@@ -308,8 +311,16 @@ impl L2CandidateClaim {
                     return Err(ContractError::Proof);
                 }
             }
-            // Implemented by the following task; fail closed until then.
-            ProofKind::ExpressionCompletion => return Err(ContractError::Proof),
+            ProofKind::ExpressionCompletion => {
+                if typed_count < 4
+                    || continuation_count == 0
+                    || typed_count + continuation_count != base_count
+                    || self.normalized_syllables[..typed_count] != self.typed_syllables
+                    || self.normalized_syllables[typed_count..] != self.continuation_syllables
+                {
+                    return Err(ContractError::Proof);
+                }
+            }
             ProofKind::DeterministicNormalized => {
                 // Not implemented; fail closed
                 return Err(ContractError::Proof);

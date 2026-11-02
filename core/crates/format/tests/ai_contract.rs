@@ -215,3 +215,79 @@ fn fingerprints_distinguish_key_domains_but_do_not_claim_authentication() {
 fn expression_completion_proof_kind_exists() {
     let _kind = ProofKind::ExpressionCompletion;
 }
+
+fn expression_completion_claim() -> L2CandidateClaim {
+    L2CandidateClaim {
+        text: "千里之行始于足下".into(),
+        typed_syllables: vec!["qian".into(), "li".into(), "zhi".into(), "xing".into()],
+        normalized_syllables: vec![
+            "qian".into(),
+            "li".into(),
+            "zhi".into(),
+            "xing".into(),
+            "shi".into(),
+            "yu".into(),
+            "zu".into(),
+            "xia".into(),
+        ],
+        continuation_syllables: vec!["shi".into(), "yu".into(), "zu".into(), "xia".into()],
+        key_span: ByteSpan { start: 0, end: 100 },
+        proof_digest: [1; 32],
+        proof_kind: ProofKind::ExpressionCompletion,
+        source: CandidateSource::L2Candidate,
+    }
+}
+
+#[test]
+fn expression_completion_validates_with_sentence_caps() {
+    assert!(expression_completion_claim().validate().is_ok());
+
+    let text = "千里之行始于足下不积跬步无以至千里";
+    let syllables = [
+        "qian", "li", "zhi", "xing", "shi", "yu", "zu", "xia", "bu", "ji", "kui", "bu", "wu",
+        "yi", "zhi", "qian", "li",
+    ];
+    let mut long = expression_completion_claim();
+    long.text = text.into();
+    long.typed_syllables = syllables[..4].iter().map(|s| s.to_string()).collect();
+    long.normalized_syllables = syllables.iter().map(|s| s.to_string()).collect();
+    long.continuation_syllables = syllables[4..].iter().map(|s| s.to_string()).collect();
+    assert!(long.validate().is_ok(), "17 Han characters must use sentence caps");
+}
+
+#[test]
+fn expression_completion_rejects_mismatched_prefix_or_suffix() {
+    let mut short_typed = expression_completion_claim();
+    short_typed.typed_syllables.truncate(3);
+    short_typed.normalized_syllables.truncate(7);
+    short_typed.continuation_syllables = short_typed.normalized_syllables[3..].to_vec();
+    short_typed.text = "千里之行始于足".into();
+    assert!(short_typed.validate().is_err(), "typed syllables < 4");
+
+    let mut empty_continuation = expression_completion_claim();
+    empty_continuation.typed_syllables = empty_continuation.normalized_syllables.clone();
+    empty_continuation.continuation_syllables.clear();
+    assert!(empty_continuation.validate().is_err(), "empty continuation");
+
+    let mut mismatched_prefix = expression_completion_claim();
+    mismatched_prefix.typed_syllables[3] = "hang".into();
+    assert!(mismatched_prefix.validate().is_err(), "typed/normalized prefix mismatch");
+
+    let mut mismatched_suffix = expression_completion_claim();
+    mismatched_suffix.continuation_syllables[0] = "si".into();
+    assert!(mismatched_suffix.validate().is_err(), "continuation/normalized suffix mismatch");
+}
+
+#[test]
+fn expression_completion_rejects_non_han_and_oversized_text() {
+    let mut non_han = expression_completion_claim();
+    non_han.text = "千里之行始于足下abc".into();
+    assert!(non_han.validate().is_err());
+
+    let mut oversized = expression_completion_claim();
+    oversized.text = "千".repeat(65);
+    oversized.normalized_syllables = vec!["qian".into(); 65];
+    oversized.typed_syllables = vec!["qian".into(); 4];
+    oversized.continuation_syllables = vec!["qian".into(); 61];
+    assert!(oversized.validate().is_err(), "sentence cap is 64 characters");
+}

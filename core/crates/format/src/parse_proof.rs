@@ -40,7 +40,11 @@ impl ParseProof {
             || self.syllable_path.is_empty()
             || self.syllable_path.len()
                 > if self.candidate_readings.first().is_some_and(|reading| {
-                    reading.proof_kind == crate::ai_contract::ProofKind::ContextSentence
+                    matches!(
+                        reading.proof_kind,
+                        crate::ai_contract::ProofKind::ContextSentence
+                            | crate::ai_contract::ProofKind::ExpressionCompletion
+                    )
                 }) {
                     SENTENCE_MAX_SYLLABLES
                 } else {

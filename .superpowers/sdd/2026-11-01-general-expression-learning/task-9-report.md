@@ -1,6 +1,6 @@
 # Task 9 — final verification record
 
-Updated 2026-11-02. Runtime/model gates pass; final app-only build, whole-branch review and conditional local merge remain pending.
+Updated 2026-11-02. Runtime/model gates pass; final clean app-only and shell/corpus gates also pass. Final whole-branch review and conditional local merge remain pending.
 
 The authoritative current report is `docs/research/2026-11-01-general-expression-validation.md`. It replaces obsolete appended status narratives without deleting the historical artifacts under `/tmp/lingxi-task9`. The frozen baseline remains `32b5932`; integrated runtime `792f08a` includes current local main `ed2b42f`, bounded learning, receipt memory, codec repair, generic meaning prompt and Opus rare-proof optimization.
 
@@ -24,12 +24,12 @@ The authoritative current report is `docs/research/2026-11-01-general-expression
 - Task 8 `task-8-review.md`: corrected original result 63 passes + 2 fixture-dependent skips, both later exercised with the seed. Pre-marker failures preserve state; post-marker statistics recovery remains compatible; explicit personal clear is atomic and ephemeral cleanup is success-only. cbindgen emits 73 expected exclusions (71 non-public, 2 without `no_mangle`), not compiler warnings.
 - Same-text personal/L2 dedup, Local request identity/follow-up transitions, and independent voice/keyboard routes are covered by the integrated suites.
 - Both Swift monotonic adapters use `DispatchTime.now().uptimeNanoseconds / 1_000_000`.
-- Old missing Unicode-resource blocker is resolved by pinned official source cache recovery. App/shell passed on `e888b3a`; final clean-document-commit repetition is next. No installed app, main worktree or remote was changed during isolated validation.
+- Old missing Unicode-resource blocker is resolved by pinned official source cache recovery. Final clean app-only build exited 0 with bundle identity, symbols and resource manifest verification; final shell gate ran 27 tests with 0 failures; corpus tests ran 118 tests and policy ran 10 checks. No installed app, main worktree or remote was changed during isolated validation.
 - Deferred minor items remain visible for final triage: partial personal-head preedit coverage, selected-prefix Xiaohe preflight, context indexing, diagnostic/sidecar scope, synthetic-home symlink hardening and allocation thread attribution. Prior scoped reviews do not substitute for whole-branch acceptance.
 
 ## Pending final steps
 
-1. Commit the consolidated reports and repeat final clean app-only build/signature/manifest and shell/corpus gates.
+1. Run the independent whole-branch review against the consolidated current tree.
 2. Independent whole-branch review relative to integrated main; resolve material findings before merge.
 3. Merge locally only under the user's existing conditional authorization. Installation/push are outside this delivery.
 

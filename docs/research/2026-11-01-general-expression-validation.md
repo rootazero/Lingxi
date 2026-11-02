@@ -1,6 +1,6 @@
 # General expression learning — final validation
 
-Date: 2026-11-02. **Runtime/model validation passed; final build and independent whole-branch review pending.**
+Date: 2026-11-02. **Runtime/model validation passed; final whole-branch review and conditional local merge pending.**
 
 The implementation follows the approved generalized-expression design. It improves complete-expression decoding, learns explicitly selected canonical expressions for offline recall, and keeps bounded receipt-verified short-term spans. Neither reported phrase is hard-coded in product code. Unselected AI proposals are never learned.
 
@@ -90,10 +90,10 @@ All results below use integrated runtime `792f08a` unless explicitly qualified.
 | Full Swift suite | **1,504 XCTest passed, 16 opt-in/native/render/performance skips, zero failures; 380 Swift Testing passed** |
 | Separate replay, performance and actual-provider controls | Exit 0; opt-in tests run separately with isolated homes |
 | Corpus tools | Prior unchanged-tools check: 118 pytest passed and policy 10 checks passed; final repetition recorded below |
-| App-only signature/manifest/resources | Prior `e888b3a` check passed; current clean-doc-commit build pending |
-| Isolated build/install shell gates | Prior check passed; final repetition pending; no installed input method was replaced |
+| App-only signature/manifest/resources | Final clean run exit 0; bundle identity, symbols and resource manifest verified; no installation |
+| Isolated build/install shell gates | Final clean run: 27 tests, 0 failures; no actual install |
 
-Rust logs/status: `/tmp/lingxi-task9/integrated-final-gates/`; Swift logs/archive/source/summary: `/tmp/lingxi-task9/integrated-final-swift/`. All Cargo runs use the dual-lock and 4-GiB guard from `core`. The recovered official Unicode inputs match pinned SHA256 values; the old emoji-resource environment blocker is resolved.
+Rust logs/status: `/tmp/lingxi-task9/integrated-final-gates/`; Swift logs/archive/source/summary: `/tmp/lingxi-task9/integrated-final-swift/`; final clean build and release logs: `/tmp/lingxi-task9/final-clean-build/`. All Cargo runs use the dual-lock and 4-GiB guard from `core`. The recovered official Unicode inputs match pinned SHA256 values; the old emoji-resource environment blocker is resolved.
 
 Full-suite skips are deliberate opt-ins for model/native/live/render/performance tests. Frozen provider quality, ordinary L1 controls, reported probes, replay and five-scenario performance were executed separately. Live installed voice models, foreground IMK and interactive mouse/AX behavior are not claimed.
 

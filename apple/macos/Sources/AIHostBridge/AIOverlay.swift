@@ -63,9 +63,9 @@ extension AIL2WireCodec {
         var result = try AIL2WireReader(body, kind: AIL2WireTag.resultDelivery)
         let stamp = try result.stamp()
         let candidates = try result.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 64) { r in
-            // Rust writes candidate text and syllable lists at the SENTENCE tier
-            // for every kind; per-kind limits are enforced by the Rust validator
-            // before publication, so the reader only enforces the wire bound.
+            // Rust writes candidate text and syllable lists at the SENTENCE wire
+            // tier for every kind. Per-kind semantic limits are re-checked below in
+            // `validateCandidate`, mirroring Rust's `sentence` flag.
             let text = try r.string(cap: AIL2WireResultLimit.sentenceTextBytes)
             // 候选布局与 provider result 编码器一致：typed / normalized /
             // continuation 三个音节列表，随后才是占位 span/proof/kind/source。
@@ -157,27 +157,38 @@ extension AIL2WireCodec {
     }
 
     /// 读取期按 proof kind 复核：wire 上限统一是 SENTENCE tier（Rust 对每种
-    /// kind 都按该 tier 写入），但历史 kind 的**语义**上限保持不变。
+    /// kind 都按该 tier 写入）。与 Rust `L2CandidateClaim::validate` 的 `sentence`
+    /// 标志一致，`ContextSentence` 与 `ExpressionCompletion` 使用句子级上限，
+    /// 其余历史 kind 的**语义**上限保持不变。
     private static func validateCandidate(text: String, typed: [String], normalized: [String],
                                           continuation: [String], kind: AIL2ProofKind) throws {
-        guard text.utf8.count <= AIL2WireResultLimit.sentenceTextBytes,
-              text.unicodeScalars.count <= AIL2WireResultLimit.sentenceTextScalars,
-              typed.count <= AIL2WireResultLimit.sentenceMaxSyllables,
-              normalized.count <= AIL2WireResultLimit.sentenceMaxSyllables,
-              continuation.count <= AIL2WireResultLimit.sentenceMaxSyllables else {
+        let sentenceTier = kind == .contextSentence || kind == .expressionCompletion
+        let textBytes = sentenceTier
+            ? AIL2WireResultLimit.sentenceTextBytes : AIL2WireResultLimit.textBytes
+        let textScalars = sentenceTier
+            ? AIL2WireResultLimit.sentenceTextScalars : AIL2WireResultLimit.textScalars
+        let maxSyllables = sentenceTier ? AIL2WireResultLimit.sentenceMaxSyllables : 16
+        guard text.utf8.count <= textBytes,
+              text.unicodeScalars.count <= textScalars,
+              typed.count <= maxSyllables,
+              normalized.count <= maxSyllables,
+              continuation.count <= maxSyllables else {
             throw AIL2WireError.field
         }
         if kind == .expressionCompletion {
             // 补全：>= 4 个已输入音节、>= 1 个续写音节，逐音节以已输入部分开头，
-            // 且每个音节对应一个汉字。
+            // 续写部分等于 normalized 的后缀，且每个音节对应一个汉字。
             guard typed.count >= 4, !continuation.isEmpty,
                   normalized.count == typed.count + continuation.count,
                   Array(normalized.prefix(typed.count)) == typed,
+                  Array(normalized.suffix(continuation.count)) == continuation,
                   text.unicodeScalars.count == normalized.count else {
                 throw AIL2WireError.field
             }
             return
         }
+        // `contextSentence` already passed the sentence-tier caps above.
+        guard !sentenceTier else { return }
         // 历史 kind 维持原上限（64 字节 / 16 字符 / 16 音节）。
         guard text.utf8.count <= AIL2WireResultLimit.textBytes,
               text.unicodeScalars.count <= AIL2WireResultLimit.textScalars,

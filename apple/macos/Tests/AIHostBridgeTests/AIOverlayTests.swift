@@ -318,6 +318,23 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertEqual(overlay, try AIL2WireCodec.decodeOverlay(data))
     }
 
+    /// I4: Rust's `sentence` flag covers `ContextSentence`, so a 17-character
+    /// context sentence must survive the overlay reader instead of failing the batch.
+    func testOverlayAcceptsContextSentenceAtSentenceTier() throws {
+        let text = "一二三四五六七八九十一二三四五六七"
+        XCTAssertEqual(text.unicodeScalars.count, 17)
+        let typed = Array(repeating: "yi", count: 16)
+        let continuation = ["yi"]
+        let data = try payload(proofKind: 4, text: text, typed: typed,
+                               normalized: typed + continuation, continuation: continuation)
+        let overlay = try AIL2WireCodec.decodeOverlay(data)
+        let candidate = try XCTUnwrap(overlay.candidates.first)
+        XCTAssertEqual(candidate.proof_kind, .contextSentence)
+        XCTAssertEqual(candidate.text, text)
+        XCTAssertEqual(candidate.typed_syllables, typed)
+        XCTAssertEqual(candidate.continuation_syllables, continuation)
+    }
+
     /// The overlay reader itself must accept the SENTENCE candidate tier that Rust
     /// now writes for every proof kind (17 syllables exceed the historical 16).
     func testOverlayAcceptsCompletionBeyondTheHistoricalWordTier() throws {
@@ -405,6 +422,17 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(
             proofKind: 5, text: "床前明月", typed: ["chuang", "qian", "ming", "yue"],
             normalized: ["chuang", "qian", "ming", "yue"], continuation: []))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    /// M3：续写音节必须等于 normalized 的后缀（镜像 Rust 的 ExpressionCompletion 校验）。
+    func testOverlayRejectsCompletionWhoseContinuationIsNotTheNormalizedSuffix() throws {
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(
+            proofKind: 5, text: "床前明月光",
+            typed: ["chuang", "qian", "ming", "yue"],
+            normalized: ["chuang", "qian", "ming", "yue", "guang"],
+            continuation: ["yue"]))) {
             XCTAssertEqual($0 as? AIL2WireError, .field)
         }
     }

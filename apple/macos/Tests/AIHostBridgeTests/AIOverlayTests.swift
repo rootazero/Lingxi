@@ -28,17 +28,39 @@ final class AIL2OverlayTests: XCTestCase {
                          proofKind: UInt32 = 0,
                          span: AIL2ByteSpan = .init(start: 0, end: 0),
                          proof: [UInt8] = [UInt8](repeating: 0, count: 32),
-                         token: UInt64 = 41) throws -> Data {
-        let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
+                         token: UInt64 = 41,
+                         text: String = "浩",
+                         typed: [String] = ["hao"],
+                         normalized: [String] = ["hao"],
+                         continuation: [String] = []) throws -> Data {
+        let stamp = productionStamp(associationMode: associationMode)
+        let nested = try resultBody(stamp: stamp, publishAssociation: publishAssociation,
+                                    candidateSource: candidateSource, proofKind: proofKind,
+                                    span: span, proof: proof, text: text, typed: typed,
+                                    normalized: normalized, continuation: continuation)
+        return try overlayEnvelope(nested: nested, stamp: stamp, l1Prefix: l1Prefix,
+                                   displacedL1: displacedL1,
+                                   publishAssociation: publishAssociation, token: token)
+    }
+
+    /// 生产形态 stamp（`payload` 与手工嵌套 body 共用）。
+    private func productionStamp(associationMode: AIL2AssociationMode
+                                 = .disabledWithoutContext) -> AIL2RequestStamp {
+        AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
             activation_id: 4, generation: 3, config_revision: 2, privacy_revision: 1,
             composition_revision: 3, raw_key_digest: digest, normalized_key_digest: digest,
             remaining_key_span: .init(start: 0, end: 3), selected_prefix_digest: digest,
             l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1, dictionary_epoch: 1,
             scheme: "quanpin", association_mode: associationMode,
             context_revision: 1, context_digest: digest)
-        let nested = try resultBody(stamp: stamp, publishAssociation: publishAssociation,
-                                    candidateSource: candidateSource, proofKind: proofKind,
-                                    span: span, proof: proof)
+    }
+
+    /// 把已编码的嵌套 result body 包成 kind 28 overlay 外壳。
+    private func overlayEnvelope(nested: Data, stamp: AIL2RequestStamp,
+                                 l1Prefix: [UInt32] = [0, 1, 2],
+                                 displacedL1: [UInt32] = [],
+                                 publishAssociation: Bool = false,
+                                 token: UInt64 = 41) throws -> Data {
         // kind 28 = `L2_OVERLAY_KIND`（`core/crates/ffi/src/ai_wire/l2_overlay.rs`）。
         var header = AIL2WireResultWriter()
         header.appendU32(AIL2WireTag.schema)
@@ -76,22 +98,26 @@ final class AIL2OverlayTests: XCTestCase {
                             candidateSource: UInt32 = 0,
                             proofKind: UInt32 = 0,
                             span: AIL2ByteSpan,
-                            proof: [UInt8]) throws -> Data {
+                            proof: [UInt8],
+                            text: String = "浩",
+                            typed: [String] = ["hao"],
+                            normalized: [String] = ["hao"],
+                            continuation: [String] = []) throws -> Data {
         var body = AIL2WireResultWriter()
         body.appendTopLevelPrefix()
         try body.appendStamp(stamp)
         // 单个已注册 L2 candidate：身份槽位是 host 侧占位（全 0），真实身份由
         // Rust 依 request stamp 重建，这里只验证解码路径接受占位形态。
         try body.appendCount(1)
-        try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
-        // typed / normalized 各 1 项；continuation 为空（exact 候选），
-        // 与 provider result 编码器的三个音节列表布局一致。
-        for _ in 0..<2 {
-            try body.appendCount(1)
-            try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
-            body.appendListPadding(1)
+        try body.appendString(text, cap: AIL2WireResultLimit.sentenceTextBytes)
+        // 三个音节列表与 provider result 编码器布局一致。
+        for syllables in [typed, normalized, continuation] {
+            try body.appendCount(syllables.count)
+            for syllable in syllables {
+                try body.appendString(syllable, cap: AIL2WireResultLimit.syllableBytes)
+            }
+            body.appendListPadding(syllables.count)
         }
-        try body.appendCount(0)
         body.appendByteSpan(span)
         body.appendDigest(proof)
         body.appendU32(proofKind)
@@ -278,8 +304,137 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertEqual(overlay, try AIL2WireCodec.decodeOverlay(data))
     }
 
+    func testRustGoldenExpressionCompletionOverlayPreservesFullReading() throws {
+        let (data, offset) = try decisionFixture(3)
+        let legacy = replacingNestedResult(data) { Data($0.prefix(offset)) }
+        let overlay = try AIL2WireCodec.decodeOverlay(legacy)
+        XCTAssertEqual(overlay.candidates.map(\.proof_kind), [.expressionCompletion])
+        XCTAssertEqual(overlay.candidates.first?.text, "床前明月光")
+        XCTAssertEqual(overlay.candidates.first?.typed_syllables,
+                       ["chuang", "qian", "ming", "yue"])
+        XCTAssertEqual(overlay.candidates.first?.normalized_syllables,
+                       ["chuang", "qian", "ming", "yue", "guang"])
+        XCTAssertEqual(overlay.candidates.first?.continuation_syllables, ["guang"])
+        XCTAssertEqual(overlay, try AIL2WireCodec.decodeOverlay(data))
+    }
+
+    /// The overlay reader itself must accept the SENTENCE candidate tier that Rust
+    /// now writes for every proof kind (17 syllables exceed the historical 16).
+    func testOverlayAcceptsCompletionBeyondTheHistoricalWordTier() throws {
+        let text = "一二三四五六七八九十一二三四五六七"
+        XCTAssertEqual(text.unicodeScalars.count, 17)
+        let typed = ["yi", "yi", "yi", "yi"]
+        let continuation = Array(repeating: "yi", count: 13)
+        let data = try payload(proofKind: 5, text: text, typed: typed,
+                               normalized: typed + continuation, continuation: continuation)
+        let overlay = try AIL2WireCodec.decodeOverlay(data)
+        let candidate = try XCTUnwrap(overlay.candidates.first)
+        XCTAssertEqual(candidate.proof_kind, .expressionCompletion)
+        XCTAssertEqual(candidate.text, text)
+        XCTAssertEqual(candidate.typed_syllables, typed)
+        XCTAssertEqual(candidate.continuation_syllables, continuation)
+    }
+
+    /// Tag 5 round trip: the Swift writer emits the completion proof kind with its
+    /// sentence-tier text/list caps, and the overlay reader returns every field.
+    func testExpressionCompletionRoundTripsAtTagFive() throws {
+        XCTAssertEqual(try AIL2ProofKind(wireValue: 5), .expressionCompletion)
+        XCTAssertEqual(AIL2ProofKind.expressionCompletion.rawValue, 5)
+        XCTAssertThrowsError(try AIL2ProofKind(wireValue: 6)) {
+            XCTAssertEqual($0 as? AIL2WireError, .tag)
+        }
+        let stamp = productionStamp()
+        let zeroSpan = AIL2ByteSpan(start: 0, end: 0)
+        let zeroDigest = [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes)
+        let candidate = AIL2WireResultCandidate(
+            text: "床前明月光",
+            typed_syllables: ["chuang", "qian", "ming", "yue"],
+            normalized_syllables: ["chuang", "qian", "ming", "yue", "guang"],
+            continuation_syllables: ["guang"],
+            key_span: zeroSpan, proof_digest: zeroDigest, source: .l1,
+            proof_kind: .expressionCompletion, model_confidence_bps: 9_500)
+        let body = try AIL2WireResultEncoder.encode(AIL2WireResultPayload(
+            stamp: stamp, candidates: [candidate], associations: []))
+        // `encode` 返回 body；顶层 schema+kind 前缀由调用方写入。
+        var prefix = AIL2WireResultWriter()
+        prefix.appendTopLevelPrefix()
+        let overlay = try AIL2WireCodec.decodeOverlay(
+            try overlayEnvelope(nested: Data(prefix.bytes) + body, stamp: stamp))
+        let decoded = try XCTUnwrap(overlay.candidates.first)
+        XCTAssertEqual(decoded.proof_kind, .expressionCompletion)
+        XCTAssertEqual(decoded.text, "床前明月光")
+        XCTAssertEqual(decoded.typed_syllables, ["chuang", "qian", "ming", "yue"])
+        XCTAssertEqual(decoded.normalized_syllables,
+                       ["chuang", "qian", "ming", "yue", "guang"])
+        XCTAssertEqual(decoded.continuation_syllables, ["guang"])
+        XCTAssertEqual(decoded.model_confidence_bps, 9_500)
+    }
+
+    /// Raw provider words carrying `expression_completion` must encode through the
+    /// sentence tier: 17 Han characters exceed the historical 16-scalar word tier.
+    func testRawProviderCompletionEncodesAtSentenceTier() throws {
+        let text = "一二三四五六七八九十一二三四五六七"
+        let typed = ["yi", "yi", "yi", "yi"]
+        let raw = AIL2ProviderRawResult(
+            stamp: productionStamp(),
+            words: [.init(text: text, typed_syllables: typed,
+                          normalized_syllables: typed + Array(repeating: "yi", count: 13),
+                          type: .expressionCompletion, confidence: 0.8)],
+            associations: [])
+        let body = try AIL2WireResultEncoder.encodeRaw(raw)
+        var prefix = AIL2WireResultWriter()
+        prefix.appendTopLevelPrefix()
+        let overlay = try AIL2WireCodec.decodeOverlay(
+            try overlayEnvelope(nested: Data(prefix.bytes) + body, stamp: raw.stamp))
+        let candidate = try XCTUnwrap(overlay.candidates.first)
+        XCTAssertEqual(candidate.proof_kind, .expressionCompletion)
+        XCTAssertEqual(candidate.text, text)
+        XCTAssertEqual(candidate.continuation_syllables.count, 13)
+    }
+
+    func testOverlayRejectsCompletionWithTooFewTypedSyllables() throws {
+        // 3 个已输入音节不构成 expression_completion 触发的门槛。
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(
+            proofKind: 5, text: "床前明月", typed: ["chuang", "qian", "ming"],
+            normalized: ["chuang", "qian", "ming", "yue"], continuation: ["yue"]))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    func testOverlayRejectsCompletionWithoutContinuation() throws {
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(
+            proofKind: 5, text: "床前明月", typed: ["chuang", "qian", "ming", "yue"],
+            normalized: ["chuang", "qian", "ming", "yue"], continuation: []))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    func testOverlayKeepsHistoricalTextCapForNonCompletionKinds() throws {
+        let long = String(repeating: "一", count: 17)
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(
+            proofKind: 0, text: long, typed: Array(repeating: "yi", count: 17),
+            normalized: Array(repeating: "yi", count: 17), continuation: []))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    func testEncoderRejectsCompletionBelowFourTypedSyllables() throws {
+        let candidate = AIL2WireResultCandidate(
+            text: "床前明月",
+            typed_syllables: ["chuang", "qian", "ming"],
+            normalized_syllables: ["chuang", "qian", "ming", "yue"],
+            continuation_syllables: ["yue"],
+            key_span: .init(start: 0, end: 0),
+            proof_digest: [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes),
+            source: .l1, proof_kind: .expressionCompletion, model_confidence_bps: 9_000)
+        XCTAssertThrowsError(try AIL2WireResultEncoder.encode(AIL2WireResultPayload(
+            stamp: productionStamp(), candidates: [candidate], associations: []))) {
+            XCTAssertEqual($0 as? AIL2WireResultError, .syllableCountMismatch)
+        }
+    }
+
     func testOverlayRejectsUnknownProofKindsAndNonzeroIdentityPlaceholders() throws {
-        for kind: UInt32 in [5, .max] {
+        for kind: UInt32 in [6, .max] {
             XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(proofKind: kind))) {
                 XCTAssertEqual($0 as? AIL2WireError, .tag)
             }
@@ -355,7 +510,7 @@ final class AIL2OverlayTests: XCTestCase {
         let text = try String(contentsOf: url.appendingPathComponent(
             "core/crates/ffi/tests/fixtures/l2_overlay_decisions.golden.hex"), encoding: .utf8)
         let lines = text.split(whereSeparator: \.isNewline)
-        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines.count, 4)
         let fields = lines[index].split(separator: " ")
         return (Data(try decodeHex(String(fields[1]))), try XCTUnwrap(Int(fields[0])))
     }

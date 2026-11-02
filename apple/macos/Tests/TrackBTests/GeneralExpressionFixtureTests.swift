@@ -16,7 +16,7 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         XCTAssertEqual(manifest["baseline_revision"] as? String, "32b5932bd21d8e8c3765de34cd2f7692bad288f5")
         let sources = try XCTUnwrap(manifest["prompt_sources"] as? [String: String])
         XCTAssertEqual(sources, [
-            "apple/macos/Sources/CloudAI/CloudCodec.swift": "37f45d651f5430f8e27930f0fd41ee637809bf2f6a796856f6abb05fabf99035",
+            "apple/macos/Sources/CloudAI/CloudCodec.swift": "ee3100fd4b82f7318652d89f4697ffeecdf636c5c1329d6b09db1e0977213bad",
             "apple/macos/Sources/AIProvider/AIProviderPrompt.swift": "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255"
         ])
         for (path, expected) in sources {

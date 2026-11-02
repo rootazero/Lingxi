@@ -244,15 +244,18 @@ fn expression_completion_validates_with_sentence_caps() {
 
     let text = "千里之行始于足下不积跬步无以至千里";
     let syllables = [
-        "qian", "li", "zhi", "xing", "shi", "yu", "zu", "xia", "bu", "ji", "kui", "bu", "wu",
-        "yi", "zhi", "qian", "li",
+        "qian", "li", "zhi", "xing", "shi", "yu", "zu", "xia", "bu", "ji", "kui", "bu", "wu", "yi",
+        "zhi", "qian", "li",
     ];
     let mut long = expression_completion_claim();
     long.text = text.into();
     long.typed_syllables = syllables[..4].iter().map(|s| s.to_string()).collect();
     long.normalized_syllables = syllables.iter().map(|s| s.to_string()).collect();
     long.continuation_syllables = syllables[4..].iter().map(|s| s.to_string()).collect();
-    assert!(long.validate().is_ok(), "17 Han characters must use sentence caps");
+    assert!(
+        long.validate().is_ok(),
+        "17 Han characters must use sentence caps"
+    );
 }
 
 #[test]
@@ -271,11 +274,17 @@ fn expression_completion_rejects_mismatched_prefix_or_suffix() {
 
     let mut mismatched_prefix = expression_completion_claim();
     mismatched_prefix.typed_syllables[3] = "hang".into();
-    assert!(mismatched_prefix.validate().is_err(), "typed/normalized prefix mismatch");
+    assert!(
+        mismatched_prefix.validate().is_err(),
+        "typed/normalized prefix mismatch"
+    );
 
     let mut mismatched_suffix = expression_completion_claim();
     mismatched_suffix.continuation_syllables[0] = "si".into();
-    assert!(mismatched_suffix.validate().is_err(), "continuation/normalized suffix mismatch");
+    assert!(
+        mismatched_suffix.validate().is_err(),
+        "continuation/normalized suffix mismatch"
+    );
 }
 
 #[test]
@@ -289,5 +298,8 @@ fn expression_completion_rejects_non_han_and_oversized_text() {
     oversized.normalized_syllables = vec!["qian".into(); 65];
     oversized.typed_syllables = vec!["qian".into(); 4];
     oversized.continuation_syllables = vec!["qian".into(); 61];
-    assert!(oversized.validate().is_err(), "sentence cap is 64 characters");
+    assert!(
+        oversized.validate().is_err(),
+        "sentence cap is 64 characters"
+    );
 }

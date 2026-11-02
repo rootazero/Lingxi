@@ -87,9 +87,7 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
 }
 fn claim_strings(r: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
     let count = r.count(SENTENCE_MAX_SYLLABLES, 4)?;
-    (0..count)
-        .map(|_| r.string(SYLLABLE_BYTES))
-        .collect()
+    (0..count).map(|_| r.string(SYLLABLE_BYTES)).collect()
 }
 fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
     w.string(&c.text)?;

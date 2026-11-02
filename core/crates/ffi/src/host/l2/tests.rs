@@ -3644,8 +3644,7 @@ fn expression_completion_never_becomes_a_promotion_target() {
         source: format::ai_contract::CandidateSource::L2Candidate,
     };
     completion_claim.proof_digest = completion_claim.digest_for(&stamp.registration_stamp());
-    let completion =
-        format::ValidatedL2Candidate::from_wire(completion_claim.clone()).unwrap();
+    let completion = format::ValidatedL2Candidate::from_wire(completion_claim.clone()).unwrap();
     let decision = promote_claim(&stamp, "床前明月光", "chuang qian ming yue guang", "好的");
     assert!(
         promotion_target_is_supplement_only(&completion, &decision.target),

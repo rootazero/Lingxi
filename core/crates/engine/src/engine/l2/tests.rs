@@ -561,7 +561,8 @@ fn expression_completion_accepts_all_known_character_readings() {
 
 #[test]
 fn expression_completion_rejects_character_with_no_lexicon_reading() {
-    let mut engine = expression_engine(&[("罕", "han"), ("见", "jian"), ("字", "zi"), ("了", "le")]);
+    let mut engine =
+        expression_engine(&[("罕", "han"), ("见", "jian"), ("字", "zi"), ("了", "le")]);
     let stamp = type_expression_keys(&mut engine, b"qihanjianzi");
     let claim =
         expression_completion_claim(&stamp, "㐀罕见字了", &["qi", "han", "jian", "zi"], &["le"]);

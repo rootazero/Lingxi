@@ -4,7 +4,8 @@ use ai::l2_contract::*;
 use ai::{ContextRecord, TrackBCContextSegment};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use format::ai_contract::{
-    ByteSpan, CandidateSource, CommitSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate, digest,
+    ByteSpan, CandidateSource, CommitSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate,
+    digest,
 };
 use format::constants::AI_CONTRACT_SCHEMA;
 use format::parse_proof::{ParseProof, ReadingSpan, SyllableSpan};

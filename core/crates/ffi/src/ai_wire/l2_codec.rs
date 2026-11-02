@@ -866,7 +866,10 @@ mod tests {
             ProofKind::ExpressionCompletion
         );
         assert_eq!(decoded.replacement_candidates[0].text, "一行白鹭上青天");
-        assert_eq!(decoded.replacement_candidates[0].model_confidence_bps(), 9500);
+        assert_eq!(
+            decoded.replacement_candidates[0].model_confidence_bps(),
+            9500
+        );
     }
 
     #[test]

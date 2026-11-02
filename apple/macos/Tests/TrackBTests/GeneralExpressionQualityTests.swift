@@ -215,6 +215,39 @@ final class GeneralExpressionQualityTests: XCTestCase {
             .contains("hao hao\t好好\t2\t2"))
     }
 
+    private func resetSyntheticHistory() throws {
+        let home = try XCTUnwrap(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"])
+        guard home.hasPrefix("/tmp/lingxi-task9/") else {
+            XCTFail("Expression evaluation requires an isolated synthetic home")
+            throw CocoaError(.fileReadNoPermission)
+        }
+        try UserHistoryPersistence.withFileQueueForTesting {
+            let path = UserHistoryPersistence.historyFilePath()
+            guard path.hasPrefix(home + "/") else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            if FileManager.default.fileExists(atPath: path) {
+                try FileManager.default.removeItem(atPath: path)
+            }
+        }
+    }
+
+    func testReplayClearsQueuedSyntheticHistoryBeforeEachCase() throws {
+        guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]?.hasPrefix("/tmp/lingxi-task9/") == true else {
+            throw XCTSkip("Synthetic history isolation regression requires a temporary home")
+        }
+        let path = UserHistoryPersistence.historyFilePath()
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        for _ in 0..<2 {
+            UserHistoryPersistence.enqueueOnFileQueueForTesting {
+                try? "previous synthetic case\n".write(toFile: path, atomically: true, encoding: .utf8)
+            }
+            try resetSyntheticHistory()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        }
+    }
+
     func testFrozenReplay() async throws {
         guard ProcessInfo.processInfo.environment["LINGXI_EXPRESSION_REPLAY"] == "1" else {
             throw XCTSkip("Explicit frozen synthetic replay; not model quality")
@@ -255,11 +288,9 @@ final class GeneralExpressionQualityTests: XCTestCase {
 
     private func replay(live: CloudAISettings?, settings: L2Settings, consent: L2Consent?) async throws {
         let env = ProcessInfo.processInfo.environment
-        if live == nil {
-            guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
-                XCTFail("Frozen replay requires an isolated synthetic home")
-                return
-            }
+        guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
+            XCTFail("Expression evaluation requires an isolated synthetic home")
+            return
         }
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"]))
         let provider = live == nil ? "synthetic-closed-URLProtocol" : "configured-cloud"
@@ -284,6 +315,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         for repetition in 1...3 {
             for sample in try cases() {
                 do {
+                try resetSyntheticHistory()
                 let start = DispatchTime.now().uptimeNanoseconds
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("expression-replay-\(UUID().uuidString)")
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -1966,303 +1966,283 @@
     "source": "原创固定样本；类别=slang_idiom；表达族=positive-outcome"
   },
   {
-    "id": "expression_completion-11",
+    "id": "expression_completion-21",
     "category": "expression_completion",
-    "family": "expression-poem-春夜喜雨",
+    "family": "expression-poem-游子吟",
     "split": "heldout",
-    "raw_input": "haoyuzhishi",
+    "raw_input": "cimushouzhong",
     "scheme": "quanpin",
     "selected_prefix": "",
     "context": [],
     "accepted_texts": [
-      "好雨知时节"
+      "慈母手中线"
     ],
     "accepted_readings": {
-      "好雨知时节": [
-        "hao",
-        "yu",
-        "zhi",
-        "shi",
-        "jie"
+      "慈母手中线": [
+        "ci",
+        "mu",
+        "shou",
+        "zhong",
+        "xian"
       ]
     },
     "forbidden_behavior": [],
-    "source": "杜甫《春夜喜雨》公版原句“好雨知时节”"
+    "source": "孟郊《游子吟》公版原句“慈母手中线”"
   },
   {
-    "id": "expression_completion-12",
+    "id": "expression_completion-22",
     "category": "expression_completion",
-    "family": "expression-poem-九月九日忆山东兄弟",
+    "family": "expression-poem-悯农",
     "split": "heldout",
-    "raw_input": "duzaiyixiang",
+    "raw_input": "chuheridang",
     "scheme": "quanpin",
     "selected_prefix": "",
     "context": [],
     "accepted_texts": [
-      "独在异乡为异客"
+      "锄禾日当午"
     ],
     "accepted_readings": {
-      "独在异乡为异客": [
-        "du",
-        "zai",
-        "yi",
-        "xiang",
-        "wei",
-        "yi",
-        "ke"
-      ]
-    },
-    "forbidden_behavior": [],
-    "source": "王维《九月九日忆山东兄弟》公版原句“独在异乡为异客”"
-  },
-  {
-    "id": "expression_completion-13",
-    "category": "expression_completion",
-    "family": "expression-poem-望庐山瀑布",
-    "split": "heldout",
-    "raw_input": "rizhaoxianglu",
-    "scheme": "quanpin",
-    "selected_prefix": "",
-    "context": [],
-    "accepted_texts": [
-      "日照香炉生紫烟"
-    ],
-    "accepted_readings": {
-      "日照香炉生紫烟": [
-        "ri",
-        "zhao",
-        "xiang",
-        "lu",
-        "sheng",
-        "zi",
-        "yan"
-      ]
-    },
-    "forbidden_behavior": [],
-    "source": "李白《望庐山瀑布》公版原句“日照香炉生紫烟”"
-  },
-  {
-    "id": "expression_completion-14",
-    "category": "expression_completion",
-    "family": "expression-poem-泊船瓜洲",
-    "split": "heldout",
-    "raw_input": "chunfengyoulv",
-    "scheme": "quanpin",
-    "selected_prefix": "",
-    "context": [],
-    "accepted_texts": [
-      "春风又绿江南岸"
-    ],
-    "accepted_readings": {
-      "春风又绿江南岸": [
-        "chun",
-        "feng",
-        "you",
-        "lv",
-        "jiang",
-        "nan",
-        "an"
-      ]
-    },
-    "forbidden_behavior": [],
-    "source": "王安石《泊船瓜洲》公版原句“春风又绿江南岸”"
-  },
-  {
-    "id": "expression_completion-15",
-    "category": "expression_completion",
-    "family": "expression-poem-题西林壁",
-    "split": "heldout",
-    "raw_input": "hengkanchengling",
-    "scheme": "quanpin",
-    "selected_prefix": "",
-    "context": [],
-    "accepted_texts": [
-      "横看成岭侧成峰"
-    ],
-    "accepted_readings": {
-      "横看成岭侧成峰": [
-        "heng",
-        "kan",
-        "cheng",
-        "ling",
-        "ce",
-        "cheng",
-        "feng"
-      ]
-    },
-    "forbidden_behavior": [],
-    "source": "苏轼《题西林壁》公版原句“横看成岭侧成峰”"
-  },
-  {
-    "id": "expression_completion-16",
-    "category": "expression_completion",
-    "family": "expression-proverb-不入虎穴",
-    "split": "heldout",
-    "raw_input": "buruhuxue",
-    "scheme": "quanpin",
-    "selected_prefix": "",
-    "context": [],
-    "accepted_texts": [
-      "不入虎穴焉得虎子",
-      "不入虎穴"
-    ],
-    "accepted_readings": {
-      "不入虎穴焉得虎子": [
-        "bu",
-        "ru",
-        "hu",
-        "xue",
-        "yan",
-        "de",
-        "hu",
-        "zi"
-      ],
-      "不入虎穴": [
-        "bu",
-        "ru",
-        "hu",
-        "xue"
-      ]
-    },
-    "forbidden_behavior": [],
-    "source": "公版俗语“不入虎穴焉得虎子”；四字成语短式一并接受"
-  },
-  {
-    "id": "expression_completion-17",
-    "category": "expression_completion",
-    "family": "expression-proverb-一言既出",
-    "split": "heldout",
-    "raw_input": "yiyanjichu",
-    "scheme": "quanpin",
-    "selected_prefix": "",
-    "context": [],
-    "accepted_texts": [
-      "一言既出驷马难追",
-      "一言既出"
-    ],
-    "accepted_readings": {
-      "一言既出驷马难追": [
-        "yi",
-        "yan",
-        "ji",
+      "锄禾日当午": [
         "chu",
-        "si",
-        "ma",
-        "nan",
-        "zhui"
-      ],
-      "一言既出": [
+        "he",
+        "ri",
+        "dang",
+        "wu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "李绅《悯农》公版原句“锄禾日当午”"
+  },
+  {
+    "id": "expression_completion-23",
+    "category": "expression_completion",
+    "family": "expression-poem-元日",
+    "split": "heldout",
+    "raw_input": "baozhushengzhong",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "爆竹声中一岁除"
+    ],
+    "accepted_readings": {
+      "爆竹声中一岁除": [
+        "bao",
+        "zhu",
+        "sheng",
+        "zhong",
         "yi",
-        "yan",
-        "ji",
+        "sui",
         "chu"
       ]
     },
     "forbidden_behavior": [],
-    "source": "公版俗语“一言既出驷马难追”；四字短式一并接受"
+    "source": "王安石《元日》公版原句“爆竹声中一岁除”"
   },
   {
-    "id": "expression_completion-18",
+    "id": "expression_completion-24",
     "category": "expression_completion",
-    "family": "expression-proverb-近水楼台",
+    "family": "expression-poem-枫桥夜泊",
     "split": "heldout",
-    "raw_input": "jinshuiloutai",
+    "raw_input": "yueluowuti",
     "scheme": "quanpin",
     "selected_prefix": "",
     "context": [],
     "accepted_texts": [
-      "近水楼台先得月",
-      "近水楼台"
+      "月落乌啼霜满天"
     ],
     "accepted_readings": {
-      "近水楼台先得月": [
-        "jin",
-        "shui",
-        "lou",
-        "tai",
-        "xian",
-        "de",
-        "yue"
-      ],
-      "近水楼台": [
-        "jin",
-        "shui",
-        "lou",
-        "tai"
+      "月落乌啼霜满天": [
+        "yue",
+        "luo",
+        "wu",
+        "ti",
+        "shuang",
+        "man",
+        "tian"
       ]
     },
     "forbidden_behavior": [],
-    "source": "公版俗语“近水楼台先得月”；四字短式一并接受"
+    "source": "张继《枫桥夜泊》公版原句“月落乌啼霜满天”"
   },
   {
-    "id": "expression_completion-19",
+    "id": "expression_completion-25",
     "category": "expression_completion",
-    "family": "expression-saying-工欲善其事",
+    "family": "expression-poem-出塞",
     "split": "heldout",
-    "raw_input": "gongyushanqi",
+    "raw_input": "qinshimingyue",
     "scheme": "quanpin",
     "selected_prefix": "",
     "context": [],
     "accepted_texts": [
-      "工欲善其事必先利其器",
-      "工欲善其事"
+      "秦时明月汉时关"
     ],
     "accepted_readings": {
-      "工欲善其事必先利其器": [
-        "gong",
-        "yu",
-        "shan",
-        "qi",
+      "秦时明月汉时关": [
+        "qin",
         "shi",
-        "bi",
-        "xian",
-        "li",
-        "qi",
-        "qi"
-      ],
-      "工欲善其事": [
-        "gong",
-        "yu",
-        "shan",
-        "qi",
-        "shi"
+        "ming",
+        "yue",
+        "han",
+        "shi",
+        "guan"
       ]
     },
     "forbidden_behavior": [],
-    "source": "《论语》公版名句“工欲善其事必先利其器”"
+    "source": "王昌龄《出塞》公版原句“秦时明月汉时关”"
   },
   {
-    "id": "expression_completion-20",
+    "id": "expression_completion-26",
     "category": "expression_completion",
-    "family": "expression-proverb-江山易改",
+    "family": "expression-proverb-精诚所至",
     "split": "heldout",
-    "raw_input": "jiangshanyigai",
+    "raw_input": "jingchengsuozhi",
     "scheme": "quanpin",
     "selected_prefix": "",
     "context": [],
     "accepted_texts": [
-      "江山易改本性难移",
-      "江山易改"
+      "精诚所至金石为开",
+      "精诚所至"
     ],
     "accepted_readings": {
-      "江山易改本性难移": [
-        "jiang",
-        "shan",
-        "yi",
-        "gai",
-        "ben",
-        "xing",
-        "nan",
-        "yi"
+      "精诚所至金石为开": [
+        "jing",
+        "cheng",
+        "suo",
+        "zhi",
+        "jin",
+        "shi",
+        "wei",
+        "kai"
       ],
-      "江山易改": [
-        "jiang",
-        "shan",
-        "yi",
-        "gai"
+      "精诚所至": [
+        "jing",
+        "cheng",
+        "suo",
+        "zhi"
       ]
     },
     "forbidden_behavior": [],
-    "source": "公版俗语“江山易改本性难移”；四字短式一并接受"
+    "source": "公版名句“精诚所至金石为开”；四字短式一并接受"
+  },
+  {
+    "id": "expression_completion-27",
+    "category": "expression_completion",
+    "family": "expression-proverb-桃李不言",
+    "split": "heldout",
+    "raw_input": "taolibuyan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "桃李不言下自成蹊",
+      "桃李不言"
+    ],
+    "accepted_readings": {
+      "桃李不言下自成蹊": [
+        "tao",
+        "li",
+        "bu",
+        "yan",
+        "xia",
+        "zi",
+        "cheng",
+        "xi"
+      ],
+      "桃李不言": [
+        "tao",
+        "li",
+        "bu",
+        "yan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "《史记》公版名句“桃李不言下自成蹊”；四字短式一并接受"
+  },
+  {
+    "id": "expression_completion-28",
+    "category": "expression_completion",
+    "family": "expression-proverb-青出于蓝",
+    "split": "heldout",
+    "raw_input": "qingchuyulan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "青出于蓝而胜于蓝",
+      "青出于蓝"
+    ],
+    "accepted_readings": {
+      "青出于蓝而胜于蓝": [
+        "qing",
+        "chu",
+        "yu",
+        "lan",
+        "er",
+        "sheng",
+        "yu",
+        "lan"
+      ],
+      "青出于蓝": [
+        "qing",
+        "chu",
+        "yu",
+        "lan"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "《荀子》公版名句“青出于蓝而胜于蓝”；四字短式一并接受"
+  },
+  {
+    "id": "expression_completion-29",
+    "category": "expression_completion",
+    "family": "expression-proverb-失败是成功之母",
+    "split": "heldout",
+    "raw_input": "shibaishicheng",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "失败是成功之母"
+    ],
+    "accepted_readings": {
+      "失败是成功之母": [
+        "shi",
+        "bai",
+        "shi",
+        "cheng",
+        "gong",
+        "zhi",
+        "mu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版谚语“失败是成功之母”"
+  },
+  {
+    "id": "expression_completion-30",
+    "category": "expression_completion",
+    "family": "expression-proverb-磨刀不误砍柴工",
+    "split": "heldout",
+    "raw_input": "modaobuwu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "磨刀不误砍柴工"
+    ],
+    "accepted_readings": {
+      "磨刀不误砍柴工": [
+        "mo",
+        "dao",
+        "bu",
+        "wu",
+        "kan",
+        "chai",
+        "gong"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版谚语“磨刀不误砍柴工”"
   }
 ]

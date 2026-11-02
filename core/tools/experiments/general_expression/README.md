@@ -4,6 +4,10 @@ Current operational guidance: [AI recognition and performance validation playboo
 
 This public, synthetic corpus is independent of prompt authorship and contains no user learning, history, configuration, or credentials. The evaluator runs offline. Do not inject fixture answers into production prompts.
 
+## Revision 4 freeze
+
+Revision 4 replaces heldout `expression_completion-11..20` — whose per-case model results were inspected during prompt v3.4 tuning, so they no longer count as held-out evidence — with fresh unseen `expression_completion-21..30`, frozen before any model run on them. `manifest.json` records `supersedes_git_revision` `4438fc4dffbf9ceb3c8afee3fcd7f6956794b7e3` and the revision-3 file hashes. Counts, categories, the 226-case / 4,068-observation matrix, and the prompt hashes are unchanged.
+
 ## Revision 3 freeze
 
 Revision 3 adds the `expression_completion` category and was frozen before any revision-3 model run. `manifest.json` records the superseded revision (`fbd400e433206458c07af43a07d73fab32f0d611`) and the previous file hashes. The model-quality baseline source identity remains `32b5932bd21d8e8c3765de34cd2f7692bad288f5`; `prompt_sources` and `prompt_sha256` now describe the complete revision-3 prompt files (`CloudCodec.swift`, v3.3) and must be recomputed if that source changes.

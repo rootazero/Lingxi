@@ -42,7 +42,7 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         let hashes = try XCTUnwrap(manifest["files"] as? [String: String])
         XCTAssertEqual(hashes, [
             "dev.json": "78ab7d97d650cca93ab375fe6917fb359b35ae85992e87186e3628d309040fa0",
-            "heldout.json": "5ea8c3c383f4b692a447cdadb262ce7b1dc0e8f02dbd60e8a592efc6aab10d53",
+            "heldout.json": "6e4a1226692a661a4ce450f75b4d0a3632822c139053dba24f830d6de80c364d",
             "negative.json": "2e2aeb1d830fa43f1f980d9a61ad799cacbbb7f3e8dd6f1638f23becc7f279e4"
         ])
         var cases: [[String: Any]] = []
@@ -72,7 +72,7 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(expected["case_ids"] as? [String])), Set(cases.compactMap { $0["id"] as? String }))
         XCTAssertEqual(expected["stages"] as? [String], manifest["stages"] as? [String])
         XCTAssertEqual(expected["repetitions"] as? [Int], [1, 2, 3])
-        XCTAssertEqual((manifest["corpus_revision"] as? [String: Any])?["version"] as? Int, 3)
+        XCTAssertEqual((manifest["corpus_revision"] as? [String: Any])?["version"] as? Int, 4)
         XCTAssertEqual(positive.filter { ($0["category"] as? String) == "expression_completion" }.count, 20)
         XCTAssertTrue(negative.contains { item in
             ((item["forbidden_behavior"] as? [String: Any])?["dimension"] as? String) == "fabricated_completion"

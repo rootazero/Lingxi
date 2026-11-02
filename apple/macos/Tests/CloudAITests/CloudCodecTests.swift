@@ -102,6 +102,7 @@ import Testing
 
     private static func request(normalizedPinyin: String = "ni",
                                 context: AIL2ContextRecord? = nil,
+                                selectedPrefix: String = "",
                                 timingEligible: Bool = false) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
@@ -116,7 +117,7 @@ import Testing
             context_digest: digest)
         let payload = AIL2ProviderRequest(
             schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
-            selected_prefix: "", remaining_key_digest: digest,
+            selected_prefix: selectedPrefix, remaining_key_digest: digest,
             association_mode: stamp.association_mode, context: context, l1_preview: [],
             timing_eligible: timingEligible)
         return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
@@ -178,6 +179,14 @@ import Testing
         #expect(prompt.contains("never into the following line"))
         #expect(prompt.contains("except expression_completion, which may use up to 64 Han characters"))
         #expect(prompt.contains("expression_completion is the only other exception"))
+        // I1：timing_eligible=false 只限制 bounded continuation，不得连带屏蔽补全。
+        #expect(prompt.contains("return exact/correction words and expression_completion only"))
+        // I2：输入本身是完整表达时仍作为 exact 返回，补全只是附加项。
+        #expect(prompt.contains("an expression_completion is additional, never a replacement"))
+        // M1：措辞不得鼓励在普通输入上补全，且“不确定”指省略补全条目。
+        #expect(prompt.contains("Only when the input is unambiguously the opening of"))
+        #expect(prompt.contains("omit the expression_completion entry when unsure"))
+        #expect(prompt.contains("keeps the characters for the typed syllables unchanged"))
         // 只给结构示意，不泄露具体答案。
         #expect(prompt.contains("complete expression"))
         #expect(!prompt.contains("千里之行"))
@@ -235,6 +244,59 @@ import Testing
         #expect(word.text == text)
         #expect(word.syllables.count == 17)
         #expect(word.typed_syllables == ["yi", "yi", "yi", "yi"])
+    }
+
+    /// I3：一个格式错误的补全不得拖垮整个响应；合法 exact 必须保留并可编码。
+    @Test func keepsExactWordsWhenAnExpressionCompletionIsMalformed() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"千里之行","pinyin":"qian li zhi xing","type":"exact","confidence":0.9},{"text":"千里之行始于足下","pinyin":"qian li zhi xing shi yu zu xia!","type":"expression_completion","confidence":0.8}]}"#)
+        let request = Self.request(normalizedPinyin: "qian li zhi xing")
+        let decoded = try CloudL2Codec.decodeL2(body, request: request)
+        #expect(decoded.words.map { $0.text } == ["千里之行"])
+        #expect(decoded.wordDiagnostics.responseCount == 2)
+        #expect(decoded.wordDiagnostics.acceptedCount == 1)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
+        // 幸存的 exact 仍能穿过结果编码器（非规范音节不得溢出到整批失败）。
+        let raw = AIL2ProviderRawResult(
+            stamp: request.stamp,
+            words: decoded.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
+            associations: [])
+        _ = try AIL2WireResultEncoder.encodeRaw(raw)
+    }
+
+    /// I3 的文本侧：补全文本必须是纯汉字，否则只拒该词。
+    @Test func rejectsNonHanExpressionCompletionWithoutDroppingOtherWords() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月","pinyin":"chuang qian ming yue","type":"exact"},{"text":"床前明月A","pinyin":"chuang qian ming yue guang","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming yue"))
+        #expect(decoded.words.map { $0.text } == ["床前明月"])
+        #expect(decoded.wordDiagnostics.rejectionCounts[.textSyllableCountMismatch] == 1)
+    }
+
+    /// M2：超出补全层字节上限的词只拒该词，其他候选不受影响。
+    @Test func rejectsOversizeExpressionCompletionWithoutFailingTheResponse() throws {
+        let typed = ["chuang", "qian", "ming", "yue"]
+        let continuation = Array(repeating: "zhuàng", count: 60)
+        let pinyin = (typed + continuation).joined(separator: " ")
+        #expect(pinyin.utf8.count > 447)
+        let text = "床前明月" + String(repeating: "一", count: 60)
+        #expect(text.unicodeScalars.count == 64)
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月","pinyin":"chuang qian ming yue","type":"exact"},{"text":"\#(text)","pinyin":"\#(pinyin)","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming yue"))
+        #expect(decoded.words.map { $0.text } == ["床前明月"])
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
+    }
+
+    /// M5：非空 selected_prefix 不参与补全的已输入前缀校验（只看 normalized_pinyin）。
+    @Test func expressionCompletionIgnoresSelectedPrefixForPrefixValidation() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月光","pinyin":"chuang qian ming yue guang","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming yue",
+                                        selectedPrefix: "wo men"))
+        let word = try #require(decoded.words.first)
+        #expect(word.type == .expressionCompletion)
+        #expect(word.typed_syllables == ["chuang", "qian", "ming", "yue"])
+        #expect(word.syllables == ["chuang", "qian", "ming", "yue", "guang"])
     }
 
     @Test func keepsHistoricalCapsForNonCompletionTypes() throws {

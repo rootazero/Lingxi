@@ -1,170 +1,106 @@
-# General expression validation — 2026-11-01
+# General expression learning — final validation
 
-**Status: INCOMPLETE / BLOCKED**
+Date: 2026-11-02. **Runtime/model validation passed; final build and independent whole-branch review pending.**
 
-This validation records the bounded Task 9 attempt in `/Volumes/TBU/Workspace/Lingxi/.worktrees/candidate-learning` at starting HEAD `79a890b9adf1ae55f6900aa400d986d953cd44ec` on branch `candidate-learning`. The known frozen baseline is `32b5932`; the initial integrated main was `89c6eac`, and current local main `3476391` was later synchronized by merge commit `dd4c26c`.
+The implementation follows the approved generalized-expression design. It improves complete-expression decoding, learns explicitly selected canonical expressions for offline recall, and keeps bounded receipt-verified short-term spans. Neither reported phrase is hard-coded in product code. Unselected AI proposals are never learned.
 
-The attempt preserved all prior logs and artifacts in `/tmp/lingxi-task9`. The controller then applied a bounded fix wave without changing the frozen corpus or thresholds: the replay now records visible L1 plus L2 publication and selects only an actually accepted non-negative candidate; the evaluator separates code-enforceable and semantic negative predicates; exact OOV validation rejects known-character reading mismatches while preserving unknown-character OOV. No configured-provider result or release-quality pass is claimed.
+## Revisions and isolation
 
-## Current fix-wave evidence
+- Frozen baseline: `32b5932bd21d8e8c3765de34cd2f7692bad288f5`. Its product sources, prompt and Rust archive were preserved; test-only adapters provide the same current evaluation harness.
+- Integrated runtime: `792f08a92eb1e75f9acc933306388327d055d7b4`, including local main `ed2b42f`, exact-reading codec fix `f29e30d`, rare-proof optimization `c4eaca2`, and meaning-prompt cherry-pick `0fb925a`.
+- Final integrated release FFI archive SHA256: `16313be234cf728bf5f7025f81e4ec6b35919747ee5904ca53db6f83e573a0f2`.
+- The full model run used isolated prompt revision `190e5e5` (identical CloudCodec source to `0fb925a`) with the pre-optimization release Rust archive `eb9fbcee95459ec98b3f729a9bebff93cb12bd7964450342fc075714ef2c5797`. The subsequent `c4eaca2` optimization preserves proof admission semantics; integrated-source tests, synthetic replay, ordinary-L1 controls and reported probes were rerun with the final archive. The full model matrix was not silently relabeled as a different binary.
+- Every case drains and clears only its synthetic history before activation. Actual model calls use existing production configuration/consent/privacy gates; the only real configuration reference is a read-only runtime symlink inside an isolated home. No private history was used, and configuration metadata remained unchanged.
+- An attempted supplemental run was denied while macOS secure input was enabled. It was retained as denied evidence; after the user exited secure input, the normal gate passed. No gate was bypassed.
 
-- Python evaluator suite: 16/16 tests and `python3 -m py_compile evaluate.py` passed.
-- Rust focused suites passed: engine `l2_commit_ownership` 24/24; AI `l2_provider_contract` 16/16; sentence candidates 6/6.
-- Authorized replay passed `GeneralExpressionQualityTests.testFrozenReplay` with 0 failures in 83.516 seconds. `/tmp/lingxi-task9/replay-fix.jsonl` contains 3,600 complete rows, 600 per stage. It records 2,286 rows without a rejection reason, 558 `selection-not-attempted`, 558 `reopen-produced-no-personal-expression`, 126 local-reading-proof rejections, 60 decoder rejections, and 12 empty publication stages; learned and reloaded each contain 42 nonempty rows.
-- `/tmp/lingxi-task9/replay-fix-score.json` is complete but still fails its quality gate: visible-target recall is 1.0, two-slot recall is 0.075 because visible L1 distractors precede the target, aggregate published forbidden behavior is 0.2, code-enforceable published negatives are 0.125, and semantic published negatives are 0.5. This is synthetic integration evidence only.
-- After rebuilding the current candidate FFI archive with `/tmp/lingxi-cargo-dual-wrap.sh cargo build -p ffi --release --locked --offline --target-dir target`, the current-head replay `/tmp/lingxi-task9/replay-fix-current.jsonl` passed with 0 failures and produced 3,600 rows. Its score is complete but still fails: visible-target recall 1.0, two-slot recall 0.075, published forbidden behavior 0.1, code-enforceable published negatives 0.0, and semantic published negatives 0.5. This remains synthetic integration evidence, not a quality pass.
-- The focused performance test records provider request counts and `provider-port-not-called` for missing requests, while disclosing that the production coordinator exposes rejection counts without rejection reasons. It still fails: `full_homophone_bucket` and `maintenance` each miss 1,100 requests, `continuous_commits` misses 1, and each scenario records one lifecycle rejection. Output: `/tmp/lingxi-task9/perf-fix.json` and `/tmp/lingxi-task9/perf-fix.log`.
-- The app-only gate was attempted twice with `bash apple/macos/Scripts/build-input-method.sh --app-only` (the second with `--allow-dirty`). Both stopped before compilation because the candidate lacks `core/data/raw/unicode/cldr-zh.xml`, `cldr-en.xml`, and `emoji-test.txt`; the script reported `emoji resource generation failed` and did not compile or install. Copying ignored generated emoji outputs from the separate main worktree was checked by SHA256 but cannot satisfy the script because it always regenerates from the missing raw inputs. This gate remains blocked by the local build environment.
+## Frozen model-quality comparison
 
+The corpus remains 160 positive expressions across eight categories (80 held out) plus 40 negative scenarios. Each revision has three repetitions and six stages: **3,600 current-v2 observations**. Same provider/model and actual generation parameters were confirmed (`deepseek-flash`, temperature 0.3, max tokens 512, two tail slots).
 
-## Evidence that passed
+| Metric | Baseline | Final |
+| --- | ---: | ---: |
+| Target in two L2 slots | 64.17% | **89.17%** |
+| Target among visible L1 + L2 | 65.42% | **90.42%** |
+| Ordinary-L1 bad interventions | 0 / 12 | 0 / 12 |
+| Forbidden behavior at every measured stage | 0 | 0 |
 
-| Check | Command or artifact | Outcome |
-| --- | --- | --- |
-| Evaluator unit tests | `python3 -m unittest discover -s core/tools/experiments/general_expression -p 'test_*.py'` | Exit 0; 16 tests passed. |
-| L1 filter selection | `LINGXI_EXPRESSION_QUALITY=0 swift test --skip-build --filter GeneralExpressionL1ControlTests.testConfiguredOrdinaryL1Controls` from `apple/macos` | Exit 0; exact test selected, then skipped by the disabled authorization gate. Log: `/tmp/lingxi-task9/filter-control-task9.log`. |
-| Replay filter selection | `LINGXI_EXPRESSION_REPLAY=0 swift test --skip-build --filter GeneralExpressionQualityTests.testFrozenReplay` from `apple/macos` | Exit 0; exact test selected, then skipped by the disabled replay gate. Log: `/tmp/lingxi-task9/filter-replay-task9.log`. |
-| L1 control artifacts | `/tmp/lingxi-task9/controls-final.json`, `/tmp/lingxi-task9/controls-baseline.json` | Each has 12 complete observations, 0 bad interventions, and 12 observed provider responses. |
-| Whitespace validation | `git diff --check` | Exit 0. |
+Final two-slot recall by category: classical fragments 96.67%, colloquial 90.00%, daily short expressions 96.67%, idioms 100.00%, legal novel expressions 76.67%, professional terms 86.67%, proper names 90.00%, slang/idiom 76.67%. Overall ≥85%, every category ≥70%, improvement over baseline, selected-expression learning/reopen roundtrip, negative scenarios and L1 controls all pass.
 
-The `Executed 0 tests` lines in the Swift logs belong to unrelated test bundles enumerated by SwiftPM. The target methods are independently shown as selected with `Executed 1 test, with 1 test skipped`.
+Evidence:
 
-## Synthetic replay result
+- Final: `/tmp/lingxi-task9/meaning-quality-validation/quality-final.jsonl` and its metadata, source state and configuration-unchanged record; process exit 0.
+- Baseline: `/tmp/lingxi-task9/baseline-quality-isolated/quality-baseline.jsonl`; process exit 0.
+- Score: `/tmp/lingxi-task9/meaning-quality-validation/comparison-score-integrated-controls.json`, `.log`, `.exit`; actual exit **0**, `quality_passed` and `release_quality_passed` true. These flags concern the model gate, not installation or overall merge approval.
+- Final integrated controls: `/tmp/lingxi-task9/integrated-final-live-checks/controls/controls-final.json`; baseline controls: `/tmp/lingxi-task9/current-controls-isolated/controls-baseline.json`.
 
-The replay uses `synthetic-closed-URLProtocol` and `frozen-answer-fixture`, so it tests production integration and persistence mechanics only. It cannot establish model quality.
-
-- `/tmp/lingxi-task9/replay-final.jsonl` and `/tmp/lingxi-task9/replay-baseline.jsonl` each contain 3,600 rows: 600 at each of `proposal`, `decoded`, `proved`, `published`, `learned`, and `reloaded`.
-- `/tmp/lingxi-task9/replay-score.json` reports `complete: true`, `quality_passed: false`, `release_quality_passed: false`, `model_evidence: false`, `higher_two_slot_recall: false`, and `same_actual_generation_parameters: false`.
-- Forbidden behavior remains at 0.2 for `learned`, `published`, and `reloaded`; it is 0.0 for `proposal`, `decoded`, and `proved`.
-
-The focused score command was:
+Reproduction from the repository root:
 
 ```sh
 python3 core/tools/experiments/general_expression/evaluate.py \
-  /tmp/lingxi-task9/replay-final.jsonl \
-  --output /tmp/lingxi-task9/task9-replay-score-focused.json
+  /tmp/lingxi-task9/meaning-quality-validation/quality-final.jsonl \
+  --baseline /tmp/lingxi-task9/baseline-quality-isolated/quality-baseline.jsonl \
+  --controls /tmp/lingxi-task9/integrated-final-live-checks/controls/controls-final.json \
+  --baseline-controls /tmp/lingxi-task9/current-controls-isolated/controls-baseline.json \
+  --output /tmp/lingxi-task9/meaning-quality-validation/comparison-score-integrated-controls.json
 ```
 
-It exited 1. The result is preserved at `/tmp/lingxi-task9/task9-replay-score-focused.json`.
+Historical v1 records require explicit `--record-schema legacy-v1`; visible-target recall remains unavailable for them. Historical failed/interrupted runs remain under `/tmp/lingxi-task9` and are superseded by the source-qualified measurements above, not deleted or averaged into the final score.
 
-These 0.2 rates are release blockers. They remain recorded as failures.
+## Reported examples and limits
 
-## Second fix-round focused verification
+The two user-reported phrases are separate regression probes, excluded from the frozen acceptance corpus. In the final integrated-source three-repetition probe, `打个样` appeared **0/3** times and `玩归玩闹归闹` **3/3** times. The immediately preceding same-prompt probe returned each target 1/3 times. First-time model recognition therefore remains variable; the aggregate gate is not a guarantee that either particular expression always appears.
 
-Python evaluator tests passed 15/15 with `py_compile`; Cargo format check, engine `l2_commit_ownership` 24/24, AI provider contract 16/16, sentence candidates 6/6, engine clippy, and a fresh release FFI archive build passed through the documented wrapper. Exact validation now restores the raw key-path proof before local reading checks and covers unknown-Han OOV `你龘` plus known-character mismatch `号你`.
+These probes traverse the production decoder, proof, L2 selection and persistence/reopen path; a missing target is not selected or learned. The generic learning regressions verify that an explicitly confirmed eligible expression becomes available offline and after reopen. Older unindexed history is not retrospectively assigned guessed readings. Evidence: `/tmp/lingxi-task9/integrated-final-live-checks/reported/observations.jsonl` (36 cells, no missing cells) and `/tmp/lingxi-task9/meaning-reported-validation-cleared/`.
 
-The updated Swift replay failed closed before producing a complete matrix. The four selected-prefix negative fixtures (`negative-17` through `negative-20`) failed to obtain an offscreen `FrameSnapshot` across three repetitions at `GeneralExpressionQualityTests.swift:269`; the test ended with 13 failures and `Incomplete replay: 600 case/repetition setups`. `/tmp/lingxi-task9/replay-fix-round2.jsonl` is empty and its `.missing` file contains 600 entries. The prior complete synthetic replay remains the last usable replay artifact, and its score remains below the quality gate. No quality or release pass is claimed.
+## Mechanical integration replay
 
-## Configured-provider result
+Final integrated-source synthetic replay completed 3,600 observations with no missing cells; test exit 0. It verifies fixtures, actual L2 selection, immediate recall and reopen, including expressions longer than the dictionary's eight-syllable record limit. L2 slot recall is 98.75%; combined visible recall is 100%; code-enforceable negative rates and forbidden learning/reload rates are zero.
 
-The configured-provider artifacts use `deepseek-flash` at `api.deepseek.com`. This report contains no credentials, request bodies, or user history.
+The synthetic provider deliberately injects semantically wrong but phonetic-valid proposals. Its separate **model-quality** scorer exits 1: published semantic-subset violations are 50% (10% of all negatives). Structural phonetic proof cannot establish meaning. This synthetic result is not labeled a model-quality pass or substituted for the real-provider comparison, whose measured forbidden rates are zero. Evidence: `/tmp/lingxi-task9/integrated-final-offline/replay/{observations.jsonl,run.exit,score.json,score.exit}`.
 
-- `/tmp/lingxi-task9/quality-final.jsonl` and `/tmp/lingxi-task9/quality-baseline.jsonl` each have 3,600 structural rows.
-- The final artifact contains 465 `production-observed-empty` rows; the baseline contains 1,880.
-- The metadata files record `synthetic_fixture_proposals: false`, and each `production-observed-empty` row is a recorded provider attempt with an empty observed result. The final artifact has 465 such rows and the baseline has 1,880; no absent response was filled with a synthetic result.
-- The preserved artifacts use the legacy v1 record schema and do not contain visible L1 candidates. They can be scored only through the explicit `--record-schema legacy-v1` path; that path reports the original L2 metrics and marks visible-target recall unavailable. New v2 observations are required before making any L1-visible recall claim.
-- The configured-provider metrics remain below threshold: final overall two-slot recall is 0.7625, legal-novel recall is 0.167, slang/idiom recall is 0.633, and learned recall is 0.733. The `.missing` files are empty because all expected observations, including empty results, are represented as rows.
+## Integrated performance and resources
 
-The preserved-data evaluation command was:
+Ten fresh processes (five uninstrumented, five allocation-instrumented) use release Rust, Debug Swift and offscreen production components. Each scenario has 100 warmups + 1,000 measured L2 deliveries, 5,000 host keys, 1,100 provider requests, **zero missing requests and zero rejected lifecycle events**. These are not foreground IMK, native ASR or network-latency measurements.
 
-```sh
-python3 core/tools/experiments/general_expression/evaluate.py \
-  /tmp/lingxi-task9/quality-final.jsonl \
-  --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
-  --controls /tmp/lingxi-task9/controls-final.json \
-  --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
-  --output /tmp/lingxi-task9/task9-quality-score-focused.json
-```
+| Scenario | Host-key P95 ms | First-candidate P95 ms | L2 apply P95 ms | Fresh-process peak MiB | Allocations/key P50 / P95 / P99 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Empty | 0.0218 | 2.4544 | 0.1229 | 115.53 | 220 / 288 / 288 |
+| 4,096 records | 0.0222 | 2.1110 | 0.1220 | 122.50 | 222 / 304 / 304 |
+| Full homophone bucket | 0.0444 | 2.6581 | 0.1424 | 120.27 | 621 / 923 / 923 |
+| Continuous commits | 0.0453 | 2.5277 | 0.1298 | 120.28 | 623 / 927 / 927 |
+| Maintenance | 0.1102 | 6.8319 | 0.3809 | 119.91 | 621 / 923 / 923 |
 
-The historical artifacts use the legacy v1 record schema. To re-score them, use the explicit compatibility mode:
+All P95 targets (5 / 20 / 2 ms) pass in this scope. Complete P50/P95/P99 and 5,000 raw allocation events per scenario are retained in `/tmp/lingxi-task9/integrated-final-profile/` with source/archive hashes and counter probes. Allocation scope is successful main-thread libmalloc events inside synchronous `host.process(char)`; it excludes frees, other threads, direct VM allocation, coordinator and panel work. RSS includes framework startup, fixtures and warmups; it is not installed-app steady-state memory.
 
-```sh
-python3 core/tools/experiments/general_expression/evaluate.py --record-schema legacy-v1 \
-  /tmp/lingxi-task9/quality-final.jsonl \
-  --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
-  --controls /tmp/lingxi-task9/controls-final.json \
-  --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
-  --output /tmp/lingxi-task9/task9-quality-score-legacy-v1.json
-```
+The official full base additionally exercises worst-case 16-character reading proof: 16 distinct rare known mismatches improved from P95 **9.632 ms to 0.886 ms**, preserving rejection; normal known matches remain 0.056 ms. An independently populated and asserted **4,096-record learner** gave worst P95 **0.7854 ms** across repeated/distinct rare, unknown and matching cases. No persistent cache, new index, thread or I/O was added. Evidence: `/tmp/lingxi-task9/rare-proof-bench/` and `rare-proof-optimization-report.md`.
 
-The earlier compatibility report says it exited 1; its original log has no retained exit ledger. `/tmp/lingxi-task9/task9-quality-score-legacy-v1.json` reports structural `complete: true`, `record_schema: legacy-v1`, `visible_target_recall_available: false`, `quality_passed: false`, and `release_quality_passed: false`. The legacy path preserves the recall metrics of the historical L2 evaluation; current evaluator invalid-rate values are not directly comparable to the preserved pre-fix values. The observed empty results and failed quality thresholds remain real blockers.
+FileActivity evidence `/tmp/lingxi-task9/file-activity-current/` records only setup/open/read and deferred cleanup for `expressions-v1.tsv`, none during the measured key interval. Debug diagnostics still write logs. The trace does not prove whole-process zero I/O or attribute every Foundation thread to the engine. Indexed bucket queries and the absence of new engine I/O/thread code are also checked by source review; `/tmp/lingxi-task9/profile-evidence-1/` is the earlier independently reviewed resource run.
 
-## Performance result
+## Current integrated checks
 
-The release-target build logs show two distinct outcomes. `/tmp/lingxi-task9/performance-release-target.log` contains the compile failure `unable to resolve Swift module dependency to a compatible module: 'InputController'` for `PersonalExpressionPerformanceTests.swift`, followed by `error: Build failed`. A later attempt, `/tmp/lingxi-task9/performance-release-target2.log`, completed the production build and has process status 0 in `/tmp/lingxi-task9/status`; that does not make the performance semantics pass:
+All results below use integrated runtime `792f08a` unless explicitly qualified.
 
-- `/tmp/lingxi-task9/performance-final.log` records `PersonalExpressionPerformanceTests.testFivePersonalExpressionScenarios` failing after 50.360 seconds with eight assertions.
-- `/tmp/lingxi-task9/performance-final.json` shows 1,100 missing L2 requests for `full_homophone_bucket`, 1,100 for `maintenance`, and 1 for `continuous_commits`; the two 1,100-request scenarios have no L2 validation/apply samples.
-- The artifact records one rejected lifecycle/scheduler event per scenario.
-- The exact eight failure messages are preserved in the SDD report at `.superpowers/sdd/2026-11-01-general-expression-learning/task-9-report.md` and in `/tmp/lingxi-task9/performance-final.log`.
-
-`/tmp/lingxi-task9/swift-full-verified.log` remains historical broad-suite evidence and was not rerun. Its known failure includes `CloudL3DispatcherTests.testTimeoutFailsAndCancels`; the release test build cannot see `VoiceEffectExecutor.pendingRequestCount` because that property is inside `#if DEBUG`. A new release attempt with `-Xswiftc -enable-testing` reproduced the same compile error; testability does not enable `DEBUG`. No performance or broad Swift-suite success is claimed.
-
-## Main synchronization and focused release build
-
-After the bounded report was written, current local `main` at `3476391` was merged into the candidate by `dd4c26c`. The single `InputController.swift` conflict was resolved by retaining the expression-learning `expressionClock()` path alongside the current main voice changes. The frozen baseline was not rebased or modified.
-
-The focused release target now compiles:
-
-```sh
-cd apple/macos
-swift build -c release --target NavigationPerformanceTests --jobs 2 -Xswiftc -enable-testing
-```
-
-The full release test command still fails during compilation because `VoiceEffectExecutor.pendingRequestCount` is inside `#if DEBUG`, including when `-Xswiftc -enable-testing` is supplied. The preserved broad run also contains the `CloudL3DispatcherTests.testTimeoutFailsAndCancels` timeout assertion failure. The performance driver’s previously recorded eight semantic assertion failures remain, so this focused build result does not establish a performance pass.
-
-
-The control artifacts and focused filter checks passed. The Task 9 acceptance gates did not pass:
-
-1. Synthetic replay has forbidden behavior at learned/published/reloaded.
-2. Configured-provider quality has recorded `production-observed-empty` provider attempts and remains below threshold.
-3. The performance driver has missing L2 requests, rejected scheduler events, and unmeasured scenarios.
-
-Task 9 therefore remains **INCOMPLETE / BLOCKED**. The feature must not be labeled complete.
-
-## 2026-11-02 harness/integration follow-up (`64f906a` base)
-
-The single-writer follow-up adds a product preedit fix and concrete harness corrections. Personal-expression heads that did not match a static lattice sentence were rendered Raw, so the L2 scheduler had no canonical request pinyin. The Engine fix uses the recalled expression's proven canonical boundaries; its new FileLearner regression covers quanpin, Xiaohe, alternate segmentation and nine syllables. This Rust change is **not yet compiled/verified**: the mandated dual-lock/4 GiB wrapper never reached cargo. The owned queued job was stopped, with no lock removal or bypass. A fresh release FFI archive and subsequent performance/dedup validation remain required.
-
-The performance fixture's separate `tag=71` stale-result rejection is fixed by using production coordinator activation and reporting actual continuous commits. A forwarding backend adapter records exact errors without suppressing concrete-bridge lifecycle behavior. Against the same pre-fix release archive, all five scenarios now have zero rejected events; the three missing-request assertions still fail (1,100 full bucket, 1,100 maintenance, one continuous commit). This is diagnostic evidence, not a performance pass.
-
-The real-FFI preflight establishes that all 200 fixture dictionaries load and all four selected prefixes exist. The controller harness now owns a temporary config store and excludes optional bundled English/emoji resources; headless test processes use an isolated Foundation home. The old external-config-dependent failure cannot be attributed to a particular user setting without inspecting prohibited real config/history. All four controller prefix setups now pass without changing assertions or the paging bound. Long homophone distractors compose from valid dictionary chunks of at most eight syllables. Learning now requires a real L2 selection payload, with no L1 fallback.
-
-Fresh final evidence under `/tmp/lingxi-task9/owner-fix/`:
-
-| Check | Result and evidence |
+| Check | Result / evidence |
 | --- | --- |
-| Swift build | `swift-build6.log/.exit`: exit 0; Debug Swift linked to the existing release Rust archive |
-| Dictionary/controller prefix preflight | `fixture6.log/.exit`: 1 test passed, exit 0 |
-| Frozen synthetic replay | `replay7.log/.exit`: 1 test passed in 81.663 seconds; 3,600 actual records, no missing cells |
-| L2 selection/persistence | `replay7.jsonl`: 477 nonempty learned and reloaded observations each, including 54 reloaded observations longer than eight characters |
-| Replay scoring | `replay7-score.json/.exit`: exit 1; slot recall 0.9875, combined visible recall 1.0; published forbidden behavior 0.1 (semantic subset 0.5), code-enforceable 0.0, learned/reloaded forbidden behavior 0.0; **quality still fails** |
-| Performance lifecycle | `perf-lifecycle5.json/.log/.exit`: exit 1 with three missing-request assertions; lifecycle rejection counts all zero |
-| Evaluator unit tests | `evaluator-tests.log/.exit`: 16 passed, exit 0 |
-| Legacy compatibility reevaluation | `quality-score-legacy-v1.json/.log/.exit`: actual exit 1 retained; original artifacts not overwritten |
-| Guarded Rust checks/build | `rust-verify.blocked.txt`: no cargo command executed; no fresh archive or Rust test pass |
+| Rust fmt, clippy all targets/features `-D warnings`, workspace | Exit 0; **1,954 passed, zero failed, 3 existing ignored** |
+| Coverage | 93.50% lines, 91.61% regions, 94.35% functions; ≥80% line gate passed |
+| Audit / iOS engine compile | Exit 0; audit uses `--file ../Cargo.lock` from `core` |
+| cbindgen 0.29.4 / byte comparison | Exit 0; 73 expected exclusions (71 non-public, 2 without `no_mangle`), no hand-edited header |
+| Release FFI build / fresh Swift test build | Exit 0; archive hash recorded above |
+| Full Swift suite | **1,504 XCTest passed, 16 opt-in/native/render/performance skips, zero failures; 380 Swift Testing passed** |
+| Separate replay, performance and actual-provider controls | Exit 0; opt-in tests run separately with isolated homes |
+| Corpus tools | Prior unchanged-tools check: 118 pytest passed and policy 10 checks passed; final repetition recorded below |
+| App-only signature/manifest/resources | Prior `e888b3a` check passed; current clean-doc-commit build pending |
+| Isolated build/install shell gates | Prior check passed; final repetition pending; no installed input method was replaced |
 
-All Swift evidence above uses the pre-change archive SHA-256 `752f5e36463c048a7752c7ea287abb73c01fe901bf44b989e8e394c660f7ee7c`. Earlier red/invalid diagnostic attempts and reviews are retained, including `prior-doc-review.out`; no model-quality, release-latency, full-suite, or app-only pass is claimed. The detailed causes, exact commands, limitations and restart commands are appended to `.superpowers/sdd/2026-11-01-general-expression-learning/task-9-report.md`. No real credentials, history, network run, install, push, merge, baseline change, or other-worktree mutation occurred in this follow-up.
+Rust logs/status: `/tmp/lingxi-task9/integrated-final-gates/`; Swift logs/archive/source/summary: `/tmp/lingxi-task9/integrated-final-swift/`. All Cargo runs use the dual-lock and 4-GiB guard from `core`. The recovered official Unicode inputs match pinned SHA256 values; the old emoji-resource environment blocker is resolved.
 
-## Guard-restored fresh-archive verification (`8f9626a` follow-up)
+Full-suite skips are deliberate opt-ins for model/native/live/render/performance tests. Frozen provider quality, ordinary L1 controls, reported probes, replay and five-scenario performance were executed separately. Live installed voice models, foreground IMK and interactive mouse/AX behavior are not claimed.
 
-The repaired external wrapper now completes its dual-lock cleanup while retaining the 4 GiB guard. All cargo commands below ran through it from `core/`. The controller's initial failing regression exposed a test precondition error: a legitimate static `先` can outrank learned `西安` for `xian`. Ranking is unchanged. The regression now tests an actual personal head for ambiguous `xianxian` → `xi an xi an`; the alternate-reading test also verifies that `xian` retains static `先` first while learned `西安` remains selectable with its own canonical reading. Two controller rustfmt changes are included.
+## Review closure and delivery
 
-Fresh evidence is under `/tmp/lingxi-task9/owner-resume/`, with exact commands in `rust.sh` and `swift.sh` and retained logs/exit ledgers. The rebuilt candidate release FFI archive SHA-256 is `41795ec32a34955503b5d81c7be2323df7fdd4d2821221f18d966852032cce96`.
+Task 3 canonical confirmed facts and unchanged internal Sentence-selection flags are covered by its accepted scoped review plus Task 6's real receipt/FFI regression. Task 8 preserves pre-marker zero-effect failures, post-marker statistics recovery and success-only ephemeral cleanup; its corrected original evidence was 63 Swift passes + 2 skips. Both monotonic clock adapters use `DispatchTime.now().uptimeNanoseconds / 1_000_000`. The frozen baseline is unchanged and local main was integrated without modifying the separate main worktree.
 
-| Check | Fresh result |
-| --- | --- |
-| `cargo fmt --all --check` | Exit 0 |
-| Focused learning candidate/expression binaries | 21 passed, zero failed/ignored |
-| `cargo test --locked --offline -p engine -p ai` | 841 passed, zero failed; one existing ignored release-only `navigation_perf` benchmark |
-| Scoped clippy, all targets/features, `-D warnings` | Learning/engine/AI/FFI passed, exit 0 |
-| `cargo build --locked --offline -p ffi --release` | Exit 0; fresh archive above |
-| Debug Swift build linked to fresh release Rust | Exit 0; test products relinked |
-| Dictionary/controller prefix preflight and production dedup | One test each passed, exits 0 |
-| Five-scenario performance | One test passed in 38.372 seconds; all five have 1,100 provider requests, zero missing/rejected events, 1,000 measured accepted L2 deliveries |
-| Frozen synthetic replay | One test passed in 78.826 seconds; 3,600 rows, no missing cells; 477 learned/reloaded nonempty rows each, including 54 long reload observations |
-| Replay scorer | Exit **1**; completeness/roundtrip true, slots 0.9875, combined visible 1.0; forbidden published 0.1 overall / 0.5 semantic subset, code-enforceable and learned/reloaded forbidden rates zero |
+Earlier scoped reviews accepted the bounded storage, candidate identities, receipt boundaries, codec changes and measured resource scope. Their deferred minor items remain visible to the final reviewer: partial personal-head preedit coverage, selected-prefix Xiaohe preflight, bounded context indexing, diagnostics scope, synthetic-home symlink hardening, allocation thread attribution and native-provider/foreground coverage. No minor is silently promoted to a claim of universal correctness.
 
-The worst observed P95 across the five scenarios is 0.091667 ms for host keys, 6.954542 ms for offscreen first candidates, and 0.465208 ms for L2 validate/apply, within 5/20/2 ms in this Debug Swift + release Rust fixture scope. `performance.json` retains each scenario's P50/P95/P99, CPU and process-lifetime peak RSS; per-key allocation counts remain unavailable. Runs use an isolated synthetic Foundation home, closed local transport fixtures and offscreen production components. No model/network call, real config/history access, delegates, main/other-worktree mutation, installation, push or merge occurred. The frozen corpus, thresholds and product prompt are unchanged.
-
-The earlier unverified Rust and missing-request blockers are resolved. **Task 9 remains incomplete:** synthetic semantic quality still fails, configured-provider quality and broader/app-only acceptance remain open, and these measurements do not establish release Swift or foreground IMK latency. The unrelated DEBUG-only release Swift test-property compilation issue remains. Detailed commands, full P95 table and limits are appended to the Task 9 report.
+Independent final whole-branch review and the final app-only/shell gate are still required before merge. Nothing in this report authorizes installation or a push.

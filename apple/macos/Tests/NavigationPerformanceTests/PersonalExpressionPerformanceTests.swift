@@ -77,6 +77,22 @@ private final class ExpressionPerformancePublisher: TrackBPublishing {
     func clearL2Overlay() {}
 }
 
+/// Loaded only for an explicitly injected test profiler; the app has no dependency on it.
+private struct ExpressionAllocationCounter {
+    let begin: @convention(c) () -> Int32
+    let end: @convention(c) () -> UInt64
+
+    init() throws {
+        let image = try XCTUnwrap(dlopen(nil, RTLD_NOW))
+        defer { dlclose(image) }
+        begin = unsafeBitCast(try XCTUnwrap(dlsym(image, "lingxi_alloc_begin"),
+            "Inject the validated test allocation counter before requesting allocation measurements"),
+            to: (@convention(c) () -> Int32).self)
+        end = unsafeBitCast(try XCTUnwrap(dlsym(image, "lingxi_alloc_end")),
+            to: (@convention(c) () -> UInt64).self)
+    }
+}
+
 /// Actual release FFI and offscreen production panel. No microphone, AX or IMK activation.
 @MainActor
 final class PersonalExpressionPerformanceTests: XCTestCase {
@@ -90,8 +106,12 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
         guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
             throw XCTSkip("Expression performance requires an isolated synthetic home")
         }
+        let scenarios = ["empty", "4096", "full_homophone_bucket", "continuous_commits", "maintenance"]
+        let selected = env["LINGXI_EXPRESSION_PERF_SCENARIO"]
+        if let selected { _ = try XCTUnwrap(scenarios.first { $0 == selected }, "Unknown performance scenario") }
+        let allocationCounter = env["LINGXI_EXPRESSION_ALLOCATIONS"] == "1" ? try ExpressionAllocationCounter() : nil
         var records: [[String: Any]] = []
-        for scenario in ["empty", "4096", "full_homophone_bucket", "continuous_commits", "maintenance"] {
+        for scenario in scenarios.filter({ selected == nil || $0 == selected }) {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("expression-perf-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -134,6 +154,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 localModelIdentity: nil), now_ms: now)
             XCTAssertEqual(coordinator.rejectedEvents, 0, "performance lifecycle admission")
             var key: [Double] = []
+            var allocations: [UInt64] = []
             var visible: [Double] = []
             var validation: [Double] = []
             var maintenance: [Double] = []
@@ -154,7 +175,20 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 let first = DispatchTime.now().uptimeNanoseconds
                 for byte in "lilin".utf8 {
                     let start = DispatchTime.now().uptimeNanoseconds
-                    frame = try XCTUnwrap(host.process(.char(byte, nowMs: now)))
+                    if let allocationCounter, allocationCounter.begin() != 0 {
+                        XCTFail("Allocation counter is unavailable, replaced or on the wrong thread")
+                        return
+                    }
+                    let next = host.process(.char(byte, nowMs: now))
+                    let events = allocationCounter?.end()
+                    if let events {
+                        guard events != UInt64.max else {
+                            XCTFail("Allocation counter lost ownership")
+                            return
+                        }
+                        if iteration >= warmups { allocations.append(events) }
+                    }
+                    frame = try XCTUnwrap(next)
                     let end = DispatchTime.now().uptimeNanoseconds
                     if iteration >= warmups { key.append(Double(end - start) / 1_000_000) }
                     let current = try XCTUnwrap(frame)
@@ -213,8 +247,23 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
                 "lifecycle_rejected_events": coordinator.rejectedEvents,
                 "lifecycle_rejection_errors": backend.errors,
                 "cpu_seconds": cpu(after) - cpu(before), "process_lifetime_peak_rss_bytes": after.ru_maxrss,
-                "per_key_allocations": NSNull(), "allocation_limitation": "No cumulative allocation counter; RSS is not allocation count",
+                "process_id": getpid(), "single_scenario_selected": selected != nil,
+                "rss_scope": "Process high-water RSS includes XCTest/framework/fixture setup, warmups and measurement; run one scenario per fresh process for isolation",
+                "allocation_instrumented": allocationCounter != nil,
+                "latency_scope": allocationCounter == nil ? "uninstrumented" : "allocation profiler active; exclude these timings from latency acceptance",
+                "per_key_allocations": NSNull(), "allocation_limitation": "Not instrumented; use the opt-in test profiling script",
                 "scope": "release Rust FFI + Swift host + offscreen production panel; not foreground IMK latency"]
+            if allocationCounter != nil {
+                XCTAssertEqual(allocations.count, samples * 5)
+                let sorted = allocations.sorted()
+                record["per_key_allocations"] = ["samples": allocations.count,
+                    "total_events": allocations.reduce(0, +), "events": allocations,
+                    "p50_events": sorted[Int(Double(sorted.count - 1) * 0.50)],
+                    "p95_events": sorted[Int(Double(sorted.count - 1) * 0.95)],
+                    "p99_events": sorted[Int(Double(sorted.count - 1) * 0.99)],
+                    "scope": "Successful libmalloc allocation events on the main thread inside synchronous host.process(char); includes realloc, excludes frees, background threads, direct VM allocation, coordinator and panel work"] as [String: Any]
+                record["allocation_limitation"] = "macOS malloc_logger SPI; validated by the helper probe; events are churn, not net/live allocation counts or bytes"
+            }
             if !maintenance.isEmpty { record["maintenance"] = distribution(maintenance) }
             records.append(record)
             // Preserve all independent scenarios even if one admission gate fails.

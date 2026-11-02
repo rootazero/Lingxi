@@ -594,3 +594,51 @@ fn expression_completion_rejects_known_character_with_wrong_reading() {
         Some(crate::L2TokenError::Reading)
     );
 }
+
+/// 17 字补全超过学习层单词上限：选择仍要整体提交，但不能产生确认表达。
+#[test]
+fn expression_completion_selects_and_learns_without_a_confirmed_expression() {
+    let learner = crate::testkit::FakeLearner::default();
+    let mut engine = expression_engine(&[
+        ("床", "chuang"),
+        ("前", "qian"),
+        ("明", "ming"),
+        ("月", "yue"),
+        ("光", "guang"),
+        ("疑", "yi"),
+        ("是", "shi"),
+        ("地", "di"),
+        ("上", "shang"),
+        ("霜", "shuang"),
+        ("举", "ju"),
+        ("头", "tou"),
+        ("望", "wang"),
+        ("低", "di"),
+    ])
+    .with_learner(Box::new(learner));
+    engine.set_learning(true);
+    let stamp = type_expression_keys(&mut engine, b"chuangqianmingyue");
+    let text = "床前明月光疑是地上霜举头望明月低头";
+    assert_eq!(text.chars().count(), 17);
+    let claim = expression_completion_claim(
+        &stamp,
+        text,
+        &["chuang", "qian", "ming", "yue"],
+        &[
+            "guang", "yi", "shi", "di", "shang", "shuang", "ju", "tou", "wang", "ming", "yue",
+            "di", "tou",
+        ],
+    );
+    let proof = engine.prove_l2_candidate(&claim, &stamp).unwrap();
+    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof).unwrap();
+    let ids = engine.register_l2_candidates(&[candidate], &stamp).unwrap();
+    engine.publish_l2_candidates(&stamp, &ids).unwrap();
+
+    let frame = engine.select_l2_candidate_with_learning(ids[0], true).unwrap();
+    assert_eq!(frame.commit.as_deref(), Some(text));
+    assert_eq!(
+        frame.confirmed_expression, None,
+        "a 17-character completion never becomes a confirmed expression"
+    );
+    assert!(engine.ai_commits.entries.is_empty(), "token is consumed once");
+}

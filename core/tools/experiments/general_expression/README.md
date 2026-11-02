@@ -1,5 +1,7 @@
 # General-expression fixed evaluation set
 
+Current operational guidance: [AI recognition and performance validation playbook](../../../../docs/guides/2026-11-02-ai-performance-validation-playbook.md). It records current-v2/legacy-v1 scoring, required isolated homes, fresh-process profiling commands, and the limits of historical examples below.
+
 This public, synthetic corpus is independent of prompt authorship and contains no user learning, history, configuration, or credentials. The evaluator runs offline. Do not inject fixture answers into production prompts.
 
 ## Revision 2 freeze

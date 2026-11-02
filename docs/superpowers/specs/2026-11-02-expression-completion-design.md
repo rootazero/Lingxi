@@ -1,6 +1,6 @@
 # L2 固定表达补全设计
 
-日期：2026-11-02 · 状态：草案，待用户审批
+日期：2026-11-02 · 状态：已批准（2026-11-02，排序采用「补全硬性最后一层、现有 4 类排序不变」）。实施拆为三个计划：core、host、evaluation。
 
 ## 意图
 
@@ -80,7 +80,7 @@
 
 ### 排序与槽位
 
-- **严格分层顺序**：L1 首行 → exact → correction → bounded continuation → expression completion。ExpressionCompletion 必须排在所有现有类型之后。
+- **严格分层顺序**：L1 首行 → 现有 4 类 AI 候选（沿用现有排序：置信度优先，同置信度时 exact > bounded continuation > correction > context sentence，见 `core/crates/ai/src/l2_contract.rs:417`）→ expression completion。ExpressionCompletion 必须排在所有现有类型之后。
 - **实现方式**：在排序器开头增加前置判断，让 ExpressionCompletion 总在最后；或者在 `proof_rank` 返回类型由 `u8` 改为 `i8`，为 ExpressionCompletion 返回 -1。这样保持现有「置信度优先 → proof_rank → 编辑距离 → 文本 → 索引」排序逻辑不变的同时，确保补全永远在最后一层。
 - **与 L2.B 置换的交互**：ExpressionCompletion 不能被 promote 到首位。在 L2.B 的置换路径中显式排除 ExpressionCompletion 的 proof_kind，只允许 exact 被置换。
 - L2 槽位数沿用 `l2_replacement_slots`（1 或 2）。
@@ -141,7 +141,7 @@
 2. **timing_eligible 豁免**：不受 500 ms 二次唤醒限制。
 3. **槽位优先级**：只有 1 个 AI 槽位时，exact 优先于补全。因此当 L1 首行没有「千里之行」、槽位又只有 1 个时，用户看到的是「千里之行」，看不到补全。
 4. **UI 展示**：候选沿用 `.association` 星标展示。
-5. **学习路径**：选中补全后，按完整文本和完整读音走现有的 association 提交与学习路径。超过 `L2_TEXT_SCALARS`（16 字符）/ `L2_TEXT_BYTES`（64 字节）的长补全会触发 `TrackBCError::Field`，学习静默失败，不放宽上限。这是协议安全边界。不做「下次输入前缀时由本地学习直接召回整句」。
+5. **学习路径**：选中补全后，按完整文本和完整读音走现有的 association 提交与学习路径。超过 `EXPRESSION_MAX_CHARS`（16 字符）/ `EXPRESSION_MAX_BYTES`（64 字节）的长补全，`core/crates/engine/src/commit.rs:123` 的 `confirmed_expression` 返回 `None`，照常上屏但不学习，不放宽上限。这是协议安全边界。不做「下次输入前缀时由本地学习直接召回整句」。
 6. **Wire 协议上限**：64 音节 / 64 字符 / 256 字节是协议安全上限，不是产品规则。实际补全长度由 AI 按 prompt 判断，受此上限约束。
 7. **排序实现**：在排序器开头增加前置判断让 ExpressionCompletion 总在最后，或将 `proof_rank` 返回类型改为 `i8` 为补全返回 -1。现有「置信度优先 → proof_rank → 编辑距离 → 文本 → 索引」逻辑不变。
 8. **selected_prefix 处理**：触发条件只看未选中部分音节数；补全文本只包含未选中部分对应的汉字 + AI 补上的汉字，不包含已选中的文字。prompt 把 selected_prefix 作为上下文证据传递。

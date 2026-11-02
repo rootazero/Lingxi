@@ -3,7 +3,11 @@
 use ai::l2_contract::*;
 use ai::{ContextRecord, TrackBCContextSegment};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
-use format::ai_contract::{CommitSource, digest};
+use format::ai_contract::{
+    ByteSpan, CandidateSource, CommitSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate, digest,
+};
+use format::constants::AI_CONTRACT_SCHEMA;
+use format::parse_proof::{ParseProof, ReadingSpan, SyllableSpan};
 
 fn local_context() -> ContextRecord {
     ContextRecord {
@@ -654,4 +658,136 @@ fn l2_result_accepts_four_replacement_candidates_and_rejects_five() {
     assert_eq!(four.validate_against(&s), Ok(()));
     let five = result_with_candidates(&["你好", "拟好", "你号", "拟号", "泥好"], &s);
     assert_eq!(five.validate_against(&s), Err(ai::TrackBCError::Budget));
+}
+
+fn ranking_claim(
+    stamp: &format::L2RegistrationStamp,
+    text: &str,
+    typed: &[&str],
+    continuation: &[&str],
+    proof_kind: ProofKind,
+) -> L2CandidateClaim {
+    let typed_syllables: Vec<String> = typed.iter().map(|s| (*s).into()).collect();
+    let normalized_syllables = typed_syllables
+        .iter()
+        .cloned()
+        .chain(continuation.iter().map(|s| (*s).into()))
+        .collect();
+    let mut claim = L2CandidateClaim {
+        text: text.into(),
+        typed_syllables,
+        normalized_syllables,
+        continuation_syllables: continuation.iter().map(|s| (*s).into()).collect(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind,
+        source: CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(stamp);
+    claim
+}
+
+fn ranking_proof(claim: &L2CandidateClaim, stamp: &format::L2RegistrationStamp) -> ParseProof {
+    let mut position = stamp.remaining_key_span.start;
+    let syllable_path = claim
+        .typed_syllables
+        .iter()
+        .map(|syllable| {
+            let end = position + syllable.len() as u64;
+            let key_span = ByteSpan {
+                start: position,
+                end,
+            };
+            position = end;
+            SyllableSpan {
+                syllable: syllable.clone(),
+                key_span,
+            }
+        })
+        .collect();
+    assert_eq!(position, stamp.remaining_key_span.end);
+    ParseProof {
+        scheme: stamp.scheme.clone(),
+        raw_digest: stamp.raw_key_digest,
+        normalized_digest: stamp.normalized_key_digest,
+        syllable_path,
+        candidate_readings: vec![ReadingSpan {
+            text: claim.text.clone(),
+            typed_syllables: claim.typed_syllables.clone(),
+            normalized_syllables: claim.normalized_syllables.clone(),
+            continuation_syllables: claim.continuation_syllables.clone(),
+            key_span: claim.key_span,
+            proof_kind: claim.proof_kind,
+        }],
+        remaining_key_span: stamp.remaining_key_span,
+        engine_instance: stamp.engine_instance,
+        dictionary_epoch: stamp.dictionary_epoch,
+    }
+}
+
+#[test]
+fn ranks_expression_completion_last_despite_high_confidence() {
+    let (_engine, engine_stamp) = example_engine(&[("床", "chuang")], b"chuangqianmingyue");
+    let request = request_for_stamp(
+        &engine_stamp,
+        AssociationMode::DisabledWithoutContext,
+        context_digest(None).unwrap(),
+    );
+    let stamp = request.registration_stamp();
+    let exact_claim = ranking_claim(
+        &stamp,
+        "床前明月",
+        &["chuang", "qian", "ming", "yue"],
+        &[],
+        ProofKind::Exact,
+    );
+    let completion_claim = ranking_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guang"],
+        ProofKind::ExpressionCompletion,
+    );
+    let exact = ValidatedL2Candidate::from_local_proof_with_confidence(
+        exact_claim.clone(),
+        &stamp,
+        &ranking_proof(&exact_claim, &stamp),
+        5000,
+    )
+    .unwrap();
+    let completion = ValidatedL2Candidate::from_local_proof_with_confidence(
+        completion_claim.clone(),
+        &stamp,
+        &ranking_proof(&completion_claim, &stamp),
+        9500,
+    )
+    .unwrap();
+    let result = L2Result {
+        schema_version: AI_CONTRACT_SCHEMA,
+        request: request.clone(),
+        replacement_candidates: vec![completion, exact],
+        associations: Vec::new(),
+        sentence_candidate: None,
+        decision: None,
+    };
+
+    let revalidated = result
+        .revalidate_locally(&request, None, None, |claim, stamp| {
+            Some(ranking_proof(claim, stamp))
+        })
+        .unwrap();
+
+    assert_eq!(
+        revalidated
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .map(|candidate| (candidate.proof_kind, candidate.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (ProofKind::Exact, "床前明月"),
+            (ProofKind::ExpressionCompletion, "床前明月光"),
+        ],
+        "a 95% completion must still rank after a 50% existing kind"
+    );
 }

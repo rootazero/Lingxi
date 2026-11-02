@@ -404,9 +404,17 @@ fn append_sentence_candidate(
 
 fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
     candidates.sort_by(|(left, left_index), (right, right_index)| {
-        right
-            .model_confidence_bps()
-            .cmp(&left.model_confidence_bps())
+        let left_completion = left.proof_kind == ProofKind::ExpressionCompletion;
+        let right_completion = right.proof_kind == ProofKind::ExpressionCompletion;
+        // Completions are a hard last tier, ahead of confidence: even a 95%
+        // completion must not displace a lower-confidence existing kind.
+        left_completion
+            .cmp(&right_completion)
+            .then_with(|| {
+                right
+                    .model_confidence_bps()
+                    .cmp(&left.model_confidence_bps())
+            })
             .then_with(|| proof_rank(right.proof_kind).cmp(&proof_rank(left.proof_kind)))
             .then_with(|| fuzzy_distance(left).cmp(&fuzzy_distance(right)))
             .then_with(|| left.text.cmp(&right.text))
@@ -414,12 +422,13 @@ fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
     });
 }
 
-fn proof_rank(kind: ProofKind) -> u8 {
+fn proof_rank(kind: ProofKind) -> i8 {
     match kind {
         ProofKind::Exact => 3,
         ProofKind::BoundedContinuation => 2,
         ProofKind::Correction => 1,
         ProofKind::DeterministicNormalized | ProofKind::ContextSentence => 0,
+        ProofKind::ExpressionCompletion => -1,
     }
 }
 

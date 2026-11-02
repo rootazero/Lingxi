@@ -3622,3 +3622,47 @@ fn context_sentence_input_and_context_changes_revoke_old_results_and_tokens() {
         );
     }
 }
+
+#[test]
+fn expression_completion_never_becomes_a_promotion_target() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let mut completion_claim = format::ai_contract::L2CandidateClaim {
+        text: "床前明月光".into(),
+        typed_syllables: vec!["chuang".into(), "qian".into(), "ming".into(), "yue".into()],
+        normalized_syllables: vec![
+            "chuang".into(),
+            "qian".into(),
+            "ming".into(),
+            "yue".into(),
+            "guang".into(),
+        ],
+        continuation_syllables: vec!["guang".into()],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [1; 32],
+        proof_kind: ProofKind::ExpressionCompletion,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    completion_claim.proof_digest = completion_claim.digest_for(&stamp.registration_stamp());
+    let completion =
+        format::ValidatedL2Candidate::from_wire(completion_claim.clone()).unwrap();
+    let decision = promote_claim(&stamp, "床前明月光", "chuang qian ming yue guang", "好的");
+    assert!(
+        promotion_target_is_supplement_only(&completion, &decision.target),
+        "a completion target must clear the promotion claim"
+    );
+    assert!(!promotion_target_is_supplement_only(&completion, "别的"));
+
+    let mut exact_claim = completion_claim;
+    exact_claim.text = "好".into();
+    exact_claim.typed_syllables = vec!["hao".into()];
+    exact_claim.normalized_syllables = vec!["hao".into()];
+    exact_claim.continuation_syllables.clear();
+    exact_claim.proof_kind = ProofKind::Exact;
+    exact_claim.proof_digest = exact_claim.digest_for(&stamp.registration_stamp());
+    let exact = format::ValidatedL2Candidate::from_wire(exact_claim).unwrap();
+    assert!(
+        !promotion_target_is_supplement_only(&exact, "好"),
+        "ordinary candidates keep their promotion path"
+    );
+}

@@ -210,3 +210,8 @@ fn fingerprints_distinguish_key_domains_but_do_not_claim_authentication() {
         canonical_key_digest("quanpin", b"ni")
     );
 }
+
+#[test]
+fn expression_completion_proof_kind_exists() {
+    let _kind = ProofKind::ExpressionCompletion;
+}

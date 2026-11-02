@@ -29,6 +29,9 @@ pub enum ProofKind {
     /// A sentence prefix and bounded completion, admitted by the AI context
     /// validator. Engine registration still proves the live keys and full reading.
     ContextSentence,
+    /// A fixed-expression completion: the typed prefix plus a lexical continuation,
+    /// proven character by character against the local lexicon.
+    ExpressionCompletion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateSource {
@@ -305,6 +308,8 @@ impl L2CandidateClaim {
                     return Err(ContractError::Proof);
                 }
             }
+            // Implemented by the following task; fail closed until then.
+            ProofKind::ExpressionCompletion => return Err(ContractError::Proof),
             ProofKind::DeterministicNormalized => {
                 // Not implemented; fail closed
                 return Err(ContractError::Proof);
@@ -372,6 +377,7 @@ impl L2CandidateClaim {
             ProofKind::Correction => 2,
             ProofKind::BoundedContinuation => 3,
             ProofKind::ContextSentence => 4,
+            ProofKind::ExpressionCompletion => 5,
         });
         digest(&bytes)
     }

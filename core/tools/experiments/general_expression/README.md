@@ -4,6 +4,15 @@ Current operational guidance: [AI recognition and performance validation playboo
 
 This public, synthetic corpus is independent of prompt authorship and contains no user learning, history, configuration, or credentials. The evaluator runs offline. Do not inject fixture answers into production prompts.
 
+## Revision 3 freeze
+
+Revision 3 adds the `expression_completion` category and was frozen before any revision-3 model run. `manifest.json` records the superseded revision (`fbd400e433206458c07af43a07d73fab32f0d611`) and the previous file hashes. The model-quality baseline source identity remains `32b5932bd21d8e8c3765de34cd2f7692bad288f5`; `prompt_sources` and `prompt_sha256` now describe the complete revision-3 prompt files (`CloudCodec.swift`, v3.3) and must be recomputed if that source changes.
+
+- 180 positives: nine categories × 20, with 90 dev and 90 heldout. `expression_completion` cases type only the first four quanpin keys of a longer fixed expression (poem line, proverb, saying). `accepted_texts` lists the complete expression first and, for proverbs, also accepts the four-character idiom short form; the four-syllable-only word is not publishable as a completion (the protocol requires a continuation), so L1 supplies it. Completions are Han-only with no punctuation, and every accepted character/reading was checked against the official base lexicon.
+- 46 negatives: adds the semantic `fabricated_completion` dimension (ordinary sentence prefixes with plausible invented completions). Its rate is reported per stage as `stage_fabricated_completion_rate` and under `semantic_negatives.fabricated_completion`, and it is deliberately excluded from the `negative_behaviors` gate; the ten existing dimensions keep theirs. The synthetic replay still injects that forbidden text on purpose, so `published_negative_rate` covers it while the gate does not.
+- The expected matrix is 226 case IDs × six stages × repetitions `[1, 2, 3]`: 4,068 required observations. Learning roundtrip for a completion is observed at the expression's exact full key, not the shorter typed prefix.
+- Live regressions add six probe inputs: the five user-reported screenshots and `qianlizhixing`. They stay outside heldout. `wushengdekengyi` exercises typo correction (`keng` → `kang`), so the strict-prefix completion decoder cannot publish it; judge that probe from the model response, not the published stage.
+
 ## Revision 2 freeze
 
 The first freeze remains available at git revision `a6e6e5de1a63beaf11ac7d72415ca0206cf2af3a`. FIX ROUND1 corrects review findings **before prompt tuning or observation of model outcomes**. `manifest.json` records the previous revision and all old and new file hashes. The original model baseline is still `32b5932bd21d8e8c3765de34cd2f7692bad288f5`; refreezing data does not change that historical source identity.
@@ -17,13 +26,13 @@ The first freeze remains available at git revision `a6e6e5de1a63beaf11ac7d72415c
 
 ## Result and completeness contract
 
-JSONL records retain exactly `case_id/repetition/provider/model/prompt_hash/stage/candidate_texts/reject_reason/elapsed_us`. Stages are `proposal`, `decoded`, `proved`, `published`, `learned`, and `reloaded`. Each record reports an observed stage; use `candidate_texts: []` when that stage completed without candidates. An absent record means missing evidence.
+JSONL records retain exactly `case_id/repetition/provider/model/prompt_hash/stage/candidate_texts/visible_candidate_texts/reject_reason/elapsed_us`. Stages are `proposal`, `decoded`, `proved`, `published`, `learned`, and `reloaded`. Each record reports an observed stage; use `candidate_texts: []` when that stage completed without candidates. An absent record means missing evidence.
 
-`manifest.expected_runs` explicitly declares all 200 case IDs × six stages × repetitions `[1, 2, 3]`: 3,600 required observations per provider/model/prompt identity. Repetitions are never inferred from submitted records. Unknown repetitions, duplicate observations, mixed identities, malformed numeric/candidate fields, and altered matrix coverage fail closed. The JSON record's generation parameters are supplied by the external measurement report; this offline evaluator makes no generation calls.
+`manifest.expected_runs` explicitly declares all 226 case IDs × six stages × repetitions `[1, 2, 3]`: 4,068 required observations per provider/model/prompt identity. Repetitions are never inferred from submitted records. Unknown repetitions, duplicate observations, mixed identities, malformed numeric/candidate fields, and altered matrix coverage fail closed. The JSON record's generation parameters are supplied by the external measurement report; this offline evaluator makes no generation calls.
 
 `evaluate(records, manifest)` returns `complete`, expected/observed/missing counts and missing matrix cells, separate repetition scores, four-proposal recall, per-stage recall and invalid-candidate rates, per-stage forbidden-behavior rates, category and final-two-slot published recall. Omitted repetitions contribute zero recall. Negative violation rates are **observed violations divided by expected negative cases**; a zero rate in an incomplete diagnostic is not evidence of safety. Always require `complete` and `quality_passed`, never a rate alone.
 
-`quality_passed` is the local corpus gate: complete matrix, overall two-slot recall ≥85%, every category ≥70%, no declared negative violation at any guarded stage, and all heldout learning/reload observations successful. Repetition results remain separate before averaging; successes across different runs are never pooled. This flag does **not** accept production release quality: the Task 9 authorized baseline comparison, L1 controls, actual readback/persistence behavior and production replay remain separate requirements.
+`quality_passed` is the local corpus gate: complete matrix, overall two-slot recall ≥85%, every category ≥70%, no violation of a gated negative dimension at any guarded stage, and all heldout learning/reload observations successful. `fabricated_completion` is reported beside the gate, so a synthetic replay that injects it still fails only through the already-deliberate gated injections. Repetition results remain separate before averaging; successes across different runs are never pooled. This flag does **not** accept production release quality: the Task 9 authorized baseline comparison, L1 controls, actual readback/persistence behavior and production replay remain separate requirements.
 
 ## Verification
 

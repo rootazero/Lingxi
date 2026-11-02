@@ -7,7 +7,7 @@ import Testing
 struct VoiceOverlayLayoutTests {
     @Test func capsuleIsCompactAndIgnoresCursorAndPlacement() {
         let screen = VoiceScreenFrame(identifier: "main", frame: CGRect(x: 0, y: 0, width: 1200, height: 800), visibleFrame: CGRect(x: 0, y: 0, width: 1200, height: 760))
-        #expect(VoiceOverlayLayout.capsuleSize == CGSize(width: 140, height: 32))
+        #expect(VoiceOverlayLayout.capsuleSize == CGSize(width: 120, height: 32))
         let expected = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(screen: screen), placement: .bottomCenter)
         for cursor in [CGRect(x: 580, y: 300, width: 20, height: 20), CGRect(x: 30, y: 740, width: 2, height: 20), CGRect(x: -5000, y: -3000, width: 2, height: 20)] {
             for placement in [VoiceOverlayPlacement.cursorPreferred, .bottomCenter] {

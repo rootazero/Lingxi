@@ -172,7 +172,15 @@ import Testing
         let body = try CloudL2Codec.encodeL2(
             Self.request(normalizedPinyin: "chuang qian ming yue"), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
-        #expect(prompt.contains("v3.3 (Exact + Correction + Bounded Continuation + Expression Completion)"))
+        #expect(prompt.contains("v3.4 (Exact + Correction + Bounded Continuation + Expression Completion)"))
+        // v3.4：补全是显式的判定步骤，并由宿主计算的 expression_completion_eligible 驱动。
+        #expect(prompt.contains("**DECISION PROCEDURE**"))
+        #expect(prompt.contains("2. COMPLETION CHECK: if `expression_completion_eligible` is true"))
+        #expect(prompt.contains("Use only when `expression_completion_eligible` is true"))
+        // 全局禁令必须明确排除 expression_completion。
+        #expect(prompt.contains("an expression_completion covers the whole input and then continues it"))
+        #expect(prompt.contains("completing a recognized well-known fixed expression is not open-ended generation"))
+        #expect(prompt.contains("uncertainty about other candidates never removes an expression_completion"))
         #expect(prompt.contains("**EXPRESSION COMPLETION** (`type: \"expression_completion\"`)"))
         #expect(prompt.contains("at least 4 syllables"))
         #expect(prompt.contains("exempt from `timing_eligible`"))
@@ -193,6 +201,29 @@ import Testing
         #expect(!prompt.contains("床前明月"))
         #expect(!prompt.contains("船到桥头"))
         #expect(!prompt.contains("一行白鹭"))
+    }
+
+    /// 宿主计算的补全资格：只看未选中 normalized_pinyin 的音节数（与解码器的 ≥4 门一致），
+    /// 与 timing_eligible 和 selected_prefix 无关。
+    @Test func l2RequestCarriesHostComputedExpressionCompletionEligibility() throws {
+        func eligible(_ pinyin: String, selectedPrefix: String = "", timing: Bool = false) throws -> Bool? {
+            let body = try CloudL2Codec.encodeL2(
+                Self.request(normalizedPinyin: pinyin, selectedPrefix: selectedPrefix, timingEligible: timing),
+                configuration: Self.configuration)
+            let outer = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let user = try #require((outer["messages"] as? [[String: Any]])?.first { ($0["role"] as? String) == "user" })
+            let content = try #require(user["content"] as? String)
+            let fields = try #require(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+            #expect(fields["timing_eligible"] as? Bool == timing)
+            return fields["expression_completion_eligible"] as? Bool
+        }
+        #expect(try eligible("ni") == false)
+        #expect(try eligible("chuang qian ming") == false)
+        #expect(try eligible("chuang qian ming yue") == true)
+        #expect(try eligible("chuang qian ming yue", timing: true) == true)
+        #expect(try eligible(Array(repeating: "yi", count: 64).joined(separator: " ")) == true)
+        // 已选前缀的音节不计入资格。
+        #expect(try eligible("ming yue", selectedPrefix: "床前") == false)
     }
 
     @Test func acceptsExpressionCompletionWithoutTimingEligibility() throws {

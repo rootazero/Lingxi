@@ -904,3 +904,64 @@ fn context_sentence_stays_ahead_of_expression_completions() {
         "the appended context sentence must stay ahead of the completion tier"
     );
 }
+
+#[test]
+fn a_same_text_non_completion_keeps_the_slot_from_a_completion() {
+    let (_engine, engine_stamp) = example_engine(&[("床", "chuang")], b"chuangqianmingyue");
+    let request = request_for_stamp(
+        &engine_stamp,
+        AssociationMode::DisabledWithoutContext,
+        context_digest(None).unwrap(),
+    );
+    let stamp = request.registration_stamp();
+    let completion_claim = ranking_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guang"],
+        ProofKind::ExpressionCompletion,
+    );
+    let completion = ValidatedL2Candidate::from_local_proof_with_confidence(
+        completion_claim.clone(),
+        &stamp,
+        &ranking_proof(&completion_claim, &stamp),
+        9500,
+    )
+    .unwrap();
+    // The host-built continuation covers the same text with a stronger kind.
+    let continuation_claim = ranking_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guang"],
+        ProofKind::BoundedContinuation,
+    );
+    let result = L2Result {
+        schema_version: AI_CONTRACT_SCHEMA,
+        request: request.clone(),
+        replacement_candidates: vec![completion],
+        associations: Vec::new(),
+        sentence_candidate: None,
+        decision: None,
+    };
+
+    let revalidated = result
+        .revalidate_locally(
+            &request,
+            None,
+            Some(continuation_claim),
+            |claim, stamp| Some(ranking_proof(claim, stamp)),
+        )
+        .unwrap();
+
+    assert_eq!(
+        revalidated
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .map(|candidate| (candidate.proof_kind, candidate.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(ProofKind::BoundedContinuation, "床前明月光")],
+        "an identical text keeps its non-completion kind"
+    );
+}

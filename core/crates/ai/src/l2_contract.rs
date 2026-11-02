@@ -291,10 +291,15 @@ impl L2Result {
             if candidate.proof_kind == ProofKind::ContextSentence {
                 continue; // Rebuild only from context-bound structured evidence below.
             }
-            if candidates
+            let duplicate = candidates
                 .iter()
-                .any(|(old, _): &(ValidatedL2Candidate, usize)| old.text == candidate.text)
-            {
+                .position(|(old, _): &(ValidatedL2Candidate, usize)| old.text == candidate.text);
+            // A completion never owns a text that another kind also covers.
+            let replaces_completion = duplicate.is_some_and(|position| {
+                candidates[position].0.proof_kind == ProofKind::ExpressionCompletion
+                    && candidate.proof_kind != ProofKind::ExpressionCompletion
+            });
+            if duplicate.is_some() && !replaces_completion {
                 continue;
             }
             let Some(proof) = prove_reading(candidate, &stamp) else {
@@ -306,7 +311,12 @@ impl L2Result {
                 &proof,
                 confidence,
             ) {
-                candidates.push((validated, index));
+                match duplicate {
+                    Some(position) if replaces_completion => {
+                        candidates[position] = (validated, index);
+                    }
+                    _ => candidates.push((validated, index)),
+                }
             }
         }
         rank_validated_candidates(&mut candidates);

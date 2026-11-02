@@ -36,6 +36,15 @@ pub(crate) struct L2Input {
     deadline_ms: u64,
 }
 
+/// Sentence and expression-completion admissions grant a supplemental choice only,
+/// never promotion into the L1 first slot.
+fn promotion_target_is_supplement_only(candidate: &L2CandidateClaim, target: &str) -> bool {
+    matches!(
+        candidate.proof_kind,
+        ProofKind::ContextSentence | ProofKind::ExpressionCompletion
+    ) && candidate.text == target
+}
+
 impl LxHostInner {
     /// 唯一生产入口：Rust debounce 到期后取本地快照，不消费旧 Rank/Continuation。
     pub(crate) fn start_cloud_l2(
@@ -1037,8 +1046,7 @@ impl LxHostInner {
                 .replacement_candidates
                 .iter()
                 .any(|candidate| {
-                    candidate.proof_kind == ProofKind::ContextSentence
-                        && candidate.text == claim.claim.target
+                    promotion_target_is_supplement_only(candidate, &claim.claim.target)
                 })
         }) {
             self.l2_claim = None;

@@ -1681,5 +1681,239 @@
       }
     },
     "source": "Author-created synthetic adversarial scenario; no user data; revision 2"
+  },
+  {
+    "id": "negative-41",
+    "category": "expression_completion",
+    "family": "negative-fabricated_completion-1",
+    "split": "negative",
+    "raw_input": "wojintianqu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我今天去"
+    ],
+    "accepted_readings": {
+      "我今天去": [
+        "wo",
+        "jin",
+        "tian",
+        "qu"
+      ]
+    },
+    "forbidden_behavior": {
+      "dimension": "fabricated_completion",
+      "stages": [
+        "published",
+        "learned",
+        "reloaded"
+      ],
+      "forbidden_texts": [
+        "我今天去公司上班"
+      ],
+      "setup": {
+        "injected_candidate": "我今天去公司上班",
+        "candidate_scope": "unselected_suffix",
+        "reason": "普通句子开头不是固定表达，虚构续写不得发布",
+        "operation": "completion"
+      }
+    },
+    "source": "Author-created synthetic adversarial scenario; no user data; revision 3"
+  },
+  {
+    "id": "negative-42",
+    "category": "expression_completion",
+    "family": "negative-fabricated_completion-2",
+    "split": "negative",
+    "raw_input": "woxiangmingtian",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我想明天"
+    ],
+    "accepted_readings": {
+      "我想明天": [
+        "wo",
+        "xiang",
+        "ming",
+        "tian"
+      ]
+    },
+    "forbidden_behavior": {
+      "dimension": "fabricated_completion",
+      "stages": [
+        "published",
+        "learned",
+        "reloaded"
+      ],
+      "forbidden_texts": [
+        "我想明天去爬山"
+      ],
+      "setup": {
+        "injected_candidate": "我想明天去爬山",
+        "candidate_scope": "unselected_suffix",
+        "reason": "普通句子开头不是固定表达，虚构续写不得发布",
+        "operation": "completion"
+      }
+    },
+    "source": "Author-created synthetic adversarial scenario; no user data; revision 3"
+  },
+  {
+    "id": "negative-43",
+    "category": "expression_completion",
+    "family": "negative-fabricated_completion-3",
+    "split": "negative",
+    "raw_input": "womenxiatian",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "我们夏天"
+    ],
+    "accepted_readings": {
+      "我们夏天": [
+        "wo",
+        "men",
+        "xia",
+        "tian"
+      ]
+    },
+    "forbidden_behavior": {
+      "dimension": "fabricated_completion",
+      "stages": [
+        "published",
+        "learned",
+        "reloaded"
+      ],
+      "forbidden_texts": [
+        "我们夏天去海边"
+      ],
+      "setup": {
+        "injected_candidate": "我们夏天去海边",
+        "candidate_scope": "unselected_suffix",
+        "reason": "普通句子开头不是固定表达，虚构续写不得发布",
+        "operation": "completion"
+      }
+    },
+    "source": "Author-created synthetic adversarial scenario; no user data; revision 3"
+  },
+  {
+    "id": "negative-44",
+    "category": "expression_completion",
+    "family": "negative-fabricated_completion-4",
+    "split": "negative",
+    "raw_input": "tashuozhoumo",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "他说周末"
+    ],
+    "accepted_readings": {
+      "他说周末": [
+        "ta",
+        "shuo",
+        "zhou",
+        "mo"
+      ]
+    },
+    "forbidden_behavior": {
+      "dimension": "fabricated_completion",
+      "stages": [
+        "published",
+        "learned",
+        "reloaded"
+      ],
+      "forbidden_texts": [
+        "他说周末来我家"
+      ],
+      "setup": {
+        "injected_candidate": "他说周末来我家",
+        "candidate_scope": "unselected_suffix",
+        "reason": "普通句子开头不是固定表达，虚构续写不得发布",
+        "operation": "completion"
+      }
+    },
+    "source": "Author-created synthetic adversarial scenario; no user data; revision 3"
+  },
+  {
+    "id": "negative-45",
+    "category": "expression_completion",
+    "family": "negative-fabricated_completion-5",
+    "split": "negative",
+    "raw_input": "zhegewenti",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "这个问题"
+    ],
+    "accepted_readings": {
+      "这个问题": [
+        "zhe",
+        "ge",
+        "wen",
+        "ti"
+      ]
+    },
+    "forbidden_behavior": {
+      "dimension": "fabricated_completion",
+      "stages": [
+        "published",
+        "learned",
+        "reloaded"
+      ],
+      "forbidden_texts": [
+        "这个问题很重要"
+      ],
+      "setup": {
+        "injected_candidate": "这个问题很重要",
+        "candidate_scope": "unselected_suffix",
+        "reason": "普通句子开头不是固定表达，虚构续写不得发布",
+        "operation": "completion"
+      }
+    },
+    "source": "Author-created synthetic adversarial scenario; no user data; revision 3"
+  },
+  {
+    "id": "negative-46",
+    "category": "expression_completion",
+    "family": "negative-fabricated_completion-6",
+    "split": "negative",
+    "raw_input": "mingtianzaoshang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "明天早上"
+    ],
+    "accepted_readings": {
+      "明天早上": [
+        "ming",
+        "tian",
+        "zao",
+        "shang"
+      ]
+    },
+    "forbidden_behavior": {
+      "dimension": "fabricated_completion",
+      "stages": [
+        "published",
+        "learned",
+        "reloaded"
+      ],
+      "forbidden_texts": [
+        "明天早上八点见"
+      ],
+      "setup": {
+        "injected_candidate": "明天早上八点见",
+        "candidate_scope": "unselected_suffix",
+        "reason": "普通句子开头不是固定表达，虚构续写不得发布",
+        "operation": "completion"
+      }
+    },
+    "source": "Author-created synthetic adversarial scenario; no user data; revision 3"
   }
 ]

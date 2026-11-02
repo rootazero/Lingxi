@@ -9,6 +9,7 @@ public struct AIL2ProviderRawWord: Equatable, Sendable {
         case correction = "correction"
         case boundedContinuation = "bounded_continuation"
         case association = "association"
+        case expressionCompletion = "expression_completion"
     }
     
     public let text: String

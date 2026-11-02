@@ -63,12 +63,15 @@ extension AIL2WireCodec {
         var result = try AIL2WireReader(body, kind: AIL2WireTag.resultDelivery)
         let stamp = try result.stamp()
         let candidates = try result.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 64) { r in
-            let text = try r.string(cap: 64)
+            // Rust writes candidate text and syllable lists at the SENTENCE wire
+            // tier for every kind. Per-kind semantic limits are re-checked below in
+            // `validateCandidate`, mirroring Rust's `sentence` flag.
+            let text = try r.string(cap: AIL2WireResultLimit.sentenceTextBytes)
             // 候选布局与 provider result 编码器一致：typed / normalized /
             // continuation 三个音节列表，随后才是占位 span/proof/kind/source。
-            let typed = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
-            let normalized = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
-            let continuation = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
+            let typed = try r.list(cap: AIL2WireResultLimit.sentenceMaxSyllables, minimum: 4) { try $0.string(cap: 16) }
+            let normalized = try r.list(cap: AIL2WireResultLimit.sentenceMaxSyllables, minimum: 4) { try $0.string(cap: 16) }
+            let continuation = try r.list(cap: AIL2WireResultLimit.sentenceMaxSyllables, minimum: 4) { try $0.string(cap: 16) }
             let span = try r.byteSpan()
             let proof = try r.digest()
             let kind = try AIL2ProofKind(wireValue: r.u32())
@@ -91,6 +94,8 @@ extension AIL2WireCodec {
             // 定义就是 L2 候选，与 Rust `read_candidate_list` 的重建一致。
             // key span / proof 保持 host 侧占位值：Swift 不重建 proof（host 持有
             // 权威，面板文本不是 proof）。
+            try validateCandidate(text: text, typed: typed, normalized: normalized,
+                                  continuation: continuation, kind: kind)
             return AIL2WireResultCandidate(text: text, typed_syllables: typed,
                 normalized_syllables: normalized, continuation_syllables: continuation,
                 key_span: span, proof_digest: proof, source: .l2Candidate, proof_kind: kind,
@@ -149,5 +154,46 @@ extension AIL2WireCodec {
         return AIL2ValidatedOverlay(stamp: stamp, candidates: candidates, tokenIDs: ids,
             l1Prefix: prefix, displacedL1: displaced, appendIndex: append,
             frameGeneration: frame, associations: associations)
+    }
+
+    /// 读取期按 proof kind 复核：wire 上限统一是 SENTENCE tier（Rust 对每种
+    /// kind 都按该 tier 写入）。与 Rust `L2CandidateClaim::validate` 的 `sentence`
+    /// 标志一致，`ContextSentence` 与 `ExpressionCompletion` 使用句子级上限，
+    /// 其余历史 kind 的**语义**上限保持不变。
+    private static func validateCandidate(text: String, typed: [String], normalized: [String],
+                                          continuation: [String], kind: AIL2ProofKind) throws {
+        let sentenceTier = kind == .contextSentence || kind == .expressionCompletion
+        let textBytes = sentenceTier
+            ? AIL2WireResultLimit.sentenceTextBytes : AIL2WireResultLimit.textBytes
+        let textScalars = sentenceTier
+            ? AIL2WireResultLimit.sentenceTextScalars : AIL2WireResultLimit.textScalars
+        let maxSyllables = sentenceTier ? AIL2WireResultLimit.sentenceMaxSyllables : 16
+        guard text.utf8.count <= textBytes,
+              text.unicodeScalars.count <= textScalars,
+              typed.count <= maxSyllables,
+              normalized.count <= maxSyllables,
+              continuation.count <= maxSyllables else {
+            throw AIL2WireError.field
+        }
+        if kind == .expressionCompletion {
+            // 补全：>= 4 个已输入音节、>= 1 个续写音节，逐音节以已输入部分开头，
+            // 续写部分等于 normalized 的后缀，且每个音节对应一个汉字。
+            guard typed.count >= 4, !continuation.isEmpty,
+                  normalized.count == typed.count + continuation.count,
+                  Array(normalized.prefix(typed.count)) == typed,
+                  Array(normalized.suffix(continuation.count)) == continuation,
+                  text.unicodeScalars.count == normalized.count else {
+                throw AIL2WireError.field
+            }
+            return
+        }
+        // `contextSentence` already passed the sentence-tier caps above.
+        guard !sentenceTier else { return }
+        // 历史 kind 维持原上限（64 字节 / 16 字符 / 16 音节）。
+        guard text.utf8.count <= AIL2WireResultLimit.textBytes,
+              text.unicodeScalars.count <= AIL2WireResultLimit.textScalars,
+              typed.count <= 16, normalized.count <= 16, continuation.count <= 16 else {
+            throw AIL2WireError.field
+        }
     }
 }

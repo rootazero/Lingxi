@@ -312,6 +312,16 @@ public enum AIL2WireResultEncoder {
                 continuation_syllables = word.normalized_syllables.count > typedCount
                     ? Array(word.normalized_syllables.dropFirst(typedCount))
                     : []
+            case .expressionCompletion:
+                proof_kind = .expressionCompletion
+                // The completion shares the continuation layout: the typed
+                // prefix stays as typed_syllables and everything after it is
+                // the completed remainder, whose length is unbounded here
+                // beyond the sentence wire caps.
+                let typedCount = word.typed_syllables.count
+                continuation_syllables = word.normalized_syllables.count > typedCount
+                    ? Array(word.normalized_syllables.dropFirst(typedCount))
+                    : []
             }
             
             guard word.confidence.isFinite, (0.0...1.0).contains(word.confidence) else {
@@ -482,7 +492,14 @@ private func validateStamp(_ s: AIL2RequestStamp) throws {
 }
 
 private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
-    guard !c.text.isEmpty, c.text.utf8.count <= AIL2WireResultLimit.textBytes else {
+    // `expression_completion` uses the SENTENCE tier; every other kind keeps the
+    // historical 16-scalar / 64-byte word tier.
+    let sentenceTier = c.proof_kind == .expressionCompletion
+    let textBytes = sentenceTier
+        ? AIL2WireResultLimit.sentenceTextBytes : AIL2WireResultLimit.textBytes
+    let textScalars = sentenceTier
+        ? AIL2WireResultLimit.sentenceTextScalars : AIL2WireResultLimit.textScalars
+    guard !c.text.isEmpty, c.text.utf8.count <= textBytes else {
         throw AIL2WireResultError.oversizedText
     }
     guard c.text.unicodeScalars.allSatisfy({ isHanScalar($0) }) else {
@@ -491,12 +508,13 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
     let charCount = c.text.unicodeScalars.count
     let totalSyllables = c.normalized_syllables.count
     guard !c.normalized_syllables.isEmpty,
-          totalSyllables <= AIL2WireResultLimit.textScalars,
+          totalSyllables <= textScalars,
           totalSyllables == charCount else {
         throw AIL2WireResultError.missingSyllables
     }
 
-    guard c.proof_kind == .exact || c.proof_kind == .correction || c.proof_kind == .boundedContinuation else {
+    guard c.proof_kind == .exact || c.proof_kind == .correction || c.proof_kind == .boundedContinuation
+            || c.proof_kind == .expressionCompletion else {
         throw AIL2WireResultError.invalidStamp
     }
     guard c.model_confidence_bps <= 10_000 else {
@@ -525,6 +543,17 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
         guard c.typed_syllables.count <= totalSyllables,
               c.continuation_syllables.count >= 1,
               c.continuation_syllables.count <= 2,
+              c.typed_syllables.count + c.continuation_syllables.count == totalSyllables,
+              Array(c.normalized_syllables.prefix(c.typed_syllables.count)) == c.typed_syllables else {
+            throw AIL2WireResultError.syllableCountMismatch
+        }
+
+    case .expressionCompletion:
+        // Fixed-expression completion: at least four typed (unselected)
+        // syllables, at least one completed syllable, no other upper bound
+        // beyond the sentence caps enforced above.
+        guard c.typed_syllables.count >= 4,
+              c.continuation_syllables.count >= 1,
               c.typed_syllables.count + c.continuation_syllables.count == totalSyllables,
               Array(c.normalized_syllables.prefix(c.typed_syllables.count)) == c.typed_syllables else {
             throw AIL2WireResultError.syllableCountMismatch
@@ -578,7 +607,9 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
                                  list: [AIL2WireResultCandidate]) throws {
     try w.appendCount(list.count)
     for c in list {
-        try w.appendString(c.text, cap: AIL2WireResultLimit.textBytes)
+        let sentenceTier = c.proof_kind == .expressionCompletion
+        try w.appendString(c.text, cap: sentenceTier
+            ? AIL2WireResultLimit.sentenceTextBytes : AIL2WireResultLimit.textBytes)
         // Phase 2: Write typed_syllables first (matches Rust wire order)
         try w.appendCount(c.typed_syllables.count)
         for s in c.typed_syllables {
@@ -635,6 +666,7 @@ private func proofKindWire(_ kind: AIL2ProofKind) -> UInt32 {
     case .correction: return 2
     case .boundedContinuation: return 3
     case .contextSentence: return 4
+    case .expressionCompletion: return 5
     }
 }
 

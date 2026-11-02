@@ -35,7 +35,7 @@ if [[ ! -d "$bundle" ]]; then echo "Expected isolated test product missing: $bun
 xctest="$(xcrun --find xctest)"
 export LINGXI_EXPRESSION_PERF=1
 for mode in latency allocations; do
-    for scenario in empty 4096 full_homophone_bucket continuous_commits maintenance; do
+    for scenario in empty 4096 full_homophone_bucket continuous_commits maintenance expression_completion_20 expression_completion_64; do
         export CFFIXED_USER_HOME="$out/home/$mode/$scenario"
         mkdir -p "$CFFIXED_USER_HOME"
         export LINGXI_EXPRESSION_PERF_SCENARIO="$scenario"
@@ -56,7 +56,8 @@ import sys
 out = pathlib.Path(sys.argv[1])
 summary = []
 for mode in ("latency", "allocations"):
-    for scenario in ("empty", "4096", "full_homophone_bucket", "continuous_commits", "maintenance"):
+    for scenario in ("empty", "4096", "full_homophone_bucket", "continuous_commits", "maintenance",
+                    "expression_completion_20", "expression_completion_64"):
         row, = json.loads((out / f"{mode}-{scenario}.json").read_text())
         entry = {k: row[k] for k in ("scenario", "process_id", "process_lifetime_peak_rss_bytes",
             "single_scenario_selected", "provider_requests", "missing_l2_requests_including_warmups",

@@ -291,10 +291,15 @@ impl L2Result {
             if candidate.proof_kind == ProofKind::ContextSentence {
                 continue; // Rebuild only from context-bound structured evidence below.
             }
-            if candidates
+            let duplicate = candidates
                 .iter()
-                .any(|(old, _): &(ValidatedL2Candidate, usize)| old.text == candidate.text)
-            {
+                .position(|(old, _): &(ValidatedL2Candidate, usize)| old.text == candidate.text);
+            // A completion never owns a text that another kind also covers.
+            let replaces_completion = duplicate.is_some_and(|position| {
+                candidates[position].0.proof_kind == ProofKind::ExpressionCompletion
+                    && candidate.proof_kind != ProofKind::ExpressionCompletion
+            });
+            if duplicate.is_some() && !replaces_completion {
                 continue;
             }
             let Some(proof) = prove_reading(candidate, &stamp) else {
@@ -306,7 +311,12 @@ impl L2Result {
                 &proof,
                 confidence,
             ) {
-                candidates.push((validated, index));
+                match duplicate {
+                    Some(position) if replaces_completion => {
+                        candidates[position] = (validated, index);
+                    }
+                    _ => candidates.push((validated, index)),
+                }
             }
         }
         rank_validated_candidates(&mut candidates);
@@ -393,20 +403,36 @@ fn append_sentence_candidate(
     candidates: &mut Vec<(ValidatedL2Candidate, usize)>,
     sentence: Option<&ValidatedL2Candidate>,
 ) {
-    if let Some(sentence) = sentence
-        && !candidates
-            .iter()
-            .any(|(candidate, _)| candidate.text == sentence.text)
+    let Some(sentence) = sentence else { return };
+    if candidates
+        .iter()
+        .any(|(candidate, _)| candidate.text == sentence.text)
     {
-        candidates.push((sentence.clone(), candidates.len()));
+        return;
     }
+    // Ranking already keeps completions contiguous at the tail. The sentence is
+    // inserted ahead of that tier so a later slot cut can never truncate it,
+    // while the four previous kinds keep their existing placement.
+    let insert_at = candidates
+        .iter()
+        .position(|(candidate, _)| candidate.proof_kind == ProofKind::ExpressionCompletion)
+        .unwrap_or(candidates.len());
+    candidates.insert(insert_at, (sentence.clone(), insert_at));
 }
 
 fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
     candidates.sort_by(|(left, left_index), (right, right_index)| {
-        right
-            .model_confidence_bps()
-            .cmp(&left.model_confidence_bps())
+        let left_completion = left.proof_kind == ProofKind::ExpressionCompletion;
+        let right_completion = right.proof_kind == ProofKind::ExpressionCompletion;
+        // Completions are a hard last tier, ahead of confidence: even a 95%
+        // completion must not displace a lower-confidence existing kind.
+        left_completion
+            .cmp(&right_completion)
+            .then_with(|| {
+                right
+                    .model_confidence_bps()
+                    .cmp(&left.model_confidence_bps())
+            })
             .then_with(|| proof_rank(right.proof_kind).cmp(&proof_rank(left.proof_kind)))
             .then_with(|| fuzzy_distance(left).cmp(&fuzzy_distance(right)))
             .then_with(|| left.text.cmp(&right.text))
@@ -414,12 +440,13 @@ fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
     });
 }
 
-fn proof_rank(kind: ProofKind) -> u8 {
+fn proof_rank(kind: ProofKind) -> i8 {
     match kind {
         ProofKind::Exact => 3,
         ProofKind::BoundedContinuation => 2,
         ProofKind::Correction => 1,
         ProofKind::DeterministicNormalized | ProofKind::ContextSentence => 0,
+        ProofKind::ExpressionCompletion => -1,
     }
 }
 

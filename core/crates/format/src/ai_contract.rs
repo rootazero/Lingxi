@@ -29,6 +29,9 @@ pub enum ProofKind {
     /// A sentence prefix and bounded completion, admitted by the AI context
     /// validator. Engine registration still proves the live keys and full reading.
     ContextSentence,
+    /// A fixed-expression completion: the typed prefix plus a lexical continuation,
+    /// proven character by character against the local lexicon.
+    ExpressionCompletion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateSource {
@@ -249,7 +252,10 @@ impl ValidatedL2Candidate {
 impl L2CandidateClaim {
     /// Structural validation is not a reading proof. Engine independently re-proves it.
     pub fn validate(&self) -> Result<(), ContractError> {
-        let sentence = self.proof_kind == ProofKind::ContextSentence;
+        let sentence = matches!(
+            self.proof_kind,
+            ProofKind::ContextSentence | ProofKind::ExpressionCompletion
+        );
         clean_text(
             &self.text,
             if sentence {
@@ -301,6 +307,16 @@ impl L2CandidateClaim {
                     || self.normalized_syllables[..typed_count] != self.typed_syllables
                     || (sentence
                         && self.normalized_syllables[typed_count..] != self.continuation_syllables)
+                {
+                    return Err(ContractError::Proof);
+                }
+            }
+            ProofKind::ExpressionCompletion => {
+                if typed_count < 4
+                    || continuation_count == 0
+                    || typed_count + continuation_count != base_count
+                    || self.normalized_syllables[..typed_count] != self.typed_syllables
+                    || self.normalized_syllables[typed_count..] != self.continuation_syllables
                 {
                     return Err(ContractError::Proof);
                 }
@@ -372,6 +388,7 @@ impl L2CandidateClaim {
             ProofKind::Correction => 2,
             ProofKind::BoundedContinuation => 3,
             ProofKind::ContextSentence => 4,
+            ProofKind::ExpressionCompletion => 5,
         });
         digest(&bytes)
     }

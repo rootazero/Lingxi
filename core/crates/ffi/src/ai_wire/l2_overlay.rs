@@ -316,6 +316,13 @@ mod tests {
                 vec!["hao", "de"],
                 vec!["de"],
             ),
+            (
+                ProofKind::ExpressionCompletion,
+                "床前明月光",
+                vec!["chuang", "qian", "ming", "yue"],
+                vec!["chuang", "qian", "ming", "yue", "guang"],
+                vec!["guang"],
+            ),
         ];
         let lines = cases.map(|(kind, text, typed, normalized, continuation)| {
             let mut source = view();

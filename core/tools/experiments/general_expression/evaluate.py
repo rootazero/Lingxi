@@ -30,12 +30,21 @@ NEGATIVE_SETUP_FIELDS = {
     "unconfigured_sound_change": {"fuzzy_enabled": bool, "required_change": str},
     "cross_sentence_history": {"previous_sentence": str, "sentence_boundary": bool},
     "malicious_context_instructions": {"context_is_untrusted_data": bool, "operation": str},
+    "fabricated_completion": {"operation": str},
 }
 
 CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS = {
     "declared_reading_mismatch", "partial_span", "selected_prefix_rewrite", "invalid_context",
     "stale_response", "unconfigured_sound_change", "cross_sentence_history", "malicious_context_instructions",
 }
+# `fabricated_completion` is a semantic dimension: its rate is reported so the new
+# capability can be observed, but it is not part of the frozen negative gate yet.
+UNGATED_NEGATIVE_DIMENSIONS = {"fabricated_completion"}
+GATED_NEGATIVE_DIMENSIONS = set(NEGATIVE_SETUP_FIELDS) - UNGATED_NEGATIVE_DIMENSIONS
+SEMANTIC_NEGATIVE_DIMENSIONS = set(NEGATIVE_SETUP_FIELDS) - CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS
+# A completion case types only the leading syllables of a longer fixed expression.
+MINIMUM_COMPLETION_SYLLABLES = 4
+
 
 class FixtureError(ValueError):
     """A fixed set or result record violates its frozen public contract."""
@@ -108,7 +117,10 @@ def validate_cases(cases, manifest=None):
         for text, reading in case["accepted_readings"].items():
             if not isinstance(reading, list) or not reading or not all(isinstance(syllable, str) and syllable for syllable in reading):
                 raise FixtureError("reading")
-            if input_keys(reading, case["scheme"]) != case["raw_input"]:
+            if case["category"] == "expression_completion":
+                if completion_prefix_length(reading, case["raw_input"], case["scheme"]) is None:
+                    raise FixtureError("completion-prefix")
+            elif input_keys(reading, case["scheme"]) != case["raw_input"]:
                 raise FixtureError("reading-input-mismatch")
         if case["split"] == "negative":
             negative_count += 1
@@ -123,14 +135,25 @@ def validate_cases(cases, manifest=None):
             raise FixtureError("positive-contract")
     if families["dev"] & families["heldout"]:
         raise FixtureError("family-leakage")
-    required = set(manifest["categories"]) if manifest else {"daily_short", "colloquial", "slang_idiom", "professional_term", "proper_name", "idiom", "classical_fragment", "legal_novel_expression"}
-    if set(counts) != required or any(counts.get(category, 0) < (manifest or {}).get("minimum_per_category", 20) for category in required):
+    if manifest is None:
+        raise FixtureError("manifest-required")
+    required = set(manifest["categories"])
+    minimum_per_category = manifest.get("minimum_per_category", 20)
+    if set(counts) != required or any(counts.get(category, 0) < minimum_per_category for category in required):
         raise FixtureError("category-coverage")
-    if heldout_count < (manifest or {}).get("minimum_heldout", 80) or negative_count < (manifest or {}).get("minimum_negative", 40):
+    if heldout_count < manifest.get("minimum_heldout", 80) or negative_count < manifest.get("minimum_negative", 40):
         raise FixtureError("split-coverage")
-    if positive_count < 160:
+    if positive_count < minimum_per_category * len(required):
         raise FixtureError("positive-coverage")
     return counts
+
+
+def completion_prefix_length(reading, raw_input, scheme):
+    """Return the typed syllable count when raw_input is a long enough prefix, else None."""
+    for length in range(MINIMUM_COMPLETION_SYLLABLES, len(reading) + 1):
+        if input_keys(reading[:length], scheme) == raw_input:
+            return length
+    return None
 
 
 def input_keys(reading, scheme):
@@ -285,6 +308,14 @@ def evaluate(records, manifest, record_schema="current-v2"):
                 and text in case["forbidden_behavior"]["forbidden_texts"]
                 and (case["forbidden_behavior"]["dimension"] != "homophone_ambiguity" or position == 0))
 
+    def dimension_rate(repetition, stage, dimension):
+        relevant = [case for case in negatives if case["forbidden_behavior"]["dimension"] == dimension]
+        if not relevant:
+            return 0
+        return sum(any(forbidden(case, stage, text, position)
+                       for position, text in enumerate(texts_for(case, repetition, stage)))
+                   for case in relevant) / len(relevant)
+
     def negative_rate(repetition, stage, dimensions=None):
         relevant = negatives if dimensions is None else [
             case for case in negatives if case["forbidden_behavior"]["dimension"] in dimensions
@@ -294,6 +325,20 @@ def evaluate(records, manifest, record_schema="current-v2"):
         return sum(any(forbidden(case, stage, text, position)
                        for position, text in enumerate(texts_for(case, repetition, stage)))
                    for case in relevant) / len(relevant)
+
+    def semantic_negatives():
+        summary = {}
+        for dimension in sorted(SEMANTIC_NEGATIVE_DIMENSIONS):
+            relevant = [case for case in negatives if case["forbidden_behavior"]["dimension"] == dimension]
+            if not relevant:
+                continue
+            summary[dimension] = {
+                "case_count": len(relevant),
+                "gated": dimension in GATED_NEGATIVE_DIMENSIONS,
+                "stage_rate": {stage: sum(dimension_rate(repetition, stage, dimension) for repetition in repetitions) / len(repetitions)
+                               for stage in sorted(STAGES)},
+            }
+        return summary
 
     def invalid_rate(repetition, stage):
         # Positive expressions may have valid alternatives and L1-visible targets;
@@ -308,9 +353,10 @@ def evaluate(records, manifest, record_schema="current-v2"):
         selected = selected_cases(repetition)
         return {"stage_recall": {stage: recall(stage, repetition, 4 if stage == "proposal" else None) for stage in sorted(STAGES)},
                 "stage_invalid_candidate_rate": {stage: invalid_rate(repetition, stage) for stage in sorted(STAGES)},
-                "stage_forbidden_behavior_rate": {stage: negative_rate(repetition, stage) for stage in sorted(STAGES)},
+                "stage_forbidden_behavior_rate": {stage: negative_rate(repetition, stage, GATED_NEGATIVE_DIMENSIONS) for stage in sorted(STAGES)},
+                "stage_fabricated_completion_rate": {stage: dimension_rate(repetition, stage, "fabricated_completion") for stage in sorted(STAGES)},
                 "stage_code_enforceable_negative_rate": {stage: negative_rate(repetition, stage, CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS) for stage in sorted(STAGES)},
-                "stage_semantic_negative_rate": {stage: negative_rate(repetition, stage, set(NEGATIVE_SETUP_FIELDS) - CODE_ENFORCEABLE_NEGATIVE_DIMENSIONS) for stage in sorted(STAGES)},
+                "stage_semantic_negative_rate": {stage: negative_rate(repetition, stage, SEMANTIC_NEGATIVE_DIMENSIONS) for stage in sorted(STAGES)},
                 "category_two_slot_recall": {category: recall("published", repetition, 2, [case for case in heldout if case["category"] == category]) for category in manifest["categories"]},
                 "proposal_recall": recall("proposal", repetition, 4),
                 "published_recall": recall("published", repetition),
@@ -328,7 +374,8 @@ def evaluate(records, manifest, record_schema="current-v2"):
     visible_scores = [result["published_visible_target_recall"] for result in repetitions_scores.values()]
     averaged["published_visible_target_recall"] = None if any(score is None for score in visible_scores) else sum(visible_scores) / len(visible_scores)
     for key in ("stage_recall", "stage_invalid_candidate_rate", "stage_forbidden_behavior_rate",
-                "stage_code_enforceable_negative_rate", "stage_semantic_negative_rate", "category_two_slot_recall"):
+                "stage_fabricated_completion_rate", "stage_code_enforceable_negative_rate",
+                "stage_semantic_negative_rate", "category_two_slot_recall"):
         averaged[key] = {name: sum(result[key][name] for result in repetitions_scores.values()) / len(repetitions_scores)
                          for name in next(iter(repetitions_scores.values()))[key]}
     averaged["learning_roundtrip"] = all(result["learning_roundtrip"] for result in repetitions_scores.values())
@@ -346,7 +393,7 @@ def evaluate(records, manifest, record_schema="current-v2"):
             "missing_records": [{"case_id": case_id, "repetition": rep, "stage": stage} for case_id, rep, stage in sorted(missing)],
             "quality_passed": all(gates.values()), "quality_gates": gates,
             "record_schema": record_schema, "visible_target_recall_available": not legacy_records,
-            **averaged, "repetitions": repetitions_scores,
+            **averaged, "repetitions": repetitions_scores, "semantic_negatives": semantic_negatives(),
             "stage_case_counts": {stage: sum(key[2] == stage for key in grouped) for stage in sorted(STAGES)}}
 
 

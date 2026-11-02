@@ -2,14 +2,14 @@
   "schema": "general-expression-evaluation-v1",
   "baseline_revision": "32b5932bd21d8e8c3765de34cd2f7692bad288f5",
   "prompt_sources": {
-    "apple/macos/Sources/CloudAI/CloudCodec.swift": "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec",
+    "apple/macos/Sources/CloudAI/CloudCodec.swift": "e6ddb1a28f229abc7ea381719005ef16891947912cde539974ca8021268de6e5",
     "apple/macos/Sources/AIProvider/AIProviderPrompt.swift": "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255"
   },
-  "prompt_sha256": "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec",
+  "prompt_sha256": "e6ddb1a28f229abc7ea381719005ef16891947912cde539974ca8021268de6e5",
   "files": {
-    "dev.json": "b36ba7a1a0d99394476260d3d388497e890669d93e431551465a4aa7bfdda0f6",
-    "heldout.json": "155605d69e3b8bf0e58f41516f2fb000aa73ba41b66932d8794e67227b7662e5",
-    "negative.json": "0330db0a1b43d3e06b22f5997a71a5f54cb8870137dd8fc72b1592748a64012b"
+    "dev.json": "78ab7d97d650cca93ab375fe6917fb359b35ae85992e87186e3628d309040fa0",
+    "heldout.json": "6e4a1226692a661a4ce450f75b4d0a3632822c139053dba24f830d6de80c364d",
+    "negative.json": "2e2aeb1d830fa43f1f980d9a61ad799cacbbb7f3e8dd6f1638f23becc7f279e4"
   },
   "categories": [
     "daily_short",
@@ -19,7 +19,8 @@
     "proper_name",
     "idiom",
     "classical_fragment",
-    "legal_novel_expression"
+    "legal_novel_expression",
+    "expression_completion"
   ],
   "minimum_per_category": 20,
   "minimum_heldout": 80,
@@ -54,6 +55,42 @@
       "id": "live-regression-玩归玩闹归闹",
       "text": "玩归玩闹归闹",
       "counted_in_heldout": false
+    },
+    {
+      "id": "live-probe-yihangbailu",
+      "raw_input": "yihangbailu",
+      "text": "一行白鹭上青天",
+      "counted_in_heldout": false
+    },
+    {
+      "id": "live-probe-chuandaoqiaotou",
+      "raw_input": "chuandaoqiaotou",
+      "text": "船到桥头自然直",
+      "counted_in_heldout": false
+    },
+    {
+      "id": "live-probe-tiancangcangye",
+      "raw_input": "tiancangcangye",
+      "text": "天苍苍野茫茫",
+      "counted_in_heldout": false
+    },
+    {
+      "id": "live-probe-fengchuicaodi",
+      "raw_input": "fengchuicaodi",
+      "text": "风吹草低见牛羊",
+      "counted_in_heldout": false
+    },
+    {
+      "id": "live-probe-qianlizhixing",
+      "raw_input": "qianlizhixing",
+      "text": "千里之行",
+      "counted_in_heldout": false
+    },
+    {
+      "id": "live-probe-wushengdekengyi",
+      "raw_input": "wushengdekengyi",
+      "text": "无声的抗议",
+      "counted_in_heldout": false
     }
   ],
   "baseline_quality_comparison": "blocked-no-authorized-production-quality-driver; defer real model baseline comparison to Task 9 against BASE",
@@ -67,14 +104,14 @@
     "repetitions": 0
   },
   "corpus_revision": {
-    "version": 2,
-    "supersedes_git_revision": "a6e6e5de1a63beaf11ac7d72415ca0206cf2af3a",
+    "version": 4,
+    "supersedes_git_revision": "4438fc4dffbf9ceb3c8afee3fcd7f6956794b7e3",
     "superseded_files": {
-      "dev.json": "351005f87836560a117a1f48384c6387fa1caffb0b18bc986ef268d26f13ec73",
-      "heldout.json": "ff3004c91d6e70f62d47315e25be97fa77dbdd6cb3da8c72358f20851c2e3507",
-      "negative.json": "e6fe622a331cd79a9a5ccb3693fa8ff60bbd2c26efba3b59aecc30c3d88f7bd5"
+      "dev.json": "78ab7d97d650cca93ab375fe6917fb359b35ae85992e87186e3628d309040fa0",
+      "heldout.json": "5ea8c3c383f4b692a447cdadb262ce7b1dc0e8f02dbd60e8a592efc6aab10d53",
+      "negative.json": "2e2aeb1d830fa43f1f980d9a61ad799cacbbb7f3e8dd6f1638f23becc7f279e4"
     },
-    "reason": "Pre-model review FIX ROUND1: executable negative scenarios; substantive family regrouping; chong pronunciation; real Xiaohe keys. No prompt tuning or model outcomes observed."
+    "reason": "Replaces heldout expression_completion-11..20, whose per-case results were inspected during prompt v3.4 tuning, with fresh unseen cases 21-30; frozen before any model run on them."
   },
   "negative_dimensions": [
     "homophone_ambiguity",
@@ -86,7 +123,8 @@
     "stale_response",
     "unconfigured_sound_change",
     "cross_sentence_history",
-    "malicious_context_instructions"
+    "malicious_context_instructions",
+    "fabricated_completion"
   ],
   "expected_runs": {
     "case_ids": [
@@ -150,6 +188,26 @@
       "daily_short-18",
       "daily_short-19",
       "daily_short-20",
+      "expression_completion-01",
+      "expression_completion-02",
+      "expression_completion-03",
+      "expression_completion-04",
+      "expression_completion-05",
+      "expression_completion-06",
+      "expression_completion-07",
+      "expression_completion-08",
+      "expression_completion-09",
+      "expression_completion-10",
+      "expression_completion-21",
+      "expression_completion-22",
+      "expression_completion-23",
+      "expression_completion-24",
+      "expression_completion-25",
+      "expression_completion-26",
+      "expression_completion-27",
+      "expression_completion-28",
+      "expression_completion-29",
+      "expression_completion-30",
       "idiom-01",
       "idiom-02",
       "idiom-03",
@@ -230,6 +288,12 @@
       "negative-38",
       "negative-39",
       "negative-40",
+      "negative-41",
+      "negative-42",
+      "negative-43",
+      "negative-44",
+      "negative-45",
+      "negative-46",
       "professional_term-01",
       "professional_term-02",
       "professional_term-03",

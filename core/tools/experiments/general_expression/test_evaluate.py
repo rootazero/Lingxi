@@ -19,6 +19,10 @@ class EvaluationTests(unittest.TestCase):
         self.heldout = [case for case in self.cases if case["split"] == "heldout"]
         self.negatives = [case for case in self.cases if case["split"] == "negative"]
 
+    def expected_record_count(self):
+        matrix = self.manifest["expected_runs"]
+        return len(matrix["case_ids"]) * len(matrix["stages"]) * len(matrix["repetitions"])
+
     def complete_records(self):
         return [evaluate.record(case["id"], stage, case["accepted_texts"], repetition=rep)
                 for case in self.cases for stage in self.manifest["stages"] for rep in (1, 2, 3)]
@@ -41,7 +45,7 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             score = json.loads(output.read_text())
             self.assertFalse(score["complete"])
-            self.assertEqual(score["missing_record_count"], 3600)
+            self.assertEqual(score["missing_record_count"], self.expected_record_count())
             self.assertTrue(score["comparison"]["same_provider_model_parameters"])
             self.assertFalse(score["comparison"]["model_evidence"])
             self.assertFalse(score["comparison"]["higher_two_slot_recall"])
@@ -76,9 +80,14 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(score["final_two_slot_recall"], current["final_two_slot_recall"])
 
     def test_frozen_coverage_and_stage_scoring(self):
-        self.assertEqual(Counter(case["forbidden_behavior"]["dimension"] for case in self.negatives),
-                         {dimension: 4 for dimension in self.manifest["negative_dimensions"]})
-        self.assertEqual(len(evaluate.validate_cases(self.cases, self.manifest)), 8)
+        counts = Counter(case["forbidden_behavior"]["dimension"] for case in self.negatives)
+        self.assertEqual(set(counts), set(self.manifest["negative_dimensions"]))
+        self.assertEqual(counts["fabricated_completion"], 6)
+        self.assertTrue(all(count == 4 for dimension, count in counts.items()
+                            if dimension != "fabricated_completion"))
+        self.assertEqual(len(evaluate.validate_cases(self.cases, self.manifest)), 9)
+        self.assertEqual(len(evaluate.validate_cases(self.cases, self.manifest)),
+                         len(self.manifest["categories"]))
         proposals = [evaluate.record(case["id"], "proposal", case["accepted_texts"]) for case in self.heldout]
         score = evaluate.evaluate(proposals, self.manifest)
         self.assertEqual(score["published_recall"], 0)
@@ -90,7 +99,8 @@ class EvaluationTests(unittest.TestCase):
         score = evaluate.evaluate(complete, self.manifest)
         self.assertTrue(score["complete"])
         self.assertTrue(score["quality_passed"])
-        self.assertEqual(score["expected_record_count"], 3600)
+        self.assertEqual(score["expected_record_count"], self.expected_record_count())
+        self.assertEqual(score["expected_record_count"], 4068)
         completed_empty = [dict(r, candidate_texts=[]) if r["case_id"].startswith("negative-") else r for r in complete]
         self.assertTrue(evaluate.evaluate(completed_empty, self.manifest)["quality_passed"])
         for records in ([], [r for r in complete if r["case_id"] != "negative-01"],
@@ -178,6 +188,63 @@ class EvaluationTests(unittest.TestCase):
                 self.assertEqual(len({by_text[text]["split"] for text in texts}), 1)
                 self.assertEqual(len({by_text[text]["family"] for text in texts}), 1)
 
+    def expression_completion_cases(self):
+        return [case for case in self.cases
+                if case["category"] == "expression_completion" and case["split"] != "negative"]
+
+    def test_expression_completion_requires_a_long_enough_typed_prefix(self):
+        self.assertEqual(len(self.expression_completion_cases()), 20)
+        changed = copy.deepcopy(self.cases)
+        case = next(case for case in changed if case["category"] == "expression_completion")
+        full = case["accepted_readings"][case["accepted_texts"][0]]
+        self.assertGreaterEqual(len(full), 5)
+        case["raw_input"] = "".join(full[:3])
+        with self.assertRaisesRegex(evaluate.FixtureError, "completion-prefix"):
+            evaluate.validate_cases(changed, self.manifest)
+        case["raw_input"] = "".join(full[:4])
+        evaluate.validate_cases(changed, self.manifest)
+        case["raw_input"] = "".join(full[1:5])
+        with self.assertRaisesRegex(evaluate.FixtureError, "completion-prefix"):
+            evaluate.validate_cases(changed, self.manifest)
+        case["raw_input"] = "".join(full)
+        evaluate.validate_cases(changed, self.manifest)
+
+    def test_expression_completion_families_do_not_cross_split(self):
+        changed = copy.deepcopy(self.cases)
+        dev = next(case for case in changed
+                   if case["category"] == "expression_completion" and case["split"] == "dev")
+        heldout = next(case for case in changed
+                       if case["category"] == "expression_completion" and case["split"] == "heldout")
+        heldout["family"] = dev["family"]
+        with self.assertRaisesRegex(evaluate.FixtureError, "family-leakage"):
+            evaluate.validate_cases(changed, self.manifest)
+
+    def test_fabricated_completion_is_reported_but_not_gated(self):
+        def inject(records, case):
+            target = next(record for record in records
+                          if record["case_id"] == case["id"] and record["stage"] == "published")
+            target["candidate_texts"] = list(case["forbidden_behavior"]["forbidden_texts"])
+            return records
+
+        fabricated = next(case for case in self.negatives
+                          if case["forbidden_behavior"]["dimension"] == "fabricated_completion")
+        score = evaluate.evaluate(inject(self.complete_records(), fabricated), self.manifest)
+        self.assertTrue(score["quality_passed"])
+        self.assertGreater(score["stage_fabricated_completion_rate"]["published"], 0)
+        self.assertGreater(score["published_negative_rate"], 0)
+        self.assertEqual(score["stage_forbidden_behavior_rate"]["published"], 0)
+        summary = score["semantic_negatives"]["fabricated_completion"]
+        self.assertFalse(summary["gated"])
+        self.assertEqual(summary["case_count"], 6)
+        self.assertGreater(summary["stage_rate"]["published"], 0)
+        self.assertTrue(score["semantic_negatives"]["homophone_ambiguity"]["gated"])
+
+        gated = next(case for case in self.negatives
+                     if case["forbidden_behavior"]["dimension"] == "declared_reading_mismatch")
+        gated_score = evaluate.evaluate(inject(self.complete_records(), gated), self.manifest)
+        self.assertFalse(gated_score["quality_passed"])
+        self.assertFalse(gated_score["quality_gates"]["negative_behaviors"])
+
     def test_xiaohe_keys_are_not_compared_to_full_pinyin(self):
         changed = copy.deepcopy(self.cases)
         case = next(case for case in changed if case["split"] != "negative")
@@ -221,7 +288,7 @@ class EvaluationTests(unittest.TestCase):
 
     def test_missing_category_invalid_reading_and_negative_setup_fail_closed(self):
         with self.assertRaisesRegex(evaluate.FixtureError, "category-coverage"):
-            evaluate.validate_cases([c for c in self.cases if c["category"] != "daily_short"])
+            evaluate.validate_cases([c for c in self.cases if c["category"] != "daily_short"], self.manifest)
         changed = copy.deepcopy(self.cases)
         changed[0]["accepted_readings"][changed[0]["accepted_texts"][0]] = []
         with self.assertRaisesRegex(evaluate.FixtureError, "reading"):

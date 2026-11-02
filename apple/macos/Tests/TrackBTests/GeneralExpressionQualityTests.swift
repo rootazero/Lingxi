@@ -15,6 +15,7 @@ import XCTest
 final class GeneralExpressionQualityTests: XCTestCase {
     private struct Case: Decodable {
         let id: String
+        let category: String?
         let raw_input: String
         let scheme: String
         let selected_prefix: String
@@ -23,11 +24,12 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let accepted_readings: [String: [String]]
         let forbidden_behavior: Negative?
         enum CodingKeys: String, CodingKey {
-            case id, raw_input, scheme, selected_prefix, context, accepted_texts, accepted_readings, forbidden_behavior
+            case id, category, raw_input, scheme, selected_prefix, context, accepted_texts, accepted_readings, forbidden_behavior
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id)
+            category = try c.decodeIfPresent(String.self, forKey: .category)
             raw_input = try c.decode(String.self, forKey: .raw_input)
             scheme = try c.decode(String.self, forKey: .scheme)
             selected_prefix = try c.decode(String.self, forKey: .selected_prefix)
@@ -96,7 +98,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
     private func developmentCases() throws -> [Case] {
         let samples = try JSONDecoder().decode([Case].self,
             from: Data(contentsOf: root.appendingPathComponent("dev.json")))
-        guard samples.count == 80, Set(samples.map(\.id)).count == 80,
+        guard samples.count == 90, Set(samples.map(\.id)).count == 90,
               samples.allSatisfy({ $0.forbidden_behavior == nil && $0.context.isEmpty }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -110,21 +112,40 @@ final class GeneralExpressionQualityTests: XCTestCase {
           {"id":"reported_dageyang","raw_input":"dageyang","scheme":"quanpin","selected_prefix":"","context":[],
            "accepted_texts":["打个样"],"accepted_readings":{"打个样":["da","ge","yang"]}},
           {"id":"reported_wanguiwannaoguinao","raw_input":"wanguiwannaoguinao","scheme":"quanpin","selected_prefix":"","context":[],
-           "accepted_texts":["玩归玩闹归闹"],"accepted_readings":{"玩归玩闹归闹":["wan","gui","wan","nao","gui","nao"]}}
+           "accepted_texts":["玩归玩闹归闹"],"accepted_readings":{"玩归玩闹归闹":["wan","gui","wan","nao","gui","nao"]}},
+          {"id":"reported_yihangbailu","raw_input":"yihangbailu","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["一行白鹭上青天"],"accepted_readings":{"一行白鹭上青天":["yi","hang","bai","lu","shang","qing","tian"]}},
+          {"id":"reported_chuandaoqiaotou","raw_input":"chuandaoqiaotou","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["船到桥头自然直"],"accepted_readings":{"船到桥头自然直":["chuan","dao","qiao","tou","zi","ran","zhi"]}},
+          {"id":"reported_tiancangcangye","raw_input":"tiancangcangye","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["天苍苍野茫茫"],"accepted_readings":{"天苍苍野茫茫":["tian","cang","cang","ye","mang","mang"]}},
+          {"id":"reported_fengchuicaodi","raw_input":"fengchuicaodi","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["风吹草低见牛羊"],"accepted_readings":{"风吹草低见牛羊":["feng","chui","cao","di","xian","niu","yang"]}},
+          {"id":"reported_qianlizhixing","raw_input":"qianlizhixing","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["千里之行始于足下","千里之行"],
+           "accepted_readings":{"千里之行始于足下":["qian","li","zhi","xing","shi","yu","zu","xia"],"千里之行":["qian","li","zhi","xing"]}},
+          {"id":"reported_wushengdekengyi","raw_input":"wushengdekengyi","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["无声的抗议"],"accepted_readings":{"无声的抗议":["wu","sheng","de","kang","yi"]}}
         ]
         """.utf8))
     }
 
     func testReportedExamplesFixturesStaySeparateFromAcceptance() throws {
         let samples = try reportedExamples()
-        XCTAssertEqual(samples.count, 2)
-        XCTAssertEqual(samples.map(\.raw_input), ["dageyang", "wanguiwannaoguinao"])
+        XCTAssertEqual(samples.count, 8)
+        XCTAssertEqual(samples.map(\.raw_input), ["dageyang", "wanguiwannaoguinao", "yihangbailu", "chuandaoqiaotou",
+            "tiancangcangye", "fengchuicaodi", "qianlizhixing", "wushengdekengyi"])
         XCTAssertEqual(samples.map { $0.accepted_readings[$0.accepted_texts[0]]?.joined(separator: " ") },
-            ["da ge yang", "wan gui wan nao gui nao"])
+            ["da ge yang", "wan gui wan nao gui nao", "yi hang bai lu shang qing tian",
+             "chuan dao qiao tou zi ran zhi", "tian cang cang ye mang mang",
+             "feng chui cao di xian niu yang", "qian li zhi xing shi yu zu xia", "wu sheng de kang yi"])
+        // The correction probe types `keng` for `kang`; the synthetic prefix fixture cannot
+        // scaffold that mismatch, so only it is exempt from the closed-dictionary self-check.
+        XCTAssertEqual(samples.filter { !supportsSyntheticTyping($0) }.map(\.id), ["reported_wushengdekengyi"])
         XCTAssertTrue(samples.allSatisfy { $0.context.isEmpty && $0.selected_prefix.isEmpty && $0.forbidden_behavior == nil })
         let frozen = try cases()
-        XCTAssertEqual(frozen.count, 200)
-        XCTAssertEqual(try developmentCases().count, 80)
+        XCTAssertEqual(frozen.count, 226)
+        XCTAssertEqual(try developmentCases().count, 90)
         XCTAssertTrue(Set(samples.map(\.id)).isDisjoint(with: frozen.map(\.id)))
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("reported-missing-\(UUID()).jsonl")
         defer { try? FileManager.default.removeItem(at: output.appendingPathExtension("missing-cells.json")) }
@@ -135,13 +156,13 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let missing = try XCTUnwrap(JSONSerialization.jsonObject(
             with: Data(contentsOf: output.appendingPathExtension("missing-cells.json"))) as? [String: Any])
         XCTAssertEqual(missing["output_scope"] as? String, "user-reported-regressions-only")
-        XCTAssertEqual(missing["expected_cells"] as? Int, 36)
+        XCTAssertEqual(missing["expected_cells"] as? Int, 144)
         XCTAssertEqual(missing["observed_cells"] as? Int, 1)
         let cells = try XCTUnwrap(missing["missing_cells"] as? [[String: Any]])
-        XCTAssertEqual(cells.count, 35)
+        XCTAssertEqual(cells.count, 143)
         XCTAssertFalse(cells.contains { $0["case_id"] as? String == samples[0].id &&
             $0["repetition"] as? Int == 1 && $0["stage"] as? String == "proposal" })
-        for sample in samples {
+        for sample in samples where supportsSyntheticTyping(sample) {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("reported-fixture-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -250,10 +271,13 @@ final class GeneralExpressionQualityTests: XCTestCase {
             ["case_id", "repetition", "content", "finish_reason", "decoder_error", "rejection_counts"] })
     }
 
-    private func body(text: String, reading: [String]) throws -> Data {
+    private func body(words: [(text: String, reading: [String])], type: String) throws -> Data {
         let inner = try JSONSerialization.data(withJSONObject: [
             "schema_version": 1,
-            "words": [["text": text, "pinyin": reading.joined(separator: " "), "type": "exact", "confidence": 0.9]],
+            "words": words.enumerated().map { index, word in
+                ["text": word.text, "pinyin": word.reading.joined(separator: " "),
+                 "type": type, "confidence": 0.9 - Double(index) * 0.1]
+            },
             "associations": [] as [String],
         ])
         return try JSONSerialization.data(withJSONObject: ["choices": [["index": 0, "finish_reason": "stop",
@@ -266,6 +290,28 @@ final class GeneralExpressionQualityTests: XCTestCase {
             .lowercased().split(separator: " ").map(String.init)
     }
 
+    /// The typed syllables of a quanpin fixture: expression-completion cases type only a prefix.
+    private func typedSyllablePrefix(_ sample: Case) -> [String] {
+        let reading = sample.accepted_readings[sample.accepted_texts[0]] ?? []
+        guard sample.scheme == "quanpin" else { return reading }
+        let matches = (1...reading.count).filter { reading.prefix($0).joined() == sample.raw_input }
+        return matches.last.map { Array(reading.prefix($0)) } ?? reading
+    }
+
+    private func supportsSyntheticTyping(_ sample: Case) -> Bool {
+        typedSyllablePrefix(sample).joined() == sample.raw_input
+    }
+
+    private func chunkWords(_ syllables: [String]) -> String {
+        stride(from: 0, to: syllables.count, by: 8).flatMap { start -> [String] in
+            let chunk = Array(syllables[start..<min(start + 8, syllables.count)])
+            return (0..<8).map { index in
+                let text = String(repeating: "甲", count: chunk.count - 1) + String(UnicodeScalar(0x4e01 + index)!)
+                return "\(text)\t\(chunk.joined(separator: " "))\t\(9000 - index)\n"
+            }
+        }.joined()
+    }
+
     private func fixtureDictionary(_ sample: Case) throws -> String {
         let accepted = try XCTUnwrap(sample.accepted_texts.first)
         let syllables = try XCTUnwrap(sample.accepted_readings[accepted])
@@ -273,14 +319,11 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let proposed = negative?.setup.injected_candidate ?? accepted
         // Synthetic homophones use one Han per syllable. Longer inputs compose from
         // chunks within the static dictionary's MAX_SYLLABLES (8), just like real L1.
+        // A prefix-completion case also needs a chunk at the typed prefix length.
         // This fixture is shared by baseline/final and never enters the model prompt as an answer.
-        var dictionary = stride(from: 0, to: syllables.count, by: 8).flatMap { start in
-            let chunk = Array(syllables[start..<min(start + 8, syllables.count)])
-            return (0..<8).map { index in
-                let text = String(repeating: "甲", count: chunk.count - 1) + String(UnicodeScalar(0x4e01 + index)!)
-                return "\(text)\t\(chunk.joined(separator: " "))\t\(9000 - index)\n"
-            }
-        }.joined()
+        let typed = typedSyllablePrefix(sample)
+        var dictionary = chunkWords(syllables)
+        if typed != syllables { dictionary += chunkWords(typed) }
         for (text, sounds) in sample.accepted_readings {
             dictionary += zip(text, sounds).map { "\($0.0)\t\($0.1)\t1\n" }.joined()
         }
@@ -456,8 +499,9 @@ final class GeneralExpressionQualityTests: XCTestCase {
         if saved.apiKey.isEmpty { denied.append("provider-key-missing") }
         if (try? saved.configuration()) == nil { denied.append("provider-configuration-invalid") }
         if !denied.isEmpty {
+            let expected = try expectedCells(reportedOnly: reportedOnly, developmentOnly: developmentOnly)
             var blocked: [String: Any] = ["status": "blocked", "reasons": denied,
-                "expected_cells": reportedOnly ? 36 : (developmentOnly ? 1440 : 3600), "observed_cells": 0]
+                "expected_cells": expected, "observed_cells": 0]
             if reportedOnly {
                 blocked["output_scope"] = "user-reported-regressions-only"
                 try writeReportedMissingCells(observations: [], output: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
@@ -473,9 +517,17 @@ final class GeneralExpressionQualityTests: XCTestCase {
             developmentSidecar: sidecar, reportedOnly: reportedOnly)
     }
 
+    private func expectedCells(reportedOnly: Bool, developmentOnly: Bool) throws -> Int {
+        let samples = try reportedOnly ? reportedExamples().count
+            : (developmentOnly ? developmentCases().count : cases().count)
+        return samples * 3 * 6
+    }
+
     private func writeReportedMissingCells(observations: [Observation], output: URL) throws {
         let stages = ["proposal", "decoded", "proved", "published", "learned", "reloaded"]
-        let missing = try reportedExamples().flatMap { sample in
+        let samples = try reportedExamples()
+        let missing = samples.flatMap { sample in
+
             (1...3).flatMap { repetition in
                 stages.filter { stage in
                     !observations.contains { $0.case_id == sample.id && $0.repetition == repetition && $0.stage == stage }
@@ -485,7 +537,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
             }
         }
         try JSONSerialization.data(withJSONObject: ["output_scope": "user-reported-regressions-only",
-            "expected_cells": 36, "observed_cells": observations.count, "missing_cells": missing], options: [.sortedKeys])
+            "expected_cells": samples.count * 3 * stages.count, "observed_cells": observations.count, "missing_cells": missing], options: [.sortedKeys])
             .write(to: output.appendingPathExtension("missing-cells.json"), options: .atomic)
     }
 
@@ -540,7 +592,13 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 let negative = sample.forbidden_behavior
                 let proposed = negative?.setup.injected_candidate ?? accepted
                 let declared = negative?.setup.declared_reading ?? (negative == nil ? syllables : reading(proposed))
-                let response = try body(text: proposed, reading: declared)
+                // Expression-completion fixtures must declare their production proof kind;
+                // every other corpus case keeps the exact declaration.
+                let wordType = sample.category == "expression_completion" ? "expression_completion" : "exact"
+                let words = negative == nil
+                    ? sample.accepted_texts.compactMap { text in sample.accepted_readings[text].map { (text, $0) } }
+                    : [(proposed, declared)]
+                let response = try body(words: words, type: wordType)
                 let dictionary = try fixtureDictionary(sample)
                 let contexts = sample.context + (negative?.setup.previous_sentence.map { [$0] } ?? [])
                 let contextKeys = ["a", "o", "e", "ai", "an", "ang", "ao", "ei"]
@@ -676,7 +734,11 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 let selectedForLearning = negative == nil && sample.accepted_texts.contains {
                     selectL2Candidate($0, from: h)
                 }
-                h.type(String(UnicodeScalar(27)) + sample.raw_input)
+                // A learned completion is recalled on its exact full key, so the roundtrip
+                // types the declared reading rather than the shorter typed prefix.
+                let learningKeys = sample.category == "expression_completion" && selectedForLearning
+                    ? syllables.joined() : sample.raw_input
+                h.type(String(UnicodeScalar(27)) + learningKeys)
                 let learned = selectedForLearning
                     ? (h.panel.currentFrame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? [])
                     : []
@@ -687,7 +749,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 let reopened = try RustFFIBackend(config: config, englishPath: dir.appendingPathComponent("none-en").path,
                     emojiPath: dir.appendingPathComponent("none-emoji").path)
                 defer { reopened.destroy() }
-                let frame = try sample.raw_input.utf8.reduce(nil as FrameSnapshot?) { _, byte in try reopened.process(.char(byte, nowMs: 1)) }
+                let frame = try learningKeys.utf8.reduce(nil as FrameSnapshot?) { _, byte in try reopened.process(.char(byte, nowMs: 1)) }
                 let reloaded = frame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? []
                 stages.append(("reloaded", reloaded))
                 for (stage, texts) in stages {

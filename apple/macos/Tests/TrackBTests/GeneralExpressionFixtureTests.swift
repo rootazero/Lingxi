@@ -16,25 +16,34 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         XCTAssertEqual(manifest["baseline_revision"] as? String, "32b5932bd21d8e8c3765de34cd2f7692bad288f5")
         let sources = try XCTUnwrap(manifest["prompt_sources"] as? [String: String])
         XCTAssertEqual(sources, [
-            "apple/macos/Sources/CloudAI/CloudCodec.swift": "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec",
+            "apple/macos/Sources/CloudAI/CloudCodec.swift": "e6ddb1a28f229abc7ea381719005ef16891947912cde539974ca8021268de6e5",
             "apple/macos/Sources/AIProvider/AIProviderPrompt.swift": "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255"
         ])
         for (path, expected) in sources {
-            XCTAssertEqual(sha256(try baselineBytes(at: path,
-                                                      revision: try XCTUnwrap(manifest["baseline_revision"] as? String),
-                                                      repository: root)), expected, "historical prompt source changed: \(path)")
+            XCTAssertEqual(sha256(try bytes(at: path)), expected, "prompt source changed: \(path)")
         }
-        XCTAssertEqual(manifest["prompt_sha256"] as? String,
-                       "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec")
+        XCTAssertEqual(manifest["prompt_sha256"] as? String, sources["apple/macos/Sources/CloudAI/CloudCodec.swift"])
+        // The immutable revision-2 baseline prompt bytes remain retrievable from history.
+        XCTAssertEqual(sha256(try baselineBytes(at: "apple/macos/Sources/CloudAI/CloudCodec.swift",
+                                                 revision: try XCTUnwrap(manifest["baseline_revision"] as? String),
+                                                 repository: root)),
+                       "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec",
+                       "historical baseline prompt source changed")
+        let revision = try XCTUnwrap(manifest["corpus_revision"] as? [String: Any])
+        for (name, expected) in try XCTUnwrap(revision["superseded_files"] as? [String: String]) {
+            XCTAssertEqual(sha256(try baselineBytes(at: "core/tools/experiments/general_expression/\(name)",
+                                                     revision: try XCTUnwrap(revision["supersedes_git_revision"] as? String),
+                                                     repository: root)), expected, "superseded fixture changed: \(name)")
+        }
     }
 
     func testFrozenCasesCoverCategoriesWithoutFamilyLeakage() throws {
         let manifest = try json(at: "core/tools/experiments/general_expression/manifest.json")
         let hashes = try XCTUnwrap(manifest["files"] as? [String: String])
         XCTAssertEqual(hashes, [
-            "dev.json": "b36ba7a1a0d99394476260d3d388497e890669d93e431551465a4aa7bfdda0f6",
-            "heldout.json": "155605d69e3b8bf0e58f41516f2fb000aa73ba41b66932d8794e67227b7662e5",
-            "negative.json": "0330db0a1b43d3e06b22f5997a71a5f54cb8870137dd8fc72b1592748a64012b"
+            "dev.json": "78ab7d97d650cca93ab375fe6917fb359b35ae85992e87186e3628d309040fa0",
+            "heldout.json": "6e4a1226692a661a4ce450f75b4d0a3632822c139053dba24f830d6de80c364d",
+            "negative.json": "2e2aeb1d830fa43f1f980d9a61ad799cacbbb7f3e8dd6f1638f23becc7f279e4"
         ])
         var cases: [[String: Any]] = []
         for name in ["dev.json", "heldout.json", "negative.json"] {
@@ -47,9 +56,9 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         let positive = cases.filter { ($0["split"] as? String) != "negative" }
         let heldout = positive.filter { ($0["split"] as? String) == "heldout" }
         let negative = cases.filter { ($0["split"] as? String) == "negative" }
-        XCTAssertEqual(positive.count, 160)
-        XCTAssertGreaterThanOrEqual(heldout.count, 80)
-        XCTAssertGreaterThanOrEqual(negative.count, 40)
+        XCTAssertEqual(positive.count, 180)
+        XCTAssertGreaterThanOrEqual(heldout.count, 90)
+        XCTAssertGreaterThanOrEqual(negative.count, 46)
         let categories = try XCTUnwrap(manifest["categories"] as? [String])
         XCTAssertEqual(Set(positive.compactMap { $0["category"] as? String }), Set(categories))
         for category in categories {
@@ -63,7 +72,11 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(expected["case_ids"] as? [String])), Set(cases.compactMap { $0["id"] as? String }))
         XCTAssertEqual(expected["stages"] as? [String], manifest["stages"] as? [String])
         XCTAssertEqual(expected["repetitions"] as? [Int], [1, 2, 3])
-        XCTAssertEqual((manifest["corpus_revision"] as? [String: Any])?["version"] as? Int, 2)
+        XCTAssertEqual((manifest["corpus_revision"] as? [String: Any])?["version"] as? Int, 4)
+        XCTAssertEqual(positive.filter { ($0["category"] as? String) == "expression_completion" }.count, 20)
+        XCTAssertTrue(negative.contains { item in
+            ((item["forbidden_behavior"] as? [String: Any])?["dimension"] as? String) == "fabricated_completion"
+        })
         for item in negative {
             let behavior = try XCTUnwrap(item["forbidden_behavior"] as? [String: Any])
             XCTAssertFalse(try XCTUnwrap(behavior["forbidden_texts"] as? [String]).isEmpty)

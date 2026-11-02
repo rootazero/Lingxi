@@ -495,3 +495,214 @@ fn exact_reading_proof_counts_domain_only_character_readings() {
         Some(crate::L2TokenError::Reading)
     );
 }
+
+// ---- 固定表达补全：逐字单字读音校验 ------------------------------------------------
+
+fn expression_engine(rows: &[(&str, &str)]) -> Engine {
+    Engine::new(
+        Base::from_dictionary(crate::testkit::user_dictionary(rows)),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+}
+
+fn type_expression_keys(engine: &mut Engine, keys: &[u8]) -> L2RegistrationStamp {
+    for key in keys {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    engine.l2_registration_stamp()
+}
+
+fn expression_completion_claim(
+    stamp: &L2RegistrationStamp,
+    text: &str,
+    typed: &[&str],
+    continuation: &[&str],
+) -> format::ai_contract::L2CandidateClaim {
+    let typed_syllables: Vec<String> = typed.iter().map(|s| (*s).into()).collect();
+    let normalized_syllables = typed_syllables
+        .iter()
+        .cloned()
+        .chain(continuation.iter().map(|s| (*s).into()))
+        .collect();
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: text.into(),
+        typed_syllables,
+        normalized_syllables,
+        continuation_syllables: continuation.iter().map(|s| (*s).into()).collect(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::ExpressionCompletion,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(stamp);
+    claim
+}
+
+#[test]
+fn expression_completion_accepts_all_known_character_readings() {
+    let mut engine = expression_engine(&[
+        ("床", "chuang"),
+        ("前", "qian"),
+        ("明", "ming"),
+        ("月", "yue"),
+        ("光", "guang"),
+    ]);
+    let stamp = type_expression_keys(&mut engine, b"chuangqianmingyue");
+    let claim = expression_completion_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guang"],
+    );
+    engine
+        .prove_l2_candidate(&claim, &stamp)
+        .expect("every character has its declared single-character reading");
+}
+
+#[test]
+fn expression_completion_rejects_character_with_no_lexicon_reading() {
+    let mut engine =
+        expression_engine(&[("罕", "han"), ("见", "jian"), ("字", "zi"), ("了", "le")]);
+    let stamp = type_expression_keys(&mut engine, b"qihanjianzi");
+    let claim =
+        expression_completion_claim(&stamp, "㐀罕见字了", &["qi", "han", "jian", "zi"], &["le"]);
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading),
+        "one character without a local reading rejects the whole completion"
+    );
+}
+
+#[test]
+fn expression_completion_rejects_known_character_with_wrong_reading() {
+    let mut engine = expression_engine(&[
+        ("床", "chuang"),
+        ("前", "qian"),
+        ("明", "ming"),
+        ("月", "yue"),
+        ("光", "guang"),
+    ]);
+    let stamp = type_expression_keys(&mut engine, b"qianqianmingyue");
+    let claim = expression_completion_claim(
+        &stamp,
+        "床前明月光",
+        &["qian", "qian", "ming", "yue"],
+        &["guang"],
+    );
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+}
+
+/// 17 字补全超过学习层单词上限：选择仍要整体提交，但不能产生确认表达。
+#[test]
+fn expression_completion_selects_and_learns_without_a_confirmed_expression() {
+    let learner = crate::testkit::FakeLearner::default();
+    let mut engine = expression_engine(&[
+        ("床", "chuang"),
+        ("前", "qian"),
+        ("明", "ming"),
+        ("月", "yue"),
+        ("光", "guang"),
+        ("疑", "yi"),
+        ("是", "shi"),
+        ("地", "di"),
+        ("上", "shang"),
+        ("霜", "shuang"),
+        ("举", "ju"),
+        ("头", "tou"),
+        ("望", "wang"),
+        ("低", "di"),
+    ])
+    .with_learner(Box::new(learner));
+    engine.set_learning(true);
+    let stamp = type_expression_keys(&mut engine, b"chuangqianmingyue");
+    let text = "床前明月光疑是地上霜举头望明月低头";
+    assert_eq!(text.chars().count(), 17);
+    let claim = expression_completion_claim(
+        &stamp,
+        text,
+        &["chuang", "qian", "ming", "yue"],
+        &[
+            "guang", "yi", "shi", "di", "shang", "shuang", "ju", "tou", "wang", "ming", "yue",
+            "di", "tou",
+        ],
+    );
+    let proof = engine.prove_l2_candidate(&claim, &stamp).unwrap();
+    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof).unwrap();
+    let ids = engine.register_l2_candidates(&[candidate], &stamp).unwrap();
+    engine.publish_l2_candidates(&stamp, &ids).unwrap();
+
+    let frame = engine
+        .select_l2_candidate_with_learning(ids[0], true)
+        .unwrap();
+    assert_eq!(frame.commit.as_deref(), Some(text));
+    assert_eq!(
+        frame.confirmed_expression, None,
+        "a 17-character completion never becomes a confirmed expression"
+    );
+    assert!(
+        engine.ai_commits.entries.is_empty(),
+        "token is consumed once"
+    );
+}
+
+#[test]
+fn expression_completion_rejects_wrong_reading_only_in_the_continuation() {
+    let mut engine = expression_engine(&[
+        ("床", "chuang"),
+        ("前", "qian"),
+        ("明", "ming"),
+        ("月", "yue"),
+        ("光", "guang"),
+    ]);
+    let stamp = type_expression_keys(&mut engine, b"chuangqianmingyue");
+    let claim = expression_completion_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guan"],
+    );
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading),
+        "the typed prefix is correct; only the appended 光 reading is wrong"
+    );
+}
+
+#[test]
+fn expression_completion_rejects_known_word_without_single_character_readings() {
+    let mut engine = expression_engine(&[
+        ("好人好事多", "hao ren hao shi duo"),
+        ("好", "hao"),
+        ("人", "ren"),
+        ("事", "shi"),
+    ]);
+    let stamp = type_expression_keys(&mut engine, b"haorenhaoshi");
+    let ids = ["hao", "ren", "hao", "shi", "duo"]
+        .map(|s| pinyin::syllable_id(s).unwrap())
+        .to_vec();
+    assert!(
+        engine.lexicon().find(&ids, "好人好事多").is_some(),
+        "premise: the whole text is a lexicon word with exactly this reading"
+    );
+    assert!(
+        engine
+            .lexicon()
+            .find(&[pinyin::syllable_id("duo").unwrap()], "多")
+            .is_none(),
+        "premise: 多 has no single-character reading"
+    );
+    let claim = expression_completion_claim(
+        &stamp,
+        "好人好事多",
+        &["hao", "ren", "hao", "shi"],
+        &["duo"],
+    );
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading),
+        "a whole-text lexicon word cannot substitute for per-character proof"
+    );
+}

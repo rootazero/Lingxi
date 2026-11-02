@@ -3622,3 +3622,161 @@ fn context_sentence_input_and_context_changes_revoke_old_results_and_tokens() {
         );
     }
 }
+
+#[test]
+fn expression_completion_never_becomes_a_promotion_target() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let mut completion_claim = format::ai_contract::L2CandidateClaim {
+        text: "床前明月光".into(),
+        typed_syllables: vec!["chuang".into(), "qian".into(), "ming".into(), "yue".into()],
+        normalized_syllables: vec![
+            "chuang".into(),
+            "qian".into(),
+            "ming".into(),
+            "yue".into(),
+            "guang".into(),
+        ],
+        continuation_syllables: vec!["guang".into()],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [1; 32],
+        proof_kind: ProofKind::ExpressionCompletion,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    completion_claim.proof_digest = completion_claim.digest_for(&stamp.registration_stamp());
+    let completion = format::ValidatedL2Candidate::from_wire(completion_claim.clone()).unwrap();
+    let decision = promote_claim(&stamp, "床前明月光", "chuang qian ming yue guang", "好的");
+    assert!(
+        promotion_target_is_supplement_only(&completion, &decision.target),
+        "a completion target must clear the promotion claim"
+    );
+    assert!(!promotion_target_is_supplement_only(&completion, "别的"));
+
+    let mut exact_claim = completion_claim;
+    exact_claim.text = "好".into();
+    exact_claim.typed_syllables = vec!["hao".into()];
+    exact_claim.normalized_syllables = vec!["hao".into()];
+    exact_claim.continuation_syllables.clear();
+    exact_claim.proof_kind = ProofKind::Exact;
+    exact_claim.proof_digest = exact_claim.digest_for(&stamp.registration_stamp());
+    let exact = format::ValidatedL2Candidate::from_wire(exact_claim).unwrap();
+    assert!(
+        !promotion_target_is_supplement_only(&exact, "好"),
+        "ordinary candidates keep their promotion path"
+    );
+}
+
+// ---- expression completion 与 promotion 的互斥 ----
+
+const COMPLETION_KEYS: &str = "chuangqianmingyue";
+const COMPLETION_TSV: &str = "床前明月\tchuang qian ming yue\t100\n窗前明月\tchuang qian ming yue\t100\n床\tchuang\t100\n前\tqian\t100\n明\tming\t100\n月\tyue\t100\n光\tguang\t100\n";
+const COMPLETION_TEXT: &str = "床前明月光";
+
+/// 提交一个 L1 词（留下本地 source 文本），再重打补全的已输入音节。
+fn completion_host() -> (Host, L2RequestStamp, String) {
+    let host = Host::with_dictionary(COMPLETION_KEYS, COMPLETION_TSV);
+    let source = {
+        let inner = host.inner();
+        inner.select_base(0).unwrap();
+        inner.engine.last_commit().unwrap().text.clone()
+    };
+    for key in COMPLETION_KEYS.bytes() {
+        host.inner().engine.handle(engine::KeyEvent::Char(key));
+    }
+    // 直接操作 engine 绕过了宿主失效点：重打后显式重建 L1 基线。
+    let inner = host.inner();
+    inner.invalidate_candidates();
+    inner.ensure_candidates().unwrap();
+    let stamp = host.prepare();
+    (host, stamp, source)
+}
+
+fn completion_result(
+    host: &Host,
+    stamp: &L2RequestStamp,
+    decision: Option<ai::DecisionClaim>,
+) -> L2Result {
+    let inner = host.inner();
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: COMPLETION_TEXT.into(),
+        typed_syllables: ["chuang", "qian", "ming", "yue"].map(String::from).to_vec(),
+        normalized_syllables: ["chuang", "qian", "ming", "yue", "guang"]
+            .map(String::from)
+            .to_vec(),
+        continuation_syllables: vec!["guang".into()],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::ExpressionCompletion,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+    let registration = stamp.registration_stamp();
+    let proof = inner
+        .engine
+        .prove_l2_candidate(&claim, &registration)
+        .unwrap();
+    let candidate =
+        format::ValidatedL2Candidate::from_local_proof(claim, &registration, &proof).unwrap();
+    L2Result {
+        schema_version: 1,
+        request: stamp.clone(),
+        replacement_candidates: vec![candidate],
+        associations: vec![],
+        sentence_candidate: None,
+        decision,
+    }
+}
+
+fn arm_promotion(host: &Host, source: &str, target: &'static str) {
+    let anchor: &'static str = Box::leak(source.to_owned().into_boxed_str());
+    host.inner().set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, target)],
+    );
+}
+
+/// 同一文本既是已验证补全、又是决策目标时，补全不得被 promotion 选中（配对照）。
+#[test]
+fn expression_completion_target_is_never_a_pending_promotion() {
+    // 对照：同样的 gate 设置下，普通 L1 目标是会 pending 的。
+    let (host, stamp, source) = completion_host();
+    let l1_target: &'static str = "床前明月";
+    let pinyin = host.inner().engine.display_pinyin();
+    let claim = promote_claim(&stamp, l1_target, &pinyin, &source);
+    arm_promotion(&host, &source, l1_target);
+    assert_eq!(
+        host.deliver(&completion_result(&host, &stamp, Some(claim)))
+            .0,
+        LxStatus::Ok
+    );
+    assert!(
+        host.inner().l2_pending_promotion.is_some(),
+        "control: a plain L1 target still stages a promotion"
+    );
+
+    // 目标文本与补全相同：补全候选本身不允许成为 promotion 目标。
+    let (host, stamp, source) = completion_host();
+    let completion_target: &'static str = COMPLETION_TEXT;
+    let pinyin = host.inner().engine.display_pinyin();
+    let claim = promote_claim(&stamp, completion_target, &pinyin, &source);
+    arm_promotion(&host, &source, completion_target);
+    assert_eq!(
+        host.deliver(&completion_result(&host, &stamp, Some(claim)))
+            .0,
+        LxStatus::Ok
+    );
+    let inner = host.inner();
+    assert!(
+        inner.l2_pending_promotion.is_none(),
+        "a completion must not become a promotion target"
+    );
+    assert!(inner.l2_claim.is_none(), "the decision is consumed");
+    let generation = inner.generation;
+    let promoted = inner.promoted_l2(generation).unwrap();
+    assert_eq!(
+        (promoted.token_id, promoted.l1_index),
+        (None, None),
+        "no slot is promoted"
+    );
+}

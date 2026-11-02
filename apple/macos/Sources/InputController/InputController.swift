@@ -3028,7 +3028,7 @@ public final class InputController: IMKInputController {
             // Phase 2-3: Derive type from proof_kind
             let type: L2SupplementType = switch candidate.proof_kind {
             case .correction: .correction
-            case .boundedContinuation, .contextSentence: .association
+            case .boundedContinuation, .contextSentence, .expressionCompletion: .association
             default: .exact
             }
             return L2SupplementCandidate(text: candidate.text, tokenID: overlay.tokenIDs[offset],

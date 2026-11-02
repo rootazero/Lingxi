@@ -89,11 +89,13 @@ All results below use integrated runtime `792f08a` unless explicitly qualified.
 | Release FFI build / fresh Swift test build | Exit 0; archive hash recorded above |
 | Full Swift suite | **1,504 XCTest passed, 16 opt-in/native/render/performance skips, zero failures; 380 Swift Testing passed** |
 | Separate replay, performance and actual-provider controls | Exit 0; opt-in tests run separately with isolated homes |
-| Corpus tools | Prior unchanged-tools check: 118 pytest passed and policy 10 checks passed; final repetition recorded below |
+| Corpus tools | First attempt: environment-only failure, exit 2 (missing `pyarrow`); corrected run: exit 0, 118 tests passed; corrected policy run: exit 0, 10 checks passed. Exact artifacts below. |
 | App-only signature/manifest/resources | Final clean run exit 0; bundle identity, symbols and resource manifest verified; no installation |
 | Isolated build/install shell gates | Final clean run: 27 tests, 0 failures; no actual install |
 
 Rust logs/status: `/tmp/lingxi-task9/integrated-final-gates/`; Swift logs/archive/source/summary: `/tmp/lingxi-task9/integrated-final-swift/`; final clean build and release logs: `/tmp/lingxi-task9/final-clean-build/`. All Cargo runs use the dual-lock and 4-GiB guard from `core`. The recovered official Unicode inputs match pinned SHA256 values; the old emoji-resource environment blocker is resolved.
+
+Corpus gate attempts are retained separately under `/tmp/lingxi-task9/final-clean-build/`: `corpus-tests.exit=2` was an environment-only first attempt with `ModuleNotFoundError: No module named 'pyarrow'` (log: `/tmp/lingxi-task9/final-clean-build/corpus-tests.log`). The corrected run, `corpus-tests-corrected.exit=0`, passed 118 tests (log: `/tmp/lingxi-task9/final-clean-build/corpus-tests-corrected.log`); `corpus-policy-corrected.exit=0` passed 10 checks (log: `/tmp/lingxi-task9/final-clean-build/corpus-policy-corrected.log`). The corrected results do not erase or reclassify the failed first attempt as a pass.
 
 Full-suite skips are deliberate opt-ins for model/native/live/render/performance tests. Frozen provider quality, ordinary L1 controls, reported probes, replay and five-scenario performance were executed separately. Live installed voice models, foreground IMK and interactive mouse/AX behavior are not claimed.
 

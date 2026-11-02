@@ -30,9 +30,8 @@ The authoritative current report is `docs/research/2026-11-01-general-expression
 
 ## Pending final steps
 
-1. Run the independent whole-branch review against the consolidated current tree.
-2. Independent whole-branch review relative to integrated main; resolve material findings before merge.
-3. Merge locally only under the user's existing conditional authorization. Installation/push are outside this delivery.
+1. Verify the merged main branch with the completed integrated gate artifacts and repository status.
+2. Preserve the final branch and review records; no installation or push is included in this delivery.
 
 ## Controller rulings
 

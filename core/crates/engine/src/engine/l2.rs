@@ -353,13 +353,18 @@ impl Engine {
                 // Every character must match its declared reading exactly. Unlike
                 // ContextSentence there is no whole-text or OOV escape: a completion
                 // is only admitted when the local lexicon proves each character.
+                let lexicon = self.lexicon();
                 if !candidate
                     .text
                     .chars()
                     .zip(&syllables)
                     .all(|(character, syllable)| {
-                        self.lexicon()
-                            .find(std::slice::from_ref(syllable), &character.to_string())
+                        let mut buffer = [0; 4];
+                        lexicon
+                            .find(
+                                std::slice::from_ref(syllable),
+                                character.encode_utf8(&mut buffer),
+                            )
                             .is_some()
                     })
                 {

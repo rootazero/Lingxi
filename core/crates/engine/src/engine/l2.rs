@@ -399,19 +399,20 @@ impl Engine {
 
     fn character_reading_match(&self, character: char, syllable: u16) -> (bool, bool) {
         let text = character.to_string();
-        let mut has_local_reading = false;
-        for candidate in 0..pinyin::SYLLABLE_COUNT as u16 {
-            if self
-                .lexicon()
-                .find(std::slice::from_ref(&candidate), &text)
-                .is_some()
-            {
-                has_local_reading = true;
-                if candidate == syllable {
-                    return (true, true);
-                }
-            }
+        if self
+            .lexicon()
+            .find(std::slice::from_ref(&syllable), &text)
+            .is_some()
+        {
+            return (true, true);
         }
+        let has_local_reading = (0..pinyin::SYLLABLE_COUNT as u16)
+            .filter(|candidate| *candidate != syllable)
+            .any(|candidate| {
+                self.lexicon()
+                    .find(std::slice::from_ref(&candidate), &text)
+                    .is_some()
+            });
         (has_local_reading, false)
     }
 

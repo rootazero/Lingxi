@@ -93,6 +93,105 @@ final class GeneralExpressionQualityTests: XCTestCase {
             try JSONDecoder().decode([Case].self, from: Data(contentsOf: root.appendingPathComponent("\($0).json")))
         }
     }
+    private func developmentCases() throws -> [Case] {
+        let samples = try JSONDecoder().decode([Case].self,
+            from: Data(contentsOf: root.appendingPathComponent("dev.json")))
+        guard samples.count == 80, Set(samples.map(\.id)).count == 80,
+              samples.allSatisfy({ $0.forbidden_behavior == nil && $0.context.isEmpty }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return samples
+    }
+
+    private struct DecoderDiagnostic: Encodable {
+        let case_id: String
+        let repetition: Int
+        let content: String?
+        let finish_reason: String?
+        let decoder_error: String?
+        let rejection_counts: [String: Int]
+    }
+
+    private func decoderFailure(_ error: Error) -> String {
+        // Never stringify associated values: they may contain provider-controlled text.
+        switch error {
+        case CloudL2CodecError.wrapperNonStopFinish: return "wrapper-non-stop-finish"
+        case CloudL2CodecError.wrapperMultipleChoices: return "wrapper-multiple-choices"
+        case CloudL2CodecError.wrapperMissingChoices: return "wrapper-missing-choices"
+        case CloudL2CodecError.wrapperNonStringContent: return "wrapper-non-string-content"
+        case CloudL2CodecError.wrapperEmptyContent: return "wrapper-empty-content"
+        case CloudL2CodecError.wrapperRefusal: return "wrapper-refusal"
+        case CloudL2CodecError.wrapperToolCalls: return "wrapper-tool-calls"
+        case CloudL2CodecError.wrapperLexical: return "wrapper-lexical"
+        case CloudL2CodecError.innerLexical: return "inner-lexical"
+        case CloudL2CodecError.innerSchemaMismatch: return "inner-schema-mismatch"
+        case CloudL2CodecError.encodingFailed: return "word-field-invalid"
+        case is CloudL2CodecError: return "codec-error"
+        default: return "decode-error"
+        }
+    }
+
+    private func diagnostic(caseID: String, repetition: Int, response: Data?,
+                            decoded: L2RawResponse?, failure: String?) -> DecoderDiagnostic {
+        let envelope = response.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let choice = (envelope?["choices"] as? [[String: Any]])?.first
+        let message = choice?["message"] as? [String: Any]
+        return DecoderDiagnostic(case_id: caseID, repetition: repetition,
+            content: message?["content"] as? String, finish_reason: choice?["finish_reason"] as? String,
+            decoder_error: failure, rejection_counts: decoded?.wordDiagnostics.rejectionCounts
+                .reduce(into: [String: Int]()) { $0[$1.key.rawValue] = $1.value } ?? [:])
+    }
+
+    private func appendDiagnostic(caseID: String, repetition: Int, response: Data?,
+                                  decoded: L2RawResponse?, failure: String?, to output: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var data = try encoder.encode(diagnostic(caseID: caseID, repetition: repetition,
+            response: response, decoded: decoded, failure: failure))
+        data.append(0x0a)
+        let file = try FileHandle(forWritingTo: output)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: data)
+    }
+
+    func testDevelopmentDiagnosticsExcludeProviderErrorsAndUnrelatedFields() throws {
+        XCTAssertEqual(try developmentCases().count, 80)
+        let response = try JSONSerialization.data(withJSONObject: [
+            "headers": ["Authorization": "synthetic-secret"],
+            "error": ["message": "synthetic-private-provider-error"],
+            "choices": [["finish_reason": "stop", "message": ["content": "synthetic-content", "extra": "synthetic-secret"]]],
+        ])
+        let decoded = L2RawResponse(words: [], associations: [], wordDiagnostics: .init(
+            responseCount: 1, acceptedCount: 0, rejectionCounts: [.pinyinSequenceMismatch: 1]))
+        let row = diagnostic(caseID: "synthetic", repetition: 2, response: response, decoded: decoded,
+            failure: decoderFailure(CloudL2CodecError.innerLexical("synthetic-private-provider-error")))
+        XCTAssertEqual(row.content, "synthetic-content")
+        XCTAssertEqual(row.finish_reason, "stop")
+        XCTAssertEqual(row.decoder_error, "inner-lexical")
+        XCTAssertEqual(row.rejection_counts, ["pinyinSequenceMismatch": 1])
+        let data = try JSONEncoder().encode(row)
+        let serialized = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(serialized.contains("synthetic-secret"))
+        XCTAssertFalse(serialized.contains("synthetic-private-provider-error"))
+        let errorOnly = try JSONSerialization.data(withJSONObject: ["error": ["message": "synthetic-private-provider-error"]])
+        XCTAssertNil(diagnostic(caseID: "synthetic", repetition: 1, response: errorOnly,
+            decoded: nil, failure: "codec-error").content)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("decoder-sidecar-\(UUID()).jsonl")
+        try Data().write(to: output)
+        defer { try? FileManager.default.removeItem(at: output) }
+        for repetition in 1...2 {
+            try appendDiagnostic(caseID: "synthetic", repetition: repetition, response: response,
+                decoded: decoded, failure: row.decoder_error, to: output)
+        }
+        let lines = try String(contentsOf: output, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 2)
+        let records = try lines.map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        XCTAssertEqual(records.compactMap { $0?["repetition"] as? Int }, [1, 2])
+        XCTAssertTrue(records.allSatisfy { Set($0?.keys.map { $0 } ?? []) ==
+            ["case_id", "repetition", "content", "finish_reason", "decoder_error", "rejection_counts"] })
+    }
+
     private func body(text: String, reading: [String]) throws -> Data {
         let inner = try JSONSerialization.data(withJSONObject: [
             "schema_version": 1,
@@ -257,9 +356,24 @@ final class GeneralExpressionQualityTests: XCTestCase {
     }
 
     func testConfiguredProviderQuality() async throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["LINGXI_EXPRESSION_QUALITY"] == "1" else {
+        guard ProcessInfo.processInfo.environment["LINGXI_EXPRESSION_QUALITY"] == "1" else {
             throw XCTSkip("Explicit configured-provider synthetic-data authorization required")
+        }
+        try await configuredProvider(developmentOnly: false)
+    }
+
+    func testConfiguredDevelopmentDecoderDiagnostics() async throws {
+        guard ProcessInfo.processInfo.environment["LINGXI_EXPRESSION_DEV_DIAGNOSTICS"] == "1" else {
+            throw XCTSkip("Opt-in DEVELOPMENT-ONLY configured decoder diagnostics; never quality acceptance")
+        }
+        try await configuredProvider(developmentOnly: true)
+    }
+
+    private func configuredProvider(developmentOnly: Bool) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CFFIXED_USER_HOME"]?.hasPrefix("/tmp/lingxi-task9/") == true else {
+            XCTFail("Configured evaluation requires an isolated synthetic home")
+            return
         }
         // These are the production loaders. Do not print configuration, credentials or history.
         let configuration = try LingxiConfigurationStore.shared.load()
@@ -278,21 +392,32 @@ final class GeneralExpressionQualityTests: XCTestCase {
         if (try? saved.configuration()) == nil { denied.append("provider-configuration-invalid") }
         if !denied.isEmpty {
             let data = try JSONSerialization.data(withJSONObject: ["status": "blocked", "reasons": denied,
-                "expected_cells": 3600, "observed_cells": 0], options: [.sortedKeys])
+                "expected_cells": developmentOnly ? 1440 : 3600, "observed_cells": 0], options: [.sortedKeys])
             try data.write(to: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
             XCTFail("Configured quality blocked: " + denied.joined(separator: ","))
             return
         }
-        try await replay(live: saved, settings: settings, consent: store.loadConsent())
+        let sidecar = developmentOnly
+            ? URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_DEV_SIDECAR"])) : nil
+        try await replay(live: saved, settings: settings, consent: store.loadConsent(), developmentSidecar: sidecar)
     }
 
-    private func replay(live: CloudAISettings?, settings: L2Settings, consent: L2Consent?) async throws {
+    private func replay(live: CloudAISettings?, settings: L2Settings, consent: L2Consent?,
+                        developmentSidecar: URL? = nil) async throws {
         let env = ProcessInfo.processInfo.environment
         guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
             XCTFail("Expression evaluation requires an isolated synthetic home")
             return
         }
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"]))
+        // The diagnostic path has no dataset override and never calls cases(), which
+        // loads heldout/negative data. The current-v2 observation schema stays unchanged.
+        let samples = try developmentSidecar == nil ? cases() : developmentCases()
+        if let developmentSidecar {
+            XCTAssertNotEqual(developmentSidecar.standardizedFileURL, output.standardizedFileURL)
+            guard developmentSidecar.standardizedFileURL != output.standardizedFileURL else { return }
+            try Data().write(to: developmentSidecar)
+        }
         let provider = live == nil ? "synthetic-closed-URLProtocol" : "configured-cloud"
         let model = live?.model ?? "frozen-answer-fixture"
         let source = try String(contentsOf: root.appendingPathComponent("../../../../apple/macos/Sources/CloudAI/CloudCodec.swift").standardizedFileURL, encoding: .utf8)
@@ -304,16 +429,17 @@ final class GeneralExpressionQualityTests: XCTestCase {
             "provider_host": live.flatMap { URL(string: $0.endpoint)?.host } ?? "closed-fixture",
             "response_speed": live?.responseSpeed.rawValue ?? "fixture", "temperature": 0.3,
             "tail_slots": settings.l2ReplacementSlots, "association_enabled": settings.l2AssociationEnabled,
-            "repetitions": [1, 2, 3], "expected_cells": 3600,
+            "repetitions": [1, 2, 3], "expected_cells": samples.count * 3 * 6,
             "archive_path": env["LINGXI_FFI_ARCHIVE"] ?? "core/target/release/libffi.a",
             "synthetic_fixture_proposals": live == nil,
             "proof_scope": "actual validated overlay after slot projection; not pre-slot proof telemetry"]
+        if developmentSidecar != nil { metadata["development_only_decoder_diagnostics"] = true }
         try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathExtension("metadata.json"))
         var observations: [Observation] = []
         var unavailable: [String] = []
         for repetition in 1...3 {
-            for sample in try cases() {
+            for sample in samples {
                 do {
                 try resetSyntheticHistory()
                 let start = DispatchTime.now().uptimeNanoseconds
@@ -403,12 +529,33 @@ final class GeneralExpressionQualityTests: XCTestCase {
                     return nil
                 }.last
                 // Missing observations stay missing. No [] cells stand in for an unexecuted stage/setup.
-                guard let request else { unavailable.append("\(sample.id):\(repetition):no-production-request"); continue }
+                guard let request else {
+                    if let developmentSidecar {
+                        try appendDiagnostic(caseID: sample.id, repetition: repetition, response: nil,
+                            decoded: nil, failure: "no-production-request", to: developmentSidecar)
+                    }
+                    unavailable.append("\(sample.id):\(repetition):no-production-request")
+                    continue
+                }
                 guard let actualResponse = live == nil ? response : ExpressionResponseRecorder.observation.response else {
+                    if let developmentSidecar {
+                        try appendDiagnostic(caseID: sample.id, repetition: repetition, response: nil,
+                            decoded: nil, failure: "provider-response-not-observed", to: developmentSidecar)
+                    }
                     unavailable.append("\(sample.id):\(repetition):provider-response-not-observed")
                     continue
                 }
-                let decoded = try? CloudL2Codec.decodeL2(actualResponse, request: request)
+                let decode = Result { try CloudL2Codec.decodeL2(actualResponse, request: request) }
+                let decoded = try? decode.get()
+                if let developmentSidecar {
+                    let failure: String?
+                    switch decode {
+                    case .success: failure = nil
+                    case let .failure(error): failure = decoderFailure(error)
+                    }
+                    try appendDiagnostic(caseID: sample.id, repetition: repetition, response: actualResponse,
+                        decoded: decoded, failure: failure, to: developmentSidecar)
+                }
                 if live != nil {
                     metadata["actual_request_parameters"] = ExpressionResponseRecorder.observation.parameters
                     try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
@@ -472,7 +619,9 @@ final class GeneralExpressionQualityTests: XCTestCase {
                         reject_reason: rejectReason, elapsed_us: (DispatchTime.now().uptimeNanoseconds - start) / 1000))
                 }
                 } catch {
-                    unavailable.append("\(sample.id):\(repetition):runner-error:\(error)")
+                    unavailable.append(developmentSidecar == nil
+                        ? "\(sample.id):\(repetition):runner-error:\(error)"
+                        : "\(sample.id):\(repetition):runner-error")
                 }
                 // Retain completed evidence even when a later case fails or a run is interrupted.
                 let checkpoint = JSONEncoder()

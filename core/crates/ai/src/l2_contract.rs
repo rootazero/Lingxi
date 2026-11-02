@@ -393,13 +393,21 @@ fn append_sentence_candidate(
     candidates: &mut Vec<(ValidatedL2Candidate, usize)>,
     sentence: Option<&ValidatedL2Candidate>,
 ) {
-    if let Some(sentence) = sentence
-        && !candidates
-            .iter()
-            .any(|(candidate, _)| candidate.text == sentence.text)
+    let Some(sentence) = sentence else { return };
+    if candidates
+        .iter()
+        .any(|(candidate, _)| candidate.text == sentence.text)
     {
-        candidates.push((sentence.clone(), candidates.len()));
+        return;
     }
+    // Ranking already keeps completions contiguous at the tail. The sentence is
+    // inserted ahead of that tier so a later slot cut can never truncate it,
+    // while the four previous kinds keep their existing placement.
+    let insert_at = candidates
+        .iter()
+        .position(|(candidate, _)| candidate.proof_kind == ProofKind::ExpressionCompletion)
+        .unwrap_or(candidates.len());
+    candidates.insert(insert_at, (sentence.clone(), insert_at));
 }
 
 fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {

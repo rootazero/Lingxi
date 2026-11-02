@@ -4,8 +4,8 @@ use ai::l2_contract::*;
 use ai::{ContextRecord, TrackBCContextSegment};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use format::ai_contract::{
-    ByteSpan, CandidateSource, CommitSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate,
-    digest,
+    ByteSpan, CandidateSource, CommitSource, L2CandidateClaim, L2SentenceCandidateClaim, ProofKind,
+    SentenceContextAnchor, ValidatedL2Candidate, digest,
 };
 use format::constants::AI_CONTRACT_SCHEMA;
 use format::parse_proof::{ParseProof, ReadingSpan, SyllableSpan};
@@ -790,5 +790,117 @@ fn ranks_expression_completion_last_despite_high_confidence() {
             (ProofKind::ExpressionCompletion, "床前明月光"),
         ],
         "a 95% completion must still rank after a 50% existing kind"
+    );
+}
+
+fn ranking_sentence(
+    request: &L2RequestStamp,
+    text: &str,
+    typed: &[&str],
+    continuation: &[&str],
+) -> L2SentenceCandidateClaim {
+    let typed_syllables: Vec<String> = typed.iter().map(|s| (*s).into()).collect();
+    let normalized_syllables = typed_syllables
+        .iter()
+        .cloned()
+        .chain(continuation.iter().map(|s| (*s).into()))
+        .collect();
+    let source_end = text
+        .char_indices()
+        .nth(typed.len())
+        .map_or(text.len() as u64, |(index, _)| index as u64);
+    L2SentenceCandidateClaim {
+        text: text.into(),
+        typed_syllables,
+        normalized_syllables,
+        source_span: ByteSpan {
+            start: 0,
+            end: source_end,
+        },
+        completion_span: ByteSpan {
+            start: source_end,
+            end: text.len() as u64,
+        },
+        context_anchor: SentenceContextAnchor {
+            revision: request.context_revision,
+            digest: request.context_digest,
+        },
+        terminal: true,
+    }
+}
+
+#[test]
+fn context_sentence_stays_ahead_of_expression_completions() {
+    let (_engine, engine_stamp) = example_engine(&[("床", "chuang")], b"chuangqianmingyue");
+    let context = local_context();
+    let mut request = request_for_stamp(
+        &engine_stamp,
+        AssociationMode::Enabled,
+        context_digest(Some(&context)).unwrap(),
+    );
+    request.context_revision = 1;
+    let stamp = request.registration_stamp();
+    let exact_claim = ranking_claim(
+        &stamp,
+        "床前明月",
+        &["chuang", "qian", "ming", "yue"],
+        &[],
+        ProofKind::Exact,
+    );
+    let completion_claim = ranking_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guang"],
+        ProofKind::ExpressionCompletion,
+    );
+    let exact = ValidatedL2Candidate::from_local_proof_with_confidence(
+        exact_claim.clone(),
+        &stamp,
+        &ranking_proof(&exact_claim, &stamp),
+        5000,
+    )
+    .unwrap();
+    let completion = ValidatedL2Candidate::from_local_proof_with_confidence(
+        completion_claim.clone(),
+        &stamp,
+        &ranking_proof(&completion_claim, &stamp),
+        9500,
+    )
+    .unwrap();
+    let result = L2Result {
+        schema_version: AI_CONTRACT_SCHEMA,
+        request: request.clone(),
+        // The completion arrives first: only the hard last tier can move it.
+        replacement_candidates: vec![completion, exact],
+        associations: Vec::new(),
+        sentence_candidate: Some(ranking_sentence(
+            &request,
+            "窗前明月光",
+            &["chuang", "qian", "ming", "yue"],
+            &["guang"],
+        )),
+        decision: None,
+    };
+
+    let revalidated = result
+        .revalidate_locally(&request, Some(&context), None, |claim, stamp| {
+            Some(ranking_proof(claim, stamp))
+        })
+        .unwrap();
+
+    assert_eq!(
+        revalidated
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .map(|candidate| (candidate.proof_kind, candidate.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (ProofKind::Exact, "床前明月"),
+            (ProofKind::ContextSentence, "窗前明月光"),
+            (ProofKind::ExpressionCompletion, "床前明月光"),
+        ],
+        "the appended context sentence must stay ahead of the completion tier"
     );
 }

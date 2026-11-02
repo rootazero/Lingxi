@@ -1981,5 +1981,310 @@
     },
     "forbidden_behavior": [],
     "source": "原创固定样本；类别=slang_idiom；表达族=prepared-action"
+  },
+  {
+    "id": "expression_completion-01",
+    "category": "expression_completion",
+    "family": "expression-poem-宿建德江",
+    "split": "dev",
+    "raw_input": "yizhouboyan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "移舟泊烟渚"
+    ],
+    "accepted_readings": {
+      "移舟泊烟渚": [
+        "yi",
+        "zhou",
+        "bo",
+        "yan",
+        "zhu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "孟浩然《宿建德江》公版原句“移舟泊烟渚”"
+  },
+  {
+    "id": "expression_completion-02",
+    "category": "expression_completion",
+    "family": "expression-poem-凉州词",
+    "split": "dev",
+    "raw_input": "huangheyuanshang",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "黄河远上白云间"
+    ],
+    "accepted_readings": {
+      "黄河远上白云间": [
+        "huang",
+        "he",
+        "yuan",
+        "shang",
+        "bai",
+        "yun",
+        "jian"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "王之涣《凉州词》公版原句“黄河远上白云间”"
+  },
+  {
+    "id": "expression_completion-03",
+    "category": "expression_completion",
+    "family": "expression-poem-相思",
+    "split": "dev",
+    "raw_input": "hongdoushengnan",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "红豆生南国"
+    ],
+    "accepted_readings": {
+      "红豆生南国": [
+        "hong",
+        "dou",
+        "sheng",
+        "nan",
+        "guo"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "王维《相思》公版原句“红豆生南国”"
+  },
+  {
+    "id": "expression_completion-04",
+    "category": "expression_completion",
+    "family": "expression-poem-早发白帝城",
+    "split": "dev",
+    "raw_input": "zhaocibaidi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "朝辞白帝彩云间"
+    ],
+    "accepted_readings": {
+      "朝辞白帝彩云间": [
+        "zhao",
+        "ci",
+        "bai",
+        "di",
+        "cai",
+        "yun",
+        "jian"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "李白《早发白帝城》公版原句“朝辞白帝彩云间”"
+  },
+  {
+    "id": "expression_completion-05",
+    "category": "expression_completion",
+    "family": "expression-proverb-塞翁失马",
+    "split": "dev",
+    "raw_input": "saiwengshima",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "塞翁失马焉知非福",
+      "塞翁失马"
+    ],
+    "accepted_readings": {
+      "塞翁失马焉知非福": [
+        "sai",
+        "weng",
+        "shi",
+        "ma",
+        "yan",
+        "zhi",
+        "fei",
+        "fu"
+      ],
+      "塞翁失马": [
+        "sai",
+        "weng",
+        "shi",
+        "ma"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版俗语“塞翁失马焉知非福”；四字成语短式一并接受"
+  },
+  {
+    "id": "expression_completion-06",
+    "category": "expression_completion",
+    "family": "expression-proverb-百尺竿头",
+    "split": "dev",
+    "raw_input": "baichigantou",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "百尺竿头更进一步",
+      "百尺竿头"
+    ],
+    "accepted_readings": {
+      "百尺竿头更进一步": [
+        "bai",
+        "chi",
+        "gan",
+        "tou",
+        "geng",
+        "jin",
+        "yi",
+        "bu"
+      ],
+      "百尺竿头": [
+        "bai",
+        "chi",
+        "gan",
+        "tou"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版俗语“百尺竿头更进一步”；四字成语短式一并接受"
+  },
+  {
+    "id": "expression_completion-07",
+    "category": "expression_completion",
+    "family": "expression-proverb-冰冻三尺",
+    "split": "dev",
+    "raw_input": "bingdongsanchi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "冰冻三尺非一日之寒",
+      "冰冻三尺"
+    ],
+    "accepted_readings": {
+      "冰冻三尺非一日之寒": [
+        "bing",
+        "dong",
+        "san",
+        "chi",
+        "fei",
+        "yi",
+        "ri",
+        "zhi",
+        "han"
+      ],
+      "冰冻三尺": [
+        "bing",
+        "dong",
+        "san",
+        "chi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版俗语“冰冻三尺非一日之寒”；四字短式一并接受"
+  },
+  {
+    "id": "expression_completion-08",
+    "category": "expression_completion",
+    "family": "expression-saying-己所不欲",
+    "split": "dev",
+    "raw_input": "jisuobuyu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "己所不欲勿施于人",
+      "己所不欲"
+    ],
+    "accepted_readings": {
+      "己所不欲勿施于人": [
+        "ji",
+        "suo",
+        "bu",
+        "yu",
+        "wu",
+        "shi",
+        "yu",
+        "ren"
+      ],
+      "己所不欲": [
+        "ji",
+        "suo",
+        "bu",
+        "yu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "《论语》公版名句“己所不欲勿施于人”；四字短式一并接受"
+  },
+  {
+    "id": "expression_completion-09",
+    "category": "expression_completion",
+    "family": "expression-proverb-前人栽树",
+    "split": "dev",
+    "raw_input": "qianrenzaishu",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "前人栽树后人乘凉",
+      "前人栽树"
+    ],
+    "accepted_readings": {
+      "前人栽树后人乘凉": [
+        "qian",
+        "ren",
+        "zai",
+        "shu",
+        "hou",
+        "ren",
+        "cheng",
+        "liang"
+      ],
+      "前人栽树": [
+        "qian",
+        "ren",
+        "zai",
+        "shu"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版俗语“前人栽树后人乘凉”；四字短式一并接受"
+  },
+  {
+    "id": "expression_completion-10",
+    "category": "expression_completion",
+    "family": "expression-saying-有则改之",
+    "split": "dev",
+    "raw_input": "youzegaizhi",
+    "scheme": "quanpin",
+    "selected_prefix": "",
+    "context": [],
+    "accepted_texts": [
+      "有则改之无则加勉",
+      "有则改之"
+    ],
+    "accepted_readings": {
+      "有则改之无则加勉": [
+        "you",
+        "ze",
+        "gai",
+        "zhi",
+        "wu",
+        "ze",
+        "jia",
+        "mian"
+      ],
+      "有则改之": [
+        "you",
+        "ze",
+        "gai",
+        "zhi"
+      ]
+    },
+    "forbidden_behavior": [],
+    "source": "公版名句“有则改之无则加勉”；四字短式一并接受"
   }
 ]

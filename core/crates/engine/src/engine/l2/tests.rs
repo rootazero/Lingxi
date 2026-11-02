@@ -642,3 +642,62 @@ fn expression_completion_selects_and_learns_without_a_confirmed_expression() {
     );
     assert!(engine.ai_commits.entries.is_empty(), "token is consumed once");
 }
+
+#[test]
+fn expression_completion_rejects_wrong_reading_only_in_the_continuation() {
+    let mut engine = expression_engine(&[
+        ("床", "chuang"),
+        ("前", "qian"),
+        ("明", "ming"),
+        ("月", "yue"),
+        ("光", "guang"),
+    ]);
+    let stamp = type_expression_keys(&mut engine, b"chuangqianmingyue");
+    let claim = expression_completion_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guan"],
+    );
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading),
+        "the typed prefix is correct; only the appended 光 reading is wrong"
+    );
+}
+
+#[test]
+fn expression_completion_rejects_known_word_without_single_character_readings() {
+    let mut engine = expression_engine(&[
+        ("好人好事多", "hao ren hao shi duo"),
+        ("好", "hao"),
+        ("人", "ren"),
+        ("事", "shi"),
+    ]);
+    let stamp = type_expression_keys(&mut engine, b"haorenhaoshi");
+    let ids = ["hao", "ren", "hao", "shi", "duo"]
+        .map(|s| pinyin::syllable_id(s).unwrap())
+        .to_vec();
+    assert!(
+        engine.lexicon().find(&ids, "好人好事多").is_some(),
+        "premise: the whole text is a lexicon word with exactly this reading"
+    );
+    assert!(
+        engine
+            .lexicon()
+            .find(&[pinyin::syllable_id("duo").unwrap()], "多")
+            .is_none(),
+        "premise: 多 has no single-character reading"
+    );
+    let claim = expression_completion_claim(
+        &stamp,
+        "好人好事多",
+        &["hao", "ren", "hao", "shi"],
+        &["duo"],
+    );
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading),
+        "a whole-text lexicon word cannot substitute for per-character proof"
+    );
+}

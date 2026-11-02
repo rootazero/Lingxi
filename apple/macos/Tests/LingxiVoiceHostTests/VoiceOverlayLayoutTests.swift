@@ -7,7 +7,7 @@ import Testing
 struct VoiceOverlayLayoutTests {
     @Test func capsuleIsCompactAndIgnoresCursorAndPlacement() {
         let screen = VoiceScreenFrame(identifier: "main", frame: CGRect(x: 0, y: 0, width: 1200, height: 800), visibleFrame: CGRect(x: 0, y: 0, width: 1200, height: 760))
-        #expect(VoiceOverlayLayout.capsuleSize == CGSize(width: 220, height: 56))
+        #expect(VoiceOverlayLayout.capsuleSize == CGSize(width: 140, height: 32))
         let expected = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(screen: screen), placement: .bottomCenter)
         for cursor in [CGRect(x: 580, y: 300, width: 20, height: 20), CGRect(x: 30, y: 740, width: 2, height: 20), CGRect(x: -5000, y: -3000, width: 2, height: 20)] {
             for placement in [VoiceOverlayPlacement.cursorPreferred, .bottomCenter] {
@@ -56,7 +56,7 @@ struct VoiceOverlayLayoutTests {
             content.layoutSubtreeIfNeeded()
             let effect = try #require(content.subviews.first as? NSVisualEffectView)
             #expect(effect.frame == content.bounds)
-            #expect(effect.layer?.cornerRadius == VoiceOverlayLayout.capsuleSize.height / 2)
+            #expect(effect.layer?.cornerRadius == 16)
             let stack = try #require(effect.subviews.first as? NSStackView)
             #expect(content.bounds.size == VoiceOverlayLayout.capsuleSize)
             let rows = stack.arrangedSubviews.filter { !$0.isHidden }

@@ -29,7 +29,7 @@ public struct VoiceOverlayDisplayState: Equatable, Sendable {
 public enum VoiceOverlayPresentation: Equatable, Sendable { case normal, offscreen, headless }
 
 public enum VoiceOverlayLayout {
-    public static let capsuleSize = CGSize(width: 220, height: 56)
+    public static let capsuleSize = CGSize(width: 140, height: 32)
 
     public static func frame(size: CGSize = capsuleSize, anchor: VoiceOverlayAnchor?, placement: VoiceOverlayPlacement) -> CGRect {
         let visible = anchor?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -74,12 +74,20 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         super.init()
         panel.isFloatingPanel = true; panel.hidesOnDeactivate = false; panel.level = .floating; panel.becomesKeyOnlyIfNeeded = true; panel.delegate = self
         panel.hasShadow = true; panel.isOpaque = false; panel.backgroundColor = .clear
-        phaseLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        phaseLabel.font = .systemFont(ofSize: 11, weight: .medium)
         phaseLabel.textColor = .labelColor
         waveform.setAccessibilityLabel("Audio level")
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")
         closeButton.setAccessibilityLabel("Close")
         closeButton.isBordered = false
+        closeButton.imageScaling = .scaleProportionallyDown
+        if let cell = closeButton.cell as? NSButtonCell {
+            cell.imageScaling = .scaleProportionallyDown
+        }
+        NSLayoutConstraint.activate([
+            closeButton.widthAnchor.constraint(equalToConstant: 18),
+            closeButton.heightAnchor.constraint(equalToConstant: 18)
+        ])
         closeButton.target = self
         closeButton.action = #selector(close(_:))
         let stack = NSStackView(views: [closeButton, phaseLabel, waveform])
@@ -91,7 +99,7 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         effect.material = .hudWindow
         effect.state = .active
         effect.wantsLayer = true
-        effect.layer?.cornerRadius = VoiceOverlayLayout.capsuleSize.height / 2
+        effect.layer?.cornerRadius = 16
         effect.layer?.masksToBounds = true
         effect.translatesAutoresizingMaskIntoConstraints = false
         panel.contentView = NSView()
@@ -198,7 +206,9 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     }
     private func updateView() {
         phaseLabel.stringValue = phaseTitle
-        phaseLabel.isHidden = displayState.phase == .listening
+        let showingText = displayState.phase != .listening
+        phaseLabel.isHidden = !showingText
+        waveform.isHidden = showingText
         waveform.samples = VoiceWaveform.samples(level: displayState.audioLevel)
         waveform.needsDisplay = true
     }
@@ -226,5 +236,19 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
 
 private final class VoiceWaveformView: NSView {
     var samples = [Double]()
-    override func draw(_ dirtyRect: NSRect) { NSColor.systemBlue.setFill(); let width = bounds.width / CGFloat(max(samples.count, 1)); for (index, sample) in samples.enumerated() { let height = max(2, bounds.height * CGFloat(sample)); NSBezierPath(roundedRect: NSRect(x: CGFloat(index) * width + 1, y: (bounds.height - height) / 2, width: max(2, width - 2), height: height), xRadius: 2, yRadius: 2).fill() } }
+    override func draw(_ dirtyRect: NSRect) {
+        guard !samples.isEmpty else { return }
+        NSColor(calibratedRed: 10.0/255.0, green: 132.0/255.0, blue: 255.0/255.0, alpha: 0.9).setFill()
+        let barWidth: CGFloat = 2
+        let spacing: CGFloat = 2
+        let totalWidth = CGFloat(samples.count) * (barWidth + spacing) - spacing
+        let startX = (bounds.width - totalWidth) / 2
+        
+        for (index, sample) in samples.enumerated() {
+            let height = max(2, bounds.height * CGFloat(sample) * 0.8)
+            let x = startX + CGFloat(index) * (barWidth + spacing)
+            let y = (bounds.height - height) / 2
+            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: barWidth, height: height), xRadius: 1, yRadius: 1).fill()
+        }
+    }
 }

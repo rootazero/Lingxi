@@ -103,6 +103,64 @@ final class GeneralExpressionQualityTests: XCTestCase {
         return samples
     }
 
+    private func reportedExamples() throws -> [Case] {
+        // User-reported regressions are separate probes, never acceptance corpus additions.
+        try JSONDecoder().decode([Case].self, from: Data("""
+        [
+          {"id":"reported_dageyang","raw_input":"dageyang","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["打个样"],"accepted_readings":{"打个样":["da","ge","yang"]}},
+          {"id":"reported_wanguiwannaoguinao","raw_input":"wanguiwannaoguinao","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["玩归玩闹归闹"],"accepted_readings":{"玩归玩闹归闹":["wan","gui","wan","nao","gui","nao"]}}
+        ]
+        """.utf8))
+    }
+
+    func testReportedExamplesFixturesStaySeparateFromAcceptance() throws {
+        let samples = try reportedExamples()
+        XCTAssertEqual(samples.count, 2)
+        XCTAssertEqual(samples.map(\.raw_input), ["dageyang", "wanguiwannaoguinao"])
+        XCTAssertEqual(samples.map { $0.accepted_readings[$0.accepted_texts[0]]?.joined(separator: " ") },
+            ["da ge yang", "wan gui wan nao gui nao"])
+        XCTAssertTrue(samples.allSatisfy { $0.context.isEmpty && $0.selected_prefix.isEmpty && $0.forbidden_behavior == nil })
+        let frozen = try cases()
+        XCTAssertEqual(frozen.count, 200)
+        XCTAssertEqual(try developmentCases().count, 80)
+        XCTAssertTrue(Set(samples.map(\.id)).isDisjoint(with: frozen.map(\.id)))
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("reported-missing-\(UUID()).jsonl")
+        defer { try? FileManager.default.removeItem(at: output.appendingPathExtension("missing-cells.json")) }
+        let observed = Observation(case_id: samples[0].id, repetition: 1, provider: "synthetic",
+            model: "synthetic", prompt_hash: "synthetic", stage: "proposal", candidate_texts: [],
+            visible_candidate_texts: [], reject_reason: "synthetic-empty", elapsed_us: 0)
+        try writeReportedMissingCells(observations: [observed], output: output)
+        let missing = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: output.appendingPathExtension("missing-cells.json"))) as? [String: Any])
+        XCTAssertEqual(missing["output_scope"] as? String, "user-reported-regressions-only")
+        XCTAssertEqual(missing["expected_cells"] as? Int, 36)
+        XCTAssertEqual(missing["observed_cells"] as? Int, 1)
+        let cells = try XCTUnwrap(missing["missing_cells"] as? [[String: Any]])
+        XCTAssertEqual(cells.count, 35)
+        XCTAssertFalse(cells.contains { $0["case_id"] as? String == samples[0].id &&
+            $0["repetition"] as? Int == 1 && $0["stage"] as? String == "proposal" })
+        for sample in samples {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("reported-fixture-\(UUID())")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let dictionary = directory.appendingPathComponent("dict.tsv")
+            try fixtureDictionary(sample).write(to: dictionary, atomically: true, encoding: .utf8)
+            let config = HostConfig(dictPath: dictionary.path, learnDir: directory.path, pageSize: 45,
+                scheme: HostConfig.schemeQuanpin)
+            let backend = try RustFFIBackend(config: config,
+                englishPath: directory.appendingPathComponent("none-en").path,
+                emojiPath: directory.appendingPathComponent("none-emoji").path)
+            defer { backend.destroy() }
+            XCTAssertNil(try backend.process(.reset(nowMs: 1)).error)
+            let frame = try sample.raw_input.utf8.reduce(nil as FrameSnapshot?) { _, byte in
+                try backend.process(.char(byte, nowMs: 1))
+            }
+            XCTAssertFalse(try XCTUnwrap(frame).candidates.isEmpty)
+        }
+    }
+
     private struct DecoderDiagnostic: Encodable {
         let case_id: String
         let repetition: Int
@@ -369,7 +427,14 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try await configuredProvider(developmentOnly: true)
     }
 
-    private func configuredProvider(developmentOnly: Bool) async throws {
+    func testReportedExamples() async throws {
+        guard ProcessInfo.processInfo.environment["LINGXI_EXPRESSION_REPORTED_EXAMPLES"] == "1" else {
+            throw XCTSkip("Explicit user-reported regression probes only; never acceptance evidence")
+        }
+        try await configuredProvider(developmentOnly: false, reportedOnly: true)
+    }
+
+    private func configuredProvider(developmentOnly: Bool, reportedOnly: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CFFIXED_USER_HOME"]?.hasPrefix("/tmp/lingxi-task9/") == true else {
             XCTFail("Configured evaluation requires an isolated synthetic home")
@@ -391,19 +456,41 @@ final class GeneralExpressionQualityTests: XCTestCase {
         if saved.apiKey.isEmpty { denied.append("provider-key-missing") }
         if (try? saved.configuration()) == nil { denied.append("provider-configuration-invalid") }
         if !denied.isEmpty {
-            let data = try JSONSerialization.data(withJSONObject: ["status": "blocked", "reasons": denied,
-                "expected_cells": developmentOnly ? 1440 : 3600, "observed_cells": 0], options: [.sortedKeys])
+            var blocked: [String: Any] = ["status": "blocked", "reasons": denied,
+                "expected_cells": reportedOnly ? 36 : (developmentOnly ? 1440 : 3600), "observed_cells": 0]
+            if reportedOnly {
+                blocked["output_scope"] = "user-reported-regressions-only"
+                try writeReportedMissingCells(observations: [], output: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
+            }
+            let data = try JSONSerialization.data(withJSONObject: blocked, options: [.sortedKeys])
             try data.write(to: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
             XCTFail("Configured quality blocked: " + denied.joined(separator: ","))
             return
         }
         let sidecar = developmentOnly
             ? URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_DEV_SIDECAR"])) : nil
-        try await replay(live: saved, settings: settings, consent: store.loadConsent(), developmentSidecar: sidecar)
+        try await replay(live: saved, settings: settings, consent: store.loadConsent(),
+            developmentSidecar: sidecar, reportedOnly: reportedOnly)
+    }
+
+    private func writeReportedMissingCells(observations: [Observation], output: URL) throws {
+        let stages = ["proposal", "decoded", "proved", "published", "learned", "reloaded"]
+        let missing = try reportedExamples().flatMap { sample in
+            (1...3).flatMap { repetition in
+                stages.filter { stage in
+                    !observations.contains { $0.case_id == sample.id && $0.repetition == repetition && $0.stage == stage }
+                }.map { stage in
+                    ["case_id": sample.id, "repetition": repetition, "stage": stage] as [String: Any]
+                }
+            }
+        }
+        try JSONSerialization.data(withJSONObject: ["output_scope": "user-reported-regressions-only",
+            "expected_cells": 36, "observed_cells": observations.count, "missing_cells": missing], options: [.sortedKeys])
+            .write(to: output.appendingPathExtension("missing-cells.json"), options: .atomic)
     }
 
     private func replay(live: CloudAISettings?, settings: L2Settings, consent: L2Consent?,
-                        developmentSidecar: URL? = nil) async throws {
+                        developmentSidecar: URL? = nil, reportedOnly: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
             XCTFail("Expression evaluation requires an isolated synthetic home")
@@ -412,7 +499,8 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"]))
         // The diagnostic path has no dataset override and never calls cases(), which
         // loads heldout/negative data. The current-v2 observation schema stays unchanged.
-        let samples = try developmentSidecar == nil ? cases() : developmentCases()
+        let samples = try reportedOnly ? reportedExamples() : (developmentSidecar == nil ? cases() : developmentCases())
+        if reportedOnly { try writeReportedMissingCells(observations: [], output: output) }
         if let developmentSidecar {
             XCTAssertNotEqual(developmentSidecar.standardizedFileURL, output.standardizedFileURL)
             guard developmentSidecar.standardizedFileURL != output.standardizedFileURL else { return }
@@ -433,6 +521,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
             "archive_path": env["LINGXI_FFI_ARCHIVE"] ?? "core/target/release/libffi.a",
             "synthetic_fixture_proposals": live == nil,
             "proof_scope": "actual validated overlay after slot projection; not pre-slot proof telemetry"]
+        if reportedOnly { metadata["output_scope"] = "user-reported-regressions-only" }
         if developmentSidecar != nil { metadata["development_only_decoder_diagnostics"] = true }
         try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathExtension("metadata.json"))
@@ -628,6 +717,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 checkpoint.outputFormatting = [.sortedKeys]
                 try observations.map { String(decoding: try checkpoint.encode($0), as: UTF8.self) }.joined(separator: "\n")
                     .appending("\n").write(to: output, atomically: true, encoding: .utf8)
+                if reportedOnly { try writeReportedMissingCells(observations: observations, output: output) }
                 try unavailable.joined(separator: "\n").write(to: output.appendingPathExtension("missing"), atomically: true, encoding: .utf8)
             }
         }
@@ -636,6 +726,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try observations.map { String(decoding: try encoder.encode($0), as: UTF8.self) }.joined(separator: "\n")
             .appending("\n").write(to: output, atomically: true, encoding: .utf8)
         try unavailable.joined(separator: "\n").write(to: output.appendingPathExtension("missing"), atomically: true, encoding: .utf8)
+        if reportedOnly { try writeReportedMissingCells(observations: observations, output: output) }
         XCTAssertTrue(unavailable.isEmpty, "Incomplete replay: \(unavailable.count) case/repetition setups; see .missing")
     }
 }

@@ -49,6 +49,13 @@
   - Add decode tests: completion accepted with timing_eligible=false; 3-syllable input rejected; long (>16-character) completion accepted; existing exact/bounded caps unchanged.
   - Run from `apple/macos`: `swift test --filter 'CloudCodecTests|CloudL2WireCodecTests|AIOverlayTests|AITypedDeliveryTests|CloudEnvelopeTests|AIL2DecisionWireTests'`.
 
+## Post-Plan-1 Corrections (authoritative, added after Plan 1 review)
+
+- Shared golden fixture `core/crates/ffi/tests/fixtures/l2_overlay_decisions.golden.hex` now has 4 lines; line 4 (nested decision offset 497) is ExpressionCompletion 床前明月光, typed `chuang qian ming yue`, continuation `guang`, decision SUPPLEMENT. In `apple/macos/Tests/AIHostBridgeTests/AIOverlayTests.swift`: change `XCTAssertEqual(lines.count, 3)` (:358) to 4 and decode/assert the 4th line (`decisionFixture(3)`) as `.expressionCompletion`; change the unknown-tag list in `testOverlayRejectsUnknownProofKindsAndNonzeroIdentityPlaceholders` (:282) from `[5, .max]` to `[6, .max]`. Add `AIOverlayTests` to the focused test filter.
+- Rust `L2ProviderWord::local_claim` only builds `ProofKind::Exact`. Completions must reach Rust as overlay/wire candidates carrying proof tag 5 (the AIWireResultEncoder → AIOverlay path), never as plain provider words through a Rust-side word path. Verify which path cloud and local providers actually use and route completions through the tagged-candidate path.
+- Rust caps: `l2_codec.rs` candidate-list reader/writer and `contract/l2_local.rs` now accept SENTENCE caps (256 bytes / 64 syllables) for all kinds; per-kind `validate()` still enforces 16/64 for non-completion kinds. Swift reader caps must be at least as large as the Rust writer's.
+- Rust ordering is final: existing kinds unchanged, ContextSentence before completion, completion last. Swift must not re-sort candidates.
+
 ## Global Constraints
 
 - Work in `.worktrees/expression-completion` on branch `expression-completion` from `main` HEAD (same worktree as Plan 1). No other worktree mutation, no install/push/merge.

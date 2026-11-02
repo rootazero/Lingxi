@@ -29,6 +29,7 @@ public struct L2RawResponse: Sendable {
             case correction = "correction"  // Phase 2: pinyin corrects user input
             case boundedContinuation = "bounded_continuation"  // Bounded lexical continuation
             case association = "association"  // Legacy alias for bounded continuation
+            case expressionCompletion = "expression_completion"  // Fixed-expression completion
         }
         
         public let text: String

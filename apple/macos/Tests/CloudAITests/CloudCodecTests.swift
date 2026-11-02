@@ -167,6 +167,99 @@ import Testing
         #expect(userJSON["timing_eligible"] as? Bool == false)
         #expect(!prompt.contains("zhishi"))
     }
+    @Test func l2PromptV33AddsExpressionCompletionWithoutConcreteAnswers() throws {
+        let body = try CloudL2Codec.encodeL2(
+            Self.request(normalizedPinyin: "chuang qian ming yue"), configuration: Self.configuration)
+        let prompt = try Self.systemPrompt(from: body)
+        #expect(prompt.contains("v3.3 (Exact + Correction + Bounded Continuation + Expression Completion)"))
+        #expect(prompt.contains("**EXPRESSION COMPLETION** (`type: \"expression_completion\"`)"))
+        #expect(prompt.contains("at least 4 syllables"))
+        #expect(prompt.contains("exempt from `timing_eligible`"))
+        #expect(prompt.contains("never into the following line"))
+        #expect(prompt.contains("except expression_completion, which may use up to 64 Han characters"))
+        #expect(prompt.contains("expression_completion is the only other exception"))
+        // 只给结构示意，不泄露具体答案。
+        #expect(prompt.contains("complete expression"))
+        #expect(!prompt.contains("千里之行"))
+        #expect(!prompt.contains("床前明月"))
+        #expect(!prompt.contains("船到桥头"))
+        #expect(!prompt.contains("一行白鹭"))
+    }
+
+    @Test func acceptsExpressionCompletionWithoutTimingEligibility() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月光","pinyin":"chuang qian ming yue guang","type":"expression_completion","confidence":0.9}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming yue", timingEligible: false))
+        let word = try #require(decoded.words.first)
+        #expect(word.type == .expressionCompletion)
+        #expect(word.text == "床前明月光")
+        #expect(word.syllables == ["chuang", "qian", "ming", "yue", "guang"])
+        #expect(word.typed_syllables == ["chuang", "qian", "ming", "yue"])
+        #expect(decoded.wordDiagnostics == .init(responseCount: 1, acceptedCount: 1,
+                                                 rejectionCounts: [:]))
+    }
+
+    @Test func rejectsExpressionCompletionForFewerThanFourInputSyllables() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月光","pinyin":"chuang qian ming yue guang","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
+    }
+
+    @Test func rejectsExpressionCompletionThatDoesNotStartWithTheTypedInput() throws {
+        // 补全不得改写、也不得向前补已输入部分。
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月光","pinyin":"chuang qian ming yue guang","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming xue"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
+    }
+
+    @Test func rejectsExpressionCompletionWhenTextAndSyllableCountsDiffer() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月","pinyin":"chuang qian ming yue guang","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "chuang qian ming yue"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.textSyllableCountMismatch] == 1)
+    }
+
+    @Test func acceptsExpressionCompletionLongerThanTheHistoricalWordLimit() throws {
+        let text = "一二三四五六七八九十一二三四五六七"
+        #expect(text.unicodeScalars.count == 17)
+        let pinyin = Array(repeating: "yi", count: 17).joined(separator: " ")
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"\#(text)","pinyin":"\#(pinyin)","type":"expression_completion"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "yi yi yi yi"))
+        let word = try #require(decoded.words.first)
+        #expect(word.text == text)
+        #expect(word.syllables.count == 17)
+        #expect(word.typed_syllables == ["yi", "yi", "yi", "yi"])
+    }
+
+    @Test func keepsHistoricalCapsForNonCompletionTypes() throws {
+        let long = String(repeating: "一", count: 17)
+        let longPinyin = Array(repeating: "yi", count: 17).joined(separator: " ")
+        #expect(throws: CloudL2CodecError.self) {
+            _ = try CloudL2Codec.decodeL2(
+                Self.response(#"{"schema_version":1,"words":[{"text":"\#(long)","pinyin":"\#(longPinyin)","type":"exact"}]}"#),
+                request: Self.request(normalizedPinyin: longPinyin))
+        }
+        // 16 字符 / 64 字节边界本身没有放宽。
+        let sixteen = String(repeating: "一", count: 16)
+        let sixteenPinyin = Array(repeating: "yi", count: 16).joined(separator: " ")
+        let accepted = try CloudL2Codec.decodeL2(
+            Self.response(#"{"schema_version":1,"words":[{"text":"\#(sixteen)","pinyin":"\#(sixteenPinyin)"}]}"#),
+            request: Self.request(normalizedPinyin: sixteenPinyin))
+        #expect(accepted.words.count == 1)
+        // bounded continuation 仍然只允许 1–2 个续写音节且要求 timing_eligible。
+        let threeContinuation = try CloudL2Codec.decodeL2(
+            Self.response(#"{"schema_version":1,"words":[{"text":"一二三四五六七","pinyin":"yi yi yi yi yi yi yi","type":"bounded_continuation"}]}"#),
+            request: Self.request(normalizedPinyin: "yi yi yi yi", timingEligible: true))
+        #expect(threeContinuation.words.isEmpty)
+        #expect(threeContinuation.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
+    }
+
     @Test func disabledResponseDropsAssociationsAndKeepsWords() throws {
         let body = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"}],"associations":[{"text":"好","kind":"association"}]}"#)
         let request = Self.request()

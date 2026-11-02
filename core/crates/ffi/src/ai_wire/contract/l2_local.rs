@@ -62,10 +62,10 @@ fn write_stamp(w: &mut Writer, s: &L2RequestStamp) -> Result<(), WireError> {
 }
 fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
     let c = L2CandidateClaim {
-        text: r.string(L2_TEXT_BYTES)?,
-        typed_syllables: strings(r)?, // Phase 2: Read typed_syllables first
-        normalized_syllables: strings(r)?,
-        continuation_syllables: strings(r)?,
+        text: r.string(SENTENCE_TEXT_BYTES)?,
+        typed_syllables: claim_strings(r)?, // Phase 2: Read typed_syllables first
+        normalized_syllables: claim_strings(r)?,
+        continuation_syllables: claim_strings(r)?,
         key_span: span(r)?,
         proof_digest: digest(r)?,
         proof_kind: match r.u32()? {
@@ -74,6 +74,7 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
             2 => ProofKind::Correction,          // Phase 2
             3 => ProofKind::BoundedContinuation, // Phase 3
             4 => ProofKind::ContextSentence,
+            5 => ProofKind::ExpressionCompletion,
             _ => return Err(WireError::Tag),
         },
         source: match r.u32()? {
@@ -83,6 +84,12 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
     };
     c.validate()?;
     Ok(c)
+}
+fn claim_strings(r: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
+    let count = r.count(SENTENCE_MAX_SYLLABLES, 4)?;
+    (0..count)
+        .map(|_| r.string(SYLLABLE_BYTES))
+        .collect()
 }
 fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
     w.string(&c.text)?;
@@ -97,6 +104,7 @@ fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
         ProofKind::Correction => 2,          // Phase 2
         ProofKind::BoundedContinuation => 3, // Phase 3
         ProofKind::ContextSentence => 4,
+        ProofKind::ExpressionCompletion => 5,
     })?;
     w.u32(match c.source {
         CandidateSource::L1 => 1,

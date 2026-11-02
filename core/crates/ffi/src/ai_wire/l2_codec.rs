@@ -411,14 +411,14 @@ fn write_bounded_candidate(w: &mut Writer, c: &BoundedLocalCandidate) -> Result<
 
 fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result<(), WireError> {
     w.list_bounded(list, L2_MAX_CANDIDATES, |w, c| {
-        w.string_bounded(&c.text, L2_TEXT_BYTES)?;
-        w.list_bounded(&c.typed_syllables, L2_TEXT_SCALARS, |w, s| {
+        w.string_bounded(&c.text, SENTENCE_TEXT_BYTES)?;
+        w.list_bounded(&c.typed_syllables, SENTENCE_MAX_SYLLABLES, |w, s| {
             w.string_bounded(s, SYLLABLE_BYTES)
         })?;
-        w.list_bounded(&c.normalized_syllables, L2_TEXT_SCALARS, |w, s| {
+        w.list_bounded(&c.normalized_syllables, SENTENCE_MAX_SYLLABLES, |w, s| {
             w.string_bounded(s, SYLLABLE_BYTES)
         })?;
-        w.list_bounded(&c.continuation_syllables, L2_TEXT_SCALARS, |w, s| {
+        w.list_bounded(&c.continuation_syllables, SENTENCE_MAX_SYLLABLES, |w, s| {
             w.string_bounded(s, SYLLABLE_BYTES)
         })?;
         // Compatibility slots carry no provider authority. The host rebuilds
@@ -431,6 +431,7 @@ fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result
             ProofKind::Correction => 2,
             ProofKind::BoundedContinuation => 3,
             ProofKind::ContextSentence => 4,
+            ProofKind::ExpressionCompletion => 5,
         })?;
         w.u32(0)?;
         w.u32(c.model_confidence_bps() as u32)?;
@@ -552,13 +553,13 @@ fn read_candidate_list(
     stamp: &L2RequestStamp,
 ) -> Result<Vec<ValidatedL2Candidate>, WireError> {
     r.list_bounded(L2_MAX_CANDIDATES, |r| {
-        let text = r.string_bounded(L2_TEXT_BYTES)?;
+        let text = r.string_bounded(SENTENCE_TEXT_BYTES)?;
         let typed_syllables =
-            r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+            r.list_bounded(SENTENCE_MAX_SYLLABLES, |r| r.string_bounded(SYLLABLE_BYTES))?;
         let normalized_syllables =
-            r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+            r.list_bounded(SENTENCE_MAX_SYLLABLES, |r| r.string_bounded(SYLLABLE_BYTES))?;
         let continuation_syllables =
-            r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+            r.list_bounded(SENTENCE_MAX_SYLLABLES, |r| r.string_bounded(SYLLABLE_BYTES))?;
         // These fields remain in the ABI for layout compatibility only. Swift
         // provider results must leave them empty/zero; accepting a provider
         // supplied proof or identity would make the raw boundary authoritative.
@@ -570,6 +571,7 @@ fn read_candidate_list(
             2 => ProofKind::Correction,
             3 => ProofKind::BoundedContinuation,
             4 => ProofKind::ContextSentence,
+            5 => ProofKind::ExpressionCompletion,
             _ => return Err(WireError::Header),
         };
         let source = r.u32()?;
@@ -827,6 +829,44 @@ mod tests {
         let mut junk = encode_l2_result(&plain_result(Some(promote_claim()))).expect("result");
         junk.push(0);
         assert_eq!(decode_l2_result(&junk), Err(WireError::Trailing));
+    }
+
+    #[test]
+    fn expression_completion_round_trip() {
+        let request = stamp();
+        let registration = request.registration_stamp();
+        let mut claim = L2CandidateClaim {
+            text: "一行白鹭上青天".into(),
+            typed_syllables: vec!["yi".into(), "hang".into(), "bai".into(), "lu".into()],
+            normalized_syllables: vec![
+                "yi".into(),
+                "hang".into(),
+                "bai".into(),
+                "lu".into(),
+                "shang".into(),
+                "qing".into(),
+                "tian".into(),
+            ],
+            continuation_syllables: vec!["shang".into(), "qing".into(), "tian".into()],
+            key_span: request.remaining_key_span,
+            proof_digest: [0; 32],
+            proof_kind: ProofKind::ExpressionCompletion,
+            source: format::ai_contract::CandidateSource::L2Candidate,
+        };
+        claim.proof_digest = claim.digest_for(&registration);
+        let candidate = ValidatedL2Candidate::from_wire_with_confidence(claim, 9500).unwrap();
+        let mut result = plain_result(None);
+        result.replacement_candidates = vec![candidate];
+
+        let decoded = decode_l2_result(&encode_l2_result(&result).unwrap()).unwrap();
+
+        assert_eq!(decoded, result);
+        assert_eq!(
+            decoded.replacement_candidates[0].proof_kind,
+            ProofKind::ExpressionCompletion
+        );
+        assert_eq!(decoded.replacement_candidates[0].text, "一行白鹭上青天");
+        assert_eq!(decoded.replacement_candidates[0].model_confidence_bps(), 9500);
     }
 
     #[test]

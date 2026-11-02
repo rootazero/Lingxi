@@ -71,7 +71,7 @@
             background: var(--capsule-bg);
             backdrop-filter: blur(20px) saturate(180%);
             border-radius: 28px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25), 
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25),
                         0 2px 6px rgba(0, 0, 0, 0.15),
                         inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
             display: flex;
@@ -80,14 +80,14 @@
             gap: 12px;
         }
 
-        /* 新版胶囊 (140×32) - 约为原来的 1/3 体积 */
+        /* 新版胶囊 (120×32) - 约为原来的 1/3 体积 */
         .capsule {
-            width: 140px;
+            width: 120px;
             height: 32px;
             background: var(--capsule-bg);
             backdrop-filter: blur(20px) saturate(180%);
             border-radius: 16px;
-            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22), 
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22),
                         0 1px 4px rgba(0, 0, 0, 0.12),
                         inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
             display: flex;
@@ -259,7 +259,7 @@
         .bg-light { background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); }
         .bg-dark { background: linear-gradient(135deg, #2c3e50 0%, #1a1a2e 100%); }
         .bg-blue { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
-        .bg-image { 
+        .bg-image {
             background: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect fill="%23e74c3c" width="200" height="200"/><circle fill="%23f39c12" cx="50" cy="50" r="40"/><circle fill="%232ecc71" cx="150" cy="150" r="60"/></svg>') center/cover;
         }
 
@@ -333,7 +333,7 @@
             </div>
 
             <div class="capsule-container">
-                <div class="capsule-label">新版 (140×32)</div>
+                <div class="capsule-label">新版 (120×32)</div>
                 <div class="capsule">
                     <button class="close-btn"></button>
                     <div class="phase-text hidden" id="newText">Listening</div>
@@ -446,7 +446,7 @@
     <div class="info">
         <h3>优化要点</h3>
         <ul>
-            <li>尺寸从 220×56 缩小至 140×32（约 1/3 体积）</li>
+            <li>尺寸从 220×56 缩小至 120×32（约 1/3 体积）</li>
             <li>波浪线条从 4px 粗条改为 2px 细线，更加精致</li>
             <li>文字显示时完全隐藏波浪，避免视觉拥挤</li>
             <li>深色半透明背景 (rgba(30,30,30,0.85)) + 毛玻璃效果</li>

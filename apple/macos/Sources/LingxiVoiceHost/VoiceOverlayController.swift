@@ -29,7 +29,7 @@ public struct VoiceOverlayDisplayState: Equatable, Sendable {
 public enum VoiceOverlayPresentation: Equatable, Sendable { case normal, offscreen, headless }
 
 public enum VoiceOverlayLayout {
-    public static let capsuleSize = CGSize(width: 140, height: 32)
+    public static let capsuleSize = CGSize(width: 120, height: 32)
 
     public static func frame(size: CGSize = capsuleSize, anchor: VoiceOverlayAnchor?, placement: VoiceOverlayPlacement) -> CGRect {
         let visible = anchor?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -243,7 +243,7 @@ private final class VoiceWaveformView: NSView {
         let spacing: CGFloat = 2
         let totalWidth = CGFloat(samples.count) * (barWidth + spacing) - spacing
         let startX = (bounds.width - totalWidth) / 2
-        
+
         for (index, sample) in samples.enumerated() {
             let height = max(2, bounds.height * CGFloat(sample) * 0.8)
             let x = startX + CGFloat(index) * (barWidth + spacing)

@@ -5,10 +5,10 @@ import Testing
 
 @MainActor
 struct VoiceOverlayTests {
-    private func makeHost() -> VoiceHost {
+    private func makeHost(capture: VoiceHostTestCapture = VoiceHostTestCapture()) -> VoiceHost {
         VoiceHost(
             bridge: VoiceHostTestBridge(),
-            capture: VoiceHostTestCapture(),
+            capture: capture,
             provider: VoiceHostTestProvider(),
             environment: VoiceHostTestEnvironment(),
             output: VoiceHostTestOutput(),
@@ -60,17 +60,128 @@ struct VoiceOverlayTests {
     }
 
     @Test
-    func testFailurePreservesLastRawTextAndExposesRecoveryAction() {
+    func capsuleHasOnlyAccessibleCloseControlAndNeverRendersTranscripts() throws {
         let host = makeHost()
         var openedSettings = false
-        let overlay = VoiceOverlayController(host: host, openSystemSettings: { openedSettings = true }, presentation: .offscreen)
+        let overlay = VoiceOverlayController(host: host, openSystemSettings: { openedSettings = true }, presentation: .headless)
+        for state in [VoiceHostState.preparing, .capturing(preview: "PRIVATE PREVIEW"), .finalizing(preview: "PRIVATE PREVIEW"), .awaitingRefinement, .completed(text: "PRIVATE FINAL"), .failed(reason: "PRIVATE STACK DETAIL", text: "PRIVATE RAW")] {
+            host.onStateChange?(state)
+            overlay.show()
+            let content = try #require(overlay.panel.contentView)
+            let views = descendants(of: content)
+            let buttons = views.compactMap { $0 as? NSButton }
+            #expect(buttons.count == 1)
+            let close = try #require(buttons.first)
+            #expect(close.image != nil)
+            #expect(close.accessibilityLabel() == "Close")
+            let labels = views.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
+            #expect(labels.allSatisfy { !$0.stringValue.contains("PRIVATE") && !$0.stringValue.contains(":") })
+            #expect(views.contains { $0.accessibilityLabel() == "Audio level" })
+            if overlay.displayState.phase == .listening {
+                #expect(labels.isEmpty)
+            } else {
+                #expect(labels.count == 1)
+                #expect(labels.first?.stringValue.isEmpty == false)
+            }
+            #expect(!openedSettings)
+            #expect(!overlay.panel.isVisible)
+        }
+    }
 
-        host.onStateChange?(.failed(reason: "permission_denied", text: "raw text"))
-        overlay.openSystemSettings()
+    private func descendants(of view: NSView) -> [NSView] {
+        view.subviews.flatMap { [$0] + descendants(of: $0) }
+    }
 
-        #expect(overlay.displayState.rawText == "raw text")
-        #expect(overlay.displayState.failureReason == "permission_denied")
-        #expect(openedSettings)
+    @Test(arguments: [VoiceHostState.preparing, .capturing(preview: "preview"), .finalizing(preview: "preview"), .awaitingRefinement])
+    func closeControlCancelsActiveTake(state: VoiceHostState) throws {
+        let host = makeHost()
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        overlay.start()
+        host.onStateChange?(state)
+        let content = try #require(overlay.panel.contentView)
+        let close = try #require(descendants(of: content).compactMap { $0 as? NSButton }.first)
+
+        close.performClick(nil)
+
+        #expect(host.state == .cancelled)
+        #expect(host.currentTake == nil)
+        #expect(overlay.displayState.phase == .cancelled)
+        #expect(!overlay.isShown)
+    }
+
+    @Test(arguments: [VoiceHostState.completed(text: "final"), .failed(reason: "permission_denied", text: "raw")])
+    func closeControlHidesTerminalDisplayWithoutCancellingAgain(state: VoiceHostState) throws {
+        let capture = VoiceHostTestCapture()
+        let host = makeHost(capture: capture)
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        host.onStateChange?(state)
+        overlay.show()
+        let cancels = capture.cancels
+        let phase = overlay.displayState.phase
+        let content = try #require(overlay.panel.contentView)
+        let close = try #require(descendants(of: content).compactMap { $0 as? NSButton }.first)
+
+        close.performClick(nil)
+
+        #expect(!overlay.isShown)
+        #expect(capture.cancels == cancels)
+        #expect(overlay.displayState.phase == phase)
+    }
+
+    @Test(arguments: [VoiceHostState.preparing, .capturing(preview: ""), .finalizing(preview: ""), .awaitingRefinement, .completed(text: nil), .failed(reason: "audio", text: nil)])
+    func windowCloseUsesPhaseAwareClose(state: VoiceHostState) {
+        let capture = VoiceHostTestCapture()
+        let host = makeHost(capture: capture)
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        if state != .completed(text: nil), state != .failed(reason: "audio", text: nil) { overlay.start() }
+        host.onStateChange?(state)
+        overlay.show()
+        let cancels = capture.cancels
+        let active = host.currentTake != nil
+
+        #expect(overlay.windowShouldClose(overlay.panel))
+
+        #expect(!overlay.isShown)
+        #expect(host.currentTake == nil)
+        #expect(capture.cancels == cancels + (active ? 1 : 0))
+    }
+
+    @Test
+    func legacyPlacementCannotReenableCursorPositioning() {
+        let overlay = VoiceOverlayController(host: makeHost(), presentation: .headless)
+        let placement = overlay.placement
+        overlay.setPlacement(.cursorPreferred)
+        #expect(overlay.placement == placement)
+        overlay.setPlacement(.bottomCenter)
+        #expect(overlay.placement == placement)
+    }
+
+    @Test
+    func offscreenPresentationStaysOutsideDisplaysAndCanBeHidden() {
+        let overlay = VoiceOverlayController(host: makeHost(), presentation: .offscreen)
+        overlay.show()
+        #expect(overlay.isShown)
+        #expect(overlay.panel.styleMask.contains(.nonactivatingPanel))
+        #expect(overlay.panel.frame.origin == CGPoint(x: -10_000, y: -10_000))
+        #expect(NSScreen.screens.allSatisfy { !$0.frame.intersects(overlay.panel.frame) })
+        overlay.hide()
+        #expect(!overlay.isShown)
+        #expect(!overlay.panel.isVisible)
+    }
+
+    @Test
+    func audioLevelsAreClampedAndDriveTheBoundedWaveform() throws {
+        let overlay = VoiceOverlayController(host: makeHost(), presentation: .headless)
+        let content = try #require(overlay.panel.contentView)
+        let waveform = try #require(descendants(of: content).first { $0.accessibilityLabel() == "Audio level" })
+        for (input, expected) in [(-1.0, 0.0), (0.5, 0.5), (10.0, 1.0)] {
+            overlay.updateAudioLevel(input)
+            #expect(overlay.displayState.audioLevel == expected)
+            let samples = try #require(Mirror(reflecting: waveform).children.first { $0.label == "samples" }?.value as? [Double])
+            #expect(samples == VoiceWaveform.samples(level: expected))
+            #expect(samples.count == 12)
+            #expect(samples.allSatisfy { (0...1).contains($0) })
+        }
     }
 
     @Test
@@ -125,20 +236,98 @@ struct VoiceOverlayTests {
         host.cancel()
     }
 
+    @Test(arguments: [VoiceHostState.completed(text: "final"), .failed(reason: "audio", text: "raw")])
+    func terminalDismissalUsesNormalizedDelayAndOnlyHides(state: VoiceHostState) throws {
+        for delay in [10, 15, 20, 30, -1, 0, 99] {
+            let capture = VoiceHostTestCapture()
+            let host = makeHost(capture: capture)
+            host.settings.overlayDismissDelaySeconds = delay
+            let overlay = VoiceOverlayController(host: host, presentation: .headless)
+            overlay.show()
+            #expect(dismissTimer(of: overlay) == nil)
+            let now = Date()
+            host.onStateChange?(state)
+            let timer = try #require(dismissTimer(of: overlay))
+            let expected = Double(VoiceSettings.normalizedOverlayDismissDelaySeconds(delay))
+            #expect(timer.isValid)
+            #expect(abs(timer.fireDate.timeIntervalSince(now) - expected) < 1)
+            let cancels = capture.cancels
+            let phase = overlay.displayState.phase
+
+            timer.fire()
+
+            #expect(!overlay.isShown)
+            #expect(!timer.isValid)
+            #expect(dismissTimer(of: overlay) == nil)
+            #expect(capture.cancels == cancels)
+            #expect(overlay.displayState.phase == phase)
+        }
+    }
+
     @Test
-    func releasingActiveOverlayInvalidatesItsRepeatingTimer() throws {
+    func terminalUpdatesAndSettingsChangesDoNotRestartDismissal() throws {
+        let host = makeHost()
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        overlay.show()
+        host.onStateChange?(.completed(text: "final"))
+        let timer = try #require(dismissTimer(of: overlay))
+        let deadline = timer.fireDate
+        host.settings.overlayDismissDelaySeconds = 30
+        host.onStateChange?(.completed(text: "updated final"))
+        overlay.updateAudioLevel(0.5)
+        overlay.show()
+        #expect(dismissTimer(of: overlay) === timer)
+        #expect(timer.fireDate == deadline)
+
+        host.onStateChange?(.failed(reason: "audio", text: "raw"))
+        let replacement = try #require(dismissTimer(of: overlay))
+        #expect(replacement !== timer)
+        #expect(!timer.isValid)
+        #expect(abs(replacement.fireDate.timeIntervalSinceNow - 30) < 1)
+        overlay.close()
+    }
+
+    @Test(arguments: ["start", "close", "cancel", "host cancellation", "hide"])
+    func leavingTerminalDisplayInvalidatesDismissal(action: String) throws {
+        let host = makeHost()
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        overlay.show()
+        host.onStateChange?(.completed(text: "old final"))
+        let timer = try #require(dismissTimer(of: overlay))
+
+        switch action {
+        case "start": overlay.start()
+        case "close": overlay.close()
+        case "cancel": overlay.cancel()
+        case "host cancellation": host.onStateChange?(.cancelled)
+        default: overlay.hide()
+        }
+
+        #expect(!timer.isValid)
+        #expect(dismissTimer(of: overlay) == nil)
+        timer.fire()
+        #expect(overlay.isShown == (action == "start"))
+        host.cancel()
+    }
+
+    @Test
+    func releasingTerminalOverlayInvalidatesItsDismissTimer() throws {
         let host = makeHost()
         weak var releasedOverlay: VoiceOverlayController?
         let timer: Timer = try autoreleasepool {
             let overlay = VoiceOverlayController(host: host, presentation: .headless)
             releasedOverlay = overlay
-            overlay.start()
-            // Observe the actual scheduled timer without changing the public controller API.
-            return try #require(Mirror(reflecting: overlay).children.first { $0.label == "timer" }?.value as? Timer)
+            overlay.show()
+            host.onStateChange?(.failed(reason: "audio", text: nil))
+            return try #require(dismissTimer(of: overlay))
         }
         #expect(releasedOverlay == nil)
         #expect(!timer.isValid)
-        host.cancel()
+    }
+
+    private func dismissTimer(of overlay: VoiceOverlayController) -> Timer? {
+        // Inspect the production one-shot timer; never wait for the configured real delay.
+        Mirror(reflecting: overlay).children.first { $0.label == "dismissTimer" }?.value as? Timer
     }
 
     private var testScreen: VoiceScreenFrame {

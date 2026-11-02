@@ -130,18 +130,22 @@ struct VoiceHostWiringTests {
         pipeline.start()
         pipeline.cancel()
         #expect(host.state == .cancelled)
-        #expect(pipeline.overlay.isShown)
-
-        #expect(pipeline.handleInputMethodEscape())
         #expect(!pipeline.overlay.isShown)
+
         #expect(!pipeline.handleInputMethodEscape())
 
-        // With pinyin composing, the capsule still closes but Esc stays with L1.
-        pipeline.start()
-        pipeline.cancel()
+        host.onStateChange?(.completed(text: "finished"))
+        pipeline.overlay.show()
+        #expect(pipeline.overlay.isShown)
+        #expect(pipeline.handleInputMethodEscape())
+        #expect(!pipeline.overlay.isShown)
+
+        host.onStateChange?(.completed(text: "finished"))
+        pipeline.overlay.show()
         #expect(pipeline.overlay.isShown)
         #expect(!pipeline.handleInputMethodEscape(compositionActive: true))
         #expect(!pipeline.overlay.isShown)
+        #expect(!pipeline.handleInputMethodEscape())
     }
 
     @Test
@@ -216,8 +220,8 @@ struct VoiceHostWiringTests {
         pipeline.handleInputMethodModifierFlags(0)
         #expect(host.currentTake == nil)
 
-        // The released take left its capsule on screen: the first Esc closes it, the next reaches L1.
-        #expect(pipeline.handleInputMethodEscape())
+        // Releasing the take hides the capsule; Esc is left for L1 once no take is active.
+        #expect(!pipeline.overlay.isShown)
         #expect(!pipeline.handleInputMethodEscape())
         pipeline.handleInputMethodModifierFlags(NSEvent.ModifierFlags.function.rawValue)
         #expect(host.currentTake != nil)
@@ -278,7 +282,37 @@ struct VoiceHostWiringTests {
     }
 
     @Test
-    func testSettingsAndErrorActionsOpenMainVoicePreferencesWithoutUtilityWindow() {
+    func testVoicePreferencesPersistDismissDelayAndUpdatePipeline() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false,
+                                     overlayDismissDelaySeconds: 20))
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: store, overlayPresentation: .headless)
+        let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.show(category: .voice)
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let dismissDelay = try #require(views.first {
+            $0.accessibilityIdentifier() == "Preferences.voiceOverlayDismissDelay"
+        } as? NSPopUpButton)
+        #expect(dismissDelay.itemArray.compactMap { $0.representedObject as? Int } == [10, 15, 20, 30])
+        #expect(dismissDelay.selectedItem?.representedObject as? Int == 20)
+        #expect(views.allSatisfy { $0.accessibilityIdentifier() != "Preferences.voicePlacement" })
+        dismissDelay.selectItem(at: 3)
+        NSApplication.shared.sendAction(dismissDelay.action!, to: dismissDelay.target, from: dismissDelay)
+        #expect(host.settings.overlayDismissDelaySeconds == 30)
+        #expect(try store.load().overlayDismissDelaySeconds == 30)
+    }
+
+    @Test
+    func testSettingsMenuActionOpensMainVoicePreferencesWithoutUtilityWindow() {
         let host = VoiceHost(
             bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
             environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
@@ -296,10 +330,8 @@ struct VoiceHostWiringTests {
         #expect(NSApplication.shared.sendAction(item.action!, to: item.target, from: item))
         #expect(controller.selectedCategory == .voice)
         controller.select(category: .general)
-        pipeline.overlay.openSystemSettings()
-        #expect(controller.selectedCategory == .voice)
-        #expect(!controller.window!.isVisible)
-        #expect(Set(NSApplication.shared.windows.map(ObjectIdentifier.init)) == windows)
+        let windowsAfterMenu = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        #expect(windowsAfterMenu == windows)
         controller.close()
     }
 
@@ -361,7 +393,45 @@ struct VoiceHostWiringTests {
     }
 
     @Test
-    func testUpdatePreservesAllSettingsAndDisabledStartDoesNotAdmitTake() throws {
+    func testPipelinePinsCursorPreferredOverlayToTargetScreen() {
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let targetAdapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let pipeline = VoicePipeline(
+            host: host,
+            settingsStore: VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            targetAdapter: targetAdapter,
+            overlayPresentation: .headless,
+            hotkeyMonitor: monitor
+        )
+        defer { pipeline.deactivate() }
+        let client = WiringTextInput()
+        let visible = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        client.lineRect = CGRect(x: visible.minX + 20, y: visible.minY + 20, width: 3, height: 20)
+        pipeline.activate(client: client)
+        pipeline.update(settings: VoiceSettings(
+            selectedLocaleIdentifier: "en-US",
+            refinementEnabled: false,
+            overlayPlacement: .cursorPreferred
+        ))
+
+        let firstAnchor = targetAdapter.currentOverlayAnchor()
+        pipeline.start()
+        #expect(pipeline.overlay.panel.frame == VoiceOverlayLayout.frame(anchor: firstAnchor, placement: .bottomCenter))
+
+        client.lineRect = CGRect(x: visible.maxX - 40, y: visible.maxY - 40, width: 3, height: 20)
+        pipeline.start()
+        #expect(pipeline.overlay.panel.frame == VoiceOverlayLayout.frame(anchor: firstAnchor, placement: .bottomCenter))
+        pipeline.cancel()
+    }
+
+    @Test
+    func testUpdateCanonicalizesDismissDelayAndNormalizesLegacyPlacement() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
@@ -372,15 +442,23 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: store, overlayPresentation: .headless)
         let settings = VoiceSettings(selectedLocaleIdentifier: "fr_FR", refinementEnabled: true,
-                                     enabled: false, overlayPlacement: .bottomCenter,
-                                     hotkey: VoiceHotkey(keyCode: 49, modifiers: 1 << 18))
+                                     enabled: false, overlayPlacement: .cursorPreferred,
+                                     hotkey: VoiceHotkey(keyCode: 49, modifiers: 1 << 18),
+                                     overlayDismissDelaySeconds: 30)
         pipeline.update(settings: settings)
         #expect(host.settings.enabled == false)
         #expect(host.settings.hotkey == settings.hotkey)
         #expect(host.settings.overlayPlacement == .bottomCenter)
-        #expect(pipeline.overlay.placement == .bottomCenter)
-        #expect(host.settings.selectedLocaleIdentifier == "fr-FR")
+        #expect(host.settings.overlayDismissDelaySeconds == 30)
         #expect(try store.load() == host.settings)
+        #expect(try store.load().overlayDismissDelaySeconds == 30)
+
+        var invalidDelay = settings
+        invalidDelay.overlayDismissDelaySeconds = 99
+        pipeline.update(settings: invalidDelay)
+        #expect(host.settings.overlayDismissDelaySeconds == VoiceSettings.defaultOverlayDismissDelaySeconds)
+        #expect(try store.load().overlayDismissDelaySeconds == VoiceSettings.defaultOverlayDismissDelaySeconds)
+        #expect(host.settings.selectedLocaleIdentifier == "fr-FR")
         pipeline.start()
         #expect(host.currentTake == nil)
         #expect(!pipeline.menuItem().isEnabled)

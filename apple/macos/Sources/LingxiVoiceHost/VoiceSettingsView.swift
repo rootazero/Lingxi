@@ -16,7 +16,8 @@ public final class VoiceSettingsView: NSView {
             selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
             refinementEnabled: settings.refinementEnabled,
             overlayPlacement: settings.overlayPlacement,
-            hotkey: settings.hotkey
+            hotkey: settings.hotkey,
+            overlayDismissDelaySeconds: settings.overlayDismissDelaySeconds
         )
         self.languages = languages
         super.init(frame: .zero)
@@ -48,7 +49,8 @@ public final class VoiceSettingsView: NSView {
             selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
             refinementEnabled: settings.refinementEnabled,
             overlayPlacement: settings.overlayPlacement,
-            hotkey: settings.hotkey
+            hotkey: settings.hotkey,
+            overlayDismissDelaySeconds: settings.overlayDismissDelaySeconds
         )
         updateControls()
     }

@@ -27,11 +27,31 @@ struct VoiceContractTests {
         #expect(associatedValues.isEmpty)
     }
 
-    @Test func testVoiceSettingsExposeApprovedFiveFieldContract() {
+    @Test func testVoiceSettingsExposeApprovedSixFieldContract() {
         let settings = VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
         let labels = Set(Mirror(reflecting: settings).children.compactMap(\.label))
 
-        #expect(labels == ["enabled", "selectedLocaleIdentifier", "refinementEnabled", "overlayPlacement", "hotkey"])
+        #expect(labels == ["enabled", "selectedLocaleIdentifier", "refinementEnabled", "overlayPlacement", "hotkey", "overlayDismissDelaySeconds"])
+    }
+
+    @Test func testDismissalDelayOptionsAndNormalization() {
+        #expect(VoiceSettings.supportedOverlayDismissDelaySeconds == [10, 15, 20, 30])
+        #expect(VoiceSettings.defaultOverlayDismissDelaySeconds == 15)
+        for delay in [10, 15, 20, 30] {
+            #expect(VoiceSettings.normalizedOverlayDismissDelaySeconds(delay) == delay)
+            #expect(VoiceSettings(
+                selectedLocaleIdentifier: "en-US", refinementEnabled: false,
+                overlayDismissDelaySeconds: delay
+            ).overlayDismissDelaySeconds == delay)
+            #expect(VoiceSettings(
+                enabled: true, selectedLocaleIdentifier: "en-US", refinementEnabled: false,
+                overlayPlacement: .bottomCenter, hotkey: .functionGlobe,
+                overlayDismissDelaySeconds: delay
+            ).overlayDismissDelaySeconds == delay)
+        }
+        for delay in [Int?.none, 0, -1, 25, Int.min, Int.max] {
+            #expect(VoiceSettings.normalizedOverlayDismissDelaySeconds(delay) == 15)
+        }
     }
 
     @Test func testVoiceInputCarriesEveryLifecyclePayload() {

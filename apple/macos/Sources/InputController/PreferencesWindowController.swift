@@ -128,7 +128,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let voiceEnabledButton = NSButton(checkboxWithTitle: "启用语音输入", target: nil, action: nil)
     private let voiceHotkeyRecorder = VoicePreferencesHotkeyRecorder()
     private let voiceHotkeyStatusLabel = NSTextField(wrappingLabelWithString: "")
-    private let voicePlacementPopup = NSPopUpButton()
+    private let voiceOverlayDismissDelayPopup = NSPopUpButton()
     private let voiceLocalePopup = NSPopUpButton()
     private let voiceModelStatusLabel = NSTextField(wrappingLabelWithString: "正在查询语音模型…")
     private let voiceDownloadButton = NSButton(title: "下载语音模型", target: nil, action: nil)
@@ -1285,10 +1285,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let hotkeyPermissions = NSButton(title: "打开辅助功能权限…", target: self, action: #selector(openVoiceHotkeyPermissions(_:)))
         hotkeyPermissions.setAccessibilityIdentifier("Preferences.voiceHotkeyPermissions")
         let hotkeyActions = NSStackView(views: [retryHotkey, hotkeyPermissions])
-        voicePlacementPopup.addItems(withTitles: ["光标附近（不可用时屏幕下方）", "屏幕下方居中"])
-        voicePlacementPopup.target = self
-        voicePlacementPopup.action = #selector(voiceSettingsChanged(_:))
-        voicePlacementPopup.setAccessibilityIdentifier("Preferences.voicePlacement")
+        for seconds in VoiceSettings.supportedOverlayDismissDelaySeconds {
+            voiceOverlayDismissDelayPopup.addItem(withTitle: "\(seconds) 秒")
+            voiceOverlayDismissDelayPopup.lastItem?.representedObject = seconds
+        }
+        voiceOverlayDismissDelayPopup.target = self
+        voiceOverlayDismissDelayPopup.action = #selector(voiceSettingsChanged(_:))
+        voiceOverlayDismissDelayPopup.setAccessibilityIdentifier("Preferences.voiceOverlayDismissDelay")
         voiceLocalePopup.target = self
         voiceLocalePopup.action = #selector(voiceLocaleChanged(_:))
         voiceLocalePopup.setAccessibilityIdentifier("Preferences.voiceLocale")
@@ -1315,7 +1318,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let stack = NSStackView(views: [
             voiceEnabledButton, Self.formRow(label: "按住快捷键", field: hotkeys), hint,
             voiceHotkeyStatusLabel, hotkeyActions,
-            Self.formRow(label: "胶囊位置", field: voicePlacementPopup),
+            Self.formRow(label: "完成后胶囊显示时长", field: voiceOverlayDismissDelayPopup),
             Self.formRow(label: "识别语言", field: voiceLocalePopup),
             voiceModelStatusLabel, voiceDownloadButton, voicePermissionsLabel, permissions,
             voiceRefinementButton, voiceRouteLabel, privacy, cloud
@@ -1335,7 +1338,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceRefinementButton.state = voiceSettings.refinementEnabled ? .on : .off
         voiceHotkeyRecorder.hotkey = voiceSettings.hotkey
         refreshVoiceHotkeyStatus()
-        voicePlacementPopup.selectItem(at: voiceSettings.overlayPlacement == .cursorPreferred ? 0 : 1)
+        let dismissDelay = VoiceSettings.normalizedOverlayDismissDelaySeconds(voiceSettings.overlayDismissDelaySeconds)
+        if let item = voiceOverlayDismissDelayPopup.itemArray.first(where: { ($0.representedObject as? Int) == dismissDelay }) {
+            voiceOverlayDismissDelayPopup.select(item)
+        }
         if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == voiceSettings.selectedLocaleIdentifier }) {
             voiceLocalePopup.select(item)
         }
@@ -1452,7 +1458,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func voiceSettingsChanged(_ sender: Any?) {
         voiceSettings.enabled = voiceEnabledButton.state == .on
         voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
-        voiceSettings.overlayPlacement = voicePlacementPopup.indexOfSelectedItem == 1 ? .bottomCenter : .cursorPreferred
+        if let dismissDelay = voiceOverlayDismissDelayPopup.selectedItem?.representedObject as? Int {
+            voiceSettings.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(dismissDelay)
+        }
         saveVoiceSettings()
     }
 

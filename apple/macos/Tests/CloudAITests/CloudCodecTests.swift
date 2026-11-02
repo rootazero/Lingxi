@@ -212,6 +212,69 @@ import Testing
         #expect(decoded.words.map { $0.text } == ["无能鼠辈"])
     }
 
+    @Test(arguments: ["ni hao", "nǐ hǎo", "ni3 hao3", "nihao"])
+    func sameReadingCorrectionUsesExactProof(_ pinyin: String) throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"你好","pinyin":""# + pinyin + #"","type":"correction","confidence":0.87}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: Self.request(normalizedPinyin: "ni hao"))
+        let word = try #require(decoded.words.first)
+        #expect(word.type == .exact)
+        #expect(word.text == "你好")
+        #expect(word.syllables == ["ni", "hao"])
+        #expect(word.typed_syllables == ["ni", "hao"])
+        #expect(word.confidence == 0.87)
+        #expect(decoded.wordDiagnostics == .init(responseCount: 1, acceptedCount: 1, rejectionCounts: [:]))
+    }
+
+    @Test func completeLongSameReadingCorrectionUsesExactProof() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"中华人民共和国","pinyin":"zhong hua ren min gong he guo","type":"correction"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "zhong hua ren min gong he guo"))
+        let word = try #require(decoded.words.first)
+        #expect(word.type == .exact)
+        #expect(word.syllables == ["zhong", "hua", "ren", "min", "gong", "he", "guo"])
+        #expect(word.typed_syllables == ["zhong", "hua", "ren", "min", "gong", "he", "guo"])
+    }
+
+    @Test func changedReadingStillRequiresCorrectionProof() throws {
+        // The codec has no correction-authorization flag. A changed reading must
+        // retain its correction type for Rust's configured fuzzy-reading proof.
+        let request = Self.request(normalizedPinyin: "li hao")
+        let exact = try CloudL2Codec.decodeL2(
+            Self.response(#"{"schema_version":1,"words":[{"text":"你好","pinyin":"ni hao","type":"exact"}]}"#), request: request)
+        #expect(exact.words.isEmpty)
+        let correction = try CloudL2Codec.decodeL2(
+            Self.response(#"{"schema_version":1,"words":[{"text":"你好","pinyin":"ni hao","type":"correction"}]}"#), request: request)
+        let word = try #require(correction.words.first)
+        #expect(word.type == .correction)
+        #expect(word.syllables == ["ni", "hao"])
+        #expect(word.typed_syllables == ["li", "hao"])
+    }
+
+    @Test(arguments: [
+        #"{"text":"你好","pinyin":"ni","type":"correction"}"#,
+        #"{"text":"你","pinyin":"ni hao","type":"correction"}"#,
+        #"{"text":"你好","pinyin":"n i hao","type":"correction"}"#,
+        #"{"text":"你好","pinyin":"","type":"correction"}"#,
+        #"{"text":"你好","pinyin":"ni hao","type":"unknown"}"#,
+        #"{"text":"你好","pinyin":"ni hao","type":"correction","confidence":2}"#
+    ])
+    func malformedCorrectionDoesNotBecomeExact(_ word: String) throws {
+        let decoded = try CloudL2Codec.decodeL2(
+            Self.response(#"{"schema_version":1,"words":["# + word + "]}"),
+            request: Self.request(normalizedPinyin: "ni hao"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.acceptedCount == 0)
+        #expect(decoded.wordDiagnostics.rejectionCounts.values.reduce(0, +) == 1)
+    }
+
+    @Test func correctionCannotInferMissingPinyin() throws {
+        #expect(throws: CloudL2CodecError.self) {
+            try CloudL2Codec.decodeL2(
+                Self.response(#"{"schema_version":1,"words":[{"text":"你好","type":"correction"}]}"#),
+                request: Self.request(normalizedPinyin: "ni hao"))
+        }
+    }
+
     @Test func rejectsAmbiguousWhitespacePinyinBoundaries() throws {
         let body = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"n i"}]}"#)
         let decoded = try CloudL2Codec.decodeL2(body, request: Self.request(normalizedPinyin: "ni"))

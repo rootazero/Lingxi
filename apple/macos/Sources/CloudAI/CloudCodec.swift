@@ -409,6 +409,18 @@ public enum CloudL2Codec {
                 syllables = exactSyllables
                 
             case .correction:
+                // Providers may label a Hanzi replacement as a correction even
+                // when its complete reading is unchanged. Use the exact proof
+                // path for that reading; phonetic changes keep correction rules.
+                if let exactSyllables = normalizedProviderSyllables(pinyin, expected: expectedSyllables) {
+                    guard text.unicodeScalars.count == exactSyllables.count else {
+                        reject(.textSyllableCountMismatch)
+                        continue
+                    }
+                    rawWords.append(.init(text: text, syllables: exactSyllables,
+                                          typed_syllables: expectedSyllables, type: .exact, confidence: confidence))
+                    continue
+                }
                 // Correction mode: pinyin is the correct reading, may differ from user input
                 let correctedSyllables = pinyin.split(whereSeparator: { $0.isWhitespace })
                     .map { normalizeProviderSyllable(String($0)) }

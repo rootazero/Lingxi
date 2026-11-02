@@ -232,15 +232,24 @@ impl Engine {
                 if lexicon.find(&syllables, &candidate.text).is_some() {
                     return Ok(syllables);
                 }
-                let (all_characters_have_known_readings, all_readings_match) = candidate
+                let mismatched: Vec<char> = candidate
                     .text
                     .chars()
                     .zip(&syllables)
-                    .map(|(character, syllable)| self.character_reading_match(character, *syllable))
-                    .fold((true, true), |(all_known, all_match), (known, matches)| {
-                        (all_known && known, all_match && matches)
-                    });
-                if all_characters_have_known_readings && !all_readings_match {
+                    .filter(|(character, syllable)| {
+                        let mut buffer = [0; 4];
+                        lexicon
+                            .find(
+                                std::slice::from_ref(*syllable),
+                                character.encode_utf8(&mut buffer),
+                            )
+                            .is_none()
+                    })
+                    .map(|(character, _)| character)
+                    .collect();
+                // Reject only when every character is locally known and some declared reading
+                // differs; any unknown (OOV) character keeps the original admission.
+                if !mismatched.is_empty() && self.all_characters_have_local_reading(mismatched) {
                     return Err(L2TokenError::Reading);
                 }
                 Ok(syllables)
@@ -397,23 +406,46 @@ impl Engine {
         }
     }
 
-    fn character_reading_match(&self, character: char, syllable: u16) -> (bool, bool) {
-        let text = character.to_string();
-        if self
-            .lexicon()
-            .find(std::slice::from_ref(&syllable), &text)
-            .is_some()
-        {
-            return (true, true);
-        }
-        let has_local_reading = (0..pinyin::SYLLABLE_COUNT as u16)
-            .filter(|candidate| *candidate != syllable)
-            .any(|candidate| {
-                self.lexicon()
-                    .find(std::slice::from_ref(&candidate), &text)
-                    .is_some()
+    /// One bounded pass over single-syllable keys answers "has any local reading" for
+    /// every pending character at once, instead of one full syllable scan per character.
+    fn all_characters_have_local_reading(&self, mut pending: Vec<char>) -> bool {
+        pending.sort_unstable();
+        pending.dedup();
+        let lexicon = self.lexicon();
+        let single = |text: Option<&str>| {
+            let mut chars = text?.chars();
+            chars.next().filter(|_| chars.next().is_none())
+        };
+        (0..pinyin::SYLLABLE_COUNT as u16).any(|syllable| {
+            let specs = [pinyin::SyllableSpec::exact(syllable)];
+            let base = lexicon
+                .base
+                .lookup(&specs)
+                .into_iter()
+                .map(|id| lexicon.base.text(id));
+            let domain = lexicon.domain.into_iter().flat_map(|domain| {
+                domain
+                    .lookup(&specs)
+                    .into_iter()
+                    .filter(|&index| index & crate::lexicon::DOMAIN_WORD_TAG == 0)
+                    .map(move |index| domain.text(index))
             });
-        (has_local_reading, false)
+            let user = lexicon.user.into_iter().flat_map(|user| {
+                user.lookup(&specs)
+                    .into_iter()
+                    .filter(|&index| index < crate::lexicon::USER_WORD_TAG)
+                    .map(move |index| user.text(index))
+            });
+            base.chain(domain)
+                .chain(user)
+                .filter_map(single)
+                .for_each(|character| {
+                    if let Ok(index) = pending.binary_search(&character) {
+                        pending.remove(index);
+                    }
+                });
+            pending.is_empty()
+        })
     }
 
     pub fn validate_l2_continuation_suffix(

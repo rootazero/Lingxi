@@ -371,3 +371,127 @@ fn mismatched_syllables_still_fail_exact_coverage() {
     );
     assert!(engine.ai_commits.entries.is_empty());
 }
+
+fn exact_reading_claim(
+    rows: &[(&str, &str)],
+    text: &str,
+    syllables: &[&str],
+) -> Result<Vec<u16>, crate::L2TokenError> {
+    let mut engine = Engine::new(
+        Base::from_dictionary(crate::testkit::user_dictionary(rows)),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    for key in syllables.concat().bytes() {
+        engine.handle(KeyEvent::Char(key));
+    }
+    let stamp = engine.l2_registration_stamp();
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: text.into(),
+        typed_syllables: syllables.iter().map(|s| (*s).into()).collect(),
+        normalized_syllables: syllables.iter().map(|s| (*s).into()).collect(),
+        continuation_syllables: Vec::new(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    engine.validate_l2_exact_coverage(&claim, &stamp)
+}
+
+const READING_ROWS: &[(&str, &str)] = &[
+    ("你", "ni"),
+    ("好", "hao"),
+    ("甲", "jia"),
+    ("乙", "yi"),
+    ("丙", "bing"),
+    ("丁", "ding"),
+    ("戊", "wu"),
+    ("己", "ji"),
+    ("庚", "geng"),
+    ("辛", "xin"),
+];
+
+/// Known per-character readings prove an OOV phrase; one wrong known reading rejects it.
+#[test]
+fn exact_reading_proof_keeps_known_match_and_known_mismatch_rules() {
+    assert!(exact_reading_claim(READING_ROWS, "你好", &["ni", "hao"]).is_ok());
+    assert_eq!(
+        exact_reading_claim(READING_ROWS, "好你", &["ni", "hao"]).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+}
+
+/// Any locally unknown character keeps the OOV allowance, even beside a mismatched one.
+#[test]
+fn exact_reading_proof_keeps_unknown_character_allowance() {
+    assert!(exact_reading_claim(READING_ROWS, "你龘", &["ni", "hao"]).is_ok());
+    assert!(exact_reading_claim(READING_ROWS, "好龘", &["ni", "hao"]).is_ok());
+    assert!(exact_reading_claim(READING_ROWS, "龘龘", &["hao", "hao"]).is_ok());
+}
+
+/// Repeated and distinct known characters with wrong declared readings are each found,
+/// and the exact key path still rejects a reading the raw keys do not cover.
+#[test]
+fn exact_reading_proof_rejects_repeated_and_distinct_known_mismatches() {
+    let hao = ["hao"; 16];
+    assert_eq!(
+        exact_reading_claim(READING_ROWS, &"甲".repeat(16), &hao).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+    assert_eq!(
+        exact_reading_claim(READING_ROWS, "甲乙丙丁戊己庚辛甲乙丙丁戊己庚辛", &hao).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+    assert!(exact_reading_claim(READING_ROWS, "甲乙丙丁戊己庚辛甲乙丙丁戊己庚龘", &hao).is_ok());
+    let mut engine = Engine::new(
+        Base::from_dictionary(crate::testkit::user_dictionary(READING_ROWS)),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    for key in b"nihao" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let stamp = engine.l2_registration_stamp();
+    let mut partial = format::ai_contract::L2CandidateClaim {
+        text: "你".into(),
+        typed_syllables: vec!["ni".into()],
+        normalized_syllables: vec!["ni".into()],
+        continuation_syllables: Vec::new(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    partial.proof_digest = partial.digest_for(&stamp);
+    assert_eq!(
+        engine.validate_l2_exact_coverage(&partial, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+}
+
+/// A known reading that exists only in the domain dictionary still counts as local.
+#[test]
+fn exact_reading_proof_counts_domain_only_character_readings() {
+    let base = Base::from_dictionary(crate::testkit::user_dictionary(&[("好", "hao")]))
+        .with_domain(crate::testkit::user_dictionary(&[("甲", "jia")]));
+    let mut engine = Engine::new(base, EngineConfig::new(InputScheme::QuanPin));
+    for key in b"haohao" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let stamp = engine.l2_registration_stamp();
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: "好甲".into(),
+        typed_syllables: vec!["hao".into(), "hao".into()],
+        normalized_syllables: vec!["hao".into(), "hao".into()],
+        continuation_syllables: Vec::new(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    assert_eq!(
+        engine.validate_l2_exact_coverage(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+}

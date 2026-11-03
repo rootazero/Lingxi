@@ -142,8 +142,15 @@ All latency values below are nanoseconds, nearest-rank quantiles, with 2,000 mea
 | sogou `组织` / `zuvi` | `key_tail_char` | 249,375 | 278,708 | 294,875 | 109 |
 | sogou `组织` / `zuvi` | `l1_first_page_query` | 209 | 375 | 625 | 109 |
 
-L2 latency is **unmeasured**. The example emitted the documented scope statement: `not measured: no public FFI entry for L2 prepare/install; it needs the AI wire proposal path, which this probe must not enable`. No L2 result was inferred from the L1 FFI numbers.
+## Performance target interpretation
 
+The project acceptance targets are key handling P95 ≤5 ms, first visible L1 candidate P95 ≤20 ms, and local L2 apply P95 ≤2 ms. These thresholds are separate from the example's raw FFI operation timings.
+
+The measured single-operation key cases are below the 5 ms key-handling target at P95: `key_backspace` is 2.7975 ms for the largest quanpin case, 1.004416 ms for the other quanpin case, and below 0.3 ms for the listed shuangpin cases; `key_tail_char` is 1.29425 ms for the largest quanpin case and below 0.3 ms for the listed shuangpin cases. `l1_first_page_query` is below 1 ms P95 in every listed case, but it measures the Rust candidate query only.
+
+`typing_full` is an aggregate sequence measurement, not a single key event: its P95 is 9.020167 ms for the `飞翔` quanpin fixture. It must not be treated as a key-handling P95 failure or as a single-key latency claim.
+
+The example excludes AppKit, keyboard event delivery, candidate-panel rendering, and process-level scheduling. Therefore first visible L1 latency cannot be established from `l1_first_page_query`, and no ≤20 ms visible-L1 pass claim is made. L2 prepare/install and local L2 apply are not exposed by this probe and remain unmeasured; no ≤2 ms L2 pass claim is made.
 ## Checks and tests
 
 Every Cargo command in this validation was preceded by a `vm_stat` memory check using free + inactive + speculative pages, with a 4 GiB threshold. The observed pre-command values were above the threshold; no wait/recheck was needed.

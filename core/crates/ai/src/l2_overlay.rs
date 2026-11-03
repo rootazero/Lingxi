@@ -49,7 +49,7 @@ pub struct L2OverlayConfig {
 
 impl L2OverlayConfig {
     pub const MIN_SLOTS: u8 = 1;
-    pub const MAX_SLOTS: u8 = 2;
+    pub const MAX_SLOTS: u8 = 6;
 
     /// Rejects any slot count outside `1..=2`; there is no "unlimited" or
     /// zero-slot mode. Prefer [`L2OverlayConfig::default`] for the normal case.

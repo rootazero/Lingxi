@@ -330,9 +330,8 @@ impl L2Result {
         let result = L2Result {
             schema_version: AI_CONTRACT_SCHEMA,
             request: current.clone(),
-            replacement_candidates: candidates
+            replacement_candidates: retain_completion_within_cap(candidates)
                 .into_iter()
-                .take(L2_MAX_CANDIDATES)
                 .map(|(candidate, _)| candidate)
                 .collect(),
             associations: Vec::new(),
@@ -418,6 +417,25 @@ fn append_sentence_candidate(
         .position(|(candidate, _)| candidate.proof_kind == ProofKind::ExpressionCompletion)
         .unwrap_or(candidates.len());
     candidates.insert(insert_at, (sentence.clone(), insert_at));
+}
+
+fn retain_completion_within_cap(
+    mut candidates: Vec<(ValidatedL2Candidate, usize)>,
+) -> Vec<(ValidatedL2Candidate, usize)> {
+    if candidates.len() <= L2_MAX_CANDIDATES {
+        return candidates;
+    }
+    let Some(completion_index) = candidates
+        .iter()
+        .position(|(candidate, _)| candidate.proof_kind == ProofKind::ExpressionCompletion)
+    else {
+        candidates.truncate(L2_MAX_CANDIDATES);
+        return candidates;
+    };
+    let completion = candidates.remove(completion_index);
+    candidates.truncate(L2_MAX_CANDIDATES - 1);
+    candidates.push(completion);
+    candidates
 }
 
 fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
@@ -666,12 +684,15 @@ impl L2ProviderResponse {
             &mut prove_reading,
         );
         append_sentence_candidate(&mut candidates, sentence.as_ref());
-        let candidates = candidates
-            .into_iter()
-            .filter(|(candidate, _)| !first_row.contains(&candidate.text))
-            .take(L2_MAX_CANDIDATES)
-            .map(|(candidate, _)| candidate)
-            .collect();
+        let candidates = retain_completion_within_cap(
+            candidates
+                .into_iter()
+                .filter(|(candidate, _)| !first_row.contains(&candidate.text))
+                .collect(),
+        )
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect();
         let associations = self.clean_associations(request);
         let result = L2Result {
             schema_version: AI_CONTRACT_SCHEMA,

@@ -7,7 +7,7 @@ use ai::{
     L2OverlayError, L2OverlayHighlight, TrackBCContextSegment,
 };
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
-use format::ai_contract::{CandidateSource, digest};
+use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, digest};
 
 fn local_context() -> ContextRecord {
     ContextRecord {
@@ -24,10 +24,15 @@ fn enable_associations(stamp: &mut L2RequestStamp) {
 }
 
 fn setup() -> (Engine, L2RequestStamp) {
+    setup_for(b"nihao")
+}
+
+fn setup_for(keys: &[u8]) -> (Engine, L2RequestStamp) {
     let dictionary = engine::testkit::user_dictionary(&[
         ("你", "ni"),
         ("好", "hao"),
         ("拟", "ni"),
+        ("啊", "a"),
         ("你好", "ni hao"),
     ]);
     let mut e = Engine::new(
@@ -48,7 +53,7 @@ fn setup() -> (Engine, L2RequestStamp) {
             surrounding_utf8_digest: digest(b"cursor"),
         },
     );
-    for key in b"nihao" {
+    for key in keys {
         e.handle(KeyEvent::Char(*key));
     }
     let s = e.l2_registration_stamp();
@@ -142,6 +147,74 @@ fn snapshot_for(stamp: &L2RequestStamp, texts: &[&str]) -> CandidateSnapshot {
 
 fn texts_of(items: &[CandidateItem]) -> Vec<&str> {
     items.iter().map(|c| c.text()).collect()
+}
+
+fn completion_fixture() -> (Engine, L2RequestStamp, LocallyValidatedL2Result) {
+    let (engine, stamp) = setup_for(b"nihaonihao");
+    let mut claim = L2CandidateClaim {
+        text: "你好你好啊".into(),
+        typed_syllables: ["ni", "hao", "ni", "hao"].map(str::to_owned).into(),
+        normalized_syllables: ["ni", "hao", "ni", "hao", "a"].map(str::to_owned).into(),
+        continuation_syllables: vec!["a".into()],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: ProofKind::ExpressionCompletion,
+        source: CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+    let out = response(vec![
+        word("你好你好", "ni hao ni hao"),
+        word("拟好你好", "ni hao ni hao"),
+    ])
+    .validate_locally_with_extra_candidate(
+        &stamp,
+        &stamp,
+        None,
+        &[],
+        Some(claim),
+        |candidate, registration| engine.prove_l2_candidate(candidate, registration).ok(),
+    )
+    .unwrap();
+    assert_eq!(out.registration_input().0.len(), 3);
+    (engine, stamp, out)
+}
+
+#[test]
+fn supplement_categories_are_selected_after_visible_l1_dedup() {
+    let (_, stamp, out) = completion_fixture();
+    for (slots, l1, expected) in [
+        (2, vec!["甲"], vec!["你好你好", "你好你好啊"]),
+        (2, vec!["你好你好"], vec!["拟好你好", "你好你好啊"]),
+        (1, vec!["你好你好"], vec!["拟好你好"]),
+        (1, vec!["你好你好", "拟好你好"], vec!["你好你好啊"]),
+        (2, vec!["你好你好啊"], vec!["你好你好", "拟好你好"]),
+    ] {
+        let snapshot = snapshot_for(&stamp, &l1);
+        let overlay = L2Overlay::install_with_first_row(
+            &snapshot,
+            &out,
+            L2OverlayAnchor::new(stamp.clone()),
+            ai::L2OverlayWindow {
+                page_capacity: 5,
+                first_row_count: l1.len(),
+                page_index: 0,
+            },
+            L2OverlayHighlight::None,
+            L2OverlayConfig::new(slots).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            overlay
+                .l2_candidates()
+                .iter()
+                .map(|candidate| candidate.text())
+                .collect::<Vec<_>>(),
+            expected,
+            "{slots} slots with {l1:?}",
+        );
+        assert_eq!(overlay.l1_prefix(), snapshot.candidates());
+        assert!(overlay.displaced_l1().is_empty());
+    }
 }
 
 #[test]

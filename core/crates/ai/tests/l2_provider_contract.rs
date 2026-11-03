@@ -793,6 +793,89 @@ fn ranks_expression_completion_last_despite_high_confidence() {
     );
 }
 
+#[test]
+fn four_candidate_cap_keeps_best_exact_and_unique_completion() {
+    let (_engine, engine_stamp) = example_engine(&[("床", "chuang")], b"chuangqianmingyue");
+    let request = request_for_stamp(
+        &engine_stamp,
+        AssociationMode::DisabledWithoutContext,
+        context_digest(None).unwrap(),
+    );
+    let stamp = request.registration_stamp();
+    let exacts = [
+        ranking_claim(
+            &stamp,
+            "床前明月",
+            &["chuang", "qian", "ming", "yue"],
+            &[],
+            ProofKind::Exact,
+        ),
+        ranking_claim(
+            &stamp,
+            "床前名月",
+            &["chuang", "qian", "ming", "yue"],
+            &[],
+            ProofKind::Exact,
+        ),
+        ranking_claim(
+            &stamp,
+            "窗前明月",
+            &["chuang", "qian", "ming", "yue"],
+            &[],
+            ProofKind::Exact,
+        ),
+        ranking_claim(
+            &stamp,
+            "窗前名月",
+            &["chuang", "qian", "ming", "yue"],
+            &[],
+            ProofKind::Exact,
+        ),
+    ];
+    let completion = ranking_claim(
+        &stamp,
+        "床前明月光",
+        &["chuang", "qian", "ming", "yue"],
+        &["guang"],
+        ProofKind::ExpressionCompletion,
+    );
+    let result = L2Result {
+        schema_version: AI_CONTRACT_SCHEMA,
+        request: request.clone(),
+        replacement_candidates: exacts
+            .iter()
+            .enumerate()
+            .map(|(index, claim)| {
+                ValidatedL2Candidate::from_wire_with_confidence(claim.clone(), 9000 - index as u16)
+                    .unwrap()
+            })
+            .collect(),
+        associations: Vec::new(),
+        sentence_candidate: None,
+        decision: None,
+    };
+    let revalidated = result
+        .revalidate_locally(&request, None, Some(completion), |claim, stamp| {
+            Some(ranking_proof(claim, stamp))
+        })
+        .unwrap();
+
+    assert_eq!(
+        revalidated
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .map(|candidate| (candidate.proof_kind, candidate.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (ProofKind::Exact, "床前明月"),
+            (ProofKind::Exact, "床前名月"),
+            (ProofKind::Exact, "窗前明月"),
+            (ProofKind::ExpressionCompletion, "床前明月光"),
+        ]
+    );
+}
+
 fn ranking_sentence(
     request: &L2RequestStamp,
     text: &str,

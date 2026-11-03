@@ -27,7 +27,7 @@ use crate::constants::MAX_CANDIDATE_ITEMS;
 use crate::l2_contract::{L2RequestStamp, LocallyValidatedL2Result, ValidatedAssociation};
 use crate::types::CandidateId;
 use format::L2RegistrationStamp;
-use format::ai_contract::{ByteSpan, CandidateSource, Digest, ValidatedL2Candidate};
+use format::ai_contract::{ByteSpan, CandidateSource, Digest, ProofKind, ValidatedL2Candidate};
 use thiserror::Error;
 
 /// 首屏几何：校验门限的页容、**显式上报的 L1 首行条数**（去重范围），以及当前页序号。
@@ -292,20 +292,8 @@ impl L2Overlay {
         // bounded by page capacity and never displacing L1.
         let cap = config.replacement_slots() as usize;
 
-        // Provider/validation order is preserved; only dedup + truncation apply.
-        let mut published: Vec<ValidatedL2Candidate> = Vec::new();
-        for candidate in &result.as_result().replacement_candidates {
-            if published.len() == cap {
-                break;
-            }
-            if published.iter().any(|old| old.text == candidate.text) {
-                continue;
-            }
-            if l1_texts.iter().any(|t| *t == candidate.text) {
-                continue;
-            }
-            published.push(candidate.clone());
-        }
+        let published =
+            select_supplements(&result.as_result().replacement_candidates, &l1_texts, cap);
 
         // L1 is never displaced or evicted under the current product contract.
         let displaced_l1: Vec<CandidateItem> = Vec::new();
@@ -433,4 +421,35 @@ impl L2Overlay {
             self.anchor.stamp().registration_stamp(),
         )
     }
+}
+
+fn select_supplements(
+    candidates: &[ValidatedL2Candidate],
+    l1_texts: &[&str],
+    cap: usize,
+) -> Vec<ValidatedL2Candidate> {
+    let eligible: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| !l1_texts.contains(&candidate.text.as_str()))
+        .collect();
+    let recognition = eligible
+        .iter()
+        .copied()
+        .find(|candidate| candidate.proof_kind == ProofKind::Exact);
+    let completion = eligible
+        .iter()
+        .copied()
+        .find(|candidate| candidate.proof_kind == ProofKind::ExpressionCompletion);
+    // Reserve one slot for each useful category before considering alternatives.
+    let mut selected: Vec<ValidatedL2Candidate> = Vec::new();
+    for candidate in recognition.into_iter().chain(completion).chain(eligible) {
+        if selected.len() == cap {
+            break;
+        }
+        if selected.iter().any(|old| old.text == candidate.text) {
+            continue;
+        }
+        selected.push(candidate.clone());
+    }
+    selected
 }

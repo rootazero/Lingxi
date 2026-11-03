@@ -313,7 +313,7 @@ private final class VoiceWaveformView: NSView {
     var samples = [Double]()
     override func draw(_ dirtyRect: NSRect) {
         guard !samples.isEmpty else { return }
-        NSColor(calibratedRed: 10.0/255.0, green: 132.0/255.0, blue: 255.0/255.0, alpha: 0.9).setFill()
+        NSColor(calibratedRed: 245.0/255.0, green: 242.0/255.0, blue: 234.0/255.0, alpha: 1).setFill()
         let barWidth: CGFloat = 2
         let spacing: CGFloat = 2
         let totalWidth = CGFloat(samples.count) * (barWidth + spacing) - spacing

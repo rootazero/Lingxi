@@ -137,7 +137,7 @@ fn english_evidence(
             CandidateEvidence::new(
                 english_candidate(&entry, raw_keys.len()),
                 CoverageEvidence::new(span(raw_keys.len()), true, exact, !exact, false, exact),
-                SourceEvidence::new(CandidateKind::English, SourceTier::Secondary),
+                SourceEvidence::new(CandidateKind::English, SourceTier::Secondary, false),
                 ScoreEvidence::new(
                     english_score(&entry).unwrap_or(f32::NEG_INFINITY),
                     0.0,
@@ -241,7 +241,7 @@ fn insert_emoji(out: &mut Vec<CandidateEvidence>, emoji: Option<&EmojiIndex>, fu
                 kind: CandidateKind::Emoji,
             },
             CoverageEvidence::new(key_span, true, true, false, false, true),
-            SourceEvidence::new(CandidateKind::Emoji, SourceTier::Secondary),
+            SourceEvidence::new(CandidateKind::Emoji, SourceTier::Secondary, false),
             ScoreEvidence::new(0.0, 0.0, 0.0, 0),
             StableEvidence::new(None, value, index + 1),
         ),
@@ -265,7 +265,7 @@ fn ensure_full_span_raw(out: &mut Vec<CandidateEvidence>, raw_keys: &[u8]) {
                     kind: CandidateKind::Raw,
                 },
                 CoverageEvidence::new(span(raw_keys.len()), true, false, false, false, false),
-                SourceEvidence::new(CandidateKind::Raw, SourceTier::Raw),
+                SourceEvidence::new(CandidateKind::Raw, SourceTier::Raw, false),
                 ScoreEvidence::new(0.0, 0.0, 0.0, 0),
                 StableEvidence::new(None, String::from_utf8_lossy(raw_keys), out.len()),
             ),
@@ -360,7 +360,7 @@ fn ranked_source(
             r.key_span < full_span,
             r.complete,
         ),
-        SourceEvidence::new(kind, word_tier(r.word_id)),
+        SourceEvidence::new(kind, word_tier(r.word_id), r.exact && is_user(r.word_id)),
         ScoreEvidence::new(r.score, 0.0, 0.0, 0),
         StableEvidence::new(Some(r.word_id), text, generation),
     ))

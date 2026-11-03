@@ -70,11 +70,16 @@ impl CoverageEvidence {
 pub(crate) struct SourceEvidence {
     pub(crate) kind: CandidateKind,
     pub(crate) tier: SourceTier,
+    pub(crate) learned: bool,
 }
 
 impl SourceEvidence {
-    pub(crate) fn new(kind: CandidateKind, tier: SourceTier) -> Self {
-        Self { kind, tier }
+    pub(crate) fn new(kind: CandidateKind, tier: SourceTier, learned: bool) -> Self {
+        Self {
+            kind,
+            tier,
+            learned,
+        }
     }
 }
 
@@ -174,8 +179,9 @@ fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {
 }
 
 fn source_cmp(a: &SourceEvidence, b: &SourceEvidence) -> Ordering {
-    source_rank(b.tier)
-        .cmp(&source_rank(a.tier))
+    b.learned
+        .cmp(&a.learned)
+        .then_with(|| source_rank(b.tier).cmp(&source_rank(a.tier)))
         .then_with(|| kind_rank(b.kind).cmp(&kind_rank(a.kind)))
 }
 
@@ -247,7 +253,7 @@ mod tests {
                 kind,
             },
             coverage,
-            SourceEvidence::new(kind, tier),
+            SourceEvidence::new(kind, tier, tier == SourceTier::User),
             ScoreEvidence::new(model, 0.0, 0.0, 0),
             StableEvidence::new(word_id, text, generation),
         )
@@ -349,6 +355,30 @@ mod tests {
         );
         assert_eq!(compare_evidence(&primary, &domain), Ordering::Less);
         assert_eq!(compare_evidence(&primary, &secondary), Ordering::Less);
+    }
+
+    #[test]
+    fn learned_user_source_beats_unlearned_primary_source() {
+        let user = entry(
+            "豪的",
+            CandidateKind::Word,
+            complete(5),
+            SourceTier::User,
+            -100.0,
+            Some(2),
+            1,
+        );
+        let primary = entry(
+            "好的",
+            CandidateKind::Word,
+            complete(5),
+            SourceTier::Primary,
+            100.0,
+            Some(1),
+            0,
+        );
+
+        assert_eq!(compare_evidence(&user, &primary), Ordering::Less);
     }
 
     #[test]

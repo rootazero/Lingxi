@@ -304,8 +304,8 @@ fn source_merge_keeps_distinct_ownership_for_global_deduplication() {
     );
     let result = assemble_evidence_with_resources("shiyi", &[], &merged, &lexicon, merged.len());
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0].stable.word_id, Some(primary));
-    assert_eq!(result[0].source.tier, SourceTier::Primary);
+    assert_eq!(result[0].stable.word_id, Some(learned));
+    assert_eq!(result[0].source.tier, SourceTier::User);
 }
 
 #[test]

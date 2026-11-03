@@ -108,7 +108,11 @@ pub(super) fn sentence_source(
         sentence.key_span < full_span,
         !sentence.all_raw && sentence.partial == 0,
     );
-    let source = SourceEvidence::new(candidate.kind, tier);
+    let source = SourceEvidence::new(
+        candidate.kind,
+        tier,
+        tier == SourceTier::User && sentence.all_exact,
+    );
     Some(CandidateEvidence::new(
         candidate,
         coverage,

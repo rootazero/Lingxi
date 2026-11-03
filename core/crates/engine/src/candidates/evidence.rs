@@ -180,10 +180,10 @@ fn source_cmp(a: &SourceEvidence, b: &SourceEvidence) -> Ordering {
 }
 
 fn score_cmp(a: &ScoreEvidence, b: &ScoreEvidence) -> Ordering {
-    b.model
-        .total_cmp(&a.model)
-        .then_with(|| b.learner.total_cmp(&a.learner))
-        .then_with(|| b.personal.total_cmp(&a.personal))
+    finite_or_floor(b.model)
+        .total_cmp(&finite_or_floor(a.model))
+        .then_with(|| finite_or_floor(b.learner).total_cmp(&finite_or_floor(a.learner)))
+        .then_with(|| finite_or_floor(b.personal).total_cmp(&finite_or_floor(a.personal)))
         .then_with(|| b.uses.cmp(&a.uses))
 }
 
@@ -373,6 +373,28 @@ mod tests {
         );
         assert_eq!(nan.score.model, f32::NEG_INFINITY);
         assert_eq!(compare_evidence(&finite, &nan), Ordering::Less);
+    }
+
+    #[test]
+    fn mutated_non_finite_scores_use_a_deterministic_fallback() {
+        let finite = ScoreEvidence::new(0.0, 0.0, 0.0, 0);
+        let mut mutated = ScoreEvidence::new(-1.0, -1.0, -1.0, 0);
+        mutated.model = f32::NAN;
+        mutated.learner = f32::INFINITY;
+        mutated.personal = f32::NEG_INFINITY;
+
+        assert_eq!(score_cmp(&finite, &mutated), Ordering::Less);
+        assert_eq!(score_cmp(&mutated, &finite), Ordering::Greater);
+
+        let mut model = ScoreEvidence::new(-1.0, 0.0, 0.0, 0);
+        model.model = f32::NAN;
+        let mut learner = ScoreEvidence::new(0.0, -1.0, 0.0, 0);
+        learner.learner = f32::INFINITY;
+        let mut personal = ScoreEvidence::new(0.0, 0.0, -1.0, 0);
+        personal.personal = f32::NAN;
+        assert_eq!(score_cmp(&finite, &model), Ordering::Less);
+        assert_eq!(score_cmp(&finite, &learner), Ordering::Less);
+        assert_eq!(score_cmp(&finite, &personal), Ordering::Less);
     }
 
     #[test]

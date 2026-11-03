@@ -50,9 +50,7 @@ import Testing
             #expect(!prompt.contains("For inputs of 5 or more syllables"))
             #expect(!prompt.contains("no explanations, Markdown or sentences in words"))
             #expect(!prompt.contains("Never emit corrections, replacements, reorderings, associations"))
-            #expect(prompt.contains("complete expressions"))
-            #expect(prompt.contains("64 UTF-8 bytes"))
-            #expect(prompt.contains("All readings remain subject to local proof."))
+            #expect(prompt.contains("必须给出完整表达"))
         }
     }
 

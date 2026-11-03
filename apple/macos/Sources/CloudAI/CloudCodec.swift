@@ -532,7 +532,17 @@ public enum CloudL2Codec {
         let sentenceCandidate = decodeOptionalObject("sentence_candidate", invalidObjects: invalidOptionalObjects) {
             try decodeSentenceCandidate(o["sentence_candidate"], request: request)
         }
-        return .init(words: rawWords, associations: [], sentence_candidate: sentenceCandidate, decision: decision,
+        // The wire carries at most `maxCandidates` words. Drop words the user already
+        // sees in L1 and duplicates first, keep model order (= match quality), and
+        // keep one slot for a completion so recognition cannot crowd it out.
+        let shown = Set(request.payload.l1_preview.map(\.text))
+        var seen = Set<String>()
+        let fresh = rawWords.filter { !shown.contains($0.text) && seen.insert($0.text).inserted }
+        let cap = AIL2WireResultLimit.maxCandidates
+        let completion = fresh.first { $0.type == .expressionCompletion }
+        let head = fresh.filter { $0.text != completion?.text }.prefix(completion == nil ? cap : cap - 1)
+        let published = completion.map { Array(head) + [$0] } ?? Array(head)
+        return .init(words: published, associations: [], sentence_candidate: sentenceCandidate, decision: decision,
                      wordDiagnostics: .init(responseCount: words.count,
                                             acceptedCount: rawWords.count,
                                             rejectionCounts: rejectionCounts))

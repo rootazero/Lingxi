@@ -151,8 +151,6 @@ import Testing
         #expect(!prompt.lowercased().contains("predict intent from recent"))
         #expect(prompt.contains("\"decision\":{"))
         #expect(prompt.contains("\"action\":\"none\""))
-        #expect(prompt.contains("supplement"))
-        #expect(prompt.contains("promote"))
         // Production never asks the model for associations; the field is gone
         // from the user payload entirely.
         #expect(user.contains("\"associations\"") == false)

@@ -103,7 +103,8 @@ import Testing
     private static func request(normalizedPinyin: String = "ni",
                                 context: AIL2ContextRecord? = nil,
                                 selectedPrefix: String = "",
-                                timingEligible: Bool = false) -> AIL2Request {
+                                timingEligible: Bool = false,
+                                l1: [String] = []) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
             schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
@@ -118,7 +119,7 @@ import Testing
         let payload = AIL2ProviderRequest(
             schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
             selected_prefix: selectedPrefix, remaining_key_digest: digest,
-            association_mode: stamp.association_mode, context: context, l1_preview: [],
+            association_mode: stamp.association_mode, context: context, l1_preview: l1.map { AIL2BoundedLocalCandidate(text: $0, normalized_syllables: normalizedPinyin.split(separator: " ").map(String.init), key_span: .init(start: 0, end: 2), source_digest: .init(repeating: 1, count: 32)) },
             timing_eligible: timingEligible)
         return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
                            privacy: .cloud, stamp: stamp, payload: payload)
@@ -147,13 +148,10 @@ import Testing
         let context = AIL2ContextRecord(segments: [.init(segment_id: 1, text: "已提交上下文")])
         let body = try CloudL2Codec.encodeL2(Self.request(normalizedPinyin: "zhang hui ti", context: context), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
-        #expect(prompt.contains("recognize the complete `normalized_pinyin` as one user input"))
-        #expect(prompt.contains("original L1 first candidate (`l1_preview[0]`)"))
-        #expect(prompt.contains("at most one `expression_completion` among at most four total words"))
-        #expect(prompt.contains("All word text, pinyin coverage, counts, byte limits"))
-        #expect(prompt.contains("Rust is authoritative"))
+        #expect(prompt.contains("逐音节完全相同"))
+        #expect(prompt.contains("`l1_preview` 里已有的不要重复"))
+        #expect(prompt.contains("排序即匹配度"))
         #expect(prompt.contains("This remains subject to `timing_eligible`"))
-        #expect(prompt.contains("For a shorter input, or whenever a quote is supplied"))
         #expect(prompt.contains("only preceding text already committed by Lingxi") == false)
         #expect(!prompt.contains("zhishi"))
         let raw = try JSONSerialization.jsonObject(with: body)
@@ -169,11 +167,8 @@ import Testing
             Self.request(normalizedPinyin: "chuang qian ming yue"), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
         #expect(prompt.contains("expression_completion_eligible"))
-        #expect(prompt.contains("recognizable fixed expression"))
-        #expect(prompt.contains("one poem line"))
-        #expect(prompt.contains("independent of `timing_eligible`"))
-        #expect(prompt.contains("preserve every typed character"))
-        #expect(prompt.contains("If unsure, omit it"))
+        #expect(prompt.contains("成语、俗语、谚语"))
+        #expect(prompt.contains("text 以输入对应的汉字开头"))
         #expect(!prompt.contains("千里之行"))
         #expect(!prompt.contains("床前明月"))
         #expect(!prompt.contains("船到桥头"))
@@ -195,7 +190,8 @@ import Testing
             return fields["expression_completion_eligible"] as? Bool
         }
         #expect(try eligible("ni") == false)
-        #expect(try eligible("chuang qian ming") == false)
+        #expect(try eligible("chuang qian") == false)
+        #expect(try eligible("chuang qian ming") == true)
         #expect(try eligible("chuang qian ming yue") == true)
         #expect(try eligible("chuang qian ming yue", timing: true) == true)
         #expect(try eligible(Array(repeating: "yi", count: 64).joined(separator: " ")) == true)
@@ -261,10 +257,10 @@ import Testing
                                                  rejectionCounts: [:]))
     }
 
-    @Test func rejectsExpressionCompletionForFewerThanFourInputSyllables() throws {
+    @Test func rejectsExpressionCompletionForFewerThanThreeInputSyllables() throws {
         let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月光","pinyin":"chuang qian ming yue guang","type":"expression_completion"}]}"#)
         let decoded = try CloudL2Codec.decodeL2(
-            body, request: Self.request(normalizedPinyin: "chuang qian ming"))
+            body, request: Self.request(normalizedPinyin: "chuang qian"))
         #expect(decoded.words.isEmpty)
         #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
     }
@@ -498,17 +494,24 @@ import Testing
         #expect(decoded.wordDiagnostics.acceptedCount == 0)
         #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
     }
-    /// Internal proposal cap is 4 (published slots stay 1-2 via the overlay).
-    @Test func acceptsFourWordsAndRejectsFive() throws {
+    /// The wire carries at most 4 words; longer model lists are truncated in model order.
+    @Test func acceptsFourWordsAndTruncatesFive() throws {
         let four = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"}]}"#)
         let request = Self.request()
         let decoded = try CloudL2Codec.decodeL2(four, request: request)
         #expect(decoded.words.map { $0.text } == ["你", "拟", "泥", "尼"])
 
         let five = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"},{"text":"妮","pinyin":"ni"}]}"#)
-        #expect(throws: CloudL2CodecError.innerSchemaMismatch) {
-            _ = try CloudL2Codec.decodeL2(five, request: request)
-        }
+        #expect(try CloudL2Codec.decodeL2(five, request: request).words.map { $0.text } == ["你", "拟", "泥", "尼"])
+    }
+
+    /// Words already shown in L1 do not consume wire slots; a completion keeps one slot.
+    @Test func dropsL1DuplicatesBeforeCappingAndKeepsCompletionSlot() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"甲乙丙","pinyin":"jia yi bing"},{"text":"假意病","pinyin":"jia yi bing"},{"text":"价一并","pinyin":"jia yi bing"},{"text":"佳亿兵","pinyin":"jia yi bing"},{"text":"嫁衣柄","pinyin":"jia yi bing"},{"text":"甲乙丙丁","pinyin":"jia yi bing ding","type":"expression_completion"}]}"#)
+        let request = Self.request(normalizedPinyin: "jia yi bing", l1: ["甲乙丙"])
+        let words = try CloudL2Codec.decodeL2(body, request: request).words.map { $0.text }
+        #expect(words.contains("甲乙丙") == false)
+        #expect(words == ["假意病", "价一并", "佳亿兵", "甲乙丙丁"])
     }
 
     @Test func sentenceCandidateRoundTripsAsTypedProviderData() throws {

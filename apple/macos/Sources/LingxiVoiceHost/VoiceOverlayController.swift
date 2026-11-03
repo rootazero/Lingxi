@@ -79,13 +79,13 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         panel.contentMaxSize = VoiceOverlayLayout.capsuleSize
         panel.hasShadow = true; panel.isOpaque = false; panel.backgroundColor = .clear
         phaseLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        phaseLabel.textColor = NSColor.white.withAlphaComponent(0.92)
+        phaseLabel.textColor = NSColor(calibratedWhite: 223.0/255.0, alpha: 1)
         waveform.setAccessibilityLabel("Audio level")
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")
         closeButton.setAccessibilityLabel("Close")
         closeButton.isBordered = false
         closeButton.controlSize = .mini
-        closeButton.contentTintColor = NSColor.white.withAlphaComponent(0.95)
+        closeButton.contentTintColor = NSColor(calibratedWhite: 223.0/255.0, alpha: 1)
         closeButton.imageScaling = .scaleProportionallyDown
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         if let cell = closeButton.cell as? NSButtonCell {
@@ -96,7 +96,7 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         let closeContainer = VoiceCapsuleCloseButtonContainer()
         closeContainer.translatesAutoresizingMaskIntoConstraints = false
         closeContainer.wantsLayer = true
-        closeContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        closeContainer.layer?.backgroundColor = NSColor(calibratedWhite: 57.0/255.0, alpha: 1).cgColor
         closeContainer.layer?.cornerRadius = 12
         closeContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
         closeContainer.layer?.borderWidth = 1
@@ -263,18 +263,20 @@ private final class VoiceCapsuleEffectView: NSVisualEffectView {
         material = .hudWindow
         state = .active
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.94).cgColor
         layer?.cornerRadius = 16
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        layer?.borderColor = NSColor(calibratedWhite: 63.0/255.0, alpha: 1).cgColor
         layer?.borderWidth = 1
         layer?.masksToBounds = true
+        // Sampled from the reference capsule; a broad gray highlight travels over the black base.
         gradientLayer.colors = [
-            NSColor.systemPink.withAlphaComponent(0.34).cgColor,
-            NSColor.systemPurple.withAlphaComponent(0.26).cgColor,
-            NSColor.systemBlue.withAlphaComponent(0.32).cgColor,
-            NSColor.systemTeal.withAlphaComponent(0.24).cgColor,
+            NSColor.clear.cgColor,
+            NSColor(calibratedRed: 48.0/255.0, green: 47.0/255.0, blue: 47.0/255.0, alpha: 0.96).cgColor,
+            NSColor(calibratedRed: 58.0/255.0, green: 57.0/255.0, blue: 57.0/255.0, alpha: 0.96).cgColor,
+            NSColor(calibratedRed: 48.0/255.0, green: 47.0/255.0, blue: 47.0/255.0, alpha: 0.96).cgColor,
+            NSColor.clear.cgColor,
         ]
-        gradientLayer.locations = [0, 0.34, 0.68, 1]
+        gradientLayer.locations = [0, 0.2, 0.5, 0.8, 1]
         gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
         gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
         gradientLayer.opacity = 0
@@ -294,13 +296,14 @@ private final class VoiceCapsuleEffectView: NSVisualEffectView {
     func setThinking(_ thinking: Bool) {
         if thinking {
             guard gradientLayer.animation(forKey: Self.thinkingAnimationKey) == nil else { return }
-            gradientLayer.opacity = 0.85
+            gradientLayer.opacity = 1
             let animation = CABasicAnimation(keyPath: "locations")
-            animation.fromValue = [-1.0, -0.5, 0.0, 0.5]
-            animation.toValue = [0.5, 1.0, 1.5, 2.0]
-            animation.duration = 2.8
+            animation.fromValue = [-0.9, -0.55, -0.2, 0.15, 0.5]
+            animation.toValue = [0.5, 0.85, 1.2, 1.55, 1.9]
+            animation.duration = 1.8
+            animation.autoreverses = true
             animation.repeatCount = .infinity
-            animation.timingFunction = CAMediaTimingFunction(name: .linear)
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             gradientLayer.add(animation, forKey: Self.thinkingAnimationKey)
             return
         }
@@ -313,7 +316,7 @@ private final class VoiceWaveformView: NSView {
     var samples = [Double]()
     override func draw(_ dirtyRect: NSRect) {
         guard !samples.isEmpty else { return }
-        NSColor(calibratedRed: 245.0/255.0, green: 242.0/255.0, blue: 234.0/255.0, alpha: 1).setFill()
+        NSColor(calibratedWhite: 223.0/255.0, alpha: 1).setFill()
         let barWidth: CGFloat = 2
         let spacing: CGFloat = 2
         let totalWidth = CGFloat(samples.count) * (barWidth + spacing) - spacing

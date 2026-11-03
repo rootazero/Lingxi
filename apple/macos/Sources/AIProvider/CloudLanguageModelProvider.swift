@@ -16,6 +16,24 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     /// Cancellation tombstones cover the dispatcher/provider actor race: revoke may arrive
     /// after router.begin but before the provider actor starts rank/continueText.
     private var cancelledRequestIDs: Set<UInt64> = []
+    /// Recent context-free L2 response bodies by request key (bounded, in-memory only).
+    private var responseCache: [String: Data] = [:]
+    private var responseCacheOrder: [String] = []
+    private var sharedRequests: [String: Task<Data, Error>] = [:]
+    private static let responseCacheLimit = 64
+
+    private static func cacheKey(_ request: AIL2Request, _ configuration: CloudL2Configuration) -> String {
+        [configuration.endpoint.absoluteString, configuration.model, request.payload.scheme,
+         request.payload.normalized_pinyin, request.payload.selected_prefix,
+         request.payload.timing_eligible ? "t" : "f"].joined(separator: "\u{1F}")
+    }
+
+    private func remember(_ data: Data, for key: String) {
+        if responseCache.updateValue(data, forKey: key) == nil { responseCacheOrder.append(key) }
+        while responseCacheOrder.count > Self.responseCacheLimit {
+            responseCache[responseCacheOrder.removeFirst()] = nil
+        }
+    }
 
     /// 以可取消的子 Task 发送；完成或取消后从在途表移除。
     private func sendCancellable(requestID: UInt64, url: URL, body: Data, apiKey: String) async throws -> Data {
@@ -263,25 +281,47 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         let body = try CloudL2Codec.encodeL2(request, configuration: configuration)
         os_log(.error, log: logger, "[L2Run] startCloud endpoint=%{public}@ origin=%{public}@ epoch=%{public}llu bodyBytes=%{public}d",
                configuration.endpoint.absoluteString, configuration.origin, configuration.epoch, body.count)
-        let ticket: UUID
-        let task: Task<Data, Error>
+        // Context-free responses depend only on the request key, so they are cached and
+        // shared. A superseded keystroke still fills the cache instead of being wasted;
+        // every reuse is decoded against the current request and re-proven by Rust.
+        let cacheKey = request.payload.context == nil ? Self.cacheKey(request, configuration) : nil
         do {
-            (ticket, task) = try await gatekeeper.startCloud(
-                configuration: configuration, request: request, body: body, apiKey: saved.apiKey,
-                transport: transport, clock: clock)
-        } catch {
-            os_log(.error, log: logger, "[L2Run] startCloud THROW %{public}@", String(describing: error))
-            throw error
-        }
-        inflight[id] = task
-        defer { inflight[id] = nil; cancelledRequestIDs.remove(id) }
-        if cancelledRequestIDs.contains(id) || Task.isCancelled { task.cancel() }
-        do {
-            let data = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: { task.cancel() }
-            guard await gatekeeper.finishCloud(ticket), !task.isCancelled,
-                  !cancelledRequestIDs.contains(id), !Task.isCancelled else {
+            let data: Data
+            if let cacheKey, let cached = responseCache[cacheKey] {
+                os_log(.error, log: logger, "[L2Run] cache hit request_id=%{public}llu", id)
+                data = cached
+            } else if let cacheKey, let shared = sharedRequests[cacheKey] {
+                os_log(.error, log: logger, "[L2Run] join request_id=%{public}llu", id)
+                data = try await shared.value
+            } else {
+                let (ticket, task) = try await gatekeeper.startCloud(
+                    configuration: configuration, request: request, body: body, apiKey: saved.apiKey,
+                    transport: transport, clock: clock)
+                if let cacheKey {
+                    let gatekeeper = self.gatekeeper
+                    let shared = Task<Data, Error> {
+                        let data = try await task.value
+                        guard await gatekeeper.finishCloud(ticket) else { throw AIL2ProviderError.cancelled }
+                        return data
+                    }
+                    sharedRequests[cacheKey] = shared
+                    defer { sharedRequests[cacheKey] = nil }
+                    data = try await shared.value
+                    remember(data, for: cacheKey)
+                } else {
+                    inflight[id] = task
+                    defer { inflight[id] = nil }
+                    if cancelledRequestIDs.contains(id) || Task.isCancelled { task.cancel() }
+                    data = try await withTaskCancellationHandler {
+                        try await task.value
+                    } onCancel: { task.cancel() }
+                    guard await gatekeeper.finishCloud(ticket), !task.isCancelled else {
+                        throw AIL2ProviderError.cancelled
+                    }
+                }
+            }
+            defer { cancelledRequestIDs.remove(id) }
+            guard !cancelledRequestIDs.contains(id), !Task.isCancelled else {
                 throw AIL2ProviderError.cancelled
             }
             let raw = try CloudL2Codec.decodeL2(data, request: request)
@@ -314,7 +354,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 })
         } catch {
             os_log(.error, log: logger, "[L2Run] FAILED %{public}@", String(describing: error))
-            _ = await gatekeeper.finishCloud(ticket)
+            cancelledRequestIDs.remove(id)
             throw Self.providerError(from: error)
         }
     }

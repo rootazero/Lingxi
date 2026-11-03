@@ -750,4 +750,23 @@ final class CloudL2PrivacyScreenProviderTests: XCTestCase {
         }
         XCTAssertEqual(L2StubProtocol.requests.count, 1, "普通内容不得被本地筛查误拒")
     }
+
+    /// 无上下文的同一请求复用已解码过的响应，不重复出网；失败响应不进缓存。
+    func testContextFreeResponseIsCachedButFailuresAreNot() async throws {
+        let provider = makePrivacyScreenedProvider()
+        let inner = #"{"schema_version":1,"words":[{"text":"妮","pinyin":"nihao"}]}"#
+        let outer: [String: Any] = ["choices": [["index": 0, "finish_reason": "stop",
+                                                  "message": ["role": "assistant", "content": inner]]]]
+        L2StubProtocol.nextBody = try JSONSerialization.data(withJSONObject: outer)
+        let first = try await provider.run(privacyL2Request())
+        let second = try await provider.run(privacyL2Request())
+        XCTAssertEqual(first.words.map(\.text), ["妮"])
+        XCTAssertEqual(second.words.map(\.text), ["妮"])
+        XCTAssertEqual(L2StubProtocol.requests.count, 1, "命中缓存不得再次出网")
+
+        let failing = makePrivacyScreenedProvider()
+        L2StubProtocol.nextStatus = 500
+        for _ in 0..<2 { _ = try? await failing.run(privacyL2Request()) }
+        XCTAssertEqual(L2StubProtocol.requests.count, 3, "失败响应不得被缓存")
+    }
 }

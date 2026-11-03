@@ -410,10 +410,10 @@ final class AIL2OverlayTests: XCTestCase {
     }
 
     func testOverlayRejectsCompletionWithTooFewTypedSyllables() throws {
-        // 3 个已输入音节不构成 expression_completion 触发的门槛。
+        // 2 个已输入音节不构成 expression_completion 触发的门槛（≥3）。
         XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(
-            proofKind: 5, text: "床前明月", typed: ["chuang", "qian", "ming"],
-            normalized: ["chuang", "qian", "ming", "yue"], continuation: ["yue"]))) {
+            proofKind: 5, text: "床前明", typed: ["chuang", "qian"],
+            normalized: ["chuang", "qian", "ming"], continuation: ["ming"]))) {
             XCTAssertEqual($0 as? AIL2WireError, .field)
         }
     }
@@ -446,12 +446,12 @@ final class AIL2OverlayTests: XCTestCase {
         }
     }
 
-    func testEncoderRejectsCompletionBelowFourTypedSyllables() throws {
+    func testEncoderRejectsCompletionBelowThreeTypedSyllables() throws {
         let candidate = AIL2WireResultCandidate(
-            text: "床前明月",
-            typed_syllables: ["chuang", "qian", "ming"],
-            normalized_syllables: ["chuang", "qian", "ming", "yue"],
-            continuation_syllables: ["yue"],
+            text: "床前明",
+            typed_syllables: ["chuang", "qian"],
+            normalized_syllables: ["chuang", "qian", "ming"],
+            continuation_syllables: ["ming"],
             key_span: .init(start: 0, end: 0),
             proof_digest: [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes),
             source: .l1, proof_kind: .expressionCompletion, model_confidence_bps: 9_000)

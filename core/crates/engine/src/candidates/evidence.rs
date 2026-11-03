@@ -232,7 +232,11 @@ fn full_span_chinese(entry: &CandidateEvidence, policy: ResourcePolicy) -> bool 
     if !entry.stable.text.chars().any(format::ai_contract::is_han) {
         return false;
     }
-    matches!(policy, ResourcePolicy::ShuangpinFallback) || entry.coverage.exact_reading
+    if matches!(policy, ResourcePolicy::ShuangpinFallback) {
+        return true;
+    }
+    // Normal policy: require exact_reading AND word_id to match insert_english anchor logic
+    entry.coverage.exact_reading && entry.stable.word_id.is_some()
 }
 
 fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {

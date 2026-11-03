@@ -325,7 +325,9 @@ chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 # through the same entitlements/signature layout used below, then remove the
 # temporary signature so manifest bytes round-trip after the bundle is signed.
 codesign --remove-signature "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null 2>&1 || true
-codesign --force --sign - --timestamp=none --pagesize 4096 --entitlements "${ENTITLEMENTS_SRC}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null \
+# 使用与 bundle 签名相同的 identifier：签名长度不同会改变去签名后的 Mach-O 字节。
+NORMALIZE_IDENTIFIER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${INFOPLIST_SRC}")"
+codesign --force --sign - --identifier "${NORMALIZE_IDENTIFIER}" --timestamp=none --pagesize 4096 --entitlements "${ENTITLEMENTS_SRC}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null \
   || fail "无法规范化 SwiftPM linker signature"
 codesign --remove-signature "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null \
   || fail "无法移除临时 linker signature"

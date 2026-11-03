@@ -13,7 +13,7 @@ use crate::lexicon::{Lexicon, is_domain, is_user};
 use crate::types::{Candidate, CandidateKind, TextRef};
 
 #[derive(Clone, Copy)]
-enum CandidatePolicy {
+pub(crate) enum CandidatePolicy {
     Normal,
     ShuangpinFallback,
 }
@@ -40,7 +40,7 @@ pub fn assemble_with_resources(
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
-    assemble_with_resources_policy(
+    assemble_with_resources_evidence(
         sentences,
         ranked,
         lexicon,
@@ -51,6 +51,9 @@ pub fn assemble_with_resources(
         emoji_candidates_enabled,
         CandidatePolicy::Normal,
     )
+    .into_iter()
+    .map(|entry| entry.candidate)
+    .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -63,7 +66,7 @@ pub fn assemble_shuangpin_fallback_with_resources(
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
-    assemble_with_resources_policy(
+    assemble_with_resources_evidence(
         &[],
         ranked,
         lexicon,
@@ -74,10 +77,13 @@ pub fn assemble_shuangpin_fallback_with_resources(
         emoji_candidates_enabled,
         CandidatePolicy::ShuangpinFallback,
     )
+    .into_iter()
+    .map(|entry| entry.candidate)
+    .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn assemble_with_resources_policy(
+pub(crate) fn assemble_with_resources_evidence(
     sentences: &[Sentence],
     ranked: &[Ranked],
     lexicon: &Lexicon<'_>,
@@ -87,7 +93,7 @@ fn assemble_with_resources_policy(
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
     policy: CandidatePolicy,
-) -> Vec<Candidate> {
+) -> Vec<CandidateEvidence> {
     let input = std::str::from_utf8(raw_keys).unwrap_or("");
     let limit = sentences.len().saturating_add(ranked.len());
     let mut entries = match policy {
@@ -98,26 +104,37 @@ fn assemble_with_resources_policy(
             input, sentences, ranked, lexicon, limit,
         ),
     };
-    let english_entries = english_evidence(english, raw_keys, english_candidates_enabled)
-        .into_iter()
-        .filter(|entry| {
-            !entries
-                .iter()
-                .any(|source| exact_chinese_word(source) && source.stable.text == entry.stable.text)
-        })
-        .collect();
+    let english_entries = english_evidence(
+        english,
+        raw_keys,
+        english_candidates_enabled,
+        matches!(policy, CandidatePolicy::Normal),
+    )
+    .into_iter()
+    .filter(|entry| {
+        !entries
+            .iter()
+            .any(|source| exact_chinese_word(source) && source.stable.text == entry.stable.text)
+    })
+    .collect();
     insert_english(&mut entries, english_entries, policy);
     ensure_full_span_raw(&mut entries, raw_keys);
     if emoji_candidates_enabled {
-        insert_emoji(&mut entries, emoji, raw_keys.len());
+        insert_emoji(
+            &mut entries,
+            emoji,
+            raw_keys.len(),
+            matches!(policy, CandidatePolicy::Normal),
+        );
     }
-    entries.into_iter().map(|entry| entry.candidate).collect()
+    entries
 }
 
 fn english_evidence(
     english: Option<&EnglishIndex>,
     raw_keys: &[u8],
     enabled: bool,
+    exact_reading: bool,
 ) -> Vec<CandidateEvidence> {
     if !enabled {
         return Vec::new();
@@ -136,7 +153,14 @@ fn english_evidence(
             let exact = entry.key.as_bytes() == raw_keys;
             CandidateEvidence::new(
                 english_candidate(&entry, raw_keys.len()),
-                CoverageEvidence::new(span(raw_keys.len()), true, exact, !exact, false, exact),
+                CoverageEvidence::new(
+                    span(raw_keys.len()),
+                    true,
+                    exact && exact_reading,
+                    !exact,
+                    false,
+                    exact,
+                ),
                 SourceEvidence::new(CandidateKind::English, SourceTier::Secondary, false),
                 ScoreEvidence::new(
                     english_score(&entry).unwrap_or(f32::NEG_INFINITY),
@@ -202,34 +226,42 @@ fn english_candidate(entry: &EnglishEntry<'_>, key_len: usize) -> Candidate {
     }
 }
 
-fn insert_emoji(out: &mut Vec<CandidateEvidence>, emoji: Option<&EmojiIndex>, full_span: usize) {
+fn insert_emoji(
+    out: &mut Vec<CandidateEvidence>,
+    emoji: Option<&EmojiIndex>,
+    full_span: usize,
+    exact_reading: bool,
+) {
     let Some(emoji) = emoji else {
         return;
     };
-    let Some((index, key_span, value)) = out.iter().enumerate().find_map(|(index, entry)| {
-        let candidate = &entry.candidate;
-        if usize::from(candidate.key_span) != full_span {
-            return None;
-        }
-        let text = entry.stable.text.as_str();
-        let key = if candidate.kind == CandidateKind::English {
-            text.to_ascii_lowercase()
-        } else if matches!(
-            candidate.kind,
-            CandidateKind::Sentence
-                | CandidateKind::Word
-                | CandidateKind::Char
-                | CandidateKind::Completion
-        ) && text.chars().any(format::ai_contract::is_han)
-        {
-            text.to_owned()
-        } else {
-            return None;
-        };
-        emoji
-            .lookup(&key)
-            .map(|value| (index, candidate.key_span, value))
-    }) else {
+    let Some((index, key_span, value, anchor)) =
+        out.iter().enumerate().find_map(|(index, entry)| {
+            let candidate = &entry.candidate;
+            if usize::from(candidate.key_span) != full_span {
+                return None;
+            }
+            let text = entry.stable.text.as_str();
+            let key = if candidate.kind == CandidateKind::English {
+                text.to_ascii_lowercase()
+            } else if matches!(
+                candidate.kind,
+                CandidateKind::Sentence
+                    | CandidateKind::Word
+                    | CandidateKind::Char
+                    | CandidateKind::Completion
+                    | CandidateKind::PersonalExpression { .. }
+            ) && text.chars().any(format::ai_contract::is_han)
+            {
+                text.to_owned()
+            } else {
+                return None;
+            };
+            emoji
+                .lookup(&key)
+                .map(|value| (index, candidate.key_span, value, key))
+        })
+    else {
         return;
     };
     out.insert(
@@ -240,11 +272,12 @@ fn insert_emoji(out: &mut Vec<CandidateEvidence>, emoji: Option<&EmojiIndex>, fu
                 key_span,
                 kind: CandidateKind::Emoji,
             },
-            CoverageEvidence::new(key_span, true, true, false, false, true),
+            CoverageEvidence::new(key_span, true, exact_reading, false, false, true),
             SourceEvidence::new(CandidateKind::Emoji, SourceTier::Secondary, false),
             ScoreEvidence::new(0.0, 0.0, 0.0, 0),
             StableEvidence::new(None, value, index + 1),
-        ),
+        )
+        .with_resource_anchor(anchor),
     );
 }
 fn ensure_full_span_raw(out: &mut Vec<CandidateEvidence>, raw_keys: &[u8]) {

@@ -119,6 +119,12 @@ impl StableEvidence {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResourcePolicy {
+    Normal,
+    ShuangpinFallback,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CandidateEvidence {
     pub(crate) candidate: Candidate,
@@ -126,6 +132,7 @@ pub(crate) struct CandidateEvidence {
     pub(crate) source: SourceEvidence,
     pub(crate) score: ScoreEvidence,
     pub(crate) stable: StableEvidence,
+    resource_anchor: Option<String>,
 }
 
 impl CandidateEvidence {
@@ -142,7 +149,13 @@ impl CandidateEvidence {
             source,
             score,
             stable,
+            resource_anchor: None,
         }
+    }
+
+    pub(crate) fn with_resource_anchor(mut self, anchor: impl Into<String>) -> Self {
+        self.resource_anchor = Some(anchor.into());
+        self
     }
 
     fn text(&self) -> &str {
@@ -166,6 +179,60 @@ pub(crate) fn sort_and_dedupe(mut entries: Vec<CandidateEvidence>) -> Vec<Candid
         .into_iter()
         .filter(|entry| seen.insert(entry.text().to_owned()))
         .collect()
+}
+
+pub(crate) fn sort_and_place_resources(
+    entries: Vec<CandidateEvidence>,
+    policy: ResourcePolicy,
+) -> Vec<CandidateEvidence> {
+    let mut raw = Vec::new();
+    let mut english = Vec::new();
+    let mut emoji = Vec::new();
+    let mut core = Vec::new();
+    for entry in entries {
+        match entry.candidate.kind {
+            CandidateKind::Raw => raw.push(entry),
+            CandidateKind::English => english.push(entry),
+            CandidateKind::Emoji => emoji.push(entry),
+            _ => core.push(entry),
+        }
+    }
+
+    let mut output = sort_and_dedupe(core);
+    for entry in raw.into_iter().rev() {
+        output.insert(0, entry);
+    }
+    if !english.is_empty() {
+        let at = output
+            .iter()
+            .rposition(|entry| full_span_chinese(entry, policy))
+            .map_or(0, |index| index + 1);
+        output.splice(at..at, english);
+    }
+    for entry in emoji {
+        let Some(anchor) = entry.resource_anchor.as_deref() else {
+            continue;
+        };
+        let Some(index) = output.iter().rposition(|candidate| {
+            candidate.stable.text == anchor
+                || (candidate.candidate.kind == CandidateKind::English
+                    && candidate.stable.text.eq_ignore_ascii_case(anchor))
+        }) else {
+            continue;
+        };
+        output.insert(index + 1, entry);
+    }
+    output
+}
+
+fn full_span_chinese(entry: &CandidateEvidence, policy: ResourcePolicy) -> bool {
+    if !entry.coverage.full || !entry.coverage.complete {
+        return false;
+    }
+    if !entry.stable.text.chars().any(format::ai_contract::is_han) {
+        return false;
+    }
+    matches!(policy, ResourcePolicy::ShuangpinFallback) || entry.coverage.exact_reading
 }
 
 fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {

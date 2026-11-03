@@ -15,10 +15,9 @@ use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
 
 use crate::base::Base;
-use crate::candidates::assemble::{
-    assemble_shuangpin_fallback_with_resources, assemble_with_resources,
-};
+use crate::candidates::assemble::{CandidatePolicy, assemble_with_resources_evidence};
 use crate::candidates::completion::completions;
+use crate::candidates::evidence::{ResourcePolicy, sort_and_place_resources};
 use crate::candidates::prefix::{merge, rank, shuangpin_fallback_rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
@@ -615,7 +614,7 @@ impl Engine {
         let mut pool = rank(&scorer, &self.config, keys, self.context());
         pool.extend(completions(&self.lattice, &scorer, &self.config));
         let pool = merge(pool, &lexicon);
-        let candidates = assemble_with_resources(
+        let candidates = assemble_with_resources_evidence(
             &sentences,
             &pool,
             &lexicon,
@@ -624,8 +623,13 @@ impl Engine {
             keys,
             self.config.english_candidates_enabled,
             self.config.emoji_candidates_enabled,
+            CandidatePolicy::Normal,
         );
         let candidates = self.personal_candidates(candidates, &pool, &sentences);
+        let candidates = sort_and_place_resources(candidates, ResourcePolicy::Normal)
+            .into_iter()
+            .map(|entry| entry.candidate)
+            .collect::<Vec<_>>();
         if !candidates.iter().any(|candidate| {
             matches!(
                 candidate.kind,
@@ -658,7 +662,8 @@ impl Engine {
         if fallback.is_empty() {
             return None;
         }
-        let candidates = assemble_shuangpin_fallback_with_resources(
+        let candidates = assemble_with_resources_evidence(
+            &[],
             &fallback,
             lexicon,
             self.base.english.as_ref(),
@@ -666,8 +671,15 @@ impl Engine {
             keys,
             self.config.english_candidates_enabled,
             self.config.emoji_candidates_enabled,
+            CandidatePolicy::ShuangpinFallback,
         );
-        Some(self.personal_candidates(candidates, &fallback, &[]))
+        let candidates = self.personal_candidates(candidates, &fallback, &[]);
+        Some(
+            sort_and_place_resources(candidates, ResourcePolicy::ShuangpinFallback)
+                .into_iter()
+                .map(|entry| entry.candidate)
+                .collect(),
+        )
     }
 
     fn context_word(&self) -> Option<WordId> {

@@ -1,7 +1,10 @@
 //! Verified independent outputs are ephemeral until an explicit span selection.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use engine::learner::{Commit, Learner, PersonalExpression};
 use engine::testkit::{FakeLearner, user_dictionary};
-use engine::{Base, CandidateKind, Engine, EngineConfig, InputScheme, KeyEvent, syllable_id};
+use engine::{
+    Base, CandidateKind, Engine, EngineConfig, InputScheme, KeyEvent, UserLexicon, syllable_id,
+};
 
 fn setup() -> Engine {
     Engine::new(
@@ -40,6 +43,134 @@ fn recalled(e: &Engine, text: &str) -> bool {
         e.resolve(&c.text) == text && matches!(c.kind, CandidateKind::PersonalExpression { .. })
     })
 }
+
+struct ExpressionLearner {
+    expressions: Vec<PersonalExpression>,
+}
+
+impl Learner for ExpressionLearner {
+    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
+        self.expressions.clone()
+    }
+
+    fn user_words(&self) -> Option<&dyn UserLexicon> {
+        None
+    }
+
+    fn user_words_epoch(&self) -> u32 {
+        0
+    }
+
+    fn weight(&self, _text: &str) -> f32 {
+        0.0
+    }
+
+    fn personal_log_prob(&self, _context: &[&str], _word: &str) -> Option<(f32, f32)> {
+        None
+    }
+
+    fn on_commit(&mut self, _commit: &Commit) {}
+
+    fn persist_hint(&self) -> bool {
+        false
+    }
+}
+#[test]
+fn personal_expression_evidence_beats_a_raw_score_only_order() {
+    let mut engine = Engine::new(
+        Base::from_dictionary(user_dictionary(&[
+            ("我", "wo"),
+            ("爱", "ai"),
+            ("我碍", "wo ai"),
+        ])),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(ExpressionLearner {
+        expressions: vec![PersonalExpression {
+            text: "我爱".into(),
+            syllables: vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()],
+            uses: 1,
+            last_tick: 1,
+        }],
+    }));
+    type_keys(&mut engine, "woai");
+    let personal = engine
+        .frame()
+        .candidates
+        .iter()
+        .position(|candidate| {
+            engine.resolve(&candidate.text) == "我爱"
+                && matches!(candidate.kind, CandidateKind::PersonalExpression { .. })
+        })
+        .unwrap();
+    let static_word = engine
+        .frame()
+        .candidates
+        .iter()
+        .position(|candidate| engine.resolve(&candidate.text) == "我碍")
+        .unwrap();
+    assert!(personal < static_word);
+}
+
+#[test]
+fn personal_expression_matching_static_text_is_emitted_once() {
+    let mut engine = Engine::new(
+        Base::from_dictionary(user_dictionary(&[("我爱", "wo ai")])),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(ExpressionLearner {
+        expressions: vec![PersonalExpression {
+            text: "我爱".into(),
+            syllables: vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()],
+            uses: 1,
+            last_tick: 1,
+        }],
+    }));
+    type_keys(&mut engine, "woai");
+    assert_eq!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .filter(|candidate| engine.resolve(&candidate.text) == "我爱")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn equal_personal_evidence_uses_a_deterministic_text_tie() {
+    let mut engine = Engine::new(
+        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("爱", "ai")])),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(ExpressionLearner {
+        expressions: vec![
+            PersonalExpression {
+                text: "我阿".into(),
+                syllables: vec![syllable_id("wo").unwrap(), syllable_id("a").unwrap()],
+                uses: 1,
+                last_tick: 1,
+            },
+            PersonalExpression {
+                text: "我爱".into(),
+                syllables: vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()],
+                uses: 1,
+                last_tick: 1,
+            },
+        ],
+    }));
+    type_keys(&mut engine, "woai");
+    let personal = engine
+        .frame()
+        .candidates
+        .iter()
+        .filter(|candidate| matches!(candidate.kind, CandidateKind::PersonalExpression { .. }))
+        .map(|candidate| engine.resolve(&candidate.text).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(personal, ["我爱", "我阿"]);
+}
+
 #[test]
 fn separate_commits_recall_short_span_without_persisting_join() {
     let mut e = setup();

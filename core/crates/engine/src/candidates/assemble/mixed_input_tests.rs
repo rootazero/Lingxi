@@ -671,6 +671,56 @@ fn exact_identity_survives_earlier_weak_path() {
 }
 
 #[test]
+fn resources_are_placed_after_the_final_core_sort() {
+    let base = user_dictionary(&[("甲", "a a"), ("乙", "a a")]);
+    let core = |text: &str, kind: CandidateKind, tier: SourceTier, generation| {
+        let word_id = base.entries().find(|entry| entry.text == text).unwrap().id;
+        CandidateEvidence::new(
+            Candidate {
+                text: TextRef::Static { word_id },
+                key_span: 3,
+                kind,
+            },
+            CoverageEvidence::new(3, true, true, false, false, true),
+            SourceEvidence::new(kind, tier, tier == SourceTier::User),
+            ScoreEvidence::new(0.0, 0.0, 0.0, 0),
+            StableEvidence::new(Some(word_id), text, generation),
+        )
+    };
+    let entries = vec![
+        core("甲", CandidateKind::Word, SourceTier::Domain, 0),
+        english_evidence(Some(&english_rows(&[("aaa", "Aaa")])), b"aaa", true, true)
+            .pop()
+            .unwrap(),
+        core("乙", CandidateKind::Word, SourceTier::Domain, 1),
+        CandidateEvidence::new(
+            Candidate {
+                text: TextRef::Owned("个人".into()),
+                key_span: 3,
+                kind: CandidateKind::PersonalExpression { token_id: 1 },
+            },
+            CoverageEvidence::new(3, true, true, false, false, true),
+            SourceEvidence::new(
+                CandidateKind::PersonalExpression { token_id: 1 },
+                SourceTier::Personal,
+                true,
+            ),
+            ScoreEvidence::new(0.0, 0.0, 0.0, 1),
+            StableEvidence::new(None, "个人", 1),
+        ),
+    ];
+
+    let output = crate::candidates::evidence::sort_and_place_resources(
+        entries,
+        crate::candidates::evidence::ResourcePolicy::Normal,
+    );
+    let texts = output
+        .iter()
+        .map(|entry| entry.stable.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["个人", "乙", "甲", "aaa"]);
+}
+#[test]
 fn all_exact_words_precede_english_across_page_sizes() {
     let base = user_dictionary(&[
         ("好", "hao"),

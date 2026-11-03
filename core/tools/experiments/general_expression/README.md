@@ -95,3 +95,25 @@ LINGXI_EXPRESSION_PERF=1 LINGXI_EXPRESSION_PERF_OUTPUT=/tmp/expression-performan
 ```
 
 It reports P50/P95/P99, sample counts, process CPU time, process-lifetime peak RSS, maintenance time and explicit missing/rejected L2 counts. Unobserved stages have zero samples; allocator metrics are null when no actual counter is available. Offscreen measurements do not establish live input-method latency. All assertion failures remain visible; the report distinguishes measured timings from incomplete gates.
+
+## Task 4 reported-only real-resource diagnostic
+
+Task 4 adds a separate opt-in diagnostic for the four reported regressions: `yihangbailu`, `wuyanjianjiangdongfulao` → `无颜见江东父老`, `niweiyizaiwohuaili` → `你偎倚在我怀里` in quanpin, and the same target in Xiaohe `niwwyizdwohkli`. It runs three repetitions per scheme and records `proposal`, `decoded`, `proved`, `published`, `effective_first`, `space`, `learned`, and `reloaded`. Missing cells remain missing; fixture proposals are never used in this mode.
+
+The mode requires `LINGXI_EXPRESSION_REAL_RESOURCES=1`, `LINGXI_EXPRESSION_REPORTED_EXAMPLES=1` is not needed, and it is restricted to the reported cases. By default the resource resolver follows the production installed base and enabled domain `.lx` paths. A configured run may provide explicit paths:
+
+```sh
+export LINGXI_EXPRESSION_REAL_RESOURCES=1
+export LINGXI_EXPRESSION_OUTPUT=/tmp/lingxi-task4-real.jsonl
+export LINGXI_EXPRESSION_REAL_BASE_PATH=/absolute/path/to/base.lx
+export LINGXI_EXPRESSION_REAL_DOMAIN_PATHS=/absolute/path/to/domain-a.lx:/absolute/path/to/domain-b.lx
+export CFFIXED_USER_HOME=/absolute/path/to/a-pre-provisioned-isolated-configured-home
+cd apple/macos
+swift test --filter GeneralExpressionQualityTests.testReportedExamplesWithRealResources
+```
+
+`LINGXI_EXPRESSION_REAL_BASE_PATH` and `LINGXI_EXPRESSION_REAL_DOMAIN_PATHS` are optional together: omit both to use the production installed resolver, or set the base and optional colon/newline-separated extension paths explicitly. The `CFFIXED_USER_HOME` value in this example must point to a pre-provisioned isolated home containing the configured test stores needed by the production gate. Provisioning that home is external to this diagnostic; this README does not create it, copy credentials, or expose any credential value. Every selected resource must be a readable regular `.lx` file. Resource metadata records source, full paths, and basenames but never file contents, API keys, request headers, or prompt text. The test loads configuration, provider settings, privacy gates, and URLSession transport through production code. It does not print credentials or log secrets.
+
+This command is intentionally not a live provider command for routine verification. Run it only when an authorized configured provider and isolated home are available; no fixture dictionary is created or passed in real-resource mode. `LINGXI_EXPRESSION_REPORTED_CASE_FILTER` can narrow the four IDs for diagnosis, for example `reported_wuyanjianjiangdongfulao,reported_niweiyizaiwohuaili_xiaohe`.
+
+The diagnostic has explicit limits: it reports actual provider proposal and decode data only after a production request is admitted; the `proved` row is the validated Rust overlay after slot projection; `published` is the visible L1/L2 order; `effective_first` is the first visible candidate; `space` is recorded as `not-pressed-after-explicit-selection` because the harness uses explicit selection to test learning and does not press Space afterward; `learned` and `reloaded` cover persistence and reopen. Three repetitions are independent and reset synthetic learner history, but this is still an offscreen test harness and does not establish live IME latency, provider quality, or broad corpus quality. A blocked gate or incomplete matrix is diagnostic evidence, never a pass.

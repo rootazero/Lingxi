@@ -310,9 +310,9 @@ impl PromotionBudget {
 
 impl Default for PromotionBudget {
     fn default() -> Self {
-        // No production calibration exists in this build, so the default budget is
-        // unreachable by construction: promotion stays off until real outcomes are
-        // recorded.
+        // The legacy short/context-dependent policy has no production calibration yet.
+        // Complete Exact uses the separate context-free branch and does not consult this
+        // default budget.
         Self {
             min_samples: u64::MAX,
             max_wrong_rate: 0.0,
@@ -322,9 +322,9 @@ impl Default for PromotionBudget {
 
 /// 一个 promotion 风险维度的**测量状态**。
 ///
-/// `Unmeasured` 不等价于“没有发现冲突”：当前管线里没有 runner-up 打分、没有用户
-/// 习惯冲突检测、也没有敏感上下文分类器，所以这些维度在真实测量落地之前只能是
-/// `Unmeasured`，而 gate 必须因此**拒绝**（fail-closed），不能当作通过。
+/// `Unmeasured` remains fail-closed for the legacy short/context-dependent policy. The
+/// complete Exact policy only vetoes measured conflicts; it does not manufacture risk
+/// measurements or treat model confidence as semantic proof.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskSignal {
     /// 该维度已真实测量，结论是“无冲突”。

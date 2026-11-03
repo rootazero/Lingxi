@@ -86,6 +86,30 @@ final class GeneralExpressionQualityTests: XCTestCase {
             try values.encode(elapsed_us, forKey: .elapsed_us)
         }
     }
+
+    private struct RealObservation: Encodable {
+        let case_id: String
+        let repetition: Int
+        let scheme: String
+        let raw_input: String
+        let provider: String
+        let model: String
+        let prompt_hash: String
+        let stage: String
+        let candidate_texts: [String]
+        let visible_candidate_texts: [String]
+        let effective_first_candidate: String?
+        let selection_result: String?
+        let space_result: String?
+        let space_limit: String?
+        let reject_reason: String?
+        let resource_base_file: String
+        let resource_extension_files: [String]
+        let elapsed_us: UInt64
+    }
+
+    private static let realStages = ["proposal", "decoded", "proved", "published",
+        "effective_first", "space", "learned", "reloaded"]
     private var root: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../core/tools/experiments/general_expression").standardizedFileURL
@@ -125,23 +149,49 @@ final class GeneralExpressionQualityTests: XCTestCase {
            "accepted_texts":["千里之行始于足下","千里之行"],
            "accepted_readings":{"千里之行始于足下":["qian","li","zhi","xing","shi","yu","zu","xia"],"千里之行":["qian","li","zhi","xing"]}},
           {"id":"reported_wushengdekengyi","raw_input":"wushengdekengyi","scheme":"quanpin","selected_prefix":"","context":[],
-           "accepted_texts":["无声的抗议"],"accepted_readings":{"无声的抗议":["wu","sheng","de","kang","yi"]}}
+           "accepted_texts":["无声的抗议"],"accepted_readings":{"无声的抗议":["wu","sheng","de","kang","yi"]}},
+          {"id":"reported_wuyanjianjiangdongfulao","raw_input":"wuyanjianjiangdongfulao","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["无颜见江东父老"],"accepted_readings":{"无颜见江东父老":["wu","yan","jian","jiang","dong","fu","lao"]}},
+          {"id":"reported_niweiyizaiwohuaili","raw_input":"niweiyizaiwohuaili","scheme":"quanpin","selected_prefix":"","context":[],
+           "accepted_texts":["你偎倚在我怀里"],"accepted_readings":{"你偎倚在我怀里":["ni","wei","yi","zai","wo","huai","li"]}},
+          {"id":"reported_niweiyizaiwohuaili_xiaohe","raw_input":"niwwyizdwohkli","scheme":"shuangpin_xiaohe","selected_prefix":"","context":[],
+           "accepted_texts":["你偎倚在我怀里"],"accepted_readings":{"你偎倚在我怀里":["ni","wei","yi","zai","wo","huai","li"]}}
         ]
         """.utf8))
     }
 
+    private func filteredReportedExamples() throws -> [Case] {
+        let samples = try reportedExamples()
+        guard let raw = ProcessInfo.processInfo.environment["LINGXI_EXPRESSION_REPORTED_CASE_FILTER"], !raw.isEmpty else {
+            return samples
+        }
+        let requested = raw.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" })
+            .map(String.init)
+        let byID = Dictionary(uniqueKeysWithValues: samples.map { ($0.id, $0) })
+        let unknown = requested.filter { byID[$0] == nil }
+        guard unknown.isEmpty else {
+            throw NSError(domain: "GeneralExpressionQuality", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "unknown-reported-case-filter"])
+        }
+        return requested.compactMap { byID[$0] }
+    }
+
+    private func testReportedCaseIDs() throws -> [String] {
+        try filteredReportedExamples().map(\.id)
+    }
+
     func testReportedExamplesFixturesStaySeparateFromAcceptance() throws {
         let samples = try reportedExamples()
-        XCTAssertEqual(samples.count, 8)
+        XCTAssertEqual(samples.count, 11)
         XCTAssertEqual(samples.map(\.raw_input), ["dageyang", "wanguiwannaoguinao", "yihangbailu", "chuandaoqiaotou",
-            "tiancangcangye", "fengchuicaodi", "qianlizhixing", "wushengdekengyi"])
+            "tiancangcangye", "fengchuicaodi", "qianlizhixing", "wushengdekengyi",
+            "wuyanjianjiangdongfulao", "niweiyizaiwohuaili", "niwwyizdwohkli"])
         XCTAssertEqual(samples.map { $0.accepted_readings[$0.accepted_texts[0]]?.joined(separator: " ") },
             ["da ge yang", "wan gui wan nao gui nao", "yi hang bai lu shang qing tian",
              "chuan dao qiao tou zi ran zhi", "tian cang cang ye mang mang",
-             "feng chui cao di xian niu yang", "qian li zhi xing shi yu zu xia", "wu sheng de kang yi"])
-        // The correction probe types `keng` for `kang`; the synthetic prefix fixture cannot
-        // scaffold that mismatch, so only it is exempt from the closed-dictionary self-check.
-        XCTAssertEqual(samples.filter { !supportsSyntheticTyping($0) }.map(\.id), ["reported_wushengdekengyi"])
+             "feng chui cao di xian niu yang", "qian li zhi xing shi yu zu xia", "wu sheng de kang yi",
+             "wu yan jian jiang dong fu lao", "ni wei yi zai wo huai li", "ni wei yi zai wo huai li"])
+        XCTAssertEqual(samples.map(\.scheme), ["quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "shuangpin_xiaohe"])
         XCTAssertTrue(samples.allSatisfy { $0.context.isEmpty && $0.selected_prefix.isEmpty && $0.forbidden_behavior == nil })
         let frozen = try cases()
         XCTAssertEqual(frozen.count, 226)
@@ -156,10 +206,10 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let missing = try XCTUnwrap(JSONSerialization.jsonObject(
             with: Data(contentsOf: output.appendingPathExtension("missing-cells.json"))) as? [String: Any])
         XCTAssertEqual(missing["output_scope"] as? String, "user-reported-regressions-only")
-        XCTAssertEqual(missing["expected_cells"] as? Int, 144)
+        XCTAssertEqual(missing["expected_cells"] as? Int, 198)
         XCTAssertEqual(missing["observed_cells"] as? Int, 1)
         let cells = try XCTUnwrap(missing["missing_cells"] as? [[String: Any]])
-        XCTAssertEqual(cells.count, 143)
+        XCTAssertEqual(cells.count, 197)
         XCTAssertFalse(cells.contains { $0["case_id"] as? String == samples[0].id &&
             $0["repetition"] as? Int == 1 && $0["stage"] as? String == "proposal" })
         for sample in samples where supportsSyntheticTyping(sample) {
@@ -180,6 +230,8 @@ final class GeneralExpressionQualityTests: XCTestCase {
             }
             XCTAssertFalse(try XCTUnwrap(frame).candidates.isEmpty)
         }
+        XCTAssertEqual(samples.filter { !supportsSyntheticTyping($0) }.map(\.id), ["reported_wushengdekengyi", "reported_niweiyizaiwohuaili_xiaohe"])
+        XCTAssertEqual(try testReportedCaseIDs(), samples.map(\.id))
     }
 
     private struct DecoderDiagnostic: Encodable {
@@ -235,7 +287,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
     }
 
     func testDevelopmentDiagnosticsExcludeProviderErrorsAndUnrelatedFields() throws {
-        XCTAssertEqual(try developmentCases().count, 80)
+        XCTAssertEqual(try developmentCases().count, 90)
         let response = try JSONSerialization.data(withJSONObject: [
             "headers": ["Authorization": "synthetic-secret"],
             "error": ["message": "synthetic-private-provider-error"],
@@ -477,11 +529,52 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try await configuredProvider(developmentOnly: false, reportedOnly: true)
     }
 
-    private func configuredProvider(developmentOnly: Bool, reportedOnly: Bool = false) async throws {
+    func testReportedExamplesWithRealResources() async throws {
+        guard ProcessInfo.processInfo.environment["LINGXI_EXPRESSION_REAL_RESOURCES"] == "1" else {
+            throw XCTSkip("Explicit reported-only real-resource mode; no live provider by default")
+        }
+        try await configuredProvider(developmentOnly: false, reportedOnly: true, realResources: true)
+    }
+
+    func testRealResourceSelectionRequiresReadableLXFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("real-resource-selection-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = directory.appendingPathComponent("base.lx")
+        try Data("synthetic resource marker\n".utf8).write(to: base)
+        let resources = try GeneralExpressionRealResources.load(environment: [
+            "LINGXI_EXPRESSION_REAL_BASE_PATH": base.path,
+            "LINGXI_EXPRESSION_REAL_DOMAIN_PATHS": ""
+        ])
+        XCTAssertEqual(resources.basePath, base.path)
+        XCTAssertTrue(resources.extensionPaths.isEmpty)
+        XCTAssertEqual(resources.source, "explicit-environment")
+        XCTAssertFalse(resources.safeMetadata.keys.contains("api_key"))
+        XCTAssertThrowsError(try GeneralExpressionRealResources.load(environment: [
+            "LINGXI_EXPRESSION_REAL_BASE_PATH": directory.appendingPathComponent("missing.lx").path
+        ]))
+        XCTAssertThrowsError(try GeneralExpressionRealResources.load(environment: [
+            "LINGXI_EXPRESSION_REAL_BASE_PATH": directory.appendingPathComponent("base.tsv").path
+        ]))
+    }
+
+    private func configuredProvider(developmentOnly: Bool, reportedOnly: Bool = false,
+                                   realResources: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CFFIXED_USER_HOME"]?.hasPrefix("/tmp/lingxi-task9/") == true else {
             XCTFail("Configured evaluation requires an isolated synthetic home")
             return
+        }
+        let real = realResources ? try GeneralExpressionRealResources.load(environment: env) : nil
+        if realResources {
+            guard reportedOnly else {
+                XCTFail("Real resources are restricted to reported-only probes")
+                return
+            }
+            guard env["LINGXI_EXPRESSION_REAL_RESOURCES"] == "1" else {
+                XCTFail("Real resources require explicit opt-in")
+                return
+            }
         }
         // These are the production loaders. Do not print configuration, credentials or history.
         let configuration = try LingxiConfigurationStore.shared.load()
@@ -504,7 +597,13 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 "expected_cells": expected, "observed_cells": 0]
             if reportedOnly {
                 blocked["output_scope"] = "user-reported-regressions-only"
-                try writeReportedMissingCells(observations: [], output: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
+                if realResources {
+                    blocked["real_resource_mode"] = true
+                    blocked["resource_paths"] = real?.safeMetadata ?? [:]
+                    try writeRealReportedMissingCells(observations: [], output: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])), resources: try XCTUnwrap(real))
+                } else {
+                    try writeReportedMissingCells(observations: [], output: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
+                }
             }
             let data = try JSONSerialization.data(withJSONObject: blocked, options: [.sortedKeys])
             try data.write(to: URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"])))
@@ -513,8 +612,12 @@ final class GeneralExpressionQualityTests: XCTestCase {
         }
         let sidecar = developmentOnly
             ? URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_DEV_SIDECAR"])) : nil
-        try await replay(live: saved, settings: settings, consent: store.loadConsent(),
-            developmentSidecar: sidecar, reportedOnly: reportedOnly)
+        if realResources {
+            try await replayRealReported(live: saved, settings: settings, consent: store.loadConsent(), resources: try XCTUnwrap(real))
+        } else {
+            try await replay(live: saved, settings: settings, consent: store.loadConsent(),
+                developmentSidecar: sidecar, reportedOnly: reportedOnly)
+        }
     }
 
     private func expectedCells(reportedOnly: Bool, developmentOnly: Bool) throws -> Int {
@@ -539,6 +642,153 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: ["output_scope": "user-reported-regressions-only",
             "expected_cells": samples.count * 3 * stages.count, "observed_cells": observations.count, "missing_cells": missing], options: [.sortedKeys])
             .write(to: output.appendingPathExtension("missing-cells.json"), options: .atomic)
+    }
+
+    private func writeRealReportedMissingCells(observations: [RealObservation], output: URL,
+                                               resources: GeneralExpressionRealResources) throws {
+        let samples = try filteredReportedExamples()
+        let missing = samples.flatMap { sample in
+            (1...3).flatMap { repetition in
+                Self.realStages.filter { stage in
+                    !observations.contains { $0.case_id == sample.id && $0.repetition == repetition && $0.stage == stage }
+                }.map { stage in
+                    ["case_id": sample.id, "repetition": repetition, "scheme": sample.scheme,
+                     "stage": stage] as [String: Any]
+                }
+            }
+        }
+        var result: [String: Any] = ["output_scope": "user-reported-regressions-only",
+            "real_resource_mode": true, "expected_cells": samples.count * 3 * Self.realStages.count,
+            "observed_cells": observations.count, "missing_cells": missing]
+        result["resource_paths"] = resources.safeMetadata
+        try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+            .write(to: output.appendingPathExtension("missing-cells.json"), options: .atomic)
+    }
+
+    private func replayRealReported(live: CloudAISettings, settings: L2Settings, consent: L2Consent?,
+                                    resources: GeneralExpressionRealResources) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let testHome = env["CFFIXED_USER_HOME"], testHome.hasPrefix("/tmp/lingxi-task9/") else {
+            XCTFail("Real-resource evaluation requires an isolated synthetic home")
+            return
+        }
+        let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_EXPRESSION_OUTPUT"]))
+        let samples = try filteredReportedExamples()
+        var observations: [RealObservation] = []
+        var unavailable: [String] = []
+        let source = try String(contentsOf: root.appendingPathComponent("../../../../apple/macos/Sources/CloudAI/CloudCodec.swift").standardizedFileURL, encoding: .utf8)
+        let prompt = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        let metadata: [String: Any] = ["status": "configured-real-resource-diagnostic",
+            "provider": "configured-cloud", "model": live.model, "provider_host": URL(string: live.endpoint)?.host ?? "",
+            "prompt_hash": prompt, "prompt_hash_scope": "complete production CloudCodec.swift source",
+            "response_speed": live.responseSpeed.rawValue, "temperature": 0.3,
+            "tail_slots": settings.l2ReplacementSlots, "repetitions": [1, 2, 3],
+            "expected_cells": samples.count * 3 * Self.realStages.count,
+            "synthetic_fixture_proposals": false, "output_scope": "user-reported-regressions-only",
+            "resource_paths": resources.safeMetadata,
+            "privacy_transport": "production configuration/privacy gate and URLSession transport",
+            "space_result_limit": "Space is intentionally not pressed after explicit selection is used for learning verification"]
+        try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
+            .write(to: output.appendingPathExtension("metadata.json"), options: .atomic)
+        try writeRealReportedMissingCells(observations: [], output: output, resources: resources)
+
+        for repetition in 1...3 {
+            for sample in samples {
+                let start = DispatchTime.now().uptimeNanoseconds
+                do {
+                    try resetSyntheticHistory()
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("expression-real-replay-\(UUID().uuidString)")
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: dir) }
+                    ExpressionResponseRecorder.reset()
+                    defer { ExpressionResponseRecorder.release() }
+                    let scheme = sample.scheme == "shuangpin_xiaohe" ? HostConfig.schemeXiaohe : HostConfig.schemeQuanpin
+                    let h = try CloudL2HostHarness(test: self, settings: settings, consent: consent,
+                        secure: SecureInputState.isSecure(), behavior: .hang, seed: false, liveSettings: live,
+                        dictionaryPath: resources.basePath, sessionConfiguration: ExpressionResponseRecorder.configuration())
+                    defer { h.coordinator.deactivate(); h.panel.hide() }
+                    // Replace the harness' sample dictionary before any user input. The
+                    // reload uses the same enabled base/extensions as production.
+                    _ = try h.host.reloadDictionaries(resources.hostConfig(learnDir: h.learningDirectory.path, scheme: scheme))
+                    h.activate()
+                    h.type(sample.raw_input)
+                    h.wake()
+                    await h.settle(timeout: 6000) { ExpressionResponseRecorder.observation.completed }
+                    let request = h.bridge.batches.flatMap(\.effects).compactMap { effect -> AIL2Request? in
+                        if case let .l2Request(_, _, _, payload) = effect { return payload }
+                        return nil
+                    }.last
+                    guard let request else {
+                        unavailable.append("\(sample.id):\(repetition):no-production-request")
+                        continue
+                    }
+                    guard let response = ExpressionResponseRecorder.observation.response else {
+                        unavailable.append("\(sample.id):\(repetition):provider-response-not-observed")
+                        continue
+                    }
+                    let decode = try? CloudL2Codec.decodeL2(response, request: request)
+                    let envelope = try? JSONSerialization.jsonObject(with: response) as? [String: Any]
+                    let message = ((envelope?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])
+                    let raw = (message?["content"] as? String).flatMap { $0.data(using: .utf8) }
+                        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    let proposals = (raw?["words"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
+                    let decoded = decode?.words.map(\.text) ?? []
+                    let proved = h.coordinator.l2Overlay?.candidates.map(\.text) ?? []
+                    let l1 = h.panel.currentFrame?.candidates.map(\.text) ?? []
+                    let published = h.panel.l2Supplements.map(\.text)
+                    let visible = (l1 + published).reduce(into: [String]()) { result, text in
+                        if !result.contains(text) { result.append(text) }
+                    }
+                    let effectiveFirst = h.panel.currentFrame?.candidates.first?.text ?? visible.first
+                    let baseElapsed = (DispatchTime.now().uptimeNanoseconds - start) / 1000
+                    let selected = sample.accepted_texts.first(where: { selectL2Candidate($0, from: h) })
+                    let selectionResult = selected.flatMap { _ in h.client.insertions.last }
+                    let learningKeys = sample.scheme == "shuangpin_xiaohe"
+                        ? sample.raw_input : (sample.accepted_readings[sample.accepted_texts[0]]?.joined() ?? sample.raw_input)
+                    h.type(String(UnicodeScalar(27)!) + learningKeys)
+                    let learned = selected == nil ? [] : h.panel.currentFrame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? []
+                    try h.host.persist()
+                    let reopened = try RustFFIBackend(config: resources.hostConfig(learnDir: h.learningDirectory.path, scheme: scheme),
+                        englishPath: dir.appendingPathComponent("none-en").path, emojiPath: dir.appendingPathComponent("none-emoji").path)
+                    defer { reopened.destroy() }
+                    let frame = try learningKeys.utf8.reduce(nil as FrameSnapshot?) { _, byte in
+                        try reopened.process(.char(byte, nowMs: 1))
+                    }
+                    let reloaded = selected == nil ? [] : frame?.candidates.filter { $0.kind.rawValue == 6 }.map(\.text) ?? []
+                    let rows: [(String, [String])] = [("proposal", proposals), ("decoded", decoded),
+                        ("proved", proved), ("published", published), ("effective_first", effectiveFirst.map { [$0] } ?? []),
+                        ("space", []) , ("learned", learned), ("reloaded", reloaded)]
+                    for (stage, texts) in rows {
+                        let reason: String? = texts.isEmpty ? (stage == "space"
+                            ? "space-not-pressed-after-explicit-selection"
+                            : "stage-produced-no-candidate") : nil
+                        observations.append(RealObservation(case_id: sample.id, repetition: repetition,
+                            scheme: sample.scheme, raw_input: sample.raw_input, provider: "configured-cloud", model: live.model,
+                            prompt_hash: prompt, stage: stage, candidate_texts: texts,
+                            visible_candidate_texts: stage == "published" ? visible : [],
+                            effective_first_candidate: stage == "effective_first" ? effectiveFirst : nil,
+                            selection_result: stage == "learned" ? selectionResult : nil,
+                            space_result: stage == "space" ? "not-pressed-after-explicit-selection" : nil, space_limit: stage == "space" ? "not-pressed-after-explicit-selection" : nil,
+                            reject_reason: reason, resource_base_file: URL(fileURLWithPath: resources.basePath).lastPathComponent,
+                            resource_extension_files: resources.extensionPaths.map { URL(fileURLWithPath: $0).lastPathComponent },
+                            elapsed_us: baseElapsed))
+                    }
+                } catch {
+                    unavailable.append("\(sample.id):\(repetition):runner-error")
+                }
+                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                try observations.map { String(decoding: try encoder.encode($0), as: UTF8.self) }
+                    .joined(separator: "\n").appending("\n").write(to: output, atomically: true, encoding: .utf8)
+                try writeRealReportedMissingCells(observations: observations, output: output, resources: resources)
+                try unavailable.joined(separator: "\n").write(to: output.appendingPathExtension("missing"), atomically: true, encoding: .utf8)
+            }
+        }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        try observations.map { String(decoding: try encoder.encode($0), as: UTF8.self) }
+            .joined(separator: "\n").appending("\n").write(to: output, atomically: true, encoding: .utf8)
+        try writeRealReportedMissingCells(observations: observations, output: output, resources: resources)
+        try unavailable.joined(separator: "\n").write(to: output.appendingPathExtension("missing"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(unavailable.isEmpty, "Incomplete real-resource replay: \(unavailable.count) case/repetition setups; see .missing")
     }
 
     private func replay(live: CloudAISettings?, settings: L2Settings, consent: L2Consent?,

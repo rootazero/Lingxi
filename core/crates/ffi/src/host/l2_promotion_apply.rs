@@ -21,7 +21,9 @@ use ai::PromotionRejection;
 use ai::l2_contract::L2RequestStamp;
 
 impl LxHostInner {
-    /// 本机是否配置了 promotion 校准（profile 存在才可能产生 grant）。
+    /// Whether the legacy calibrated policy is configured. Complete Exact promotion has
+    /// its own local policy; callers must use pending/projection IDs and `canApply` for
+    /// actual readiness rather than this cosmetic flag.
     pub(crate) fn promotion_gate_configured(&self) -> bool {
         self.promotion_calibration.is_some()
     }

@@ -229,14 +229,14 @@ impl LxHostInner {
         Ok(())
     }
 
-    /// Inject a calibrated promotion risk profile (model version, category, raw
-    /// outcome totals) and its error budget. Without this the default budget is
-    /// unreachable, so promotions stay off.
+    /// Inject a calibrated promotion risk profile for the legacy short/context-dependent
+    /// policy. Complete Exact promotion uses its separate local full-span policy and does
+    /// not require this profile.
     /// 测试专用：在已注入 calibration 的前提下，显式构造「三个风险维度都已真实
     /// 测量且结论无冲突」的证据。
     ///
     /// 生产代码**没有任何**路径调用它（`cfg(test)`），所以生产恒为 `Unmeasured`
-    /// = 拒绝；也不存在公开 ABI 能把风险维度放开。
+    /// = 拒绝旧 promotion；也不存在公开 ABI 能把风险维度放开。
     #[cfg(test)]
     pub(crate) fn set_promotion_risk_measured(&mut self) {
         self.promotion_risk_runner_up = ai::RiskSignal::MeasuredClear;

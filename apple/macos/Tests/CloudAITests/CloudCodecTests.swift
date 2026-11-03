@@ -143,60 +143,37 @@ import Testing
         return try #require(system["content"] as? String)
     }
 
-    @Test func l2PromptAllowsLocallyProvedCorrectionsAndBoundedContinuation() throws {
-        let context = AIL2ContextRecord(segments: [.init(segment_id: 1, text: "三国是一本")])
+    @Test func l2PromptDescribesWholeInputRecognitionAndPreference() throws {
+        let context = AIL2ContextRecord(segments: [.init(segment_id: 1, text: "已提交上下文")])
         let body = try CloudL2Codec.encodeL2(Self.request(normalizedPinyin: "zhang hui ti", context: context), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
-        #expect(prompt.contains("书名、古籍名、人名、地名"))
-        #expect(prompt.contains("Edit distance must be 1-3 syllables."))
-        #expect(prompt.contains("All readings remain subject to local proof."))
-        #expect(prompt.contains("The client validates locally and ranks candidates"))
-        #expect(prompt.contains("allowed only when `timing_eligible` is true"))
-        #expect(prompt.contains("When `timing_eligible` is false, do not emit bounded continuations"))
-        #expect(prompt.contains("ordinary exact/correction words remain available"))
-        #expect(prompt.contains("bounded lexical continuation, not a sentence_candidate"))
-        #expect(prompt.contains("only preceding text already committed by Lingxi"))
-        #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one complete-expression recognition query."))
-        #expect(prompt.contains("Reject arbitrary concatenations of unrelated words"))
-        #expect(prompt.contains("Apply the same full-input coverage and reading requirements at every length."))
-        #expect(prompt.contains("do not mechanically segment it into locally plausible words and concatenate them."))
+        #expect(prompt.contains("recognize the complete `normalized_pinyin` as one user input"))
+        #expect(prompt.contains("original L1 first candidate (`l1_preview[0]`)"))
+        #expect(prompt.contains("at most one `expression_completion` among at most four total words"))
+        #expect(prompt.contains("All word text, pinyin coverage, counts, byte limits"))
+        #expect(prompt.contains("Rust is authoritative"))
+        #expect(prompt.contains("This remains subject to `timing_eligible`"))
+        #expect(prompt.contains("For a shorter input, or whenever a quote is supplied"))
+        #expect(prompt.contains("only preceding text already committed by Lingxi") == false)
+        #expect(!prompt.contains("zhishi"))
         let raw = try JSONSerialization.jsonObject(with: body)
         let outer = try #require(raw as? [String: Any])
         let user = try #require((outer["messages"] as? [[String: Any]])?.first { ($0["role"] as? String) == "user" })
         let userContent = try #require(user["content"] as? String)
         let userJSON = try #require(JSONSerialization.jsonObject(with: Data(userContent.utf8)) as? [String: Any])
         #expect(userJSON["timing_eligible"] as? Bool == false)
-        #expect(!prompt.contains("zhishi"))
     }
-    @Test func l2PromptV33AddsExpressionCompletionWithoutConcreteAnswers() throws {
+
+    @Test func l2PromptKeepsFixedCompletionGenericAndAnswerFree() throws {
         let body = try CloudL2Codec.encodeL2(
             Self.request(normalizedPinyin: "chuang qian ming yue"), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
-        #expect(prompt.contains("v3.4 (Exact + Correction + Bounded Continuation + Expression Completion)"))
-        // v3.4：补全是显式的判定步骤，并由宿主计算的 expression_completion_eligible 驱动。
-        #expect(prompt.contains("**DECISION PROCEDURE**"))
-        #expect(prompt.contains("2. COMPLETION CHECK: if `expression_completion_eligible` is true"))
-        #expect(prompt.contains("Use only when `expression_completion_eligible` is true"))
-        // 全局禁令必须明确排除 expression_completion。
-        #expect(prompt.contains("an expression_completion covers the whole input and then continues it"))
-        #expect(prompt.contains("completing a recognized well-known fixed expression is not open-ended generation"))
-        #expect(prompt.contains("uncertainty about other candidates never removes an expression_completion"))
-        #expect(prompt.contains("**EXPRESSION COMPLETION** (`type: \"expression_completion\"`)"))
-        #expect(prompt.contains("at least 4 syllables"))
-        #expect(prompt.contains("exempt from `timing_eligible`"))
-        #expect(prompt.contains("never into the following line"))
-        #expect(prompt.contains("except expression_completion, which may use up to 64 Han characters"))
-        #expect(prompt.contains("expression_completion is the only other exception"))
-        // I1：timing_eligible=false 只限制 bounded continuation，不得连带屏蔽补全。
-        #expect(prompt.contains("return exact/correction words and expression_completion only"))
-        // I2：输入本身是完整表达时仍作为 exact 返回，补全只是附加项。
-        #expect(prompt.contains("an expression_completion is additional, never a replacement"))
-        // M1：措辞不得鼓励在普通输入上补全，且“不确定”指省略补全条目。
-        #expect(prompt.contains("Only when the input is unambiguously the opening of"))
-        #expect(prompt.contains("omit the expression_completion entry when unsure"))
-        #expect(prompt.contains("keeps the characters for the typed syllables unchanged"))
-        // 只给结构示意，不泄露具体答案。
-        #expect(prompt.contains("complete expression"))
+        #expect(prompt.contains("expression_completion_eligible"))
+        #expect(prompt.contains("recognizable fixed expression"))
+        #expect(prompt.contains("one poem line"))
+        #expect(prompt.contains("independent of `timing_eligible`"))
+        #expect(prompt.contains("preserve every typed character"))
+        #expect(prompt.contains("If unsure, omit it"))
         #expect(!prompt.contains("千里之行"))
         #expect(!prompt.contains("床前明月"))
         #expect(!prompt.contains("船到桥头"))
@@ -225,6 +202,51 @@ import Testing
         // 已选前缀的音节不计入资格。
         #expect(try eligible("ming yue", selectedPrefix: "床前") == false)
     }
+
+    @Test func acceptsContextFreeCompleteExactPromotionWithoutQuote() throws {
+        let content = #"{"schema_version":1,"words":[{"text":"无能鼠辈","pinyin":"wu neng shu bei","type":"exact"}],"decision":{"action":"promote","target":"无能鼠辈","pinyin":"wu neng shu bei","context_quote":"","model_confidence":0.9}}"#
+        let decoded = try CloudL2Codec.decodeL2(
+            Self.response(content), request: Self.request(normalizedPinyin: "wu neng shu bei"))
+        let decision = try #require(decoded.decision)
+        #expect(decision.action == .promote)
+        #expect(decision.target == "无能鼠辈")
+        #expect(decision.contextQuote.isEmpty)
+    }
+
+    @Test func refusesShortContextFreePromotionButKeepsWords() throws {
+        let content = #"{"schema_version":1,"words":[{"text":"你好","pinyin":"ni hao","type":"exact"}],"decision":{"action":"promote","target":"你好","pinyin":"ni hao","context_quote":"","model_confidence":0.9}}"#
+        let decoded = try CloudL2Codec.decodeL2(
+            Self.response(content), request: Self.request(normalizedPinyin: "ni hao"))
+        #expect(decoded.words.map(\.text) == ["你好"])
+        #expect(decoded.decision == nil)
+    }
+
+    @Test(arguments: [nil, "null", #"{"action":"promote"}"#] as [String?])
+    func isolatesMalformedOrMissingDecisionWithoutDroppingWords(_ decision: String?) throws {
+        let suffix = decision.map { ",\"decision\":" + $0 } ?? ""
+        let content = #"{"schema_version":1,"words":[{"text":"你好","pinyin":"ni hao"}]"# + suffix + "}"
+        let decoded = try CloudL2Codec.decodeL2(
+            Self.response(content), request: Self.request(normalizedPinyin: "ni hao"))
+        #expect(decoded.words.map(\.text) == ["你好"])
+        #expect(decoded.decision == nil)
+    }
+
+    @Test func duplicateDecisionRemainsAResponseBoundaryError() throws {
+        let content = #"{"schema_version":1,"words":[{"text":"你好","pinyin":"ni hao"}],"decision":{},"decision":{}}"#
+        #expect(throws: CloudL2CodecError.self) {
+            try CloudL2Codec.decodeL2(Self.response(content), request: Self.request(normalizedPinyin: "ni hao"))
+        }
+    }
+
+    @Test func suppliedPromotionQuoteStillRequiresExactContextMatch() throws {
+        let content = #"{"schema_version":1,"words":[{"text":"你好","pinyin":"ni hao"}],"decision":{"action":"promote","target":"你好","pinyin":"ni hao","context_quote":"未提交文本","model_confidence":0.9}}"#
+        let context = AIL2ContextRecord(segments: [.init(segment_id: 1, text: "已提交上下文")])
+        let decoded = try CloudL2Codec.decodeL2(
+            Self.response(content), request: Self.request(normalizedPinyin: "ni hao", context: context))
+        #expect(decoded.decision == nil)
+        #expect(decoded.words.map(\.text) == ["你好"])
+    }
+
 
     @Test func acceptsExpressionCompletionWithoutTimingEligibility() throws {
         let body = try Self.response(#"{"schema_version":1,"words":[{"text":"床前明月光","pinyin":"chuang qian ming yue guang","type":"expression_completion","confidence":0.9}]}"#)

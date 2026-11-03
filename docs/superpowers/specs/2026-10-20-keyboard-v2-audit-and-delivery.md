@@ -98,7 +98,7 @@ Space / 数字 / 鼠标 / AX 提交全部经 signed projection domain；promoted
 
 ## 8. 未实现 / 未验证（不得计为完成）
 
-1. **风险测量与真实校准都未完成，不是“只等外部数据”**：生产路径的风险信号是 `RiskSignal::Unmeasured`，另有 `promotion_calibration = None`、`CalibrationNone`、strict budget ⇒ 生产默认 promotion **OFF**。执行链（readiness → apply → snapshot → select）已实现并链接 ABI，**但风险测量本身与真实校准都没有做完**，所以现在既没有开、也不敢开；不得读成“采集已就绪，只等样本”。
+1. **风险测量与真实校准仍未完成，但完整 Exact 已有独立的本地策略路径**：短词 / 上下文依赖 promotion 仍要求 `RiskSignal::Unmeasured` 不得放行、`promotion_calibration = None` / `CalibrationNone` 与 strict budget 会使该旧策略保持 **OFF**。完整输入（≥4 个已输入音节）若已通过 Rust Exact 全跨度与读音校验，则走新的无上下文 promotion 分支，不依赖校准占位数据；它仍受 request stamp、导航/时间、敏感输入和冲突信号门禁约束。本文旧审计只描述短词风险校准，不得把“calibration None”解读成所有 promotion 都关闭。
 2. **L3**：真实 AppKit 富文本替换、跨 App 原生 undo 未验。
 3. **其他双拼键位**：国标 GB/T 34947-2017《信息技术 汉语拼音双拼和三拼输入通用要求》目前仅由次级来源确认标准名称，**权威完整键位表尚未核实**；首道 / 小浪的来源与版本未核实。一律按“尚未验证 / 未纳入”处理，不做猜测映射，也不列为 non-goal。
 4. 真实 App / 多屏 / 高 DPI / 键盘布局 / Fn·Globe / 各类宿主文本框 / undo / 富文本 / Unicode App 矩阵未验。
@@ -160,7 +160,7 @@ Space / 数字 / 鼠标 / AX 提交全部经 signed projection domain；promoted
 
 ## 12. 后续
 
-1. 采集真实校准数据 → 才能谈打开生产 promotion；在此之前保持 OFF，并保留收益 / 误置换度量。
+1. 采集真实校准数据 → 才能谈打开短词 / 上下文依赖的 legacy promotion；完整 Exact 的无上下文路径不以校准占位数据作为前置，但仍保留收益、冲突和误置换度量。
 2. 国标键位表权威来源核实后建表；首道 / 小浪版本核实。
 3. L3 在真实合作宿主中验整句替换 + 原生 undo。
 4. L4 记忆持久化已实现，剩下的是**真实 IMK 环境验收**：焦点切换、撤销、记忆与草稿的交互。

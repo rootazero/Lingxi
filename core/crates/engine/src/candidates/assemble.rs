@@ -1,34 +1,21 @@
-//! 候选装配：过滤混合占位路径，在去重前保留完整中文词条证据。
-//! 英语精确命中或补全按「完整中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
-use std::collections::HashMap;
+//! 候选装配：各来源在既有搜索预算内入池，再按统一证据排序和去重。
+//! 英语与 emoji 保留资源插入策略；分页由 Engine 做。
+use crate::candidates::evidence::{
+    CandidateEvidence, CoverageEvidence, ScoreEvidence, SourceEvidence, SourceTier, StableEvidence,
+    sort_and_dedupe,
+};
 
 use crate::candidates::prefix::Ranked;
-use crate::candidates::sentence::{Part, Sentence};
+use crate::candidates::sentence::{Sentence, sentence_source};
 use crate::emoji::EmojiIndex;
 use crate::english::{EnglishEntry, EnglishFrequency, EnglishIndex};
-use crate::lexicon::Lexicon;
+use crate::lexicon::{Lexicon, is_domain, is_user};
 use crate::types::{Candidate, CandidateKind, TextRef};
 
 #[derive(Clone, Copy)]
 enum CandidatePolicy {
     Normal,
     ShuangpinFallback,
-}
-
-struct CandidateSource<'a> {
-    text: &'a str,
-    candidate: Candidate,
-    exact_word: bool,
-    full_span_chinese: bool,
-}
-
-struct CandidatePool<'a> {
-    entries: Vec<CandidateSource<'a>>,
-}
-
-struct OrderedCandidates {
-    priority: Vec<Candidate>,
-    other: Vec<Candidate>,
 }
 
 pub const ENGLISH_SOURCE_PENALTY: f32 = -3.0;
@@ -101,95 +88,97 @@ fn assemble_with_resources_policy(
     emoji_candidates_enabled: bool,
     policy: CandidatePolicy,
 ) -> Vec<Candidate> {
-    let pool = assemble_sources(sentences, ranked, lexicon, raw_keys.len());
-    let exact = english_candidates_enabled
-        .then(|| exact_english(english, raw_keys))
-        .flatten();
-    let completions = if english_candidates_enabled && exact.is_none() {
+    let input = std::str::from_utf8(raw_keys).unwrap_or("");
+    let limit = sentences.len().saturating_add(ranked.len());
+    let mut entries = match policy {
+        CandidatePolicy::Normal => {
+            assemble_evidence_with_resources(input, sentences, ranked, lexicon, limit)
+        }
+        CandidatePolicy::ShuangpinFallback => assemble_shuangpin_fallback_evidence_with_resources(
+            input, sentences, ranked, lexicon, limit,
+        ),
+    };
+    let english_entries = english_evidence(english, raw_keys, english_candidates_enabled)
+        .into_iter()
+        .filter(|entry| {
+            !entries
+                .iter()
+                .any(|source| exact_chinese_word(source) && source.stable.text == entry.stable.text)
+        })
+        .collect();
+    insert_english(&mut entries, english_entries, policy);
+    ensure_full_span_raw(&mut entries, raw_keys);
+    if emoji_candidates_enabled {
+        insert_emoji(&mut entries, emoji, raw_keys.len());
+    }
+    entries.into_iter().map(|entry| entry.candidate).collect()
+}
+
+fn english_evidence(
+    english: Option<&EnglishIndex>,
+    raw_keys: &[u8],
+    enabled: bool,
+) -> Vec<CandidateEvidence> {
+    if !enabled {
+        return Vec::new();
+    }
+    let exact = exact_english(english, raw_keys);
+    let completions = if exact.is_none() {
         prefix_english(english, raw_keys)
     } else {
         Vec::new()
     };
-    let exact_texts = pool
-        .entries
-        .iter()
-        .filter(|source| source.exact_word)
-        .map(|source| source.text)
-        .collect::<Vec<_>>();
-    let mut english_texts = Vec::new();
-    let mut english_candidates = Vec::new();
-    for entry in exact.into_iter().chain(completions) {
-        if !exact_texts.contains(&entry.key) && !english_texts.contains(&entry.key) {
-            english_texts.push(entry.key);
-            english_candidates.push(english_candidate(&entry, raw_keys.len()));
-        }
-    }
-    let ordered = apply_policy(
-        pool,
-        policy,
-        raw_keys.len(),
-        &english_texts,
-        !english_candidates.is_empty(),
-    );
-    insert_resources(
-        ordered,
-        english_candidates,
-        emoji,
-        lexicon,
-        raw_keys,
-        emoji_candidates_enabled,
-    )
+    exact
+        .into_iter()
+        .chain(completions)
+        .enumerate()
+        .map(|(generation, entry)| {
+            let exact = entry.key.as_bytes() == raw_keys;
+            CandidateEvidence::new(
+                english_candidate(&entry, raw_keys.len()),
+                CoverageEvidence::new(span(raw_keys.len()), true, exact, !exact, false, exact),
+                SourceEvidence::new(CandidateKind::English, SourceTier::Secondary),
+                ScoreEvidence::new(
+                    english_score(&entry).unwrap_or(f32::NEG_INFINITY),
+                    0.0,
+                    0.0,
+                    0,
+                ),
+                StableEvidence::new(None, entry.key, generation),
+            )
+        })
+        .collect()
 }
 
-fn apply_policy(
-    mut pool: CandidatePool<'_>,
+fn insert_english(
+    entries: &mut Vec<CandidateEvidence>,
+    english: Vec<CandidateEvidence>,
     policy: CandidatePolicy,
-    full_span: usize,
-    english_texts: &[&str],
-    has_english: bool,
-) -> OrderedCandidates {
-    if matches!(policy, CandidatePolicy::ShuangpinFallback) {
-        for source in &mut pool.entries {
-            source.full_span_chinese = usize::from(source.candidate.key_span) == full_span
-                && source.text.chars().any(format::ai_contract::is_han);
-        }
+) {
+    if english.is_empty() {
+        return;
     }
-    let (priority, other): (Vec<_>, Vec<_>) = if has_english {
-        pool.entries
-            .into_iter()
-            .partition(|source| source.full_span_chinese)
-    } else {
-        (Vec::new(), pool.entries)
-    };
-    OrderedCandidates {
-        priority: priority
-            .into_iter()
-            .map(|source| source.candidate)
-            .collect(),
-        other: other
-            .into_iter()
-            .filter(|source| !english_texts.contains(&source.text))
-            .map(|source| source.candidate)
-            .collect(),
-    }
+    entries.retain(|entry| !english.iter().any(|e| e.stable.text == entry.stable.text));
+    // Insert after the last eligible Han candidate without reordering the L1 pool.
+    let at = entries
+        .iter()
+        .rposition(|entry| {
+            if matches!(policy, CandidatePolicy::ShuangpinFallback) {
+                return entry.coverage.full
+                    && entry.stable.text.chars().any(format::ai_contract::is_han);
+            }
+            exact_chinese_word(entry)
+        })
+        .map_or(0, |at| at + 1);
+    entries.splice(at..at, english);
 }
 
-fn insert_resources(
-    ordered: OrderedCandidates,
-    english_candidates: Vec<Candidate>,
-    emoji: Option<&EmojiIndex>,
-    lexicon: &Lexicon<'_>,
-    raw_keys: &[u8],
-    emoji_candidates_enabled: bool,
-) -> Vec<Candidate> {
-    let mut out = ordered.priority;
-    out.extend(english_candidates);
-    out.extend(ordered.other);
-    ensure_full_span_raw(&mut out, raw_keys);
-    if emoji_candidates_enabled {
-        insert_emoji(&mut out, emoji, lexicon, raw_keys.len());
-    }
-    out
+fn exact_chinese_word(entry: &CandidateEvidence) -> bool {
+    entry.coverage.full
+        && entry.coverage.exact_reading
+        && entry.coverage.complete
+        && entry.stable.word_id.is_some()
+        && entry.stable.text.chars().any(format::ai_contract::is_han)
 }
 
 fn prefix_english<'a>(english: Option<&'a EnglishIndex>, raw_keys: &[u8]) -> Vec<EnglishEntry<'a>> {
@@ -213,27 +202,16 @@ fn english_candidate(entry: &EnglishEntry<'_>, key_len: usize) -> Candidate {
     }
 }
 
-fn candidate_text<'a>(candidate: &'a Candidate, lexicon: &'a Lexicon<'_>) -> Option<&'a str> {
-    match &candidate.text {
-        TextRef::Static { word_id } => lexicon.text(*word_id),
-        TextRef::Owned(text) => Some(text),
-    }
-}
-
-fn insert_emoji(
-    out: &mut Vec<Candidate>,
-    emoji: Option<&EmojiIndex>,
-    lexicon: &Lexicon<'_>,
-    full_span: usize,
-) {
+fn insert_emoji(out: &mut Vec<CandidateEvidence>, emoji: Option<&EmojiIndex>, full_span: usize) {
     let Some(emoji) = emoji else {
         return;
     };
-    let Some((index, key_span, value)) = out.iter().enumerate().find_map(|(index, candidate)| {
+    let Some((index, key_span, value)) = out.iter().enumerate().find_map(|(index, entry)| {
+        let candidate = &entry.candidate;
         if usize::from(candidate.key_span) != full_span {
             return None;
         }
-        let text = candidate_text(candidate, lexicon)?;
+        let text = entry.stable.text.as_str();
         let key = if candidate.kind == CandidateKind::English {
             text.to_ascii_lowercase()
         } else if matches!(
@@ -256,17 +234,23 @@ fn insert_emoji(
     };
     out.insert(
         index + 1,
-        Candidate {
-            text: TextRef::Owned(value.to_owned()),
-            key_span,
-            kind: CandidateKind::Emoji,
-        },
+        CandidateEvidence::new(
+            Candidate {
+                text: TextRef::Owned(value.to_owned()),
+                key_span,
+                kind: CandidateKind::Emoji,
+            },
+            CoverageEvidence::new(key_span, true, true, false, false, true),
+            SourceEvidence::new(CandidateKind::Emoji, SourceTier::Secondary),
+            ScoreEvidence::new(0.0, 0.0, 0.0, 0),
+            StableEvidence::new(None, value, index + 1),
+        ),
     );
 }
-fn ensure_full_span_raw(out: &mut Vec<Candidate>, raw_keys: &[u8]) {
+fn ensure_full_span_raw(out: &mut Vec<CandidateEvidence>, raw_keys: &[u8]) {
     if !out
         .iter()
-        .any(|c| usize::from(c.key_span) == raw_keys.len())
+        .any(|entry| usize::from(entry.coverage.key_span) == raw_keys.len())
         && !raw_keys.is_empty()
         && raw_keys
             .iter()
@@ -274,11 +258,17 @@ fn ensure_full_span_raw(out: &mut Vec<Candidate>, raw_keys: &[u8]) {
     {
         out.insert(
             0,
-            Candidate {
-                text: TextRef::Owned(String::from_utf8_lossy(raw_keys).into_owned()),
-                key_span: span(raw_keys.len()),
-                kind: CandidateKind::Raw,
-            },
+            CandidateEvidence::new(
+                Candidate {
+                    text: TextRef::Owned(String::from_utf8_lossy(raw_keys).into_owned()),
+                    key_span: span(raw_keys.len()),
+                    kind: CandidateKind::Raw,
+                },
+                CoverageEvidence::new(span(raw_keys.len()), true, false, false, false, false),
+                SourceEvidence::new(CandidateKind::Raw, SourceTier::Raw),
+                ScoreEvidence::new(0.0, 0.0, 0.0, 0),
+                StableEvidence::new(None, String::from_utf8_lossy(raw_keys), out.len()),
+            ),
         );
     }
 }
@@ -297,80 +287,93 @@ fn exact_english<'a>(
     english?.lookup(std::str::from_utf8(raw_keys).ok()?)
 }
 
-fn assemble_sources<'a>(
-    sentences: &'a [Sentence],
+/// Each source has already paid its lattice/path/lookup search budget. Admit at most
+/// `limit` entries from each supplied source before globally sorting; only then cap output.
+pub(crate) fn assemble_evidence_with_resources(
+    input: &str,
+    sentences: &[Sentence],
     ranked: &[Ranked],
-    lexicon: &'a Lexicon<'a>,
-    full_span: usize,
-) -> CandidatePool<'a> {
-    let mut entries: Vec<CandidateSource<'a>> = Vec::new();
-    let mut taken: HashMap<&str, usize> = HashMap::new();
-    let sources = sentences
-        .iter()
-        .filter_map(|sentence| sentence_source(sentence, lexicon, full_span))
-        .chain(
-            ranked
-                .iter()
-                .filter_map(|ranked| ranked_source(ranked, lexicon, full_span)),
-        );
-    for source in sources {
-        if let Some(&at) = taken.get(source.text) {
-            if source.exact_word && !entries[at].exact_word {
-                entries[at] = source;
-            }
-            continue;
-        }
-        taken.insert(source.text, entries.len());
-        entries.push(source);
-    }
-    CandidatePool { entries }
+    lexicon: &Lexicon<'_>,
+    limit: usize,
+) -> Vec<CandidateEvidence> {
+    collect_evidence(sentences, ranked, lexicon, input.len(), limit)
 }
 
-fn sentence_source<'a>(
-    sentence: &'a Sentence,
-    lexicon: &Lexicon<'a>,
-    full_span: usize,
-) -> Option<CandidateSource<'a>> {
-    if sentence.parts.iter().any(|p| matches!(p, Part::Raw(_)))
-        && sentence.parts.iter().any(|p| matches!(p, Part::Word(_)))
-    {
-        return None;
-    }
-    let candidate = sentence_candidate(sentence, lexicon);
-    let exact_word = sentence.all_exact
-        && sentence.key_span == full_span
-        && matches!(candidate.text, TextRef::Static { .. })
-        && sentence.text.chars().any(format::ai_contract::is_han);
-    let full_span_chinese = exact_word;
-    Some(CandidateSource {
-        text: &sentence.text,
-        candidate,
-        exact_word,
-        full_span_chinese,
-    })
+pub(crate) fn assemble_shuangpin_fallback_evidence_with_resources(
+    input: &str,
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    limit: usize,
+) -> Vec<CandidateEvidence> {
+    collect_evidence(sentences, ranked, lexicon, input.len(), limit)
 }
 
-fn ranked_source<'a>(
+fn collect_evidence(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    full_span: usize,
+    limit: usize,
+) -> Vec<CandidateEvidence> {
+    let sentence_budget = sentences.len().min(limit);
+    let ranked_budget = ranked.len().min(limit);
+    let mut entries = Vec::with_capacity(sentence_budget.saturating_add(ranked_budget));
+    entries.extend(
+        sentences
+            .iter()
+            .take(sentence_budget)
+            .enumerate()
+            .filter_map(|(generation, sentence)| {
+                sentence_source(sentence, lexicon, full_span, generation)
+            }),
+    );
+    entries.extend(ranked.iter().take(ranked_budget).enumerate().filter_map(
+        |(generation, ranked)| {
+            ranked_source(ranked, lexicon, full_span, sentence_budget + generation)
+        },
+    ));
+    let mut entries = sort_and_dedupe(entries);
+    entries.truncate(limit);
+    entries
+}
+
+fn ranked_source(
     r: &Ranked,
-    lexicon: &'a Lexicon<'a>,
+    lexicon: &Lexicon<'_>,
     full_span: usize,
-) -> Option<CandidateSource<'a>> {
+    generation: usize,
+) -> Option<CandidateEvidence> {
     let text = lexicon.text(r.word_id)?;
-    let exact_word = r.exact
-        && r.complete
-        && r.key_span == full_span
-        && text.chars().any(format::ai_contract::is_han);
-    let full_span_chinese = exact_word;
-    Some(CandidateSource {
-        text,
-        candidate: Candidate {
+    let kind = ranked_kind(r);
+    Some(CandidateEvidence::new(
+        Candidate {
             text: TextRef::Static { word_id: r.word_id },
             key_span: span(r.key_span),
-            kind: ranked_kind(r),
+            kind,
         },
-        exact_word,
-        full_span_chinese,
-    })
+        CoverageEvidence::new(
+            span(r.key_span),
+            r.key_span == full_span,
+            r.exact,
+            !r.complete,
+            r.key_span < full_span,
+            r.complete,
+        ),
+        SourceEvidence::new(kind, word_tier(r.word_id)),
+        ScoreEvidence::new(r.score, 0.0, 0.0, 0),
+        StableEvidence::new(Some(r.word_id), text, generation),
+    ))
+}
+
+fn word_tier(id: u32) -> SourceTier {
+    if is_user(id) {
+        return SourceTier::User;
+    }
+    if is_domain(id) {
+        return SourceTier::Domain;
+    }
+    SourceTier::Primary
 }
 
 pub fn assemble(
@@ -384,11 +387,16 @@ pub fn assemble(
         .chain(ranked.iter().map(|r| r.key_span))
         .max()
         .unwrap_or(0);
-    assemble_sources(sentences, ranked, lexicon, full_span)
-        .entries
-        .into_iter()
-        .map(|source| source.candidate)
-        .collect()
+    collect_evidence(
+        sentences,
+        ranked,
+        lexicon,
+        full_span,
+        sentences.len().saturating_add(ranked.len()),
+    )
+    .into_iter()
+    .map(|entry| entry.candidate)
+    .collect()
 }
 
 /// 补全（非完整匹配）→ `Completion`；单音节 → `Char`；其余 → `Word`。
@@ -399,56 +407,6 @@ fn ranked_kind(r: &Ranked) -> CandidateKind {
         CandidateKind::Char
     } else {
         CandidateKind::Word
-    }
-}
-
-fn sentence_candidate(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Candidate {
-    let key_span = span(sentence.key_span);
-    match sentence.single_word {
-        Some(word_id) => Candidate {
-            text: TextRef::Static { word_id },
-            key_span,
-            kind: if lexicon.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
-                CandidateKind::Char
-            } else {
-                CandidateKind::Word
-            },
-        },
-        None if sentence.word_count >= 2 && sentence.all_exact => {
-            if let Some(word_id) = matching_user_word(sentence, lexicon) {
-                Candidate {
-                    text: TextRef::Static { word_id },
-                    key_span,
-                    kind: CandidateKind::Word,
-                }
-            } else {
-                owned_sentence_candidate(sentence, key_span)
-            }
-        }
-        None => owned_sentence_candidate(sentence, key_span),
-    }
-}
-
-fn matching_user_word(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Option<u32> {
-    let mut key = Vec::new();
-    for part in &sentence.parts {
-        let Part::Word(id) = part else {
-            return None;
-        };
-        key.extend(lexicon.key_of(*id)?);
-    }
-    lexicon.find_user(&key, &sentence.text)
-}
-
-fn owned_sentence_candidate(sentence: &Sentence, key_span: u16) -> Candidate {
-    Candidate {
-        text: TextRef::Owned(sentence.text.clone()),
-        key_span,
-        kind: if sentence.all_raw {
-            CandidateKind::Raw
-        } else {
-            CandidateKind::Sentence
-        },
     }
 }
 
@@ -685,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn same_text_user_word_replaces_sentence_in_place() {
+    fn same_text_user_word_wins_duplicate_evidence() {
         let base = sample_base_with_lm();
         let learner = FakeLearner {
             user: Some(user_dictionary(&[("豪的", "hao de")])),
@@ -705,13 +663,20 @@ mod tests {
         let sentences = sentences(&lattice, &lexicon, keys, 3);
         let position = sentences
             .iter()
-            .position(|s| s.text == "豪的" && s.word_count == 2)
-            .expect("two-word sentence is among the selected paths");
+            .position(|s| s.text == "豪的")
+            .expect("text remains among the selected paths");
+        assert!(sentences[position].single_word.is_some_and(is_user));
         let original_bounds = sentences[position].bounds.clone();
         let mut pool = rank(&scorer, &config, keys, Context::Start);
         pool.extend(completions(&lattice, &scorer, &config));
         let out = assemble(&sentences, &merge(pool, &lexicon), &lexicon);
-        let candidate = &out[position];
+        let candidate = out
+            .iter()
+            .find(|candidate| match &candidate.text {
+                TextRef::Static { word_id } => lexicon.text(*word_id) == Some("豪的"),
+                TextRef::Owned(text) => text == "豪的",
+            })
+            .expect("same-text candidate remains available after global ranking");
         assert_eq!(
             lexicon.text(match candidate.text {
                 TextRef::Static { word_id } => word_id,
@@ -750,13 +715,21 @@ mod tests {
         let mut lattice = Lattice::new(Context::Start);
         lattice.rebuild(&scorer, &config, keys, Context::Start);
         let sentences = sentences(&lattice, &lexicon, keys, 20);
-        let position = sentences
-            .iter()
-            .position(|s| s.text == "行的" && s.word_count == 2)
-            .expect("xing de path is available");
+        assert!(
+            sentences
+                .iter()
+                .any(|s| s.text == "行的" && s.word_count == 2)
+        );
         let out = assemble(&sentences, &[], &lexicon);
-        assert!(matches!(out[position].text, TextRef::Owned(_)));
-        assert_eq!(out[position].kind, CandidateKind::Sentence);
+        let candidate = out
+            .iter()
+            .find(|candidate| match &candidate.text {
+                TextRef::Static { word_id } => lexicon.text(*word_id) == Some("行的"),
+                TextRef::Owned(text) => text == "行的",
+            })
+            .unwrap();
+        assert!(matches!(candidate.text, TextRef::Owned(_)));
+        assert_eq!(candidate.kind, CandidateKind::Sentence);
     }
 
     #[test]
@@ -785,7 +758,14 @@ mod tests {
             .expect("corrected hao de path is available");
         assert!(!sentences[position].all_exact);
         let out = assemble(&sentences, &[], &lexicon);
-        assert!(matches!(out[position].text, TextRef::Owned(_)));
+        let candidate = out
+            .iter()
+            .find(|candidate| match &candidate.text {
+                TextRef::Static { word_id } => lexicon.text(*word_id) == Some("豪的"),
+                TextRef::Owned(text) => text == "豪的",
+            })
+            .unwrap();
+        assert!(matches!(candidate.text, TextRef::Owned(_)));
     }
 
     #[test]

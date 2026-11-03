@@ -3,8 +3,13 @@
 //! ai spec 定，不在按键同步路径上调用（spec §5.3）。
 use dict::WordId;
 
+use crate::candidates::evidence::{
+    CandidateEvidence, CoverageEvidence, ScoreEvidence, SourceEvidence, SourceTier, StableEvidence,
+    compare_evidence,
+};
 use crate::lattice::{Lattice, Trace};
-use crate::lexicon::Lexicon;
+use crate::lexicon::{Lexicon, is_domain, is_user};
+use crate::types::{Candidate, CandidateKind, TextRef};
 
 /// 一个音节（或一个占位键）的结束偏移；`raw` 表示来自占位弧。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +54,8 @@ impl Sentence {
     }
 }
 
-/// 终点路径按分数降序、按文本去重取前 `limit` 条，再按 (是否含简拼 / 半音节, 分数降序) 稳定排序
-/// （spec §7.3 R1）：模糊音与纠错句与全精确句同层，只靠拼写惩罚比分。没有键时为空。
+/// 在既有终点路径预算内，保留前 `limit` 个文本，并用统一证据选择同文本的路径。
+/// 返回顺序仍供 preedit / SentenceScorer 使用；最终候选顺序由装配层决定。
 pub fn sentences(
     lattice: &Lattice,
     lexicon: &Lexicon<'_>,
@@ -60,17 +65,127 @@ pub fn sentences(
     let mut out: Vec<Sentence> = Vec::new();
     for trace in lattice.best_traces(usize::MAX) {
         let sentence = from_trace(&trace, lexicon, keys);
-        if out.iter().any(|s| s.text == sentence.text) {
+        if let Some(existing) = out.iter_mut().find(|s| s.text == sentence.text) {
+            if sentence_source(&sentence, lexicon, keys.len(), 0).is_some_and(|new| {
+                sentence_source(existing, lexicon, keys.len(), 0)
+                    .is_none_or(|old| compare_evidence(&new, &old).is_lt())
+            }) {
+                *existing = sentence;
+            }
             continue;
         }
-        out.push(sentence);
-        if out.len() >= limit {
-            break;
+        if out.len() < limit {
+            out.push(sentence);
         }
     }
     // 这 K 条也是（ai 的）SentenceScorer 的输入集合：重打分的接缝在此。
     out.sort_by(|a, b| a.loose().cmp(&b.loose()).then(b.score.total_cmp(&a.score)));
     out
+}
+
+pub(super) fn sentence_source(
+    sentence: &Sentence,
+    lexicon: &Lexicon<'_>,
+    full_span: usize,
+    generation: usize,
+) -> Option<CandidateEvidence> {
+    if sentence.parts.iter().any(|p| matches!(p, Part::Raw(_)))
+        && sentence.parts.iter().any(|p| matches!(p, Part::Word(_)))
+    {
+        return None;
+    }
+    let candidate = sentence_candidate(sentence, lexicon);
+    let word_id = match candidate.text {
+        TextRef::Static { word_id } => Some(word_id),
+        TextRef::Owned(_) => None,
+    };
+    let tier = sentence_tier(sentence, lexicon);
+    let coverage = CoverageEvidence::new(
+        candidate.key_span,
+        sentence.key_span == full_span,
+        sentence.all_exact,
+        sentence.partial > 0,
+        sentence.key_span < full_span,
+        !sentence.all_raw && sentence.partial == 0,
+    );
+    let source = SourceEvidence::new(candidate.kind, tier);
+    Some(CandidateEvidence::new(
+        candidate,
+        coverage,
+        source,
+        ScoreEvidence::new(sentence.score, 0.0, 0.0, 0),
+        StableEvidence::new(word_id, &sentence.text, generation),
+    ))
+}
+
+fn sentence_tier(sentence: &Sentence, lexicon: &Lexicon<'_>) -> SourceTier {
+    if sentence.all_raw {
+        return SourceTier::Raw;
+    }
+    // An exact learned alias retains user ownership, but the multi-word path
+    // remains an owned Sentence. Its static duplicate competes in the same tier.
+    if sentence.word_count >= 2
+        && sentence.all_exact
+        && matching_user_word(sentence, lexicon).is_some()
+    {
+        return SourceTier::User;
+    }
+    if sentence
+        .parts
+        .iter()
+        .any(|part| matches!(part, Part::Word(id) if is_domain(*id)))
+    {
+        return SourceTier::Domain;
+    }
+    if sentence
+        .parts
+        .iter()
+        .any(|part| matches!(part, Part::Word(id) if is_user(*id)))
+    {
+        return SourceTier::User;
+    }
+    SourceTier::Primary
+}
+
+fn sentence_candidate(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Candidate {
+    let key_span = u16::try_from(sentence.key_span).unwrap_or(u16::MAX);
+    match sentence.single_word {
+        Some(word_id) => Candidate {
+            text: TextRef::Static { word_id },
+            key_span,
+            kind: if sentence.partial > 0 {
+                CandidateKind::Completion
+            } else if lexicon.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
+                CandidateKind::Char
+            } else {
+                CandidateKind::Word
+            },
+        },
+        None => owned_sentence_candidate(sentence, key_span),
+    }
+}
+
+fn matching_user_word(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Option<u32> {
+    let mut key = Vec::new();
+    for part in &sentence.parts {
+        let Part::Word(id) = part else {
+            return None;
+        };
+        key.extend(lexicon.key_of(*id)?);
+    }
+    lexicon.find_user(&key, &sentence.text)
+}
+
+fn owned_sentence_candidate(sentence: &Sentence, key_span: u16) -> Candidate {
+    Candidate {
+        text: TextRef::Owned(sentence.text.clone()),
+        key_span,
+        kind: if sentence.all_raw {
+            CandidateKind::Raw
+        } else {
+            CandidateKind::Sentence
+        },
+    }
 }
 
 fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence {

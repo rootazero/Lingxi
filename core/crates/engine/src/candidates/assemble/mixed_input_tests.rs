@@ -1,6 +1,6 @@
 use super::*;
 use crate::base::Base;
-use crate::candidates::sentence::Bound;
+use crate::candidates::sentence::{Bound, Part};
 use crate::emoji::{EMOJI_RESOURCE_HEADER, EmojiIndex};
 use crate::english::EnglishIndex;
 use crate::lexicon::user_id;
@@ -90,6 +90,243 @@ fn unified(
     assemble_with_resources(
         sentences, ranked, lexicon, english, None, raw_keys, true, false,
     )
+}
+
+#[test]
+fn full_exact_words_can_outrank_segmented_sentences() {
+    for (keys, entries, segmented) in [
+        (
+            "shiyi",
+            [("是以", "shi yi"), ("是", "shi"), ("一", "yi")],
+            "是一",
+        ),
+        (
+            "zuheci",
+            [("组合词", "zu he ci"), ("组合", "zu he"), ("此", "ci")],
+            "组合此",
+        ),
+    ] {
+        let base = user_dictionary(&entries);
+        let word = entries[0].0;
+        let lexicon = Lexicon::new(&base, None);
+        let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+        let mut segmented = sentence(
+            segmented,
+            vec![Part::Word(id(entries[1].0)), Part::Word(id(entries[2].0))],
+            keys.len(),
+            true,
+        );
+        segmented.score = 10.0;
+        let mut word_entry = ranked(id(word), keys.len(), true, true);
+        word_entry.score = -10.0;
+        let out = assemble(&[segmented], &[word_entry], &lexicon);
+        assert_eq!(texts(&out, &lexicon)[0], word, "{keys}");
+        assert_eq!(out[0].text, TextRef::Static { word_id: id(word) });
+        assert_eq!(out[0].kind, CandidateKind::Word);
+        assert_eq!(out[1].kind, CandidateKind::Sentence);
+    }
+}
+
+#[test]
+fn weak_full_span_word_stays_below_exact_sentence() {
+    let base = user_dictionary(&[("是以", "shi yi"), ("是", "shi"), ("一", "yi")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let exact = sentence(
+        "是一",
+        vec![Part::Word(id("是")), Part::Word(id("一"))],
+        5,
+        true,
+    );
+    let mut weak = ranked(id("是以"), 5, false, true);
+    weak.score = 100.0;
+    let out = unified(&[exact], &[weak], &lexicon, None, b"shiyi", 8);
+    assert_eq!(texts(&out, &lexicon), ["是一", "是以"]);
+}
+
+#[test]
+fn full_exact_multi_word_sentence_is_owned_and_globally_ordered() {
+    let base = user_dictionary(&[("是", "shi"), ("一", "yi"), ("以", "yi")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let weak = sentence(
+        "是一",
+        vec![Part::Word(id("是")), Part::Word(id("一"))],
+        5,
+        true,
+    );
+    let mut strong = sentence(
+        "是以",
+        vec![Part::Word(id("是")), Part::Word(id("以"))],
+        5,
+        true,
+    );
+    strong.score = 10.0;
+    let out = unified(&[weak, strong], &[], &lexicon, None, b"shiyi", 8);
+    assert_eq!(texts(&out, &lexicon), ["是以", "是一"]);
+    assert_eq!(out[0].kind, CandidateKind::Sentence);
+    assert_eq!(out[0].text, TextRef::Owned("是以".into()));
+}
+
+#[test]
+fn completion_remains_eligible_but_cannot_pass_complete_coverage() {
+    let base = user_dictionary(&[("组合", "zu he"), ("组合词", "zu he ci"), ("组", "zu")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let mut completion = ranked(id("组合词"), 4, true, false);
+    completion.score = 100.0;
+    let out = unified(
+        &[],
+        &[
+            completion.clone(),
+            ranked(id("组"), 2, true, true),
+            ranked(id("组合"), 4, true, true),
+        ],
+        &lexicon,
+        None,
+        b"zuhe",
+        8,
+    );
+    assert_eq!(texts(&out, &lexicon), ["组合", "组合词", "组"]);
+    assert_eq!(out[1].kind, CandidateKind::Completion);
+    let incomplete = assemble(
+        &[],
+        &[ranked(id("组"), 2, true, true), completion],
+        &lexicon,
+    );
+    assert_eq!(texts(&incomplete, &lexicon), ["组合词", "组"]);
+}
+
+#[test]
+fn duplicate_sentence_and_word_keep_stronger_static_identity_after_sorting() {
+    let base = user_dictionary(&[("是以", "shi yi"), ("是", "shi"), ("以", "yi")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let duplicate = sentence(
+        "是以",
+        vec![Part::Word(id("是")), Part::Word(id("以"))],
+        5,
+        true,
+    );
+    let out = unified(
+        &[duplicate],
+        &[ranked(id("是以"), 5, true, true)],
+        &lexicon,
+        None,
+        b"shiyi",
+        8,
+    );
+    assert_eq!(texts(&out, &lexicon), ["是以"]);
+    assert_eq!(
+        out[0].text,
+        TextRef::Static {
+            word_id: id("是以")
+        }
+    );
+    assert_eq!(out[0].kind, CandidateKind::Word);
+}
+
+#[test]
+fn evidence_limits_apply_after_sources_compete_and_preserve_exact_sentence_kind() {
+    let base = user_dictionary(&[("是以", "shi yi"), ("是", "shi"), ("一", "yi")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let segmented = [sentence(
+        "是一",
+        vec![Part::Word(id("是")), Part::Word(id("一"))],
+        5,
+        true,
+    )];
+    let words = [ranked(id("是以"), 5, true, true)];
+    for result in [
+        assemble_evidence_with_resources("shiyi", &segmented, &words, &lexicon, 1),
+        assemble_shuangpin_fallback_evidence_with_resources(
+            "shiyi", &segmented, &words, &lexicon, 1,
+        ),
+    ] {
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].stable.text, "是以");
+        assert_eq!(result[0].stable.word_id, Some(id("是以")));
+    }
+    let result = assemble_evidence_with_resources("shiyi", &segmented, &[], &lexicon, 1);
+    assert!(result[0].coverage.full && result[0].coverage.exact_reading);
+    assert!(
+        result[0].coverage.complete && !result[0].coverage.partial && !result[0].coverage.prefix
+    );
+    assert_eq!(result[0].candidate.kind, CandidateKind::Sentence);
+    assert_eq!(result[0].stable.word_id, None);
+    assert!(assemble_evidence_with_resources("shiyi", &segmented, &words, &lexicon, 0).is_empty());
+}
+
+#[test]
+fn domain_full_span_word_cannot_displace_primary_exact_sentence() {
+    let base = user_dictionary(&[("是", "shi"), ("一", "yi")]);
+    let domain = user_dictionary(&[("是以", "shi yi")]);
+    let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let word = crate::lexicon::domain_id(domain.entries().next().unwrap().id);
+    let exact = sentence(
+        "是一",
+        vec![Part::Word(id("是")), Part::Word(id("一"))],
+        5,
+        true,
+    );
+    let mut weak = ranked(word, 5, true, true);
+    weak.score = 100.0;
+    let result = assemble_evidence_with_resources(
+        "shiyi",
+        std::slice::from_ref(&exact),
+        std::slice::from_ref(&weak),
+        &lexicon,
+        2,
+    );
+    assert_eq!(result[0].stable.text, "是一");
+    assert_eq!(result[1].stable.text, "是以");
+    assert_eq!(result[1].source.tier, SourceTier::Domain);
+    let index = english("shiyi", "ShiYi");
+    let result = unified(&[exact], &[weak], &lexicon, Some(&index), b"shiyi", 8);
+    assert_eq!(texts(&result, &lexicon), ["是一", "是以", "shiyi"]);
+}
+
+#[test]
+fn source_merge_keeps_distinct_ownership_for_global_deduplication() {
+    let base = user_dictionary(&[("是以", "shi yi")]);
+    let user = user_dictionary(&[("是以", "shi yi")]);
+    let lexicon = Lexicon::new(&base, Some(&user));
+    let primary = base.entries().next().unwrap().id;
+    let learned = user_id(user.entries().next().unwrap().id);
+    let merged = crate::candidates::prefix::merge(
+        vec![
+            ranked(learned, 5, true, true),
+            ranked(primary, 5, true, true),
+        ],
+        &lexicon,
+    );
+    let result = assemble_evidence_with_resources("shiyi", &[], &merged, &lexicon, merged.len());
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].stable.word_id, Some(primary));
+    assert_eq!(result[0].source.tier, SourceTier::Primary);
+}
+
+#[test]
+fn partial_single_word_sentence_keeps_static_completion_identity() {
+    let base = user_dictionary(&[("组合词", "zu he ci"), ("组合", "zu he")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = |text| base.entries().find(|entry| entry.text == text).unwrap().id;
+    let mut partial = sentence("组合词", vec![Part::Word(id("组合词"))], 4, false);
+    partial.partial = 1;
+    let result = assemble_evidence_with_resources(
+        "zuhe",
+        &[partial],
+        &[ranked(id("组合"), 4, true, true)],
+        &lexicon,
+        2,
+    );
+    assert_eq!(result[0].stable.text, "组合");
+    assert_eq!(result[1].candidate.kind, CandidateKind::Completion);
+    assert_eq!(result[1].stable.word_id, Some(id("组合词")));
+    assert!(result[1].coverage.prefix);
+    assert!(!result[1].coverage.complete);
 }
 
 #[test]
@@ -245,7 +482,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         true,
         true,
     );
-    assert_eq!(texts(&out, &lexicon), ["ok", "👌", "哦", "哈哈"]);
+    assert_eq!(texts(&out, &lexicon), ["ok", "👌", "哈哈", "哦"]);
     assert_eq!(
         out.iter()
             .filter(|candidate| candidate.kind == CandidateKind::Emoji)
@@ -308,7 +545,12 @@ fn emoji_skips_raw_and_is_adjacent_to_mapped_source() {
         out.iter()
             .any(|candidate| candidate.kind == CandidateKind::Emoji)
     );
-    assert_eq!(out[2].kind, CandidateKind::Emoji);
+    let mapped = out
+        .iter()
+        .position(|candidate| candidate.kind == CandidateKind::Word)
+        .unwrap();
+    assert_eq!(out[mapped + 1].kind, CandidateKind::Emoji);
+    assert_eq!(texts(&out, &lexicon), ["哈哈", "😄", "raw"]);
 }
 
 #[test]

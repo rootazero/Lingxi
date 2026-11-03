@@ -1,6 +1,5 @@
-//! 前缀候选（spec §7.3 第 2 条）与统一归并（R2、R3）：从剩余键起点出发的每条音节路径查 base 与
-//! 用户两本词典，与补全候选合池后按 (覆盖键数, 完整匹配, 全 Exact, 用户词, 分数, id) 排序、按文本
-//! 去重。分数是 `Scorer::prefix_score`：转移分（§7.2 同一套），base 词另加个人权重。
+//! 前缀候选与补全的来源内归并：保留不同覆盖、身份及评分证据供装配层统一排序、按文本去重。
+//! 分数是 `Scorer::prefix_score`：转移分（§7.2 同一套），base 词另加个人权重。
 use std::collections::HashSet;
 
 use dict::WordId;
@@ -29,7 +28,7 @@ impl Ranked {
     }
 }
 
-/// 前缀候选，已按统一归并键排好并去重（单独用时即前缀层的次序）。
+/// 前缀候选，在来源内排序并去除相同证据；文本去重由装配层完成。
 pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
     rank_paths(
         scorer,
@@ -84,8 +83,7 @@ fn rank_paths(scorer: &Scorer<'_>, paths: Vec<SpanPath>, ctx: Context) -> Vec<Ra
     merge(ranked, &lexicon)
 }
 
-/// 统一归并键（spec §7.3，裁决 R2、R3）：`(覆盖键数 desc, 完整匹配 desc, 全 Exact desc,
-/// 用户词 desc, 分数 desc, 词 id asc)`，再按文本去重（先出现者保留）。
+/// 来源内排序仅安排枚举顺序；不丢弃同文本的不同覆盖、词库身份或评分证据。
 pub fn merge(mut ranked: Vec<Ranked>, lexicon: &Lexicon<'_>) -> Vec<Ranked> {
     ranked.sort_by(|a, b| {
         b.key_span
@@ -96,17 +94,23 @@ pub fn merge(mut ranked: Vec<Ranked>, lexicon: &Lexicon<'_>) -> Vec<Ranked> {
             .then(b.score.total_cmp(&a.score))
             .then(a.word_id.cmp(&b.word_id))
     });
-    dedupe_by_text(lexicon, ranked)
+    dedupe_evidence(lexicon, ranked)
 }
 
-fn dedupe_by_text(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
-    let mut seen: HashSet<&str> = HashSet::new();
+fn dedupe_evidence(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
+    let mut seen = HashSet::new();
     ranked
         .into_iter()
         .filter(|r| {
-            lexicon
-                .text(r.word_id)
-                .is_some_and(|text| seen.insert(text))
+            lexicon.text(r.word_id).is_some()
+                && seen.insert((
+                    r.word_id,
+                    r.key_span,
+                    r.syllables,
+                    r.exact,
+                    r.complete,
+                    r.score.to_bits(),
+                ))
         })
         .collect()
 }
@@ -147,8 +151,15 @@ mod tests {
     fn exact_tier_precedes_abbreviated_matches() {
         let base = Base::from_dictionary(sample_dictionary());
         let r = ranked(&base, "quanpin", b"xian", Context::Start);
-        assert_eq!(texts(&base, &r), vec!["先", "西安", "线", "想", "西", "行"]);
-        assert!(r[0].exact && r[1].exact && r[2].exact && !r[3].exact);
+        assert_eq!(&texts(&base, &r)[..3], ["先", "西安", "线"]);
+        assert!(r[..3].iter().all(|item| item.exact));
+        assert!(
+            r[3..]
+                .iter()
+                .filter(|item| item.key_span == 4)
+                .all(|item| !item.exact)
+        );
+        assert!(texts(&base, &r).contains(&"想") && texts(&base, &r).contains(&"行"));
         assert_eq!(r[1].syllables, 2);
     }
 
@@ -275,7 +286,7 @@ mod tests {
                 item("中", 5, true, -1.0),
                 item("中华人民共和国", 8, false, 0.0),
                 item("中华", 8, true, -9.0),
-                // 与前缀词同文本的补全被去掉（完整匹配先出现）
+                // 同文本补全的覆盖证据保留，待装配层统一比较。
                 item("中华", 8, false, 5.0),
                 // 完整匹配但非全 Exact：仍先于全 Exact 的补全（完整匹配先于全 Exact）
                 Ranked {
@@ -289,7 +300,7 @@ mod tests {
             .iter()
             .map(|r| lexicon.text(r.word_id).unwrap())
             .collect();
-        assert_eq!(texts, ["中华", "人民", "中华人民共和国", "中"]);
+        assert_eq!(texts, ["中华", "人民", "中华", "中华人民共和国", "中"]);
         assert!(merged[0].complete && merged[1].complete && !merged[2].complete);
         assert!(!merged[1].exact && merged[2].exact);
     }

@@ -43,7 +43,7 @@ pub(crate) const L2_CLOUD_REQUEST_DEADLINE_MS: u64 = 7700;
 pub const L2_FOLLOW_UP_WAKE_MS: u64 = 500;
 /// Inputs longer than this are timing-eligible immediately and do not arm the follow-up wake.
 #[allow(dead_code)]
-pub const L2_SHORT_SYLLABLE_LIMIT: usize = 12;
+pub const L2_SHORT_SYLLABLE_LIMIT: usize = 3;
 /// Local L2 单次 rank / continuation 时限。
 pub(crate) const TRACK_BC_REQUEST_TIMEOUT_MS: u64 = 750;
 /// Local L2 一次击键后整个 rank + continuation 周期上限。

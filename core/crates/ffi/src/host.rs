@@ -157,6 +157,7 @@ pub(crate) struct LxHostInner {
     has_learner: bool,
     l2_input: Option<l2::L2Input>,
     l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
+    promotion_token: Option<(u64, String)>,
     /// 展示拼音 owned 借用缓冲（`lx_host_display_pinyin`）；只与 `display_pinyin_generation`
     /// 相同 generation 时复用，不改任何结构体尺寸/布局。
     display_pinyin_scratch: Vec<u8>,
@@ -1086,6 +1087,7 @@ unsafe fn create_impl_with_domain(
         has_learner,
         l2_input: None,
         l2_overlay: None,
+        promotion_token: None,
         display_pinyin_scratch: Vec::new(),
         display_pinyin_generation: None,
         promoted_l2: None,

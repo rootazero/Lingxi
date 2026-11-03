@@ -83,14 +83,14 @@ fn english_is_not_a_continuation_anchor() {
 fn promotion_host(emoji: bool) -> Host {
     let host = Host::with_keys("");
     let resource = format!(
-        "{}\nanhao\tanhao\t9000\tmeasured\ttest\tenglish",
+        "{}\nan'hao\tan'hao\t9000\tmeasured\ttest\tenglish",
         engine::ENGLISH_RESOURCE_HEADER
     );
     let base = engine::Base::from_tsv("安\tan\t9000\n案\tan\t8000\n好\thao\t7000\n")
         .unwrap()
         .with_english(engine::EnglishIndex::from_bytes(resource.as_bytes()).unwrap());
     let base = if emoji {
-        let rows = format!("{}\nanhao\t🙂", engine::EMOJI_RESOURCE_HEADER);
+        let rows = format!("{}\nan'hao\t🙂", engine::EMOJI_RESOURCE_HEADER);
         base.with_emoji(engine::EmojiIndex::parse(&rows).unwrap())
     } else {
         base
@@ -103,7 +103,7 @@ fn promotion_host(emoji: bool) -> Host {
             .unwrap();
     }
     host.inner().select_base(0).unwrap();
-    for key in b"anhao" {
+    for key in b"an'hao" {
         host.inner()
             .handle_key(engine::KeyEvent::Char(*key), false)
             .unwrap();
@@ -112,65 +112,37 @@ fn promotion_host(emoji: bool) -> Host {
 }
 
 #[test]
-fn english_before_a_promoted_chinese_word_preserves_its_baseline_index() {
-    promoted_chinese_word_preserves_its_baseline_index(false);
+fn english_before_a_promoted_chinese_word_does_not_enable_promotion() {
+    mixed_preedit_refuses_promotion(false);
 }
 
 #[test]
-fn english_and_emoji_before_a_promoted_chinese_word_preserve_its_baseline_index() {
-    promoted_chinese_word_preserves_its_baseline_index(true);
+fn english_and_emoji_before_a_promoted_chinese_word_do_not_enable_promotion() {
+    mixed_preedit_refuses_promotion(true);
 }
 
-fn promoted_chinese_word_preserves_its_baseline_index(emoji: bool) {
+fn mixed_preedit_refuses_promotion(emoji: bool) {
     let host = promotion_host(emoji);
     let inner = host.inner();
     assert_eq!(inner.engine.last_commit().unwrap().text, "好");
-    let baseline = inner.engine.candidates(0, usize::MAX);
-    assert_eq!(baseline[0].kind, engine::CandidateKind::English);
-    assert_eq!(
-        baseline[1].kind == engine::CandidateKind::Emoji,
-        emoji,
-        "emoji follows its English source only when the resource is loaded"
-    );
-    let snapshot = inner.l2_snapshot().unwrap();
-    assert_eq!(snapshot.candidates().len(), baseline.len());
-    let index = baseline
-        .iter()
-        .position(|c| inner.engine.resolve(&c.text) == "安好")
-        .unwrap();
-    assert!(index > 0);
+    assert!(inner.engine.l2_request_pinyin().is_none());
     let mut envelope = host.envelope();
     envelope.payload.normalized_pinyin = "an hao".into();
     let stamp = host.dispatch(envelope).stamp;
-    let generation = host.inner().generation;
-    host.inner().set_first_row_count(generation, 2).unwrap();
     let claim = promote_claim(&stamp, "安好", "anhao", "好");
     let result = host.empty_result_with(&stamp, Some(claim));
     host.inner().set_l2_promotion_calibration_measured(
         calibrated_profile(),
         ai::PromotionBudget::new(100, 0.05).unwrap(),
-        vec![test_rule("好", "安好")],
+        vec![],
     );
-    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    assert_eq!(host.deliver(&result).0, LxStatus::StaleResult);
     let inner = host.inner();
     assert_eq!(
-        inner.promoted_l2(inner.generation).unwrap().l1_index,
-        Some(index as u32)
+        inner.promoted_l2(inner.generation).unwrap(),
+        Default::default()
     );
-    apply_pending(&host);
-    assert_eq!(projected_texts(&host)[0], "安好");
-    let inner = host.inner();
-    let generation = inner.generation;
-    let projection = inner.l2_projection.as_ref().unwrap();
-    let revision = projection.display_revision;
-    let stable_id = projection.slots[0].stable_id;
-    let frame = inner
-        .select_projection_target(generation, revision, stable_id)
-        .unwrap();
-    let frame = unsafe { &*frame };
-    let committed =
-        unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
-    assert_eq!(committed, "安好".as_bytes());
+    assert!(inner.l2_pending_promotion.is_none());
 }
 
 #[test]

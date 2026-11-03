@@ -556,6 +556,16 @@ impl LocallyValidatedL2Result {
     pub fn as_result(&self) -> &L2Result {
         &self.result
     }
+    /// Derive supplement choices after a separately granted promotion. The
+    /// original validated result remains available for token registration.
+    pub fn excluding_text(&self, text: Option<&str>) -> Self {
+        let mut result = self.clone();
+        result
+            .result
+            .replacement_candidates
+            .retain(|candidate| Some(candidate.text.as_str()) != text);
+        result
+    }
     pub fn registration_input(&self) -> (&[ValidatedL2Candidate], L2RegistrationStamp) {
         (
             &self.result.replacement_candidates,

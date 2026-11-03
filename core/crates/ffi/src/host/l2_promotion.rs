@@ -185,6 +185,7 @@ impl LxHostInner {
     pub(crate) fn clear_l2_projection(&mut self) {
         self.l2_projection = None;
         self.l2_pending_promotion = None;
+        self.promotion_token = None;
     }
 
     /// 展示表总条数（有投影时 = 投影槽位数，否则 = 原始 L1 基线长度）。
@@ -239,6 +240,11 @@ impl LxHostInner {
 
     /// 已注册 L2 token 的本地文本（只认 overlay 当前持有的 token，不信任任何外部输入）。
     pub(crate) fn token_text(&self, token_id: u64) -> Result<String, LxStatus> {
+        if let Some((id, text)) = &self.promotion_token {
+            if *id == token_id {
+                return Ok(text.clone());
+            }
+        }
         let view = self.l2_overlay.as_ref().ok_or(LxStatus::StaleResult)?;
         let position = view
             .token_ids

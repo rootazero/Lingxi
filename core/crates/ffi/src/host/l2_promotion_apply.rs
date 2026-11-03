@@ -74,6 +74,11 @@ impl LxHostInner {
 
     /// 文本 → 当前已发布 L2 token（只认 overlay 自己的顺序，不重排）。
     fn token_for_text(&self, text: &str) -> Option<u64> {
+        if let Some((id, target)) = &self.promotion_token {
+            if target == text {
+                return Some(*id);
+            }
+        }
         let view = self.l2_overlay.as_ref()?;
         let position = view
             .result

@@ -9,13 +9,16 @@
 //! * Model self-reported confidence is recorded ([`AiDecision::model_confidence`])
 //!   and **never** consulted by the gate; a confidence of `1.0` with no local
 //!   evidence is refused.
-//! * A promotion needs **two independent, locally verifiable strong clues**, an
-//!   exact local pinyin match, a byte-verbatim context quote taken from the local
-//!   source sentence, the full current registration stamp, no navigation/freeze,
-//!   once-per-input and no timeout — plus a calibrated risk profile whose
-//!   Wilson upper bound is inside the error budget.
-//! * Missing calibration data means **no promotion**. There is no hard-coded
-//!   0.95 magic threshold in this module: the budget is data.
+//! * Short, context-dependent promotions need two independent local clues, an
+//!   exact local pinyin match, a byte-verbatim context quote, the full current
+//!   registration stamp, no navigation/freeze, once-per-input and no timeout,
+//!   plus a calibrated risk profile inside the error budget.
+//! * A complete, locally re-proved `Exact` candidate with at least four typed
+//!   syllables uses a separate context-free policy. It still requires the full
+//!   stamp/span and exact pinyin binding, rejects measured conflicts, and never
+//!   trusts model confidence as proof.
+//! * Missing calibration data disables only the short-word policy; it does not
+//!   disable the complete-Exact policy.
 //!
 //! Scope note (honest, not a claim of generality): the built-in Chinese
 //! disambiguation rules are a small, tested set with double anchors and explicit
@@ -459,11 +462,7 @@ pub struct PromotionGrant {
     pub l1_index: Option<usize>,
     pub clues: Vec<PromotionClue>,
     pub independent_clues: usize,
-    pub model_version: String,
-    pub category: String,
-    pub samples: u64,
-    pub wilson_upper_bound: f64,
-    pub expected_keystroke_savings: i64,
+    pub calibration: Option<PromotionRiskProfile>,
 }
 
 /// What the host must do with this decision.
@@ -508,6 +507,8 @@ pub struct PromotionGateInput<'a> {
     pub first_row_count: usize,
     /// Exact local pinyin for the remaining keys.
     pub local_pinyin: Option<&'a str>,
+    /// Target from the current locally re-proved result, before supplement selection.
+    pub exact_candidate: Option<&'a format::ai_contract::L2CandidateClaim>,
     pub navigation_frozen: bool,
     pub already_acted: bool,
     pub elapsed_ms: u64,
@@ -569,7 +570,68 @@ pub fn evaluate(input: &PromotionGateInput<'_>) -> L2Resolution {
     if input.stamp != input.current {
         return refusal(PromotionRejection::Stale);
     }
-    // 风险维度：只有**真实测量过且结论无冲突**才算 clear；`Unmeasured` 必须拒绝。
+    // A complete, locally proved Exact expression has its own policy. Model
+    // preference selects among homophones; local proof establishes key coverage,
+    // not semantic truth. Known conflicts still veto the preference.
+    if let Some(candidate) = input.exact_candidate {
+        if candidate.proof_kind == format::ai_contract::ProofKind::Exact
+            && candidate.typed_syllables.len()
+                >= crate::constants::EXPRESSION_COMPLETION_MIN_TYPED_SYLLABLES
+            && input.decision.target.as_deref() == Some(candidate.text.as_str())
+            && input
+                .decision
+                .target_pinyin
+                .as_deref()
+                .is_some_and(|pinyin| {
+                    input
+                        .local_pinyin
+                        .is_some_and(|local| pinyin_matches(pinyin, local))
+                })
+            && input.local_pinyin.is_some_and(|local| {
+                pinyin_matches(&candidate.normalized_syllables.join(" "), local)
+            })
+            && input.decision.target_span == Some(input.stamp.remaining_key_span)
+            && candidate.key_span == input.stamp.remaining_key_span
+        {
+            if input.sensitive == RiskSignal::MeasuredConflict {
+                return refusal(PromotionRejection::Sensitive);
+            }
+            if input.habit == RiskSignal::MeasuredConflict {
+                return refusal(PromotionRejection::HabitConflict);
+            }
+            if input.runner_up == RiskSignal::MeasuredConflict {
+                return refusal(PromotionRejection::Ambiguous);
+            }
+            if let Some(quote) = input.decision.context_quote.as_deref() {
+                if !input
+                    .source_text
+                    .is_some_and(|source| !quote.is_empty() && source.contains(quote))
+                {
+                    return refusal(PromotionRejection::ContextMismatch);
+                }
+                if let RuleLookup::Conflicts(rule) =
+                    lookup_rule(quote, &candidate.text, input.rules)
+                {
+                    return refusal(PromotionRejection::ConflictingRule { rule_id: rule.id });
+                }
+            }
+            let remaining = candidate
+                .key_span
+                .end
+                .saturating_sub(candidate.key_span.start);
+            return L2Resolution::Promote(PromotionGrant {
+                target: candidate.text.clone(),
+                l1_index: input.l1.iter().enumerate().position(|(index, text)| {
+                    text == &candidate.text
+                        && input.l1_key_spans.get(index).copied() == Some(remaining as u16)
+                }),
+                clues: input.decision.clues.clone(),
+                independent_clues: input.decision.distinct_clues(),
+                calibration: None,
+            });
+        }
+    }
+    // The short-word context policy retains its measured risk requirements.
     match input.sensitive {
         RiskSignal::MeasuredConflict => return refusal(PromotionRejection::Sensitive),
         RiskSignal::Unmeasured => {
@@ -598,7 +660,7 @@ pub fn evaluate(input: &PromotionGateInput<'_>) -> L2Resolution {
     let Some(local_pinyin) = input.local_pinyin else {
         return refusal(PromotionRejection::PinyinMismatch);
     };
-    if decision_pinyin != local_pinyin {
+    if !pinyin_matches(decision_pinyin, local_pinyin) {
         return refusal(PromotionRejection::PinyinMismatch);
     }
     if input.decision.target_span != Some(input.stamp.remaining_key_span) {
@@ -670,11 +732,7 @@ pub fn evaluate(input: &PromotionGateInput<'_>) -> L2Resolution {
         l1_index,
         clues: input.decision.clues.clone(),
         independent_clues: clues,
-        model_version: profile.model_version.clone(),
-        category: profile.category.clone(),
-        samples: profile.samples,
-        wilson_upper_bound: profile.wilson_upper_bound(WILSON_Z_95),
-        expected_keystroke_savings: profile.keystroke_savings,
+        calibration: Some(profile.clone()),
     })
 }
 
@@ -689,6 +747,14 @@ fn rule_is_support(decision: &AiDecision, rule: RuleLookup<'_>) -> bool {
         RuleLookup::OutOfScope => false,
         RuleLookup::Conflicts(_) => false,
     }
+}
+
+fn pinyin_matches(left: &str, right: &str) -> bool {
+    left.chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .eq(right
+            .chars()
+            .filter(|character| !character.is_ascii_whitespace()))
 }
 
 fn supplement_text(input: &PromotionGateInput<'_>) -> Option<String> {
@@ -897,6 +963,7 @@ mod tests {
             l1_key_spans: &SPANS_FULL,
             first_row_count: l1.len(),
             local_pinyin: Some("zuzhi"),
+            exact_candidate: None,
             navigation_frozen: false,
             already_acted: false,
             elapsed_ms: 10,
@@ -912,6 +979,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn complete_exact_candidate_can_promote_without_context_or_calibration() {
+        let stamp = stamp();
+        let candidate = format::ai_contract::L2CandidateClaim {
+            text: "你好你好".to_owned(),
+            typed_syllables: vec!["ni".into(), "hao".into(), "ni".into(), "hao".into()],
+            normalized_syllables: vec!["ni".into(), "hao".into(), "ni".into(), "hao".into()],
+            continuation_syllables: vec![],
+            key_span: ByteSpan { start: 0, end: 5 },
+            proof_digest: [0; 32],
+            proof_kind: format::ai_contract::ProofKind::Exact,
+            source: format::ai_contract::CandidateSource::L2Candidate,
+        };
+        let decision = AiDecision {
+            action: Some(AiDecisionAction::Promote),
+            target: Some(candidate.text.clone()),
+            target_pinyin: Some("ni hao ni hao".to_owned()),
+            target_span: Some(ByteSpan { start: 0, end: 5 }),
+            context_quote: None,
+            clues: vec![],
+            model_confidence: 0.01,
+        };
+        let mut gate = input(&decision, &stamp, None, &[]);
+        gate.local_pinyin = Some("ni hao ni hao");
+        gate.source_text = None;
+        gate.runner_up = RiskSignal::Unmeasured;
+        gate.habit = RiskSignal::Unmeasured;
+        gate.sensitive = RiskSignal::Unmeasured;
+        gate.exact_candidate = Some(&candidate);
+
+        assert_eq!(
+            evaluate(&gate),
+            L2Resolution::Promote(PromotionGrant {
+                target: candidate.text,
+                l1_index: None,
+                clues: vec![],
+                independent_clues: 0,
+                calibration: None,
+            })
+        );
+    }
     /// 已测量且无冲突的三个风险维度下，calibration 仍是强制的：没有 profile 必须
     /// 拒绝。这确保“风险维度 clear”不能被当成 calibration 的替代品。
     #[test]

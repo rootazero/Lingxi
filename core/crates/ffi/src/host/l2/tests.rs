@@ -1,6 +1,7 @@
 //! Focused production delivery tests; no baseline Cloud tests are modified.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+mod exact_promotion;
 mod mixed_input;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
@@ -3727,6 +3728,40 @@ fn completion_result(
     }
 }
 
+fn exact_result(
+    host: &Host,
+    stamp: &L2RequestStamp,
+    decision: Option<ai::DecisionClaim>,
+) -> L2Result {
+    let inner = host.inner();
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: "床前明月".into(),
+        typed_syllables: ["chuang", "qian", "ming", "yue"].map(String::from).to_vec(),
+        normalized_syllables: ["chuang", "qian", "ming", "yue"].map(String::from).to_vec(),
+        continuation_syllables: vec![],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+    let proof = inner
+        .engine
+        .prove_l2_candidate(&claim, &stamp.registration_stamp())
+        .unwrap();
+    let candidate =
+        format::ValidatedL2Candidate::from_local_proof(claim, &stamp.registration_stamp(), &proof)
+            .unwrap();
+    L2Result {
+        schema_version: 1,
+        request: stamp.clone(),
+        replacement_candidates: vec![candidate],
+        associations: vec![],
+        sentence_candidate: None,
+        decision,
+    }
+}
+
 fn arm_promotion(host: &Host, source: &str, target: &'static str) {
     let anchor: &'static str = Box::leak(source.to_owned().into_boxed_str());
     host.inner().set_l2_promotion_calibration_measured(
@@ -3734,6 +3769,26 @@ fn arm_promotion(host: &Host, source: &str, target: &'static str) {
         ai::PromotionBudget::new(100, 0.05).unwrap(),
         vec![test_rule(anchor, target)],
     );
+}
+
+#[test]
+fn complete_exact_candidate_promotes_without_calibration() {
+    let host = Host::with_dictionary(COMPLETION_KEYS, COMPLETION_TSV);
+    assert!(host.inner().engine.last_commit().is_none());
+    let mut envelope = host.envelope();
+    envelope.payload.normalized_pinyin = host.inner().engine.l2_request_pinyin().unwrap();
+    let stamp = host.dispatch(envelope).stamp;
+    host.inner()
+        .set_first_row_count(host.inner().generation, 2)
+        .unwrap();
+    let target: &'static str = "床前明月";
+    let pinyin = host.inner().engine.l2_request_pinyin().unwrap();
+    let claim = promote_claim(&stamp, target, &pinyin, "");
+    let result = exact_result(&host, &stamp, Some(claim));
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let promoted = host.inner().promoted_l2(host.inner().generation).unwrap();
+    assert_eq!(promoted.l1_index, Some(0));
+    assert!(host.inner().l2_pending_promotion.is_some());
 }
 
 /// 同一文本既是已验证补全、又是决策目标时，补全不得被 promotion 选中（配对照）。

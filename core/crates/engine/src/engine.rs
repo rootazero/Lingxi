@@ -17,7 +17,6 @@ use pinyin::{FuzzyMask, InputScheme};
 use crate::base::Base;
 use crate::candidates::assemble::{CandidatePolicy, assemble_with_resources_evidence};
 use crate::candidates::completion::completions;
-use crate::candidates::evidence::{ResourcePolicy, sort_and_place_resources};
 use crate::candidates::prefix::{merge, rank, shuangpin_fallback_rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
@@ -625,8 +624,8 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::Normal,
         );
-        let candidates = self.personal_candidates(candidates, &pool, &sentences);
-        let candidates = sort_and_place_resources(candidates, ResourcePolicy::Normal)
+        let candidates = self
+            .personal_candidates(candidates, &pool, &sentences)
             .into_iter()
             .map(|entry| entry.candidate)
             .collect::<Vec<_>>();
@@ -673,9 +672,8 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::ShuangpinFallback,
         );
-        let candidates = self.personal_candidates(candidates, &fallback, &[]);
         Some(
-            sort_and_place_resources(candidates, ResourcePolicy::ShuangpinFallback)
+            self.personal_candidates(candidates, &fallback, &[])
                 .into_iter()
                 .map(|entry| entry.candidate)
                 .collect(),

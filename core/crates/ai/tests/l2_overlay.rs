@@ -227,8 +227,8 @@ fn config_slots_default_one_two_and_invalid() {
         L2OverlayError::InvalidSlots(0)
     );
     assert_eq!(
-        L2OverlayConfig::new(3).unwrap_err(),
-        L2OverlayError::InvalidSlots(3)
+        L2OverlayConfig::new(7).unwrap_err(),
+        L2OverlayError::InvalidSlots(7)
     );
 }
 

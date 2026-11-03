@@ -178,7 +178,7 @@ pub enum L2OverlayHighlight {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum L2OverlayError {
-    #[error("replacement slots {0} outside 1..=2")]
+    #[error("replacement slots {0} outside 1..=6")]
     InvalidSlots(u8),
     #[error("overlay install requires the first page (page 0)")]
     NotFirstPage,

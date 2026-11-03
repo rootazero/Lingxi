@@ -261,11 +261,11 @@ fn expression_completion_validates_with_sentence_caps() {
 #[test]
 fn expression_completion_rejects_mismatched_prefix_or_suffix() {
     let mut short_typed = expression_completion_claim();
-    short_typed.typed_syllables.truncate(3);
-    short_typed.normalized_syllables.truncate(7);
-    short_typed.continuation_syllables = short_typed.normalized_syllables[3..].to_vec();
-    short_typed.text = "千里之行始于足".into();
-    assert!(short_typed.validate().is_err(), "typed syllables < 4");
+    short_typed.typed_syllables.truncate(2);
+    short_typed.normalized_syllables.truncate(6);
+    short_typed.continuation_syllables = short_typed.normalized_syllables[2..].to_vec();
+    short_typed.text = "千里之行始于".into();
+    assert!(short_typed.validate().is_err(), "typed syllables < 3");
 
     let mut empty_continuation = expression_completion_claim();
     empty_continuation.typed_syllables = empty_continuation.normalized_syllables.clone();

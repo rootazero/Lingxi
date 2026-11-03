@@ -552,7 +552,7 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
         // Fixed-expression completion: at least four typed (unselected)
         // syllables, at least one completed syllable, no other upper bound
         // beyond the sentence caps enforced above.
-        guard c.typed_syllables.count >= 4,
+        guard c.typed_syllables.count >= 3,
               c.continuation_syllables.count >= 1,
               c.typed_syllables.count + c.continuation_syllables.count == totalSyllables,
               Array(c.normalized_syllables.prefix(c.typed_syllables.count)) == c.typed_syllables else {

@@ -312,7 +312,7 @@ impl L2CandidateClaim {
                 }
             }
             ProofKind::ExpressionCompletion => {
-                if typed_count < 4
+                if typed_count < 3
                     || continuation_count == 0
                     || typed_count + continuation_count != base_count
                     || self.normalized_syllables[..typed_count] != self.typed_syllables

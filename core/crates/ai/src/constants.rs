@@ -13,7 +13,7 @@ pub const MAX_KEYBOARD_CORRECTION_TEXT_BYTES: usize = 1024;
 pub const MAX_KEY_BYTES: usize = 4096;
 pub const MAX_CORRECTION_SYLLABLES: usize = 32;
 /// Complete Exact expressions eligible for the full-expression preference policy.
-pub const EXPRESSION_COMPLETION_MIN_TYPED_SYLLABLES: usize = 4;
+pub const EXPRESSION_COMPLETION_MIN_TYPED_SYLLABLES: usize = 3;
 
 /// 单段语音文本（preview、committed、final）的 UTF-8 字节上限。
 pub const MAX_VOICE_TEXT_BYTES: usize = 8192;

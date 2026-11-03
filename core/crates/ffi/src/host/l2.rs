@@ -915,13 +915,9 @@ impl LxHostInner {
             &snapshot,
             &validated.as_result().replacement_candidates,
         );
-        let promoted = match &resolution {
-            ai::L2Resolution::Promote(grant) if grant.calibration.is_none() => {
-                Some(grant.target.as_str())
-            }
-            _ => None,
-        };
-        let supplements = validated.excluding_text(promoted);
+        // Only first-row dedup filters supplements (inside the overlay); a promotion
+        // target stays selectable as a supplement too.
+        let supplements = validated.clone();
         let overlay = L2Overlay::install_with_first_row(
             &snapshot,
             &supplements,

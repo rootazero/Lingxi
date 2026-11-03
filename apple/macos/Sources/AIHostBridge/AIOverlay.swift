@@ -176,9 +176,9 @@ extension AIL2WireCodec {
             throw AIL2WireError.field
         }
         if kind == .expressionCompletion {
-            // 补全：>= 4 个已输入音节、>= 1 个续写音节，逐音节以已输入部分开头，
+            // 补全：>= 3 个已输入音节、>= 1 个续写音节，逐音节以已输入部分开头，
             // 续写部分等于 normalized 的后缀，且每个音节对应一个汉字。
-            guard typed.count >= 4, !continuation.isEmpty,
+            guard typed.count >= 3, !continuation.isEmpty,
                   normalized.count == typed.count + continuation.count,
                   Array(normalized.prefix(typed.count)) == typed,
                   Array(normalized.suffix(continuation.count)) == continuation,

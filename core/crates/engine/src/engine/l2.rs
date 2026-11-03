@@ -19,12 +19,11 @@ impl Engine {
         for segment in frame.preedit {
             match segment.kind {
                 PreeditKind::Committed => continue,
-                PreeditKind::Raw => continue,  // Skip Raw instead of failing the whole request
+                PreeditKind::Raw => return None,
                 PreeditKind::Pending => {}
             }
             let keys = segment.text.as_bytes();
-            // Try to find a complete edge; if not found, skip this segment instead of failing
-            if let Some(edge) = self
+            let edge = self
                 .config
                 .scheme
                 .edges_at(keys, 0, &pinyin::EdgeOptions::PLAIN)
@@ -34,13 +33,8 @@ impl Engine {
                         && edge.kind == pinyin::SpellingKind::Exact
                         && edge.spec.is_exact()
                         && !edge.spec.is_separator()
-                })
-            {
-                if let Some(syl) = pinyin::syllable(edge.spec.lo) {
-                    syllables.push(syl.to_owned());
-                }
-            }
-            // If edge not found, skip this segment and continue
+                })?;
+            syllables.push(pinyin::syllable(edge.spec.lo)?.to_owned());
         }
         if syllables.is_empty() {
             None

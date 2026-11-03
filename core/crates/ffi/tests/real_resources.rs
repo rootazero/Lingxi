@@ -328,6 +328,37 @@ fn applic_ranks_application_first_per_spec_example() {
 }
 
 #[test]
+fn real_resource_unified_ranking_preserves_public_candidate_kinds() {
+    let Some(res) = resources() else { return };
+    let host = Host::new(&res, 0, false, false, None);
+
+    let shiyi = host.type_keys("shiyi");
+    assert_eq!(
+        &shiyi[..4],
+        [
+            ("是以".to_owned(), LX_CAND_KIND_WORD, 0),
+            ("十一".to_owned(), LX_CAND_KIND_WORD, 0),
+            ("事宜".to_owned(), LX_CAND_KIND_WORD, 0),
+            ("食邑".to_owned(), LX_CAND_KIND_WORD, 0),
+        ],
+        "shiyi: {shiyi:?}"
+    );
+
+    let zuheci = Host::new(&res, 0, false, false, None).type_keys("zuheci");
+    assert_eq!(
+        &zuheci[..5],
+        [
+            ("组合此".to_owned(), LX_CAND_KIND_SENTENCE, 0),
+            ("组合次".to_owned(), LX_CAND_KIND_SENTENCE, 0),
+            ("组合茨".to_owned(), LX_CAND_KIND_SENTENCE, 0),
+            ("组合".to_owned(), LX_CAND_KIND_WORD, 0),
+            ("组".to_owned(), LX_CAND_KIND_CHAR, 0),
+        ],
+        "zuheci: {zuheci:?}"
+    );
+}
+
+#[test]
 fn four_toggle_combinations_remove_only_their_own_family() {
     let Some(res) = resources() else { return };
     for (code, scheme) in SCHEMES {

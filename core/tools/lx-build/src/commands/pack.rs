@@ -52,7 +52,7 @@ pub struct Options {
     pub probes: Vec<String>,
     #[arg(long, default_value_t = 0.8)]
     pub lambda: f32,
-    #[arg(long, default_value_t = 1.0)]
+    #[arg(long, default_value_t = 100.0)]
     pub kappa: f32,
     #[arg(long, default_value_t = 3)]
     pub min_bigram: u32,
@@ -61,7 +61,7 @@ pub struct Options {
     /// 最大词条数；0 = 不裁剪（不设上限，≤2 字词 / 基础层词 / 类别词都不裁）
     #[arg(long, default_value_t = 600_000)]
     pub max_entries: usize,
-    #[arg(long, default_value_t = 5)]
+    #[arg(long, default_value_t = 150)]
     pub ambiguous_min_count: u64,
     /// 类别词（`FLAG_CATEGORY`）的原始语料单字计数门槛，低于它就从词库丢掉；0 = 关闭。
     #[arg(long, default_value_t = 0)]

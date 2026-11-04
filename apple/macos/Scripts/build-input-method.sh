@@ -106,7 +106,12 @@ EXECUTABLE_NAME="LingxiHost"
 BUNDLE_NAME="Lingxi.app"
 CONNECTION_NAME="com.lingxi.inputmethod.TrackA_Connection"
 MANIFEST_PATH=""
-FULL_DICT_DIR=""
+# 默认使用完整词库（当 core/data/out 存在时），避免意外打包轻量词库
+if [[ -d "${REPO_ROOT}/core/data/out" && -f "${REPO_ROOT}/core/data/out/base.lx" && -f "${REPO_ROOT}/core/data/out/domain.lx" ]]; then
+  FULL_DICT_DIR="${REPO_ROOT}/core/data/out"
+else
+  FULL_DICT_DIR=""
+fi
 SNAP_DIR=""
 STAGED_DIR=""
 INSTALL_LOCK=""
@@ -363,6 +368,13 @@ if [[ -n "${FULL_DICT_DIR}" ]]; then
   for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
     [[ -s "${APP_DIR}/Contents/Resources/${resource}" ]] || fail "bundle 完整词库资源无效: ${resource}"
   done
+  # 验证完整词库大小：base.lx 应该 > 40M（实际约 51M），防止误打包轻量词库
+  BASE_SIZE="$(stat -f%z "${APP_DIR}/Contents/Resources/base.lx" 2>/dev/null || echo 0)"
+  MIN_BASE_SIZE="$((40 * 1024 * 1024))"  # 40 MiB
+  if [[ "${BASE_SIZE}" -lt "${MIN_BASE_SIZE}" ]]; then
+    fail "base.lx 大小异常：实际 $(numfmt --to=iec-i --suffix=B "${BASE_SIZE}" 2>/dev/null || echo "${BASE_SIZE} bytes")，期望 > $(numfmt --to=iec-i --suffix=B "${MIN_BASE_SIZE}" 2>/dev/null || echo "${MIN_BASE_SIZE} bytes")。可能误打包了轻量词库。"
+  fi
+  step "词库大小验证通过：base.lx $(numfmt --to=iec-i --suffix=B "${BASE_SIZE}" 2>/dev/null || echo "${BASE_SIZE} bytes")"
 fi
 [[ -f "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 缺少 Resources/english-words.tsv"
 [[ -s "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 内 english-words.tsv 为空"

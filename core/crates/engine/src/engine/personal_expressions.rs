@@ -36,8 +36,19 @@ struct Recalled {
     score: f32,
 }
 
-fn canonical_owner_evidence(row: &Recalled, word_id: u32, full_span: usize) -> CandidateEvidence {
-    let full = usize::from(row.span) == full_span;
+/// The canonical owner's own evidence for this input. The owner may sit in the lattice under a
+/// different span than the alias row, so prefer the owner's ranked entry and fall back to the
+/// alias facts only when the owner is not part of the current path.
+fn canonical_owner_evidence(
+    row: &Recalled,
+    word_id: u32,
+    full_span: usize,
+    owner: Option<&Ranked>,
+) -> CandidateEvidence {
+    let span = owner.map_or(row.span, |item| item.key_span as u16);
+    let exact = owner.map_or(row.exact, |item| item.exact && item.complete);
+    let score = owner.map_or(0.0, |item| item.score);
+    let full = usize::from(span) == full_span;
     let source_tier = if is_user(word_id) {
         SourceTier::User
     } else if is_domain(word_id) {
@@ -48,16 +59,12 @@ fn canonical_owner_evidence(row: &Recalled, word_id: u32, full_span: usize) -> C
     CandidateEvidence::new(
         Candidate {
             text: TextRef::Static { word_id },
-            key_span: row.span,
+            key_span: span,
             kind: CandidateKind::Word,
         },
-        CoverageEvidence::new(row.span, full, row.exact, false, !full, true),
-        SourceEvidence::new(
-            CandidateKind::Word,
-            source_tier,
-            row.exact && is_user(word_id),
-        ),
-        ScoreEvidence::new(0.0, 0.0, 0.0, 0),
+        CoverageEvidence::new(span, full, exact, false, !full, true),
+        SourceEvidence::new(CandidateKind::Word, source_tier, exact && is_user(word_id)),
+        ScoreEvidence::new(score, 0.0, 0.0, 0),
         StableEvidence::new(Some(word_id), row.expression.text.clone(), word_id as usize),
     )
 }
@@ -179,6 +186,10 @@ impl Engine {
         }
         // A derived alias may outrank and hide its real dictionary twin during assembly.
         // Restore that owner only when its canonical reading also matches this input.
+        // The widest alias span describes this input best: a narrower alias for the same text
+        // must not replace it with weaker coverage evidence.
+        recalled.sort_by(|a, b| b.span.cmp(&a.span).then(b.exact.cmp(&a.exact)));
+        let mut restored = std::collections::HashSet::new();
         recalled.retain(|row| {
             let Some(word_id) = lexicon.find(&row.expression.syllables, &row.expression.text)
             else {
@@ -191,7 +202,14 @@ impl Engine {
             {
                 return true;
             }
-            let evidence = canonical_owner_evidence(row, word_id, self.composition.keys.len());
+            if !restored.insert(row.expression.text.clone()) {
+                return false;
+            }
+            let owner = ranked
+                .iter()
+                .find(|item| item.word_id == word_id && item.key_span == usize::from(row.span));
+            let evidence =
+                canonical_owner_evidence(row, word_id, self.composition.keys.len(), owner);
             if let Some(index) = candidates
                 .iter()
                 .position(|entry| entry.stable.text == row.expression.text)
@@ -293,7 +311,9 @@ impl Engine {
                     row.exact,
                     false,
                     !full_exact,
-                    full_exact,
+                    // A personal expression is a whole learned word even when it covers only
+                    // part of the current input; `partial` carries that truncation.
+                    true,
                 ),
                 SourceEvidence::new(
                     CandidateKind::PersonalExpression { token_id },
@@ -448,7 +468,7 @@ mod tests {
             exact: false,
             score: -7.0,
         };
-        let evidence = canonical_owner_evidence(&row, 7, 5);
+        let evidence = canonical_owner_evidence(&row, 7, 5, None);
 
         assert_eq!(evidence.candidate.key_span, 2);
         assert_eq!(evidence.candidate.kind, CandidateKind::Word);
@@ -465,6 +485,37 @@ mod tests {
         assert_eq!(evidence.stable.word_id, Some(7));
         assert_eq!(evidence.stable.text, "甲乙");
         assert_eq!(evidence.stable.generation, 7);
+    }
+    #[test]
+    fn canonical_owner_evidence_prefers_the_owner_ranked_entry() {
+        let row = Recalled {
+            expression: PersonalExpression {
+                text: "甲乙".into(),
+                syllables: vec![1, 2],
+                uses: 4,
+                last_tick: 9,
+            },
+            span: 2,
+            exact: false,
+            score: -7.0,
+        };
+        let owner = Ranked {
+            word_id: 7,
+            key_span: 4,
+            syllables: 2,
+            exact: true,
+            complete: true,
+            score: -9.5,
+        };
+        let evidence = canonical_owner_evidence(&row, 7, 4, Some(&owner));
+
+        assert_eq!(evidence.candidate.key_span, 4);
+        assert_eq!(evidence.coverage.key_span, 4);
+        assert!(evidence.coverage.full);
+        assert!(evidence.coverage.exact_reading);
+        assert!(!evidence.coverage.partial);
+        assert!(evidence.coverage.complete);
+        assert_eq!(evidence.score, ScoreEvidence::new(-9.5, 0.0, 0.0, 0));
     }
     #[test]
     fn failed_statistics_clear_preserves_spans_pending_fact_and_private_token() {

@@ -443,6 +443,32 @@ fn learning_store_gains_no_english_or_emoji_words_or_ngrams() {
     }
 }
 
+/// Regression: a confirmed Chinese commit turns that word into a learned personal expression.
+/// Its canonical dictionary twin must stay on the first page together with the emoji that
+/// follows it, so the alias cannot hide the twin behind the single character candidates.
+#[test]
+fn confirmed_chinese_commit_keeps_the_twin_and_its_emoji_on_the_first_page() {
+    let Some(res) = resources() else { return };
+    for (code, scheme) in SCHEMES {
+        let learn = tempfile::tempdir().unwrap();
+        let host = Host::new(&res, code, true, true, Some(learn.path()));
+        let haha = keys(scheme, &["ha", "ha"]);
+        let first = host.type_keys(&haha);
+        let at = position(&first, "哈哈").unwrap_or_else(|| panic!("{scheme} 哈哈: {first:?}"));
+        assert_eq!(host.select(at), "哈哈");
+
+        let again = host.type_keys(&haha);
+        let at = position(&again, "哈哈").unwrap_or_else(|| panic!("{scheme} 哈哈: {again:?}"));
+        assert_eq!(at, 0, "{scheme}: the committed word stays first: {again:?}");
+        let emoji_at = position(&again, "😄").unwrap_or_else(|| panic!("{scheme} 😄: {again:?}"));
+        assert_eq!(
+            emoji_at, 1,
+            "{scheme}: the emoji follows its source: {again:?}"
+        );
+        assert_eq!(host.select(emoji_at), "😄");
+    }
+}
+
 /// Control for the bridge assertion: adjacent Chinese commits do form the bigram, so its
 /// absence above is caused by the English/emoji commits rather than by learning being off.
 #[test]

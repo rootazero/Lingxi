@@ -133,7 +133,7 @@ impl Engine {
             }
         }
         // Exact paths only for long expressions. Every lookup addresses a capped canonical bucket.
-        for path in paths_from(
+        let paths = paths_from(
             self.config.scheme.clone(),
             &EdgeOptions {
                 abbrev: false,
@@ -143,7 +143,23 @@ impl Engine {
             0,
             EXPRESSION_MAX_CHARS,
             self.config.max_paths_per_start,
-        ) {
+        );
+        // The standard segmentation of the input is the one a real dictionary word realizes.
+        // A confirmed expression keeps the split it was confirmed with, which may be another
+        // split of the same keys; such an expression must not outrank the standard reading.
+        let standard_syllables = candidates
+            .iter()
+            .filter_map(|entry| match entry.candidate.text {
+                TextRef::Static { word_id } if !is_user(word_id) => Some((word_id, entry)),
+                _ => None,
+            })
+            .filter(|(_, entry)| {
+                usize::from(entry.candidate.key_span) == self.composition.keys.len()
+                    && entry.coverage.exact_reading
+            })
+            .filter_map(|(word_id, _)| lexicon.key_of(word_id).map(|key| key.len()))
+            .min();
+        for path in paths {
             if path.key_end() != self.composition.keys.len() || !path.spelling.is_exact() {
                 continue;
             }
@@ -295,6 +311,8 @@ impl Engine {
             let personal_score = row.score;
             let uses = row.expression.uses;
             let text = row.expression.text.clone();
+            let standard_reading = !full_exact
+                || standard_syllables.is_none_or(|count| row.expression.syllables.len() <= count);
             let Some(token_id) = self.register_expression(row.expression, row.span) else {
                 continue;
             };
@@ -314,7 +332,8 @@ impl Engine {
                     // A personal expression is a whole learned word even when it covers only
                     // part of the current input; `partial` carries that truncation.
                     true,
-                ),
+                )
+                .with_standard_reading(standard_reading),
                 SourceEvidence::new(
                     CandidateKind::PersonalExpression { token_id },
                     SourceTier::Personal,

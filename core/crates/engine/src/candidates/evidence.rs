@@ -31,6 +31,10 @@ pub(crate) struct CoverageEvidence {
     pub(crate) prefix: bool,
     pub(crate) partial: bool,
     pub(crate) complete: bool,
+    /// The reading is the standard segmentation of the input keys. A confirmed expression may
+    /// have been typed with another split of the same keys; it must not outrank the standard
+    /// reading of the very same keys.
+    pub(crate) standard_reading: bool,
 }
 
 impl CoverageEvidence {
@@ -49,7 +53,13 @@ impl CoverageEvidence {
             prefix,
             partial,
             complete,
+            standard_reading: true,
         }
+    }
+
+    pub(crate) fn with_standard_reading(mut self, standard: bool) -> Self {
+        self.standard_reading = standard;
+        self
     }
 
     fn state(&self) -> CoverageState {
@@ -247,6 +257,7 @@ fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {
         .then_with(|| b.key_span.cmp(&a.key_span))
         .then_with(|| b.complete.cmp(&a.complete))
         .then_with(|| a.partial.cmp(&b.partial))
+        .then_with(|| b.standard_reading.cmp(&a.standard_reading))
 }
 
 fn source_cmp(a: &SourceEvidence, b: &SourceEvidence) -> Ordering {

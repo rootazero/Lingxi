@@ -158,15 +158,17 @@ fn prune(effective: Vec<Effective>, max_entries: usize, stats: &mut ScoreStats) 
             (false, false, false) => rest.push(entry),
         }
     }
-    // c_eff 降序、文本升序：同样的输入必须裁出同样的结果（可复现构建）。
-    let by_c_eff = |a: &Effective, b: &Effective| {
-        b.c_eff
-            .total_cmp(&a.c_eff)
+    // c_eff 的对数降序，压缩极端频率差异（6250× → ~5×）；同分按文本升序确保可复现。
+    let by_logp_eff = |a: &Effective, b: &Effective| {
+        let a_logp = a.c_eff.ln();
+        let b_logp = b.c_eff.ln();
+        b_logp
+            .total_cmp(&a_logp)
             .then(a.entry.text.cmp(&b.entry.text))
     };
-    basic.sort_by(by_c_eff);
-    category.sort_by(by_c_eff);
-    rest.sort_by(by_c_eff);
+    basic.sort_by(by_logp_eff);
+    category.sort_by(by_logp_eff);
+    rest.sort_by(by_logp_eff);
 
     let room = max_entries.saturating_sub(short.len());
     // 基础层先认领名额；装不下就按 c_eff 截断，后面的档次名额归零。

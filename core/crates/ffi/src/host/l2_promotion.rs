@@ -240,10 +240,10 @@ impl LxHostInner {
 
     /// 已注册 L2 token 的本地文本（只认 overlay 当前持有的 token，不信任任何外部输入）。
     pub(crate) fn token_text(&self, token_id: u64) -> Result<String, LxStatus> {
-        if let Some((id, text)) = &self.promotion_token {
-            if *id == token_id {
-                return Ok(text.clone());
-            }
+        if let Some((id, text)) = &self.promotion_token
+            && *id == token_id
+        {
+            return Ok(text.clone());
         }
         let view = self.l2_overlay.as_ref().ok_or(LxStatus::StaleResult)?;
         let position = view

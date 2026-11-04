@@ -574,7 +574,7 @@ pub fn evaluate(input: &PromotionGateInput<'_>) -> L2Resolution {
     // preference selects among homophones; local proof establishes key coverage,
     // not semantic truth. Known conflicts still veto the preference.
     if let Some(candidate) = input.exact_candidate {
-        if candidate.proof_kind == format::ai_contract::ProofKind::Exact
+        let promotable = candidate.proof_kind == format::ai_contract::ProofKind::Exact
             && candidate.typed_syllables.len()
                 >= crate::constants::EXPRESSION_COMPLETION_MIN_TYPED_SYLLABLES
             && input.decision.target.as_deref() == Some(candidate.text.as_str())
@@ -591,8 +591,8 @@ pub fn evaluate(input: &PromotionGateInput<'_>) -> L2Resolution {
                 pinyin_matches(&candidate.normalized_syllables.join(" "), local)
             })
             && input.decision.target_span == Some(input.stamp.remaining_key_span)
-            && candidate.key_span == input.stamp.remaining_key_span
-        {
+            && candidate.key_span == input.stamp.remaining_key_span;
+        if promotable {
             if input.sensitive == RiskSignal::MeasuredConflict {
                 return refusal(PromotionRejection::Sensitive);
             }

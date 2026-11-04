@@ -298,10 +298,11 @@ fn kind_rank(kind: CandidateKind) -> u8 {
 }
 
 fn finite_or_floor(value: f32) -> f32 {
-    value
-        .is_finite()
-        .then_some(value)
-        .unwrap_or(f32::NEG_INFINITY)
+    if value.is_finite() {
+        value
+    } else {
+        f32::NEG_INFINITY
+    }
 }
 
 #[cfg(test)]

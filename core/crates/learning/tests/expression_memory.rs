@@ -182,7 +182,19 @@ fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
         .map(|c| e.resolve(&c.text).to_string())
         .collect::<Vec<_>>();
     assert_eq!(texts.len(), 4);
-    assert_eq!(texts.iter().filter(|t| *t == "我爱").count(), 1);
+    // The per-key cap keeps the most recent confirmations plus the in-memory item, so the
+    // oldest confirmed expression is evicted instead of an arbitrary one.
+    assert_eq!(texts.iter().filter(|t| *t == "我爱").count(), 0);
+    let mut expected = vec![
+        "窝哎".to_string(),
+        "窝爱".to_string(),
+        "我哎".to_string(),
+        "窝矮".to_string(),
+    ];
+    expected.sort();
+    let mut sorted = texts.clone();
+    sorted.sort();
+    assert_eq!(sorted, expected);
     let mut unique = texts.clone();
     unique.sort();
     unique.dedup();

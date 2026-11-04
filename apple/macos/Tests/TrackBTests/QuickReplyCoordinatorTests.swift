@@ -129,7 +129,12 @@ final class BlockingQuickReplyTransport: CloudQuickReplyTransporting, @unchecked
 
 @MainActor
 final class QuickReplyCoordinatorTests: XCTestCase {
-    private var tempDir: URL!
+    // XCTest 的 `setUpWithError()` / `tearDown()` 是 nonisolated 的，而本类是 `@MainActor`；
+    // 夹具状态显式退出 actor 隔离，才能在 setup/teardown 里安全读写。
+    nonisolated(unsafe) private var tempDir: URL!
+    nonisolated(unsafe) private var presenter: FakeQuickReplyPresenter!
+    nonisolated(unsafe) private var transport: RecordingQuickReplyTransport!
+    nonisolated(unsafe) private var settingsStore: CloudAISettingsStore!
     private var target: QuickReplyTarget? = QuickReplyTarget(bundleIdentifier: "com.example.host", clientToken: 41)
     private var clipboard: String? = "明天下午三点开会，能来吗？"
     private var secure = false
@@ -137,9 +142,6 @@ final class QuickReplyCoordinatorTests: XCTestCase {
     private var composing = false
     private var readiness: QuickReplyReadiness = .ready
     private var inserted: [String] = []
-    private var presenter: FakeQuickReplyPresenter!
-    private var transport: RecordingQuickReplyTransport!
-    private var settingsStore: CloudAISettingsStore!
 
     override func setUpWithError() throws {
         try super.setUpWithError()

@@ -26,8 +26,10 @@ import XCTest
 @MainActor
 final class SettingsEndToEndTests: XCTestCase {
 
-    private var defaultsSuiteName: String!
-    private var defaults: UserDefaults!
+    // XCTest 的 `setUpWithError()` / `tearDown()` 是 nonisolated 的，而本类是 `@MainActor`；
+    // 夹具状态显式退出 actor 隔离，才能在 setup/teardown 里安全读写。
+    nonisolated(unsafe) private var defaultsSuiteName: String!
+    nonisolated(unsafe) private var defaults: UserDefaults!
 
     override func setUpWithError() throws {
         try super.setUpWithError()

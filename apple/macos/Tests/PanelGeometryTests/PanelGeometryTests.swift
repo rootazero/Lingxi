@@ -362,10 +362,12 @@ final class CandidatePanelLayoutTests: XCTestCase {
 /// 控制器生命周期与指令消费（Task 4，spec §4.1 / §5）。
 @MainActor
 final class CandidatePanelControllerLifecycleTests: XCTestCase {
-    private var suiteName: String!
-    private var defaults: UserDefaults!
-    private var configDirectory: URL!
-    private var configStore: LingxiConfigurationStore!
+    // XCTest 的 `setUpWithError()` / `tearDown()` 是 nonisolated 的，而本类是 `@MainActor`；
+    // 夹具状态显式退出 actor 隔离，才能在 setup/teardown 里安全读写。
+    nonisolated(unsafe) private var suiteName: String!
+    nonisolated(unsafe) private var defaults: UserDefaults!
+    nonisolated(unsafe) private var configDirectory: URL!
+    nonisolated(unsafe) private var configStore: LingxiConfigurationStore!
 
     override func setUpWithError() throws {
         try super.setUpWithError()

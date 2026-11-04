@@ -203,7 +203,7 @@ struct AppleSpeechProviderTests {
         #expect(values.last == .final(take, "fin"))
         #expect(values.filter { if case .final = $0 { return true } else { return false } }.count == 1)
         #expect(await session.finalizeCount == 1)
-        #expect(await fixture.capture.stopCount == 1)
+        #expect(fixture.capture.stopCount == 1)
     }
 
     @Test func testDoubleStopFinalizesOnce() async throws {

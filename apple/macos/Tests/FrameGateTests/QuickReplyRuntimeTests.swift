@@ -22,7 +22,9 @@ import XCTest
 @MainActor
 final class QuickReplyRuntimeTests: XCTestCase {
 
-    private var directories: [URL] = []
+    // XCTest 的 `tearDown()` 是 nonisolated 的，而本类是 `@MainActor`；
+    // 夹具状态显式退出 actor 隔离，才能在 `tearDown()` 里安全清理。
+    nonisolated(unsafe) private var directories: [URL] = []
 
     override func tearDown() {
         for directory in directories {

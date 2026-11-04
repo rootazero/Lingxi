@@ -15,12 +15,14 @@ import XCTest
 
 @MainActor
 final class QuickReplyMemoryCoordinatorTests: XCTestCase {
-    private var tempDir: URL!
-    private var memoryFileURL: URL!
-    private var store: QuickReplyMemoryStore!
-    private var settingsStore: CloudAISettingsStore!
-    private var transport: RecordingQuickReplyTransport!
-    private var presenter: FakeQuickReplyPresenter!
+    // XCTest 的 `setUpWithError()` / `tearDown()` 是 nonisolated 的，而本类是 `@MainActor`；
+    // 夹具状态显式退出 actor 隔离，才能在 setup/teardown 里安全读写。
+    nonisolated(unsafe) private var tempDir: URL!
+    nonisolated(unsafe) private var memoryFileURL: URL!
+    nonisolated(unsafe) private var store: QuickReplyMemoryStore!
+    nonisolated(unsafe) private var settingsStore: CloudAISettingsStore!
+    nonisolated(unsafe) private var transport: RecordingQuickReplyTransport!
+    nonisolated(unsafe) private var presenter: FakeQuickReplyPresenter!
     private var target: QuickReplyTarget? = QuickReplyTarget(bundleIdentifier: "com.example.host", clientToken: 7)
     private var clipboard = "明天下午三点开会，能来吗？"
     private var inserted: [String] = []

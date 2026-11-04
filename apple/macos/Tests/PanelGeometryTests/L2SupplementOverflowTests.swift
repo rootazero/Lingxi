@@ -119,6 +119,43 @@ struct L2SupplementOverflowTests {
         #expect(layout.size.height >= last.frame.maxY)
     }
 
+    @Test(arguments: [CGFloat(0), 1], [1, 2])
+    func caretRepositionsTheWindowAfterL2Growth(caretWidth: CGFloat, supplementCount: Int) throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main)
+        let visible = screen.visibleFrame
+        let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 400)
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+                                             presentation: .normal)
+        defer { panel.hide() }
+        let frame = FrameSnapshot(
+            generation: 1, sessionId: 1, preedit: [],
+            candidates: ["传到敲头", "传到桥头", "船到桥头"].map {
+                CandidateItem(text: $0, keySpan: 8, kind: .word, source: .owned)
+            }, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let caret = CGRect(x: visible.maxX - 410, y: visible.midY, width: caretWidth, height: 20)
+        // A previous host read may have a nonzero width; the next read is a valid line caret.
+        panel.show(frame: frame, cursorRect: CGRect(x: caret.minX, y: caret.minY, width: 1, height: 20),
+                   targetScreen: screen)
+        panel.show(frame: frame, cursorRect: caret, targetScreen: screen)
+        let window = try #require(panel.listView.window)
+        #expect(window.frame.minX == caret.minX)
+        panel.setL2Supplements(Array(supplements.prefix(supplementCount)))
+        let layout = try #require(panel.listView.currentLayout())
+        #expect(layout.size.width > 410)
+        #expect(window.frame.maxX <= visible.maxX + 0.5)
+        #expect(window.frame.minX < caret.minX)
+        let control = try #require(layout.controlFrame)
+        #expect(window.frame.minX + control.maxX <= visible.maxX + 0.5)
+        #expect(panel.listView.bounds.contains(control))
+        #expect(layout.supplementCells.count == supplementCount)
+        for cell in layout.supplementCells {
+            #expect(cell.frame.width >= panel.listView.supplementWidth(cell.text) - 0.01)
+            #expect(window.frame.minX + cell.frame.maxX <= visible.maxX + 0.5)
+            #expect(panel.listView.bounds.contains(cell.frame))
+        }
+    }
+
     @Test func changingScreenWidthReflowsWithoutLeavingStaleClippedCells() throws {
         let panel = makePanel(screenWidth: 1600)
         defer { panel.hide() }

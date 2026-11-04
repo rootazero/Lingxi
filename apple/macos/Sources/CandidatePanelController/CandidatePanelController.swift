@@ -908,7 +908,9 @@ public final class CandidatePanelController {
         listView.frame = NSRect(origin: .zero, size: size)
         listView.needsDisplay = true
 
-        if let cursorRect, !cursorRect.isEmpty {
+        // A caret may be a zero-width line. CGRect.isEmpty would skip repositioning it
+        // after L2 grows the window, leaving candidates and the chevron off screen.
+        if let cursorRect, cursorRect.height > 0 {
             let visible = screen?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: 1, height: 1)
             let placement = CandidateGeometry.placement(
                 anchor: cursorRect,

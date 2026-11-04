@@ -897,7 +897,7 @@ public final class CandidatePanelController {
 
     private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?) {
         let screen = targetScreen ?? NSScreen.main
-        // L2 自由扩展；仅 L1 基础布局与消息/预编辑展示使用屏幕宽度约束。
+        // L2 可超过 L1 的用户宽度，但与 L1、消息/预编辑共用实际屏幕边界。
         if let width = targetScreen?.visibleFrame.width {
             screenAvailableWidth = width
             listView.enforceScreenWidthLimit = true
@@ -1355,21 +1355,21 @@ final class CandidateListView: NSView {
             ))
             x += width + Self.horizontalSpacing
         }
-        guard !cells.isEmpty, let lastMaxX = cells.map(\.frame.maxX).max() else { return nil }
-        var width = lastMaxX + insets.right
-        if enforceScreenWidthLimit, let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
-            width = min(width, screenWidthLimit)
-        }
+        let packed = CandidateSupplementPacking.pack(cells, origin: CGPoint(x: insets.left, y: contentTop),
+            rightEdge: supplementRowRightEdge,
+            spacing: CGSize(width: Self.horizontalSpacing, height: theme.itemSpacing))
+        guard let lastMaxX = packed.map(\.frame.maxX).max(),
+              let lastMaxY = packed.map(\.frame.maxY).max() else { return nil }
         return CandidatePanelLayout(
             orientation: preferences.orientation,
             expanded: false,
             highlight: 0,
-            size: CGSize(width: width, height: contentTop + rowHeight + insets.bottom),
+            size: CGSize(width: lastMaxX + insets.right, height: lastMaxY + insets.bottom),
             cells: [],
             controlFrame: nil,
             dividers: [],
             footer: nil,
-            supplementCells: cells,
+            supplementCells: packed,
             supplementHighlight: l2Highlight
         )
     }
@@ -1486,7 +1486,8 @@ final class CandidateListView: NSView {
     ///   chevron / `controlFrame` 始终贴新右缘；
     /// - 竖排 / 展开：在现有内容的下一行追加补充行并增加面板高度；展开态底栏
     ///   （footer）几何保持原位，补充行画在其下方；
-    /// - AI 槽位按文本实际宽度绘制，不复用 L1 的屏幕宽度或增长上限。
+    /// - AI 槽位按文本实际宽度绘制，不受 L1 用户宽度或任意增长上限限制；实际屏幕
+    ///   放不下的整项移入下方补充行，只有单项本身超过整屏时才限制该项宽度。
     private func appendingSupplements(to base: CandidatePanelLayout,
                                       insets: NSEdgeInsets,
                                       forceSupplementRow: Bool = false) -> CandidatePanelLayout {
@@ -1504,14 +1505,16 @@ final class CandidateListView: NSView {
                                                 insets: NSEdgeInsets) -> CandidatePanelLayout {
         let rowCells = base.cells.filter { $0.row == anchor.row }
         guard let rightEdge = rowCells.map(\.frame.maxX).max() else { return base }
-        // L1 的右缘决定起点；L2 可以继续向右扩展，直到完整容纳正文。
+        // L2 可超过 L1 的用户宽度，但不能超过实际屏幕；首行还要为 chevron 留出空间。
+        let contentLimit = supplementRowRightEdge.map { $0 - Self.controlWidth }
         var x = rightEdge + Self.horizontalSpacing
         var cells: [CandidateSupplementCell] = []
         cells.reserveCapacity(supplements.count)
         for (offset, item) in supplements.enumerated() {
-            let ideal = supplementWidth(item.text, showsStar: !item.isEnglish)
-            let width = ideal
+            let width = supplementWidth(item.text, showsStar: !item.isEnglish)
             guard width > 0 else { break }
+            // 整项放不下时交给下方补充行，而不是先放入再被最终屏幕 clamp 截掉。
+            if let contentLimit, x + width > contentLimit { break }
             cells.append(CandidateSupplementCell(
                 index: offset,
                 text: item.text,
@@ -1561,7 +1564,7 @@ final class CandidateListView: NSView {
     /// 竖排 / 展开：在现有内容下方追加一条独立补充行，并增加面板高度。
     ///
     /// L1 cells、底栏与分隔线几何完全不变；补充行从内容左下角起排，允许面板加宽
-    /// （不移动任何 L1 cell）。放不下最小宽度的槽整项丢弃。
+    /// （不移动任何 L1 cell）。达到屏幕右缘时整项换行，编号与选择身份保持不变。
     /// - Parameter items: 要排进本行的补充项（`index` 为该投影内的原序号，用于保持
     ///   绘制顺序）；`nil` 表示全部补充项。
     private func appendingSupplementRow(to base: CandidatePanelLayout,
@@ -1590,9 +1593,13 @@ final class CandidateListView: NSView {
             ))
             x += width + Self.horizontalSpacing
         }
-        guard !cells.isEmpty, let lastMaxX = cells.map(\.frame.maxX).max() else { return base }
+        let packed = CandidateSupplementPacking.pack(cells, origin: CGPoint(x: insets.left, y: rowTop),
+            rightEdge: supplementRowRightEdge,
+            spacing: CGSize(width: Self.horizontalSpacing, height: gap))
+        guard let lastMaxX = packed.map(\.frame.maxX).max(),
+              let lastMaxY = packed.map(\.frame.maxY).max() else { return base }
         let width = max(base.size.width, lastMaxX + insets.right)
-        let height = max(base.size.height, rowTop + rowHeight + insets.bottom)
+        let height = max(base.size.height, lastMaxY + insets.bottom)
         return CandidatePanelLayout(
             orientation: base.orientation,
             expanded: base.expanded,
@@ -1602,9 +1609,16 @@ final class CandidateListView: NSView {
             controlFrame: base.controlFrame,
             dividers: base.dividers,
             footer: base.footer,
-            supplementCells: cells,
+            supplementCells: packed,
             supplementHighlight: l2Highlight
         )
+    }
+
+    /// 实际屏幕约束下补充行的内容右缘；L1 的用户宽度不是 L2 增长上限。
+    private var supplementRowRightEdge: CGFloat? {
+        guard enforceScreenWidthLimit, let screenWidthLimit,
+              screenWidthLimit.isFinite, screenWidthLimit > 0 else { return nil }
+        return screenWidthLimit - theme.contentInsets.right
     }
 
     /// 一次解析出的编号列：`width` 是测量 cellWidth 与绘制正文扣减共用的唯一 W；

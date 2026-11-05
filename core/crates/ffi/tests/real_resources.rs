@@ -507,20 +507,29 @@ fn high_frequency_words_rank_correctly_with_full_dictionary() {
     for (code, scheme_name) in SCHEMES {
         let res = resources().unwrap();
         let host = Host::new(&res, code, true, true, None);
-        
+
         // Test case: "fangyu" should surface candidates containing "防御" in first page.
         let list = host.type_keys(&keys(scheme_name, &["fang", "yu"]));
         let has_fangyu = list.iter().take(9).any(|c| c.0.contains("防御"));
-        assert!(has_fangyu, "{scheme_name} fangyu: no candidate containing \"防御\" in first page. list: {list:?}");
-        
+        assert!(
+            has_fangyu,
+            "{scheme_name} fangyu: no candidate containing \"防御\" in first page. list: {list:?}"
+        );
+
         // Test case: "yuanyin" should surface candidates containing "原因" in first page.
         let list = host.type_keys(&keys(scheme_name, &["yuan", "yin"]));
         let has_yuanyin = list.iter().take(9).any(|c| c.0.contains("原因"));
-        assert!(has_yuanyin, "{scheme_name} yuanyin: no candidate containing \"原因\" in first page. list: {list:?}");
-        
+        assert!(
+            has_yuanyin,
+            "{scheme_name} yuanyin: no candidate containing \"原因\" in first page. list: {list:?}"
+        );
+
         // Test case: "zheshi" should surface candidates containing "这是" in first page.
         let list = host.type_keys(&keys(scheme_name, &["zhe", "shi"]));
         let has_zheshi = list.iter().take(9).any(|c| c.0.contains("这是"));
-        assert!(has_zheshi, "{scheme_name} zheshi: no candidate containing \"这是\" in first page. list: {list:?}");
+        assert!(
+            has_zheshi,
+            "{scheme_name} zheshi: no candidate containing \"这是\" in first page. list: {list:?}"
+        );
     }
 }

@@ -4,8 +4,10 @@
 <dict>
     <key>CFBundleDisplayName</key>
     <string>灵犀键盘</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
-    <string>com.lingxi.keyboard</string>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleName</key>
     <string>LingxiKeyboard</string>
     <key>CFBundlePackageType</key>

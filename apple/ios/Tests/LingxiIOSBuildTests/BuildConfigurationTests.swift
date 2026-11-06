@@ -36,6 +36,111 @@ struct BuildConfigurationTests {
         #expect(!package.contains("tasty"))
     }
 
+    @Test("app target depends on the keyboard extension")
+    func appDependsOnKeyboardExtension() throws {
+        let objects = try projectObjects()
+        let app = try target(named: "LingxiApp", in: objects)
+        let keyboard = try target(named: "LingxiKeyboard", in: objects)
+        let dependencies = try #require(app.value["dependencies"] as? [String])
+        #expect(dependencies.contains { objects[$0]?["target"] as? String == keyboard.key })
+    }
+
+    @Test("app embeds the keyboard product in PlugIns")
+    func appEmbedsKeyboardExtension() throws {
+        let objects = try projectObjects()
+        let app = try target(named: "LingxiApp", in: objects)
+        let keyboard = try target(named: "LingxiKeyboard", in: objects)
+        let product = try #require(keyboard.value["productReference"] as? String)
+        let phases = try #require(app.value["buildPhases"] as? [String])
+        let embedPhase = try #require(phases.compactMap { objects[$0] }.first {
+            $0["isa"] as? String == "PBXCopyFilesBuildPhase"
+                && String(describing: $0["dstSubfolderSpec"] ?? "") == "13"
+        })
+        #expect(embedPhase["dstPath"] as? String == "")
+        let files = try #require(embedPhase["files"] as? [String])
+        #expect(files.contains { objects[$0]?["fileRef"] as? String == product })
+    }
+
+    @Test("keyboard bundle ID is contained by app ID in every configuration")
+    func bundleIdentifiersMatchContainment() throws {
+        let objects = try projectObjects()
+        let app = try target(named: "LingxiApp", in: objects)
+        let keyboard = try target(named: "LingxiKeyboard", in: objects)
+        let appIDs = try bundleIdentifiers(for: app.value, in: objects)
+        let keyboardIDs = try bundleIdentifiers(for: keyboard.value, in: objects)
+        #expect(!appIDs.isEmpty)
+        #expect(appIDs.keys.sorted() == keyboardIDs.keys.sorted())
+        for (configuration, appID) in appIDs {
+            let keyboardID = try #require(keyboardIDs[configuration])
+            #expect(keyboardID == "\(appID).keyboard")
+        }
+        for path in ["LingxiApp/Info.plist", "LingxiKeyboard/Info.plist"] {
+            let info = try propertyList(at: path)
+            #expect(info["CFBundleIdentifier"] as? String == "$(PRODUCT_BUNDLE_IDENTIFIER)")
+        }
+    }
+
+    @Test("app and extension declare their executable for bundle validation")
+    func bundlesDeclareExecutableNames() throws {
+        for path in ["LingxiApp/Info.plist", "LingxiKeyboard/Info.plist"] {
+            let info = try propertyList(at: path)
+            #expect(info["CFBundleExecutable"] as? String == "$(EXECUTABLE_NAME)")
+        }
+    }
+
+    @Test("extension resource folders preserve the flat iOS bundle layout")
+    func extensionResourceFoldersPreserveFlatBundleLayout() throws {
+        let objects = try projectObjects()
+        let keyboard = try target(named: "LingxiKeyboard", in: objects)
+        let phases = try #require(keyboard.value["buildPhases"] as? [String])
+        let resources = try #require(phases.compactMap { objects[$0] }.first {
+            $0["isa"] as? String == "PBXResourcesBuildPhase"
+        })
+        let files = try #require(resources["files"] as? [String])
+        for file in files {
+            let reference = try #require(objects[file]?["fileRef"] as? String)
+            if objects[reference]?["lastKnownFileType"] as? String == "folder" {
+                let path = try #require(objects[reference]?["path"] as? String)
+                let name = (path as NSString).lastPathComponent
+                #expect(name != "Resources")
+                #expect(name != "Contents")
+            }
+        }
+    }
+
+    private func projectObjects() throws -> [String: [String: Any]] {
+        let project = try propertyList(at: "LingxiIOS.xcodeproj/project.pbxproj")
+        return try #require(project["objects"] as? [String: [String: Any]])
+    }
+
+    private func target(
+        named name: String, in objects: [String: [String: Any]]
+    ) throws -> (key: String, value: [String: Any]) {
+        try #require(objects.first {
+            $0.value["isa"] as? String == "PBXNativeTarget" && $0.value["name"] as? String == name
+        })
+    }
+
+    private func bundleIdentifiers(
+        for target: [String: Any], in objects: [String: [String: Any]]
+    ) throws -> [String: String] {
+        let listID = try #require(target["buildConfigurationList"] as? String)
+        let configurations = try #require(objects[listID]?["buildConfigurations"] as? [String])
+        let pairs = try configurations.map { id in
+            let name = try #require(objects[id]?["name"] as? String)
+            let settings = try #require(objects[id]?["buildSettings"] as? [String: Any])
+            let identifier = try #require(settings["PRODUCT_BUNDLE_IDENTIFIER"] as? String)
+            return (name, identifier)
+        }
+        return Dictionary(uniqueKeysWithValues: pairs)
+    }
+
+    private func propertyList(at relativePath: String) throws -> [String: Any] {
+        let data = try Data(contentsOf: projectRoot.appendingPathComponent(relativePath))
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        return try #require(plist as? [String: Any])
+    }
+
     private func readProjectFile() throws -> String {
         try read("LingxiIOS.xcodeproj/project.pbxproj")
     }

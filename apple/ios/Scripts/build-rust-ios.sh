@@ -5,6 +5,9 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IOS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 REPOSITORY_ROOT=$(cd "$IOS_ROOT/../.." && pwd)
 CARGO_MANIFEST="$REPOSITORY_ROOT/Cargo.toml"
+RUST_TARGET_DIR="$REPOSITORY_ROOT/core/target"
+CARGO_WRAPPER="/tmp/lingxi-cargo-dual-wrap.sh"
+CARGO_GUARD="/tmp/lingxi-cargo-guard.sh"
 
 fail() {
     printf 'build-rust-ios.sh: error: %s\n' "$1" >&2
@@ -34,21 +37,27 @@ require_rust_target() {
 
 build_target() {
     local target=$1
-    cargo build \
+    # Same entry point as the macOS build: shared /tmp/lingxi-cargo.lock,
+    # with the memory guard run inside the lock before each Cargo command.
+    "$CARGO_WRAPPER" cargo build \
         --manifest-path "$CARGO_MANIFEST" \
         --package ffi \
         --release \
+        --target-dir "$RUST_TARGET_DIR" \
         --target "$target"
 }
 
 require_rust_target aarch64-apple-ios
 require_rust_target aarch64-apple-ios-sim
 
+[[ -x "$CARGO_GUARD" ]] || fail "Required Cargo memory guard is unavailable: $CARGO_GUARD; restore the project guard tooling before building (no unguarded fallback)"
+[[ -x "$CARGO_WRAPPER" ]] || fail "Required Cargo lock wrapper is unavailable: $CARGO_WRAPPER; restore the project wrapper for /tmp/lingxi-cargo.lock before building (no unguarded fallback)"
+
 build_target aarch64-apple-ios
 build_target aarch64-apple-ios-sim
 
-DEVICE_ARCHIVE="$REPOSITORY_ROOT/target/aarch64-apple-ios/release/libffi.a"
-SIMULATOR_ARCHIVE="$REPOSITORY_ROOT/target/aarch64-apple-ios-sim/release/libffi.a"
+DEVICE_ARCHIVE="$RUST_TARGET_DIR/aarch64-apple-ios/release/libffi.a"
+SIMULATOR_ARCHIVE="$RUST_TARGET_DIR/aarch64-apple-ios-sim/release/libffi.a"
 [[ -f "$DEVICE_ARCHIVE" ]] || fail "Rust did not produce the device archive: $DEVICE_ARCHIVE"
 [[ -f "$SIMULATOR_ARCHIVE" ]] || fail "Rust did not produce the simulator archive: $SIMULATOR_ARCHIVE"
 

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B13929A7B89B40C4B13471D8 /* LingxiKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 8ED8841BFB287C2956720200 /* LingxiKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3B03512E6571038EA38F225E /* LingxiAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7CAC547C8FCE70FDE2D0BD /* LingxiAppDelegate.swift */; };
 		3C0CCA0CF8AA3F8C48A73E85 /* LingxiIOSShared in Frameworks */ = {isa = PBXBuildFile; productRef = 5E027DC6134ADB68FEB96858 /* LingxiIOSShared */; };
 		54BDF78BC6D68C9F79AA8FE7 /* LingxiIOSRustBridge in Frameworks */ = {isa = PBXBuildFile; productRef = CD1FFA906FED7BC95BBCC039 /* LingxiIOSRustBridge */; };
@@ -15,7 +16,7 @@
 		8BDD566315605D687D1D002D /* LingxiIOSShared in Frameworks */ = {isa = PBXBuildFile; productRef = CEBA2BF441ABEAD11E27BDC7 /* LingxiIOSShared */; };
 		9E30191920A4C868DB891A53 /* LingxiIOSLayout in Frameworks */ = {isa = PBXBuildFile; productRef = 4AFD5F61FFF86866B1A7A03E /* LingxiIOSLayout */; };
 		ECADCC672AB88680B28D25C3 /* LingxiKeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32594C8F8563B0DD5CA2397E /* LingxiKeyboardViewController.swift */; };
-		E6A5C6F31D6D5F6D0E39A2F1 /* Lingxi keyboard resources in Resources */ = {isa = PBXBuildFile; fileRef = D2A4D4A7B5D4384C8D9D9B6A /* Resources */; };
+		E6A5C6F31D6D5F6D0E39A2F1 /* Dictionaries in Resources */ = {isa = PBXBuildFile; fileRef = D2A4D4A7B5D4384C8D9D9B6A /* Dictionaries */; };
 		FD4753CF148D35329FF86888 /* LingxiIOSLayout in Frameworks */ = {isa = PBXBuildFile; productRef = F14544D1410AA50E12ED0D1F /* LingxiIOSLayout */; };
 /* End PBXBuildFile section */
 
@@ -27,14 +28,35 @@
 			remoteGlobalIDString = 2EF59C20270F38C319834457;
 			remoteInfo = LingxiApp;
 		};
+		7F5F9C805A1B4D41984457D1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D6142D3C7CB32D3C1A0768F9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 21C8391E5AB267351F98388A;
+			remoteInfo = LingxiKeyboard;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		81051BF1E9DC43AF95CB2B44 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B13929A7B89B40C4B13471D8 /* LingxiKeyboard.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		10E852F631403ABC02440693 /* BuildConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildConfigurationTests.swift; sourceTree = "<group>"; };
 		1C0228E591541A1009DFDA69 /* LingxiIOSBuildTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LingxiIOSBuildTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		32594C8F8563B0DD5CA2397E /* LingxiKeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LingxiKeyboardViewController.swift; sourceTree = "<group>"; };
 		3F7CAC547C8FCE70FDE2D0BD /* LingxiAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LingxiAppDelegate.swift; sourceTree = "<group>"; };
-		D2A4D4A7B5D4384C8D9D9B6A /* Resources */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources; sourceTree = "<group>"; };
+		D2A4D4A7B5D4384C8D9D9B6A /* Dictionaries */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Dictionaries; sourceTree = "<group>"; };
 		7844A69DE555578AD20C5DE6 /* ios */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ios; path = .; sourceTree = SOURCE_ROOT; };
 		8ED8841BFB287C2956720200 /* LingxiKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = LingxiKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A9AD77F5E0DAFF6306F9F3A5 /* LingxiApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LingxiApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -68,7 +90,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				E6A5C6F31D6D5F6D0E39A2F1 /* Lingxi keyboard resources in Resources */,
+				E6A5C6F31D6D5F6D0E39A2F1 /* Dictionaries in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -89,7 +111,7 @@
 			isa = PBXGroup;
 			children = (
 				32594C8F8563B0DD5CA2397E /* LingxiKeyboardViewController.swift */,
-				D2A4D4A7B5D4384C8D9D9B6A /* Resources */,
+				D2A4D4A7B5D4384C8D9D9B6A /* Dictionaries */,
 			);
 			path = LingxiKeyboard;
 			sourceTree = "<group>";
@@ -168,10 +190,12 @@
 			buildPhases = (
 				F3FD0A8D7DCD38CE1355E045 /* Sources */,
 				31E170B4DA38949431238B87 /* Frameworks */,
+				81051BF1E9DC43AF95CB2B44 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C190B88CE2C14979BF94512C /* PBXTargetDependency */,
 			);
 			name = LingxiApp;
 			packageProductDependencies = (
@@ -264,6 +288,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		C190B88CE2C14979BF94512C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 21C8391E5AB267351F98388A /* LingxiKeyboard */;
+			targetProxy = 7F5F9C805A1B4D41984457D1 /* PBXContainerItemProxy */;
+		};
 		C3BF5291C9800B8100EF385A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 2EF59C20270F38C319834457 /* LingxiApp */;
@@ -378,7 +407,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.lingxi.keyboard;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lingxi.app.keyboard;
 				PRODUCT_NAME = LingxiKeyboard;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -434,7 +463,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.lingxi.keyboard;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lingxi.app.keyboard;
 				PRODUCT_NAME = LingxiKeyboard;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

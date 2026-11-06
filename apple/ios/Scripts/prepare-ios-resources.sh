@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IOS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
-RESOURCE_ROOT="$IOS_ROOT/LingxiKeyboard/Resources"
+# Avoid the reserved Resources folder name in a flat iOS bundle.
+RESOURCE_ROOT="$IOS_ROOT/LingxiKeyboard/Dictionaries"
 
 fail() {
     printf 'prepare-ios-resources.sh: error: %s\n' "$1" >&2

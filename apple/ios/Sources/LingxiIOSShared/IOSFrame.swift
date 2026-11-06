@@ -1,0 +1,127 @@
+public struct IOSPreeditSegment: Equatable, Sendable {
+    public enum Kind: UInt32, Sendable {
+        case committed = 0
+        case pending = 1
+        case raw = 2
+    }
+
+    public let text: String
+    public let kind: Kind
+
+    public init(text: String, kind: Kind) {
+        self.text = text
+        self.kind = kind
+    }
+}
+
+/// A tap must retain all three fields until the session validates it.
+public struct IOSCandidateIdentity: Equatable, Sendable {
+    public let sessionID: UInt64
+    public let generation: UInt64
+    public let absoluteIndex: UInt32
+
+    public init(sessionID: UInt64, generation: UInt64, absoluteIndex: UInt32) {
+        self.sessionID = sessionID
+        self.generation = generation
+        self.absoluteIndex = absoluteIndex
+    }
+}
+
+public struct IOSCandidate: Equatable, Sendable {
+    public enum Kind: UInt32, Sendable {
+        case sentence = 0
+        case word = 1
+        case char = 2
+        case raw = 3
+        case completion = 4
+        case emoji = 5
+        case personalExpression = 6
+    }
+
+    public enum Source: UInt32, Sendable {
+        case `static` = 0
+        case owned = 1
+    }
+
+    public let text: String
+    public let keySpan: UInt32
+    public let kind: Kind
+    public let source: Source
+    public let flags: UInt32
+    public let identity: IOSCandidateIdentity
+    public var absoluteIndex: UInt32 { identity.absoluteIndex }
+    public var isEmoji: Bool { kind == .emoji }
+
+    public init(
+        text: String, keySpan: UInt32, kind: Kind, source: Source, flags: UInt32,
+        identity: IOSCandidateIdentity
+    ) {
+        self.text = text
+        self.keySpan = keySpan
+        self.kind = kind
+        self.source = source
+        self.flags = flags
+        self.identity = identity
+    }
+}
+
+public struct IOSFrame: Equatable, Sendable {
+    public let generation: UInt64
+    public let sessionID: UInt64
+    public let preedit: [IOSPreeditSegment]
+    public let candidates: [IOSCandidate]
+    public let windowStart: UInt32
+    public let highlight: UInt32
+    public let displayPinyin: String?
+    /// The only text to commit. Never derive a commit from displayPinyin.
+    public let commit: String?
+    public let hasMore: Bool
+    public let truncated: Bool
+    public let persistHint: UInt32
+    public let error: IOSFrameError?
+
+    public var markedText: String {
+        displayPinyin ?? preedit.filter { $0.kind != .committed }.map(\.text).joined()
+    }
+
+    public var panelEchoText: String {
+        guard let displayPinyin else { return preedit.map(\.text).joined() }
+        return preedit.filter { $0.kind == .committed }.map(\.text).joined() + displayPinyin
+    }
+
+    public var highlightedRow: Int? {
+        guard highlight >= windowStart else { return nil }
+        let relative = Int(highlight - windowStart)
+        return relative < candidates.count ? relative : nil
+    }
+
+    public init(
+        generation: UInt64, sessionID: UInt64,
+        preedit: [IOSPreeditSegment], candidates: [IOSCandidate],
+        windowStart: UInt32 = 0, highlight: UInt32 = 0, displayPinyin: String? = nil,
+        commit: String?, hasMore: Bool, truncated: Bool, persistHint: UInt32,
+        error: IOSFrameError?
+    ) {
+        self.generation = generation
+        self.sessionID = sessionID
+        self.preedit = preedit
+        self.candidates = candidates
+        self.windowStart = windowStart
+        self.highlight = highlight
+        self.displayPinyin = displayPinyin
+        self.commit = commit
+        self.hasMore = hasMore
+        self.truncated = truncated
+        self.persistHint = persistHint
+        self.error = error
+    }
+
+    /// Called only after the frame bytes and the display getter bytes have been copied.
+    public func withDisplayPinyin(_ value: String) -> IOSFrame {
+        IOSFrame(
+            generation: generation, sessionID: sessionID, preedit: preedit, candidates: candidates,
+            windowStart: windowStart, highlight: highlight, displayPinyin: value,
+            commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error
+        )
+    }
+}

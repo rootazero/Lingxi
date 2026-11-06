@@ -49,6 +49,9 @@
                ReferencedContainer = "container:LingxiIOS.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry buildForTesting = "YES" buildForRunning = "NO" buildForProfiling = "NO" buildForArchiving = "NO" buildForAnalyzing = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "F2000000000000000000000D" BuildableName = "LingxiIOSFFITests.xctest" BlueprintName = "LingxiIOSFFITests" ReferencedContainer = "container:LingxiIOS.xcodeproj"/>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -77,6 +80,9 @@
                BlueprintName = "LingxiIOSBuildTests"
                ReferencedContainer = "container:LingxiIOS.xcodeproj">
             </BuildableReference>
+         </TestableReference>
+         <TestableReference skipped = "NO" parallelizable = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "F2000000000000000000000D" BuildableName = "LingxiIOSFFITests.xctest" BlueprintName = "LingxiIOSFFITests" ReferencedContainer = "container:LingxiIOS.xcodeproj"/>
          </TestableReference>
       </Testables>
       <CommandLineArguments>

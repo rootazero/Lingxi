@@ -33,7 +33,7 @@ let package = Package(
         ),
         .testTarget(
             name: "LingxiIOSRustBridgeTests",
-            dependencies: ["LingxiIOSRustBridge"]
+            dependencies: ["LingxiIOSRustBridge", "LingxiIOSShared", "CLingxiTrackA"]
         ),
         .testTarget(
             name: "LingxiIOSLayoutTests",

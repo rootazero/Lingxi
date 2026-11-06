@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Generate a lawful live-ABI fixture from tracked, original sample assets.
+set -euo pipefail
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+IOS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+REPOSITORY_ROOT=$(cd "$IOS_ROOT/../.." && pwd)
+CARGO_WRAPPER=/tmp/lingxi-cargo-dual-wrap.sh
+CARGO_GUARD=/tmp/lingxi-cargo-guard.sh
+OUTPUT="$IOS_ROOT/.build/ffi-fixtures"
+
+[[ -x "$CARGO_WRAPPER" && -x "$CARGO_GUARD" ]] || {
+    printf 'prepare-ios-ffi-tests.sh: restore the project Cargo wrapper/guard first\n' >&2
+    exit 1
+}
+mkdir -p "$OUTPUT"
+run_builder() {
+    "$CARGO_WRAPPER" cargo run \
+        --manifest-path "$REPOSITORY_ROOT/Cargo.toml" \
+        --target-dir "$REPOSITORY_ROOT/core/target" \
+        --package lx-build -- "$@"
+}
+run_builder import-tsv --input "$REPOSITORY_ROOT/core/assets/sample/sample.tsv" --out "$OUTPUT/vocab.tsv"
+# Only sample text is used as corpus; no user/learned/private dictionaries are read.
+run_builder count --vocab "$OUTPUT/vocab.tsv" --corpus "$REPOSITORY_ROOT/core/assets/sample/sample.tsv" \
+    --out "$OUTPUT/counts" --min-bigram 1
+run_builder pack --vocab "$OUTPUT/vocab.tsv" --counts "$OUTPUT/counts" --out "$OUTPUT/sample.lx" \
+    --name ios-ffi-test --license 'MIT OR Apache-2.0' --min-bigram 1
+printf 'Generated FFI test dictionary: %s\n' "$OUTPUT/sample.lx"

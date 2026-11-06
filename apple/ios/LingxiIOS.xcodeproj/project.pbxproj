@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F20000000000000000000001 /* RustFFISmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* RustFFISmokeTests.swift */; };
+		F20000000000000000000003 /* ffi-fixtures in Resources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* ffi-fixtures */; };
+		F20000000000000000000005 /* LingxiIOSRustBridge in Frameworks */ = {isa = PBXBuildFile; productRef = F20000000000000000000006 /* LingxiIOSRustBridge */; };
+		F20000000000000000000007 /* LingxiIOSShared in Frameworks */ = {isa = PBXBuildFile; productRef = F20000000000000000000008 /* LingxiIOSShared */; };
 		B13929A7B89B40C4B13471D8 /* LingxiKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 8ED8841BFB287C2956720200 /* LingxiKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3B03512E6571038EA38F225E /* LingxiAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7CAC547C8FCE70FDE2D0BD /* LingxiAppDelegate.swift */; };
 		3C0CCA0CF8AA3F8C48A73E85 /* LingxiIOSShared in Frameworks */ = {isa = PBXBuildFile; productRef = 5E027DC6134ADB68FEB96858 /* LingxiIOSShared */; };
@@ -52,6 +56,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F20000000000000000000002 /* RustFFISmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiIOSRustBridgeTests/RustFFISmokeTests.swift; sourceTree = SOURCE_ROOT; };
+		F20000000000000000000004 /* ffi-fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; path = .build/ffi-fixtures; sourceTree = SOURCE_ROOT; };
+		F20000000000000000000009 /* LingxiIOSFFITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LingxiIOSFFITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		10E852F631403ABC02440693 /* BuildConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildConfigurationTests.swift; sourceTree = "<group>"; };
 		1C0228E591541A1009DFDA69 /* LingxiIOSBuildTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LingxiIOSBuildTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		32594C8F8563B0DD5CA2397E /* LingxiKeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LingxiKeyboardViewController.swift; sourceTree = "<group>"; };
@@ -63,6 +70,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		F2000000000000000000000A /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (F20000000000000000000005, F20000000000000000000007, ); runOnlyForDeploymentPostprocessing = 0; };
 		02B9DBEDB63C8A199A427B0B /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -86,6 +94,7 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
+		F2000000000000000000000B /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F20000000000000000000003, ); runOnlyForDeploymentPostprocessing = 0; };
 		D6D3E20C17A44998B3B7B5E1 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -103,6 +112,7 @@
 				A9AD77F5E0DAFF6306F9F3A5 /* LingxiApp.app */,
 				1C0228E591541A1009DFDA69 /* LingxiIOSBuildTests.xctest */,
 				8ED8841BFB287C2956720200 /* LingxiKeyboard.appex */,
+				F20000000000000000000009 /* LingxiIOSFFITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -136,6 +146,8 @@
 			isa = PBXGroup;
 			children = (
 				9309C570A65923A250B26F8E /* LingxiIOSBuildTests */,
+				F20000000000000000000002 /* RustFFISmokeTests.swift */,
+				F20000000000000000000004 /* ffi-fixtures */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -162,6 +174,18 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		F2000000000000000000000D /* LingxiIOSFFITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F2000000000000000000000E;
+			buildPhases = (F2000000000000000000000C, F2000000000000000000000B, F2000000000000000000000A, );
+			buildRules = ();
+			dependencies = ();
+			name = LingxiIOSFFITests;
+			packageProductDependencies = (F20000000000000000000006, F20000000000000000000008, );
+			productName = LingxiIOSFFITests;
+			productReference = F20000000000000000000009;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		21C8391E5AB267351F98388A /* LingxiKeyboard */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 02695A8979A8173DA4734B6A /* Build configuration list for PBXNativeTarget "LingxiKeyboard" */;
@@ -256,11 +280,13 @@
 				2EF59C20270F38C319834457 /* LingxiApp */,
 				21C8391E5AB267351F98388A /* LingxiKeyboard */,
 				BA872FF4BDD0255C7499F65C /* LingxiIOSBuildTests */,
+				F2000000000000000000000D /* LingxiIOSFFITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
+		F2000000000000000000000C /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F20000000000000000000001, ); runOnlyForDeploymentPostprocessing = 0; };
 		5D2BABA05DB0F864E5683D50 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -301,6 +327,26 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		F2000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.lingxi.ios.ffi-tests";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks", );
+				TEST_HOST = "";
+			};
+			name = Debug;
+		};
+		F20000000000000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.lingxi.ios.ffi-tests";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks", );
+				TEST_HOST = "";
+			};
+			name = Release;
+		};
 		2C7430CB357F91D860DE294B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -367,6 +413,9 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				"LINGXI_IOS_FFI_ARCHIVE[sdk=iphoneos*]" = "$(SRCROOT)/../../core/target/aarch64-apple-ios/release/libffi.a";
+				"LINGXI_IOS_FFI_ARCHIVE[sdk=iphonesimulator*]" = "$(SRCROOT)/../../core/target/aarch64-apple-ios-sim/release/libffi.a";
+				OTHER_LDFLAGS = ("$(inherited)", "$(LINGXI_IOS_FFI_ARCHIVE)", );
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -528,6 +577,9 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				"LINGXI_IOS_FFI_ARCHIVE[sdk=iphoneos*]" = "$(SRCROOT)/../../core/target/aarch64-apple-ios/release/libffi.a";
+				"LINGXI_IOS_FFI_ARCHIVE[sdk=iphonesimulator*]" = "$(SRCROOT)/../../core/target/aarch64-apple-ios-sim/release/libffi.a";
+				OTHER_LDFLAGS = ("$(inherited)", "$(LINGXI_IOS_FFI_ARCHIVE)", );
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -541,6 +593,12 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		F2000000000000000000000E /* Build configuration list for LingxiIOSFFITests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (F2000000000000000000000F, F20000000000000000000010, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		02695A8979A8173DA4734B6A /* Build configuration list for PBXNativeTarget "LingxiKeyboard" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -587,6 +645,8 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		F20000000000000000000006 /* LingxiIOSRustBridge */ = {isa = XCSwiftPackageProductDependency; productName = LingxiIOSRustBridge; };
+		F20000000000000000000008 /* LingxiIOSShared */ = {isa = XCSwiftPackageProductDependency; productName = LingxiIOSShared; };
 		16619B7F3C7B3B5ACC0B67F9 /* LingxiIOSRustBridge */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = LingxiIOSRustBridge;

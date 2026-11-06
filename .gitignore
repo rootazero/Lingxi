@@ -28,6 +28,9 @@
 /apple/macos/build/
 /apple/macos/dist/
 
+# iOS SwiftPM/Xcode outputs and generated live-ABI fixtures
+/apple/ios/.build/
+
 # Xcode 用户状态（SwiftPM 自动生成的 Xcode workspace）
 /apple/macos/.swiftpm/
 /.build/

@@ -2,6 +2,12 @@ import LingxiIOSShared
 
 public enum KeyboardKeyAction: Equatable, Sendable {
     case input(String)
+    case literal(String, raw: Bool)
+    case candidateSlot(Int)
+    case page(Int16)
+    case alphabet
+    case symbols
+    case width(KeyboardInputState.Width)
     case shift
     case delete
     case tab

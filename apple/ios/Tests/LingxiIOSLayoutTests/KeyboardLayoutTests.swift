@@ -34,14 +34,16 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     ), frame: layoutFrame())
     #expect(layout.mode == mode)
     #expect(layout.rows.map(\.count) == counts)
-    #expect(layout.rows[0].first?.action == (mode == .iPadFullPortrait ? .input("·") : (width == 834 ? .tab : .input("q"))))
+    #expect(layout.rows[0].first?.action == (mode == .iPadFullPortrait ? .literal("·", raw: false) : (width == 834 ? .tab : .input("q"))))
     #expect(layout.rows[mode == .iPadFullPortrait ? 2 : 1].first?.action ==
         (width == 834 || mode == .iPadFullPortrait ? .switchToLatin : .input("a")))
     #expect(layout.rows.flatMap { $0 }.contains { $0.action == .input("m") })
     #expect(layout.rows.flatMap { $0 }.filter { $0.action == .returnAction(.return) }.count == 1)
-    #expect(layout.bottomActions.map(\.action) == (idiom == .phone ? [.globe] : []))
+    #expect(layout.bottomActions.map(\.action) == (idiom == .phone ? [.globe, .switchToLatin] : []))
     if mode == .iPadFullPortrait {
-        #expect(layout.rows[0].dropLast().map(\.action) == ["·", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="].map(KeyboardKeyAction.input))
+        let digits: [KeyboardKeyAction] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map { .literal($0, raw: true) }
+        #expect(layout.rows[0].dropLast().map(\.action) == [.literal("·", raw: false)] + digits +
+            [.literal("－", raw: false), .literal("＝", raw: false)])
     }
 }
 
@@ -168,7 +170,8 @@ func returnStates(_ sample: (KeyboardReturnAction, String, Bool)) {
 func unsupportedBounds(_ traits: KeyboardTraits) {
     let layout = KeyboardLayout.make(traits: traits, frame: layoutFrame())
     #expect(layout.mode == .unsupported)
-    #expect(layout.rows.isEmpty && layout.bottomActions.isEmpty)
+    #expect(layout.rows.isEmpty)
+    #expect(layout.bottomActions.allSatisfy { $0.action == .globe || $0.action == .hideKeyboard })
     #expect(layout.candidateStrip.cells.isEmpty)
     #expect(layout.candidateStripFrame == .zero)
 }

@@ -1,0 +1,71 @@
+/// Platform presentation only. No language engine, clock, document or ASCII classifier lives here.
+public struct KeyboardInputState: Equatable, Sendable {
+    public enum Language: Equatable, Sendable { case chinese, latin }
+    public enum Layer: Equatable, Sendable { case alphabet, numbers, symbols }
+    public enum LetterCase: Equatable, Sendable { case lower, upper, caps }
+    public enum Width: String, CaseIterable, Sendable { case auto, half, full }
+
+    public let language: Language
+    public let layer: Layer
+    public let letterCase: LetterCase
+    public let width: Width
+    public let shiftHeld: Bool
+
+    public init(language: Language = .chinese, layer: Layer = .alphabet,
+                letterCase: LetterCase = .lower, width: Width = .auto, shiftHeld: Bool = false) {
+        self.language = language
+        self.layer = layer
+        self.letterCase = letterCase
+        self.width = width
+        self.shiftHeld = shiftHeld
+    }
+
+    public func replacing(language: Language? = nil, layer: Layer? = nil,
+                          letterCase: LetterCase? = nil, width: Width? = nil,
+                          shiftHeld: Bool? = nil) -> Self {
+        Self(language: language ?? self.language, layer: layer ?? self.layer,
+             letterCase: letterCase ?? self.letterCase, width: width ?? self.width,
+             shiftHeld: shiftHeld ?? self.shiftHeld)
+    }
+
+    public var widthLabel: String {
+        switch width { case .auto: "自动"; case .half: "半角"; case .full: "全角" }
+    }
+
+    public func literal(_ glyph: String, policy: KeyboardLiteralPolicySnapshot,
+                        forcedShift: Bool = false) -> KeyboardKeyAction {
+        let alphanumeric = glyph.utf8.count == 1 && glyph.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        }
+        if alphanumeric { return .literal(glyph, raw: true) }
+        let structural = !forcedShift && width != .full && policy.rawKeys.contains(glyph)
+        let full = forcedShift ? language == .chinese :
+            width == .full || (width == .auto && language == .chinese && !structural)
+        return .literal(full ? Self.fullwidth[glyph] ?? glyph : glyph,
+                        raw: structural || language == .latin)
+    }
+
+    /// Exact project glyph tables, iOS spec §7.6; not a hardware-layout or Apple-constant claim.
+    public static let fullwidth: [String: String] = [
+        "-": "－", "/": "／", ":": "：", ";": "；", "(": "（", ")": "）", "¥": "￥",
+        "&": "＆", "@": "＠", "\"": "＂", ".": "。", ",": "，", "?": "？", "!": "！", "'": "＇",
+        "[": "【", "]": "】", "{": "｛", "}": "｝", "#": "＃", "%": "％", "^": "＾", "*": "＊",
+        "+": "＋", "=": "＝", "_": "＿", "\\": "、", "|": "｜", "~": "～", "<": "《", ">": "》", "$": "＄"
+    ]
+    public static let shifted: [String: String] = [
+        "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+        "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": "\"", ",": "<", ".": ">", "/": "?"
+    ]
+}
+
+/// Effective local host policy, computed from bounded own-input evidence by the Session.
+/// Layout depends only on these values, never the source-linked platform classifier.
+public struct KeyboardLiteralPolicySnapshot: Equatable, Sendable {
+    public let rawKeys: Set<String>
+    public let asciiActive: Bool
+
+    public init(rawKeys: Set<String> = [], asciiActive: Bool = false) {
+        self.rawKeys = rawKeys
+        self.asciiActive = asciiActive
+    }
+}

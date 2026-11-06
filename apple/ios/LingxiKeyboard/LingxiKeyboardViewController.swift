@@ -1,8 +1,8 @@
+import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
 import UIKit
 
-/// Later touch/accessibility routing receives these controller actions, never proxy methods.
 @MainActor
 struct KeyboardInputModeActions {
     let advance: () -> Void
@@ -21,6 +21,11 @@ class LingxiKeyboardViewController: UIInputViewController {
     private(set) var session: KeyboardSession?
     private(set) var activationDiagnostic = ""
     private(set) var sessionError: KeyboardSessionError?
+    private(set) var interactionRouter: KeyboardInteractionRouter?
+    private(set) var rootView: KeyboardRootView?
+    private var idleTask: Task<Void, Never>?
+    private var idleTaskEpoch: UInt64?
+    private var heightConstraint: NSLayoutConstraint?
 
     var inputModeActions: KeyboardInputModeActions {
         KeyboardInputModeActions(advance: { [weak self] in self?.advanceToNextInputMode() },
@@ -29,13 +34,26 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        inputView?.allowsSelfSizing = true
+        let constraint = view.heightAnchor.constraint(equalToConstant: 348)
+        constraint.priority = .init(999)
+        constraint.isActive = true
+        heightConstraint = constraint
         activateSession()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         activateSession()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Measured portrait budgets. Unsupported shapes are not promoted to supported layouts.
+        let height: CGFloat = traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 348
+        if heightConstraint?.constant != height { heightConstraint?.constant = height }
+        rootView?.frame = view.bounds
+        refreshKeyboard()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -66,7 +84,6 @@ class LingxiKeyboardViewController: UIInputViewController {
         }
         let loaded = configurationStore.loadForActivation()
         sessionError = nil
-        // Shared store errors describe only failures; this caller owns the actual effective state.
         let scheme = loaded.configuration.scheme == .xiaohe ? "小鹤双拼" : "全拼"
         activationDiagnostic = "本地离线 L1：\(scheme)。"
         if let issue = loaded.issue { activationDiagnostic += issue.localizedDescription }
@@ -80,18 +97,118 @@ class LingxiKeyboardViewController: UIInputViewController {
             if let error = error as? KeyboardSessionError { sessionError = error }
             activationDiagnostic = "本地词库或输入引擎不可用；未启动 L1。"
         }
+        installCanvas()
+        refreshKeyboard()
+    }
+
+    private func installCanvas() {
+        guard let session else { return }
+        interactionRouter?.deactivate()
+        rootView?.cancelTouches()
+        rootView?.removeFromSuperview()
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: inputModeActions,
+            hide: { [weak self] in self?.dismissKeyboard() }, nowMs: { Self.nowMs })
+        let root = KeyboardRootView(router: router)
+        root.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.frame = view.bounds
+        rootView = root
+        interactionRouter = router
+        view.addSubview(root)
+        router.onChange = { [weak self, weak router] in
+            guard let self, let router, self.interactionRouter === router else { return }
+            self.sessionError = router.lastError
+            self.refreshKeyboard()
+            if let diagnostic = router.diagnostic {
+                UIAccessibility.post(notification: .announcement, argument: diagnostic)
+            }
+        }
+        root.onTraitsChange = { [weak self, weak root] in
+            guard let self, self.rootView === root else { return }
+            self.refreshKeyboard()
+        }
+    }
+
+    private func refreshKeyboard() {
+        guard let root = rootView else { return }
+        let size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
+        let insets = view.safeAreaInsets
+        let idiom: KeyboardTraits.Idiom = switch traitCollection.userInterfaceIdiom {
+        case .phone: .phone; case .pad: .pad; default: .other
+        }
+        let category = traitCollection.preferredContentSizeCategory
+        let contentSize: KeyboardTraits.ContentSize = category.isAccessibilityCategory ? .accessibility :
+            ([UIContentSizeCategory.extraSmall, .small, .medium].contains(category) ? .small : .large)
+        let traits = KeyboardTraits(idiom: idiom,
+            hostViewport: .init(width: size.width, height: size.height),
+            canvasWidth: root.bounds.width, availableHeight: root.bounds.height,
+            safeArea: .init(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right),
+            appearance: traitCollection.userInterfaceStyle == .dark ? .dark : .light,
+            contrast: traitCollection.accessibilityContrast == .high ? .high : .normal,
+            contentSize: contentSize, inputContext: inputContext,
+            returnAction: session?.returnAction ?? .unsupported)
+        renderKeyboard(traits: traits)
+    }
+
+    private var inputContext: KeyboardTraits.InputContext {
+        switch textDocumentProxy.keyboardType ?? .default {
+        case .default, .asciiCapable, .webSearch: .text
+        case .numberPad, .decimalPad, .phonePad, .asciiCapableNumberPad, .numbersAndPunctuation: .number
+        case .emailAddress: .email
+        default: .other
+        }
+    }
+
+    /// UIKit supplies traits; Session supplies the only current frame and rendered token snapshot.
+    func renderKeyboard(traits: KeyboardTraits) {
+        guard let root = rootView, let router = interactionRouter, let session else { return }
+        let frame = session.frame ?? IOSFrame(generation: 0, sessionID: 0, preedit: [], candidates: [],
+            windowStart: 0, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let widths = CandidateStripView.measuredWidths(frame: frame, traits: root.traitCollection)
+        let layout = KeyboardLayout.make(traits: traits, frame: frame,
+            candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
+            candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
+            literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight)
+        root.statusMessage = !session.isActive ? activationDiagnostic : router.diagnostic
+        if layout.mode == .unsupported && session.isActive {
+            root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
+        }
+        root.render(layout: layout, frame: frame, tokens: session.candidateTokens)
+        scheduleIdleMaintenance()
+    }
+
+    private func scheduleIdleMaintenance() {
+        guard let session, session.isActive, !session.hasComposition, session.hasPendingPersistence else {
+            idleTask?.cancel(); idleTask = nil; idleTaskEpoch = nil; return
+        }
+        guard idleTask == nil || idleTaskEpoch != session.engineEpoch else { return }
+        idleTask?.cancel()
+        let epoch = session.engineEpoch
+        idleTaskEpoch = epoch
+        idleTask = Task { @MainActor [weak self, weak session] in
+            do { try await Task.sleep(for: .milliseconds(100)) }
+            catch { return } // Cancellation is the expected deactivation path.
+            guard let self, let session, self.session === session, session.engineEpoch == epoch,
+                  session.isActive, !session.hasComposition, !Task.isCancelled else { return }
+            self.idleTask = nil
+            self.idleTaskEpoch = nil
+            do throws(KeyboardSessionError) { try session.performIdleMaintenance(nowMs: Self.nowMs) }
+            catch { self.sessionError = error }
+        }
     }
 
     private func observeContext() {
         do { try session?.contextDidChange(nowMs: Self.nowMs) }
         catch { sessionError = error }
+        refreshKeyboard()
     }
 
     private func deactivateSession() {
+        idleTask?.cancel(); idleTask = nil; idleTaskEpoch = nil
+        interactionRouter?.deactivate()
+        rootView?.cancelTouches()
         do { try session?.deactivate() }
         catch { sessionError = error }
     }
 
-    // Time is supplied by Swift; Rust never reads clocks or owns lifecycle timers.
     private static var nowMs: UInt64 { UInt64(ProcessInfo.processInfo.systemUptime * 1_000) }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
@@ -17,6 +18,86 @@ private final class OfflineKeyboardController: LingxiKeyboardViewController {
 
 @MainActor
 struct KeyboardLifecycleTests {
+    @Test func canvasLifecycleUsesControllerActionsAndTraitChangesNeverResetComposition() throws {
+        let controller = OfflineKeyboardController()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.loadViewIfNeeded()
+        controller.renderKeyboard(traits: keyboardTraits())
+        let root = try #require(controller.rootView)
+        let router = try #require(controller.interactionRouter)
+        let session = try #require(controller.session)
+        #expect(router.activate(.key(.input("n"))))
+        let epoch = session.engineEpoch
+        let frame = session.frame
+        controller.renderKeyboard(traits: keyboardTraits(width: 1032, height: 403, idiom: .pad))
+        #expect(session.engineEpoch == epoch && session.frame == frame)
+        #expect(root.keyboardLayout?.mode == .iPadFullPortrait)
+        router.activate(.key(.globe))
+        #expect(controller.advances == 1)
+        controller.viewWillDisappear(false)
+        controller.viewWillAppear(false)
+        #expect(!router.activate(.key(.delete)))
+        #expect(controller.session?.isActive == true)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func idleMaintenanceCoalescesOffKeyPathAndCancelsDuringDeactivation() async throws {
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        engine.frames = [testFrame(1, pending: "ni", hint: 1), testFrame(2, commit: "你", hint: 1)]
+        controller.loadViewIfNeeded()
+        let router = try #require(controller.interactionRouter)
+        router.activate(.key(.input("n")))
+        #expect(engine.persistCount == 0 && engine.maintainCount == 0)
+        router.activate(.key(.space))
+        controller.textDidChange(nil)
+        controller.selectionDidChange(nil)
+        #expect(engine.persistCount == 0)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(engine.persistCount == 1 && engine.maintainCount == 1)
+        engine.frames = [testFrame(3, pending: "ni", hint: 1), testFrame(4, commit: "你", hint: 1)]
+        router.activate(.key(.input("n"))); router.activate(.key(.space))
+        controller.viewWillDisappear(false)
+        let saved = engine.persistCount
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(engine.persistCount == saved && engine.maintainCount == 1)
+    }
+
+    @Test func contextEpochChangeCannotStrandCoalescedPersistence() async throws {
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        engine.frames = [testFrame(1, pending: "ni", hint: 1), testFrame(2, commit: "你", hint: 1)]
+        controller.loadViewIfNeeded()
+        let router = try #require(controller.interactionRouter)
+        router.activate(.key(.input("n"))); router.activate(.key(.space))
+        controller.host.replaceDocument("新焦点")
+        controller.textDidChange(nil)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(engine.persistCount == 1 && engine.maintainCount == 1)
+        #expect(controller.host.textView.text == "新焦点")
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func inactiveCanvasDisablesTextButKeepsSystemExit() {
+        let controller = OfflineKeyboardController()
+        controller.resourcePaths = { () throws(IOSResourceError) in throw .dictionaryUnavailable }
+        controller.loadViewIfNeeded()
+        controller.renderKeyboard(traits: keyboardTraits())
+        let keys = controller.rootView!.keyboardLayout!.rows.flatMap { $0 }
+        #expect(keys.allSatisfy { !$0.isEnabled })
+        controller.interactionRouter!.activate(.key(.globe))
+        #expect(controller.advances == 1)
+        #expect(controller.host.writes.isEmpty)
+    }
+
     @Test func controllerActivatesRealOfflineL1AndReconstructsOnlyAfterDeactivation() throws {
         let controller = OfflineKeyboardController()
         controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)

@@ -1,3 +1,4 @@
+import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
 import UIKit
@@ -11,6 +12,8 @@ enum KeyboardSessionError: Error, Equatable, Sendable {
     case inactive
     case staleCandidate
     case candidateTokenRequired
+    case compositionNotSettled
+    case noCandidates
     case engine(IOSHostError)
 }
 
@@ -28,6 +31,9 @@ final class KeyboardSession {
     private var isWriting = false
     private var observation: ContextObservation?
     private var needsPersist = false
+    private var inputPolicy = KeyboardLiteralPolicy()
+    var literalPolicy: KeyboardLiteralPolicySnapshot { inputPolicy.snapshot }
+    var hasPendingPersistence: Bool { needsPersist }
 
     var isActive: Bool { engine != nil }
     // Committed segments can still belong to an active Rust composition. Display is not state.
@@ -67,6 +73,10 @@ final class KeyboardSession {
         if case .select = event { throw .candidateTokenRequired }
         try contextDidChange(nowMs: event.nowMs)
         guard let engine else { throw .inactive }
+        switch event {
+        case .backspace, .space, .enter, .escape, .reset: inputPolicy.clear()
+        default: break
+        }
         if !hasComposition {
             switch event {
             case .backspace: write { proxy.deleteBackward() }; return
@@ -82,6 +92,37 @@ final class KeyboardSession {
         }
         do { try receive(engine.process(event)) }
         catch { throw .engine(error) }
+        if case .char(let byte, _) = event, hasComposition { inputPolicy.record(String(UnicodeScalar(byte))) }
+    }
+
+    /// One context observation and at most one Rust settlement. Void proxy writes are not acknowledgements.
+    func perform(_ command: KeyboardHostCommand, nowMs: UInt64) throws(KeyboardSessionError) {
+        try contextDidChange(nowMs: nowMs)
+        guard let engine else { throw .inactive }
+        switch command {
+        case .tab(let reverse):
+            if !hasComposition { write { proxy.insertText("\t") }; inputPolicy.clear(); return }
+            guard frame?.candidates.isEmpty == false else { throw .noCandidates }
+            do { try receive(engine.process(.moveSelection(delta: reverse ? -1 : 1, nowMs: nowMs))) }
+            catch { throw .engine(error) }
+        case .settleRaw:
+            try settle(.raw, engine: engine, nowMs: nowMs)
+            inputPolicy.clear()
+        case .literal(let text, let settlement):
+            let confirmedCandidate = settlement == .candidate && hasComposition
+            try settle(settlement, engine: engine, nowMs: nowMs)
+            if confirmedCandidate { inputPolicy.clear() }
+            write { proxy.insertText(text) }
+            inputPolicy.record(text)
+        }
+    }
+
+    private func settle(_ settlement: KeyboardHostCommand.Settlement, engine: any IOSRustEngine,
+                        nowMs: UInt64) throws(KeyboardSessionError) {
+        guard hasComposition else { return }
+        do { try receive(engine.process(settlement == .raw ? .enter(nowMs: nowMs) : .space(nowMs: nowMs))) }
+        catch { throw .engine(error) }
+        guard !hasComposition else { throw .compositionNotSettled }
     }
 
     func select(candidate: KeyboardCandidateToken, nowMs: UInt64) throws(KeyboardSessionError) {
@@ -89,6 +130,7 @@ final class KeyboardSession {
         guard isCurrent(candidate) else { throw .staleCandidate }
         try contextDidChange(nowMs: nowMs)
         guard isCurrent(candidate), let engine else { throw .staleCandidate }
+        inputPolicy.clear()
         do { try receive(engine.process(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs))) }
         catch { throw .engine(error) }
     }
@@ -116,6 +158,7 @@ final class KeyboardSession {
         self.observation = current
         ownsMarkedText = false // Never touch a marked range whose ownership is now uncertain.
         frame = nil
+        inputPolicy.clear()
         engineEpoch &+= 1
         do { try receive(engine.process(.reset(nowMs: nowMs)), writesText: false) }
         catch {
@@ -150,6 +193,7 @@ final class KeyboardSession {
             frame = nil
             observation = nil
             needsPersist = false
+            inputPolicy.clear()
         }
         do { try engine.persist() }
         catch { throw .engine(error) }

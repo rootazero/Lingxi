@@ -98,7 +98,8 @@ func candidateScrollGeometry() {
     let frame = layoutFrame(candidates: (7..<17).map { candidate(UInt32($0)) })
     let strip = CandidateStripLayout.make(frame: frame, bounds: stripBounds, scrollOffset: 136)
     #expect(strip.scrollOffset == 136)
-    #expect(strip.cells[0].visualFrame.x == -124)
+    #expect(strip.cells[0].textFrame.x == -124)
+    #expect(strip.cells[0].visualFrame == strip.cells[0].hitFrame)
     #expect(strip.cells[0].hitFrame.width == 0)
     #expect(strip.cells[1].visualFrame.x == 12)
     #expect(strip.cells[1].hitFrame == strip.cells[1].visualFrame)
@@ -111,8 +112,8 @@ func candidateScrollGeometry() {
         traits: layoutTraits(), frame: frame, candidateScrollOffset: 136,
         candidateTextWidths: [7: 112], candidatesExpanded: true
     )
-    #expect(layout.candidateStrip.scrollOffset == 136)
-    #expect(layout.candidateStrip.cells[0].visualFrame.width == 136)
+    #expect(layout.candidateStrip.scrollOffset == 4.5) // Five 44pt rows, clipped to the 215.5pt panel.
+    #expect(layout.candidateStrip.cells[0].textFrame.width == 136)
     #expect(layout.candidateStrip.toggle?.action == .collapse)
 }
 

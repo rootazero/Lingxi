@@ -111,6 +111,91 @@ enum KeyboardGeometry {
         ]
     }
 
+    static func presentedRows(mode: KeyboardLayoutMode, width: Double, action: KeyboardReturnAction,
+                              state: KeyboardInputState, policy: KeyboardLiteralPolicySnapshot,
+                              frame: IOSFrame) -> [Row] {
+        let base = rows(mode: mode, width: width, action: action)
+        guard !base.isEmpty else { return [] }
+        if state.layer != .alphabet { return symbolRows(base: base, state: state, policy: policy) }
+        let composing = frame.preedit.contains { !$0.text.isEmpty }
+        return base.enumerated().map { rowIndex, row in
+            let keys = row.keys.enumerated().map { column, key -> Key in
+                let result: KeyboardKeyAction
+                if mode == .iPadCompactPortrait && width < 795 && rowIndex == base.count - 1 && column == 3 {
+                    result = .switchToLatin
+                } else if case .input(let text) = key.action {
+                    result = alphabetAction(text, state: state, policy: policy, composing: composing,
+                                            hasCandidates: !frame.candidates.isEmpty)
+                } else { result = key.action }
+                return Key(action: result, weight: key.weight)
+            }
+            return Row(keys: keys, y: row.y, height: row.height, left: row.left, right: row.right,
+                       gap: row.gaps.count > 1 ? row.gaps[1] : 6, outerGap: row.gaps.first)
+        }
+    }
+
+    private static func alphabetAction(_ text: String, state: KeyboardInputState,
+                                      policy: KeyboardLiteralPolicySnapshot, composing: Bool,
+                                      hasCandidates: Bool) -> KeyboardKeyAction {
+        let ascii = ["【": "[", "】": "]", "、": "\\", "。": "."][text] ?? text
+        if ascii.count == 1, let byte = ascii.utf8.first, (97...122).contains(byte) {
+            if state.shiftHeld || state.letterCase != .lower { return .literal(ascii.uppercased(), raw: true) }
+            return state.language == .latin || (policy.asciiActive && state.width != .full) ?
+                .literal(ascii, raw: true) : .input(ascii)
+        }
+        if state.shiftHeld, let shifted = KeyboardInputState.shifted[ascii] {
+            return state.literal(shifted, policy: policy, forcedShift: true)
+        }
+        if state.language == .chinese && composing {
+            if let digit = Int(ascii), (0...9).contains(digit) { return .candidateSlot(digit == 0 ? 9 : digit - 1) }
+            if hasCandidates && (ascii == "-" || ascii == "=") { return .page(ascii == "-" ? -1 : 1) }
+            if ascii == "'" { return .input(ascii) }
+        }
+        return state.literal(ascii, policy: policy)
+    }
+
+    private static func symbolRows(base: [Row], state: KeyboardInputState,
+                                   policy: KeyboardLiteralPolicySnapshot) -> [Row] {
+        let glyphs = state.layer == .numbers ? ["1234567890", "-/:;()¥&@\"", ".,?!'"] :
+            ["[]{}#%^*+=", "_\\|~<>$€£•", ".,?!'"]
+        let main = Array(base.dropLast())
+        let first = main[0], last = main[main.count - 1]
+        let result = glyphs.enumerated().map { index, text in
+            let glyphKeys = text.map { key(state.literal(String($0), policy: policy)) }
+            let keys = index == 2 ? [key(state.layer == .numbers ? .symbols : .numbers, 1.4), key(.width(state.width), 1.4)] +
+                glyphKeys + [key(.delete, 1.4)] : glyphKeys
+            let y = first.y + (last.y - first.y) * Double(index) / 2
+            return Row(keys: keys, y: y, height: main[min(index, main.count - 1)].height,
+                       left: first.left, right: first.right, gap: first.gaps.first ?? 6)
+        }
+        let bottom = base[base.count - 1]
+        return result + [Row(keys: bottom.keys.map { value in
+            Key(action: value.action == .numbers ? .alphabet : value.action, weight: value.weight)
+        }, y: bottom.y, height: bottom.height, left: bottom.left, right: bottom.right, gap: bottom.gaps.first ?? 6)]
+    }
+
+    static func decorate(_ key: KeyboardKeyLayout, state: KeyboardInputState,
+                         frame: IOSFrame, textEnabled: Bool) -> KeyboardKeyLayout {
+        let label: String
+        let available: Bool
+        switch key.action {
+        case .switchToLatin: label = state.language == .chinese ? "abc" : "拼音"; available = true
+        case .alphabet: label = state.language == .chinese ? "拼音" : "ABC"; available = true
+        case .shift:
+            label = state.letterCase == .caps ? "大写锁定" : (state.letterCase == .upper || state.shiftHeld ? "单次大写" : "大写")
+            available = true
+        case .candidateSlot(let slot): label = key.label; available = slot < frame.candidates.count
+        case .tab:
+            label = frame.preedit.isEmpty ? "制表" : (state.shiftHeld ? "上一个候选" : "下一个候选")
+            available = frame.preedit.isEmpty || !frame.candidates.isEmpty
+        default: label = key.label; available = true
+        }
+        let system = key.action == .globe || key.action == .hideKeyboard
+        return KeyboardKeyLayout(action: key.action, visualFrame: key.visualFrame, hitFrame: key.hitFrame,
+            accessibilityFrame: key.accessibilityFrame, label: label, accessibilityLabel: label,
+            isEnabled: key.isEnabled && available && (system || textEnabled), accessibilityIdentifier: key.accessibilityIdentifier)
+    }
+
     static func place(_ rows: [Row], in bounds: KeyboardRect, stripHeight: Double) -> [[KeyboardKeyLayout]] {
         rows.enumerated().map { rowIndex, row in
             let unit = (bounds.width - row.left - row.right - row.gaps.reduce(0, +)) /
@@ -133,7 +218,13 @@ enum KeyboardGeometry {
         let label: String
         let enabled: Bool
         switch action {
-        case .input(let value): label = value; enabled = true
+        case .input(let value), .literal(let value, _): label = value; enabled = true
+        case .candidateSlot(let slot): label = slot == 9 ? "0" : String(slot + 1); enabled = true
+        case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; enabled = true
+        case .alphabet: label = "ABC"; enabled = true
+        case .symbols: label = "#+="; enabled = true
+        case .width(let value):
+            label = KeyboardInputState(width: value).widthLabel; enabled = true
         case .shift: label = "大写"; enabled = true
         case .delete: label = "删除"; enabled = true
         case .tab: label = "制表"; enabled = true

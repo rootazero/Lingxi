@@ -2,7 +2,9 @@
 
 日期：2026-11-07。对应 [最终验证报告](2026-11-07-ios-l1-final-verification.md) §7 的一次完整修复派工；行为先由 [spec §7.9](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md#79-最终审查后的宿主行为澄清) 与 [裁决 33–41](../decisions/2026-11-07-ios-l1-implementation-rulings.md) 写定。本报告不是产品、原生对齐、设备、发布或合并批准。
 
-**状态：原最终 reviewer 已完成一次 scoped re-review，Spec Issues found / quality Needs fixes，whole-branch NOT READY。F4/F5/F7 与 D1/D3 的限定实现获确认；F1/F6/D2 仍有三项具体源码残余（见 §7）。F2 原生要求 OPEN、F3 外部验收 BLOCKED 且未豁免。§2 保留 worker 在 `76c8cfd0` 的交回主张，不将其冒充独立通过。**
+**状态：原最终 reviewer 的一次 scoped re-review 为 Spec Issues found / quality Needs fixes，whole-branch NOT READY。F4/F5/F7 与 D1/D3 的限定实现获确认；F1/F6/D2 三项源码残余（§7）随后在 `1a40a840` 完成定点纠正，由 controller 有限核实接受，不冒充新的独立 review PASS。实际 RED→GREEN / coverage / 警告见 [定点纠正对账](2026-11-07-ios-l1-scoped-residual-verification.md)。F2 原生要求 OPEN、F3 外部验收 BLOCKED 且未豁免。**
+
+**历史阅读边界：§1–6 只记录原产品 `76c8cfd0` 与 docs candidate `657a14c6` 的执行及其 source hashes/画布/coverage；不适用于定点纠正后已变源文件。§2 保留当时 worker 的交回主张，不将其冒充独立通过。**
 
 ## 1. 精确源码身份与交接
 
@@ -124,4 +126,4 @@ NOT_READY tree=15b173c3b22f: the last run was at da63b08e49fa; run gstack-checks
 
 F4/F5/F7 及 D1/D3 的限定实现被 reviewer 认可，D4 有界限制/D5 unsupported 维持；这不修复 F2/F3。所有保留判断依 [裁决42–45](../decisions/2026-11-07-ios-l1-implementation-rulings.md) 明确维持 NOT RUN/不可证明/未诊断边界，没有外部授权。
 
-恢复**原实施 worker**定点纠正这三处，不开第二个独立审查/广泛重测循环。后续源码变更将使本报告的原 source hashes/coverage/截图成为该提交的历史证据，不能贴为新源码证明。后续定点 RED→GREEN 与 controller 裁决不冒充新的独立 review PASS；原 Needs fixes 报告及严格原生/设备阻塞均保留。
+**原实施 worker**已按实施前澄清恢复并在 `1a40a840aca51b021a3988c49afa8f970d5d6e98` 定点纠正这三处，Git 已交回；没有第二个独立审查/广泛重测循环。controller 核实实际 selected xcresult 61 declarations / 138 expanded、0 failed / skipped，以及 owning-seam / 行为断言后接受为限定本地纠正，详见 [新对账](2026-11-07-ios-l1-scoped-residual-verification.md)。本报告原 source hashes/coverage/截图仅为旧提交的历史证据。定点 RED→GREEN 与 controller 裁决不是新的独立 review PASS；原 Needs fixes 报告及严格原生/设备阻塞均保留。

@@ -39,6 +39,22 @@
 | 31 | Task2 前只将未发布 feature branch rebase 到当时本地 main，纳入缺失的 core 学习提交；不修改 main。 | 本地 feature 提交 hash 改变，缓存可能重建。 |
 | 32 | Task5 数值几何前先取得真实 iOS27 原生证据；若 compact 必须是范围外 floating/split，则先解决范围冲突，不能编造几何。 | 多一次原生采集与可能的范围澄清，Tasks2–4 不受影响。 |
 
+## 2026-11-07 最终全分支审查后的补充裁决
+
+审查实际覆盖 `d8f8cc98..276b6a85`，Spec **Issues found** / quality **Needs fixes**，whole-branch **NOT READY**。共 7 项 Important，无 Critical；其中原生差异与未执行设备验收不是文档留档即可修复的源码问题。其余 5 个具体缺陷连同以下待判断行为，进入同一轮 final-fix/scoped re-review，不再启动第二轮广泛全分支审查。完整行为契约先更新 [spec §7.9](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md#79-最终审查后的宿主行为澄清)。
+
+| # | 裁决与理由 | 若判断错误的代价 |
+|---|---|---|
+| 33 | 给既有语言键增加长按方案选择与 VoiceOver 等效动作；普通语言点击不变，不再增加底部表面或挤占 Globe。由 Session 安全切换，保存到 activation 返回的 effective store；保存失败保留本次有效选择并真实提示。报告提到可复用的 `KeyboardSession.switchScheme` 实际不存在，当前只在 bridge 存在 `setScheme`，故需新增窄 Session 接缝。 | 多一个原生菜单呈现/路由与配置失败测试；内存降级不能保证重建后仍是该方案。 |
+| 34 | 使用已有 selection-intent ABI 表达主动选择，与 11-05 输入规范一致；普通默认 Space 被动，Swift 不复制学习算法。 | 增加意图传递及真实 FFI 对照测试，但不改 Rust 或 canonical header。 |
+| 35 | Delete 按下先删一次、Swift 可取消调度连删、释放不加删；500ms/50ms 仅初始项目策略，原生时序仍待采集。按移出/取消/生命周期/上下文停止，单一重复循环避免多触点加速。 | 触控状态和测试时钟更复杂，时序仍可能经原生采集调整，不能据此声称行为等同。 |
+| 36 | 对 declined partial-prefix visibility，保留既定 markedText 排除 committed segments；通过键盘内 panel echo 在有候选时呈现仍未提交的前缀，不提前写文档。 | 候选区域需增加非候选几何/辅助功能，局部可见候选更少，仍必须全部滚动可达。 |
+| 37 | 对 declined overlapping one-shot，按成功文字动作接受顺序消耗一次大写，保留物理字母和真实 held-Shift chord；语言/层改变不重定向旧触点。 | 增加两触点、Caps、held-Shift、失败不消耗与接受次序测试，不再可直接复用陈旧 glyph 动作。 |
+| 38 | 对 declined focus-spanning ordinary contacts，文字触点/重复删除绑定 epoch，发现上下文变化后在任何新文档写入前拒绝旧动作；增加 hostless transition 回归但保留 installed-host 待验。 | 多一条 stale-input 接缝与取消路径，须避免破坏 Globe 真实事件及合法兄弟触点。 |
+| 39 | 对 declined identical/unknown context，坚持 64 字符有界证据局限；不扩大读取、不据相同/未知状态伪证全部宿主编辑安全。 | 无法证明所有宿主的任意编辑，必须在产品声明和真机矩阵中持续保留限制。 |
+| 40 | 对 declined additional Return/number-email layouts，保持现有 unsupported 安全降级，首批不顺便增加 done/go/send 或新布局。 | 这些宿主类型不能获得完整输入体验，不将其记成额外已支持场景。 |
+| 41 | 一轮集中修复完整 finding list；原生项仅修已有证据支持且不违背 L1 范围的部分。V1–V6 与设备验收不因 spec 澄清、hostless 测试或 scoped code approval 自动关闭；需要新权限的设备/runtime 操作不派 worker 绕行。 | 本轮可能仍不能达到产品完成/合并条件，但不能以假预测词、未实现按钮或验收豁免换取 green。 |
+
 ## 不可被此记录关闭的验收
 
 原生视觉 V1–V6 仍 OPEN；iOS26 runtime、已安装扩展/Spotlight/secure field、实际 Full Access/App Group、真实 iPad 部署、live VoiceOver/系统 Globe、硬件 P50/P95/P99 与 extension phys_footprint/jetsam 仍未验收。逻辑尺寸渲染、hostless UIKit/Rust 测试与最低部署编译不能代替它们。Task6 历史自动 Cargo guard compliance 为 UNVERIFIED，后续合法运行不能追认；central `/verify` NOT_READY/UNMAPPED 不包装成成功。

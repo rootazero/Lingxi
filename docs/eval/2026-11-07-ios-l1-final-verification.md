@@ -2,7 +2,7 @@
 
 日期：2026-11-07。记录已批准 [iOS plan](../superpowers/plans/2026-11-06-ios-l1-keyboard-implementation.md) Task8 的验证 worker 交接，不是产品完成、发布或合并批准。设计仍以 [iOS spec](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md) 为准；裁决及代价见 [实施裁决](../decisions/2026-11-07-ios-l1-implementation-rulings.md)。
 
-**状态：验证 worker DONE_WITH_CONCERNS；最终独立全分支审查尚待完成。严格原生视觉 V1–V6 OPEN；设备/运行时验收未完成。** 原生与生产画布差异、采集限制及安装准备见 [基线报告](2026-11-06-ios27-keyboard-baseline.md)。没有为让检查变绿而改动 spec、全局 policy 或 trust。
+**状态：验证 worker DONE_WITH_CONCERNS；最终独立全分支审查已完成，Task8 Spec Issues found / quality Needs fixes，whole-branch NOT READY。7 项 Important 已进入 final-fix 裁决与派工准备，尚未修复或限定复核。严格原生视觉 V1–V6 OPEN；设备/运行时验收未完成。** 原生与生产画布差异、采集限制及安装准备见 [基线报告](2026-11-06-ios27-keyboard-baseline.md)。没有为让检查变绿而改动 spec、全局 policy 或 trust。
 
 ## 1. 固定源码身份与验证方式
 
@@ -125,6 +125,26 @@ worker一次过大读取的外部capture被workspace boundary拒绝，未读取�
 - **严格原生视觉 V1–V6 OPEN**：Search/Return及系统图标、Globe截断、fill/radius/material、字母位置/secondary legends、idle predictions/toolbar及等价composition候选顺序、底行surface差异。CALayer画布不证明系统blur/backdrop；本次未重做视觉验收。
 - **NOT RUN**：iOS26 runtime、已安装键盘/Spotlight/secure field、实际 Full Access/App Group、真实iPad runtime四/五行、live VoiceOver/Dynamic Type/系统Globe多点触控、硬件P50/P95/P99、extension phys_footprint/jetsam/recovery、运行时网络拦截、生产词库质量。
 - iPad逻辑尺寸/trait override仍是iPhone runner内渲染，不是iPad部署；generic device build仍只是compile/link。
-- 最终独立全分支review尚待controller完成；Task7原审查和docs修正复核不是该review。
+- 最终独立全分支 review 已完成但未通过，详见 §7；Task7 原审查和 docs 修正复核不能代替本轮修复/复核。
 
 只新增 ignored `.build/task8-verification/` 的六份日志及 `rust-target/` 正常构建输出（worker inventory8547files、1,314,989,896bytes）；没有删除或覆盖既有证据。未做广泛SwiftPM/Xcode重跑、资源生成/staging、capture重采、依赖/工具安装、runtime/bridge下载、App部署/启动、真机操作、全局配置/trust/policy修改、外部发布、push、merge或main修改。
+
+## 7. 独立全分支审查与处置
+
+替代 reviewer（Opus）对 `d8f8cc9870ec335ebfc6414b77fa2f4c50dafb33` → `276b6a855eaba7a7a28e54038d595845b8455572` / tree `734ba7af71fa61026f58669ca0e7dc54e3479b6e` 完成一次只读审查；起止 clean，读完 93 项 substantive 变更，并结构化核查 36 JSON / 56 PNG。完整 inventory 是 **184 新增 + 1 修改 = 185 路径**，此前 brief 的“185 additions”措辞不准确。未执行新测试/build/Cargo/capture/安装或部署。
+
+结果：**Task8 Spec Compliance: Issues found；Task8 quality: Needs fixes；whole-branch: NOT READY**。无 Critical；7 项 Important 处置如下，表中“派工”不是已修复。
+
+| # | 发现 | 当前处置 |
+|---|---|---|
+| 1 | 共享配置不可用时，扩展内全拼/小鹤无可达切换 | 接受并派工。controller 确认不存在报告提到的 `KeyboardSession.switchScheme`；需补 Session 接缝，不只是调用既有方法。 |
+| 2 | 严格原生视觉 V1–V6 仍不符合 | 接受为未满足的 binding requirement；派工修可合法证实的图标/状态色/表面/字形/副标，未采集材质及范围冲突不伪称解决。 |
+| 3 | 必需 runtime/device 验收未执行 | 接受为验收缺口，不捏造新的 runtime failure；保留 §6 全部 NOT RUN。本轮没有新增设备/runtime 操作授权。 |
+| 4 | Swift 使用 legacy passive ABI，显式选词丢主动调频意图 | 已核实 canonical legacy forwarding 与 Rust passive gate；使用已有 intent ABI，增加真实 FFI 主动/被动对照。 |
+| 5 | Delete 按住不重复，松开才删除一次 | 已核实无 repeat 调度；Swift 主机可取消重复及聚焦时钟回归，原生时序仍待采集。 |
+| 6 | 降级/context reset/idle persistence 诊断被隐藏或不准确 | 已核实状态渲染分支；要求真实可见/辅助功能消息，空 learning path 为学习未启用，不是内存学习。 |
+| 7 | Tab 不显露新高亮，旧 scroll offset 可使候选在屏外 | 已核实与 page reveal 路径差异；要求实际导航后共享布局显露高亮及 overflow 回归。 |
+
+reviewer 的 5 个 Declined to judge 项目已逐项裁决：partial-prefix 用键盘内 panel echo、保留原 marked 合约；重叠单次大写按成功接受顺序消耗；跨 focus 旧文字触点按 epoch 拒绝并做 transition 回归；相同/未知有界上下文继续保留局限，不声称任意宿主编辑均被检测；额外 Return 类型与 number/email 继续 unsupported，不借本轮扩范围。完整理由/代价见 [裁决 33–41](../decisions/2026-11-07-ios-l1-implementation-rulings.md)，实施前行为契约见 [spec §7.9](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md#79-最终审查后的宿主行为澄清)。
+
+controller 只做有限 owning-seam 核实，不重复 whole-branch review。下一步为一次完整 final-fix worker，再由原 reviewer 做 scoped re-review；未变绿色广泛套件按源码身份复用，变更接缝必须重测。原生/设备阻塞项、historical guard UNVERIFIED 与 central NOT_READY 不因局部代码修复关闭。

@@ -82,17 +82,20 @@ struct KeyboardAccessibilityTests {
         #expect(host.writes.count == writes && engine.events.count == events && clock.entries.isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func overlappingOneShotConsumesOnlyTheFirstAcceptedPhysicalLetter(_ reverse: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func overlappingOneShotConsumesOnlyTheFirstAcceptedPhysicalLetter(_ reverse: Bool, _ latin: Bool) throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)
         let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
-        router.activate(.key(.switchToLatin)); router.activate(.key(.shift))
+        if latin { router.activate(.key(.switchToLatin)) }
+        router.activate(.key(.shift))
+        engine.frames = [testFrame(1, pending: reverse ? "q" : "w")]
         let root = KeyboardRootView(router: router)
         let refresh = {
             root.render(layout: KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, inputState: router.inputState), frame: session.frame!, tokens: [])
         }
         router.onChange = refresh; refresh()
+        let activationEvents = engine.events.count
         let keys = root.keyboardLayout!.rows[0]
         let q = CGPoint(x: keys[0].hitFrame.x + 2, y: keys[0].hitFrame.y + 2)
         let w = CGPoint(x: keys[1].hitFrame.x + 2, y: keys[1].hitFrame.y + 2)
@@ -100,6 +103,88 @@ struct KeyboardAccessibilityTests {
         root.endTouch(id: reverse ? 2 : 1, at: reverse ? w : q)
         root.endTouch(id: reverse ? 1 : 2, at: reverse ? q : w)
         #expect(host.textView.text == (reverse ? "Wq" : "Qw"))
+        #expect(engine.events.count - activationEvents == (latin ? 0 : 1))
+        #expect(host.writes.filter { $0 == "insert" }.count == (latin ? 2 : 1))
+        if !latin {
+            #expect(engine.events.last == .char(reverse ? 113 : 119, nowMs: 0))
+            #expect(session.frame?.markedText == (reverse ? "q" : "w"))
+        }
+        try session.deactivate()
+    }
+
+    @Test func pendingLowercaseContactResolvesCurrentUppercaseAction() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        engine.frames = [testFrame(1, pending: "q")]
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!)
+        root.render(layout: layout, frame: session.frame!, tokens: [])
+        let key = layout.rows[0][0].hitFrame, point = CGPoint(x: key.x + 2, y: key.y + 2)
+        let activationEvents = engine.events.count
+        root.beginTouch(id: 1, at: point)
+        router.activate(.key(.shift))
+        root.endTouch(id: 1, at: point)
+        #expect(host.textView.text == "Q" && engine.events.count == activationEvents)
+        #expect(!session.hasComposition && router.inputState.letterCase == .lower)
+        try session.deactivate()
+    }
+
+    @Test(arguments: [KeyboardInputState.Width.auto, .half, .full])
+    func pendingLetterUsesCurrentASCIIAndWidthPolicy(_ width: KeyboardInputState.Width) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        engine.frames = [testFrame(1, pending: "q")]
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        if width != .auto { router.activate(.key(.width(.auto))) }
+        if width == .full { router.activate(.key(.width(.half))) }
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, inputState: router.inputState)
+        root.render(layout: layout, frame: session.frame!, tokens: [])
+        let key = layout.rows[0][0].hitFrame, point = CGPoint(x: key.x + 2, y: key.y + 2)
+        let activationEvents = engine.events.count
+        root.beginTouch(id: 1, at: point)
+        router.activate(.key(.literal("https://", raw: true)))
+        #expect(session.literalPolicy.asciiActive)
+        root.endTouch(id: 1, at: point)
+        #expect(engine.events.count - activationEvents == (width == .full ? 1 : 0))
+        #expect(session.hasComposition == (width == .full))
+        try session.deactivate()
+    }
+
+    @Test(arguments: [440.0, 756, 834, 1032])
+    func physicalSchemeMenuUsesEveryEffectiveLanguageKey(_ width: Double) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let traits = keyboardTraits(width: width, height: width == 440 ? 348 : (width == 1032 ? 403 : 340), idiom: width == 440 ? .phone : .pad)
+        let layout = KeyboardLayout.make(traits: traits, frame: session.frame!)
+        root.render(layout: layout, frame: session.frame!, tokens: [])
+        let key = try #require((layout.rows.flatMap { $0 } + layout.bottomActions).first { $0.action == .switchToLatin })
+        let point = CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)
+        var anchors: [CGRect] = []
+        let activationEvents = engine.events.count
+        router.onSchemeChoices = { anchors.append($0) }
+        root.beginTouch(id: 1, at: point)
+        #expect(root.canShowSchemeChoices(at: point)) // Shared recognizer gate.
+        #expect(root.showSchemeChoices(at: point))
+        root.endTouch(id: 1, at: point)
+        #expect(anchors == [key.visualFrame.cgRect])
+        #expect(router.inputState.language == .chinese && host.writes.isEmpty && engine.events.count == activationEvents)
+        #expect(!root.showSchemeChoices(at: CGPoint(x: -1, y: -1)))
+        root.render(layout: KeyboardLayout.make(traits: traits, frame: session.frame!, textEnabled: false), frame: session.frame!, tokens: [])
+        #expect(!root.canShowSchemeChoices(at: point) && !root.showSchemeChoices(at: point))
+        let composing = testFrame(1, pending: "ni", indices: [0])
+        root.render(layout: KeyboardLayout.make(traits: traits, frame: composing, candidatesExpanded: true), frame: composing, tokens: [])
+        let visible = width == 440 || width == 756 // Other language keys are covered by the expanded panel.
+        #expect(root.canShowSchemeChoices(at: point) == visible)
+        #expect(root.showSchemeChoices(at: point) == visible)
+        root.render(layout: KeyboardLayout.make(traits: keyboardTraits(context: .email), frame: session.frame!), frame: session.frame!, tokens: [])
+        #expect(!root.canShowSchemeChoices(at: point) && !root.showSchemeChoices(at: point))
+        router.deactivate()
+        root.render(layout: layout, frame: session.frame!, tokens: [])
+        #expect(!root.canShowSchemeChoices(at: point) && !root.showSchemeChoices(at: point))
         try session.deactivate()
     }
 
@@ -156,8 +241,9 @@ struct KeyboardAccessibilityTests {
         var advance = 0, phases: [String] = []
         let router = KeyboardInteractionRouter(session: session,
             inputModeActions: .init(advance: { advance += 1 }, showList: { _, _ in }), hide: {})
+        router.activate(.key(.switchToLatin))
         let root = KeyboardRootView(router: router)
-        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: .init(language: .latin))
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: router.inputState)
         root.render(layout: layout, frame: testFrame(0), tokens: [])
         let globe = layout.bottomActions[0].hitFrame, key = layout.rows[0][0].hitFrame
         let start = CGPoint(x: globe.x + 5, y: globe.y + 5)
@@ -327,9 +413,10 @@ struct KeyboardAccessibilityTests {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)
         let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        router.activate(.key(.switchToLatin))
         let root = KeyboardRootView(router: router)
         root.frame = CGRect(x: 0, y: 0, width: 440, height: 348)
-        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: .init(language: .latin))
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: router.inputState)
         root.render(layout: layout, frame: testFrame(0), tokens: [])
         let q = layout.rows[0][0].hitFrame, w = layout.rows[0][1].hitFrame
         root.beginTouch(id: 1, at: CGPoint(x: q.x + 10, y: q.y + 10))

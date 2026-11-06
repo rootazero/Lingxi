@@ -60,12 +60,16 @@ final class KeyboardInteractionRouter {
             lastError = error; onChange(); return false
         }
         var resolved = activation
-        // Retain the physical letter, not a one-shot uppercase label frozen at down.
-        // Held Shift is a captured chord; consuming one-shot Shift must not erase it.
-        if case .key(.literal(let text, let raw)) = activation,
-           text.utf8.count == 1, let byte = text.lowercased().utf8.first, (97...122).contains(byte) {
-            let upper = state.shiftHeld || inputState.letterCase != .lower
-            resolved = .key(.literal(upper ? text.uppercased() : text.lowercased(), raw: raw))
+        // Retain the physical letter, but resolve its complete current action through the
+        // same mapping as layout. A genuine held chord survives one-shot consumption.
+        if case .key(let action) = activation {
+            let text: String?
+            switch action { case .input(let value), .literal(let value, _): text = value; default: text = nil }
+            if let text, text.utf8.count == 1,
+               let byte = text.lowercased().utf8.first, (97...122).contains(byte) {
+                let current = inputState.replacing(shiftHeld: state.shiftHeld || inputState.shiftHeld)
+                resolved = .key(current.letterAction(text.lowercased(), policy: session.literalPolicy))
+            }
         }
         return activate(resolved)
     }

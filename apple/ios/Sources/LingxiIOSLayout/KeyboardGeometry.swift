@@ -139,9 +139,7 @@ enum KeyboardGeometry {
                                       hasCandidates: Bool) -> KeyboardKeyAction {
         let ascii = ["【": "[", "】": "]", "、": "\\", "。": "."][text] ?? text
         if ascii.count == 1, let byte = ascii.utf8.first, (97...122).contains(byte) {
-            if state.shiftHeld || state.letterCase != .lower { return .literal(ascii.uppercased(), raw: true) }
-            return state.language == .latin || (policy.asciiActive && state.width != .full) ?
-                .literal(ascii, raw: true) : .input(ascii)
+            return state.letterAction(ascii, policy: policy)
         }
         if state.shiftHeld, let shifted = KeyboardInputState.shifted[ascii] {
             return state.literal(shifted, policy: policy, forcedShift: true)

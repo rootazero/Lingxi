@@ -39,7 +39,7 @@ enum KeyboardAccessibility {
         let controls: [UIAccessibilityElement] = (layout.candidateStrip.toggle.map { [$0] } ?? []).map { control in
             controlElement(control, canvas: canvas, router: router)
         } + layout.candidateStrip.pageControls.map { controlElement($0, canvas: canvas, router: router) }
-        let keys: [UIAccessibilityElement] = (layout.rows.flatMap { $0 } + layout.bottomActions).map { key in
+        let keys: [UIAccessibilityElement] = layout.keys.map { key in
             let binding = KeyboardActivation.bind(key.action, tokens: tokens)
             let element = KeyboardAccessibilityElement(container: canvas, label: key.accessibilityLabel,
                 identifier: key.accessibilityIdentifier, frame: key.accessibilityFrame,

@@ -8,11 +8,15 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === schemePress else { return true }
-        return languageKey(at: gestureRecognizer.location(in: self)) != nil
+        return canShowSchemeChoices(at: gestureRecognizer.location(in: self))
+    }
+
+    func canShowSchemeChoices(at point: CGPoint) -> Bool {
+        router.acceptsText && languageKey(at: point) != nil
     }
 
     private func languageKey(at point: CGPoint) -> KeyboardKeyLayout? {
-        keyboardLayout?.bottomActions.first { $0.action == .switchToLatin && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
+        keyboardLayout?.keys.first { $0.action == .switchToLatin && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
     }
 
     @discardableResult
@@ -57,6 +61,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     }
     var onTraitsChange: () -> Void = {}
     var statusMessage: String?
+    var statusSummary: String?
+    var visibleStatusText: String? { (statusSummary ?? statusMessage ?? router.diagnostic).map(CandidateStripView.statusText) }
 
     typealias RepeatScheduler = @MainActor (_ delayMs: UInt64, _ action: @escaping @MainActor () -> Void) -> () -> Void
     private let scheduleDeleteRepeat: RepeatScheduler
@@ -137,14 +143,14 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func drawCanvas() {
         guard let layout = keyboardLayout else { return }
-        for key in layout.rows.flatMap({ $0 }) + layout.bottomActions {
+        for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
             KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
         }
-        CandidateStripView.draw(layout.candidateStrip, traits: traitCollection, statusMessage: statusMessage ?? router.diagnostic,
+        CandidateStripView.draw(layout.candidateStrip, traits: traitCollection, statusMessage: visibleStatusText,
             panelEchoText: renderedFrame?.panelEchoText ?? "")
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
-            let message = statusMessage ?? renderedFrame?.panelEchoText ?? ""
+            let message = visibleStatusText ?? renderedFrame?.panelEchoText ?? ""
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
         }
@@ -308,7 +314,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 return (.candidate(.candidate(token), cell.hitFrame), nil)
             }
         }
-        for key in layout.rows.flatMap({ $0 }) + layout.bottomActions where key.hitFrame.cgRect.contains(point) && key.isEnabled {
+        for key in layout.keys where key.hitFrame.cgRect.contains(point) && key.isEnabled {
             if key.action == .shift { return (.shift, key) }
             if let binding = KeyboardActivation.bind(key.action, tokens: tokens) { return (.key(binding), key) }
         }

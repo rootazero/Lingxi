@@ -29,6 +29,7 @@ class LingxiKeyboardViewController: UIInputViewController {
     private var effectiveStore: AppGroupStore?
     private var processScheme: IOSInputScheme?
     private var fallbackDiagnostic: String?
+    private var noLearningDiagnostic: String?
     private var maintenanceDiagnostic: String?
     private var idleTask: Task<Void, Never>?
     private var idleTaskEpoch: UInt64?
@@ -94,6 +95,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         effectiveConfiguration = processScheme.map { loaded.configuration.withScheme($0) } ?? loaded.configuration
         sessionError = nil
         maintenanceDiagnostic = nil
+        noLearningDiagnostic = nil
         fallbackDiagnostic = loaded.issue?.localizedDescription
         let scheme = effectiveConfiguration.scheme == .xiaohe ? "小鹤双拼" : "全拼"
         activationDiagnostic = "本地离线 L1：\(scheme)。"
@@ -103,7 +105,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             if paths.learningStorageUnavailable {
                 let message = "学习存储不可用，本次未启用学习。"
                 activationDiagnostic += message
-                fallbackDiagnostic = message + (fallbackDiagnostic ?? "")
+                noLearningDiagnostic = message
             }
             let configuration = try IOSRustHostConfiguration(dictionaryPath: paths.dictionaryPath,
                 learningDirectoryPath: paths.learningDirectoryPath, scheme: effectiveConfiguration.scheme)
@@ -217,15 +219,20 @@ class LingxiKeyboardViewController: UIInputViewController {
         let frame = session.frame ?? IOSFrame(generation: 0, sessionID: 0, preedit: [], candidates: [],
             windowStart: 0, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
         let widths = CandidateStripView.measuredWidths(frame: frame, traits: root.traitCollection)
-        root.statusMessage = maintenanceDiagnostic ?? KeyboardInteractionRouter.diagnostic(for: sessionError) ?? router.diagnostic
-            ?? configurationSaveDiagnostic ?? (!session.isActive ? activationDiagnostic : fallbackDiagnostic)
+        let status = KeyboardStatusPresentation.make(fallback: fallbackDiagnostic, noLearning: noLearningDiagnostic,
+            processOnly: configurationSaveDiagnostic, noRetry: maintenanceDiagnostic,
+            error: sessionError ?? router.lastError, inactive: session.isActive ? nil : activationDiagnostic)
+        root.statusMessage = status?.explanation
+        root.statusSummary = status?.visibleText
         let layout = KeyboardLayout.make(traits: traits, frame: frame,
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
             literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight,
-            showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !frame.panelEchoText.isEmpty)
+            showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !frame.panelEchoText.isEmpty,
+            wideDiagnostic: status?.wide == true)
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
+            root.statusSummary = "请切换键盘"
         }
         root.render(layout: layout, frame: frame, tokens: session.candidateTokens)
         scheduleIdleMaintenance()

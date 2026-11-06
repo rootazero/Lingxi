@@ -2,6 +2,41 @@ import LingxiIOSLayout
 import LingxiIOSShared
 import UIKit
 
+/// Host-only status copy. At most four material states, two four-character summaries
+/// per line; complete explanations remain in accessibility, never truncated into success.
+@MainActor
+struct KeyboardStatusPresentation {
+    let explanation: String
+    let visibleText: String
+    let wide: Bool
+
+    static func make(fallback: String?, noLearning: String?, processOnly: String?, noRetry: String?,
+                     error: KeyboardSessionError?, inactive: String?) -> Self? {
+        let explanations = [inactive, KeyboardInteractionRouter.diagnostic(for: error), noLearning,
+                            processOnly, noRetry, fallback].compactMap { $0 }
+        guard !explanations.isEmpty else { return nil }
+        let action: String? = switch error {
+        case .compositionNotSettled: "标点未入"
+        case .staleCandidate: "候选已变"
+        case .staleContact: "按键取消"
+        case .noCandidates: "暂无候选"
+        case .inactive, .engine, .candidateTokenRequired: "输入失败"
+        case nil: inactive == nil ? nil : "引擎停用"
+        }
+        let material = [action, noLearning == nil ? nil : "学习关闭",
+                        processOnly == nil ? nil : "方案未存", noRetry == nil ? nil : "暂停重试"].compactMap { $0 }
+        // The concrete learning/config/retry states take precedence over generic fallback;
+        // its full reason is retained even when all four material summaries are present.
+        let summaries = material + (fallback != nil && material.count < 4 ? ["配置回退"] : [])
+        let wide = summaries.count > 2
+        let perLine = wide ? 2 : 1
+        let lines = stride(from: 0, to: summaries.count, by: perLine).map {
+            summaries[$0..<min($0 + perLine, summaries.count)].joined(separator: " ")
+        }
+        return Self(explanation: explanations.joined(), visibleText: lines.joined(separator: "\n"), wide: wide)
+    }
+}
+
 /// Candidate drawing on the parent canvas. No candidate owns a document write or separate view.
 @MainActor
 enum CandidateStripView {
@@ -45,16 +80,24 @@ enum CandidateStripView {
         }
     }
 
-    private static func drawStatus(_ message: String, in frame: CGRect, traits: UITraitCollection) {
+    static func statusFont(for traits: UITraitCollection) -> UIFont {
         let scaled = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 15),
             maximumPointSize: 18, compatibleWith: traits)
-        let font = UIFont.systemFont(ofSize: max(15, scaled.pointSize))
+        return UIFont.systemFont(ofSize: max(15, scaled.pointSize))
+    }
+
+    static func statusText(_ message: String) -> String {
+        message == KeyboardInteractionRouter.diagnostic(for: .compositionNotSettled)
+            ? "请先完成选词\n标点未插入" : message
+    }
+
+    private static func drawStatus(_ message: String, in frame: CGRect, traits: UITraitCollection) {
+        let font = statusFont(for: traits)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
-        let text = (message == KeyboardInteractionRouter.diagnostic(for: .compositionNotSettled)
-            ? "请先完成选词\n标点未插入" : message) as NSString
+        let text = statusText(message) as NSString
         let context = UIGraphicsGetCurrentContext()
         context?.saveGState(); context?.clip(to: frame)
         defer { context?.restoreGState() }

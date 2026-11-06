@@ -18,6 +18,97 @@ private final class OfflineKeyboardController: LingxiKeyboardViewController {
 
 @MainActor
 struct KeyboardLifecycleTests {
+    @Test func actualDiagnosticClassesAndCombinedStatesFitVisibleGeometry() async throws {
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        let root = try #require(controller.rootView), router = try #require(controller.interactionRouter)
+        let session = try #require(controller.session)
+        defer { engine.failure = nil; controller.viewWillDisappear(false) }
+        try expectDiagnosticFits(controller)
+        #expect(root.statusMessage?.contains("未启用学习") == true)
+        #expect(controller.selectScheme(.xiaohe))
+        try expectDiagnosticFits(controller)
+        #expect(root.statusMessage?.contains("本次进程") == true)
+        #expect(root.statusMessage?.contains("未启用学习") == true)
+        engine.frames = [testFrame(1, pending: "ni", indices: [0], hint: 1), testFrame(2, commit: "你", hint: 1)]
+        router.activate(.key(.input("n"))); router.activate(.key(.space))
+        engine.failure = .destroyed
+        try await Task.sleep(for: .milliseconds(180))
+        engine.failure = nil
+        engine.frames = [testFrame(3, pending: "ni", indices: [0]), testFrame(4, pending: "ni", indices: [0])]
+        router.activate(.key(.input("n")))
+        let old = try #require(session.candidateTokens.first)
+        try session.handle(.char(105, nowMs: 2))
+        #expect(!router.activate(.candidate(old)))
+        try expectDiagnosticFits(controller)
+        let full = try #require(root.statusMessage)
+        #expect(full.contains("不再自动重试") && full.contains("未启用学习") && full.contains("本次进程") && full.contains("候选已更新"))
+        let count = engine.maintainCount
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(engine.maintainCount == count)
+    }
+
+    @Test(arguments: [nil, .compositionNotSettled, .staleCandidate, .staleContact, .noCandidates,
+                      .inactive, .candidateTokenRequired, .engine(.destroyed)] as [KeyboardSessionError?], [false, true])
+    func boundedStatusCopyFitsEveryRouterErrorAndCombinedMaterialState(_ error: KeyboardSessionError?, _ combined: Bool) throws {
+        let status = try #require(KeyboardStatusPresentation.make(
+            fallback: IOSConfigurationStoreError.sharedContainerUnavailable.localizedDescription,
+            noLearning: combined ? "学习存储不可用，本次未启用学习。" : nil,
+            processOnly: combined ? "方案仅用于本次进程，未保存。" : nil,
+            noRetry: combined ? "学习保存失败；重新启用键盘前不再自动重试。" : nil,
+            error: error, inactive: error == .inactive ? "本地词库或输入引擎不可用；未启动 L1。" : nil))
+        if let message = KeyboardInteractionRouter.diagnostic(for: error) { #expect(status.explanation.contains(message)) }
+        if combined {
+            #expect(status.visibleText.contains("学习关闭") && status.visibleText.contains("方案未存") && status.visibleText.contains("暂停重试"))
+        }
+        for width in [320.0, 440, 756, 834, 1032] {
+            let frame = testFrame(1, pending: "ni", committedPreedit: "你", display: "ni", indices: [0, 1, 2])
+            let traits = keyboardTraits(width: width, height: width <= 440 ? 348 : (width == 1032 ? 403 : 340), idiom: width <= 440 ? .phone : .pad)
+            for expanded in [false, true] {
+                let layout = KeyboardLayout.make(traits: traits, frame: frame, candidatesExpanded: expanded,
+                    showsDiagnostic: true, showsPanelEcho: true, wideDiagnostic: status.wide)
+                let box = try #require(layout.candidateStrip.diagnosticFrame)
+                for category in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
+                    let font = CandidateStripView.statusFont(for: UITraitCollection(preferredContentSizeCategory: category))
+                    let size = (status.visibleText as NSString).boundingRect(with: CGSize(width: box.width - 12, height: .greatestFiniteMagnitude),
+                        options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil).size
+                    #expect(size.width <= box.width - 12 + 0.01 && size.height <= box.height)
+                    if width == 320 && !expanded && category == .accessibilityExtraExtraExtraLarge {
+                        print("SCOPED_STATUS \(status.visibleText.debugDescription) font=\(font.pointSize) measured=\(size) available=\(box.width - 12)x\(box.height)")
+                    }
+                }
+                #expect(layout.candidateStrip.cells.count == frame.candidates.count)
+                #expect(layout.candidateStrip.contentFrame.width >= 64)
+            }
+        }
+    }
+
+    private func expectDiagnosticFits(_ controller: OfflineKeyboardController) throws {
+        let root = try #require(controller.rootView)
+        for category in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
+            root.traitOverrides.preferredContentSizeCategory = category
+            for width in [320.0, 440, 756, 834, 1032] {
+                let traits = keyboardTraits(width: width, height: width <= 440 ? 348 : (width == 1032 ? 403 : 340), idiom: width <= 440 ? .phone : .pad)
+                controller.renderKeyboard(traits: traits)
+                let strip = try #require(root.keyboardLayout?.candidateStrip)
+                let frame = try #require(strip.diagnosticFrame)
+                let text = try #require(root.visibleStatusText)
+                let font = CandidateStripView.statusFont(for: root.traitCollection)
+                let size = (text as NSString).boundingRect(with: CGSize(width: frame.width - 12, height: .greatestFiniteMagnitude),
+                    options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil).size
+                #expect((15...18).contains(font.pointSize))
+                #expect(size.width <= frame.width - 12 + 0.01 && size.height <= frame.height, "Visible diagnostic does not fit: \(text), \(size), \(frame)")
+                #expect((root.accessibilityElements as? [UIAccessibilityElement])?.contains { $0.accessibilityIdentifier == "keyboard-status" && $0.accessibilityLabel == root.statusMessage } == true)
+                if let echo = strip.panelEchoFrame { #expect(!frame.cgRect.intersects(echo.cgRect)) }
+                #expect(strip.cells.map { $0.candidate.identity } == controller.session?.frame?.candidates.map(\.identity))
+                #expect(strip.cells.allSatisfy { !frame.cgRect.intersects($0.hitFrame.cgRect) })
+            }
+        }
+    }
     @Test func languageMenuAndAccessibleSchemeChoiceWorkWithoutSharedSettings() throws {
         let controller = OfflineKeyboardController()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)

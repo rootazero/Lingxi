@@ -9,12 +9,14 @@ public struct KeyboardLayout: Equatable, Sendable {
     public let bottomActions: [KeyboardKeyLayout]
     public let candidateStrip: CandidateStripLayout
     public var candidateStripFrame: KeyboardRect { candidateStrip.frame }
+    public var keys: [KeyboardKeyLayout] { rows.flatMap { $0 } + bottomActions }
 
     public static func make(
         traits: KeyboardTraits, frame: IOSFrame, candidateScrollOffset: Double = 0,
         candidateTextWidths: [UInt32: Double] = [:], candidatesExpanded: Bool = false,
         inputState: KeyboardInputState = .init(), literalPolicy: KeyboardLiteralPolicySnapshot = .init(),
-        textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false
+        textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false,
+        wideDiagnostic: Bool = false
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
         let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds)
@@ -30,7 +32,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         let bottom = systemActions(mode: mode, bounds: bounds)
         let strip = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
             expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: candidateScrollOffset,
-            showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho)
+            showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic)
         let revealed: CandidateStripLayout
         if revealHighlight, let cell = strip.cells.first(where: { $0.isHighlighted }) {
             let delta: Double
@@ -43,7 +45,7 @@ public struct KeyboardLayout: Equatable, Sendable {
             }
             revealed = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
                 expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: strip.scrollOffset + delta,
-                showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho)
+                showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic)
         } else { revealed = strip }
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
             rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode) } },

@@ -31,7 +31,7 @@ public struct CandidateStripLayout: Equatable, Sendable {
     public static func make(
         frame: IOSFrame, bounds: KeyboardRect, contentSize: KeyboardTraits.ContentSize = .large,
         expanded: Bool = false, measuredTextWidths: [UInt32: Double] = [:], scrollOffset: Double = 0,
-        showsDiagnostic: Bool = false, showsPanelEcho: Bool = false
+        showsDiagnostic: Bool = false, showsPanelEcho: Bool = false, wideDiagnostic: Bool = false
     ) -> CandidateStripLayout {
         guard [bounds.x, bounds.y, bounds.width, bounds.height].allSatisfy(\.isFinite),
               bounds.width >= 44, bounds.height > 0, scrollOffset.isFinite,
@@ -42,14 +42,16 @@ public struct CandidateStripLayout: Equatable, Sendable {
         let fallback: Double = switch contentSize { case .small: 120; case .large: 136; case .accessibility: 184 }
         let widths = frame.candidates.map { measuredTextWidths[$0.absoluteIndex].map { max(64, $0 + 24) } ?? fallback }
         let total = widths.reduce(0, +)
-        // A reserved panel region, not an overlay or a host-height change. 120pt fits six
-        // 18pt glyphs plus horizontal insets; supported canvases retain a candidate viewport.
+        // Up to two lines of bounded host summaries. Combined states use eight 18pt
+        // glyphs per line; retain the echo and at least 64pt of candidate viewport.
         let metadata = (showsDiagnostic || showsPanelEcho) && bounds.width >= 228 && bounds.height >= 44
-        let showsToggle = !frame.candidates.isEmpty && (expanded || frame.hasMore || total + (metadata ? (showsDiagnostic && showsPanelEcho ? 216 : 120) : 0) > bounds.width)
-        let viewportWidth = bounds.width - (showsToggle ? 44 : 0)
+        let requestedStatusWidth = wideDiagnostic ? 172.0 : 120.0
         let both = showsDiagnostic && showsPanelEcho
-        let metadataWidth = expanded ? viewportWidth : (both ? min(216, viewportWidth - 64) : 120)
-        let diagnosticWidth = both ? min(120, metadataWidth - 44) : metadataWidth
+        let requestedMetadataWidth = both ? 216 : (showsDiagnostic ? requestedStatusWidth : 120)
+        let showsToggle = !frame.candidates.isEmpty && (expanded || frame.hasMore || total + (metadata ? requestedMetadataWidth : 0) > bounds.width)
+        let viewportWidth = bounds.width - (showsToggle ? 44 : 0)
+        let metadataWidth = expanded ? viewportWidth : min(requestedMetadataWidth, viewportWidth - 64)
+        let diagnosticWidth = both ? min(requestedStatusWidth, metadataWidth - 44) : metadataWidth
         let diagnosticFrame = metadata && showsDiagnostic ? KeyboardRect(x: bounds.x, y: bounds.y,
             width: diagnosticWidth, height: 44) : nil
         let panelEchoFrame = metadata && showsPanelEcho ? KeyboardRect(x: bounds.x + (showsDiagnostic ? diagnosticWidth : 0),

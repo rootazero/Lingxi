@@ -32,6 +32,13 @@ public struct KeyboardInputState: Equatable, Sendable {
         switch width { case .auto: "自动"; case .half: "半角"; case .full: "全角" }
     }
 
+    /// A physical ASCII letter, shared by layout presentation and acceptance-time routing.
+    public func letterAction(_ lowercase: String, policy: KeyboardLiteralPolicySnapshot) -> KeyboardKeyAction {
+        if shiftHeld || letterCase != .lower { return .literal(lowercase.uppercased(), raw: true) }
+        return language == .latin || (policy.asciiActive && width != .full) ?
+            .literal(lowercase, raw: true) : .input(lowercase)
+    }
+
     public func literal(_ glyph: String, policy: KeyboardLiteralPolicySnapshot,
                         forcedShift: Bool = false) -> KeyboardKeyAction {
         let alphanumeric = glyph.utf8.count == 1 && glyph.utf8.allSatisfy {

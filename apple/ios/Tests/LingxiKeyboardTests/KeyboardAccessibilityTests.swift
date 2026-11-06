@@ -12,6 +12,108 @@ func keyboardTraits(width: Double = 440, height: Double = 348,
 
 @MainActor
 struct KeyboardAccessibilityTests {
+    @Test(arguments: [false, true])
+    func cancellingOnlySiblingPreservesGlobesRemainingLifecycle(_ terminalCancel: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        var advance = 0, phases: [String] = []
+        let router = KeyboardInteractionRouter(session: session,
+            inputModeActions: .init(advance: { advance += 1 }, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: .init(language: .latin))
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let globe = layout.bottomActions[0].hitFrame, key = layout.rows[0][0].hitFrame
+        let start = CGPoint(x: globe.x + 5, y: globe.y + 5)
+        let letter = CGPoint(x: key.x + 5, y: key.y + 5)
+        root.beginTouch(id: 1, at: start, forwardInputModeList: { phases.append("began") })
+        root.beginTouch(id: 2, at: letter)
+        root.cancelTouches(ids: [2], forwardInputModeList: { phases.append("wrong-sibling-cancel") })
+        root.moveTouch(id: 1, to: .zero, forwardInputModeList: { phases.append("moved") })
+        if terminalCancel {
+            root.cancelTouches(ids: [1], forwardInputModeList: { phases.append("cancelled") })
+        } else {
+            root.endTouch(id: 1, at: .zero, forwardInputModeList: { phases.append("ended") })
+        }
+        root.endTouch(id: 1, at: .zero, forwardInputModeList: { phases.append("late") })
+        root.endTouch(id: 2, at: letter)
+        #expect(phases == ["began", "moved", terminalCancel ? "cancelled" : "ended"])
+        #expect(advance == 0 && host.writes.isEmpty)
+        try session.deactivate()
+    }
+
+    @Test func cancellingGlobeLeavesItsSiblingKeyEligible() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        var advance = 0, phases: [String] = []
+        let router = KeyboardInteractionRouter(session: session,
+            inputModeActions: .init(advance: { advance += 1 }, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: .init(language: .latin))
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let globe = layout.bottomActions[0].hitFrame, key = layout.rows[0][0].hitFrame
+        let start = CGPoint(x: globe.x + 5, y: globe.y + 5)
+        let letter = CGPoint(x: key.x + 5, y: key.y + 5)
+        root.beginTouch(id: 1, at: start, forwardInputModeList: { phases.append("began") })
+        root.beginTouch(id: 2, at: letter)
+        root.cancelTouches(ids: [1], forwardInputModeList: { phases.append("cancelled") })
+        root.moveTouch(id: 1, to: .zero, forwardInputModeList: { phases.append("late") })
+        root.endTouch(id: 2, at: letter)
+        #expect(phases == ["began", "cancelled"] && advance == 0)
+        #expect(host.textView.text == "q")
+        try session.deactivate()
+    }
+
+    @Test func cancellingOneShiftContactPreservesTheOtherUntilItsOwnTermination() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(width: 1032, height: 403, idiom: .pad), frame: testFrame(0))
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let shifts = layout.rows.flatMap { $0 }.filter { $0.action == .shift }
+        let left = CGPoint(x: shifts[0].hitFrame.x + 5, y: shifts[0].hitFrame.y + 5)
+        let right = CGPoint(x: shifts[1].hitFrame.x + 5, y: shifts[1].hitFrame.y + 5)
+        root.beginTouch(id: 1, at: left); root.beginTouch(id: 2, at: right)
+        root.cancelTouches(ids: [1])
+        #expect(router.inputState.shiftHeld && router.inputState.letterCase == .lower)
+        root.cancelTouches(ids: [2])
+        #expect(!router.inputState.shiftHeld && router.inputState.letterCase == .lower)
+        #expect(host.writes.isEmpty)
+        try session.deactivate()
+    }
+
+    @Test func siblingCollapseRevokesCandidateReleaseOutsideCurrentGeometry() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: Array(0..<20)), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let tokens = session.candidateTokens
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let refresh = {
+            root.render(layout: KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!,
+                candidatesExpanded: router.candidatesExpanded), frame: session.frame!, tokens: session.candidateTokens)
+        }
+        router.onChange = refresh
+        router.activate(.toggle)
+        let panel = root.keyboardLayout!.candidateStrip
+        let held = try #require(panel.cells.first { $0.hitFrame.y >= 44 && $0.hitFrame.height > 0 })
+        let point = CGPoint(x: held.hitFrame.x + 5, y: held.hitFrame.y + 5)
+        let toggle = try #require(panel.toggle).hitFrame
+        let collapse = CGPoint(x: toggle.x + 5, y: toggle.y + 5)
+        root.beginTouch(id: 1, at: point)
+        root.beginTouch(id: 2, at: collapse)
+        root.endTouch(id: 2, at: collapse)
+        #expect(!router.candidatesExpanded)
+        #expect(!root.keyboardLayout!.candidateStrip.contentFrame.cgRect.contains(point))
+        let writes = host.writes.count, calls = engine.events.count
+        root.endTouch(id: 1, at: point)
+        #expect(host.writes.count == writes && engine.events.count == calls)
+        #expect(session.candidateTokens == tokens && session.hasComposition)
+        router.deactivate()
+        try session.deactivate()
+    }
+
     @Test func cancelledLetterChordDoesNotConsumeOneShot() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)

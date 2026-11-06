@@ -163,21 +163,32 @@ final class KeyboardRootView: UIView {
                 if !contacts.values.contains(where: { $0.key?.action == .shift }) { router.endShift() }
             case .key(let activation): router.activate(activation)
             case .candidate(let activation, let frame):
-                if !contact.candidateEscaped && frame.cgRect.contains(point) { router.activate(activation) }
+                guard !contact.candidateEscaped, frame.cgRect.contains(point),
+                      case .candidate(let token) = activation,
+                      let current = keyboardLayout?.candidateStrip.cells.first(where: { $0.candidate.identity == token.identity }),
+                      current.hitFrame.width > 0, current.hitFrame.height > 0,
+                      current.hitFrame.cgRect.contains(point) else { break }
+                router.activate(activation) // Retain the original token; current geometry only revokes eligibility.
             case .inputModeList, nil: break
             }
         }
         setNeedsDisplay()
     }
 
+    /// Lifecycle-wide cleanup is distinct from UIKit cancelling only its supplied contacts.
     func cancelTouches(forwardInputModeList: (() -> Void)? = nil) {
-        if contacts.values.contains(where: { if case .inputModeList = $0.target { true } else { false } }) {
+        cancelTouches(ids: Set(contacts.keys), forwardInputModeList: forwardInputModeList)
+    }
+
+    func cancelTouches(ids: Set<Int>, forwardInputModeList: (() -> Void)? = nil) {
+        let cancelled = ids.compactMap { contacts.removeValue(forKey: $0) }
+        if cancelled.contains(where: { if case .inputModeList = $0.target { true } else { false } }) {
             forwardInputModeList?()
         }
-        let shifted = contacts.values.contains { if case .shift = $0.target { true } else { false } }
-        contacts.removeAll()
-        for bubble in bubbles { bubble.isHidden = true }
-        if shifted { router.endShift(cancelled: true) }
+        for contact in cancelled { bubbles[contact.bubble].isHidden = true }
+        let removedShift = cancelled.contains { if case .shift = $0.target { true } else { false } }
+        let remainingShift = contacts.values.contains { if case .shift = $0.target { true } else { false } }
+        if removedShift && !remainingShift { router.endShift(cancelled: true) }
         setNeedsDisplay()
     }
 
@@ -228,7 +239,7 @@ final class KeyboardRootView: UIView {
         for touch in ordered { endTouch(id: touch.hash, at: touch.location(in: self), forwardInputModeList: inputModeForwarder(event)) }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        cancelTouches(forwardInputModeList: inputModeForwarder(event))
+        cancelTouches(ids: Set(touches.map(\.hash)), forwardInputModeList: inputModeForwarder(event))
     }
 
     override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {

@@ -271,7 +271,7 @@ apple/ios/Scripts/run-ios-gates.sh --tooling
 ```sh
 apple/ios/Scripts/build-rust-ios.sh
 apple/ios/Scripts/prepare-ios-ffi-tests.sh
-apple/ios/Scripts/prepare-ios-resources.sh apple/ios/.build/ffi-fixtures/sample.lx
+apple/ios/Scripts/prepare-ios-resources.sh "$PWD/apple/ios/.build/ffi-fixtures/sample.lx"
 ```
 
 `build-rust-ios.sh` 生成 `core/target/aarch64-apple-ios/release/libffi.a` 与 `aarch64-apple-ios-sim/release/libffi.a`，打印各自 archive export；不能交换平台。`prepare-ios-ffi-tests.sh` 只由项目原始 sample 构建合法测试词库；资源脚本将其放入 `LingxiKeyboard/Dictionaries/lingxi_dictionary.lx`。生成文件不提交。

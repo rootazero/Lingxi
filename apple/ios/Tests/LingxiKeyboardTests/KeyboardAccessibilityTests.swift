@@ -12,6 +12,115 @@ func keyboardTraits(width: Double = 440, height: Double = 348,
 
 @MainActor
 struct KeyboardAccessibilityTests {
+    @Test func deleteDownRepeatAndAllTerminalPathsUseOneInjectedLoop() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine(), clock = ManualRepeatScheduler()
+        host.replaceDocument("abcdef")
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router, scheduleDeleteRepeat: clock.schedule)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0))
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let key = try #require(layout.rows.flatMap { $0 }.first { $0.action == .delete })
+        let point = CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)
+        root.beginTouch(id: 1, at: point)
+        #expect(host.textView.text == "abcde" && clock.entries.map(\.delay) == [500])
+        root.beginTouch(id: 2, at: point)
+        #expect(clock.entries.count == 1)
+        clock.fire()
+        #expect(host.textView.text == "abcd" && clock.entries.map(\.delay) == [50])
+        root.endTouch(id: 1, at: point)
+        clock.fire()
+        root.endTouch(id: 2, at: point)
+        #expect(host.textView.text == "abcd")
+        root.beginTouch(id: 3, at: point)
+        root.moveTouch(id: 3, to: .zero)
+        root.moveTouch(id: 3, to: point)
+        clock.fire()
+        root.endTouch(id: 3, at: point)
+        #expect(host.textView.text == "abc") // leaving permanently cancels this hold
+        root.beginTouch(id: 4, at: point)
+        host.replaceDocument("new document")
+        let writes = host.writes.count
+        clock.fire()
+        #expect(host.textView.text == "new document" && host.writes.count == writes)
+        root.endTouch(id: 4, at: point)
+        #expect(clock.entries.isEmpty)
+        try session.deactivate()
+    }
+
+    @Test(arguments: [false, true])
+    func deleteRepeatUsesCompositionThenProxyAndStopsOnErrorOrLifecycle(_ error: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine(), clock = ManualRepeatScheduler()
+        host.replaceDocument("pre")
+        let session = try scriptedSession(host, engine)
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, pending: "n"), testFrame(3)]
+        try session.handle(.char(110, nowMs: 1))
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router, scheduleDeleteRepeat: clock.schedule)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!)
+        root.render(layout: layout, frame: session.frame!, tokens: [])
+        let key = try #require(layout.rows.flatMap { $0 }.first { $0.action == .delete })
+        let point = CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)
+        root.beginTouch(id: 1, at: point)
+        #expect(session.frame?.markedText == "n" && host.textView.text == "pren")
+        if error {
+            engine.failure = .destroyed
+            clock.fire()
+            #expect(router.lastError != nil && clock.entries.isEmpty)
+            engine.failure = nil
+        } else {
+            clock.fire()
+            #expect(!session.hasComposition && host.textView.text == "pre")
+            clock.fire()
+            #expect(host.textView.text == "pr")
+        }
+        root.cancelTouches()
+        router.deactivate()
+        try session.deactivate() // Removing the owned marked range here is legitimate cleanup.
+        let writes = host.writes.count, events = engine.events.count
+        clock.fire(); root.endTouch(id: 1, at: point)
+        #expect(host.writes.count == writes && engine.events.count == events && clock.entries.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func overlappingOneShotConsumesOnlyTheFirstAcceptedPhysicalLetter(_ reverse: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        router.activate(.key(.switchToLatin)); router.activate(.key(.shift))
+        let root = KeyboardRootView(router: router)
+        let refresh = {
+            root.render(layout: KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, inputState: router.inputState), frame: session.frame!, tokens: [])
+        }
+        router.onChange = refresh; refresh()
+        let keys = root.keyboardLayout!.rows[0]
+        let q = CGPoint(x: keys[0].hitFrame.x + 2, y: keys[0].hitFrame.y + 2)
+        let w = CGPoint(x: keys[1].hitFrame.x + 2, y: keys[1].hitFrame.y + 2)
+        root.beginTouch(id: 1, at: q); root.beginTouch(id: 2, at: w)
+        root.endTouch(id: reverse ? 2 : 1, at: reverse ? w : q)
+        root.endTouch(id: reverse ? 1 : 2, at: reverse ? q : w)
+        #expect(host.textView.text == (reverse ? "Wq" : "Qw"))
+        try session.deactivate()
+    }
+
+    @Test func heldOrdinaryContactCannotWriteIntoAChangedDocumentAtRelease() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        router.activate(.key(.switchToLatin))
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, inputState: router.inputState)
+        root.render(layout: layout, frame: session.frame!, tokens: [])
+        let key = layout.rows[0][0].hitFrame
+        let point = CGPoint(x: key.x + 2, y: key.y + 2)
+        root.beginTouch(id: 1, at: point)
+        host.replaceDocument("changed")
+        let writes = host.writes.count
+        root.endTouch(id: 1, at: point)
+        #expect(host.textView.text == "changed" && host.writes.count == writes)
+        try session.deactivate()
+    }
+
     @Test(arguments: [false, true])
     func cancellingOnlySiblingPreservesGlobesRemainingLifecycle(_ terminalCancel: Bool) throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
@@ -334,9 +443,9 @@ struct KeyboardAccessibilityTests {
         }
         #expect(darkPixels > 50) // Actual canvas pixels, not status assignment or an image-size check.
         let element = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first {
-            $0.accessibilityIdentifier == "partial-settlement-diagnostic"
+            $0.accessibilityIdentifier == "keyboard-status"
         })
-        #expect(element.accessibilityLabel == "请先完成选词，标点未插入")
+        #expect(element.accessibilityLabel == router.diagnostic)
         #expect(element.accessibilityTraits.contains(.staticText) && !element.accessibilityTraits.contains(.button))
         #expect(session.frame == frame && session.candidateTokens == tokens && host.textView.text == document)
         try session.deactivate()

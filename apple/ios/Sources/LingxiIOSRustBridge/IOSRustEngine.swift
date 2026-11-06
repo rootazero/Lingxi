@@ -1,13 +1,21 @@
 import Foundation
 import LingxiIOSShared
 
+public enum IOSSelectionIntent: UInt32, Sendable { case passive = 0, explicit = 1 }
+
 @MainActor
 public protocol IOSRustEngine: AnyObject {
-    func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame
+    func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame
     func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame?
     func persist() throws(IOSHostError)
     func destroy()
+}
+
+public extension IOSRustEngine {
+    func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame {
+        try process(event, selectionIntent: .passive)
+    }
 }
 
 /// Validated once at construction. Task 3 supplies extension-owned paths;

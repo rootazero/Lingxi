@@ -23,6 +23,13 @@ class LingxiKeyboardViewController: UIInputViewController {
     private(set) var sessionError: KeyboardSessionError?
     private(set) var interactionRouter: KeyboardInteractionRouter?
     private(set) var rootView: KeyboardRootView?
+    private(set) var effectiveConfiguration = IOSConfiguration()
+    private(set) var configurationSaveDiagnostic: String?
+    private(set) var schemeChoiceMenu: UIAlertController?
+    private var effectiveStore: AppGroupStore?
+    private var processScheme: IOSInputScheme?
+    private var fallbackDiagnostic: String?
+    private var maintenanceDiagnostic: String?
     private var idleTask: Task<Void, Never>?
     private var idleTaskEpoch: UInt64?
     private var heightConstraint: NSLayoutConstraint?
@@ -83,15 +90,23 @@ class LingxiKeyboardViewController: UIInputViewController {
                                       makeEngine: engineFactory)
         }
         let loaded = configurationStore.loadForActivation()
+        effectiveStore = loaded.store
+        effectiveConfiguration = processScheme.map { loaded.configuration.withScheme($0) } ?? loaded.configuration
         sessionError = nil
-        let scheme = loaded.configuration.scheme == .xiaohe ? "小鹤双拼" : "全拼"
+        maintenanceDiagnostic = nil
+        fallbackDiagnostic = loaded.issue?.localizedDescription
+        let scheme = effectiveConfiguration.scheme == .xiaohe ? "小鹤双拼" : "全拼"
         activationDiagnostic = "本地离线 L1：\(scheme)。"
         if let issue = loaded.issue { activationDiagnostic += issue.localizedDescription }
         do {
             let paths = try resourcePaths()
-            if paths.learningStorageUnavailable { activationDiagnostic += "学习存储不可用，本次仅在内存中学习。" }
+            if paths.learningStorageUnavailable {
+                let message = "学习存储不可用，本次未启用学习。"
+                activationDiagnostic += message
+                fallbackDiagnostic = message + (fallbackDiagnostic ?? "")
+            }
             let configuration = try IOSRustHostConfiguration(dictionaryPath: paths.dictionaryPath,
-                learningDirectoryPath: paths.learningDirectoryPath, scheme: loaded.configuration.scheme)
+                learningDirectoryPath: paths.learningDirectoryPath, scheme: effectiveConfiguration.scheme)
             try session?.activate(configuration: configuration, nowMs: Self.nowMs)
         } catch {
             if let error = error as? KeyboardSessionError { sessionError = error }
@@ -101,6 +116,42 @@ class LingxiKeyboardViewController: UIInputViewController {
         refreshKeyboard()
     }
 
+    @discardableResult
+    func selectScheme(_ scheme: IOSInputScheme) -> Bool {
+        guard let session, session.isActive else { return false }
+        do { try session.setScheme(scheme, nowMs: Self.nowMs) }
+        catch { sessionError = error; refreshKeyboard(); return false }
+        effectiveConfiguration = effectiveConfiguration.withScheme(scheme)
+        do {
+            guard let effectiveStore else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
+            try effectiveStore.save(effectiveConfiguration)
+            processScheme = nil
+            configurationSaveDiagnostic = nil
+        } catch {
+            processScheme = scheme
+            configurationSaveDiagnostic = "方案仅用于本次进程，未保存：\(error.localizedDescription)"
+        }
+        rootView?.cancelTouches()
+        refreshKeyboard()
+        UIAccessibility.post(notification: .announcement,
+            argument: configurationSaveDiagnostic ?? (scheme == .quanpin ? "已切换全拼" : "已切换小鹤双拼"))
+        return true
+    }
+
+    private func showSchemeChoices(in rect: CGRect) {
+        let menu = UIAlertController(title: "拼音方案", message: nil, preferredStyle: .actionSheet)
+        for (title, scheme) in [("全拼", IOSInputScheme.quanpin), ("小鹤双拼", .xiaohe)] {
+            menu.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.selectScheme(scheme)
+            })
+        }
+        menu.addAction(UIAlertAction(title: "取消", style: .cancel))
+        menu.popoverPresentationController?.sourceView = rootView
+        menu.popoverPresentationController?.sourceRect = rect
+        schemeChoiceMenu = menu
+        present(menu, animated: true)
+    }
+
     private func installCanvas() {
         guard let session else { return }
         interactionRouter?.deactivate()
@@ -108,6 +159,8 @@ class LingxiKeyboardViewController: UIInputViewController {
         rootView?.removeFromSuperview()
         let router = KeyboardInteractionRouter(session: session, inputModeActions: inputModeActions,
             hide: { [weak self] in self?.dismissKeyboard() }, nowMs: { Self.nowMs })
+        router.onSchemeChoices = { [weak self] in self?.showSchemeChoices(in: $0) }
+        router.onSelectScheme = { [weak self] in self?.selectScheme($0) ?? false }
         let root = KeyboardRootView(router: router)
         root.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         root.frame = view.bounds
@@ -164,12 +217,13 @@ class LingxiKeyboardViewController: UIInputViewController {
         let frame = session.frame ?? IOSFrame(generation: 0, sessionID: 0, preedit: [], candidates: [],
             windowStart: 0, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
         let widths = CandidateStripView.measuredWidths(frame: frame, traits: root.traitCollection)
+        root.statusMessage = maintenanceDiagnostic ?? KeyboardInteractionRouter.diagnostic(for: sessionError) ?? router.diagnostic
+            ?? configurationSaveDiagnostic ?? (!session.isActive ? activationDiagnostic : fallbackDiagnostic)
         let layout = KeyboardLayout.make(traits: traits, frame: frame,
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
             literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight,
-            showsDiagnostic: session.isActive && router.lastError == .compositionNotSettled)
-        root.statusMessage = !session.isActive ? activationDiagnostic : router.diagnostic
+            showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !frame.panelEchoText.isEmpty)
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
         }
@@ -178,7 +232,7 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     private func scheduleIdleMaintenance() {
-        guard let session, session.isActive, !session.hasComposition, session.hasPendingPersistence else {
+        guard maintenanceDiagnostic == nil, let session, session.isActive, !session.hasComposition, session.hasPendingPersistence else {
             idleTask?.cancel(); idleTask = nil; idleTaskEpoch = nil; return
         }
         guard idleTask == nil || idleTaskEpoch != session.engineEpoch else { return }
@@ -193,7 +247,13 @@ class LingxiKeyboardViewController: UIInputViewController {
             self.idleTask = nil
             self.idleTaskEpoch = nil
             do throws(KeyboardSessionError) { try session.performIdleMaintenance(nowMs: Self.nowMs) }
-            catch { self.sessionError = error }
+            catch {
+                // Keep L1 available, expose failure immediately, and don't rearm from this refresh.
+                self.sessionError = error
+                self.maintenanceDiagnostic = "学习保存失败；重新启用键盘前不再自动重试。"
+                self.refreshKeyboard()
+                UIAccessibility.post(notification: .announcement, argument: self.maintenanceDiagnostic)
+            }
         }
     }
 

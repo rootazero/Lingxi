@@ -5,6 +5,49 @@ import UIKit
 
 @MainActor
 struct KeyboardInteractionRouterTests {
+    @Test(arguments: [false, true])
+    func confirmationIsActiveOnlyAfterChangedNavigationAndRevealsHighlight(_ changed: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "hao", indices: [0, 1]),
+                         testFrame(2, pending: "hao", indices: [0, 1], highlight: changed ? 1 : 0),
+                         testFrame(3, commit: "好")]
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        router.activate(.key(.input("h")))
+        router.scroll(by: 1000)
+        router.activate(.key(.tab))
+        #expect(router.revealHighlight)
+        router.activate(.key(.space))
+        #expect(engine.selectionIntents.last == (changed ? .explicit : .passive))
+        let before = engine.events.count
+        router.activate(.key(.tab))
+        #expect(host.textView.text == "好\t" && engine.events.count == before)
+        try session.deactivate()
+    }
+
+    @Test func explicitCandidateAndResetSchemeContextCannotLeakNavigationIntent() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        engine.frames = [testFrame(1, pending: "ni", indices: [0, 1]),
+                         testFrame(2, pending: "ni", indices: [0, 1], highlight: 1), testFrame(3, commit: "ni")]
+        try session.handle(.char(110, nowMs: 1))
+        try session.perform(.tab(reverse: false), nowMs: 2)
+        try session.setScheme(.xiaohe, nowMs: 3)
+        #expect(engine.selectionIntents.last == .passive) // Raw Enter is not confirmation.
+        engine.frames = [testFrame(4, pending: "hc", indices: [0]), testFrame(5, commit: "好")]
+        try session.handle(.char(104, nowMs: 4))
+        try session.select(candidate: session.candidateTokens[0], nowMs: 5)
+        #expect(engine.selectionIntents.last == .explicit)
+        engine.frames = [testFrame(6, pending: "ni", indices: [0, 1]), testFrame(7, pending: "ni", indices: [0, 1], highlight: 1)]
+        try session.handle(.char(110, nowMs: 6)); try session.perform(.tab(reverse: false), nowMs: 7)
+        host.replaceDocument("different")
+        try session.contextDidChange(nowMs: 8)
+        engine.frames = [testFrame(8, pending: "ni", indices: [0]), testFrame(9, commit: "你")]
+        try session.handle(.char(110, nowMs: 9)); try session.handle(.space(nowMs: 10))
+        #expect(engine.selectionIntents.last == .passive)
+        try session.deactivate()
+    }
+
     @Test func lettersEditingReturnAndLiteralActionsReachSessionExactlyOnce() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         engine.frames = [testFrame(1, pending: "n"), testFrame(2, commit: "n")]

@@ -18,7 +18,60 @@ private final class OfflineKeyboardController: LingxiKeyboardViewController {
 
 @MainActor
 struct KeyboardLifecycleTests {
-    @Test func onlyPartialSettlementUsesTheReservedDiagnosticAndOtherMessagesStayTruthful() throws {
+    @Test func languageMenuAndAccessibleSchemeChoiceWorkWithoutSharedSettings() throws {
+        let controller = OfflineKeyboardController()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.loadViewIfNeeded()
+        controller.renderKeyboard(traits: keyboardTraits())
+        let root = try #require(controller.rootView)
+        let key = try #require(root.keyboardLayout?.bottomActions.first { $0.action == .switchToLatin })
+        #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        #expect(controller.schemeChoiceMenu?.actions.map(\.title) == ["全拼", "小鹤双拼", "取消"])
+        let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == key.accessibilityIdentifier })
+        let xiaohe = try #require(language.accessibilityCustomActions?.first { $0.name == "小鹤双拼" })
+        #expect(xiaohe.actionHandler?(xiaohe) == true)
+        #expect(controller.effectiveConfiguration.scheme == .xiaohe)
+        #expect(controller.configurationSaveDiagnostic?.contains("本次进程") == true)
+        for byte in "hcde".utf8 { try controller.session?.handle(.char(byte, nowMs: 1)) }
+        #expect(controller.session?.frame?.displayPinyin == "haode")
+        let quanpin = try #require(language.accessibilityCustomActions?.first { $0.name == "全拼" })
+        #expect(quanpin.actionHandler?(quanpin) == true)
+        #expect(controller.host.textView.text == "hcde") // exactly one raw settlement
+        #expect(controller.session?.hasComposition == false)
+        controller.viewWillDisappear(false)
+        controller.viewWillAppear(false)
+        #expect(controller.effectiveConfiguration.scheme == .quanpin)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test(arguments: [false, true])
+    func schemeSaveUsesEffectiveFallbackAndDoesNotOverwriteCorruptSharedFile(_ corrupt: Bool) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let shared = directory.appendingPathComponent("shared")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        let bytes = Data((corrupt ? "not json" : "blocked").utf8)
+        let failure = corrupt ? shared.appendingPathComponent("config.json") : shared
+        if !corrupt { try FileManager.default.removeItem(at: shared) }
+        try bytes.write(to: failure)
+        let local = directory.appendingPathComponent("local")
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: shared, localDirectoryURL: local)
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.loadViewIfNeeded()
+        #expect(controller.selectScheme(.xiaohe))
+        #expect(controller.effectiveConfiguration.scheme == .xiaohe)
+        #expect(controller.configurationSaveDiagnostic == nil)
+        #expect(try AppGroupStore(sharedDirectoryURL: nil, localDirectoryURL: local).load().scheme == .xiaohe)
+        #expect(try Data(contentsOf: failure) == bytes)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func allSupportedCanvasStatusesUseReservedGeometryAndStayTruthful() throws {
         let controller = OfflineKeyboardController()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
         controller.resourcePaths = { paths }
@@ -38,14 +91,15 @@ struct KeyboardLifecycleTests {
         #expect(controller.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame == nil)
         router.activate(.key(.delete))
         controller.renderKeyboard(traits: keyboardTraits())
-        #expect(controller.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame == nil)
+        #expect(controller.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
+        #expect(controller.rootView?.statusMessage?.contains("标点未插入") == false)
         controller.viewWillDisappear(false)
         let unavailable = OfflineKeyboardController()
         unavailable.resourcePaths = { () throws(IOSResourceError) in throw .dictionaryUnavailable }
         unavailable.loadViewIfNeeded()
         unavailable.renderKeyboard(traits: keyboardTraits())
         #expect(unavailable.rootView?.statusMessage?.contains("未启动 L1") == true)
-        #expect(unavailable.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame == nil)
+        #expect(unavailable.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
     }
 
     @Test func canvasLifecycleUsesControllerActionsAndTraitChangesNeverResetComposition() throws {
@@ -70,6 +124,34 @@ struct KeyboardLifecycleTests {
         controller.viewWillAppear(false)
         #expect(!router.activate(.key(.delete)))
         #expect(controller.session?.isActive == true)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func fallbackAndAsynchronousFailureRemainVisibleWithCandidatesWithoutRetryLoop() async throws {
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        engine.frames = [testFrame(1, pending: "ni", indices: [0], hint: 1), testFrame(2, commit: "你", hint: 1)]
+        controller.loadViewIfNeeded()
+        let router = try #require(controller.interactionRouter)
+        router.activate(.key(.input("n")))
+        controller.renderKeyboard(traits: keyboardTraits())
+        let root = try #require(controller.rootView)
+        #expect(root.statusMessage?.contains("未启用学习") == true)
+        #expect(root.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
+        #expect((root.accessibilityElements as? [UIAccessibilityElement])?.contains { $0.accessibilityLabel == root.statusMessage } == true)
+        router.activate(.key(.space))
+        engine.failure = .destroyed
+        try await Task.sleep(for: .milliseconds(180))
+        controller.renderKeyboard(traits: keyboardTraits())
+        #expect(root.statusMessage?.contains("保存失败") == true)
+        let count = engine.maintainCount
+        controller.renderKeyboard(traits: keyboardTraits())
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(engine.maintainCount == count)
+        engine.failure = nil
         controller.viewWillDisappear(false)
     }
 

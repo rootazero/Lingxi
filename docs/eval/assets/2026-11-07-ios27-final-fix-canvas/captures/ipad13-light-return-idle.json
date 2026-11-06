@@ -1,0 +1,1185 @@
+{
+  "actualRunnerIdiom" : 0,
+  "backdrop" : "synthetic uniform UIColor.systemBackground; not the native capture host backdrop",
+  "candidateFrame" : [
+    0,
+    0,
+    1032,
+    54
+  ],
+  "candidateIndices" : [
+
+  ],
+  "candidateOrder" : [
+
+  ],
+  "capturedAtUTC" : "2026-11-06T20:57:10Z",
+  "contentSize" : "UICTContentSizeCategoryL",
+  "fixture" : "original sample.tsv via lawful sample.lx; no user text",
+  "height" : 403,
+  "kind" : "hostless-production-UIKit-layers",
+  "materialBackdropCaptured" : false,
+  "mode" : "iPadFullPortrait",
+  "pngSHA256" : "7e8f2cba6ffd20fd3994336092adae3a2afe8eb537499013f405fdec2644b791",
+  "profile" : "ipad13",
+  "renderer" : "KeyboardRootView -> KeyboardDrawingSurface; controller.view.layer.render; actual production canvas, system UIVisualEffectView backdrop NOT captured",
+  "returnAction" : "return",
+  "rows" : [
+    [
+      {
+        "calculatedBaselineY" : 91.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-0",
+        "label" : "·",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          3.5,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-1",
+        "label" : "1",
+        "secondaryLegend" : "！",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          74.465757089352593,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-2",
+        "label" : "2",
+        "secondaryLegend" : "＠",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          145.43151417870519,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-3",
+        "label" : "3",
+        "secondaryLegend" : "＃",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          216.39727126805778,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-4",
+        "label" : "4",
+        "secondaryLegend" : "＄",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          287.36302835741037,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-5",
+        "label" : "5",
+        "secondaryLegend" : "％",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          358.32878544676294,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-6",
+        "label" : "6",
+        "secondaryLegend" : "＾",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          429.29454253611556,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-7",
+        "label" : "7",
+        "secondaryLegend" : "＆",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          500.26029962546818,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-8",
+        "label" : "8",
+        "secondaryLegend" : "＊",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          571.22605671482074,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-9",
+        "label" : "9",
+        "secondaryLegend" : "（",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          642.19181380417331,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-10",
+        "label" : "0",
+        "secondaryLegend" : "）",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          713.15757089352587,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-11",
+        "label" : "－",
+        "secondaryLegend" : "＿",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          784.12332798287855,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 98.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-12",
+        "label" : "＝",
+        "secondaryLegend" : "＋",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          855.08908507223111,
+          61,
+          63.965757089352593,
+          45.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 91.5703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-0-13",
+        "label" : "删除",
+        "secondaryLegend" : "",
+        "symbolName" : "delete.left",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          926.05484216158368,
+          61,
+          102.44515783841626,
+          45.5
+        ]
+      }
+    ],
+    [
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-0",
+        "label" : "制表",
+        "secondaryLegend" : "",
+        "symbolName" : "arrow.right.to.line",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          3.5,
+          113.5,
+          102.44515783841626,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-1",
+        "label" : "q",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          112.94515783841626,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-2",
+        "label" : "w",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          183.91091492776886,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-3",
+        "label" : "e",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          254.87667201712145,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-4",
+        "label" : "r",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          325.84242910647401,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-5",
+        "label" : "t",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          396.80818619582664,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-6",
+        "label" : "y",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          467.7739432851792,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-7",
+        "label" : "u",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          538.73970037453182,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-8",
+        "label" : "i",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          609.70545746388439,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-9",
+        "label" : "o",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          680.67121455323695,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 151.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-10",
+        "label" : "p",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          751.63697164258963,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 158.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-11",
+        "label" : "【",
+        "secondaryLegend" : "｛",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          822.60272873194219,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 158.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-12",
+        "label" : "】",
+        "secondaryLegend" : "｝",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          893.56848582129476,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 158.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-1-13",
+        "label" : "、",
+        "secondaryLegend" : "｜",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          964.53424291064732,
+          113.5,
+          63.965757089352593,
+          61
+        ]
+      }
+    ],
+    [
+      {
+        "calculatedBaselineY" : 217.33203125,
+        "enabled" : true,
+        "fontAscender" : 14.2822265625,
+        "fontLineHeight" : 17.900390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 15,
+        "id" : "key-2-0",
+        "label" : "abc",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          3.5,
+          181.5,
+          118.5,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-1",
+        "label" : "a",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          129,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-2",
+        "label" : "s",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          200,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-3",
+        "label" : "d",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          271,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-4",
+        "label" : "f",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          342,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-5",
+        "label" : "g",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          413,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-6",
+        "label" : "h",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          484,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-7",
+        "label" : "j",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          555,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-8",
+        "label" : "k",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          626,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-9",
+        "label" : "l",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          697,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 226.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-10",
+        "label" : "；",
+        "secondaryLegend" : "：",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          768,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 226.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-11",
+        "label" : "＇",
+        "secondaryLegend" : "＂",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          839,
+          181.5,
+          64,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 219.8203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-2-12",
+        "label" : "换行",
+        "secondaryLegend" : "",
+        "symbolName" : "arrow.turn.down.left",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          910,
+          181.5,
+          118.5,
+          61
+        ]
+      }
+    ],
+    [
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-0",
+        "label" : "大写",
+        "secondaryLegend" : "",
+        "symbolName" : "shift",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          3.5,
+          249.5,
+          154,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-1",
+        "label" : "z",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          164.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-2",
+        "label" : "x",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          235.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-3",
+        "label" : "c",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          306.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-4",
+        "label" : "v",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          377.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-5",
+        "label" : "b",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          448.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-6",
+        "label" : "n",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          519.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-7",
+        "label" : "m",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          590.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 295.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-8",
+        "label" : "，",
+        "secondaryLegend" : "《",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          661.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 295.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-9",
+        "label" : "。",
+        "secondaryLegend" : "》",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          732.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 295.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-10",
+        "label" : "\/",
+        "secondaryLegend" : "？",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          803.5,
+          249.5,
+          64,
+          61.5
+        ]
+      },
+      {
+        "calculatedBaselineY" : 288.0703125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-3-11",
+        "label" : "大写",
+        "secondaryLegend" : "",
+        "symbolName" : "shift",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          874.5,
+          249.5,
+          154,
+          61.5
+        ]
+      }
+    ],
+    [
+      {
+        "calculatedBaselineY" : 353.83203125,
+        "enabled" : true,
+        "fontAscender" : 14.2822265625,
+        "fontLineHeight" : 17.900390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 15,
+        "id" : "key-4-0",
+        "label" : "切换键盘",
+        "secondaryLegend" : "",
+        "symbolName" : "globe",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          3.5,
+          318,
+          93.5,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 353.83203125,
+        "enabled" : true,
+        "fontAscender" : 14.2822265625,
+        "fontLineHeight" : 17.900390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 15,
+        "id" : "key-4-1",
+        "label" : "123",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          104,
+          318,
+          93.5,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 356.3203125,
+        "enabled" : true,
+        "fontAscender" : 20.947265625,
+        "fontLineHeight" : 26.25390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 22,
+        "id" : "key-4-2",
+        "label" : "空格",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          204.5,
+          318,
+          520.5,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 353.83203125,
+        "enabled" : true,
+        "fontAscender" : 14.2822265625,
+        "fontLineHeight" : 17.900390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 15,
+        "id" : "key-4-3",
+        "label" : "123",
+        "secondaryLegend" : "",
+        "symbolName" : "",
+        "textBaselineApplicable" : true,
+        "visualFrame" : [
+          732,
+          318,
+          145,
+          61
+        ]
+      },
+      {
+        "calculatedBaselineY" : 353.83203125,
+        "enabled" : true,
+        "fontAscender" : 14.2822265625,
+        "fontLineHeight" : 17.900390625,
+        "fontName" : ".SFUI-Regular",
+        "fontPointSize" : 15,
+        "id" : "key-4-4",
+        "label" : "隐藏键盘",
+        "secondaryLegend" : "",
+        "symbolName" : "keyboard.chevron.compact.down",
+        "textBaselineApplicable" : false,
+        "visualFrame" : [
+          884,
+          318,
+          144.5,
+          61
+        ]
+      }
+    ]
+  ],
+  "runtime" : "27.2",
+  "safeAreaBottom" : 20,
+  "scale" : 2,
+  "simulatedIdiom" : "pad",
+  "sourceSHA256" : {
+    "apple\/ios\/LingxiKeyboard\/CandidateStripView.swift" : "42e7148f4d3365f3d5e76c4a0e60afbea4beb11ce400602cdc1283406ae11e4a",
+    "apple\/ios\/LingxiKeyboard\/KeyboardAccessibility.swift" : "66c23c01e7744b56dc1c300283625d42440acecb7c151363f762126b4cfe3350",
+    "apple\/ios\/LingxiKeyboard\/KeyboardActionResolver.swift" : "74e79bfb42432b54d24d85f63e4dea4589575a6a1e3d06c7cbd7d2e11e41315a",
+    "apple\/ios\/LingxiKeyboard\/KeyboardInteractionRouter.swift" : "a3af356d72f9d041c15b06f5805a6081decda9975a3e79f3aa40a752ddfc9874",
+    "apple\/ios\/LingxiKeyboard\/KeyboardKeyView.swift" : "3ad0854a50c2de0d70650c722f50111d7ac31b29a4505beca1e88cc181aa5ea1",
+    "apple\/ios\/LingxiKeyboard\/KeyboardLiteralPolicy.swift" : "8098e5206caaa12e4771dbe3d72d93c575604fea9b83c27d2d53c7d90934a396",
+    "apple\/ios\/LingxiKeyboard\/KeyboardRootView.swift" : "f775b8cd18abfb5ba0642036651c4335c9ef49600844df4e9e16c52ae7bd9329",
+    "apple\/ios\/LingxiKeyboard\/KeyboardSession.swift" : "6a0f15c6b32457e8545a2fc7be5156d7f3ba604c6f99865285194b9f4dde04ac",
+    "apple\/ios\/LingxiKeyboard\/LingxiKeyboardViewController.swift" : "e268833e303770b0c350042c96a28919895bc9abb8f35206144b1411d34986db",
+    "apple\/ios\/LingxiKeyboard\/TextDocumentProxyAdapter.swift" : "88cb70573fc2b8ecd7444eb6218ea9669bfce9efccbc1bcc11d038192fcba7e3",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/CandidateStripLayout.swift" : "fe56d85f5dea633bd7938232bf52fec1c42e2d66e299f58fa2cfe8701c846a35",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/KeyboardGeometry.swift" : "1f8ea116c5f491d42a03ce3db846fb8235a927dea3f98102f33ad89fcbab694a",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/KeyboardInputState.swift" : "406395ddfad7a23f84cfad6193e9c5d5b4c365cd6cf0444c911b0e01c338fa09",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/KeyboardKey.swift" : "4071b05c54b56ddda0aa790e19085bead145727c7e03141f5121626ec651940e",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/KeyboardLayout.swift" : "b261a2f51a8d3744f1019ea9cd857346551bd5b91cefbdf1cf2538def2b23b21",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/KeyboardLayoutMode.swift" : "000363b53f801209c410412f259539f1c863ddbaf16df3f6da4d7f6af3dffc35",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/KeyboardTraits.swift" : "2e1cbf28aa91b53b8464a96be367c9a42582176ce6eaebf04cc0909ff39c06a3",
+    "apple\/ios\/Sources\/LingxiIOSLayout\/LingxiIOSLayout.swift" : "1274277ed4c5be29a2e459d2569683081676a3d840241c349c6df2612790fc26",
+    "apple\/ios\/Sources\/LingxiIOSRustBridge\/FFIStatus.swift" : "f1fa392e59b7853f93f72cddc67c99dee340a52ea26ddf1e2911cef99b1d2fd3",
+    "apple\/ios\/Sources\/LingxiIOSRustBridge\/FrameDecoder.swift" : "7266d95973c531d016fcbe6870b454aa7dabcee54de8acbcc25e7da7ba17de7c",
+    "apple\/ios\/Sources\/LingxiIOSRustBridge\/IOSRustEngine.swift" : "1262173a05f5051ad36055a2205ad2a51592232f1bb95b89d7ba169f88cb4519",
+    "apple\/ios\/Sources\/LingxiIOSRustBridge\/LingxiIOSRustBridge.swift" : "f2e8c2469159440f4fba7dc6ac7d9bc53ad698811c283ed4c3e972acbacfe397",
+    "apple\/ios\/Sources\/LingxiIOSRustBridge\/RustFFIEngine.swift" : "97ecb153e149aa3083fd6844dc8b6a6d9ac4782338f9e81aaa8c3ce72c58b372",
+    "apple\/ios\/Sources\/LingxiIOSShared\/AppGroupStore.swift" : "553e724f0860bd99ce55747839169c467719b6b672907dfe8a662b62ec4e7a78",
+    "apple\/ios\/Sources\/LingxiIOSShared\/IOSConfiguration.swift" : "c7fd796da980af7b0cf29aadb3afadaff19b805756bee8787743525787a9650e",
+    "apple\/ios\/Sources\/LingxiIOSShared\/IOSFrame.swift" : "1414809c26dd56e292b02de6ad911991b021d4fabc0b15d99fc27368dab57732",
+    "apple\/ios\/Sources\/LingxiIOSShared\/IOSHostError.swift" : "85139d8ff388b81d376e5fdd8a7350ef80dea46ec225a36fdd166a3386229a2e",
+    "apple\/ios\/Sources\/LingxiIOSShared\/IOSInputEvent.swift" : "20031384f555f3596297fdd45e4cff7e48b333f00b27bde6bce8a246ac931d8e",
+    "apple\/ios\/Sources\/LingxiIOSShared\/IOSInputScheme.swift" : "43769765e6038c410e70b5e51fd250b0cd01dee415e426986a5caacc022609b2",
+    "apple\/ios\/Sources\/LingxiIOSShared\/KeyboardReturnAction.swift" : "410470786191c8278739b6b48e50ff66ed50189520aacefe96e4a764b7636dfc",
+    "apple\/ios\/Sources\/LingxiIOSShared\/LingxiIOSShared.swift" : "ea26bb6cdc607f38b2ebf8c5cbade7ec9e86b088189e8cf52a6bf374e20777f5",
+    "apple\/ios\/Tests\/LingxiIOSIntegrationTests\/CanvasFlowFixture.swift" : "673186822eedf34837d2cf4bb2849575078cd0edac67f7fc0e6e2c0fbd72b9bb",
+    "apple\/ios\/Tests\/LingxiIOSIntegrationTests\/KeyboardFlowIntegrationTests.swift" : "d1a99cbc9840e48ef9bba2577f8ede1f63bc4310417eacad426615b12cfc5dd2",
+    "apple\/ios\/Tests\/LingxiIOSIntegrationTests\/KeyboardVisualEvidenceTests.swift" : "bd78276a9638e8c04887d7d971736ce7b69d811f8a647416aa6d6b768c6f8464",
+    "apple\/macos\/Sources\/HostSupport\/AsciiStructureContext.swift" : "e6f8909481cce74c5fa28b54591525796d4c7e4679e46940d220e97a1513b3a6"
+  },
+  "state" : "idle",
+  "style" : 1,
+  "width" : 1032
+}

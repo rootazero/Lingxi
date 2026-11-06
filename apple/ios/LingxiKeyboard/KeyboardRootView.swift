@@ -3,7 +3,30 @@ import LingxiIOSShared
 import UIKit
 
 @MainActor
-final class KeyboardRootView: UIView {
+final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
+    private lazy var schemePress = UILongPressGestureRecognizer(target: self, action: #selector(languageLongPress(_:)))
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === schemePress else { return true }
+        return languageKey(at: gestureRecognizer.location(in: self)) != nil
+    }
+
+    private func languageKey(at point: CGPoint) -> KeyboardKeyLayout? {
+        keyboardLayout?.bottomActions.first { $0.action == .switchToLatin && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
+    }
+
+    @discardableResult
+    func showSchemeChoices(at point: CGPoint) -> Bool {
+        guard let key = languageKey(at: point), router.acceptsText else { return false }
+        let ids = Set(contacts.filter { $0.value.key?.action == .switchToLatin }.keys)
+        cancelTouches(ids: ids)
+        router.showSchemeChoices(in: key.visualFrame.cgRect)
+        return true
+    }
+
+    @objc private func languageLongPress(_ press: UILongPressGestureRecognizer) {
+        if press.state == .began { showSchemeChoices(at: press.location(in: self)) }
+    }
     private enum Target { case shift, inputModeList, key(KeyboardActivation), candidate(KeyboardActivation, KeyboardRect) }
     private struct Contact {
         let start: CGPoint
@@ -11,6 +34,9 @@ final class KeyboardRootView: UIView {
         var target: Target?
         var key: KeyboardKeyLayout?
         let bubble: Int
+        var epoch: UInt64 = 0
+        var inputState = KeyboardInputState()
+        var deleteHold = false
         var scrolling = false
         var candidateEscaped = false
     }
@@ -32,10 +58,28 @@ final class KeyboardRootView: UIView {
     var onTraitsChange: () -> Void = {}
     var statusMessage: String?
 
-    init(router: KeyboardInteractionRouter) {
+    typealias RepeatScheduler = @MainActor (_ delayMs: UInt64, _ action: @escaping @MainActor () -> Void) -> () -> Void
+    private let scheduleDeleteRepeat: RepeatScheduler
+    private var repeatContact: Int?
+    private var cancelRepeat: (() -> Void)?
+
+    private static func scheduleRepeat(_ delayMs: UInt64, _ action: @escaping @MainActor () -> Void) -> () -> Void {
+        let task = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
+            if !Task.isCancelled { action() }
+        }
+        return { task.cancel() }
+    }
+
+    init(router: KeyboardInteractionRouter, scheduleDeleteRepeat: @escaping RepeatScheduler = KeyboardRootView.scheduleRepeat) {
         self.router = router
+        self.scheduleDeleteRepeat = scheduleDeleteRepeat
         super.init(frame: .zero)
         isMultipleTouchEnabled = true
+        schemePress.delegate = self
+        // Cancel only the language contact ourselves, not unrelated letters or Globe.
+        schemePress.cancelsTouchesInView = false
+        addGestureRecognizer(schemePress)
         isAccessibilityElement = false
         isOpaque = false
         material.isUserInteractionEnabled = false
@@ -64,18 +108,29 @@ final class KeyboardRootView: UIView {
 
     private func updateMaterial() {
         material.isHidden = UIAccessibility.isReduceTransparencyEnabled
-        backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .systemBackground : .clear
+        // Project tint sampled from the tracked native surfaces; blur remains a platform effect,
+        // not something a hostless layer snapshot can establish as materially equivalent.
+        backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .systemBackground :
+            UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) :
+                UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 1) }
         setNeedsDisplay()
     }
 
     @objc private func transparencyChanged() { updateMaterial() }
 
     func render(layout: KeyboardLayout, frame: IOSFrame, tokens: [KeyboardCandidateToken]) {
+        let stale = Set(contacts.filter {
+            if case .inputModeList = $0.value.target { return false }
+            return !router.acceptsText || $0.value.epoch != router.engineEpoch
+                || $0.value.inputState.language != router.inputState.language || $0.value.inputState.layer != router.inputState.layer
+        }.keys)
+        cancelTouches(ids: stale)
         keyboardLayout = layout
         renderedFrame = frame
         self.tokens = tokens
         router.acceptScrollOffset(layout.candidateStrip.scrollOffset)
-        accessibilityElements = KeyboardAccessibility.makeElements(from: layout, in: self, router: router, tokens: tokens)
+        accessibilityElements = KeyboardAccessibility.makeElements(from: layout, in: self, router: router, tokens: tokens,
+            statusMessage: statusMessage, panelEchoText: frame.panelEchoText)
         accessibilityHint = statusMessage
         setNeedsDisplay()
     }
@@ -86,8 +141,9 @@ final class KeyboardRootView: UIView {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
             KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
         }
-        CandidateStripView.draw(layout.candidateStrip, traits: traitCollection)
-        if layout.candidateStrip.cells.isEmpty {
+        CandidateStripView.draw(layout.candidateStrip, traits: traitCollection, statusMessage: statusMessage ?? router.diagnostic,
+            panelEchoText: renderedFrame?.panelEchoText ?? "")
+        if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
             let message = statusMessage ?? renderedFrame?.panelEchoText ?? ""
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
@@ -106,10 +162,35 @@ final class KeyboardRootView: UIView {
             forwardInputModeList()
             return // Retain the full list gesture. Release must never also call advance.
         }
-        contacts[id] = Contact(start: point, last: point, target: found.0, key: found.1, bubble: index)
+        contacts[id] = Contact(start: point, last: point, target: found.0, key: found.1, bubble: index,
+            epoch: router.engineEpoch, inputState: router.inputState, deleteHold: found.1?.action == .delete)
+        if found.1?.action == .delete {
+            if repeatContact == nil, let contact = contacts[id] {
+                repeatContact = id
+                if router.activateContact(.key(.delete), epoch: contact.epoch, state: contact.inputState) {
+                    armDeleteRepeat(id: id, delayMs: 500)
+                } else { stopDeleteRepeat() }
+            }
+            setNeedsDisplay()
+            return
+        }
         if case .shift = found.0, !router.inputState.shiftHeld { router.beginShift() }
         showBubble(index, key: found.1)
         setNeedsDisplay()
+    }
+
+    // Project repeat policy, not a measured native timing claim: 500ms then 50ms.
+    private func armDeleteRepeat(id: Int, delayMs: UInt64) {
+        cancelRepeat = scheduleDeleteRepeat(delayMs) { [weak self] in
+            guard let self, self.repeatContact == id, let contact = self.contacts[id] else { return }
+            guard self.router.activateContact(.key(.delete), epoch: contact.epoch, state: contact.inputState),
+                  self.repeatContact == id else { self.stopDeleteRepeat(); return }
+            self.armDeleteRepeat(id: id, delayMs: 50)
+        }
+    }
+
+    private func stopDeleteRepeat() {
+        cancelRepeat?(); cancelRepeat = nil; repeatContact = nil
     }
 
     func moveTouch(id: Int, to point: CGPoint, forwardInputModeList: (() -> Void)? = nil) {
@@ -117,6 +198,13 @@ final class KeyboardRootView: UIView {
         if case .inputModeList = contact.target {
             forwardInputModeList?()
             return
+        }
+        if contact.deleteHold {
+            if contact.key?.hitFrame.cgRect.contains(point) != true {
+                if repeatContact == id { stopDeleteRepeat() }
+                contact.key = nil; contact.target = nil // Leaving cannot restart on re-entry.
+            }
+            contact.last = point; contacts[id] = contact; setNeedsDisplay(); return
         }
         if case .candidate = contact.target {
             let vertical = router.candidatesExpanded
@@ -139,7 +227,8 @@ final class KeyboardRootView: UIView {
             let found = target(at: point)
             // A stationary release must retain the original digit-slot token across renders.
             if found.1?.accessibilityIdentifier != contact.key?.accessibilityIdentifier {
-                contact.target = found.0; contact.key = found.1
+                if case .candidate = found.0 { contact.target = nil; contact.key = nil }
+                else { contact.target = found.0; contact.key = found.1 }
             }
             showBubble(contact.bubble, key: contact.key)
         }
@@ -157,11 +246,15 @@ final class KeyboardRootView: UIView {
         moveTouch(id: id, to: point)
         guard let contact = contacts.removeValue(forKey: id) else { return }
         bubbles[contact.bubble].isHidden = true
+        if contact.deleteHold {
+            if repeatContact == id { stopDeleteRepeat() }
+            setNeedsDisplay(); return // Down/repeats already performed the Delete, never release.
+        }
         if !contact.scrolling {
             switch contact.target {
             case .shift:
                 if !contacts.values.contains(where: { $0.key?.action == .shift }) { router.endShift() }
-            case .key(let activation): router.activate(activation)
+            case .key(let activation): _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
             case .candidate(let activation, let frame):
                 guard !contact.candidateEscaped, frame.cgRect.contains(point),
                       case .candidate(let token) = activation,
@@ -181,6 +274,7 @@ final class KeyboardRootView: UIView {
     }
 
     func cancelTouches(ids: Set<Int>, forwardInputModeList: (() -> Void)? = nil) {
+        if let repeatContact, ids.contains(repeatContact) { stopDeleteRepeat() }
         let cancelled = ids.compactMap { contacts.removeValue(forKey: $0) }
         if cancelled.contains(where: { if case .inputModeList = $0.target { true } else { false } }) {
             forwardInputModeList?()

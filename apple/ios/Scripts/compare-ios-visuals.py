@@ -14,9 +14,10 @@ from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
 ROOT = Path(__file__).resolve().parents[3]
 IOS = ROOT / "apple/ios"
 NATIVE = ROOT / "docs/eval/assets/2026-11-06-ios27-keyboard"
-DURABLE = ROOT / "docs/eval/assets/2026-11-07-ios27-production-canvas"
-CAPTURES = IOS / ".build/visual-evidence"
-COMPARISONS = IOS / ".build/visual-comparison"
+# Current-source recaptures are separate; the original reviewed evidence stays immutable.
+DURABLE = ROOT / "docs/eval/assets/2026-11-07-ios27-final-fix-canvas"
+CAPTURES = IOS / ".build/final-fix/visual-evidence"
+COMPARISONS = IOS / ".build/final-fix/visual-comparison"
 
 
 def digest(path: Path) -> str:
@@ -90,7 +91,7 @@ def glyph_evidence(native: Image.Image, custom: Image.Image, baseline: dict, met
 
 def compare() -> dict:
     baseline = json.loads((NATIVE / "measurements.json").read_text())
-    stamp = IOS / ".build/visual-evidence-run"
+    stamp = IOS / ".build/final-fix/visual-evidence-run"
     if not stamp.is_file():
         raise ValueError("missing visual run marker; run run-ios-gates.sh --simulator")
     marker = stamp.stat().st_mtime

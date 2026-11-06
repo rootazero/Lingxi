@@ -175,7 +175,7 @@ enum KeyboardGeometry {
     }
 
     static func decorate(_ key: KeyboardKeyLayout, state: KeyboardInputState,
-                         frame: IOSFrame, textEnabled: Bool) -> KeyboardKeyLayout {
+                         frame: IOSFrame, textEnabled: Bool, mode: KeyboardLayoutMode) -> KeyboardKeyLayout {
         let label: String
         let available: Bool
         switch key.action {
@@ -193,7 +193,33 @@ enum KeyboardGeometry {
         let system = key.action == .globe || key.action == .hideKeyboard
         return KeyboardKeyLayout(action: key.action, visualFrame: key.visualFrame, hitFrame: key.hitFrame,
             accessibilityFrame: key.accessibilityFrame, label: label, accessibilityLabel: label,
-            isEnabled: key.isEnabled && available && (system || textEnabled), accessibilityIdentifier: key.accessibilityIdentifier)
+            isEnabled: key.isEnabled && available && (system || textEnabled), accessibilityIdentifier: key.accessibilityIdentifier,
+            symbolName: symbol(key.action, state: state), secondaryLegend: secondaryLegend(key, state: state, mode: mode))
+    }
+
+    private static func symbol(_ action: KeyboardKeyAction, state: KeyboardInputState) -> String? {
+        switch action {
+        case .returnAction(.return): "arrow.turn.down.left"
+        case .returnAction(.search): "magnifyingglass"
+        case .shift: state.letterCase == .caps ? "capslock.fill" :
+            (state.letterCase == .upper || state.shiftHeld ? "shift.fill" : "shift")
+        case .delete: "delete.left"
+        case .globe: "globe"
+        case .tab: "arrow.right.to.line"
+        case .hideKeyboard: "keyboard.chevron.compact.down"
+        case .page(let delta): delta < 0 ? "chevron.left" : "chevron.right"
+        default: nil
+        }
+    }
+
+    private static func secondaryLegend(_ key: KeyboardKeyLayout, state: KeyboardInputState, mode: KeyboardLayoutMode) -> String? {
+        guard mode == .iPadFullPortrait, state.layer == .alphabet, !state.shiftHeld else { return nil }
+        let ascii = ["【": "[", "】": "]", "、": "\\", "。": "."][key.label] ?? key.label
+        // Reverse full-width primary presentation; the legend is the REAL supported Shift action.
+        let primary = KeyboardInputState.fullwidth.first { $0.value == ascii }?.key ?? ascii
+        guard let shifted = KeyboardInputState.shifted[primary],
+              case .literal(let glyph, _) = state.literal(shifted, policy: .init(), forcedShift: true) else { return nil }
+        return glyph
     }
 
     static func place(_ rows: [Row], in bounds: KeyboardRect, stripHeight: Double) -> [[KeyboardKeyLayout]] {

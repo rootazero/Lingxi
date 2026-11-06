@@ -24,6 +24,11 @@ final class KeyboardInteractionRouter {
     private let hide: () -> Void
     private let nowMs: () -> UInt64
     var onChange: () -> Void = {}
+    var onSchemeChoices: (CGRect) -> Void = { _ in }
+    var onSelectScheme: (IOSInputScheme) -> Bool = { _ in false }
+
+    func showSchemeChoices(in rect: CGRect) { if acceptsText { onSchemeChoices(rect) } }
+    func selectScheme(_ scheme: IOSInputScheme) -> Bool { acceptsText && onSelectScheme(scheme) }
     private(set) var inputState = KeyboardInputState()
     private(set) var candidatesExpanded = false
     private(set) var candidateScrollOffset = 0.0
@@ -42,11 +47,36 @@ final class KeyboardInteractionRouter {
     }
 
     var acceptsText: Bool { isActive && session.isActive }
+    var engineEpoch: UInt64 { session.engineEpoch }
 
-    var diagnostic: String? {
-        switch lastError {
+    func activateContact(_ activation: KeyboardActivation, epoch: UInt64,
+                         state: KeyboardInputState) -> Bool {
+        // System exits retain their UIKit lifecycle and never edit text.
+        if activation == .key(.globe) || activation == .key(.hideKeyboard) { return activate(activation) }
+        do throws(KeyboardSessionError) {
+            try session.validateContact(epoch: epoch, nowMs: nowMs())
+            guard state.language == inputState.language, state.layer == inputState.layer else { throw KeyboardSessionError.staleContact }
+        } catch let error {
+            lastError = error; onChange(); return false
+        }
+        var resolved = activation
+        // Retain the physical letter, not a one-shot uppercase label frozen at down.
+        // Held Shift is a captured chord; consuming one-shot Shift must not erase it.
+        if case .key(.literal(let text, let raw)) = activation,
+           text.utf8.count == 1, let byte = text.lowercased().utf8.first, (97...122).contains(byte) {
+            let upper = state.shiftHeld || inputState.letterCase != .lower
+            resolved = .key(.literal(upper ? text.uppercased() : text.lowercased(), raw: raw))
+        }
+        return activate(resolved)
+    }
+
+    var diagnostic: String? { Self.diagnostic(for: lastError) }
+
+    static func diagnostic(for error: KeyboardSessionError?) -> String? {
+        switch error {
         case .compositionNotSettled: "请先完成选词，本次标点未插入。"
         case .staleCandidate: "候选已更新，请重新选择。"
+        case .staleContact: "输入上下文已变化，本次按键已取消。"
         case .noCandidates: "当前没有可选候选。"
         case .inactive, .engine, .candidateTokenRequired: "输入操作未完成，请重新启用键盘。"
         case nil: nil
@@ -121,7 +151,9 @@ final class KeyboardInteractionRouter {
         case .delete: try session.handle(.backspace(nowMs: time))
         case .space: try session.handle(.space(nowMs: time))
         case .returnAction: try session.handle(.enter(nowMs: time))
-        case .tab: try session.perform(.tab(reverse: inputState.shiftHeld || inputState.letterCase == .upper), nowMs: time)
+        case .tab:
+            try session.perform(.tab(reverse: inputState.shiftHeld || inputState.letterCase == .upper), nowMs: time)
+            revealHighlight = session.hasComposition
         case .page(let delta):
             try session.handle(.movePage(delta: delta, nowMs: time))
             candidateScrollOffset = 0; revealHighlight = true

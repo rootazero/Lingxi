@@ -11,6 +11,7 @@ struct KeyboardCandidateToken: Equatable, Sendable {
 enum KeyboardSessionError: Error, Equatable, Sendable {
     case inactive
     case staleCandidate
+    case staleContact
     case candidateTokenRequired
     case compositionNotSettled
     case noCandidates
@@ -31,6 +32,7 @@ final class KeyboardSession {
     private var isWriting = false
     private var observation: ContextObservation?
     private var needsPersist = false
+    private var selectionNavigated = false
     private var inputPolicy = KeyboardLiteralPolicy()
     var literalPolicy: KeyboardLiteralPolicySnapshot { inputPolicy.snapshot }
     var hasPendingPersistence: Bool { needsPersist }
@@ -68,6 +70,11 @@ final class KeyboardSession {
         }
     }
 
+    func validateContact(epoch: UInt64, nowMs: UInt64) throws(KeyboardSessionError) {
+        try contextDidChange(nowMs: nowMs)
+        guard isActive, epoch == engineEpoch else { throw .staleContact }
+    }
+
     func handle(_ event: IOSInputEvent) throws(KeyboardSessionError) {
         // All candidate clicks must pass the epoch/identity check, not this raw event entry.
         if case .select = event { throw .candidateTokenRequired }
@@ -90,12 +97,36 @@ final class KeyboardSession {
             default: break
             }
         }
-        do { try receive(engine.process(event)) }
-        catch { throw .engine(error) }
+        try process(event, engine: engine)
         if case .char(let byte, _) = event, hasComposition { inputPolicy.record(String(UnicodeScalar(byte))) }
     }
 
+    private func process(_ event: IOSInputEvent, engine: any IOSRustEngine) throws(KeyboardSessionError) {
+        let previous = frame
+        let intent: IOSSelectionIntent
+        if case .space = event { intent = selectionNavigated ? .explicit : .passive }
+        else { intent = .passive }
+        do { try receive(engine.process(event, selectionIntent: intent)) }
+        catch { selectionNavigated = false; throw .engine(error) }
+        switch event {
+        case .moveSelection, .movePage:
+            if frame?.highlight != previous?.highlight || frame?.windowStart != previous?.windowStart {
+                selectionNavigated = true
+            }
+        default: selectionNavigated = false
+        }
+        if !hasComposition { selectionNavigated = false }
+    }
+
     /// One context observation and at most one Rust settlement. Void proxy writes are not acknowledgements.
+    /// Settle the old scheme exactly once before changing the engine's decoding scheme.
+    func setScheme(_ scheme: IOSInputScheme, nowMs: UInt64) throws(KeyboardSessionError) {
+        try perform(.settleRaw, nowMs: nowMs)
+        guard let engine else { throw .inactive }
+        do throws(IOSHostError) { try receive(engine.setScheme(scheme)) }
+        catch { throw .engine(error) }
+    }
+
     func perform(_ command: KeyboardHostCommand, nowMs: UInt64) throws(KeyboardSessionError) {
         try contextDidChange(nowMs: nowMs)
         guard let engine else { throw .inactive }
@@ -103,8 +134,7 @@ final class KeyboardSession {
         case .tab(let reverse):
             if !hasComposition { write { proxy.insertText("\t") }; inputPolicy.clear(); return }
             guard frame?.candidates.isEmpty == false else { throw .noCandidates }
-            do { try receive(engine.process(.moveSelection(delta: reverse ? -1 : 1, nowMs: nowMs))) }
-            catch { throw .engine(error) }
+            try process(.moveSelection(delta: reverse ? -1 : 1, nowMs: nowMs), engine: engine)
         case .settleRaw:
             try settle(.raw, engine: engine, nowMs: nowMs)
             inputPolicy.clear()
@@ -120,8 +150,7 @@ final class KeyboardSession {
     private func settle(_ settlement: KeyboardHostCommand.Settlement, engine: any IOSRustEngine,
                         nowMs: UInt64) throws(KeyboardSessionError) {
         guard hasComposition else { return }
-        do { try receive(engine.process(settlement == .raw ? .enter(nowMs: nowMs) : .space(nowMs: nowMs))) }
-        catch { throw .engine(error) }
+        try process(settlement == .raw ? .enter(nowMs: nowMs) : .space(nowMs: nowMs), engine: engine)
         guard !hasComposition else { throw .compositionNotSettled }
     }
 
@@ -131,7 +160,8 @@ final class KeyboardSession {
         try contextDidChange(nowMs: nowMs)
         guard isCurrent(candidate), let engine else { throw .staleCandidate }
         inputPolicy.clear()
-        do { try receive(engine.process(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs))) }
+        selectionNavigated = false
+        do { try receive(engine.process(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs), selectionIntent: .explicit)) }
         catch { throw .engine(error) }
     }
 
@@ -160,6 +190,7 @@ final class KeyboardSession {
         frame = nil
         inputPolicy.clear()
         engineEpoch &+= 1
+        selectionNavigated = false
         do { try receive(engine.process(.reset(nowMs: nowMs)), writesText: false) }
         catch {
             engine.destroy()
@@ -193,6 +224,7 @@ final class KeyboardSession {
             frame = nil
             observation = nil
             needsPersist = false
+            selectionNavigated = false
             inputPolicy.clear()
         }
         do { try engine.persist() }

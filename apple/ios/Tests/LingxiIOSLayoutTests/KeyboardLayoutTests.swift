@@ -47,6 +47,24 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     }
 }
 
+@Test("Canvas glyphs retain semantic labels and legends describe actual Shift output")
+func glyphPresentation() throws {
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame())
+    let keys = layout.rows.flatMap { $0 } + layout.bottomActions
+    #expect(keys.first { $0.action == .returnAction(.return) }?.symbolName == "arrow.turn.down.left")
+    #expect(keys.first { $0.action == .delete }?.symbolName == "delete.left")
+    #expect(keys.first { $0.action == .globe }?.symbolName == "globe")
+    #expect(keys.first { $0.action == .delete }?.accessibilityLabel == "删除")
+    let traits = layoutTraits(idiom: .pad, width: 1032, height: 403,
+        viewport: .init(width: 1032, height: 1376), safeArea: .init(bottom: 20))
+    let full = KeyboardLayout.make(traits: traits, frame: layoutFrame())
+    #expect(full.rows[0].first { $0.label == "1" }?.secondaryLegend == "！")
+    #expect(full.rows.flatMap { $0 }.first { $0.action == .tab }?.symbolName == "arrow.right.to.line")
+    #expect(full.rows.flatMap { $0 }.first { $0.action == .hideKeyboard }?.symbolName == "keyboard.chevron.compact.down")
+    let search = KeyboardLayout.make(traits: layoutTraits(returnAction: .search(enabled: true)), frame: layoutFrame())
+    #expect(search.rows.flatMap { $0 }.first { $0.action == .returnAction(.search(enabled: true)) }?.symbolName == "magnifyingglass")
+}
+
 @Test("Local safe area and constrained canvas, not host screen, own geometry")
 func constrainedCanvas() {
     let layout = KeyboardLayout.make(traits: layoutTraits(

@@ -85,6 +85,30 @@ func contentSizePolicy(_ sample: (KeyboardTraits.ContentSize, Double)) {
     #expect(strip.frame.height == 44)
 }
 
+@Test("Status and actual panel echo reserve noncandidate geometry without losing identities")
+func panelMetadataPreservesEveryCandidate() {
+    let frame = layoutFrame(preedit: [.init(text: "你", kind: .committed), .init(text: "hao", kind: .pending)])
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, showsDiagnostic: true, showsPanelEcho: true)
+    let strip = layout.candidateStrip
+    #expect(strip.cells.map(\.candidate) == frame.candidates)
+    #expect(strip.diagnosticFrame != nil && strip.panelEchoFrame != nil)
+    #expect(strip.diagnosticFrame!.maxX <= strip.panelEchoFrame!.x)
+    #expect(strip.cells.allSatisfy { $0.hitFrame.width == 0 || $0.hitFrame.x >= strip.panelEchoFrame!.maxX })
+    #expect(strip.frame.height == 44 && layout.rows.count == 4)
+}
+
+@Test("Highlight reveal follows navigation in collapsed and expanded overflow", arguments: [false, true])
+func revealAllCandidateModes(_ expanded: Bool) {
+    let frame = layoutFrame(candidates: (7..<37).map { candidate(UInt32($0)) }, highlight: 33)
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, candidatesExpanded: expanded,
+        revealHighlight: true, showsDiagnostic: true)
+    let cell = layout.candidateStrip.cells.first { $0.isHighlighted }!
+    #expect(cell.hitFrame.width > 0 && cell.hitFrame.height > 0)
+    #expect(cell.hitFrame == cell.accessibilityFrame)
+    #expect(layout.candidateStrip.contentFrame.contains(cell.textFrame))
+    #expect(layout.candidateStrip.scrollOffset > 0)
+}
+
 @Test("Invalid pure sizing input is rejected once at candidate boundary", arguments: [
     KeyboardRect.zero, KeyboardRect(x: 0, y: 0, width: .infinity, height: 44),
     KeyboardRect(x: .nan, y: 0, width: 400, height: 44), KeyboardRect(x: 0, y: 0, width: 20, height: 44)

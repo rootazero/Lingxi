@@ -1,4 +1,5 @@
 import LingxiIOSLayout
+import LingxiIOSShared
 import UIKit
 
 @MainActor
@@ -23,7 +24,8 @@ private final class KeyboardAccessibilityElement: UIAccessibilityElement {
 @MainActor
 enum KeyboardAccessibility {
     static func makeElements(from layout: KeyboardLayout, in canvas: UIView,
-                             router: KeyboardInteractionRouter, tokens: [KeyboardCandidateToken]) -> [UIAccessibilityElement] {
+                             router: KeyboardInteractionRouter, tokens: [KeyboardCandidateToken],
+                             statusMessage: String? = nil, panelEchoText: String = "") -> [UIAccessibilityElement] {
         let candidates: [UIAccessibilityElement] = layout.candidateStrip.cells.compactMap { cell in
             guard cell.accessibilityFrame.width > 0 && cell.accessibilityFrame.height > 0,
                   let token = tokens.first(where: { $0.identity == cell.candidate.identity }) else { return nil }
@@ -47,18 +49,28 @@ enum KeyboardAccessibility {
                 }
             if case .width = key.action { element.accessibilityValue = key.label }
             if key.action == .shift { element.accessibilityValue = key.label }
+            if key.action == .switchToLatin {
+                element.accessibilityHint = "轻点切换中英文；长按选择拼音方案"
+                element.accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: "全拼") { _ in router.selectScheme(.quanpin) },
+                    UIAccessibilityCustomAction(name: "小鹤双拼") { _ in router.selectScheme(.xiaohe) }
+                ]
+            }
             return element
         }
-        let diagnostic: [UIAccessibilityElement]
-        if let frame = layout.candidateStrip.diagnosticFrame {
+        let metadata: [UIAccessibilityElement] = [
+            (layout.candidateStrip.diagnosticFrame, statusMessage ?? router.diagnostic, "keyboard-status"),
+            (layout.candidateStrip.panelEchoFrame, panelEchoText.isEmpty ? nil : panelEchoText, "panel-echo")
+        ].compactMap { frame, text, identifier in
+            guard let frame, let text else { return nil }
             let element = UIAccessibilityElement(accessibilityContainer: canvas)
-            element.accessibilityLabel = "请先完成选词，标点未插入"
-            element.accessibilityIdentifier = "partial-settlement-diagnostic"
+            element.accessibilityLabel = text
+            element.accessibilityIdentifier = identifier
             element.accessibilityTraits = .staticText
             element.accessibilityFrameInContainerSpace = frame.cgRect
-            diagnostic = [element]
-        } else { diagnostic = [] }
-        return diagnostic + candidates + controls + keys
+            return element
+        }
+        return metadata + candidates + controls + keys
     }
 
     private static func controlElement(_ control: CandidateStripLayout.Toggle, canvas: UIView,

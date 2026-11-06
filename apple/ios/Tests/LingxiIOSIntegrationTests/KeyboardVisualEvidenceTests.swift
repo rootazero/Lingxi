@@ -24,7 +24,7 @@ struct KeyboardVisualEvidenceTests {
     }
 
     private func capture(_ flow: CanvasFlowFixture, stem: String, state: String) throws {
-        let destination = CanvasFlowFixture.repository.appendingPathComponent("apple/ios/.build/visual-evidence")
+        let destination = CanvasFlowFixture.repository.appendingPathComponent("apple/ios/.build/final-fix/visual-evidence")
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         flow.controller.view.layoutIfNeeded()
         flow.root.layoutIfNeeded()
@@ -37,6 +37,9 @@ struct KeyboardVisualEvidenceTests {
         format.opaque = true
         let image = UIGraphicsImageRenderer(size: flow.root.bounds.size, format: format).image { context in
             flow.controller.view.layer.render(in: context.cgContext)
+        }
+        for key in (flow.root.keyboardLayout?.rows.flatMap { $0 } ?? []) + (flow.root.keyboardLayout?.bottomActions ?? []) {
+            if let symbol = key.symbolName { #expect(UIImage(systemName: symbol) != nil) }
         }
         let cgImage = try #require(image.cgImage)
         #expect(cgImage.width == Int(flow.traits.canvasWidth * flow.scale))
@@ -58,9 +61,11 @@ struct KeyboardVisualEvidenceTests {
             let font = key.label.count > 2 ? UIFont.systemFont(ofSize: 15) : KeyboardKeyView.font(for: flow.root.traitCollection)
             return ["id": key.accessibilityIdentifier, "label": key.label,
                     "visualFrame": rect(key.visualFrame), "enabled": key.isEnabled,
+                    "symbolName": key.symbolName ?? "", "secondaryLegend": key.secondaryLegend ?? "",
                     "fontName": font.fontName, "fontPointSize": font.pointSize,
                     "fontLineHeight": font.lineHeight, "fontAscender": font.ascender,
-                    "calculatedBaselineY": key.visualFrame.y + key.visualFrame.height / 2 - min(key.visualFrame.height, font.lineHeight) / 2 + font.ascender]
+                    "textBaselineApplicable": key.symbolName == nil && key.action != .space,
+                    "calculatedBaselineY": key.visualFrame.y + key.visualFrame.height / 2 - min(key.visualFrame.height, font.lineHeight) / 2 + font.ascender + (key.secondaryLegend == nil ? 0 : 7)]
         } }
         return ["kind": "hostless-production-UIKit-layers", "profile": flow.profile, "state": state,
                 "renderer": "KeyboardRootView -> KeyboardDrawingSurface; controller.view.layer.render; actual production canvas, system UIVisualEffectView backdrop NOT captured",

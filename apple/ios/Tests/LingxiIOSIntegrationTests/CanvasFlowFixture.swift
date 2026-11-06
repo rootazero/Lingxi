@@ -13,9 +13,9 @@ final class ObservedRustEngine: IOSRustEngine {
     private(set) var persistCount = 0
     private(set) var destroyCount = 0
     init(_ wrapped: any IOSRustEngine) { self.wrapped = wrapped }
-    func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame {
+    func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         processed.append(event)
-        return try wrapped.process(event)
+        return try wrapped.process(event, selectionIntent: selectionIntent)
     }
     func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { try wrapped.setScheme(scheme) }
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try wrapped.maintain(nowMs: nowMs) }
@@ -97,12 +97,14 @@ final class CanvasFlowFixture {
 
     func render() {
         guard let frame = session.frame else { return }
+        root.statusMessage = router.diagnostic
         let layout = KeyboardLayout.make(traits: traits, frame: frame,
             candidateScrollOffset: router.candidateScrollOffset,
             candidateTextWidths: CandidateStripView.measuredWidths(frame: frame, traits: root.traitCollection),
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
             literalPolicy: session.literalPolicy, textEnabled: router.acceptsText,
-            revealHighlight: router.revealHighlight, showsDiagnostic: router.lastError == .compositionNotSettled)
+            revealHighlight: router.revealHighlight, showsDiagnostic: router.diagnostic != nil,
+            showsPanelEcho: !frame.panelEchoText.isEmpty)
         root.render(layout: layout, frame: frame, tokens: session.candidateTokens)
         root.layoutIfNeeded()
     }

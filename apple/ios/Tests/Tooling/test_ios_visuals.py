@@ -18,6 +18,14 @@ class VisualComparisonTests(unittest.TestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
 
+    def test_final_fix_evidence_never_overwrites_previous_captures(self) -> None:
+        ios = SCRIPT.parents[1]
+        self.assertEqual(self.module.CAPTURES, ios / '.build/final-fix/visual-evidence')
+        self.assertEqual(self.module.COMPARISONS, ios / '.build/final-fix/visual-comparison')
+        self.assertEqual(self.module.DURABLE.name, '2026-11-07-ios27-final-fix-canvas')
+        runner = (SCRIPT.parent / 'run-ios-gates.sh').read_text()
+        self.assertIn('.build/final-fix/visual-evidence-run', runner)
+
     def test_equal_pixels_are_not_automatic_acceptance(self) -> None:
         image = Image.new("RGB", (2, 2), "white")
         stats = self.module.pixel_metrics(image, image)

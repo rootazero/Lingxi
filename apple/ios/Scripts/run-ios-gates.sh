@@ -17,7 +17,7 @@ usage() {
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 if [[ $# != 1 || ( $1 != --tooling && $1 != --simulator ) ]]; then usage >&2; exit 2; fi
 selection=$1
-mkdir -p "$IOS_ROOT/.build"
+mkdir -p "$IOS_ROOT/.build/final-fix"
 RUN=$(mktemp -d "$IOS_ROOT/.build/ios-gates-XXXXXX") || exit 1
 first_failure=0
 run_check() {
@@ -48,7 +48,7 @@ run_check tooling python3 -I -m unittest discover -s "$IOS_ROOT/Tests/Tooling" -
 if [[ $selection == --simulator ]]; then
     run_check package swift test --package-path "$IOS_ROOT" --enable-code-coverage || true
     # A fresh marker rejects missing/stale snapshots even if a selector accidentally runs zero tests.
-    if ! run_check visual-marker touch "$IOS_ROOT/.build/visual-evidence-run"; then
+    if ! run_check visual-marker touch "$IOS_ROOT/.build/final-fix/visual-evidence-run"; then
         pending; exit "$first_failure"
     fi
     if run_check simulator xcodebuild -project "$IOS_ROOT/LingxiIOS.xcodeproj" -scheme LingxiIOS \

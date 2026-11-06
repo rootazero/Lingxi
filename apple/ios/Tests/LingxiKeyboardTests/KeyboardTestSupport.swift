@@ -57,8 +57,10 @@ final class ScriptedEngine: IOSRustEngine {
     private(set) var persistCount = 0
     private(set) var maintainCount = 0
     private(set) var destroyCount = 0
-    func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame {
+    private(set) var selectionIntents: [IOSSelectionIntent] = []
+    func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
+        selectionIntents.append(selectionIntent)
         if let failure { throw failure }
         if case .reset = event { return testFrame(0) }
         return frames.removeFirst()
@@ -76,16 +78,37 @@ final class ScriptedEngine: IOSRustEngine {
     func destroy() { destroyCount += 1 }
 }
 
+@MainActor
+final class ManualRepeatScheduler {
+    final class Entry {
+        let delay: UInt64
+        let action: @MainActor () -> Void
+        var cancelled = false
+        init(_ delay: UInt64, _ action: @escaping @MainActor () -> Void) { self.delay = delay; self.action = action }
+    }
+    var entries: [Entry] = []
+    func schedule(_ delay: UInt64, _ action: @escaping @MainActor () -> Void) -> () -> Void {
+        let entry = Entry(delay, action)
+        entries.append(entry)
+        return { entry.cancelled = true }
+    }
+    func fire() {
+        guard !entries.isEmpty else { return }
+        let entry = entries.removeFirst()
+        if !entry.cancelled { entry.action() }
+    }
+}
+
 func testFrame(_ generation: UInt64, sessionID: UInt64 = 0, pending: String = "",
                committedPreedit: String = "", display: String? = nil, commit: String? = nil,
-               indices: [UInt32] = [], windowStart: UInt32 = 0, hint: UInt32 = 0,
+               indices: [UInt32] = [], windowStart: UInt32 = 0, highlight: UInt32 = 0, hint: UInt32 = 0,
                error: IOSFrameError? = nil) -> IOSFrame {
     let segments = (committedPreedit.isEmpty ? [] : [IOSPreeditSegment(text: committedPreedit, kind: .committed)])
         + (pending.isEmpty ? [] : [IOSPreeditSegment(text: pending, kind: .pending)])
     return IOSFrame(generation: generation, sessionID: sessionID, preedit: segments,
         candidates: indices.map { IOSCandidate(text: "你", keySpan: 2, kind: .word, source: .static, flags: 0,
             identity: IOSCandidateIdentity(sessionID: sessionID, generation: generation, absoluteIndex: $0)) },
-        windowStart: windowStart, displayPinyin: display, commit: commit,
+        windowStart: windowStart, highlight: highlight, displayPinyin: display, commit: commit,
         hasMore: false, truncated: false, persistHint: hint, error: error)
 }
 

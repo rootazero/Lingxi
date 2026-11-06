@@ -28,11 +28,13 @@ public struct KeyboardKeyLayout: Equatable, Sendable {
     public let accessibilityLabel: String
     public let isEnabled: Bool
     public let accessibilityIdentifier: String
+    public let symbolName: String?
+    public let secondaryLegend: String?
 
     public init(
         action: KeyboardKeyAction, visualFrame: KeyboardRect, hitFrame: KeyboardRect,
         accessibilityFrame: KeyboardRect, label: String, accessibilityLabel: String,
-        isEnabled: Bool, accessibilityIdentifier: String
+        isEnabled: Bool, accessibilityIdentifier: String, symbolName: String? = nil, secondaryLegend: String? = nil
     ) {
         self.action = action
         self.visualFrame = visualFrame
@@ -42,5 +44,7 @@ public struct KeyboardKeyLayout: Equatable, Sendable {
         self.accessibilityLabel = accessibilityLabel
         self.isEnabled = isEnabled
         self.accessibilityIdentifier = accessibilityIdentifier
+        self.symbolName = symbolName
+        self.secondaryLegend = secondaryLegend
     }
 }

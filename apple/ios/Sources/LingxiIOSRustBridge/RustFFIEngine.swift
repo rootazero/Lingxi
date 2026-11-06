@@ -38,11 +38,11 @@ public final class RustFFIEngine: IOSRustEngine {
         if let handle { lx_host_destroy(handle) }
     }
 
-    public func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame {
+    public func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
         var raw = try EventEncoder.encode(event)
         var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_process(handle, &raw, &frame)
+        let status = lx_host_process_with_selection_intent(handle, &raw, selectionIntent.rawValue, &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
         return try snapshot(frame, handle: handle)
     }

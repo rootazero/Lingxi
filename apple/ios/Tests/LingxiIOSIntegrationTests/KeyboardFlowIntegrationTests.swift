@@ -37,6 +37,33 @@ struct KeyboardFlowIntegrationTests {
         #expect(flow.engine.processed.contains { if case .select = $0 { true } else { false } })
     }
 
+    @Test(arguments: [false, true])
+    func actualPartialPrefixRemainsVisibleAndAccessibleWithoutDuplicatingHostText(_ rawEnter: Bool) throws {
+        let flow = try CanvasFlowFixture(profile: "ipad13")
+        defer { flow.close() }
+        try flow.type("nihao")
+        let partial = try #require(flow.session.frame?.candidates.first { $0.text == "你" && $0.keySpan < 5 })
+        let token = try #require(flow.session.candidateTokens.first { $0.identity == partial.identity })
+        #expect(flow.router.activate(.candidate(token)))
+        let frame = try #require(flow.session.frame)
+        #expect(frame.panelEchoText.hasPrefix("你") && !frame.markedText.contains("你"))
+        #expect(flow.root.keyboardLayout?.candidateStrip.panelEchoFrame != nil)
+        let echo = (flow.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == "panel-echo" }
+        #expect(echo?.accessibilityLabel == frame.panelEchoText)
+        let mark = try #require(flow.host.textView.markedTextRange)
+        #expect(flow.host.textView.text(in: mark) == frame.markedText)
+        if rawEnter {
+            try flow.tap(.delete)
+            #expect(flow.session.frame?.panelEchoText.hasPrefix("你") == true)
+            try flow.tap(.returnAction(.return))
+            #expect(flow.host.textView.text == "你ha")
+        } else {
+            try flow.tap(.space)
+            #expect(flow.host.textView.text == "你好")
+        }
+        #expect(!flow.session.hasComposition)
+    }
+
     @Test(arguments: [(IOSInputScheme.quanpin, "nihao"), (.xiaohe, "uurufa")])
     func returnUsesRawKeysThroughRenderedActionNotDisplay(_ sample: (IOSInputScheme, String)) throws {
         let flow = try CanvasFlowFixture(scheme: sample.0)

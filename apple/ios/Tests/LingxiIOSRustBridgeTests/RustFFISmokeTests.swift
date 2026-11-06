@@ -107,6 +107,40 @@ struct RustFFISmokeTests {
         #expect(first.markedText == "hao" && first.candidates == savedCandidates)
     }
 
+    @Test("Real selection intent creates a pending then established threshold-two preference; passive Space never votes")
+    @MainActor
+    func activePreference() throws {
+        let learning = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: learning, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: learning) }
+        let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(
+            dictionaryPath: dictionaryURL().path, learningDirectoryPath: learning.path))
+        defer { engine.destroy() }
+        func feed() throws -> IOSFrame {
+            var frame: IOSFrame?
+            for byte in "hao".utf8 { frame = try engine.process(.char(byte, nowMs: 1)) }
+            return try #require(frame)
+        }
+        func preferences() throws -> String {
+            try engine.persist()
+            let url = learning.appendingPathComponent("selection-preferences-v1.tsv")
+            return FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
+        }
+        #expect(try feed().candidates.first?.text != "号")
+        _ = try engine.process(.space(nowMs: 2))
+        #expect(!(try preferences()).contains("号"))
+        for round in 1...2 {
+            let frame = try feed()
+            let choice = try #require(frame.candidates.first { $0.text == "号" })
+            _ = try engine.process(.select(index: choice.identity.absoluteIndex, nowMs: 3), selectionIntent: .explicit)
+            let rows = try preferences()
+            #expect(rows.contains("号"))
+            #expect(rows.contains(round == 1 ? "号\tV\t1\t" : "号\tP\t0\t"))
+        }
+        _ = try engine.process(.reset(nowMs: 4))
+        #expect(try feed().candidates.first?.text == "号")
+    }
+
     @Test("Real L1 remains usable without a learner and bad dictionary bytes fail as typed FFI error")
     @MainActor
     func optionalLearnerAndCreateFailure() throws {

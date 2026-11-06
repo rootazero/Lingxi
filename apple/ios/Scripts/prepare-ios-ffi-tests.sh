@@ -4,8 +4,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IOS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 REPOSITORY_ROOT=$(cd "$IOS_ROOT/../.." && pwd)
-CARGO_WRAPPER=/tmp/lingxi-cargo-dual-wrap.sh
-CARGO_GUARD=/tmp/lingxi-cargo-guard.sh
+CARGO_WRAPPER="$SCRIPT_DIR/cargo-guarded.sh"
+CARGO_GUARD="$SCRIPT_DIR/cargo-memory-guard.sh"
 OUTPUT="$IOS_ROOT/.build/ffi-fixtures"
 
 [[ -x "$CARGO_WRAPPER" && -x "$CARGO_GUARD" ]] || {

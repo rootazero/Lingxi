@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "recordedOn": "2026-11-07",
+  "scope": "Task7 implementation evidence; not independent review, Task8, whole-branch approval, or shipping acceptance",
+  "sourceBase": "b3e4a27495278dc3d680bac54a3171ad7d9c968e",
+  "sourceBaseTree": "fed98691e14f930e161f8d118257a8b7e0789a7e",
+  "sourceIdentity": "Per-file SHA256 of production and reproduction Swift sources is in comparisons/comparison.json and each capture JSON. Rust/sample identities are in inputs.json. No product Swift/Rust semantics were amended in Task7.",
+  "selectedAutomatedGate": {
+    "command": "apple/ios/Scripts/run-ios-gates.sh --simulator",
+    "result": "PASS_SELECTED_AUTOMATION_ONLY",
+    "exit": 0,
+    "finalRun": "apple/ios/.build/ios-gates-PEgxe3",
+    "summaryLog": "apple/ios/.build/task7-final-selected.log",
+    "tooling": {"tests": 31, "failures": 0, "skips": 0},
+    "archiveFreeSwiftPM": {"declarations": 52, "expandedCases": 156, "failures": 0},
+    "simulator": {
+      "model": "iPhone 18 Pro", "runtime": "iOS 27.2", "runtimeBuild": "24B8117", "architecture": "arm64",
+      "udid": "C43F405F-6C9F-4CFA-BEC9-5E479DC987CD",
+      "declarations": 23, "expandedCases": 49, "failures": 0, "skips": 0, "runtimeWarnings": 0,
+      "selection": "BuildConfigurationTests 9; FFI 4; KeyboardFlowIntegrationTests 9 declarations/20 expanded; KeyboardVisualEvidenceTests 1 declaration/16 expanded",
+      "provenance": "Hostless source-member tests exercise actual production UIKit/layout/session and real Rust/sample. Not installed keyboard-extension E2E. iPad profiles are sized/trait-overridden renders on this iPhone runner, not separate iPad simulator runtime tests."
+    },
+    "freshChecks": ["source/dependency/launch-chain audit", "archive/resource SHA256 and source provenance", "installed Rust target/arm64/platform checks without Cargo", "App Group declarations", "extension point", "built dictionary identity", "app/extension containment", "built executable imported-symbol/link audit", "nonempty selected suite inventory", "fresh production capture/source hashes", "native-crop hash preservation"],
+    "warnings": {"simulatorCompilerDiagnostics": 7, "simulatorAppIntentsSkipped": 6, "hostlessUIWindowFrameDeprecation": 1, "simulatorUnsignedStripBitcodeNotices": 5, "swiftPMDiagnostics": 0},
+    "warningMeaning": "The scene-less hostless fixture intentionally uses UIWindow(frame:); no product deprecation was introduced. AppIntents/unsigned-copy notices are not suppressed. Source/imported-symbol audits and an injected local-engine factory are NOT runtime network interception."
+  },
+  "separateCompileTier": {
+    "result": "PASS_DEVICE_COMPILE_LINK_ONLY",
+    "log": "apple/ios/.build/task7-device-compile.log",
+    "command": "xcodebuild -project apple/ios/LingxiIOS.xcodeproj -scheme LingxiIOS -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath apple/ios/.build/task7-device-compile -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile build CODE_SIGNING_ALLOWED=NO",
+    "deploymentMinimum": "iOS26.0 compiled with installed iOS27.2 SDK; NOT iOS26 runtime validation",
+    "warnings": "2 AppIntents metadata-skipped diagnostics; 1 unsigned strip-bitcode notice",
+    "deviceDeployment": "NOT_RUN"
+  },
+  "coverage": {
+    "newSwiftTestFixtures": {"coveredExecutableLines": 392, "executableLines": 396, "percent": 98.99, "method": "xccov final selected simulator result, source-linked test target only; not installed product runtime coverage"},
+    "pythonAuditor": {"coveredExecutableLines": 125, "executableLines": 140, "percent": 89.29},
+    "pythonComparison": {"coveredExecutableLines": 116, "executableLines": 132, "percent": 87.88},
+    "pythonMethod": "Standard-library trace union of the 31 isolated tests plus actual prerequisites/results/bundle/comparison commands; normalize relative/absolute filenames to the same source. Denominator from trace --report --missing, NOT default observed-lines-only 100% summary. No branch coverage claim. coverage package unavailable; no dependency installed.",
+    "pythonInputs": "apple/ios/.build/task7-python.counts; task7-python-coverage-report.log; task7-traced-{prerequisites,results,bundle,visual}.log",
+    "shellSourceCoverage": "NOT_MEASURED; 31 regression tests cover delegation, both locks at memory and command boundaries, lock order, exact memory threshold, low/malformed memory, noninteractive purge/recheck, missing prerequisites, exit propagation, zero-test selection, stale evidence and explicit acceptance tiers",
+    "unchangedProductCoverage": "Final selected slice is not whole-product coverage: Root 188/282 (66.67%), Controller 147/212 (69.34%), Candidate drawing 34/52 (65.38%). Prior Task6 broader source-specific coverage remains separate reused evidence; not merged or relabelled."
+  },
+  "visualEvidence": {
+    "status": "OPEN_REQUIRES_REVIEW_NOT_PARITY_PASS",
+    "productionPNGs": 32, "productionContexts": 16, "nativeMatchedIdleContexts": 8, "overlayPNGs": 8, "differenceX4PNGs": 8,
+    "method": "Actual production KeyboardRootView/KeyboardDrawingSurface layers rendered by CALayer.render. No replacement keyboard renderer, hand-drawn imitation, or synthetic complete-hierarchy success.",
+    "material": "NOT_CAPTURED: hostless UIView.drawHierarchy returned false and black snapshots in two attempts. Those failed captures were not retained. Explicit layer captures use a uniform systemBackground backdrop; system UIVisualEffectView blur/backdrop fidelity remains unvalidated.",
+    "nativeReuse": "All 8 Task5 native crops and measurements unchanged. Native context is idle with native predictions, not a matching nihao composition. The production sample's candidate order is asserted against its real Rust frame; native candidate-order parity NOT_COMPARED.",
+    "unmatchedContexts": "Production light-search and dark-return exist for all four profiles, but Task5 has no matching native crop; marked NATIVE_CONTEXT_NOT_CAPTURED, not matched by substituting another context.",
+    "metrics": "See comparisons/comparison.json for exact native/production image hashes, point geometry, source hashes, pixel metrics, q ink bounds/key fills and 50% overlays. Whole-image differing-pixel fractions 98.35%-99.77% are dominated partly by backdrop/state confounds, NOT a calibrated parity score or threshold."
+  },
+  "measuredOpenVisualIssues": [
+    {"id": "V1", "status": "OPEN", "finding": "Production search key uses neutral secondarySystemBackground plus text 搜索; native dark-search key is blue with magnifying-glass icon. Ordinary Return likewise uses text rather than native return icon.", "evidence": "comparisons/iphone-dark-search-overlay.png"},
+    {"id": "V2", "status": "OPEN", "finding": "Production uses text for Shift, Delete, Globe, Tab and Hide where native uses icons; phone/compact Globe label is visibly ellipsized. No native-icon waiver is inferred from working hit areas/accessibility.", "evidence": "captures/iphone-light-return-idle.png; captures/ipadmini-light-return-idle.png"},
+    {"id": "V3", "status": "OPEN", "finding": "Light q-key fill is RGB(242,242,247) in production versus native RGB(255,255,255) for all four profiles. Production corner radius is 5pt; native surfaces visibly rounder, exact native radius not measured. System blur/background/corner silhouette is unvalidated by layer capture.", "evidence": "comparisons/comparison.json qGlyphEvidence"},
+    {"id": "V4", "status": "OPEN", "finding": "Compact iPad q ink top is 87pt production versus 97.5pt native, bottom 102.5 versus112.5pt. Production lacks native gray secondary key legends, so primary letters sit about10.5pt high. iPhone q ink top71.667 versus69pt, bottom87 versus86.333pt; full iPad q ink top140.5 versus141pt. These are ink bounds, NOT exact native font-baseline measurements.", "evidence": "comparisons/comparison.json qGlyphEvidence; comparisons/ipadmini-light-return-overlay.png"},
+    {"id": "V5", "status": "OPEN", "finding": "Native idle prediction strip is populated; production intentionally has no invented idle predictions. iPad native editing toolbar/secondary legends are not drawn. Native candidate-order comparison lacks equivalent composition evidence, so no parity claim is available.", "evidence": "comparisons/ipad13-light-return-overlay.png"},
+    {"id": "V6", "status": "RECORDED_SCOPE_DIFFERENCE_NOT_BLANKET_WAIVER", "finding": "Bottom row native/production surface counts: phone4/3, compact6/5, full6/5; removed emoji/microphone surfaces and added language control affect space width/location. Function scope permits omitted emoji/dictation controls but does not approve all resulting visual details.", "evidence": "comparisons/comparison.json rowGeometryLogicalPoints"}
+  ],
+  "reuseAndFailures": {
+    "reused": ["Task2 corrected release archives and lawful sample fixture, hash checked against current unchanged Rust inputs", "Task5 native crops/measurements, hash checked, no native recapture", "Task6 original/fix gates and their wider interaction/VO coverage; not rerun or relabelled as this selected slice"],
+    "red": ["6 gate tests failed with absent run-ios-gates.sh", "5 prerequisite tests failed on missing owning auditor; selected runner exited2 before any build", "4 comparison tests failed on missing owning comparator", "zero-selection test raised missing verify_results AttributeError before implementation"],
+    "fixtureAndIntermediateFailures": ["Initial Xcode integration compile exited65 before fixture creation; /tmp diagnostic extraction was blocked by workspace-only context tool, no alternate-reader bypass used", "green1 had4 returnAction-associated-value compile errors; corrected test API calls", "green2 and two early visual builds hit Swift inherited actor-closure getter undefined symbols; nm inspection localized it to cross-file subclass metadata. File-private controller subclass in its owning test file fixed this without product changes. One fresh-intermediate integration run had linked successfully earlier; do not call all linker failures stale-cache failures", "first behavioral execution had5 issues: hidden numeric Return, retained expanded layout, wrong Xiaohe nihk fixture (canonical ao=c, corrected nihc), and intentionally failed scripted engine not restored before teardown", "two drawHierarchy capture attempts returned false for all32 snapshots; rejected, not passed as visual evidence", "coverage analysis first emitted observed-line-only100%; corrected to whole-file missing-line denominator and normalized union", "one analysis-only Python expression SyntaxError corrected; no product/test execution occurred", "combined shell-syntax loop was refused by worktree command guard; split into plain approved commands, no policy bypass"],
+    "final": "After all code amendments, final complete selected gate ran once and passed. Additional read-only audits/comparison and instrumented tooling coverage did not rerun UIKit/SwiftPM suites or change tested code. No new Cargo command ran."
+  },
+  "pendingAcceptance": [
+    {"tier": "iOS26 runtime", "status": "NOT_RUN", "reason": "No installed/authorized iOS26 runtime; no downloads"},
+    {"tier": "installed iOS27 keyboard/real Spotlight", "status": "NOT_RUN", "reason": "Hostless synthetic proxy/search only"},
+    {"tier": "actual Full Access system toggle", "status": "NOT_RUN", "reason": "Controller property override covers both values, not Settings/E2E"},
+    {"tier": "live VoiceOver/system Globe gesture", "status": "NOT_RUN", "reason": "Reuse structural Task6 checks; no live accessibility or fabricated UIKit events"},
+    {"tier": "iPad device/simulator runtime keyboard", "status": "NOT_RUN", "reason": "Recorded iPad logical sizes/trait overrides on selected iPhone test process are not iPad deployment"},
+    {"tier": "hardware latency P50/P95/P99", "status": "NOT_RUN", "reason": "No selected real-device measurements; test durations are not input/candidate latency"},
+    {"tier": "extension phys_footprint/jetsam/termination recovery", "status": "NOT_RUN", "reason": "No installed extension/hardware; recreation tests are not jetsam proof"},
+    {"tier": "native visual acceptance", "status": "OPEN", "reason": "Concrete mismatches above; strict native-design principle unchanged"},
+    {"tier": "runtime network interception", "status": "NOT_RUN", "reason": "No network/AI/speech/clipboard/credential construction; static/binary audit is not arbitrary-runtime interception"},
+    {"tier": "central /verify", "status": "NOT_READY_UNMAPPED", "reason": "Immediately before commit use safe detect/status only; bare Cargo runner has no established dual-lock/memory launch chain. Historical Task6 guard compliance remains UNVERIFIED, not repaired."}
+  ],
+  "installedRegressionChecklistForLater": ["Canonical Quanpin/Xiaohe commits and raw Xiaohe Return", "Partial punctuation refusal and visible diagnostic", "Intelligent halfwidth versus explicit fullwidth", "Layer/case/language changes preserve composition except approved settlement", "Expanded candidate clipping/order and old-token rejection after recreation", "Unsupported geometry Globe/Hide escape", "Globe full real-event lifecycle and per-contact cancellation preserving sibling Shift/key/Globe eligibility", "Candidate release validates current hit geometry after sibling collapse", "VoiceOver same-window frames and viewport scroll", "Actual Full Access off/on with no network; activation diagnostics, persistence and termination recovery"],
+  "controllerHandoff": "Append narrative/setup reproduction to the existing docs/eval/2026-11-06-ios27-keyboard-baseline.md and existing setup documentation after implementer yields; preserve Task5 text and make a separate docs-only commit before independent review. Implementer did not write Markdown or self-approve any task/shipping gate."
+}

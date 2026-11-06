@@ -1,0 +1,194 @@
+import Foundation
+import LingxiIOSLayout
+import LingxiIOSRustBridge
+import LingxiIOSShared
+import Testing
+import UIKit
+
+@MainActor
+private final class FlowKeyboardController: LingxiKeyboardViewController {
+    let host = UIKitProxyHost()
+    var fullAccessOverride = false
+    override var textDocumentProxy: any UITextDocumentProxy { host }
+    override var hasFullAccess: Bool { fullAccessOverride }
+}
+
+/// Cross-boundary tests, not installed-keyboard E2E. Text is synthetic original sample data.
+@MainActor
+struct KeyboardFlowIntegrationTests {
+    @Test(arguments: ["iphone", "ipadmini", "ipad11", "ipad13"], [false, true])
+    func realCanvasCommitsDeletesAndResetsAcrossProfiles(_ profile: String, _ dark: Bool) throws {
+        let flow = try CanvasFlowFixture(profile: profile, dark: dark)
+        defer { flow.close() }
+        try flow.type("nihao")
+        #expect(flow.session.frame?.candidates.first?.text == "你好")
+        let originalOrder = flow.session.frame!.candidates.map(\.identity)
+        #expect(flow.root.keyboardLayout?.candidateStrip.cells.map { $0.candidate.identity } == originalOrder)
+        try flow.tapCandidate()
+        #expect(flow.host.textView.text == "你好" && !flow.session.hasComposition)
+        try flow.tap(.delete)
+        #expect(flow.host.textView.text == "你")
+        try flow.type("hao")
+        flow.host.replaceDocument("新字段")
+        try flow.session.contextDidChange(nowMs: 20)
+        flow.render()
+        #expect(!flow.session.hasComposition && flow.session.candidateTokens.isEmpty)
+        #expect(flow.host.textView.text == "新字段")
+        #expect(flow.engine.processed.contains { if case .select = $0 { true } else { false } })
+    }
+
+    @Test(arguments: [(IOSInputScheme.quanpin, "nihao"), (.xiaohe, "uurufa")])
+    func returnUsesRawKeysThroughRenderedActionNotDisplay(_ sample: (IOSInputScheme, String)) throws {
+        let flow = try CanvasFlowFixture(scheme: sample.0)
+        defer { flow.close() }
+        try flow.type(sample.1)
+        if sample.0 == .xiaohe {
+            #expect(flow.session.frame?.displayPinyin != sample.1)
+            #expect(flow.host.textView.text != sample.1)
+        }
+        try flow.tap(.returnAction(.return))
+        #expect(flow.host.textView.text == sample.1)
+        #expect(!flow.session.hasComposition && flow.host.textView.markedTextRange == nil)
+    }
+
+    @Test func partialPunctuationRefusalTravelsBackToVisibleCanvasWithoutRetry() throws {
+        let flow = try CanvasFlowFixture(profile: "ipad13")
+        defer { flow.close() }
+        try flow.type("nihao")
+        let partial = try #require(flow.session.frame?.candidates.first { $0.text == "你" && $0.keySpan < 5 })
+        let steps = Int(partial.absoluteIndex - flow.session.frame!.highlight)
+        for _ in 0..<steps { try flow.tap(.tab) }
+        #expect(flow.session.frame?.highlight == partial.absoluteIndex)
+        try flow.tap(.numbers)
+        let before = flow.engine.processed.count
+        try flow.tapLabel("，")
+        #expect(flow.router.lastError == .compositionNotSettled)
+        #expect(flow.root.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
+        #expect(flow.engine.processed.count == before + 1)
+        #expect(flow.session.hasComposition && !flow.host.textView.text.contains("，"))
+        try flow.tap(.alphabet)
+        try flow.tap(.returnAction(.return))
+        #expect(flow.host.textView.text == "你hao")
+    }
+
+    @Test func layerCaseWidthAndLanguageChangesUseCurrentSessionWithoutReset() throws {
+        let flow = try CanvasFlowFixture(profile: "ipad13")
+        defer { flow.close() }
+        try flow.type("ni")
+        let epoch = flow.session.engineEpoch, generation = flow.session.frame!.generation
+        try flow.tap(.numbers)
+        try flow.tap(.symbols)
+        try flow.tap(.alphabet)
+        try flow.tap(.shift)
+        #expect(flow.session.frame?.generation == generation && flow.session.engineEpoch == epoch)
+        try flow.tapLabel("A")
+        #expect(flow.host.textView.text == "niA")
+        try flow.tap(.switchToLatin)
+        try flow.tapLabel("b")
+        #expect(flow.host.textView.text == "niAb")
+        try flow.tap(.switchToLatin)
+        try flow.tap(.numbers)
+        try flow.tapLabel("1")
+        try flow.tapLabel(".") // Own numeric evidence selects intelligent halfwidth.
+        #expect(flow.host.textView.text == "niAb1.")
+        try flow.tap(.width(.auto))
+        try flow.tap(.width(.half))
+        try flow.tapLabel("。") // Explicit fullwidth overrides own ASCII evidence.
+        #expect(flow.host.textView.text == "niAb1.。")
+        #expect(flow.session.engineEpoch == epoch)
+    }
+
+    @Test func expandedRealCandidatesKeepOrderAndOriginalTokensAfterRecreationAreRejected() throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        try flow.type("nihao")
+        let stale = try #require(flow.session.candidateTokens.first)
+        #expect(flow.router.activate(.toggle))
+        let panel = try #require(flow.root.keyboardLayout?.candidateStrip)
+        #expect(panel.cells.map { $0.candidate.identity } == flow.session.frame?.candidates.map(\.identity))
+        #expect(panel.cells.allSatisfy { panel.contentFrame.contains($0.hitFrame) })
+        try flow.session.deactivate()
+        try flow.session.activate(configuration: testConfiguration(), nowMs: 30)
+        #expect(flow.router.activate(.toggle))
+        try flow.type("nihao")
+        let writes = flow.host.writes.count
+        #expect(!flow.router.activate(.candidate(stale)))
+        #expect(flow.router.lastError == .staleCandidate && flow.host.writes.count == writes)
+        #expect(flow.session.hasComposition)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func actualControllerUsesLocalEngineForSyntheticSearchWithFullAccessOverride(_ fullAccess: Bool, _ search: Bool) throws {
+        let controller = FlowKeyboardController()
+        controller.fullAccessOverride = fullAccess
+        controller.host.returnKeyType = search ? .search : .default
+        controller.host.enablesReturnKeyAutomatically = search
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        var constructions = 0
+        controller.engineFactory = { configuration throws(IOSHostError) in
+            constructions += 1
+            return try RustFFIEngine(configuration: configuration)
+        }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        let session = try #require(controller.session), router = try #require(controller.interactionRouter)
+        #expect(constructions == 1 && session.isActive)
+        #expect(router.activate(.key(.returnAction(session.returnAction))))
+        #expect(controller.host.textView.text == (search ? "" : "\n"))
+        for value in ["n", "i", "h", "a", "o"] { #expect(router.activate(.key(.input(value)))) }
+        #expect(router.activate(.candidate(try #require(session.candidateTokens.first))))
+        #expect(router.activate(.key(.returnAction(session.returnAction))))
+        #expect(controller.host.textView.text.hasSuffix("你好\n"))
+        #expect(constructions == 1) // Only injected local Rust factory; not runtime network interception.
+        controller.viewWillDisappear(false)
+        controller.viewWillAppear(false)
+        #expect(constructions == 2 && controller.session?.isActive == true)
+    }
+
+    @Test func schemeReactivationPersistsAndDestroysRealHandleBeforeNewHandle() throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        try flow.type("nihao")
+        try flow.tapCandidate()
+        try flow.session.deactivate()
+        #expect(flow.engine.persistCount == 1 && flow.engine.destroyCount == 1)
+        let stale = flow.session.engineEpoch
+        try flow.session.activate(configuration: testConfiguration(scheme: .xiaohe), nowMs: 40)
+        #expect(flow.session.engineEpoch != stale)
+        try flow.type("nihc")
+        #expect(flow.session.frame?.candidates.first?.text == "你好")
+        try flow.tapCandidate()
+        #expect(flow.host.textView.text == "你好你好")
+    }
+
+    @Test func scriptedStaleFrameCannotWriteOrReplaceRealCanvasSnapshot() throws {
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(2, pending: "ni", indices: [0]),
+                         testFrame(1, pending: "wrong", commit: "wrong", indices: [1])]
+        let flow = try CanvasFlowFixture(scripted: engine)
+        defer { flow.close() }
+        try flow.type("ni")
+        #expect(flow.session.frame?.generation == 2)
+        #expect(flow.host.textView.text == "ni")
+        #expect(flow.root.keyboardLayout?.candidateStrip.cells.map { $0.candidate.absoluteIndex } == [0])
+        engine.failure = .invalidConfiguration("synthetic unavailable engine")
+        try flow.tap(.delete)
+        #expect(flow.router.lastError != nil && flow.host.textView.text == "ni")
+        engine.failure = nil
+    }
+
+    @Test func unsupportedGeometryKeepsSystemEscapeWithoutTouchingComposition() throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        try flow.type("ni")
+        let frame = flow.session.frame
+        flow.traits = keyboardTraits(width: 600, height: 348, idiom: .phone, context: .number)
+        flow.render()
+        #expect(flow.root.keyboardLayout?.mode == .unsupported)
+        try flow.tap(.globe)
+        try flow.tap(.hideKeyboard)
+        #expect(flow.advances == 1 && flow.hides == 1 && flow.session.frame == frame)
+    }
+}

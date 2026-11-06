@@ -6,8 +6,8 @@ IOS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 REPOSITORY_ROOT=$(cd "$IOS_ROOT/../.." && pwd)
 CARGO_MANIFEST="$REPOSITORY_ROOT/Cargo.toml"
 RUST_TARGET_DIR="$REPOSITORY_ROOT/core/target"
-CARGO_WRAPPER="/tmp/lingxi-cargo-dual-wrap.sh"
-CARGO_GUARD="/tmp/lingxi-cargo-guard.sh"
+CARGO_WRAPPER="$SCRIPT_DIR/cargo-guarded.sh"
+CARGO_GUARD="$SCRIPT_DIR/cargo-memory-guard.sh"
 
 fail() {
     printf 'build-rust-ios.sh: error: %s\n' "$1" >&2
@@ -37,8 +37,8 @@ require_rust_target() {
 
 build_target() {
     local target=$1
-    # Same entry point as the macOS build: shared /tmp/lingxi-cargo.lock,
-    # with the memory guard run inside the lock before each Cargo command.
+    # Same shared lock order as macOS: cargo.lock -> cargo-build.lock,
+    # then the actual memory guard before each Cargo command.
     "$CARGO_WRAPPER" cargo build \
         --manifest-path "$CARGO_MANIFEST" \
         --package ffi \

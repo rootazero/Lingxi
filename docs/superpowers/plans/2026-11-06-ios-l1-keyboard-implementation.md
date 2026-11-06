@@ -115,9 +115,9 @@
 - `public struct IOSCandidate: Equatable, Sendable` contains `text`, `keySpan`, `kind`, `source`, `flags`, and computed `absoluteIndex`; emoji is a data property, not a UI placeholder.
 - `public struct IOSCandidateIdentity: Equatable, Sendable` contains `sessionID`, `generation`, and `absoluteIndex`; candidate taps must carry this identity to the session boundary.
 - `public struct IOSFrame: Equatable, Sendable` contains `generation`, `sessionID`, `[IOSPreeditSegment]`, `[IOSCandidate]`, `windowStart`, `highlight`, `displayPinyin`, `commit`, `hasMore`, `truncated`, `persistHint`, and optional `IOSFrameError`; it must expose `markedText`, `panelEchoText`, and `highlightedRow` as pure derived values.
-- `public protocol IOSRustEngine: AnyObject` with typed throws: `process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame`, `setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame`, `maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame?`, `persist() throws(IOSHostError)`, and `destroy()`.
-- `public struct IOSRustHostConfiguration: Sendable` contains the validated absolute dictionary path, extension-owned learning path, scheme, page size, and disabled optional-resource flags used to construct v5 `LxHostConfig`.
-- `public final class RustFFIEngine: IOSRustEngine` initializes as `init(configuration: IOSRustHostConfiguration) throws(IOSHostError)`, owns one opaque `lx_host` handle, and is the only iOS Swift type that calls C symbols. Task 3 maps persisted `IOSConfiguration` and `IOSResourcePaths` into this validated bridge configuration. All frame/preedit/candidate/error bytes are copied before the next C call.
+- `@MainActor public protocol IOSRustEngine: AnyObject` with typed throws: `process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame`, `setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame`, `maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame?`, `persist() throws(IOSHostError)`, and `destroy()`.
+- `public struct IOSRustHostConfiguration: Sendable` contains the validated absolute dictionary path, optional extension-owned learning path, scheme, page size, and disabled optional-resource flags used to construct v5 `LxHostConfig`. A missing/unwritable learning directory maps to the existing empty `learn_dir` ABI meaning (no learner), not failure to start L1. Resource absence is reported once at its owning boundary; callers do not revalidate a constructed configuration.
+- `@MainActor public final class RustFFIEngine: IOSRustEngine` initializes as `init(configuration: IOSRustHostConfiguration) throws(IOSHostError)`, owns one opaque `lx_host` handle, and is the only iOS Swift type that calls C symbols. Task 3 maps persisted `IOSConfiguration` and `IOSResourcePaths` into this validated bridge configuration. All frame/preedit/candidate/error bytes are copied before the next C call.
 
 - [ ] **Step 1: Write failing pure-value tests**
 
@@ -178,11 +178,11 @@
 **Interfaces:**
 - `public struct IOSConfiguration: Codable, Equatable, Sendable` with schema version, `scheme: IOSInputScheme`, `cloudApiKey: String?` reserved in the JSON schema but unused by this phase, and fail-closed defaults.
 - `public protocol IOSConfigurationStore: Sendable` with `load() throws -> IOSConfiguration` and `save(_:) throws`; production implementation uses the App Group `config.json`, not Keychain/UserDefaults.
-- `public struct IOSResourcePaths: Sendable` resolves the extension-bundle dictionary and App Group extension-only learning directory, rejecting missing/unreadable paths before Rust host creation.
+- `public struct IOSResourcePaths: Sendable` resolves the required extension-bundle dictionary and optional App Group extension-only learning directory. Missing/unreadable dictionary is an initialization error; missing/unwritable learning storage yields a reported nonpersistent L1 mode, not a keyboard startup failure. If App Group configuration is inaccessible, use a local extension configuration/default and keep both input schemes switchable inside the keyboard; never require Full Access for L1.
 
 - [ ] **Step 1: Write failing configuration tests**
 
-  Test missing/unknown schema and scheme values fall back to safe local defaults, valid `quanpin`/`xiaohe` round-trip without mutation, writes are atomic, and an invalid/empty learning path is reported before bridge creation.
+  Test missing/unknown schema and scheme values fall back to safe local defaults, valid `quanpin`/`xiaohe` round-trip without mutation, writes are atomic, an inaccessible App Group does not prevent L1 or scheme switching, and an invalid/empty learning path is reported then mapped to no learner before bridge creation.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -228,7 +228,7 @@
 
 **Interfaces:**
 - `@MainActor final class KeyboardSession` owns one `IOSRustEngine`, current `IOSFrame`, session generation guard, and proxy transaction state.
-- `@MainActor protocol TextDocumentProxying` abstracts `UITextDocumentProxy` operations: `insertText`, `setMarkedText`, `deleteBackward`, `documentContextBeforeInput`, `documentContextAfterInput`, `returnKeyType`, and `advanceToNextInputMode`.
+- `@MainActor protocol TextDocumentProxying` abstracts real `UITextDocumentProxy` operations: `insertText(_:)`, `setMarkedText(_:selectedRange:)`, `unmarkText()`, `deleteBackward()`, `documentContextBeforeInput`, `documentContextAfterInput`, `documentIdentifier`, and `returnKeyType`. These text writes return `Void`; do not invent successful-write acknowledgements, retries or arbitrary forward-deletion APIs. Input-mode switching is an injected controller-owned action (`advanceToNextInputMode` / `handleInputModeList`), not a proxy method. Capture session/document identity to distinguish actual context changes from callbacks caused by the extension's own writes.
 - `@MainActor struct KeyboardActionResolver` exposes `resolveReturnAction(proxy:) -> KeyboardReturnAction`, distinguishing `.return`, `.search(enabled:)`, and `.unsupported`.
 - `KeyboardSession.select(candidate: IOSCandidateIdentity, nowMs: UInt64)` accepts a candidate only when `sessionID` and `generation` match the current frame and `absoluteIndex` is within that frame's visible window; otherwise it returns a typed stale-event error without calling Rust or the proxy.
 - `KeyboardSession.handle(_:)` routes events to Rust and applies only frames with `error == nil`: commit first through `insertText`, then marked text from `frame.markedText`; it never uses `displayPinyin` for commit and never reads the whole document.
@@ -328,7 +328,7 @@
 
 **Interfaces:**
 - `@MainActor final class KeyboardInteractionRouter` converts key/candidate gestures into `IOSInputEvent` or host-only actions; it is the only UI event entry point.
-- `@MainActor final class KeyboardRootView: UIView` consumes `KeyboardLayout`, `IOSFrame`, and injected router; it does not call `UITextDocumentProxy` or C ABI symbols.
+- `@MainActor final class KeyboardRootView: UIView` is the keyboard canvas and consumes `KeyboardLayout`, `IOSFrame`, and injected router; it does not call `UITextDocumentProxy` or C ABI symbols. Follow project constitution §8: lightweight value keys, custom touch routing and pooled `CAShapeLayer` key bubbles; `KeyboardKeyView.swift` holds drawing helpers, not a UIKit control/view per key. The containing app settings may use native controls, but the keyboard itself must not be a stack of system buttons.
 - `KeyboardAccessibility.makeElements(from:)` derives VoiceOver elements and actions from the same `KeyboardKeyLayout`/candidate geometry used for rendering and hit testing.
 
 - [ ] **Step 1: Write failing interaction/accessibility tests**

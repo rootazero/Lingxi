@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "units": "logical points; crop origin is keyboardScreenFrame origin",
+  "environment": {
+    "sdk": "27.2",
+    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+    "systemVersion": "27.2",
+    "xcodegen": "2.46.0",
+    "pillow": "12.2.0"
+  },
+  "commonMetadata": {
+    "availableInputLanguages": ["zh-Hans", "emoji", "en-US"],
+    "contentSizeCategory": "UICTContentSizeCategoryL",
+    "contrast": 0,
+    "enablesReturnKeyAutomatically": false,
+    "inputLanguage": "zh-Hans",
+    "documentText": "",
+    "viewBoundsEqualScreenBounds": true,
+    "screenAndViewOrigin": [0, 0],
+    "keyboardScreenX": 0,
+    "safeAreaLeftRight": [0, 0]
+  },
+  "profiles": {
+    "iphone": {
+      "model": "iPhone", "simulatorModel": "iPhone 18 Pro Max", "udid": "F72EA640-4F61-4D64-A419-16EA9C0DFF02",
+      "screenBoundsWH": [440, 956], "screenNativeBoundsWH": [1320, 2868], "scale": 3,
+      "screenSafeAreaTopBottom": [62, 34], "keyboardScreenY": 608, "keyboardWH": [440, 348]
+    },
+    "ipadmini": {
+      "model": "iPad", "simulatorModel": "iPad mini (A20 Pro)", "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "screenBoundsWH": [756, 1158], "screenNativeBoundsWH": [1512, 2316], "scale": 2,
+      "screenSafeAreaTopBottom": [32, 20], "keyboardScreenY": 818, "keyboardWH": [756, 340]
+    },
+    "ipad11": {
+      "model": "iPad", "simulatorModel": "iPad Pro 11-inch (M5)", "udid": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
+      "screenBoundsWH": [834, 1210], "screenNativeBoundsWH": [1668, 2420], "scale": 2,
+      "screenSafeAreaTopBottom": [32, 20], "keyboardScreenY": 870, "keyboardWH": [834, 340]
+    },
+    "ipad13": {
+      "model": "iPad", "simulatorModel": "iPad Pro 13-inch (M5)", "udid": "7F373D9A-0D3A-4CAA-8B2A-FE638C34D60F",
+      "screenBoundsWH": [1032, 1376], "screenNativeBoundsWH": [2064, 2752], "scale": 2,
+      "screenSafeAreaTopBottom": [32, 20], "keyboardScreenY": 973, "keyboardWH": [1032, 403]
+    }
+  },
+  "contexts": {
+    "light-return": {"style": 1, "returnKeyType": 0},
+    "dark-search": {"style": 2, "returnKeyType": 6}
+  },
+  "captures": [
+    {"name": "iphone-light-return", "profile": "iphone", "context": "light-return", "capturedAtUTC": "2026-11-06T12:35:46.874464+00:00", "cropSHA256": "4b88607eec25e7f79e63578f628b52543a3bef7eb003876225f41852bdf6f620", "originalMetadataSHA256": "05738ff236c1ab2bc329ceb67110ef793e359efd4ebeb869ba7e451ebde7e1fc"},
+    {"name": "iphone-dark-search", "profile": "iphone", "context": "dark-search", "capturedAtUTC": "2026-11-06T12:34:48.211237+00:00", "cropSHA256": "71c7c1099b4f1c6461eee849ab477ba223def11eaf7ec0ea54fd52ac8728c0c3", "originalMetadataSHA256": "79b0b321cac6212d9fca9733f2d7eb954074157dc2ffcbe8e0f8dba29478b2b1"},
+    {"name": "ipadmini-light-return", "profile": "ipadmini", "context": "light-return", "capturedAtUTC": "2026-11-06T12:29:50.078278+00:00", "cropSHA256": "9afaa368dd79d53bf462bc9bad045d5e5c5fe5d54c6048b2694d2e995e6f7cd7", "originalMetadataSHA256": "415dfe5fb6f119867283f594668525326340e093a61c0cd43bd61abeca353df1"},
+    {"name": "ipadmini-dark-search", "profile": "ipadmini", "context": "dark-search", "capturedAtUTC": "2026-11-06T12:28:54.315248+00:00", "cropSHA256": "a67a5bd723aa7141f1ff35b969770e25053510ed7f5fabafe45c9a4ac7240222", "originalMetadataSHA256": "634ee91061c604cbc62eb8d42514da0a45dc5a625278eee067fb73d8e87fb49f"},
+    {"name": "ipad11-light-return", "profile": "ipad11", "context": "light-return", "capturedAtUTC": "2026-11-06T12:32:07.449608+00:00", "cropSHA256": "e338fca2a8917c85ca96dafb3917fdc16f3c2af5529f953394d7db6ec6d972e0", "originalMetadataSHA256": "d26e3cdd913f90e431e857f0c075a44170e8cefc95a4add39786b5cd1c4176a0"},
+    {"name": "ipad11-dark-search", "profile": "ipad11", "context": "dark-search", "capturedAtUTC": "2026-11-06T12:34:47.442087+00:00", "cropSHA256": "dba0652f2975656f69161d475698bf285f1ac035d4ddc9eb17fba17e11861ddd", "originalMetadataSHA256": "dd1ca2a5107491308073910221f3ce00f4de38c46671fc6767078eb3e0afb9fa"},
+    {"name": "ipad13-light-return", "profile": "ipad13", "context": "light-return", "capturedAtUTC": "2026-11-06T12:29:47.780039+00:00", "cropSHA256": "eb635721a1928c2d38dc64b61acdf586c4d43134e1a7b1cabc25631f4bd46aa9", "originalMetadataSHA256": "abfd47b571f26574953ea6abbd5b0ab8b843c3066dd00c3eeb1bc8803d8ef6b6"},
+    {"name": "ipad13-dark-search", "profile": "ipad13", "context": "dark-search", "capturedAtUTC": "2026-11-06T12:28:53.474577+00:00", "cropSHA256": "36e27479ca134da7b204f1cb0a2cdf624ec114f7f32b044328445362e06b2887", "originalMetadataSHA256": "9dc87d5d2d4fd976e3d1f210efc7b5df4a8b502fdda53cbcb70316580bcf632e"}
+  ],
+  "captureSourcesSHA256": {
+    "Sources/App.swift": "a25d351f77beece13431c6db4d2e15749c2aca833189c2b8bc22c0fb841ca27a",
+    "project.yml": "016f753d3f65f7037294dc9361fc28d4b2eb3bde211e66417a7533b068b720e9",
+    "capture.py": "9165d4f39a8d20d4c0373bfcf77443e748138aea44c1e8e7b5500b0fb1e4e2f6"
+  },
+  "surfaceAnalysis": {
+    "method": "Luma >=254 four-connected components; >=1000 pixels; reject crop-edge components; bounding boxes >=25pt wide and >=30pt high exclude glyph/icon holes. Visible surfaces only, +/-1 pixel edge uncertainty. Analysis filters are NOT keyboard sizing policy.",
+    "rowEncoding": "Each row has y, height, surfacesXWidth in left-to-right order. All values are logical points.",
+    "iphone": [
+      {"y":53,"height":45,"surfacesXWidth":[[6.666666666666667,37],[49.666666666666664,37.333333333333336],[93,37.333333333333336],[136.33333333333334,37.333333333333336],[179.66666666666666,37.333333333333336],[223,37.333333333333336],[266.3333333333333,37.333333333333336],[309.6666666666667,37.333333333333336],[353,37.333333333333336],[396.3333333333333,37.333333333333336]]},
+      {"y":109,"height":45,"surfacesXWidth":[[28,37.333333333333336],[71.33333333333333,37.333333333333336],[114.66666666666667,37.333333333333336],[158,37.333333333333336],[201.33333333333334,37.333333333333336],[244.66666666666666,37.333333333333336],[288,37.333333333333336],[331.3333333333333,37.333333333333336],[374.6666666666667,37.333333333333336]]},
+      {"y":165,"height":45,"surfacesXWidth":[[6.666666666666667,50],[71.33333333333333,37.333333333333336],[114.66666666666667,37.333333333333336],[158,37.333333333333336],[201.33333333333334,37.333333333333336],[244.66666666666666,37.333333333333336],[288,37.333333333333336],[331.3333333333333,37.333333333333336],[383.3333333333333,50.333333333333336]]},
+      {"y":221,"height":45,"surfacesXWidth":[[6.666666666666667,48],[60.666666666666664,48],[114.66666666666667,210.66666666666666],[331.3333333333333,102.33333333333333]]}
+    ],
+    "ipadmini": [
+      {"y":63,"height":55.5,"surfacesXWidth":[[6,55.5],[73.5,55.5],[141,55.5],[208.5,55.5],[276,55.5],[343.5,55.5],[411,55.5],[478.5,55.5],[546,55.5],[613.5,55.5],[681,69]]},
+      {"y":127.5,"height":55.5,"surfacesXWidth":[[33,55.5],[100.5,55.5],[168,55.5],[235.5,55.5],[303,55.5],[370.5,55.5],[438,55.5],[505.5,55.5],[573,55.5],[640.5,109.5]]},
+      {"y":192,"height":55.5,"surfacesXWidth":[[6,55.5],[73.5,55.5],[141,55.5],[208.5,55.5],[276,55.5],[343.5,55.5],[411,55.5],[478.5,55.5],[546,55.5],[613.5,55.5],[681,69]]},
+      {"y":256.5,"height":55.5,"surfacesXWidth":[[6,57],[75,57],[144,57],[213,330],[555,91.5],[658.5,91.5]]}
+    ],
+    "ipad11": [
+      {"y":63,"height":55.5,"surfacesXWidth":[[9,56],[75,56],[141,56],[207,56.5],[273.5,56],[339.5,56],[405.5,56],[471.5,56],[537.5,56],[603.5,56.5],[670,56],[736,89]]},
+      {"y":127.5,"height":55.5,"surfacesXWidth":[[9,89],[108,56],[174,56.5],[240.5,56],[306.5,56],[372.5,56],[438.5,56],[504.5,56],[570.5,56.5],[637,56],[703,122]]},
+      {"y":192,"height":55.5,"surfacesXWidth":[[9,109],[128,56],[194,56],[260,56],[326,56.5],[392.5,56],[458.5,56],[524.5,56],[590.5,56],[656.5,56],[722.5,102.5]]},
+      {"y":256.5,"height":55.5,"surfacesXWidth":[[9,59.5],[78.5,60],[148.5,59.5],[218,409],[637,89],[736,89]]}
+    ],
+    "ipad13": [
+      {"y":61,"height":45.5,"surfacesXWidth":[[3.5,64],[74.5,64],[145.5,64],[216.5,64],[287.5,64],[358.5,64],[429.5,64],[500.5,64],[571.5,64],[642.5,64],[713.5,63.5],[784,64],[855,64],[926,102.5]]},
+      {"y":113.5,"height":61,"surfacesXWidth":[[3.5,102.5],[113,64],[184,64],[255,63.5],[325.5,64],[396.5,64],[467.5,64],[538.5,64],[609.5,64],[680.5,64],[751.5,64],[822.5,64],[893.5,64],[964.5,64]]},
+      {"y":181.5,"height":61,"surfacesXWidth":[[3.5,118.5],[129,64],[200,64],[271,64],[342,64],[413,64],[484,64],[555,64],[626,64],[697,64],[768,64],[839,64],[910,118.5]]},
+      {"y":249.5,"height":61.5,"surfacesXWidth":[[3.5,154],[164.5,64],[235.5,64],[306.5,64],[377.5,64],[448.5,64],[519.5,64],[590.5,64],[661.5,64],[732.5,64],[803.5,64],[874.5,154]]},
+      {"y":318,"height":61,"surfacesXWidth":[[3.5,93.5],[104,93.5],[204.5,94],[305.5,419.5],[732,145],[884,144.5]]}
+    ]
+  },
+  "projectCalibration": {
+    "coordinateContract": "hostViewport determines portrait only; canvasWidth/availableHeight are local input-view dimensions. Subtract local safeArea only, never screen safeArea.top. No device-model mode branch.",
+    "phoneUsableWidthHeightRange": [[320,500],[314,400]],
+    "compactUsableWidthHeightRange": [[700,950],[320,430]],
+    "compactWidthUpperExclusive": true,
+    "compactLeadingTabAbcBreakpoint": 795,
+    "fullUsableWidthHeightRange": [[950,1100],[383,460]],
+    "candidateStripHeightPhonePad": [44,54],
+    "candidateFallbackWidthSmallLargeAccessibility": [120,136,184],
+    "candidateMeasuredWidthPaddingMinimum": [24,64],
+    "candidateToggleWidth": 44,
+    "candidateOffsetPolicy": "Finite logical-point scalar clamped to 0...max(0,contentWidth-contentViewportWidth). All Rust cells retained; visuals translate, hit/accessibility clip to viewport; fixed expand/collapse frame. Expanded is affordance state only, not a grid.",
+    "hitPolicy": "Shared gap-midpoint partition including horizontal outer gutters; final-row hit extends 4pt below visible surface. Phone Globe uses project x14/y274/w44/h40. No native hit measurement.",
+    "unsupportedFeatureDifferences": ["No dictation/microphone, editing assistant or clipboard controls", "No native idle predictions copied; only Rust frame candidates", "No separate emoji panel; phone space absorbs its surface", "iPad Globe replaces native emoji-panel role where shown; mic surface absorbed into space"],
+    "pendingCalibration": ["Exact intermediate-width breakpoints", "Non-sampled widths", "Font identity/metrics and Dynamic Type rendering", "Native hit regions", "Materials/corner radii/shadows", "Bubbles/animation/touch latency", "Physical device/jetsam/pixel parity"]
+  }
+}

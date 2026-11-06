@@ -1,0 +1,174 @@
+import LingxiIOSLayout
+import LingxiIOSShared
+import Testing
+
+func layoutTraits(
+    idiom: KeyboardTraits.Idiom = .phone, width: Double = 440, height: Double = 348,
+    viewport: KeyboardSize = KeyboardSize(width: 440, height: 956),
+    safeArea: KeyboardInsets = KeyboardInsets(bottom: 34),
+    appearance: KeyboardTraits.Appearance = .light,
+    contrast: KeyboardTraits.Contrast = .normal,
+    contentSize: KeyboardTraits.ContentSize = .large,
+    context: KeyboardTraits.InputContext = .text,
+    returnAction: KeyboardReturnAction = .return
+) -> KeyboardTraits {
+    KeyboardTraits(
+        idiom: idiom, hostViewport: viewport, canvasWidth: width, availableHeight: height,
+        safeArea: safeArea, appearance: appearance, contrast: contrast,
+        contentSize: contentSize, inputContext: context, returnAction: returnAction
+    )
+}
+
+@Test("Measured portrait row structures include both compact arrangements", arguments: [
+    (440.0, 348.0, KeyboardTraits.Idiom.phone, KeyboardLayoutMode.iPhonePortrait, [10, 9, 9, 3]),
+    (756.0, 340.0, .pad, .iPadCompactPortrait, [11, 10, 11, 5]),
+    (834.0, 340.0, .pad, .iPadCompactPortrait, [12, 11, 11, 5]),
+    (1032.0, 403.0, .pad, .iPadFullPortrait, [14, 14, 13, 12, 5])
+])
+func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, KeyboardLayoutMode, [Int])) {
+    let (width, height, idiom, mode, counts) = sample
+    let layout = KeyboardLayout.make(traits: layoutTraits(
+        idiom: idiom, width: width, height: height,
+        viewport: KeyboardSize(width: width, height: 1400),
+        safeArea: KeyboardInsets(bottom: idiom == .phone ? 34 : 20)
+    ), frame: layoutFrame())
+    #expect(layout.mode == mode)
+    #expect(layout.rows.map(\.count) == counts)
+    #expect(layout.rows[0].first?.action == (mode == .iPadFullPortrait ? .input("·") : (width == 834 ? .tab : .input("q"))))
+    #expect(layout.rows[mode == .iPadFullPortrait ? 2 : 1].first?.action ==
+        (width == 834 || mode == .iPadFullPortrait ? .switchToLatin : .input("a")))
+    #expect(layout.rows.flatMap { $0 }.contains { $0.action == .input("m") })
+    #expect(layout.rows.flatMap { $0 }.filter { $0.action == .returnAction(.return) }.count == 1)
+    #expect(layout.bottomActions.map(\.action) == (idiom == .phone ? [.globe] : []))
+    if mode == .iPadFullPortrait {
+        #expect(layout.rows[0].dropLast().map(\.action) == ["·", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="].map(KeyboardKeyAction.input))
+    }
+}
+
+@Test("Local safe area and constrained canvas, not host screen, own geometry")
+func constrainedCanvas() {
+    let layout = KeyboardLayout.make(traits: layoutTraits(
+        idiom: .pad, width: 780, height: 350,
+        viewport: KeyboardSize(width: 1032, height: 1376),
+        safeArea: KeyboardInsets(top: 5, left: 12, bottom: 20, right: 12)
+    ), frame: layoutFrame())
+    #expect(layout.mode == .iPadCompactPortrait)
+    #expect(layout.usableBounds == KeyboardRect(x: 12, y: 5, width: 756, height: 325))
+    #expect(layout.candidateStripFrame == KeyboardRect(x: 12, y: 5, width: 756, height: 54))
+    #expect(layout.rows[0][0].visualFrame.y == 68)
+    #expect(layout.rows[0][0].visualFrame.x == 18)
+    #expect(layout.rows[0].count == 11)
+}
+
+@Test("Measured visible surfaces remain within capture uncertainty", arguments: [
+    (440.0, 348.0, KeyboardTraits.Idiom.phone, [53.0, 109, 165, 221], [45.0, 45, 45, 45], 6.667, 37.333),
+    (756.0, 340.0, .pad, [63.0, 127.5, 192, 256.5], [55.5, 55.5, 55.5, 55.5], 6.0, 55.5),
+    (834.0, 340.0, .pad, [63.0, 127.5, 192, 256.5], [55.5, 55.5, 55.5, 55.5], 75.0, 56.0),
+    (1032.0, 403.0, .pad, [61.0, 113.5, 181.5, 249.5, 318], [45.5, 61, 61, 61.5, 61], 113.0, 64.0)
+])
+func measuredSurfaces(_ sample: (Double, Double, KeyboardTraits.Idiom, [Double], [Double], Double, Double)) {
+    let (width, height, idiom, starts, heights, qX, qWidth) = sample
+    let layout = KeyboardLayout.make(traits: layoutTraits(
+        idiom: idiom, width: width, height: height,
+        viewport: KeyboardSize(width: width, height: 1400), safeArea: KeyboardInsets(bottom: 20)
+    ), frame: layoutFrame())
+    #expect(layout.rows.map { $0[0].visualFrame.y } == starts)
+    #expect(layout.rows.map { $0[0].visualFrame.height } == heights)
+    let q = layout.rows.flatMap { $0 }.first { $0.action == .input("q") }!
+    #expect(abs(q.visualFrame.x - qX) < 0.6)
+    #expect(abs(q.visualFrame.width - qWidth) < 0.6)
+}
+
+@Test("Phone Shift and Delete use the measured nonuniform outside letter gaps")
+func phoneOuterLetterGaps() {
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame())
+    let row = layout.rows[2]
+    #expect(abs(row[0].visualFrame.width - 50) < 0.6)
+    #expect(abs(row[1].visualFrame.x - 71.333) < 0.6)
+    #expect(abs(row[1].visualFrame.width - 37.333) < 0.6)
+    #expect(abs(row[8].visualFrame.x - 383.333) < 0.6)
+}
+
+@Test("Calibrated widths keep a single nonoverlapping hit/accessibility geometry", arguments: [
+    (320.0, KeyboardTraits.Idiom.phone), (440.0, .phone), (500.0, .phone),
+    (700.0, .pad), (756.0, .pad), (794.0, .pad), (795.0, .pad), (834.0, .pad),
+    (949.0, .pad), (950.0, .pad), (1032.0, .pad), (1100.0, .pad)
+])
+func containedGeometry(_ sample: (Double, KeyboardTraits.Idiom)) {
+    let (width, idiom) = sample
+    let layout = KeyboardLayout.make(traits: layoutTraits(
+        idiom: idiom, width: width, height: idiom == .phone ? 348 : 430,
+        viewport: KeyboardSize(width: 1200, height: 1600), safeArea: KeyboardInsets(bottom: 20)
+    ), frame: layoutFrame())
+    #expect(layout.mode != .unsupported)
+    let keys = layout.rows.flatMap { $0 } + layout.bottomActions
+    #expect(Set(keys.map(\.accessibilityIdentifier)).count == keys.count)
+    for key in keys {
+        #expect(layout.usableBounds.contains(key.hitFrame))
+        #expect(key.hitFrame.contains(key.visualFrame))
+        #expect(key.accessibilityFrame == key.hitFrame)
+        #expect(key.visualFrame.width > 0 && key.visualFrame.height > 0)
+    }
+    for pair in zip(keys, keys.indices) {
+        for other in keys.dropFirst(pair.1 + 1) {
+            #expect(min(pair.0.hitFrame.maxX, other.hitFrame.maxX) <= max(pair.0.hitFrame.x, other.hitFrame.x) + 0.000001 ||
+                min(pair.0.hitFrame.maxY, other.hitFrame.maxY) <= max(pair.0.hitFrame.y, other.hitFrame.y) + 0.000001)
+        }
+    }
+}
+
+@Test("Appearance and content size never destabilize key geometry", arguments: [
+    KeyboardTraits.Appearance.light, .dark
+], [KeyboardTraits.ContentSize.small, .large, .accessibility])
+func traitStability(_ appearance: KeyboardTraits.Appearance, _ size: KeyboardTraits.ContentSize) {
+    for (width, height, idiom) in [(440.0, 348.0, KeyboardTraits.Idiom.phone), (756, 340, .pad), (834, 340, .pad), (1032, 403, .pad)] {
+        let traits = layoutTraits(
+            idiom: idiom, width: width, height: height, viewport: KeyboardSize(width: width, height: 1400),
+            safeArea: KeyboardInsets(bottom: idiom == .phone ? 34 : 20),
+            appearance: appearance, contrast: .high, contentSize: size
+        )
+        let layout = KeyboardLayout.make(traits: traits, frame: layoutFrame())
+        let ordinary = KeyboardLayout.make(traits: layoutTraits(
+            idiom: idiom, width: width, height: height, viewport: KeyboardSize(width: width, height: 1400),
+            safeArea: KeyboardInsets(bottom: idiom == .phone ? 34 : 20)
+        ), frame: layoutFrame())
+        #expect(layout.rows == ordinary.rows)
+        #expect(layout.traits == traits)
+        #expect(layout.candidateStripFrame == ordinary.candidateStripFrame)
+        #expect(layout == KeyboardLayout.make(traits: traits, frame: layoutFrame()))
+    }
+}
+
+@Test("Shared Return action controls labels and enabled state", arguments: [
+    (KeyboardReturnAction.return, "换行", true),
+    (.search(enabled: true), "搜索", true), (.search(enabled: false), "搜索", false),
+    (.unsupported, "不可用", false)
+])
+func returnStates(_ sample: (KeyboardReturnAction, String, Bool)) {
+    let (action, label, enabled) = sample
+    let layout = KeyboardLayout.make(traits: layoutTraits(returnAction: action), frame: layoutFrame())
+    let key = layout.rows.flatMap { $0 }.first { $0.action == .returnAction(action) }!
+    #expect(key.label == label)
+    #expect(key.accessibilityLabel == label)
+    #expect(key.isEnabled == enabled)
+}
+
+@Test("Unsupported host/canvas/context combinations expose no active geometry", arguments: [
+    layoutTraits(width: 319), layoutTraits(width: 501, viewport: KeyboardSize(width: 600, height: 1000)),
+    layoutTraits(height: 280), layoutTraits(height: 347), layoutTraits(viewport: KeyboardSize(width: 956, height: 440)),
+    layoutTraits(idiom: .pad, width: 440), layoutTraits(idiom: .other),
+    layoutTraits(idiom: .pad, width: 1032, height: 340, viewport: KeyboardSize(width: 1032, height: 1376)),
+    layoutTraits(idiom: .pad, width: 1101, height: 430, viewport: KeyboardSize(width: 1200, height: 1600)),
+    layoutTraits(width: .nan), layoutTraits(height: .infinity),
+    layoutTraits(safeArea: KeyboardInsets(left: -1)), layoutTraits(safeArea: KeyboardInsets(left: 200, right: 200)),
+    layoutTraits(context: .number), layoutTraits(context: .email), layoutTraits(context: .other),
+    layoutTraits(width: 450), layoutTraits(height: 1000),
+    layoutTraits(viewport: KeyboardSize(width: .infinity, height: 1000))
+])
+func unsupportedBounds(_ traits: KeyboardTraits) {
+    let layout = KeyboardLayout.make(traits: traits, frame: layoutFrame())
+    #expect(layout.mode == .unsupported)
+    #expect(layout.rows.isEmpty && layout.bottomActions.isEmpty)
+    #expect(layout.candidateStrip.cells.isEmpty)
+    #expect(layout.candidateStripFrame == .zero)
+}

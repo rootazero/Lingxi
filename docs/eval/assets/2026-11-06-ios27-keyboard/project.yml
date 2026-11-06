@@ -1,0 +1,36 @@
+name: NativeKeyboardBaseline
+options:
+  bundleIdPrefix: local.lingxi.measurement
+  deploymentTarget:
+    iOS: '26.0'
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    CODE_SIGNING_ALLOWED: NO
+    TARGETED_DEVICE_FAMILY: '1,2'
+targets:
+  NativeKeyboardBaseline:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Baseline
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).BaselineSceneDelegate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.lingxi.measurement.native-keyboard
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+schemes:
+  NativeKeyboardBaseline:
+    build:
+      targets:
+        NativeKeyboardBaseline: all

@@ -357,6 +357,12 @@ Return/Search 等底部 action key 的 label、颜色和 enabled 状态来自输
 - Globe 使用 controller 注入的公开 advance/input-mode-list 边界；每个手势只选择一条派发路径，不能既 list 又 advance 导致重复切换。只有实际 touch UIEvent 可进入 input-mode-list API，不合成事件；VoiceOver 主激活走 advance。Hide 使用公开 dismissKeyboard。旧 UI 回调不能停用或重置新的 Session。
 - 本映射增加少量项目 action 表面、纯布局分层与真实展开测试；它使后续原生视觉校准和 source-linked 纯文件的整理更难。原样收尾优先保护双拼 raw，可能显示原始编码而非猜测中文；标点分段保护可能要求用户先完成选词。这些是明确的可测试取舍，不宣称像素一致或 lossless jetsam。iOS26 runtime、真实安装/VoiceOver/Full Access、真机性能和视觉比较仍需独立验收。
 
+**2026-11-07 修订（分段选词失败的可见反馈）：**
+
+- `compositionNotSettled` 在仍有候选时也必须显示明确、无输入内容的提示，例如「请先完成选词 / 标点未插入」，不能只公告给 VoiceOver 或仅设置不可见状态。提示使用有界字体与必要换行；iPhone、iPad 紧凑/完整布局和放大字体均不得挤成不可读小字。
+- 为提示在既有候选面板内部划出纯布局拥有的独立非候选区域：收起时可用前导区域，展开时可用标题区域。提示与候选的 visual/hit/accessibility 区域不重叠，不覆盖按键或系统出口；不因错误反馈增高键盘、挤压宿主或移动整块按键布局。提示文本可被辅助功能读取，但不伪装成 Rust 候选或可提交动作。
+- 保留真实 Rust frame、候选原顺序/身份与自然文本尺寸，只缩小提示期间的候选可视区域；触控与 VoiceOver 必须仍可滚动访问当前窗口的其余候选，且不因此向 Rust 翻页或写文档。展开/收起和已有翻页控制继续可用。正常无提示布局不变；暂时较少的可见候选是此失败反馈的明确项目取舍，不宣称原生像素一致。
+
 ## 8. 数据、资源和持久化
 
 ### 8.1 词库

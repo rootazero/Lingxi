@@ -162,6 +162,146 @@ struct KeyboardSessionTests {
         #expect(host.textView.text == "另一处")
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func availabilityOnlyTransitionPreservesCompositionAndRustSubmission(_ initiallyHidden: Bool, _ useEnter: Bool) throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("前🙂")
+        host.hideContext = initiallyHidden
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, commit: useEnter ? "ni" : "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.hideContext = !initiallyHidden
+        try session.contextDidChange(nowMs: 2)
+        #expect(session.engineEpoch == 1)
+        #expect(session.hasComposition)
+        let submit: IOSInputEvent = useEnter ? .enter(nowMs: 3) : .space(nowMs: 3)
+        try session.handle(submit)
+        #expect(host.textView.text == (useEnter ? "前🙂ni" : "前🙂你"))
+        #expect(engine.events == [.reset(nowMs: 0), .char(110, nowMs: 1), submit])
+    }
+
+    @Test func hideThenRestoreSameContextKeepsCompositionUntilRustCommit() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.hideContext = true
+        try session.contextDidChange(nowMs: 2)
+        host.hideContext = false
+        try session.contextDidChange(nowMs: 3)
+        #expect(session.engineEpoch == 1)
+        #expect(session.hasComposition)
+        try session.handle(.space(nowMs: 4))
+        #expect(host.textView.text == "你")
+        #expect(engine.events.last == .space(nowMs: 4))
+    }
+
+    @Test(arguments: [false, true])
+    func unavailableSideDoesNotMaskEstablishedChangeOnOtherSide(_ hideBefore: Bool) throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("前后")
+        host.textView.selectedRange = NSRange(location: 1, length: 0)
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.hideBeforeContext = hideBefore
+        host.hideAfterContext = !hideBefore
+        host.textView.text = hideBefore ? "前ni变" : "变ni后"
+        host.textView.selectedRange = NSRange(location: 3, length: 0)
+        let writes = host.writes.count
+        try session.contextDidChange(nowMs: 2)
+        #expect(session.engineEpoch == 2)
+        #expect(!session.hasComposition)
+        #expect(host.textView.text == (hideBefore ? "前ni变" : "变ni后"))
+        #expect(host.writes.count == writes)
+    }
+
+    @Test func newlyAvailableContextEstablishesEvidenceForLaterChange() throws {
+        let host = UIKitProxyHost()
+        host.hideContext = true
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.hideContext = false
+        try session.contextDidChange(nowMs: 2)
+        #expect(session.engineEpoch == 1)
+        #expect(session.hasComposition)
+        host.textView.selectedRange = NSRange(location: 0, length: 0)
+        try session.contextDidChange(nowMs: 3)
+        #expect(session.engineEpoch == 2)
+        #expect(!session.hasComposition)
+        #expect(host.textView.text == "ni")
+    }
+
+    @Test func restoredChangedContextInvalidatesEstablishedEvidenceAcrossAvailabilityGap() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("前")
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.hideContext = true
+        try session.contextDidChange(nowMs: 2)
+        #expect(session.engineEpoch == 1)
+        host.textView.text = "变ni"
+        host.textView.selectedRange = NSRange(location: 3, length: 0)
+        host.hideContext = false
+        try session.contextDidChange(nowMs: 3)
+        #expect(session.engineEpoch == 2)
+        #expect(!session.hasComposition)
+        #expect(host.textView.text == "变ni")
+    }
+
+    @Test func changedDocumentIdentityInvalidatesCompositionEvenWithUnknownContext() throws {
+        let host = UIKitProxyHost()
+        host.hideContext = true
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.documentIdentifier = UUID()
+        try session.contextDidChange(nowMs: 2)
+        #expect(session.engineEpoch == 2)
+        #expect(!session.hasComposition)
+        #expect(host.textView.text == "ni")
+    }
+
+    @Test(arguments: [false, true])
+    func deactivationAvailabilityChangeStillCancelsOnlyOwnedMark(_ initiallyHidden: Bool) throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("保留🙂")
+        host.hideContext = initiallyHidden
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.hideContext = !initiallyHidden
+        try session.deactivate()
+        #expect(host.textView.text == "保留🙂")
+        #expect(host.textView.markedTextRange == nil)
+        #expect(engine.persistCount == 1)
+        #expect(engine.destroyCount == 1)
+    }
+
+    @Test func deactivationChangedDocumentIdentityDoesNotRemoveUncertainMark() throws {
+        let host = UIKitProxyHost()
+        host.hideContext = true
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.documentIdentifier = UUID()
+        let writes = host.writes.count
+        try session.deactivate()
+        #expect(host.textView.text == "ni")
+        #expect(host.writes.count == writes)
+        #expect(engine.destroyCount == 1)
+    }
+
     @Test func recreatedEngineRepeatingABISessionGenerationAndIndexRejectsOldHostToken() throws {
         let host = UIKitProxyHost()
         let first = ScriptedEngine()

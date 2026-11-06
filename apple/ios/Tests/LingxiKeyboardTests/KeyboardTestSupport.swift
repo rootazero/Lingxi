@@ -13,17 +13,19 @@ final class UIKitProxyHost: NSObject, UITextDocumentProxy {
     var returnKeyType: UIReturnKeyType = .default
     var enablesReturnKeyAutomatically = false
     var hideContext = false
+    var hideBeforeContext = false
+    var hideAfterContext = false
     var onWrite: (() -> Void)?
     private(set) var writes: [String] = []
     var hasText: Bool { textView.hasText }
     var selectedText: String? { textView.selectedTextRange.flatMap { textView.text(in: $0) } }
     var documentContextBeforeInput: String? {
-        guard !hideContext, let selection = textView.selectedTextRange,
+        guard !hideContext, !hideBeforeContext, let selection = textView.selectedTextRange,
               let range = textView.textRange(from: textView.beginningOfDocument, to: selection.start) else { return nil }
         return textView.text(in: range)
     }
     var documentContextAfterInput: String? {
-        guard !hideContext, let selection = textView.selectedTextRange,
+        guard !hideContext, !hideAfterContext, let selection = textView.selectedTextRange,
               let range = textView.textRange(from: selection.end, to: textView.endOfDocument) else { return nil }
         return textView.text(in: range)
     }

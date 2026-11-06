@@ -108,7 +108,11 @@ final class KeyboardSession {
     func contextDidChange(nowMs: UInt64) throws(KeyboardSessionError) {
         guard !isWriting, let engine else { return }
         let current = ContextObservation(proxy)
-        guard let observation, current != observation else { return }
+        guard let observation else { return }
+        guard current.provesChange(from: observation) else {
+            self.observation = current.retainingKnownContext(from: observation)
+            return
+        }
         self.observation = current
         ownsMarkedText = false // Never touch a marked range whose ownership is now uncertain.
         frame = nil
@@ -138,7 +142,7 @@ final class KeyboardSession {
     /// not promise this callback before jetsam, so this is not a lossless-save guarantee.
     func deactivate() throws(KeyboardSessionError) {
         guard let engine else { return }
-        if observation != ContextObservation(proxy) { ownsMarkedText = false }
+        if let observation, ContextObservation(proxy).provesChange(from: observation) { ownsMarkedText = false }
         write { removeOwnedMark() }
         defer {
             engine.destroy()
@@ -191,7 +195,7 @@ final class KeyboardSession {
     }
 }
 
-private struct ContextObservation: Equatable {
+private struct ContextObservation {
     let documentID: UUID
     let before: String?
     let after: String?
@@ -201,6 +205,26 @@ private struct ContextObservation: Equatable {
         documentID = proxy.documentIdentifier
         before = proxy.documentContextBeforeInput.map { String($0.suffix(Self.contextLimit)) }
         after = proxy.documentContextAfterInput.map { String($0.prefix(Self.contextLimit)) }
+    }
+
+    private init(documentID: UUID, before: String?, after: String?) {
+        self.documentID = documentID
+        self.before = before
+        self.after = after
+    }
+
+    // Availability is not an edit. Each side supplies independent evidence only when known.
+    func provesChange(from previous: Self) -> Bool {
+        if documentID != previous.documentID { return true }
+        if let before, let oldBefore = previous.before, before != oldBefore { return true }
+        if let after, let oldAfter = previous.after, after != oldAfter { return true }
+        return false
+    }
+
+    // Called only without a proved change. Retain bounded evidence across callbacks so a
+    // later restored context can expose a change. Own writes take a fresh snapshot instead.
+    func retainingKnownContext(from previous: Self) -> Self {
+        Self(documentID: documentID, before: before ?? previous.before, after: after ?? previous.after)
     }
 }
 

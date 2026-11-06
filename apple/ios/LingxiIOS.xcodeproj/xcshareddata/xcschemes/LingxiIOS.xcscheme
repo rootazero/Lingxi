@@ -55,6 +55,9 @@
          <BuildActionEntry buildForTesting = "YES" buildForRunning = "NO" buildForProfiling = "NO" buildForArchiving = "NO" buildForAnalyzing = "NO">
             <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A30000000000000000000001" BuildableName = "LingxiIOSAppTests.xctest" BlueprintName = "LingxiIOSAppTests" ReferencedContainer = "container:LingxiIOS.xcodeproj"/>
          </BuildActionEntry>
+         <BuildActionEntry buildForTesting = "YES" buildForRunning = "NO" buildForProfiling = "NO" buildForArchiving = "NO" buildForAnalyzing = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "B40000000000000000000001" BuildableName = "LingxiKeyboardTests.xctest" BlueprintName = "LingxiKeyboardTests" ReferencedContainer = "container:LingxiIOS.xcodeproj"/>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -89,6 +92,9 @@
          </TestableReference>
          <TestableReference skipped = "NO" parallelizable = "NO">
             <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A30000000000000000000001" BuildableName = "LingxiIOSAppTests.xctest" BlueprintName = "LingxiIOSAppTests" ReferencedContainer = "container:LingxiIOS.xcodeproj"/>
+         </TestableReference>
+         <TestableReference skipped = "NO" parallelizable = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "B40000000000000000000001" BuildableName = "LingxiKeyboardTests.xctest" BlueprintName = "LingxiKeyboardTests" ReferencedContainer = "container:LingxiIOS.xcodeproj"/>
          </TestableReference>
       </Testables>
       <CommandLineArguments>

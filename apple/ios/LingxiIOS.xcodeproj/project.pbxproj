@@ -6,6 +6,64 @@
 	objectVersion = 77;
 	objects = {
 
+/* Keyboard host boundary tests (compile the extension sources in a simulator test bundle). */
+		B40000000000000000000001 /* LingxiKeyboardTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B40000000000000000000002;
+			buildPhases = (B40000000000000000000005, B40000000000000000000006, B40000000000000000000091, );
+			buildRules = ();
+			dependencies = ();
+			name = LingxiKeyboardTests;
+			packageProductDependencies = (B40000000000000000000070, B40000000000000000000071, B40000000000000000000072, );
+			productName = LingxiKeyboardTests;
+			productReference = B40000000000000000000007;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		B40000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (B40000000000000000000003, B40000000000000000000004, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		B40000000000000000000003 = {isa = XCBuildConfiguration; buildSettings = {
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = "com.lingxi.ios.keyboard-tests";
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks", );
+			TEST_HOST = "";
+		}; name = Debug; };
+		B40000000000000000000004 = {isa = XCBuildConfiguration; buildSettings = {
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = "com.lingxi.ios.keyboard-tests";
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks", );
+			TEST_HOST = "";
+		}; name = Release; };
+		B40000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B40000000000000000000030, B40000000000000000000031, B40000000000000000000032, B40000000000000000000033, B40000000000000000000034, B40000000000000000000060, B40000000000000000000061, B40000000000000000000062, B40000000000000000000063, ); runOnlyForDeploymentPostprocessing = 0; };
+		B40000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (B40000000000000000000080, B40000000000000000000081, B40000000000000000000082, ); runOnlyForDeploymentPostprocessing = 0; };
+		B40000000000000000000007 = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LingxiKeyboardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B40000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiKeyboardTests/KeyboardTestSupport.swift; sourceTree = SOURCE_ROOT; };
+		B40000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiKeyboardTests/KeyboardSessionTests.swift; sourceTree = SOURCE_ROOT; };
+		B40000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiKeyboardTests/TextDocumentProxyAdapterTests.swift; sourceTree = SOURCE_ROOT; };
+		B40000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiKeyboardTests/KeyboardActionResolverTests.swift; sourceTree = SOURCE_ROOT; };
+		B40000000000000000000024 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiKeyboardTests/KeyboardLifecycleTests.swift; sourceTree = SOURCE_ROOT; };
+		B40000000000000000000030 = {isa = PBXBuildFile; fileRef = B40000000000000000000020; };
+		B40000000000000000000031 = {isa = PBXBuildFile; fileRef = B40000000000000000000021; };
+		B40000000000000000000032 = {isa = PBXBuildFile; fileRef = B40000000000000000000022; };
+		B40000000000000000000033 = {isa = PBXBuildFile; fileRef = B40000000000000000000023; };
+		B40000000000000000000034 = {isa = PBXBuildFile; fileRef = B40000000000000000000024; };
+		B40000000000000000000040 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSession.swift; sourceTree = "<group>"; };
+		B40000000000000000000041 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextDocumentProxyAdapter.swift; sourceTree = "<group>"; };
+		B40000000000000000000042 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardActionResolver.swift; sourceTree = "<group>"; };
+		B40000000000000000000050 = {isa = PBXBuildFile; fileRef = B40000000000000000000040; };
+		B40000000000000000000051 = {isa = PBXBuildFile; fileRef = B40000000000000000000041; };
+		B40000000000000000000052 = {isa = PBXBuildFile; fileRef = B40000000000000000000042; };
+		B40000000000000000000060 = {isa = PBXBuildFile; fileRef = B40000000000000000000040; };
+		B40000000000000000000061 = {isa = PBXBuildFile; fileRef = B40000000000000000000041; };
+		B40000000000000000000062 = {isa = PBXBuildFile; fileRef = B40000000000000000000042; };
+		B40000000000000000000063 = {isa = PBXBuildFile; fileRef = 32594C8F8563B0DD5CA2397E; };
+		B40000000000000000000070 = {isa = XCSwiftPackageProductDependency; productName = LingxiIOSShared; };
+		B40000000000000000000071 = {isa = XCSwiftPackageProductDependency; productName = LingxiIOSRustBridge; };
+		B40000000000000000000072 = {isa = XCSwiftPackageProductDependency; productName = LingxiIOSLayout; };
+		B40000000000000000000080 = {isa = PBXBuildFile; productRef = B40000000000000000000070; };
+		B40000000000000000000081 = {isa = PBXBuildFile; productRef = B40000000000000000000071; };
+		B40000000000000000000082 = {isa = PBXBuildFile; productRef = B40000000000000000000072; };
+		B40000000000000000000090 = {isa = PBXBuildFile; fileRef = F20000000000000000000004; };
+		B40000000000000000000091 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B40000000000000000000090, ); runOnlyForDeploymentPostprocessing = 0; };
+
 /* Task 3 settings App and hosted tests */
 		A30000000000000000000001 /* LingxiIOSAppTests */ = {
 			isa = PBXNativeTarget;
@@ -163,6 +221,7 @@
 				8ED8841BFB287C2956720200 /* LingxiKeyboard.appex */,
 				F20000000000000000000009 /* LingxiIOSFFITests.xctest */,
 				A30000000000000000000007 /* LingxiIOSAppTests.xctest */,
+				B40000000000000000000007 /* LingxiKeyboardTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -171,6 +230,9 @@
 			isa = PBXGroup;
 			children = (
 				32594C8F8563B0DD5CA2397E /* LingxiKeyboardViewController.swift */,
+				B40000000000000000000040 /* KeyboardSession.swift */,
+				B40000000000000000000041 /* TextDocumentProxyAdapter.swift */,
+				B40000000000000000000042 /* KeyboardActionResolver.swift */,
 				D2A4D4A7B5D4384C8D9D9B6A /* Dictionaries */,
 			);
 			path = LingxiKeyboard;
@@ -198,6 +260,11 @@
 				9309C570A65923A250B26F8E /* LingxiIOSBuildTests */,
 				F20000000000000000000002 /* RustFFISmokeTests.swift */,
 				A30000000000000000000008 /* SettingsTests.swift */,
+				B40000000000000000000020 /* KeyboardTestSupport.swift */,
+				B40000000000000000000021 /* KeyboardSessionTests.swift */,
+				B40000000000000000000022 /* TextDocumentProxyAdapterTests.swift */,
+				B40000000000000000000023 /* KeyboardActionResolverTests.swift */,
+				B40000000000000000000024 /* KeyboardLifecycleTests.swift */,
 				F20000000000000000000004 /* ffi-fixtures */,
 			);
 			path = Tests;
@@ -335,6 +402,7 @@
 				BA872FF4BDD0255C7499F65C /* LingxiIOSBuildTests */,
 				F2000000000000000000000D /* LingxiIOSFFITests */,
 				A30000000000000000000001 /* LingxiIOSAppTests */,
+				B40000000000000000000001 /* LingxiKeyboardTests */,
 			);
 		};
 /* End PBXProject section */
@@ -346,6 +414,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				ECADCC672AB88680B28D25C3 /* LingxiKeyboardViewController.swift in Sources */,
+				B40000000000000000000050 /* KeyboardSession.swift in Sources */,
+				B40000000000000000000051 /* TextDocumentProxyAdapter.swift in Sources */,
+				B40000000000000000000052 /* KeyboardActionResolver.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

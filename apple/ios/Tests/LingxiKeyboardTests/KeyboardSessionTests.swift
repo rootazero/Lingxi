@@ -1,0 +1,303 @@
+import Foundation
+import LingxiIOSRustBridge
+import LingxiIOSShared
+import Testing
+import UIKit
+
+@MainActor
+struct KeyboardSessionTests {
+    @Test func commitReplacesOwnedMarkedTextExactlyOnceThenMarksOnlyRemainingPreedit() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("前🙂后")
+        host.textView.selectedRange = NSRange(location: 3, length: 0)
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "nihao", display: "ni hao"),
+                         testFrame(2, pending: "hao", committedPreedit: "你", display: "hao", commit: "你"),
+                         testFrame(2, pending: "hao", commit: "你"), testFrame(1, commit: "旧")]
+        let session = try scriptedSession(host, engine)
+        // A host may partially select its marked segment while processing setMarkedText.
+        host.onWrite = {
+            if let mark = host.textView.markedTextRange, host.textView.text(in: mark) == "ni hao" {
+                host.textView.setMarkedText("ni hao", selectedRange: NSRange(location: 1, length: 2))
+            }
+        }
+        try session.handle(.char(110, nowMs: 1))
+        #expect(host.textView.text == "前🙂ni hao后")
+        try session.handle(.space(nowMs: 2))
+        #expect(host.textView.text == "前🙂你hao后")
+        let mark = try #require(host.textView.markedTextRange)
+        #expect(host.textView.text(in: mark) == "hao")
+        let writes = host.writes.count
+        try session.handle(.char(97, nowMs: 3))
+        try session.handle(.char(98, nowMs: 4))
+        #expect(host.textView.text == "前🙂你hao后")
+        #expect(host.writes.count == writes)
+    }
+
+    @Test func errorFrameAndThrownFailureLeaveDocumentAndCurrentFrameUntouched() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        let failure = IOSFrameError(stage: 1, code: 2, recoverable: true, userVisible: true, detail: "")
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, pending: "bad", commit: "错", error: failure)]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let original = session.frame
+        #expect(throws: KeyboardSessionError.engine(.ffi(failure))) { try session.handle(.space(nowMs: 2)) }
+        engine.failure = .destroyed
+        #expect(throws: KeyboardSessionError.engine(.destroyed)) { try session.handle(.space(nowMs: 3)) }
+        #expect(session.frame == original)
+        #expect(host.textView.text == "ni")
+    }
+
+    @Test func escapeRemovesOnlyOwnUnicodeMarkedSegmentAndDoesNotCommitIt() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("保留🙂")
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "nǐ👨‍👩‍👧"), testFrame(2)]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        try session.handle(.escape(nowMs: 2))
+        #expect(host.textView.text == "保留🙂")
+        #expect(host.textView.markedTextRange == nil)
+        #expect(!host.writes.contains("delete"))
+    }
+
+    @Test func idleEditingUsesHostWhileCompositionKeysUseRust() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("甲🙂")
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, pending: "n"), testFrame(3, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.backspace(nowMs: 1))
+        try session.handle(.space(nowMs: 2))
+        try session.handle(.enter(nowMs: 3))
+        #expect(host.textView.text == "甲 \n")
+        #expect(engine.events == [.reset(nowMs: 0)])
+        try session.handle(.char(110, nowMs: 4))
+        try session.handle(.backspace(nowMs: 5))
+        try session.handle(.space(nowMs: 6))
+        #expect(host.textView.text == "甲 \n你")
+        #expect(engine.events.suffix(3) == [.char(110, nowMs: 4), .backspace(nowMs: 5), .space(nowMs: 6)])
+    }
+
+    @Test func disabledSearchAndUnsupportedReturnDoNotSubmitButComposingEnterAlwaysUsesRust() throws {
+        let host = UIKitProxyHost()
+        host.returnKeyType = .search
+        host.enablesReturnKeyAutomatically = true
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "hc", display: "hao"), testFrame(2, commit: "hc")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.enter(nowMs: 1))
+        #expect(host.textView.text == "")
+        host.returnKeyType = .send
+        try session.handle(.enter(nowMs: 2))
+        #expect(host.textView.text == "")
+        try session.handle(.char(104, nowMs: 3))
+        try session.handle(.enter(nowMs: 4))
+        #expect(host.textView.text == "hc")
+        host.returnKeyType = .search
+        try session.handle(.enter(nowMs: 5))
+        #expect(host.textView.text == "hc\n")
+    }
+
+    @Test func ownCallbacksIncludingSynchronousWritesDoNotResetComposition() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "n"), testFrame(2, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        host.onWrite = { try? session.contextDidChange(nowMs: 1) }
+        try session.handle(.char(110, nowMs: 1))
+        try session.contextDidChange(nowMs: 2)
+        try session.handle(.char(105, nowMs: 3))
+        try session.contextDidChange(nowMs: 4)
+        #expect(host.textView.text == "ni")
+        #expect(session.engineEpoch == 1)
+        #expect(engine.events == [.reset(nowMs: 0), .char(110, nowMs: 1), .char(105, nowMs: 3)])
+    }
+
+    @Test func documentReplacementInvalidatesTokensWithoutWritingOldMarkIntoNewDocument() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0])]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let old = try #require(session.candidateTokens.first)
+        host.replaceDocument("新文档")
+        let writes = host.writes.count
+        try session.contextDidChange(nowMs: 2)
+        #expect(host.textView.text == "新文档")
+        #expect(host.writes.count == writes)
+        #expect(!session.hasComposition)
+        #expect(session.engineEpoch == 2)
+        #expect(throws: KeyboardSessionError.staleCandidate) { try session.select(candidate: old, nowMs: 3) }
+    }
+
+    @Test func sameDocumentCursorMovementResetsWithoutDeletingUnrelatedText() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("前后")
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        host.textView.selectedRange = NSRange(location: 0, length: 0)
+        try session.contextDidChange(nowMs: 2)
+        #expect(session.engineEpoch == 2)
+        #expect(!session.hasComposition)
+        #expect(host.textView.text == "前后ni")
+    }
+
+    @Test func nilContextsStillAllowLocalCompositionAndDocumentIdentityChanges() throws {
+        let host = UIKitProxyHost()
+        host.hideContext = true
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        try session.contextDidChange(nowMs: 2)
+        try session.handle(.space(nowMs: 3))
+        #expect(host.textView.text == "你")
+        host.replaceDocument("另一处")
+        try session.contextDidChange(nowMs: 4)
+        #expect(session.engineEpoch == 2)
+        #expect(host.textView.text == "另一处")
+    }
+
+    @Test func recreatedEngineRepeatingABISessionGenerationAndIndexRejectsOldHostToken() throws {
+        let host = UIKitProxyHost()
+        let first = ScriptedEngine()
+        let second = ScriptedEngine()
+        first.frames = [testFrame(1, pending: "ni", indices: [0])]
+        second.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        var creations = 0
+        let session = KeyboardSession(proxy: TextDocumentProxyAdapter { host }, makeEngine: { _ in
+            creations += 1
+            return creations == 1 ? first : second
+        })
+        let configuration = try testConfiguration()
+        try session.activate(configuration: configuration, nowMs: 0)
+        try session.handle(.char(110, nowMs: 1))
+        let old = try #require(session.candidateTokens.first)
+        try session.activate(configuration: configuration, nowMs: 2)
+        try session.handle(.char(110, nowMs: 3))
+        let fresh = try #require(session.candidateTokens.first)
+        #expect(old.identity == fresh.identity)
+        #expect(old.engineEpoch != fresh.engineEpoch)
+        let events = second.events.count
+        let writes = host.writes.count
+        #expect(throws: KeyboardSessionError.staleCandidate) { try session.select(candidate: old, nowMs: 4) }
+        #expect(second.events.count == events)
+        #expect(host.writes.count == writes)
+        try session.select(candidate: fresh, nowMs: 5)
+        #expect(host.textView.text == "你")
+        #expect(first.destroyCount == 1)
+    }
+
+    @Test func candidateChecksAllIdentityFieldsAndVisibleWindowBeforeEngineOrProxy() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(3, sessionID: 7, pending: "ni", indices: [9, 10], windowStart: 9)]
+        let session = try scriptedSession(host, engine)
+        // Initial scripted reset uses session zero; a different-session publication is ignored.
+        try session.handle(.char(110, nowMs: 1))
+        #expect(session.frame?.sessionID == 0)
+        engine.frames = [testFrame(3, pending: "ni", indices: [9, 10], windowStart: 9)]
+        try session.handle(.char(110, nowMs: 2))
+        for id in [IOSCandidateIdentity(sessionID: 1, generation: 3, absoluteIndex: 9),
+                   IOSCandidateIdentity(sessionID: 0, generation: 2, absoluteIndex: 9),
+                   IOSCandidateIdentity(sessionID: 0, generation: 3, absoluteIndex: 8),
+                   IOSCandidateIdentity(sessionID: 0, generation: 3, absoluteIndex: 11)] {
+            #expect(throws: KeyboardSessionError.staleCandidate) {
+                try session.select(candidate: KeyboardCandidateToken(engineEpoch: session.engineEpoch, identity: id), nowMs: 3)
+            }
+        }
+        #expect(throws: KeyboardSessionError.candidateTokenRequired) { try session.handle(.select(index: 9, nowMs: 4)) }
+        #expect(engine.events.count == 3)
+        #expect(host.textView.text == "ni")
+    }
+
+    @Test func knownStaleCandidateCannotResetANewerSessionEvenWhenContextHasChanged() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0])]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let stale = KeyboardCandidateToken(engineEpoch: 0,
+            identity: IOSCandidateIdentity(sessionID: 0, generation: 1, absoluteIndex: 0))
+        host.replaceDocument("新焦点")
+        let calls = engine.events.count
+        #expect(throws: KeyboardSessionError.staleCandidate) { try session.select(candidate: stale, nowMs: 2) }
+        #expect(engine.events.count == calls)
+        #expect(session.engineEpoch == 1)
+        #expect(host.textView.text == "新焦点")
+    }
+
+    @Test func committedPreeditStillRoutesToRustEvenWhenDisplayIsEmpty() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, committedPreedit: "你", display: ""), testFrame(2, commit: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        #expect(session.hasComposition)
+        try session.handle(.enter(nowMs: 2))
+        #expect(host.textView.text == "ni")
+        #expect(engine.events.last == .enter(nowMs: 2))
+    }
+
+    @Test func persistenceIsCoalescedOffKeyPathAndMaintenanceNeverReplaysCommit() throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", hint: 1), testFrame(2, commit: "你", hint: 1)]
+        engine.maintenanceFrame = testFrame(3, commit: "你", hint: 1)
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        try session.performIdleMaintenance(nowMs: 2)
+        #expect(engine.maintainCount == 0)
+        try session.handle(.space(nowMs: 3))
+        #expect(engine.persistCount == 0)
+        try session.performIdleMaintenance(nowMs: 4)
+        #expect(host.textView.text == "你")
+        #expect(engine.persistCount == 1)
+        engine.maintenanceFrame = nil
+        try session.performIdleMaintenance(nowMs: 5)
+        #expect(engine.persistCount == 1)
+        try session.deactivate()
+        #expect(engine.persistCount == 2)
+        #expect(engine.destroyCount == 1)
+        #expect(throws: KeyboardSessionError.inactive) { try session.handle(.space(nowMs: 6)) }
+    }
+
+    @Test func deactivationCancelsOwnPreeditAndDestroysEvenIfSavingFails() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("保留")
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        engine.failure = .destroyed
+        #expect(throws: KeyboardSessionError.engine(.destroyed)) { try session.deactivate() }
+        #expect(host.textView.text == "保留")
+        #expect(engine.destroyCount == 1)
+        #expect(!session.isActive)
+        try session.deactivate()
+        #expect(engine.destroyCount == 1)
+    }
+
+    @Test func realRustXiaoheRawEnterAndCandidateCommitWorkWithoutLearningStorage() throws {
+        let host = UIKitProxyHost()
+        let session = KeyboardSession(proxy: TextDocumentProxyAdapter { host })
+        try session.activate(configuration: testConfiguration(scheme: .xiaohe), nowMs: 0)
+        try session.handle(.char(104, nowMs: 1))
+        try session.handle(.char(99, nowMs: 2))
+        #expect(session.frame?.displayPinyin == "hao")
+        try session.handle(.enter(nowMs: 3))
+        #expect(host.textView.text == "hc")
+        try session.handle(.char(104, nowMs: 4))
+        try session.handle(.char(99, nowMs: 5))
+        let candidate = try #require(session.candidateTokens.first)
+        try session.select(candidate: candidate, nowMs: 6)
+        #expect(host.textView.text == "hc好")
+        try session.performIdleMaintenance(nowMs: 7)
+        #expect(host.textView.text == "hc好")
+        try session.deactivate()
+    }
+}

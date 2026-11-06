@@ -30,6 +30,13 @@ struct IOSConfigurationTests {
         #expect(result.issue != nil)
     }
 
+    @Test(arguments: [IOSConfigurationStoreError.invalidJSON, .unsupportedSchema, .unsupportedScheme])
+    func storeFailureDoesNotClaimAnEffectiveInputScheme(_ error: IOSConfigurationStoreError) {
+        #expect(!error.localizedDescription.contains("暂用"))
+        #expect(!error.localizedDescription.contains("默认设置"))
+        #expect(!error.localizedDescription.contains("全拼"))
+    }
+
     @Test func missingConfigurationUsesLocalDefaultsWithoutCreatingFiles() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = AppGroupStore(sharedDirectoryURL: directory)

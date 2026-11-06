@@ -57,9 +57,9 @@ public enum IOSConfigurationStoreError: Error, Equatable, Sendable, LocalizedErr
     public var errorDescription: String? {
         switch self {
         case .sharedContainerUnavailable: "共享设置不可用；键盘仍可离线使用全拼和小鹤双拼。"
-        case .unsupportedSchema: "设置版本不受支持，未覆盖原文件；暂用本地默认设置。"
-        case .unsupportedScheme: "输入方案无法识别，未覆盖原文件；暂用全拼。"
-        case .invalidJSON: "设置文件损坏，未覆盖原文件；暂用本地默认设置。"
+        case .unsupportedSchema: "设置版本不受支持，未覆盖原文件。"
+        case .unsupportedScheme: "输入方案无法识别，未覆盖原文件。"
+        case .invalidJSON: "设置文件损坏，未覆盖原文件。"
         case .readFailed: "无法读取设置；键盘仍可离线使用。"
         case .writeFailed: "设置未能保存；未确认与键盘共享。"
         }

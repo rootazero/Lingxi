@@ -57,6 +57,29 @@ struct SettingsTests {
         #expect(model.diagnostic.contains("离线"))
     }
 
+    @Test(arguments: ["corrupt", "{\"schemaVersion\":99,\"scheme\":\"xiaohe\"}",
+                      "{\"schemaVersion\":1,\"scheme\":\"unknown\"}"])
+    func failedSaveRetainsLoadedXiaoheWithoutClaimingDefaultOrQuanpin(_ replacement: String) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration(scheme: .xiaohe))
+        let controller = SettingsViewController(model: SettingsModel(store: store))
+        controller.loadViewIfNeeded()
+        let url = directory.appendingPathComponent("config.json")
+        try Data(replacement.utf8).write(to: url)
+        controller.schemeControl.selectedSegmentIndex = 0
+        controller.schemeControl.sendActions(for: .valueChanged)
+        #expect(controller.schemeControl.selectedSegmentIndex == 1)
+        let diagnostic = try #require(controller.statusLabel.text)
+        #expect(!diagnostic.contains("暂用"))
+        #expect(!diagnostic.contains("默认设置"))
+        #expect(!diagnostic.contains("全拼"))
+        #expect(try String(contentsOf: url, encoding: .utf8) == replacement)
+    }
+
     @Test func unsupportedConfigStaysUntouchedAfterActualControlAction() throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)

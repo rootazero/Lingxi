@@ -2,9 +2,11 @@
 
 日期：2026-11-07。记录已批准 [iOS plan](../superpowers/plans/2026-11-06-ios-l1-keyboard-implementation.md) Task8 的验证 worker 交接，不是产品完成、发布或合并批准。设计仍以 [iOS spec](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md) 为准；裁决及代价见 [实施裁决](../decisions/2026-11-07-ios-l1-implementation-rulings.md)。
 
-**状态：验证 worker DONE_WITH_CONCERNS；最终独立全分支审查已完成，Task8 Spec Issues found / quality Needs fixes，whole-branch NOT READY。7 项 Important 已进入 final-fix 裁决与派工准备，尚未修复或限定复核。严格原生视觉 V1–V6 OPEN；设备/运行时验收未完成。** 原生与生产画布差异、采集限制及安装准备见 [基线报告](2026-11-06-ios27-keyboard-baseline.md)。没有为让检查变绿而改动 spec、全局 policy 或 trust。
+**状态：验证 worker DONE_WITH_CONCERNS；最终独立全分支审查已完成，Task8 Spec Issues found / quality Needs fixes，whole-branch NOT READY。一次 final-fix 已交回 `76c8cfd084a71102f7fe35c27ca8ed33beeba709`，原 reviewer 的 scoped re-review 尚待完成；修复结论与 fresh 证据见 [final-fix 对账](2026-11-07-ios-l1-final-fix-verification.md)。严格原生视觉 V1–V6 仅部分修复、仍 OPEN；设备/运行时验收未完成。** 原生与生产画布差异、采集限制及安装准备见 [基线报告](2026-11-06-ios27-keyboard-baseline.md)。没有为让检查变绿而改动 spec、全局 policy 或 trust。
 
 ## 1. 固定源码身份与验证方式
+
+**阅读边界：§1–6 保存修复前 `b78ef117` / `276b6a85` 的历史证据。其“当前源码”“未变”等判断只针对当时 identity，不延伸到 final-fix 后已变文件。当前修复源码/覆盖率/警告与残余验收另见 [final-fix 对账](2026-11-07-ios-l1-final-fix-verification.md)。**
 
 | 项目 | 身份 |
 |---|---|
@@ -147,4 +149,4 @@ worker一次过大读取的外部capture被workspace boundary拒绝，未读取�
 
 reviewer 的 5 个 Declined to judge 项目已逐项裁决：partial-prefix 用键盘内 panel echo、保留原 marked 合约；重叠单次大写按成功接受顺序消耗；跨 focus 旧文字触点按 epoch 拒绝并做 transition 回归；相同/未知有界上下文继续保留局限，不声称任意宿主编辑均被检测；额外 Return 类型与 number/email 继续 unsupported，不借本轮扩范围。完整理由/代价见 [裁决 33–41](../decisions/2026-11-07-ios-l1-implementation-rulings.md)，实施前行为契约见 [spec §7.9](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md#79-最终审查后的宿主行为澄清)。
 
-controller 只做有限 owning-seam 核实，不重复 whole-branch review。下一步为一次完整 final-fix worker，再由原 reviewer 做 scoped re-review；未变绿色广泛套件按源码身份复用，变更接缝必须重测。原生/设备阻塞项、historical guard UNVERIFIED 与 central NOT_READY 不因局部代码修复关闭。
+controller 只做有限 owning-seam 核实，不重复 whole-branch review。一次完整 final-fix worker 已交回代码，fresh SwiftPM/Xcode/视觉证据与全部 F1–F7/D1–D5 交接见 [final-fix 对账](2026-11-07-ios-l1-final-fix-verification.md)；下一步为原 reviewer 的一次 scoped re-review。未变绿色广泛套件按源码身份复用，变更接缝用本轮 fresh 证据。原生/设备阻塞项、historical guard UNVERIFIED 与 central NOT_READY 不因局部代码修复关闭。

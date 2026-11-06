@@ -311,6 +311,13 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
                                        displayRevision: UInt64,
                                        geometryRevision: UInt64,
                                        stableID: UInt64) throws -> FrameSnapshot {
+        try selectDisplayCandidate(stamp: stamp, displayRevision: displayRevision,
+                                    geometryRevision: geometryRevision, stableID: stableID, selectionIntent: .passive)
+    }
+
+    public func selectDisplayCandidate(stamp: AIRequestStamp, displayRevision: UInt64,
+                                       geometryRevision: UInt64, stableID: UInt64,
+                                       selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
         let record = SelectionRecordV2(
             displayRevision: displayRevision,
@@ -325,6 +332,6 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
             payload: payload
         )
         let now = clock()
-        return try host.withBackendTransaction { try $0.aiSelectDisplayCandidate(event, nowMs: now) }
+        return try host.withBackendTransaction { try $0.aiSelectDisplayCandidate(event, nowMs: now, selectionIntent: selectionIntent) }
     }
 }

@@ -324,7 +324,7 @@ final class CloudL2HostHarness {
     var coordinator: TrackBCoordinator { stack.coordinator }
     var gate: CloudGatekeeper { stack.gate }
 
-    init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
+    init(test: XCTestCase? = nil, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
          seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil) throws {
@@ -338,7 +338,7 @@ final class CloudL2HostHarness {
         if let personalExpressions {
             try personalExpressions.write(to: learn.appendingPathComponent("expressions-v1.tsv"), atomically: true, encoding: .utf8)
         }
-        test.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
+        test?.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
         let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
                                 learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
         host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,

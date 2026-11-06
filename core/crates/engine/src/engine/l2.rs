@@ -522,6 +522,15 @@ impl Engine {
         token_id: u64,
         learn: bool,
     ) -> Result<Frame, L2TokenError> {
+        self.select_l2_candidate_with_intent(token_id, learn, crate::SelectionIntent::Passive)
+    }
+
+    pub fn select_l2_candidate_with_intent(
+        &mut self,
+        token_id: u64,
+        learn: bool,
+        intent: crate::SelectionIntent,
+    ) -> Result<Frame, L2TokenError> {
         // 1. published token + 完整 stamp。注册表按 batch 整体替换，因此旧 token 只会
         //    在这里返回 Unknown，绝不会命中新 stamp 的条目。
         let entry = self
@@ -550,17 +559,29 @@ impl Engine {
         self.advance_revision();
         let commit = self.composition.committed_text() + &candidate.text;
         let mut segments = self.composition.committed_segments();
-        segments.push(CommittedSegment {
+        let selected = CommittedSegment {
             text: candidate.text.clone(),
             syllables,
             source: SegmentSource::L2Candidate,
             selected: true,
-        });
+        };
+        let normalized_only = !matches!(
+            candidate.proof_kind,
+            ProofKind::Exact | ProofKind::DeterministicNormalized
+        );
+        let active = self.prepare_active_selection(
+            intent,
+            std::slice::from_ref(&selected),
+            self.keys().len(),
+            normalized_only,
+        );
+        segments.push(selected);
         self.pending_usage = Some(crate::engine::learning::usage_delta(
             &segments,
             statistics::EnglishCommitKind::Candidate,
         ));
-        let confirmed_expression = self.finish_commit_gated(segments, last, learn && self.learning);
+        let confirmed_expression =
+            self.finish_commit_gated(segments, last, learn && self.learning, active);
         // token 消费一次性：提交成功后整批注册表失效（重复选择即 Unknown）。
         self.ai_commits.entries.clear();
         let mut frame = self.frame();

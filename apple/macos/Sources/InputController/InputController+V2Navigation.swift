@@ -67,6 +67,9 @@ extension InputController {
                 coordinator?.navigateV2(start: plan.start, highlight: plan.highlight, stableID: stableID, kind: .keyboard) == true
             }
             if success {
+                if case .reconcile = intent {} else {
+                    hostContext.sync { selectionIntentTracker.navigated() }
+                }
                 CandidatePanelDebugTrace.write("[navigate.success] intent=\(String(describing: intent)) planStart=\(plan.start) highlight=\(plan.highlight) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
                 moved?(plan.highlight != visible.highlight)
             } else {

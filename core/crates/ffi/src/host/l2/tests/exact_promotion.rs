@@ -88,7 +88,9 @@ fn complete_exact_oov_promotes_and_commits_in_quanpin_and_xiaohe() {
         let inner = host.inner();
         let target = inner.selection_target(0).unwrap();
         assert!(target.is_token_slot());
-        let frame = inner.commit_target(target).unwrap();
+        let frame = inner
+            .commit_target_with_intent(target, engine::SelectionIntent::Passive)
+            .unwrap();
         let commit = unsafe {
             core::slice::from_raw_parts((*frame).commit.ptr, (*frame).commit.len as usize)
         };
@@ -142,7 +144,9 @@ fn complete_exact_promotion_preserves_the_completion_supplement() {
     );
     let token = inner.l2_overlay.as_ref().unwrap().token_ids[0];
     let generation = inner.generation;
-    let frame = inner.select_l2_candidate(token, generation).unwrap();
+    let frame = inner
+        .select_l2_candidate_with_intent(token, generation, engine::SelectionIntent::Passive)
+        .unwrap();
     let commit =
         unsafe { core::slice::from_raw_parts((*frame).commit.ptr, (*frame).commit.len as usize) };
     assert_eq!(std::str::from_utf8(commit).unwrap(), format!("{TARGET}啊"));

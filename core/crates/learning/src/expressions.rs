@@ -59,6 +59,13 @@ impl Expressions {
         self.rows().any(|r| r.uses != 0 || r.last_tick != 0)
     }
 
+    pub fn find(&self, syllables: &[u16], text: &str) -> Option<PersonalExpression> {
+        let slot = self
+            .identities
+            .get(&(syllables.to_vec(), text.to_string()))?;
+        self.slots.get(*slot as usize)?.clone()
+    }
+
     pub fn query(&self, syllables: &[u16]) -> Vec<PersonalExpression> {
         self.buckets
             .get(syllables)

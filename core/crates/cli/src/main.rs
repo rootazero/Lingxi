@@ -26,6 +26,9 @@ enum Command {
         /// 词库：.tsv 解析进内存，其他扩展名按 .lx 映射
         #[arg(long, default_value = "assets/sample/sample.tsv")]
         dict: PathBuf,
+        /// 可选扩展词库 .lx，与基础词库一起参与候选查询
+        #[arg(long)]
+        domain: Option<PathBuf>,
         /// quanpin 或 xiaohe
         #[arg(long, default_value = "quanpin")]
         scheme: String,
@@ -53,11 +56,20 @@ fn main() -> ExitCode {
         Command::Query {
             keys,
             dict,
+            domain,
             scheme,
             limit,
             tunes,
             explain,
-        } => commands::query::run(&keys, &dict, &scheme, limit, &tunes, explain),
+        } => commands::query::run(
+            &keys,
+            &dict,
+            domain.as_deref(),
+            &scheme,
+            limit,
+            &tunes,
+            explain,
+        ),
         Command::Eval(options) => commands::eval::run(&options),
         Command::SynthLearning(options) => commands::synth::run(&options),
         Command::BenchLearning(options) => commands::bench_learning::run(&options),

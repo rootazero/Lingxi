@@ -64,6 +64,7 @@ fn ranked(word_id: u32, key_span: usize, exact: bool, complete: bool) -> Ranked 
         word_id,
         key_span,
         syllables: 2,
+        added_syllables: 0,
         exact,
         complete,
         score: 0.0,
@@ -116,9 +117,9 @@ fn full_exact_words_can_outrank_segmented_sentences() {
             keys.len(),
             true,
         );
-        segmented.score = 10.0;
+        segmented.score = -1.0;
         let mut word_entry = ranked(id(word), keys.len(), true, true);
-        word_entry.score = -10.0;
+        word_entry.score = -0.5;
         let out = assemble(&[segmented], &[word_entry], &lexicon);
         assert_eq!(texts(&out, &lexicon)[0], word, "{keys}");
         assert_eq!(out[0].text, TextRef::Static { word_id: id(word) });
@@ -259,7 +260,7 @@ fn evidence_limits_apply_after_sources_compete_and_preserve_exact_sentence_kind(
 }
 
 #[test]
-fn domain_full_span_word_cannot_displace_primary_exact_sentence() {
+fn domain_full_span_word_competes_by_score_not_source_tier() {
     let base = user_dictionary(&[("是", "shi"), ("一", "yi")]);
     let domain = user_dictionary(&[("是以", "shi yi")]);
     let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
@@ -280,12 +281,12 @@ fn domain_full_span_word_cannot_displace_primary_exact_sentence() {
         &lexicon,
         2,
     );
-    assert_eq!(result[0].stable.text, "是一");
-    assert_eq!(result[1].stable.text, "是以");
-    assert_eq!(result[1].source.tier, SourceTier::Domain);
+    assert_eq!(result[0].stable.text, "是以");
+    assert_eq!(result[1].stable.text, "是一");
+    assert_eq!(result[0].source.tier, SourceTier::Domain);
     let index = english("shiyi", "ShiYi");
     let result = unified(&[exact], &[weak], &lexicon, Some(&index), b"shiyi", 8);
-    assert_eq!(texts(&result, &lexicon), ["是一", "是以", "shiyi"]);
+    assert_eq!(texts(&result, &lexicon), ["是以", "shiyi", "是一"]);
 }
 
 #[test]
@@ -303,9 +304,21 @@ fn source_merge_keeps_distinct_ownership_for_global_deduplication() {
         &lexicon,
     );
     let result = assemble_evidence_with_resources("shiyi", &[], &merged, &lexicon, merged.len());
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0].stable.word_id, Some(learned));
-    assert_eq!(result[0].source.tier, SourceTier::User);
+    assert_eq!(
+        result.len(),
+        2,
+        "all owner facts survive until preference/score merge"
+    );
+    let final_entries = crate::candidates::evidence::sort_and_dedupe(result.clone());
+    let reverse_entries =
+        crate::candidates::evidence::sort_and_dedupe(result.into_iter().rev().collect());
+    assert_eq!(
+        final_entries, reverse_entries,
+        "enumeration order cannot choose the owner"
+    );
+    assert_eq!(final_entries.len(), 1);
+    assert_eq!(final_entries[0].stable.word_id, Some(primary));
+    assert_eq!(final_entries[0].source.tier, SourceTier::Primary);
 }
 
 #[test]

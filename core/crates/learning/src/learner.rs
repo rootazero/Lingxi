@@ -11,7 +11,7 @@ use crate::tsv::Rows;
 use crate::tsv::read::{LoadReport, load_into};
 use crate::tsv::write::{render, write_all, write_atomic};
 use crate::tsv::{
-    COUNTS_FILE, EXPRESSIONS_FILE, NGRAM_FILE, STATISTICS_CLEAR_FILE, header,
+    COUNTS_FILE, EXPRESSIONS_FILE, NGRAM_FILE, PREFERENCES_FILE, STATISTICS_CLEAR_FILE, header,
     statistics_clear_marker,
 };
 
@@ -28,7 +28,7 @@ pub struct FileLearner {
 }
 
 impl FileLearner {
-    /// 加载入口：读 `dir` 下四个 TSV（不存在即空表）；坏行、坏文件、超容量都只记进 `load_report`。
+    /// 加载入口：读 `dir` 下五个 TSV（不存在即空表）；坏行、坏文件、超容量都只记进 `load_report`。
     /// `persist_every_commits` 夹到 ≥ 1：为 0 时打开即提示落盘、每次上屏都提示，没有意义。
     pub fn open(dir: &Path, config: LearnerConfig) -> FileLearner {
         let config = LearnerConfig {
@@ -103,9 +103,7 @@ impl FileLearner {
     pub fn clear_statistics(&mut self) -> Result<bool, LearnError> {
         self.since_persist = 0;
         self.refuse_when_load_blocked()?;
-        let sizes = self.tables.sizes();
-        let had_statistics =
-            sizes.counts != 0 || sizes.ngrams != 0 || self.tables.has_expression_statistics();
+        let had_statistics = self.tables.has_statistics();
         if !had_statistics && !self.clear_pending {
             return Ok(false);
         }
@@ -124,6 +122,7 @@ impl FileLearner {
             EXPRESSIONS_FILE,
             &render(&self.tables.to_rows()).expressions,
         )?;
+        write_atomic(&self.dir, PREFERENCES_FILE, &empty)?;
         remove_clear_marker(&self.dir)?;
         self.clear_pending = false;
         Ok(had_statistics)
@@ -146,6 +145,14 @@ impl FileLearner {
 }
 
 impl Learner for FileLearner {
+    fn selection_preferences(&self, readings: &[Vec<u16>]) -> Vec<engine::SelectionPreference> {
+        self.tables.selection_preferences(readings)
+    }
+
+    fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
+        self.tables.on_active_selections(selections);
+    }
+
     fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
         self.tables.personal_expressions(syllables)
     }

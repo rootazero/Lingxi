@@ -187,6 +187,12 @@ impl LxHostInner {
         self.engine.set_l2_context_revision(next);
     }
 
+    /// Navigation freezes pending inference, not already published canonical choices.
+    pub(crate) fn freeze_pending_l2(&mut self) {
+        self.l2_input = None;
+        let _ = self.ai.runtime.cancel_l2();
+    }
+
     pub(crate) fn invalidate_l2(&mut self) {
         if let Some(view) = self.l2_overlay.take() {
             let _ = self
@@ -344,12 +350,17 @@ impl LxHostInner {
         Ok(self.promoted_l2.clone().unwrap_or_default())
     }
 
+    pub(super) fn promotion_conflicts_with_selection_preference(&self, target: &str) -> bool {
+        self.engine
+            .current_selection_preference()
+            .is_some_and(|preference| preference.target.text != target)
+    }
+
     /// Resolve the recorded decision against local state. Fail-closed: any refusal
     /// clears the promoted view; the overlay/dedup path is unaffected.
     fn resolve_l2_promotion(
         &mut self,
         current: &ai::l2_contract::L2RequestStamp,
-        snapshot: &CandidateSnapshot,
         candidates: &[format::ai_contract::ValidatedL2Candidate],
     ) -> ai::L2Resolution {
         let Some(pending_claim) = self.l2_claim.clone() else {
@@ -361,26 +372,22 @@ impl LxHostInner {
             self.l2_claim = None;
             return ai::L2Resolution::None;
         }
-        // Promotion 的 `l1_index` 是**完整 L1 基线**里的稳定下标（任意位置，不只是
-        // 首行）。基线取本次发布实际使用的快照；快照为空（测试直接驱动 Engine）
-        // 时回落到 Engine 候选，二者在生产中是同一序列。
-        let mut l1: Vec<String> = snapshot
-            .candidates()
+        // l1_index belongs to the complete native baseline, never the bounded AI window.
+        // l2_snapshot already materialized this cache before entering publication.
+        let baseline = self.cached_candidate_snapshot.as_deref().unwrap_or(&[]);
+        let l1: Vec<String> = baseline
             .iter()
-            .map(|c| c.text().to_owned())
+            .map(|c| self.engine.resolve(&c.text).to_owned())
             .collect();
-        let mut l1_key_spans: Vec<u16> = snapshot
-            .candidates()
-            .iter()
-            .map(CandidateItem::key_span)
-            .collect();
-        if l1.is_empty() {
-            let candidates = self.engine.candidates(0, usize::MAX);
-            l1 = candidates
-                .iter()
-                .map(|c| self.engine.resolve(&c.text).to_owned())
-                .collect();
-            l1_key_spans = candidates.iter().map(|c| c.key_span).collect();
+        let l1_key_spans: Vec<u16> = baseline.iter().map(|c| c.key_span).collect();
+        if self.promotion_conflicts_with_selection_preference(&pending_claim.claim.target)
+            || (l1.first() == Some(&pending_claim.claim.target)
+                && self.engine.current_selection_preference().is_some())
+        {
+            // A conflicting target is vetoed; an already leading habit needs no projection.
+            // Only L2.B is declined. The normal supplemental admission below remains intact.
+            self.l2_claim = None;
+            return ai::L2Resolution::None;
         }
         // The quote must come from the local source text, never from the model.
         let source_text = self.engine.last_commit().map(|w| w.text.clone());
@@ -497,11 +504,10 @@ impl LxHostInner {
             .cached_candidate_snapshot
             .as_ref()
             .ok_or(LxStatus::Internal)?;
-        if all.len() > ai::MAX_CANDIDATE_ITEMS {
-            return Err(LxStatus::StaleResult);
-        }
-        let mut items = Vec::with_capacity(all.len());
-        for (i, c) in all.iter().enumerate() {
+        // Observation is bounded; native paging/selection retains every cached candidate.
+        // The request's l1_revision binds the complete table, including unobserved tails.
+        let mut items = Vec::with_capacity(all.len().min(ai::MAX_CANDIDATE_ITEMS));
+        for (i, c) in all.iter().take(ai::MAX_CANDIDATE_ITEMS).enumerate() {
             let kind = Self::ai_candidate_kind(c.kind);
             items.push(CandidateItem::new(
                 CandidateId::new(i as u64 + 1),
@@ -759,6 +765,7 @@ impl LxHostInner {
         })?;
         let current = pending.input.request();
         let snapshot = self.l2_snapshot()?;
+        let baseline_count = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
         if pending.frame_generation != self.generation
             || self.window_start != 0
             || self.ai.candidate_revision() != Some(current.l1_revision)
@@ -910,11 +917,8 @@ impl LxHostInner {
         }) {
             self.l2_claim = None;
         }
-        let resolution = self.resolve_l2_promotion(
-            current,
-            &snapshot,
-            &validated.as_result().replacement_candidates,
-        );
+        let resolution =
+            self.resolve_l2_promotion(current, &validated.as_result().replacement_candidates);
         let promoted = match &resolution {
             ai::L2Resolution::Promote(grant) if grant.calibration.is_none() => {
                 Some(grant.target.as_str())
@@ -1046,6 +1050,7 @@ impl LxHostInner {
                         visible,
                         ids[..supplement_count].to_vec(),
                         pending.frame_generation,
+                        baseline_count,
                     )
                     .map_err(|_| PublicationError::Install)?;
                     staged = Some(
@@ -1102,6 +1107,7 @@ impl LxHostInner {
                 supplements.as_result().clone(),
                 Vec::new(),
                 pending.frame_generation,
+                baseline_count,
             )
             .map_err(|_| LxStatus::StaleResult)?;
             let staged = self
@@ -1125,10 +1131,11 @@ impl LxHostInner {
     /// 顺序固定：generation → 与 mixed_v2/已安装排序互斥 → overlay 持有 token →
     /// Engine 本地重证明并选择（消费 token）。**只有 Engine 成功之后**才于失效
     /// host 侧 registry/overlay 并发布新帧，禁止先 invalidate 导致 token 失效。
-    pub(crate) fn select_l2_candidate(
+    pub(crate) fn select_l2_candidate_with_intent(
         &mut self,
         token_id: u64,
         expected_generation: u64,
+        intent: engine::SelectionIntent,
     ) -> Result<*const LxFrame, LxStatus> {
         if expected_generation != self.generation {
             return Err(LxStatus::StaleResult);
@@ -1141,21 +1148,22 @@ impl LxHostInner {
         if view.frame_generation != self.generation || !view.token_ids.contains(&token_id) {
             return Err(LxStatus::StaleResult);
         }
-        self.commit_published_token(token_id)
+        self.commit_published_token_with_intent(token_id, intent)
     }
 
     /// 上屏一枚已注册并 published 的 L2 token（Engine 侧一次性消费，并按当前学习开关记录）。
     ///
     /// 调用者必须先完成自己的语义校验；本函数只负责「Engine 成功之后」的宿主收尾，
     /// 因此 Engine 失败时 host 侧 registry/overlay 保持不变（不会先 invalidate 再说）。
-    pub(crate) fn commit_published_token(
+    pub(crate) fn commit_published_token_with_intent(
         &mut self,
         token_id: u64,
+        intent: engine::SelectionIntent,
     ) -> Result<*const LxFrame, LxStatus> {
         let learn = self.engine.learning_enabled();
         let engine_frame = self
             .engine
-            .select_l2_candidate_with_learning(token_id, learn)
+            .select_l2_candidate_with_intent(token_id, learn, intent)
             .map_err(|_| LxStatus::StaleResult)?;
         // Engine 已消费 token；此后才失效 host 侧 registry/overlay 并推进 generation。
         self.invalidate_candidates();

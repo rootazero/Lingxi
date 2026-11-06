@@ -600,6 +600,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let privacyModeCheckbox = NSButton(checkboxWithTitle: "隐私模式（禁止所有云端 AI 与学习记录）", target: nil, action: nil)
     /// 暂停学习（不删除已有数据）。
     private let learningPausedCheckbox = NSButton(checkboxWithTitle: "暂停学习（不记录新词，不删除已有数据）", target: nil, action: nil)
+    private let selectionThresholdPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// 按应用禁用 AI / 学习 / 历史的 Bundle ID 文本列表（换行分割）。
     private let aiDisabledListTextView = NSTextView()
     private let learningDisabledListTextView = NSTextView()
@@ -661,7 +662,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 该操作的准确说明：只清统计与短期上下文，保留用户词条 / 词典与模型配置。
     /// 不得写成“抹除全部文本”；聊天记忆由「一键回复记忆管理」单独删除。
     static let learningStatisticsClearHelpText =
-        "只清除学习统计（词频 / 词对）与近期输入上下文；个人表达文本与读音、用户自建词条、词典和模型配置均保留。"
+        "清除学习统计（词频 / 词对）、主动票、稳定首选与近期输入上下文；个人表达文本与读音、用户自建词条、词典和模型配置均保留。"
         + "聊天记忆请在「一键回复记忆管理」中删除。"
     static let personalExpressionsClearHelpText =
         "清空个人表达与近期表达上下文；旧用户词库、其它学习统计、聊天记忆、词典和设置均保留。"
@@ -772,6 +773,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         learningPausedCheckbox.setAccessibilityIdentifier("Preferences.privacy.learningPaused")
         learningPausedCheckbox.target = self
         learningPausedCheckbox.action = #selector(learningPausedChanged(_:))
+        selectionThresholdPopup.addItems(withTitles: LingxiConfiguration.selectionThresholdOptions.map { "\($0) 次" })
+        selectionThresholdPopup.target = self
+        selectionThresholdPopup.action = #selector(selectionThresholdChanged(_:))
+        selectionThresholdPopup.setAccessibilityIdentifier("Preferences.learning.selectionThreshold")
+        selectionThresholdPopup.setAccessibilityLabel("主动选词调频次数")
         aiDisabledListTextView.setAccessibilityIdentifier("Preferences.privacy.aiDisabledBundleIDs")
         learningDisabledListTextView.setAccessibilityIdentifier("Preferences.privacy.learningDisabledBundleIDs")
         historyDisabledListTextView.setAccessibilityIdentifier("Preferences.privacy.historyDisabledBundleIDs")
@@ -943,6 +949,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             privacyExplanation,
             privacyModeCheckbox,
             learningPausedCheckbox,
+            Self.formRow(label: "主动选词调频次数", field: selectionThresholdPopup),
+            PreferencesRowFactory.hint("主动选中达到次数后设为首选，直接空格接受默认首选不计"),
             PreferencesRowFactory.hint(PreferencesLabels.bundleIDRowHint),
             aiDisabledRow,
             learningDisabledRow,
@@ -2015,6 +2023,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let fieldValues = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
         privacyModeCheckbox.state = fieldValues.privacyMode ? .on : .off
         learningPausedCheckbox.state = fieldValues.learningPaused ? .on : .off
+        selectionThresholdPopup.selectItem(at: fieldValues.selectionThreshold - 1)
         aiDisabledListTextView.string = fieldValues.aiDisabledBundleIDs.joined(separator: "\n")
         learningDisabledListTextView.string = fieldValues.learningDisabledBundleIDs.joined(separator: "\n")
         historyDisabledListTextView.string = fieldValues.historyDisabledBundleIDs.joined(separator: "\n")
@@ -2077,6 +2086,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func learningPausedChanged(_ sender: NSButton) {
         let paused = sender.state == .on
         persistPrivacyConfig { $0.learningPaused = paused }
+    }
+
+    @objc private func selectionThresholdChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard LingxiConfiguration.selectionThresholdOptions.indices.contains(index) else {
+            refreshPrivacyControls()
+            return
+        }
+        let value = LingxiConfiguration.selectionThresholdOptions[index]
+        do {
+            var stored = try configStore.load()
+            stored.selectionThreshold = value
+            try configStore.save(stored)
+        } catch {
+            refreshPrivacyControls()
+            privacyStatusLabel.textColor = .systemRed
+            privacyStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。调频次数未改变。"
+            return
+        }
+        refreshPrivacyControls()
+        do {
+            if let controller = activeController(), controller.bridge != nil {
+                try controller.applySelectionThreshold(UInt32(value))
+                privacyStatusLabel.stringValue = "主动选词调频次数已保存，下一轮输入生效。"
+            } else {
+                privacyStatusLabel.stringValue = "主动选词调频次数已保存，下次激活输入法时生效。"
+            }
+            privacyStatusLabel.textColor = .secondaryLabelColor
+        } catch {
+            privacyStatusLabel.textColor = .systemRed
+            privacyStatusLabel.stringValue = "已保存，但未应用到运行时：\(error.localizedDescription)。下次激活时重试。"
+        }
     }
 
     @objc private func savePrivacySettings(_ sender: NSButton) {

@@ -1,7 +1,9 @@
 //! `lingxi query`：把按键逐个喂给引擎，打印最后一帧；`--explain` 再打印分数拆解。
 use std::path::Path;
 
-use engine::{Base, Engine, EngineConfig, Explain, Frame, InputScheme, KeyEvent};
+#[cfg(test)]
+use engine::Base;
+use engine::{Engine, EngineConfig, Explain, Frame, InputScheme, KeyEvent};
 
 use super::CommandResult;
 use crate::tune;
@@ -9,6 +11,7 @@ use crate::tune;
 pub fn run(
     keys: &str,
     dict: &Path,
+    domain: Option<&Path>,
     scheme: &str,
     limit: usize,
     tunes: &[String],
@@ -17,7 +20,7 @@ pub fn run(
     let scheme = InputScheme::by_name(scheme)
         .ok_or_else(|| format!("unknown scheme `{scheme}`; use quanpin or xiaohe"))?;
     let config = tune::apply(EngineConfig::new(scheme), tunes)?;
-    let base = Base::open(dict)?;
+    let base = super::base::open(dict, domain)?;
     let mut engine = Engine::new(base, config);
     let mut frame = Frame::default();
     for &key in keys.as_bytes() {

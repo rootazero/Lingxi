@@ -40,16 +40,19 @@ pub fn assemble_with_resources(
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
-    assemble_with_resources_evidence(
-        sentences,
-        ranked,
-        lexicon,
-        english,
-        emoji,
-        raw_keys,
-        english_candidates_enabled,
-        emoji_candidates_enabled,
-        CandidatePolicy::Normal,
+    crate::candidates::evidence::sort_and_place_resources(
+        assemble_with_resources_evidence(
+            sentences,
+            ranked,
+            lexicon,
+            english,
+            emoji,
+            raw_keys,
+            english_candidates_enabled,
+            emoji_candidates_enabled,
+            CandidatePolicy::Normal,
+        ),
+        crate::candidates::evidence::ResourcePolicy::Normal,
     )
     .into_iter()
     .map(|entry| entry.candidate)
@@ -66,16 +69,19 @@ pub fn assemble_shuangpin_fallback_with_resources(
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
-    assemble_with_resources_evidence(
-        &[],
-        ranked,
-        lexicon,
-        english,
-        emoji,
-        raw_keys,
-        english_candidates_enabled,
-        emoji_candidates_enabled,
-        CandidatePolicy::ShuangpinFallback,
+    crate::candidates::evidence::sort_and_place_resources(
+        assemble_with_resources_evidence(
+            &[],
+            ranked,
+            lexicon,
+            english,
+            emoji,
+            raw_keys,
+            english_candidates_enabled,
+            emoji_candidates_enabled,
+            CandidatePolicy::ShuangpinFallback,
+        ),
+        crate::candidates::evidence::ResourcePolicy::ShuangpinFallback,
     )
     .into_iter()
     .map(|entry| entry.candidate)
@@ -366,7 +372,8 @@ fn collect_evidence(
             ranked_source(ranked, lexicon, full_span, sentence_budget + generation)
         },
     ));
-    let mut entries = sort_and_dedupe(entries);
+    // Keep alternate readings and ownership evidence until Engine attaches active preferences.
+    entries.sort_by(crate::candidates::evidence::compare_evidence);
     entries.truncate(limit);
     entries
 }
@@ -379,24 +386,28 @@ fn ranked_source(
 ) -> Option<CandidateEvidence> {
     let text = lexicon.text(r.word_id)?;
     let kind = ranked_kind(r);
-    Some(CandidateEvidence::new(
-        Candidate {
-            text: TextRef::Static { word_id: r.word_id },
-            key_span: span(r.key_span),
-            kind,
-        },
-        CoverageEvidence::new(
-            span(r.key_span),
-            r.key_span == full_span,
-            r.exact,
-            !r.complete,
-            r.key_span < full_span,
-            r.complete,
-        ),
-        SourceEvidence::new(kind, word_tier(r.word_id), r.exact && is_user(r.word_id)),
-        ScoreEvidence::new(r.score, 0.0, 0.0, 0),
-        StableEvidence::new(Some(r.word_id), text, generation),
-    ))
+    Some(
+        CandidateEvidence::new(
+            Candidate {
+                text: TextRef::Static { word_id: r.word_id },
+                key_span: span(r.key_span),
+                kind,
+            },
+            CoverageEvidence::new(
+                span(r.key_span),
+                r.key_span == full_span,
+                r.exact,
+                !r.complete,
+                r.key_span < full_span,
+                r.complete,
+            )
+            .with_added_syllables(r.added_syllables),
+            SourceEvidence::new(kind, word_tier(r.word_id), r.exact && is_user(r.word_id)),
+            ScoreEvidence::new(r.score, 0.0, 0.0, 0),
+            StableEvidence::new(Some(r.word_id), text, generation),
+        )
+        .with_reading(lexicon.key_of(r.word_id).unwrap_or_default()),
+    )
 }
 
 fn word_tier(id: u32) -> SourceTier {
@@ -420,13 +431,13 @@ pub fn assemble(
         .chain(ranked.iter().map(|r| r.key_span))
         .max()
         .unwrap_or(0);
-    collect_evidence(
+    sort_and_dedupe(collect_evidence(
         sentences,
         ranked,
         lexicon,
         full_span,
         sentences.len().saturating_add(ranked.len()),
-    )
+    ))
     .into_iter()
     .map(|entry| entry.candidate)
     .collect()
@@ -488,6 +499,7 @@ mod tests {
                 word_id: index as u32 % base.dict.len() as u32,
                 key_span,
                 syllables: 1,
+                added_syllables: 0,
                 exact: true,
                 complete: true,
                 score: -(index as f32),
@@ -676,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn same_text_user_word_wins_duplicate_evidence() {
+    fn same_text_user_owner_retains_the_stronger_sentence_score() {
         let base = sample_base_with_lm();
         let learner = FakeLearner {
             user: Some(user_dictionary(&[("豪的", "hao de")])),
@@ -698,7 +710,10 @@ mod tests {
             .iter()
             .position(|s| s.text == "豪的")
             .expect("text remains among the selected paths");
-        assert!(sentences[position].single_word.is_some_and(is_user));
+        assert!(
+            sentences[position].single_word.is_none(),
+            "the stronger composed path remains a sentence"
+        );
         let original_bounds = sentences[position].bounds.clone();
         let mut pool = rank(&scorer, &config, keys, Context::Start);
         pool.extend(completions(&lattice, &scorer, &config));

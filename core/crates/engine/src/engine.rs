@@ -6,6 +6,7 @@ mod learning;
 mod parse_proof;
 mod personal_expressions;
 mod preview;
+mod selection;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ pub struct Engine {
     learner: Option<Box<dyn Learner>>,
     /// 学习开关（默认开）：关时不调 `on_commit`，用户词与个人分照常参与打分。
     learning: bool,
+    selection_threshold: crate::SelectionThreshold,
     /// 调过 `on_commit` 且此后没有成功的 `persist`（spec §8.3「脏标记归引擎」）。
     dirty: bool,
     /// `reset()` 时 `dirty` 为真：提示宿主落盘；任一次 `persist` 调用后清零。
@@ -119,6 +121,7 @@ impl Engine {
             last_commit: None,
             learner: None,
             learning: true,
+            selection_threshold: Default::default(),
             dirty: false,
             reset_pending: false,
             user_epoch: 0,
@@ -370,6 +373,14 @@ impl Engine {
     /// `Learner::on_commit` 路径，学习的是规范词与规范读音。`key_span` 消费**原始**剩余
     /// 错键串长，与 prepare 时用户看到的组合一致。
     pub fn select_correction(&mut self, token: CorrectionToken) -> Frame {
+        self.select_correction_with_intent(token, crate::SelectionIntent::Passive)
+    }
+
+    pub fn select_correction_with_intent(
+        &mut self,
+        token: CorrectionToken,
+        intent: crate::SelectionIntent,
+    ) -> Frame {
         let Some(index) = self
             .corrections
             .iter()
@@ -392,7 +403,7 @@ impl Engine {
             key_span: prepared.key_span(),
             kind: kind_of(&self.lexicon(), word_id),
         };
-        let commit = self.select_candidate(candidate, &[]);
+        let commit = self.select_candidate(candidate, &[], intent);
         let mut frame = self.frame();
         frame.commit = commit;
         frame.confirmed_expression = self.pending_confirmed_expression.take();
@@ -444,6 +455,33 @@ impl Engine {
     }
 
     pub fn handle(&mut self, event: KeyEvent) -> Frame {
+        self.handle_with_selection_intent(event, crate::SelectionIntent::Passive)
+    }
+
+    pub fn handle_with_selection_intent(
+        &mut self,
+        event: KeyEvent,
+        intent: crate::SelectionIntent,
+    ) -> Frame {
+        self.handle_with_candidate_limit(event, intent, self.config.max_candidates)
+    }
+
+    /// Complete candidates from this same key transaction, for a host that owns paging.
+    /// The ordinary handle/frame methods retain their configured first-page limit.
+    pub fn handle_with_all_candidates(
+        &mut self,
+        event: KeyEvent,
+        intent: crate::SelectionIntent,
+    ) -> Frame {
+        self.handle_with_candidate_limit(event, intent, usize::MAX)
+    }
+
+    fn handle_with_candidate_limit(
+        &mut self,
+        event: KeyEvent,
+        intent: crate::SelectionIntent,
+        limit: usize,
+    ) -> Frame {
         if self.expression_memory.pending.is_some()
             || matches!(
                 event,
@@ -470,11 +508,11 @@ impl Engine {
                 self.settle();
                 None
             }
-            KeyEvent::Space => self.select(0),
-            KeyEvent::Select(index) => self.select(index),
+            KeyEvent::Space => self.select(0, intent),
+            KeyEvent::Select(index) => self.select(index, intent),
             KeyEvent::Enter => self.enter(),
         };
-        let mut frame = self.frame();
+        let mut frame = self.frame_with_candidate_limit(limit);
         frame.commit = commit;
         frame.confirmed_expression = self.pending_confirmed_expression.take();
         frame.usage = self.pending_usage.take();
@@ -504,6 +542,10 @@ impl Engine {
     }
 
     pub fn frame(&self) -> Frame {
+        self.frame_with_candidate_limit(self.config.max_candidates)
+    }
+
+    fn frame_with_candidate_limit(&self, limit: usize) -> Frame {
         let (sentences, candidates) = self.candidate_list();
         // Sorting/filtering can move English or a word ahead of the original best sentence.
         let sentence = candidates
@@ -529,13 +571,10 @@ impl Engine {
                 .as_deref()
                 .unwrap_or_else(|| sentence.map_or(&[], |s| s.bounds.as_slice())),
         );
-        let has_more = candidates.len() > self.config.max_candidates;
+        let has_more = candidates.len() > limit;
         Frame {
             preedit,
-            candidates: candidates
-                .into_iter()
-                .take(self.config.max_candidates)
-                .collect(),
+            candidates: candidates.into_iter().take(limit).collect(),
             commit: None,
             confirmed_expression: None,
             usage: None,
@@ -605,15 +644,24 @@ impl Engine {
         )
     }
 
-    fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+    fn candidate_evidence(
+        &self,
+    ) -> (
+        Vec<Sentence>,
+        Vec<crate::candidates::evidence::CandidateEvidence>,
+    ) {
         let scorer = self.scorer();
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
         let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
         // R2：前缀词与补全合池，按统一归并键一次排序
         let mut pool = rank(&scorer, &self.config, keys, self.context());
-        pool.extend(completions(&self.lattice, &scorer, &self.config));
-        let pool = merge(pool, &lexicon);
+        let additions = completions(&self.lattice, &scorer, &self.config);
+        // rank already sorts and deduplicates its evidence. Only a nonempty union needs merging.
+        if !additions.is_empty() {
+            pool.extend(additions);
+            pool = merge(pool, &lexicon);
+        }
         let candidates = assemble_with_resources_evidence(
             &sentences,
             &pool,
@@ -626,10 +674,19 @@ impl Engine {
             CandidatePolicy::Normal,
         );
         let candidates = self.personal_candidates(candidates, &pool, &sentences);
-        let candidates = sort_and_place_resources(candidates, ResourcePolicy::Normal)
-            .into_iter()
-            .map(|entry| entry.candidate)
-            .collect::<Vec<_>>();
+        let candidates = self.apply_selection_evidence(candidates);
+        (
+            sentences,
+            sort_and_place_resources(candidates, ResourcePolicy::Normal),
+        )
+    }
+
+    fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+        let (sentences, evidence) = self.candidate_evidence();
+        let candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
+        let scorer = self.scorer();
+        let lexicon = scorer.lexicon();
+        let keys = &self.composition.keys;
         if !candidates.iter().any(|candidate| {
             matches!(
                 candidate.kind,
@@ -708,6 +765,9 @@ impl Engine {
             .push_validated_key(key, self.config.max_keys)
             == Push::Pushed
         {
+            if self.composition.selection_threshold.is_none() {
+                self.composition.selection_threshold = Some(self.selection_threshold);
+            }
             self.advance_revision();
             let scorer = engine_scorer(&self.base, &self.learner, &self.config);
             self.lattice
@@ -758,26 +818,35 @@ impl Engine {
             self.advance_revision();
             self.relattice();
         }
+        if self.composition.is_empty() {
+            self.composition.selection_threshold = None;
+        }
     }
 
     /// 越界回显；全覆盖候选上屏（补全按「覆盖全部剩余键」处理，spec §7.4）；部分候选追加成段并以
     /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
-    fn select(&mut self, index: u32) -> Option<String> {
+    fn select(&mut self, index: u32, intent: crate::SelectionIntent) -> Option<String> {
         let (sentences, candidates) = self.candidate_list();
         let at = checked_index(index, candidates.len())?;
         let candidate = candidates.into_iter().nth(at)?;
-        self.select_candidate(candidate, &sentences)
+        self.select_candidate(candidate, &sentences, intent)
     }
 
     /// 取中选候选后的提交分支（全覆盖上屏 / 部分候选成段重放）；不另建排序路径。
-    fn select_candidate(&mut self, candidate: Candidate, sentences: &[Sentence]) -> Option<String> {
+    fn select_candidate(
+        &mut self,
+        candidate: Candidate,
+        sentences: &[Sentence],
+        intent: crate::SelectionIntent,
+    ) -> Option<String> {
         if let CandidateKind::PersonalExpression { token_id } = candidate.kind {
-            return self.select_personal_expression(token_id);
+            return self.select_personal_expression(token_id, intent);
         }
-        self.advance_revision();
         let text = self.resolve(&candidate.text).to_string();
         let (segments, last) = candidate_segments(&candidate, sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
+        let active = self.prepare_active_selection(intent, &segments, span, false);
+        self.advance_revision();
         if span < self.composition.keys.len() {
             let last_word = last.map(|w| w.id);
             // 部分候选只会是前缀词（`Static`），展开恰为一段；兜底不可达，复用 commit.rs 的
@@ -791,14 +860,15 @@ impl Engine {
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| raw_segment(&text));
-            self.composition.commit_partial(segment, last_word, span);
+            self.composition
+                .commit_partial(segment, last_word, span, active);
             self.relattice();
             return None;
         }
         let commit = self.composition.committed_text() + &text;
         let mut all = self.composition.committed_segments();
         all.extend(segments);
-        self.finish_commit(all, last);
+        self.finish_commit(all, last, active);
         Some(commit)
     }
 
@@ -1250,7 +1320,7 @@ mod tests {
                 key_span: 0,
                 kind: CandidateKind::Word,
             };
-            engine.select_candidate(candidate, &[])
+            engine.select_candidate(candidate, &[], crate::SelectionIntent::Passive)
         });
         assert!(lookups <= 1, "index lookup 恰一次");
         let mut frame = engine.frame();

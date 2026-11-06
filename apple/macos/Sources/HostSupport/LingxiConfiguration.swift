@@ -79,6 +79,10 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// 偏好设置弹窗使用的稳定有序值，避免把 page size 当作数组下标。
     public static let pageSizeOptions = [5, 6, 7, 8]
 
+    public static let defaultSelectionThreshold = 2
+    public static let selectionThresholdOptions = [1, 2, 3, 4]
+    public var selectionThreshold: Int = Self.defaultSelectionThreshold
+
     // MARK: - 模糊音（11 条，位序见 `FuzzyRule`）
     // 全部默认关闭：旧配置升级后行为不变。JSON 键是扁平的 `fuzzy_z_zh` 等，
     // 不是嵌套对象（与 Rust `EngineConfig` 的 TUNABLES 名逐字一致）。
@@ -153,7 +157,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled
         case english_candidates_enabled, emoji_candidates_enabled
-        case page_size
+        case page_size, selection_threshold
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
         case cloudEndpoint, cloudModel, cloudApiKey, l2Consent
@@ -189,6 +193,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         // L2 补充候选没有 9 / 0 数字键槽位。
         let rawPageSize = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize
         pageSize = Self.normalizedPageSize(rawPageSize)
+        let rawSelectionThreshold = (try? c.decode(Int.self, forKey: .selection_threshold)) ?? Self.defaultSelectionThreshold
+        selectionThreshold = Self.selectionThresholdOptions.contains(rawSelectionThreshold)
+            ? rawSelectionThreshold : Self.defaultSelectionThreshold
         fuzzyZZH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_z_zh) ?? false
         fuzzyCCH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_c_ch) ?? false
         fuzzySSH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_s_sh) ?? false
@@ -272,6 +279,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(englishCandidatesEnabled, forKey: .english_candidates_enabled)
         try c.encode(emojiCandidatesEnabled, forKey: .emoji_candidates_enabled)
         try c.encode(Self.normalizedPageSize(pageSize), forKey: .page_size)
+        try c.encode(selectionThreshold, forKey: .selection_threshold)
         try c.encode(fuzzyZZH, forKey: .fuzzy_z_zh)
         try c.encode(fuzzyCCH, forKey: .fuzzy_c_ch)
         try c.encode(fuzzySSH, forKey: .fuzzy_s_sh)

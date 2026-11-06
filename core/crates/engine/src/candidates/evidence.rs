@@ -5,6 +5,8 @@ use dict::WordId;
 
 use crate::types::{Candidate, CandidateKind};
 
+mod sort;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoverageState {
     Invalid,
@@ -35,6 +37,7 @@ pub(crate) struct CoverageEvidence {
     /// have been typed with another split of the same keys; it must not outrank the standard
     /// reading of the very same keys.
     pub(crate) standard_reading: bool,
+    pub(crate) added_syllables: usize,
 }
 
 impl CoverageEvidence {
@@ -54,7 +57,13 @@ impl CoverageEvidence {
             partial,
             complete,
             standard_reading: true,
+            added_syllables: 0,
         }
+    }
+
+    pub(crate) fn with_added_syllables(mut self, added: usize) -> Self {
+        self.added_syllables = added;
+        self
     }
 
     pub(crate) fn with_standard_reading(mut self, standard: bool) -> Self {
@@ -95,6 +104,7 @@ impl SourceEvidence {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScoreEvidence {
+    pub(crate) effective: f32,
     pub(crate) model: f32,
     pub(crate) learner: f32,
     pub(crate) personal: f32,
@@ -104,6 +114,7 @@ pub(crate) struct ScoreEvidence {
 impl ScoreEvidence {
     pub(crate) fn new(model: f32, learner: f32, personal: f32, uses: u32) -> Self {
         Self {
+            effective: finite_or_floor(model),
             model: finite_or_floor(model),
             learner: finite_or_floor(learner),
             personal: finite_or_floor(personal),
@@ -142,6 +153,8 @@ pub(crate) struct CandidateEvidence {
     pub(crate) source: SourceEvidence,
     pub(crate) score: ScoreEvidence,
     pub(crate) stable: StableEvidence,
+    pub(crate) canonical_reading: Vec<u16>,
+    pub(crate) established_tick: Option<u32>,
     resource_anchor: Option<String>,
 }
 
@@ -159,8 +172,15 @@ impl CandidateEvidence {
             source,
             score,
             stable,
+            canonical_reading: Vec::new(),
+            established_tick: None,
             resource_anchor: None,
         }
+    }
+
+    pub(crate) fn with_reading(mut self, reading: Vec<u16>) -> Self {
+        self.canonical_reading = reading;
+        self
     }
 
     pub(crate) fn with_resource_anchor(mut self, anchor: impl Into<String>) -> Self {
@@ -175,15 +195,81 @@ impl CandidateEvidence {
 
 pub(crate) fn compare_evidence(a: &CandidateEvidence, b: &CandidateEvidence) -> Ordering {
     coverage_cmp(&a.coverage, &b.coverage)
-        .then_with(|| source_cmp(&a.source, &b.source))
+        .then_with(|| b.established_tick.cmp(&a.established_tick))
+        .then_with(|| {
+            b.coverage
+                .standard_reading
+                .cmp(&a.coverage.standard_reading)
+        })
+        .then_with(|| {
+            if a.candidate.kind == CandidateKind::Completion
+                && b.candidate.kind == CandidateKind::Completion
+            {
+                a.coverage.added_syllables.cmp(&b.coverage.added_syllables)
+            } else {
+                Ordering::Equal
+            }
+        })
         .then_with(|| score_cmp(&a.score, &b.score))
-        .then_with(|| a.stable.word_id.cmp(&b.stable.word_id))
+        .then_with(|| source_cmp(&a.source, &b.source))
+        .then_with(|| a.canonical_reading.cmp(&b.canonical_reading))
         .then_with(|| a.stable.text.cmp(&b.stable.text))
-        .then_with(|| a.stable.generation.cmp(&b.stable.generation))
+        .then_with(|| a.stable.word_id.cmp(&b.stable.word_id))
 }
 
-pub(crate) fn sort_and_dedupe(mut entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
-    entries.sort_by(compare_evidence);
+/// Merge comparable facts before sorting; submission ownership does not discard a stronger score.
+pub(crate) fn merge_evidence(mut entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
+    // Preference annotation changes scores, not identities. Reuse its already merged table.
+    // Strict ordering matters: equal identities must still fold their score/owner evidence.
+    if entries.is_sorted_by(|a, b| compare_identity(a, b).is_lt()) {
+        return entries;
+    }
+    // Stable identity ordering matches the former tree key and preserves first-owner ties.
+    // Fold adjacent identities in this allocation, without moving every unique row to a new table.
+    sort::by_reference(&mut entries, compare_identity);
+    entries.dedup_by(|entry, old| {
+        if !compare_identity(old, entry).is_eq() {
+            return false;
+        }
+        let effective = old.score.effective.max(entry.score.effective);
+        let preferred = old.established_tick.max(entry.established_tick);
+        let owner = entry
+            .stable
+            .word_id
+            .is_some()
+            .cmp(&old.stable.word_id.is_some())
+            .then_with(|| source_cmp(&old.source, &entry.source))
+            .then_with(|| old.stable.word_id.cmp(&entry.stable.word_id));
+        if owner.is_gt() {
+            std::mem::swap(old, entry);
+        }
+        old.score.effective = effective;
+        old.established_tick = preferred;
+        true
+    });
+    entries
+}
+
+fn compare_identity(a: &CandidateEvidence, b: &CandidateEvidence) -> Ordering {
+    a.canonical_reading
+        .cmp(&b.canonical_reading)
+        .then_with(|| a.stable.text.cmp(&b.stable.text))
+        .then_with(|| a.coverage.key_span.cmp(&b.coverage.key_span))
+        .then_with(|| a.coverage.full.cmp(&b.coverage.full))
+        .then_with(|| a.coverage.exact_reading.cmp(&b.coverage.exact_reading))
+        .then_with(|| a.coverage.prefix.cmp(&b.coverage.prefix))
+        .then_with(|| a.coverage.partial.cmp(&b.coverage.partial))
+        .then_with(|| a.coverage.complete.cmp(&b.coverage.complete))
+        .then_with(|| {
+            a.coverage
+                .standard_reading
+                .cmp(&b.coverage.standard_reading)
+        })
+}
+
+pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
+    let mut entries = merge_evidence(entries);
+    sort::by_reference(&mut entries, compare_evidence);
     let mut seen = HashSet::with_capacity(entries.len());
     entries
         .into_iter()
@@ -210,8 +296,15 @@ pub(crate) fn sort_and_place_resources(
 
     let mut output = sort_and_dedupe(core);
     for entry in raw.into_iter().rev() {
-        output.insert(0, entry);
+        if entry.coverage.full {
+            output.insert(0, entry);
+        } else {
+            output.push(entry);
+        }
     }
+    // Canonical merging may enumerate identities lexically; EnglishIndex's frequency order
+    // remains authoritative for English completions, independent of the Han comparator.
+    english.sort_by_key(|entry| entry.stable.generation);
     if !english.is_empty() {
         let at = output
             .iter()
@@ -257,22 +350,16 @@ fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {
         .then_with(|| b.key_span.cmp(&a.key_span))
         .then_with(|| b.complete.cmp(&a.complete))
         .then_with(|| a.partial.cmp(&b.partial))
-        .then_with(|| b.standard_reading.cmp(&a.standard_reading))
 }
 
 fn source_cmp(a: &SourceEvidence, b: &SourceEvidence) -> Ordering {
-    b.learned
-        .cmp(&a.learned)
-        .then_with(|| source_rank(b.tier).cmp(&source_rank(a.tier)))
+    source_rank(b.tier)
+        .cmp(&source_rank(a.tier))
         .then_with(|| kind_rank(b.kind).cmp(&kind_rank(a.kind)))
 }
 
 fn score_cmp(a: &ScoreEvidence, b: &ScoreEvidence) -> Ordering {
-    finite_or_floor(b.model)
-        .total_cmp(&finite_or_floor(a.model))
-        .then_with(|| finite_or_floor(b.learner).total_cmp(&finite_or_floor(a.learner)))
-        .then_with(|| finite_or_floor(b.personal).total_cmp(&finite_or_floor(a.personal)))
-        .then_with(|| b.uses.cmp(&a.uses))
+    finite_or_floor(b.effective).total_cmp(&finite_or_floor(a.effective))
 }
 
 fn state_rank(state: CoverageState) -> u8 {
@@ -347,6 +434,152 @@ mod tests {
     }
 
     #[test]
+    fn canonical_merge_reuses_table_for_unique_evidence() {
+        for reverse in [false, true] {
+            let mut entries: Vec<_> = ["星", "湾", "客"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    entry(
+                        text,
+                        CandidateKind::Char,
+                        complete(3),
+                        SourceTier::Primary,
+                        -1.0,
+                        Some(index as u32),
+                        index,
+                    )
+                    .with_reading(vec![index as u16 + 1])
+                })
+                .collect();
+            if reverse {
+                entries.reverse();
+            }
+            let table_storage = entries.as_ptr();
+            let result = merge_evidence(entries);
+            assert_eq!(result.len(), 3);
+            assert_eq!(result[0].canonical_reading, [1]);
+            assert_eq!(
+                result.as_ptr(),
+                table_storage,
+                "canonical merging must reuse the table even when sorting it; reverse={reverse}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_merge_moves_unique_owned_text_and_reading() {
+        let evidence = entry(
+            "星湾来客",
+            CandidateKind::Word,
+            complete(12),
+            SourceTier::Domain,
+            -3.0,
+            Some(42),
+            0,
+        )
+        .with_reading(vec![1, 2, 3, 4]);
+        let text_storage = evidence.stable.text.as_ptr();
+        let reading_storage = evidence.canonical_reading.as_ptr();
+        let result = merge_evidence(vec![evidence]);
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result[0].stable.text.as_ptr(),
+            text_storage,
+            "canonical merging must move an owned unique identity, not clone its text"
+        );
+        assert_eq!(result[0].canonical_reading.as_ptr(), reading_storage);
+    }
+
+    #[test]
+    fn identity_order_matches_all_former_tree_key_fields() {
+        let base = entry(
+            "星湾",
+            CandidateKind::Word,
+            complete(7),
+            SourceTier::Primary,
+            -3.0,
+            Some(1),
+            0,
+        )
+        .with_reading(vec![1, 2]);
+        let mut variants = vec![base.clone()];
+        for field in 0..10 {
+            let mut changed = base.clone();
+            match field {
+                0 => changed.canonical_reading = vec![1, 3],
+                1 => changed.stable.text = "星岸".into(),
+                2 => changed.coverage.key_span = 8,
+                3 => changed.coverage.full = false,
+                4 => changed.coverage.exact_reading = false,
+                5 => changed.coverage.prefix = true,
+                6 => changed.coverage.partial = true,
+                7 => changed.coverage.complete = false,
+                8 => changed.coverage.standard_reading = false,
+                _ => {
+                    changed.stable.word_id = Some(2);
+                    changed.coverage.added_syllables = 3;
+                }
+            }
+            variants.push(changed);
+        }
+        let key = |entry: &CandidateEvidence| {
+            let c = &entry.coverage;
+            (
+                entry.canonical_reading.clone(),
+                entry.stable.text.clone(),
+                c.key_span,
+                (
+                    c.full,
+                    c.exact_reading,
+                    c.prefix,
+                    c.partial,
+                    c.complete,
+                    c.standard_reading,
+                ),
+            )
+        };
+        for a in &variants {
+            for b in &variants {
+                assert_eq!(compare_identity(a, b), key(a).cmp(&key(b)));
+            }
+        }
+    }
+
+    #[test]
+    fn canonical_merge_retains_max_score_preference_and_static_owner() {
+        let owner = entry(
+            "星湾",
+            CandidateKind::Word,
+            complete(7),
+            SourceTier::Primary,
+            -9.0,
+            Some(1),
+            2,
+        )
+        .with_reading(vec![1, 2]);
+        let mut stronger = entry(
+            "星湾",
+            CandidateKind::Sentence,
+            complete(7),
+            SourceTier::Personal,
+            4.0,
+            None,
+            1,
+        )
+        .with_reading(vec![1, 2]);
+        stronger.established_tick = Some(12);
+        for inputs in [vec![owner.clone(), stronger.clone()], vec![stronger, owner]] {
+            let result = merge_evidence(inputs);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].stable.word_id, Some(1));
+            assert_eq!(result[0].candidate.kind, CandidateKind::Word);
+            assert_eq!(result[0].score.effective, 4.0);
+            assert_eq!(result[0].established_tick, Some(12));
+        }
+    }
+
+    #[test]
     fn full_exact_word_beats_segmented_sentence() {
         let word = entry(
             "是以",
@@ -408,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_source_beats_secondary_or_domain_source() {
+    fn effective_score_precedes_primary_source_tie_break() {
         let primary = entry(
             "词",
             CandidateKind::Word,
@@ -436,12 +669,12 @@ mod tests {
             Some(3),
             2,
         );
-        assert_eq!(compare_evidence(&primary, &domain), Ordering::Less);
-        assert_eq!(compare_evidence(&primary, &secondary), Ordering::Less);
+        assert_eq!(compare_evidence(&primary, &domain), Ordering::Greater);
+        assert_eq!(compare_evidence(&primary, &secondary), Ordering::Greater);
     }
 
     #[test]
-    fn learned_user_source_beats_unlearned_primary_source() {
+    fn old_learned_flag_does_not_replace_an_active_preference() {
         let user = entry(
             "豪的",
             CandidateKind::Word,
@@ -461,7 +694,7 @@ mod tests {
             0,
         );
 
-        assert_eq!(compare_evidence(&user, &primary), Ordering::Less);
+        assert_eq!(compare_evidence(&user, &primary), Ordering::Greater);
     }
 
     #[test]
@@ -491,23 +724,22 @@ mod tests {
     #[test]
     fn mutated_non_finite_scores_use_a_deterministic_fallback() {
         let finite = ScoreEvidence::new(0.0, 0.0, 0.0, 0);
-        let mut mutated = ScoreEvidence::new(-1.0, -1.0, -1.0, 0);
-        mutated.model = f32::NAN;
-        mutated.learner = f32::INFINITY;
-        mutated.personal = f32::NEG_INFINITY;
-
-        assert_eq!(score_cmp(&finite, &mutated), Ordering::Less);
-        assert_eq!(score_cmp(&mutated, &finite), Ordering::Greater);
-
-        let mut model = ScoreEvidence::new(-1.0, 0.0, 0.0, 0);
-        model.model = f32::NAN;
-        let mut learner = ScoreEvidence::new(0.0, -1.0, 0.0, 0);
-        learner.learner = f32::INFINITY;
-        let mut personal = ScoreEvidence::new(0.0, 0.0, -1.0, 0);
-        personal.personal = f32::NAN;
-        assert_eq!(score_cmp(&finite, &model), Ordering::Less);
-        assert_eq!(score_cmp(&finite, &learner), Ordering::Less);
-        assert_eq!(score_cmp(&finite, &personal), Ordering::Less);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut mutated = finite;
+            mutated.effective = invalid;
+            assert_eq!(score_cmp(&finite, &mutated), Ordering::Less);
+            assert_eq!(score_cmp(&mutated, &finite), Ordering::Greater);
+        }
+        let mut diagnostics = finite;
+        diagnostics.model = -100.0;
+        diagnostics.learner = 200.0;
+        diagnostics.personal = -300.0;
+        diagnostics.uses = u32::MAX;
+        assert_eq!(
+            score_cmp(&finite, &diagnostics),
+            Ordering::Equal,
+            "only the joint score decides ranking"
+        );
     }
 
     #[test]

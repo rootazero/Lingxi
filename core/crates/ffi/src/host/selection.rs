@@ -240,9 +240,10 @@ impl LxHostInner {
     }
 
     /// 不从 wire 的 token 数字重建对象；只消费 Rust 持有的真实 Engine 凭据。
-    pub(crate) fn select_trusted(
+    pub(crate) fn select_trusted_with_intent(
         &mut self,
         selection: SelectionRecordV2,
+        intent: engine::SelectionIntent,
     ) -> Result<*const LxFrame, LxStatus> {
         let target = self
             .trusted_targets
@@ -270,13 +271,13 @@ impl LxHostInner {
                         return Err(LxStatus::StaleResult);
                     }
                 }
-                self.handle_key(engine::KeyEvent::Select(base), false)
+                self.handle_key_with_intent(engine::KeyEvent::Select(base), false, intent)
                     .map(|(frame, _)| frame)
             }
             TrustedTargetKind::Correction(token) => {
                 self.invalidate_candidates();
                 self.generation = self.generation.wrapping_add(1);
-                let frame = self.engine.select_correction(token);
+                let frame = self.engine.select_correction_with_intent(token, intent);
                 self.preedit.clone_from(&frame.preedit);
                 self.truncated = frame.truncated;
                 self.window_start = 0;

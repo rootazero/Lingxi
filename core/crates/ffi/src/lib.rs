@@ -44,16 +44,20 @@ pub use abi::{
 };
 pub use ai_abi::{
     lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot, lx_host_select_candidate_v2,
+    lx_host_select_candidate_v2_with_intent, lx_host_select_l2_candidate_with_intent,
+    lx_host_select_l2_promotion_target_with_intent,
 };
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
+pub use host::selection_intent::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
 pub use host::{
     LxHost, lx_host_create, lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy,
     lx_host_dictionary_info, lx_host_learning_statistics, lx_host_maintain, lx_host_persist,
-    lx_host_process, lx_host_query_slice, lx_host_record_english_exposure,
-    lx_host_record_text_commit, lx_host_reload_catalog, lx_host_scheme_info,
-    lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
+    lx_host_process, lx_host_process_with_selection_intent, lx_host_query_slice,
+    lx_host_record_english_exposure, lx_host_record_text_commit, lx_host_reload_catalog,
+    lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
     lx_host_set_max_candidates, lx_host_set_page_size, lx_host_set_scheme,
-    lx_host_set_statistics_day, lx_host_set_view, lx_host_settings, lx_host_statistics,
+    lx_host_set_selection_threshold, lx_host_set_statistics_day, lx_host_set_view,
+    lx_host_settings, lx_host_statistics,
 };
 pub use slice::SliceStore;
 pub use voice_abi::{

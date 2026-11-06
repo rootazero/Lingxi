@@ -23,6 +23,8 @@ public struct HostConfig: Equatable, Sendable {
     public var learnDir: String
     /// 候选页大小。
     public var pageSize: UInt32
+    /// Applied through the additive setter, not the frozen C config layout.
+    public var selectionThreshold: UInt32
     /// 拼音方案。
     public var scheme: UInt32
     /// 简拼开关（v2 `LxHostConfig.jianpin_enabled`）。
@@ -41,12 +43,14 @@ public struct HostConfig: Equatable, Sendable {
         domainPath: String = "",
         domainPaths: [String]? = nil,
         englishCandidatesEnabled: Bool = true,
-        emojiCandidatesEnabled: Bool = true
+        emojiCandidatesEnabled: Bool = true,
+        selectionThreshold: UInt32 = UInt32(LingxiConfiguration.defaultSelectionThreshold)
     ) {
         self.dictPath = dictPath
         self.domainPath = (domainPaths ?? (domainPath.isEmpty ? [] : [domainPath])).joined(separator: "\n")
         self.learnDir = learnDir
         self.pageSize = pageSize
+        self.selectionThreshold = selectionThreshold
         self.scheme = scheme
         self.jianpinEnabled = jianpinEnabled
         self.englishCandidatesEnabled = englishCandidatesEnabled
@@ -147,7 +151,8 @@ public struct HostConfig: Equatable, Sendable {
         jianpinEnabled: Bool = true,
         pageSize: UInt32 = 8,
         englishCandidatesEnabled: Bool = true,
-        emojiCandidatesEnabled: Bool = true
+        emojiCandidatesEnabled: Bool = true,
+        selectionThreshold: UInt32 = UInt32(LingxiConfiguration.defaultSelectionThreshold)
     ) -> HostConfig {
         let supportRoot = applicationSupportDirectory
             ?? fileManager
@@ -179,7 +184,8 @@ public struct HostConfig: Equatable, Sendable {
             jianpinEnabled: jianpinEnabled,
             domainPaths: domainPaths,
             englishCandidatesEnabled: englishCandidatesEnabled,
-            emojiCandidatesEnabled: emojiCandidatesEnabled
+            emojiCandidatesEnabled: emojiCandidatesEnabled,
+            selectionThreshold: selectionThreshold
         )
     }
 }

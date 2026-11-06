@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 mod mixed_input;
+mod selection_intent_tests;
 mod versioned;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_select_candidate_v2};

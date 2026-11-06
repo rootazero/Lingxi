@@ -29,6 +29,7 @@ pub struct TableSizes {
 #[derive(Default)]
 pub struct Tables {
     expressions: Expressions,
+    preferences: crate::preferences::SelectionPreferences,
     interner: Interner,
     tick: u32,
     counts: Counts,
@@ -42,11 +43,32 @@ fn saturate(n: usize) -> u32 {
 
 impl Tables {
     pub fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        self.expressions.query(syllables)
+        let mut rows = self.expressions.query(syllables);
+        if let Some(preferred) = self.preferences.query(&[syllables.to_vec()]).first()
+            && let Some(row) = self.expressions.find(syllables, &preferred.target.text)
+        {
+            rows.retain(|r| r.text != row.text);
+            rows.insert(0, row);
+            rows.truncate(crate::constants::PERSONAL_EXPRESSION_RESULTS);
+        }
+        rows
     }
 
-    pub fn has_expression_statistics(&self) -> bool {
-        self.expressions.has_statistics()
+    pub fn has_statistics(&self) -> bool {
+        !self.counts.is_empty()
+            || !self.ngram.is_empty()
+            || self.expressions.has_statistics()
+            || !self.preferences.is_empty()
+    }
+
+    pub fn selection_preferences(&self, readings: &[Vec<u16>]) -> Vec<engine::SelectionPreference> {
+        self.preferences.query(readings)
+    }
+
+    pub fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
+        for selection in selections {
+            self.preferences.observe(selection, self.tick);
+        }
     }
 
     pub fn clear_personal_expressions(&mut self) -> bool {
@@ -69,7 +91,7 @@ impl Tables {
     /// 但它们不再满足隐藏阈，下一次可见性维护会把它们从用户词典里隐藏（源条目本身不删）。
     /// epoch 推进一次：热度视图已失效，引擎缓存的用户词解析要重读。
     pub fn clear_statistics(&mut self) -> bool {
-        if self.counts.is_empty() && self.ngram.is_empty() && !self.expressions.has_statistics() {
+        if !self.has_statistics() {
             return false;
         }
         // 一处表引用对应一次 `retain`：计数每个文本一次；n-gram 每个键的每个位置一次。
@@ -86,6 +108,7 @@ impl Tables {
             }
         }
         self.expressions.clear_statistics();
+        self.preferences.clear();
         self.counts = Counts::default();
         self.ngram = Ngram::default();
         self.words.invalidate_for_statistics_clear();
@@ -354,6 +377,7 @@ impl Tables {
         let mut expressions: Vec<_> = self.expressions.rows().cloned().collect();
         expressions.sort_by(|a, b| a.text.cmp(&b.text).then(a.syllables.cmp(&b.syllables)));
         Rows {
+            preferences: self.preferences.rows(),
             expressions,
             tick: self.tick,
             words,
@@ -384,6 +408,7 @@ impl Tables {
     /// 由 TSV 行建表：校验文本/位置、执行容量上限并构建用户词典；返回拒绝行与超限丢弃数。
     pub fn from_rows(rows: Rows, config: &LearnerConfig) -> (Tables, u32) {
         let Rows {
+            preferences,
             expressions,
             tick,
             words,
@@ -395,6 +420,9 @@ impl Tables {
             ..Tables::default()
         };
         let mut dropped = 0u32;
+        for row in preferences {
+            tables.accept_load_row(LoadRow::Preference(row));
+        }
         for row in expressions {
             dropped = dropped
                 .saturating_add(u32::from(!tables.accept_load_row(LoadRow::Expression(row))));
@@ -418,6 +446,10 @@ impl Tables {
     pub(crate) fn accept_load_row(&mut self, row: LoadRow) -> bool {
         match row {
             LoadRow::Expression(row) => self.expressions.insert(row),
+            LoadRow::Preference(row) => {
+                self.preferences.load(row);
+                true
+            }
             LoadRow::Tick(tick) => {
                 self.tick = self.tick.max(tick);
                 true
@@ -463,7 +495,9 @@ impl Tables {
     }
 
     pub(crate) fn finish_load(&mut self, config: &LearnerConfig) -> u32 {
-        let dropped = self.enforce_caps(config);
+        let dropped = self
+            .enforce_caps(config)
+            .saturating_add(self.preferences.finish_load());
         // 加载允许打包；失败时可见增量仍保留，显式维护可以重试。
         let _ = self.maintain_snapshot(config);
         self.interner.reclaim();

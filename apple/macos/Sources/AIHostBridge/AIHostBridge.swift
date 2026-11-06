@@ -601,6 +601,9 @@ public struct ApplyResult: Equatable, Sendable {
 
 @MainActor
 public protocol AIHostBridgeProtocol: AnyObject {
+    func selectDisplayCandidate(stamp: AIRequestStamp, displayRevision: UInt64,
+                                geometryRevision: UInt64, stableID: UInt64,
+                                selectionIntent: SelectionIntent) throws -> FrameSnapshot
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch
     func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch
@@ -646,6 +649,14 @@ public protocol AIHostBridgeProtocol: AnyObject {
 /// 旧 fake backend / 未实现 V2 路径的 adapter 一律走 fail-closed 抛错；
 /// 既不假装成功，也不暴露任何 host side state。
 public extension AIHostBridgeProtocol {
+    func selectDisplayCandidate(stamp: AIRequestStamp, displayRevision: UInt64,
+                                geometryRevision: UInt64, stableID: UInt64,
+                                selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        guard selectionIntent == .passive else { throw AIHostBridgeError.previewUnsupported }
+        return try selectDisplayCandidate(stamp: stamp, displayRevision: displayRevision,
+                                          geometryRevision: geometryRevision, stableID: stableID)
+    }
+
     func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {
         throw AIHostBridgeError.l2Unsupported
     }

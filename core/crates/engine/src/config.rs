@@ -5,12 +5,12 @@ use crate::constants::{
     ABBREV_PENALTY, ABBREV_SPAN_CANDIDATES, BACKOFF_PENALTY, BEAM_WIDTH, COMPLETION_CANDIDATES,
     COMPLETION_MIN_SYLLABLES, CORRECTION_ENABLED, CORRECTION_PENALTY, FUZZY_PENALTY,
     MAX_CANDIDATES, MAX_KEYS, MAX_PATHS_PER_START, MAX_WORD_SYLLABLES, PARTIAL_PENALTY,
-    PLACEHOLDER_SCORE, SPAN_CANDIDATES, USER_UNIGRAM_FLOOR,
+    PLACEHOLDER_SCORE, SPAN_CANDIDATES, USER_UNIGRAM_FLOOR, WHOLE_WORD_BONUS,
 };
 use crate::error::Error;
 
 /// `set` 接受的名字，报错时原样列出。开关项（`correction_enabled`、`fuzzy_*`）取 0 或 1。
-pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, placeholder_score, user_unigram_floor, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, correction_enabled, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
+pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, placeholder_score, user_unigram_floor, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, whole_word_bonus, correction_enabled, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineConfig {
@@ -26,6 +26,7 @@ pub struct EngineConfig {
     pub placeholder_score: f32,
     /// 用户词一元分下限（spec §8.2）。
     pub user_unigram_floor: f32,
+    pub whole_word_bonus: f32,
     pub abbrev_penalty: f32,
     pub partial_penalty: f32,
     pub fuzzy_penalty: f32,
@@ -57,6 +58,7 @@ impl EngineConfig {
             backoff_penalty: BACKOFF_PENALTY,
             placeholder_score: PLACEHOLDER_SCORE,
             user_unigram_floor: USER_UNIGRAM_FLOOR,
+            whole_word_bonus: WHOLE_WORD_BONUS,
             abbrev_penalty: ABBREV_PENALTY,
             partial_penalty: PARTIAL_PENALTY,
             fuzzy_penalty: FUZZY_PENALTY,
@@ -117,6 +119,7 @@ impl EngineConfig {
             "backoff_penalty" => &mut self.backoff_penalty,
             "placeholder_score" => &mut self.placeholder_score,
             "user_unigram_floor" => &mut self.user_unigram_floor,
+            "whole_word_bonus" => &mut self.whole_word_bonus,
             "abbrev_penalty" => &mut self.abbrev_penalty,
             "partial_penalty" => &mut self.partial_penalty,
             "fuzzy_penalty" => &mut self.fuzzy_penalty,
@@ -165,7 +168,11 @@ fn parse_score(name: &str, value: &str) -> Result<f32, Error> {
     value
         .parse::<f32>()
         .ok()
-        .filter(|v| v.is_finite() && (!name.ends_with("_penalty") || *v <= 0.0))
+        .filter(|v| {
+            v.is_finite()
+                && (!name.ends_with("_penalty") || *v <= 0.0)
+                && (name != "whole_word_bonus" || *v >= 0.0)
+        })
         .ok_or_else(|| bad(name, value))
 }
 

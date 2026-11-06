@@ -264,6 +264,15 @@ impl Engine {
         prepared: PreparedCommit,
         receipt: AtomicCommitReceipt,
     ) -> Result<CommitOutcome, CommitError> {
+        self.confirm_commit_with_intent(prepared, receipt, crate::SelectionIntent::Passive)
+    }
+
+    pub fn confirm_commit_with_intent(
+        &mut self,
+        prepared: PreparedCommit,
+        receipt: AtomicCommitReceipt,
+        intent: crate::SelectionIntent,
+    ) -> Result<CommitOutcome, CommitError> {
         self.check_prepared(&prepared)
             .map_err(|_| CommitError::Stale)?;
         if !receipt.host_succeeded {
@@ -286,6 +295,25 @@ impl Engine {
                     confirmed: confirmed_expression(&prepared.segments),
                 })
             };
+        let normalized_only = prepared.token.is_some_and(|id| {
+            self.ai_commits
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .is_some_and(|entry| {
+                    !matches!(
+                        entry.candidate.proof_kind,
+                        format::ai_contract::ProofKind::Exact
+                            | format::ai_contract::ProofKind::DeterministicNormalized
+                    )
+                })
+        });
+        let active = prepared
+            .segments
+            .get(self.composition.segments.len()..)
+            .and_then(|segments| {
+                self.prepare_active_selection(intent, segments, self.keys().len(), normalized_only)
+            });
         // The only irreversible Engine-side boundary: all fallible validation is above.
         // Cloned previews share this right; failed host writes/receipts do not consume it.
         prepared
@@ -303,7 +331,7 @@ impl Engine {
             self.last_commit = prepared.last;
             self.settle();
         } else {
-            self.finish_commit_gated(prepared.segments, prepared.last, true);
+            self.finish_commit_gated(prepared.segments, prepared.last, true, active);
         }
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();

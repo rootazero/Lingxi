@@ -10,7 +10,7 @@ import XCTest
 @testable import InputController
 
 @MainActor
-private final class ExpressionPerformanceTimers: TrackBTimerScheduling {
+final class ExpressionPerformanceTimers: TrackBTimerScheduling {
     var now: UInt64 = 100
     var callbacks: [(UInt64, @MainActor () -> Void)] = []
     func schedule(after milliseconds: UInt64, fire: @escaping @MainActor () -> Void) { callbacks.append((now + milliseconds, fire)) }
@@ -22,11 +22,15 @@ private final class ExpressionPerformanceTimers: TrackBTimerScheduling {
     }
 }
 
-private final class ExpressionPerformanceBackend: HostBackend {
+final class ExpressionPerformanceBackend: HostBackend {
     let inner: RustFFIBackend
     var errors: [String: Int] = [:]
     init(_ inner: RustFFIBackend) { self.inner = inner }
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { try inner.process(event) }
+    func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        try inner.process(event, selectionIntent: selectionIntent)
+    }
+    func setSelectionThreshold(_ threshold: UInt32) throws { try inner.setSelectionThreshold(threshold) }
     func persist() throws { try inner.persist() }
     func maintain(nowMs: UInt64) throws -> FrameSnapshot { try inner.maintain(nowMs: nowMs) }
     func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
@@ -60,7 +64,7 @@ private final class ExpressionPerformanceBackend: HostBackend {
 }
 
 @MainActor
-private final class ExpressionPerformancePublisher: TrackBPublishing {
+final class ExpressionPerformancePublisher: TrackBPublishing {
     var overlays: [AIL2ValidatedOverlay] = []
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { false }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { nil }
@@ -78,19 +82,29 @@ private final class ExpressionPerformancePublisher: TrackBPublishing {
 }
 
 /// Loaded only for an explicitly injected test profiler; the app has no dependency on it.
-private struct ExpressionAllocationCounter {
+final class ExpressionAllocationCounter {
+    enum LoadError: Error { case unavailable }
     let begin: @convention(c) () -> Int32
     let end: @convention(c) () -> UInt64
+    private let image: UnsafeMutableRawPointer
 
     init() throws {
-        let image = try XCTUnwrap(dlopen(nil, RTLD_NOW))
-        defer { dlclose(image) }
-        begin = unsafeBitCast(try XCTUnwrap(dlsym(image, "lingxi_alloc_begin"),
-            "Inject the validated test allocation counter before requesting allocation measurements"),
-            to: (@convention(c) () -> Int32).self)
-        end = unsafeBitCast(try XCTUnwrap(dlsym(image, "lingxi_alloc_end")),
-            to: (@convention(c) () -> UInt64).self)
+        // SwiftPM may strip DYLD_INSERT_LIBRARIES from its test subprocess. An explicit,
+        // runner-owned path loads the same validated counter on this test's main thread.
+        let path = ProcessInfo.processInfo.environment["LINGXI_ALLOCATION_COUNTER_PATH"]
+        let handle = if let path { dlopen(path, RTLD_NOW) } else { dlopen(nil, RTLD_NOW) }
+        guard let handle else { throw LoadError.unavailable }
+        guard let start = dlsym(handle, "lingxi_alloc_begin"),
+              let stop = dlsym(handle, "lingxi_alloc_end") else {
+            dlclose(handle)
+            throw LoadError.unavailable
+        }
+        image = handle
+        begin = unsafeBitCast(start, to: (@convention(c) () -> Int32).self)
+        end = unsafeBitCast(stop, to: (@convention(c) () -> UInt64).self)
     }
+
+    deinit { dlclose(image) }
 }
 
 private struct ExpressionPerformanceScenario {

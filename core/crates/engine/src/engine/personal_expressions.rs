@@ -44,10 +44,11 @@ fn canonical_owner_evidence(
     word_id: u32,
     full_span: usize,
     owner: Option<&Ranked>,
+    fallback_score: f32,
 ) -> CandidateEvidence {
     let span = owner.map_or(row.span, |item| item.key_span as u16);
     let exact = owner.map_or(row.exact, |item| item.exact && item.complete);
-    let score = owner.map_or(0.0, |item| item.score);
+    let score = owner.map_or(fallback_score, |item| item.score);
     let full = usize::from(span) == full_span;
     let source_tier = if is_user(word_id) {
         SourceTier::User
@@ -67,6 +68,7 @@ fn canonical_owner_evidence(
         ScoreEvidence::new(score, 0.0, 0.0, 0),
         StableEvidence::new(Some(word_id), row.expression.text.clone(), word_id as usize),
     )
+    .with_reading(row.expression.syllables.clone())
 }
 
 impl Engine {
@@ -169,21 +171,6 @@ impl Engine {
                 .into_iter()
                 .chain(self.expression_memory.matching(&key))
             {
-                if candidates.iter().any(|entry| {
-                    let TextRef::Static { word_id } = entry.candidate.text else {
-                        return false;
-                    };
-                    !(is_user(word_id)
-                        && lexicon
-                            .user
-                            .is_some_and(|view| view.is_personal_expression(user_index(word_id))))
-                        && usize::from(entry.candidate.key_span) == self.composition.keys.len()
-                        && lexicon.text(word_id) == Some(expression.text.as_str())
-                        && lexicon.key_of(word_id).as_deref()
-                            == Some(expression.syllables.as_slice())
-                }) {
-                    continue;
-                }
                 if let Some(existing) = recalled.iter_mut().find(|row| {
                     row.expression.text == expression.text
                         && row.expression.syllables == expression.syllables
@@ -218,22 +205,20 @@ impl Engine {
             {
                 return true;
             }
-            if !restored.insert(row.expression.text.clone()) {
+            if !restored.insert((row.expression.text.clone(), row.expression.syllables.clone())) {
                 return false;
             }
             let owner = ranked
                 .iter()
                 .find(|item| item.word_id == word_id && item.key_span == usize::from(row.span));
-            let evidence =
-                canonical_owner_evidence(row, word_id, self.composition.keys.len(), owner);
-            if let Some(index) = candidates
-                .iter()
-                .position(|entry| entry.stable.text == row.expression.text)
-            {
-                candidates[index] = evidence;
-            } else {
-                candidates.push(evidence);
-            }
+            let fallback = self.scorer().prefix_score(self.context(), word_id, &crate::dag::SpellingStats::default());
+            let evidence = canonical_owner_evidence(row, word_id, self.composition.keys.len(), owner, fallback);
+            // Keep the other score/path facts until canonical merge; only replace derived aliases.
+            candidates.retain(|entry| !(entry.canonical_reading == row.expression.syllables
+                && entry.stable.text == row.expression.text
+                && matches!(entry.candidate.text, TextRef::Static { word_id } if is_user(word_id)
+                    && lexicon.user.is_some_and(|view| view.is_personal_expression(user_index(word_id))))));
+            candidates.push(evidence);
             false
         });
         if recalled.is_empty() {
@@ -273,15 +258,23 @@ impl Engine {
                                 keys.into_iter().flatten().eq(row.syllables.iter().copied())
                             })
                 })
-                .fold(score, |score, sentence| score.max(sentence.score))
+                .fold(score, |score, sentence| score.max(sentence.score + weight))
         };
         for row in &mut recalled {
             row.score = score(&row.expression);
         }
+        let preferred = learner.selection_preferences(&self.exact_selection_readings(self.keys()));
+        let is_preferred = |row: &Recalled| {
+            preferred.iter().any(|p| {
+                p.target.text == row.expression.text
+                    && p.target.syllables == row.expression.syllables
+            })
+        };
         recalled.sort_by(|a, b| {
             b.span
                 .cmp(&a.span)
                 .then(b.exact.cmp(&a.exact))
+                .then(is_preferred(b).cmp(&is_preferred(a)))
                 .then(b.score.total_cmp(&a.score))
                 .then(b.expression.uses.cmp(&a.expression.uses))
                 .then(b.expression.last_tick.cmp(&a.expression.last_tick))
@@ -295,24 +288,34 @@ impl Engine {
         let mut counts = std::collections::HashMap::<Vec<u16>, usize>::new();
         recalled.retain(|row| {
             let count = counts.entry(row.expression.syllables.clone()).or_default();
-            if *count >= recall_budget || !seen.insert(row.expression.text.clone()) {
+            if *count >= recall_budget
+                || !seen.insert((
+                    row.expression.text.clone(),
+                    row.expression.syllables.clone(),
+                    row.span,
+                ))
+            {
                 return false;
             }
             *count += 1;
             true
         });
+        candidates.retain(|entry| {
+            !matches!(entry.candidate.text, TextRef::Static { word_id } if is_user(word_id)
+            && lexicon.user.is_some_and(|view| view.is_personal_expression(user_index(word_id))))
+        });
         for row in recalled {
-            // Replace a mechanical sentence with the proven current reading, never a real word owner.
-            let position = candidates
-                .iter()
-                .position(|entry| entry.stable.text == row.expression.text);
-            let full_exact = row.exact && usize::from(row.span) == self.composition.keys.len();
+            // Replace only a full mechanical sentence of the same proven reading. Partial
+            // alternatives remain separate evidence and cannot overwrite that full identity.
+            let full = usize::from(row.span) == self.composition.keys.len();
+            let full_exact = row.exact && full;
             let learner_weight = learner.weight(&row.expression.text);
             let personal_score = row.score;
             let uses = row.expression.uses;
             let text = row.expression.text.clone();
             let standard_reading = !full_exact
                 || standard_syllables.is_none_or(|count| row.expression.syllables.len() <= count);
+            let reading = row.expression.syllables.clone();
             let Some(token_id) = self.register_expression(row.expression, row.span) else {
                 continue;
             };
@@ -321,14 +324,10 @@ impl Engine {
                 key_span: row.span,
                 kind: CandidateKind::PersonalExpression { token_id },
             };
-            let evidence = CandidateEvidence::new(
+            let mut evidence = CandidateEvidence::new(
                 candidate,
                 CoverageEvidence::new(
-                    row.span,
-                    full_exact,
-                    row.exact,
-                    false,
-                    !full_exact,
+                    row.span, full, row.exact, false, !full,
                     // A personal expression is a whole learned word even when it covers only
                     // part of the current input; `partial` carries that truncation.
                     true,
@@ -339,14 +338,22 @@ impl Engine {
                     SourceTier::Personal,
                     true,
                 ),
-                ScoreEvidence::new(0.0, learner_weight, personal_score, uses),
+                ScoreEvidence::new(personal_score, learner_weight, personal_score, uses),
                 StableEvidence::new(None, text, token_id as usize),
-            );
-            if full_exact {
-                candidates.retain(|entry| entry.stable.text != evidence.stable.text);
+            )
+            .with_reading(reading);
+            if full {
+                for entry in candidates.iter().filter(|entry| {
+                    entry.stable.text == evidence.stable.text
+                        && entry.canonical_reading == evidence.canonical_reading
+                }) {
+                    evidence.score.effective = evidence.score.effective.max(entry.score.effective);
+                }
+                candidates.retain(|entry| {
+                    entry.stable.text != evidence.stable.text
+                        || entry.canonical_reading != evidence.canonical_reading
+                });
                 candidates.push(evidence);
-            } else if let Some(index) = position {
-                candidates[index] = evidence;
             } else {
                 candidates.push(evidence);
             }
@@ -445,15 +452,21 @@ impl Engine {
         ))
     }
 
-    pub(super) fn select_personal_expression(&mut self, token_id: u64) -> Option<String> {
+    pub(super) fn select_personal_expression(
+        &mut self,
+        token_id: u64,
+        intent: crate::SelectionIntent,
+    ) -> Option<String> {
         let entry = self.expression_entry(token_id)?;
         let (parts, last) = self.personal_expression_parts(token_id)?;
+        let active = self.prepare_active_selection(intent, &parts, usize::from(entry.span), false);
         self.advance_revision();
         if usize::from(entry.span) < self.composition.keys.len() {
             self.composition.commit_partial(
                 parts.into_iter().next()?,
                 last.map(|word| word.id),
                 usize::from(entry.span),
+                active,
             );
             self.relattice();
             return None;
@@ -461,7 +474,7 @@ impl Engine {
         let commit = self.composition.committed_text() + &entry.expression.text;
         let mut segments = self.composition.committed_segments();
         segments.extend(parts);
-        self.finish_commit(segments, last);
+        self.finish_commit(segments, last, active);
         Some(commit)
     }
 }
@@ -487,7 +500,7 @@ mod tests {
             exact: false,
             score: -7.0,
         };
-        let evidence = canonical_owner_evidence(&row, 7, 5, None);
+        let evidence = canonical_owner_evidence(&row, 7, 5, None, -9.0);
 
         assert_eq!(evidence.candidate.key_span, 2);
         assert_eq!(evidence.candidate.kind, CandidateKind::Word);
@@ -500,7 +513,7 @@ mod tests {
         assert_eq!(evidence.source.kind, CandidateKind::Word);
         assert_eq!(evidence.source.tier, SourceTier::Primary);
         assert!(!evidence.source.learned);
-        assert_eq!(evidence.score, ScoreEvidence::new(0.0, 0.0, 0.0, 0));
+        assert_eq!(evidence.score, ScoreEvidence::new(-9.0, 0.0, 0.0, 0));
         assert_eq!(evidence.stable.word_id, Some(7));
         assert_eq!(evidence.stable.text, "甲乙");
         assert_eq!(evidence.stable.generation, 7);
@@ -522,11 +535,12 @@ mod tests {
             word_id: 7,
             key_span: 4,
             syllables: 2,
+            added_syllables: 0,
             exact: true,
             complete: true,
             score: -9.5,
         };
-        let evidence = canonical_owner_evidence(&row, 7, 4, Some(&owner));
+        let evidence = canonical_owner_evidence(&row, 7, 4, Some(&owner), -20.0);
 
         assert_eq!(evidence.candidate.key_span, 4);
         assert_eq!(evidence.coverage.key_span, 4);
@@ -668,7 +682,9 @@ mod tests {
             }
             let keys = engine.keys().to_vec();
             assert!(
-                engine.select_personal_expression(token).is_none(),
+                engine
+                    .select_personal_expression(token, crate::SelectionIntent::Passive)
+                    .is_none(),
                 "change {change}"
             );
             assert_eq!(engine.keys(), keys);

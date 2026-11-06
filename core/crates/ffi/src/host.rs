@@ -241,6 +241,10 @@ pub(crate) struct LxHostInner {
 }
 
 mod l2;
+pub(crate) mod selection_intent;
+pub use selection_intent::{
+    lx_host_process_with_selection_intent, lx_host_set_selection_threshold,
+};
 pub(crate) mod l2_promotion;
 pub(crate) mod l2_promotion_apply;
 mod mixed_navigation;
@@ -331,11 +335,24 @@ impl LxHostInner {
         key: KeyEvent,
         is_escape: bool,
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
+        self.handle_key_with_intent(key, is_escape, engine::SelectionIntent::Passive)
+    }
+
+    fn handle_key_with_intent(
+        &mut self,
+        key: KeyEvent,
+        is_escape: bool,
+        intent: engine::SelectionIntent,
+    ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
         let keys_before = self.engine.keys().to_vec();
         let segments_before = self.engine.segment_count();
         self.invalidate_candidates();
         self.generation = self.generation.wrapping_add(1);
-        let engine_frame = self.engine.handle(key);
+        let mut engine_frame = self.engine.handle_with_all_candidates(key, intent);
+        let candidates = std::mem::take(&mut engine_frame.candidates);
+        #[cfg(test)]
+        let candidates = self.candidate_override.take().unwrap_or(candidates);
+        self.cache_candidates(candidates);
         self.preedit.clone_from(&engine_frame.preedit);
         self.truncated = engine_frame.truncated;
         if is_escape
@@ -443,12 +460,7 @@ impl LxHostInner {
                 .unwrap_or_else(|| self.engine.candidates(0, usize::MAX));
             #[cfg(not(test))]
             let candidates = self.engine.candidates(0, usize::MAX);
-            self.cached_candidate_snapshot = Some(candidates);
-            #[cfg(test)]
-            {
-                self.candidate_materialization_count =
-                    self.candidate_materialization_count.saturating_add(1);
-            }
+            self.cache_candidates(candidates);
         }
         if self
             .cached_candidate_snapshot
@@ -458,6 +470,16 @@ impl LxHostInner {
             return Err(LxStatus::Internal);
         }
         Ok(())
+    }
+
+    /// Reuse the full list already computed by the key transaction, or materialize on demand.
+    fn cache_candidates(&mut self, candidates: Vec<Candidate>) {
+        self.cached_candidate_snapshot = Some(candidates);
+        #[cfg(test)]
+        {
+            self.candidate_materialization_count =
+                self.candidate_materialization_count.saturating_add(1);
+        }
     }
 
     /// 当前有效展示窗宽：精确 view 激活时 45，否则 `min(page_size, 45)`。
@@ -485,8 +507,9 @@ impl LxHostInner {
     /// 把给定帧按 FFI 分页窗口裁剪后发布，返回新帧指针。
     ///
     /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；候选内容
-    /// 来自同一份完整候选列表 `Engine::candidates(0, usize::MAX)`（绝对下标空间）上的
-    /// `[start, end)` 切片，`has_more` 表示切片之后是否仍有候选。其余引擎字段（preedit /
+    /// 来自同一份完整候选列表（绝对下标空间）上的 `[start, end)` 切片；按键事务直接移入
+    /// 该列表，只有尚未物化时才调用 `Engine::candidates`。`has_more` 表示切片之后是否仍有候选。
+    /// 其余引擎字段（preedit /
     /// commit / truncated / persist_hint）原样保留。非空候选时只把旧 publication 的
     /// `window_start` 钳到 `total - 1`；合法尾部起点不因当前展示窗口大小被拉回。
     ///
@@ -1299,6 +1322,7 @@ pub unsafe extern "C" fn lx_host_reload_catalog(
 unsafe fn process_impl(
     host: *mut LxHost,
     event: *const LxEvent,
+    intent: engine::SelectionIntent,
 ) -> Result<*const LxFrame, LxStatus> {
     #[cfg(test)]
     panic_hook::hit(panic_hook::PROCESS);
@@ -1306,6 +1330,14 @@ unsafe fn process_impl(
         return Err(LxStatus::InvalidArgument);
     }
     let decoded = unsafe { decode_event(event) }.map_err(|error| error.status())?;
+    if intent == engine::SelectionIntent::Explicit
+        && !matches!(
+            decoded,
+            DecodedEvent::Select { .. } | DecodedEvent::Space { .. }
+        )
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
     inner.last_event_ms = event_now_ms(&decoded);
@@ -1329,30 +1361,24 @@ unsafe fn process_impl(
         DecodedEvent::MoveSelection { delta, .. } => {
             // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。
             inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
+            inner.freeze_pending_l2();
             if delta == 0 {
                 return inner.publish();
             }
             if inner.move_selection(delta)? {
                 inner.generation = inner.generation.wrapping_add(1);
-                if inner.projection_active() {
-                    // 投影是展示顺序的唯一权威：导航后重新绑定 generation，
-                    // 内容不变、token 不失效（不再走 invalidate_l2）。
-                    inner.rebind_projection_generation();
-                } else {
-                    inner.invalidate_l2();
-                }
+                // Navigation changes only the view. Retain published targets, but leave
+                // in-flight deliveries bound to their old frame/navigation epoch.
+                inner.rebind_projection_generation();
             }
             inner.publish()
         }
         DecodedEvent::MovePage { delta, .. } => {
             inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
+            inner.freeze_pending_l2();
             if inner.move_page(delta)? {
                 inner.generation = inner.generation.wrapping_add(1);
-                if inner.projection_active() {
-                    inner.rebind_projection_generation();
-                } else {
-                    inner.invalidate_l2();
-                }
+                inner.rebind_projection_generation();
             }
             inner.publish()
         }
@@ -1369,7 +1395,7 @@ unsafe fn process_impl(
                     if inner.projection_active() {
                         let selected = inner.current_selection()?.unwrap_or(0);
                         let target = inner.selection_target(selected)?;
-                        return inner.commit_target(target);
+                        return inner.commit_target_with_intent(target, intent);
                     }
                     let selected = inner.current_selection()?.unwrap_or(0);
                     KeyEvent::Select(inner.base_index(selected))
@@ -1391,13 +1417,15 @@ unsafe fn process_impl(
                     }
                     if inner.projection_active() {
                         let target = inner.selection_target(index)?;
-                        return inner.commit_target(target);
+                        return inner.commit_target_with_intent(target, intent);
                     }
                     KeyEvent::Select(inner.base_index(index))
                 }
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
-            inner.handle_key(key, is_escape).map(|(frame, _)| frame)
+            inner
+                .handle_key_with_intent(key, is_escape, intent)
+                .map(|(frame, _)| frame)
         }
     }
 }
@@ -1416,21 +1444,8 @@ pub unsafe extern "C" fn lx_host_process(
     event: *const LxEvent,
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
-    unsafe { clear_slice_borrow(host) };
-    unsafe { clear_ai_borrow(host) };
-    if out_frame.is_null() {
-        return LxStatus::InvalidArgument;
-    }
-    ffi_guard(
-        || match unsafe { process_impl(host, event) } {
-            Ok(frame) => {
-                unsafe { *out_frame = frame };
-                LxStatus::Ok
-            }
-            Err(status) => status,
-        },
-        LxStatus::Internal,
-    )
+    // SAFETY: Forward the unchanged legacy pointer/lifetime contract; legacy actions are passive.
+    unsafe { lx_host_process_with_selection_intent(host, event, 0, out_frame) }
 }
 
 /// Task 4：`lx_host_query_slice` 的实现体（spec §3.2 / §3.3）。
@@ -1584,16 +1599,10 @@ unsafe fn set_view_impl(
     let tuple_changed = (inner.window_start, inner.highlight) != (req.start, req.highlight);
     // 任意 view 请求（含同 tuple）都算一次导航：冻结迟到的 apply。
     inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
+    inner.freeze_pending_l2();
     if tuple_changed {
-        if inner.projection_active() {
-            // 投影是展示顺序的唯一权威：窗口移动只重新绑定 generation，
-            // 不丢 token、不丢 stable id。
-            inner.generation = inner.generation.wrapping_add(1);
-            inner.rebind_projection_generation();
-        } else {
-            inner.invalidate_l2();
-            inner.generation = inner.generation.wrapping_add(1);
-        }
+        inner.generation = inner.generation.wrapping_add(1);
+        inner.rebind_projection_generation();
         // 精确 view 激活；组成归零时（Escape / Reset / 输入后按键为空）由 process_impl 复位。
         // 同 tuple 不推进 generation、也不动 view_limit，调用方拿到的展示层与请求前一致。
         inner.view_limit = EXACT_VIEW_LIMIT;
@@ -2819,6 +2828,7 @@ pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
 /// 4. 正常输入错误仍如实返回（不吞正常错误）。
 #[cfg(test)]
 mod tests {
+    mod candidate_materialization;
     mod navigation_regressions;
     mod statistics_tests;
 

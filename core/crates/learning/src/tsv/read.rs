@@ -7,8 +7,8 @@ pub use super::load_report::{LoadBlock, LoadBlockReason, LoadReport};
 use super::quarantine::quarantine;
 use super::validation::{context_word_ok, word_ok};
 use super::{
-    COUNTS_FILE, CountRow, EXPRESSIONS_FILE, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows,
-    STATISTICS_CLEAR_FILE, WORDS_FILE, WordRow,
+    COUNTS_FILE, CountRow, EXPRESSIONS_FILE, HEADER_PREFIX, NGRAM_FILE, NgramRow, PREFERENCES_FILE,
+    Rows, STATISTICS_CLEAR_FILE, WORDS_FILE, WordRow,
 };
 use crate::constants::{MAX_COUNTS, MAX_TRANSITIONS, MAX_USER_WORDS};
 use engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
@@ -20,6 +20,7 @@ pub fn load(dir: &Path) -> (Rows, LoadReport) {
 /// 加载期逐行交给内存表，避免同时保留整份解析结果和已建好的表。
 pub(crate) enum LoadRow {
     Expression(engine::PersonalExpression),
+    Preference(crate::preferences::PreferenceRow),
     Tick(u32),
     Word(WordRow),
     Count(CountRow),
@@ -42,7 +43,13 @@ fn load_into_with(
     };
     // 旧 `from_rows` 先建计数，再建用户词；驻留 id 会参与并列热度的淘汰顺序。
     // 清理标记存在时保留用户词与表达正文/读音；计数与 n-gram 不读，表达统计归零。
-    for name in [COUNTS_FILE, WORDS_FILE, NGRAM_FILE, EXPRESSIONS_FILE] {
+    for name in [
+        COUNTS_FILE,
+        WORDS_FILE,
+        NGRAM_FILE,
+        EXPRESSIONS_FILE,
+        PREFERENCES_FILE,
+    ] {
         if report.statistics_clear_pending && matches!(name, COUNTS_FILE | NGRAM_FILE) {
             continue;
         }
@@ -50,6 +57,10 @@ fn load_into_with(
             continue;
         };
         accept(LoadRow::Tick(tick));
+        // Preserve the logical tick even if this is the only table; never revive cleared votes.
+        if report.statistics_clear_pending && name == PREFERENCES_FILE {
+            continue;
+        }
         for line in body.lines().skip(1).filter(|line| !line.is_empty()) {
             let row = match name {
                 EXPRESSIONS_FILE => super::expressions::parse(line).map(|mut row| {
@@ -59,6 +70,9 @@ fn load_into_with(
                     }
                     LoadRow::Expression(row)
                 }),
+                PREFERENCES_FILE => super::preferences::parse(line)
+                    .filter(|row| row.last_explicit_tick <= tick)
+                    .map(LoadRow::Preference),
                 WORDS_FILE => parse_word(line).map(LoadRow::Word),
                 COUNTS_FILE => parse_count(line).map(LoadRow::Count),
                 _ => parse_ngram(line).map(LoadRow::Ngram),
@@ -93,7 +107,13 @@ pub(crate) fn load_with(
         ..LoadReport::default()
     };
     let mut rows = Rows::default();
-    for name in [WORDS_FILE, COUNTS_FILE, NGRAM_FILE, EXPRESSIONS_FILE] {
+    for name in [
+        WORDS_FILE,
+        COUNTS_FILE,
+        NGRAM_FILE,
+        EXPRESSIONS_FILE,
+        PREFERENCES_FILE,
+    ] {
         if report.statistics_clear_pending && matches!(name, COUNTS_FILE | NGRAM_FILE) {
             continue;
         }
@@ -101,7 +121,21 @@ pub(crate) fn load_with(
             continue;
         };
         rows.tick = rows.tick.max(tick);
+        if report.statistics_clear_pending && name == PREFERENCES_FILE {
+            continue;
+        }
         match name {
+            PREFERENCES_FILE => {
+                rows.preferences = parse_body(
+                    &body,
+                    |line| {
+                        super::preferences::parse(line).filter(|row| row.last_explicit_tick <= tick)
+                    },
+                    &mut report,
+                    crate::constants::MAX_SELECTION_PREFERENCE_KEYS
+                        * (1 + crate::constants::MAX_SELECTION_CHALLENGERS),
+                )
+            }
             EXPRESSIONS_FILE => {
                 rows.expressions = parse_body(
                     &body,
@@ -204,7 +238,7 @@ fn read_table(
 
 fn parse_body<T>(
     content: &str,
-    parse: fn(&str) -> Option<T>,
+    parse: impl Fn(&str) -> Option<T>,
     report: &mut LoadReport,
     cap_hint: usize,
 ) -> Vec<T> {

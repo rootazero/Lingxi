@@ -1,6 +1,9 @@
 //! 最长文本分段保持固定，再按规范输入选择静态读音；后备选择可审计。
 use super::readings::{CanonicalReading, encode};
-use engine::{CommittedSegment, Dictionary, InputScheme, MAX_SYLLABLES, SegmentSource, WordId};
+use engine::lexicon::domain_id;
+use engine::{
+    CommittedSegment, Dictionary, InputScheme, Lexicon, MAX_SYLLABLES, SegmentSource, WordId,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -33,15 +36,24 @@ struct Piece<'a> {
 }
 
 pub(super) struct Teacher<'a> {
-    dict: &'a Dictionary,
+    dict: Lexicon<'a>,
     index: BTreeMap<&'a str, Vec<WordId>>,
 }
 
 impl<'a> Teacher<'a> {
-    pub fn new(dict: &'a Dictionary) -> Self {
+    pub fn new(base: &'a Dictionary, domain: Option<&'a Dictionary>) -> Self {
+        let dict = Lexicon::with_domain(base, domain, None);
         let mut index: BTreeMap<&str, Vec<WordId>> = BTreeMap::new();
-        for entry in dict.entries() {
+        for entry in base.entries() {
             index.entry(entry.text).or_default().push(entry.id);
+        }
+        if let Some(domain) = domain {
+            for entry in domain.entries() {
+                index
+                    .entry(entry.text)
+                    .or_default()
+                    .push(domain_id(entry.id));
+            }
         }
         for ids in index.values_mut() {
             ids.sort_by(|a, b| {

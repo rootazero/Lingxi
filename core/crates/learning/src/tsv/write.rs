@@ -9,7 +9,9 @@ use engine::{LearnError, syllable};
 
 use super::validation::{context_word_ok, word_ok};
 
-use super::{COUNTS_FILE, EXPRESSIONS_FILE, NGRAM_FILE, Rows, WORDS_FILE, header};
+use super::{
+    COUNTS_FILE, EXPRESSIONS_FILE, NGRAM_FILE, PREFERENCES_FILE, Rows, WORDS_FILE, header,
+};
 
 /// `音节名 音节名\t文本\t建词tick\n`；空音节、未知音节 id 或文本违规为 None。
 pub fn word_line(syllables: &[u16], text: &str, tick: u32) -> Option<String> {
@@ -41,6 +43,7 @@ pub fn ngram_line(context: &[&str], word: &str, count: u32) -> Option<String> {
 /// 四个文件的完整内容（含首行）与被丢弃的条目数。
 pub struct Rendered {
     pub expressions: String,
+    pub preferences: String,
     pub words: String,
     pub counts: String,
     pub ngram: String,
@@ -70,7 +73,17 @@ pub fn render(rows: &Rows) -> Rendered {
     for row in &rows.expressions {
         keep(&mut expressions, super::expressions::line(row));
     }
+    let mut preferences = header(rows.tick);
+    for row in &rows.preferences {
+        keep(
+            &mut preferences,
+            (row.last_explicit_tick <= rows.tick)
+                .then(|| super::preferences::line(row))
+                .flatten(),
+        );
+    }
     Rendered {
+        preferences,
         expressions,
         words,
         counts,
@@ -94,7 +107,8 @@ pub fn write_all(dir: &Path, rendered: &Rendered) -> Result<(), LearnError> {
     write_atomic(dir, COUNTS_FILE, &rendered.counts)?;
     write_atomic(dir, NGRAM_FILE, &rendered.ngram)?;
     write_atomic(dir, WORDS_FILE, &rendered.words)?;
-    write_atomic(dir, EXPRESSIONS_FILE, &rendered.expressions)
+    write_atomic(dir, EXPRESSIONS_FILE, &rendered.expressions)?;
+    write_atomic(dir, PREFERENCES_FILE, &rendered.preferences)
 }
 
 /// 同目录临时文件 → 写入 → `sync_all` → rename 覆盖目标。失败时目标文件不被改动，临时文件删除。
@@ -220,6 +234,7 @@ mod tests {
     #[test]
     fn render_keeps_headers_and_counts_dropped_rows() {
         let rows = Rows {
+            preferences: Vec::new(),
             expressions: Vec::new(),
             tick: 42,
             words: vec![
@@ -268,7 +283,13 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            ["counts.tsv", "expressions-v1.tsv", "ngram.tsv", "words.tsv"]
+            [
+                "counts.tsv",
+                "expressions-v1.tsv",
+                "ngram.tsv",
+                "selection-preferences-v1.tsv",
+                "words.tsv"
+            ]
         );
         assert_eq!(
             std::fs::read_to_string(dir.join("words.tsv")).unwrap(),

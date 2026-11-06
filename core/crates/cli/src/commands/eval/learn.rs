@@ -2,7 +2,7 @@
 //! （冷评 → 教师强制教学并落盘 → 挂载只读再评）。
 use std::path::{Path, PathBuf};
 
-use engine::{Base, Commit, Learner, Lexicon, joined_word};
+use engine::{Commit, Learner, Lexicon, joined_word};
 use learning::{FileLearner, LearnerConfig, TableSizes};
 
 use super::{Options, Setup, evaluate, finish, limited, report};
@@ -74,7 +74,7 @@ pub(super) fn run(options: &Options, setup: &Setup, dir: &Path) -> CommandResult
     let boxed: Box<dyn Learner> = Box::new(learner);
     let second = evaluate(options, setup, Some((boxed, false)))?;
     let section = report::learn_section(&first.stats, &second.stats, taught.len(), &sizes);
-    let notes = vec![
+    let mut notes = vec![
         format!(
             "learn: `{}`（第一遍冷评；第二遍挂载学习目录、学习关闭；本报告的指标是第二遍）",
             dir.display()
@@ -85,6 +85,7 @@ pub(super) fn run(options: &Options, setup: &Setup, dir: &Path) -> CommandResult
         ),
         teaching_note(&taught),
     ];
+    notes.extend(super::domain_note(options, setup));
     super::json_report::write(
         options,
         setup,
@@ -127,8 +128,8 @@ fn teach(
     setup: &Setup,
     dir: &Path,
 ) -> Result<Vec<TeachingRecord>, Box<dyn std::error::Error>> {
-    let base = Base::open(&options.dict)?;
-    let teacher = super::teaching::Teacher::new(&base.dict);
+    let base = super::super::base::open(&options.dict, options.domain.as_deref())?;
+    let teacher = super::teaching::Teacher::new(&base.dict, base.domain.as_ref());
     let mut learner = FileLearner::open(dir, setup.learner_config);
     let mut taught = Vec::new();
     let max_keys = setup.config.max_keys;
@@ -140,7 +141,10 @@ fn teach(
             setup.config.scheme.clone(),
         );
         let segments = outcome.segments;
-        let joined = joined_word(&segments, &Lexicon::new(&base.dict, learner.user_words()));
+        let joined = joined_word(
+            &segments,
+            &Lexicon::with_domain(&base.dict, base.domain.as_ref(), learner.user_words()),
+        );
         learner.on_commit(&Commit {
             segments,
             context: None,

@@ -76,7 +76,7 @@ impl Learner for ExpressionLearner {
     }
 }
 #[test]
-fn personal_expression_evidence_beats_a_raw_score_only_order() {
+fn passive_expression_uses_do_not_override_stronger_static_score() {
     let mut engine = Engine::new(
         Base::from_dictionary(user_dictionary(&[
             ("我", "wo"),
@@ -109,7 +109,8 @@ fn personal_expression_evidence_beats_a_raw_score_only_order() {
         .iter()
         .position(|candidate| engine.resolve(&candidate.text) == "我碍")
         .unwrap();
-    assert!(personal < static_word);
+    assert!(static_word < personal);
+    assert_eq!(engine.current_selection_preference(), None);
 }
 
 #[test]

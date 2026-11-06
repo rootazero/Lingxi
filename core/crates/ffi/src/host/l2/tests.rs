@@ -2,7 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 mod exact_promotion;
+mod large_baseline;
 mod mixed_input;
+mod navigation_stability;
+mod selection_intent_tests;
+mod selection_preference;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
 use crate::host::{LxHost, create_impl};
@@ -996,7 +1000,7 @@ fn overlay_codec_rejects_bad_tokens_indices_and_unbounded_or_trailing_data() {
 }
 
 #[test]
-fn key_reset_navigation_and_view_changes_revoke_published_tokens() {
+fn input_changes_revoke_tokens_but_view_navigation_retains_published_choices() {
     use crate::abi::*;
     for kind in [
         LX_EV_CHAR,
@@ -1041,9 +1045,15 @@ fn key_reset_navigation_and_view_changes_revoke_published_tokens() {
             unsafe { crate::host::lx_host_process(host.0, &event, &mut frame) }
         };
         assert_eq!(status, LxStatus::Ok);
-        assert!(host.inner().l2_overlay.is_none(), "kind={kind}");
-        assert!(
+        let input_changed = matches!(kind, LX_EV_CHAR | LX_EV_RESET);
+        assert_eq!(
+            host.inner().l2_overlay.is_none(),
+            input_changed,
+            "kind={kind}"
+        );
+        assert_eq!(
             host.inner().engine.preview_l2_candidate(token).is_err(),
+            input_changed,
             "kind={kind}"
         );
     }
@@ -2954,7 +2964,12 @@ fn selecting_an_l1_slot_commits_through_the_normal_path() {
     assert!(slot.ai_promoted);
     assert!(
         inner
-            .select_projection_target(generation, revision, slot.stable_id)
+            .select_projection_target_with_intent(
+                generation,
+                revision,
+                slot.stable_id,
+                engine::SelectionIntent::Passive
+            )
             .is_ok()
     );
     assert_eq!(inner.engine.last_commit().unwrap().text, target);
@@ -2989,7 +3004,12 @@ fn selecting_a_promoted_l2_token_commits_without_learning() {
     assert!(slot.ai_promoted);
     assert!(
         inner
-            .select_projection_target(generation, revision, slot.stable_id)
+            .select_projection_target_with_intent(
+                generation,
+                revision,
+                slot.stable_id,
+                engine::SelectionIntent::Passive
+            )
             .is_ok()
     );
     assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
@@ -2997,7 +3017,12 @@ fn selecting_a_promoted_l2_token_commits_without_learning() {
     assert!(inner.l2_projection.is_none());
     assert_eq!(
         inner
-            .select_projection_target(inner.generation, revision, slot.stable_id)
+            .select_projection_target_with_intent(
+                inner.generation,
+                revision,
+                slot.stable_id,
+                engine::SelectionIntent::Passive
+            )
             .err(),
         Some(LxStatus::StaleResult)
     );
@@ -3025,7 +3050,12 @@ fn navigation_keeps_projection_identity_and_token() {
     let generation = inner.generation;
     assert!(
         inner
-            .select_projection_target(generation, revision, slots[0].stable_id)
+            .select_projection_target_with_intent(
+                generation,
+                revision,
+                slots[0].stable_id,
+                engine::SelectionIntent::Passive
+            )
             .is_ok()
     );
     assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
@@ -3109,7 +3139,12 @@ fn input_change_clears_projection_and_opaque_ids() {
     // 旧 revision 不会命中任何新表。
     assert_eq!(
         inner
-            .select_projection_target(generation, revision, 1)
+            .select_projection_target_with_intent(
+                generation,
+                revision,
+                1,
+                engine::SelectionIntent::Passive
+            )
             .err(),
         Some(LxStatus::StaleResult)
     );
@@ -3174,7 +3209,11 @@ fn space_and_digit_selection_use_the_same_table() {
     // Space：首槽 = AI 确认的 L2 token，必须走统一表映射（不能假设 base 0）。
     let target = inner.selection_target(0).unwrap();
     assert!(target.is_token_slot());
-    assert!(inner.commit_target(target).is_ok());
+    assert!(
+        inner
+            .commit_target_with_intent(target, engine::SelectionIntent::Passive)
+            .is_ok()
+    );
     assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
     assert!(inner.l2_projection.is_none());
 }
@@ -3194,7 +3233,11 @@ fn digit_selection_uses_the_same_table() {
     };
     let mapped = inner.selection_target(1).unwrap();
     assert_eq!(mapped, second.target);
-    assert!(inner.commit_target(mapped).is_ok());
+    assert!(
+        inner
+            .commit_target_with_intent(mapped, engine::SelectionIntent::Passive)
+            .is_ok()
+    );
     assert_eq!(inner.engine.last_commit().unwrap().text, expected);
 }
 
@@ -3484,7 +3527,12 @@ fn promote_only_l1_target_with_zero_supplement_reaches_readiness_then_applies() 
     assert!(slot.ai_promoted);
     assert!(
         inner
-            .select_projection_target(generation, revision, slot.stable_id)
+            .select_projection_target_with_intent(
+                generation,
+                revision,
+                slot.stable_id,
+                engine::SelectionIntent::Passive
+            )
             .is_ok()
     );
     assert_eq!(inner.engine.last_commit().unwrap().text, target);

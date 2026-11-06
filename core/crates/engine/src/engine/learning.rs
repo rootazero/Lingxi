@@ -188,9 +188,11 @@ impl Engine {
         &mut self,
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
+        active_selection: Option<crate::ActiveSelection>,
     ) {
         self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
-        self.pending_confirmed_expression = self.finish_commit_gated(segments, last, true);
+        self.pending_confirmed_expression =
+            self.finish_commit_gated(segments, last, true, active_selection);
     }
 
     /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过 `Learner::on_commit`
@@ -201,6 +203,7 @@ impl Engine {
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
         allow_learning: bool,
+        active_selection: Option<crate::ActiveSelection>,
     ) -> Option<crate::ConfirmedExpression> {
         let confirmed = (allow_learning && self.learning)
             .then(|| confirmed_expression(&segments))
@@ -210,6 +213,13 @@ impl Engine {
         }
         self.expression_memory.pending = confirmed.clone();
         let context = self.last_commit.as_ref().map(|w| w.text.clone());
+        let active_selections: Vec<_> = self
+            .composition
+            .segments
+            .iter()
+            .filter_map(|segment| segment.active_selection.clone())
+            .chain(active_selection)
+            .collect();
         self.composition.clear();
         self.last_commit = last;
         if allow_learning && self.learning && self.learner.is_some() {
@@ -222,6 +232,7 @@ impl Engine {
             };
             if let Some(learner) = self.learner.as_mut() {
                 learner.on_commit(&commit);
+                learner.on_active_selections(&active_selections);
             }
             self.dirty = true;
         }

@@ -40,11 +40,31 @@ pub(crate) unsafe fn select_candidate_v2_impl(
     event: *const LxAiEvent,
     out_frame: *mut crate::abi::LxFrame,
 ) -> LxStatus {
-    if out_frame.is_null() {
+    if out_frame.is_null() || host.is_null() {
         return LxStatus::InvalidArgument;
     }
-    if host.is_null() || event.is_null() {
-        return LxStatus::InvalidArgument;
+    // SAFETY: Live serially owned host, validated non-null writable copy-out pointer.
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    match unsafe { select_candidate_v2_frame(inner, event, engine::SelectionIntent::Passive) } {
+        Ok(frame) => {
+            // SAFETY: The resolver returns host-owned storage valid throughout this call.
+            unsafe { out_frame.write(*frame) };
+            LxStatus::Ok
+        }
+        Err(status) => status,
+    }
+}
+
+/// Shared trusted resolver; caller chooses legacy copy-out or the new borrowed-pointer output.
+/// # Safety
+/// A non-null event and its payload must be readable for this call.
+pub(crate) unsafe fn select_candidate_v2_frame(
+    inner: &mut LxHostInner,
+    event: *const LxAiEvent,
+    intent: engine::SelectionIntent,
+) -> Result<*const crate::LxFrame, LxStatus> {
+    if event.is_null() {
+        return Err(LxStatus::InvalidArgument);
     }
     // SAFETY: ABI 调用方保证 event 指向本次调用有效的 LxAiEvent。
     let event_ref = unsafe { &*event };
@@ -53,28 +73,22 @@ pub(crate) unsafe fn select_candidate_v2_impl(
         || event_ref.reserved0 != 0
         || event_ref.reserved1 != 0
     {
-        return LxStatus::InvalidArgument;
+        return Err(LxStatus::InvalidArgument);
     }
     // SAFETY: payload_slice 拒绝空/超限指针；可读字节的寿命由 event 调用契约保证。
     let payload = unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
-    let Ok(selection) = decode_selection_event(event_ref, payload) else {
-        return LxStatus::InvalidArgument;
-    };
-    // SAFETY: host 来自 create，尚未 destroy；同一 host 由宿主串行调用。
-    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let selection =
+        decode_selection_event(event_ref, payload).map_err(|_| LxStatus::InvalidArgument)?;
     if inner
         .ai
         .published_v2
         .is_some_and(|id| selection.identity != id)
     {
-        return LxStatus::StaleResult;
+        return Err(LxStatus::StaleResult);
     }
-    let Ok(frame) = inner.select_trusted(selection) else {
-        return LxStatus::StaleResult;
-    };
-    // SAFETY: select_trusted 成功返回 host FrameStore 持有的有效帧；调用方保证输出可写。
-    unsafe { out_frame.write(*frame) };
-    LxStatus::Ok
+    inner
+        .select_trusted_with_intent(selection, intent)
+        .map_err(|_| LxStatus::StaleResult)
 }
 
 /// `lx_host_ai_process` 的实现体。
@@ -340,9 +354,13 @@ fn run_event(
         }
         _ => None,
     };
-    if !matches!(event.payload, TrackBCEventPayload::Timer { .. }) && accepted {
-        // Context, config, target, reset and user navigation invalidate the entire L2 stamp.
-        inner.invalidate_l2();
+    if accepted {
+        match event.payload {
+            TrackBCEventPayload::Timer { .. } => {}
+            TrackBCEventPayload::UserNavigate { .. } => inner.freeze_pending_l2(),
+            // Real context/config/input/privacy changes still revoke the entire L2 stamp.
+            _ => inner.invalidate_l2(),
+        }
     }
     // 顺序是契约的一部分：先用**旧** stamp 回滚旧 L2，再推进 revision。反过来会让旧
     // registry 条目以旧 revision 存活；而只推进不丢弃则允许旧请求在新 revision 下发布。

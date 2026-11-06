@@ -15,6 +15,7 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
     public var showPinyinInCandidates: Bool
     public var privacyMode: Bool
     public var learningPaused: Bool
+    public var selectionThreshold: Int
     public var aiDisabledBundleIDs: [String]
     public var learningDisabledBundleIDs: [String]
     public var historyDisabledBundleIDs: [String]
@@ -51,6 +52,7 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
         showPinyinInCandidates = configuration.showPinyinInCandidates
         privacyMode = configuration.privacyMode
         learningPaused = configuration.learningPaused
+        selectionThreshold = configuration.selectionThreshold
         aiDisabledBundleIDs = configuration.aiDisabledBundleIDs
         learningDisabledBundleIDs = configuration.learningDisabledBundleIDs
         historyDisabledBundleIDs = configuration.historyDisabledBundleIDs

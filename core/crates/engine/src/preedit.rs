@@ -74,6 +74,7 @@ mod tests {
             segments: Vec::new(),
             keys: keys.to_vec(),
             truncated: false,
+            selection_threshold: None,
         }
     }
 
@@ -99,6 +100,7 @@ mod tests {
             keys: b"wo".to_vec(),
             syllables: Vec::new(),
             source: SegmentSource::Static(1),
+            active_selection: None,
         });
         let s = sentence(vec![bound(1, true), bound(3, false)]);
         assert_eq!(

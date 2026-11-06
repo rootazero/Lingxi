@@ -7,6 +7,7 @@ import InputMethodKit
 import RustHostBridge
 import RustHostBridgeFFI
 import XCTest
+import Testing
 
 final class InputControllerV2UITests: XCTestCase {
     @MainActor
@@ -503,6 +504,44 @@ private enum UISelectionKey {
 
 /// 真实 C 归档、typed AI 桥接与 InputController；只有 Provider 结果本地构造。
 @MainActor
+struct ActiveV2SelectionIntentTests {
+    @Test(arguments: ["click", "number", "keyboard-payload", "navigation-space"])
+    func realTrustedSelectionPersistsOnlyActiveIntent(action: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-v2-intent-\(UUID())")
+        let h = try RealUIHarness(configStore: LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json")))
+        defer {
+            h.panel.hide()
+            try? FileManager.default.removeItem(atPath: h.host.config.learnDir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try h.prepare(); h.publish()
+        let index = try #require(h.controller.installedV2Publication?.correctionIndices.min())
+        let payload = try #require(h.panel.visibleSnapshot?.payload(forAbsolute: index))
+        switch action {
+        case "navigation-space":
+            _ = try h.highlightCorrection()
+            #expect(h.press(49, characters: " "))
+        case "keyboard-payload":
+            // Keyboard confirmation of a trusted target without any prior user navigation.
+            #expect(h.controller.selectCandidate(payload: payload, origin: .keyboard))
+        case "number":
+            let visible = try #require(h.panel.visibleSnapshot)
+            let slot = try #require((UInt8(0)..<9).first { visible.payload(forSlot: $0) == payload })
+            #expect(h.press(UISelectionKey.number.code(slot: slot), characters: UISelectionKey.number.characters(slot: slot)))
+        default: #expect(h.controller.selectCandidate(payload: payload))
+        }
+        #expect(h.client.insertions == ["你好"])
+        #expect(h.controller.selectCandidate(payload: payload))
+        #expect(h.client.insertions == ["你好"], "A reused stale target must not commit twice")
+        try h.host.persist()
+        let rows = try String(contentsOfFile: h.host.config.learnDir + "/selection-preferences-v1.tsv", encoding: .utf8)
+            .split(separator: "\n").filter { !$0.hasPrefix("#") }
+        #expect(rows.count == (action == "keyboard-payload" ? 0 : 1))
+        if let row = rows.first { #expect(row.hasPrefix("ni hao\t你好\tV\t1\t")) }
+    }
+}
+
+@MainActor
 private final class RealUIHarness {
     let host: RustHostBridge
     let ai: RustAIHostBridge
@@ -521,13 +560,13 @@ private final class RealUIHarness {
     let activation: UInt64
     var base: AIIdentity { identity(generation: 1, epoch: 5, context: 0, frame: 0, composition: 0) }
 
-    init(test: XCTestCase, dictPath: String? = nil, englishPath: String? = nil, emojiPath: String? = nil,
+    init(test: XCTestCase? = nil, dictPath: String? = nil, englishPath: String? = nil, emojiPath: String? = nil,
          configStore: LingxiConfigurationStore? = nil) throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let learn = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-ui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
-        test.addTeardownBlock { try? FileManager.default.removeItem(at: learn) }
+        test?.addTeardownBlock { try? FileManager.default.removeItem(at: learn) }
         var config = HostConfig(dictPath: dictPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
             learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
         if let configStore {

@@ -513,9 +513,10 @@ fn a_learner_path_that_is_a_file_blocks_all_tables_and_keeps_the_file() {
             WORDS_FILE,
             COUNTS_FILE,
             NGRAM_FILE,
-            crate::tsv::EXPRESSIONS_FILE
+            crate::tsv::EXPRESSIONS_FILE,
+            crate::tsv::PREFERENCES_FILE
         ],
-        "四张表独立诊断"
+        "五张表独立诊断"
     );
     for block in &report.blocked_files {
         assert_eq!(

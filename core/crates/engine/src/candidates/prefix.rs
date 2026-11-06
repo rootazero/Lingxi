@@ -14,6 +14,7 @@ pub struct Ranked {
     pub word_id: WordId,
     pub key_span: usize,
     pub syllables: usize,
+    pub added_syllables: usize,
     /// 路径上每条边都是 `Exact`（第一层）。
     pub exact: bool,
     /// 完整匹配：前缀词为真；补全词为假（它的键长于已输入部分，spec §7.3 R2）。
@@ -74,6 +75,7 @@ fn rank_paths(scorer: &Scorer<'_>, paths: Vec<SpanPath>, ctx: Context) -> Vec<Ra
                 word_id,
                 key_span: path.key_end(),
                 syllables: path.specs.len(),
+                added_syllables: 0,
                 exact,
                 complete: true,
                 score: scorer.prefix_score(ctx, word_id, &path.spelling),
@@ -277,6 +279,7 @@ mod tests {
             word_id: id(t),
             key_span,
             syllables: 2,
+            added_syllables: 0,
             exact: true,
             complete,
             score,

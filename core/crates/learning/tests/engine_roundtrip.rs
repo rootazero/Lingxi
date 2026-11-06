@@ -78,7 +78,10 @@ fn select_text(engine: &mut Engine, text: &str) -> Frame {
         .iter()
         .position(|t| t == text)
         .unwrap_or_else(|| panic!("`{text}` not among {:?}", texts(engine, &frame)));
-    engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()))
+    engine.handle_with_selection_intent(
+        KeyEvent::Select(u32::try_from(index).unwrap()),
+        engine::SelectionIntent::Explicit,
+    )
 }
 
 /// 拼选「豪」+「的」：两段显式点选，全覆盖上屏时引擎报 `joined = 豪的, exists = false`。
@@ -172,18 +175,17 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
     }
 }
 
-/// `haodeni` 的前缀层（跳过整句与原文）首位是用户词「豪的」，覆盖 5 键。
-fn assert_user_word_leads(engine: &mut Engine) {
+/// The learned expression remains available as a five-key prefix, without forcing a longer input.
+fn assert_user_word_is_offered(engine: &mut Engine) {
     let frame = type_keys(engine, "haodeni");
-    let first = frame
+    assert!(offers_user_haode(engine, &frame));
+    let candidate = frame
         .candidates
         .iter()
-        .find(|c| {
-            c.key_span == 5 && !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw)
-        })
+        .find(|c| engine.resolve(&c.text) == "豪的")
         .unwrap();
-    assert_eq!(engine.resolve(&first.text), "豪的");
-    assert_eq!(first.key_span, 5);
+    assert_eq!(candidate.key_span, 5);
+    assert_eq!(engine.current_selection_preference(), None);
     engine.handle(KeyEvent::Escape);
 }
 
@@ -213,7 +215,7 @@ fn a_joined_word_is_built_persisted_and_reloaded() {
     engine.handle(KeyEvent::Escape);
 
     build_haode(&mut engine);
-    assert_user_word_leads(&mut engine);
+    assert_user_word_is_offered(&mut engine);
     assert_last_word_is_user(&mut engine);
 
     engine.reset();
@@ -227,7 +229,7 @@ fn a_joined_word_is_built_persisted_and_reloaded() {
     );
 
     let mut reopened = engine_on(&dir, config);
-    assert_user_word_leads(&mut reopened);
+    assert_user_word_is_offered(&mut reopened);
     assert_last_word_is_user(&mut reopened);
 }
 
@@ -306,7 +308,7 @@ fn a_base_word_selected_at_sentence_start_takes_first_place() {
 }
 
 #[test]
-fn a_built_user_word_leads_at_sentence_start() {
+fn component_selections_save_expression_without_establishing_a_whole_habit() {
     let root = tempfile::tempdir().unwrap();
     let mut engine = engine_on(root.path(), LearnerConfig::default());
     assert_ne!(lead_at_start(&mut engine, "haode"), "豪的");
@@ -317,8 +319,14 @@ fn a_built_user_word_leads_at_sentence_start() {
             lead_at_start(&mut engine, "haode")
         })
         .collect();
-    // 只钉首位文本：建词记的是 `<s> → 豪`、`豪 → 的`，首位可能是两词整句而非用户词本身（spec §13）
-    assert_eq!(lead_at_start(&mut engine, "haode"), "豪的", "{leads:?}");
+    assert_eq!(lead_at_start(&mut engine, "haode"), "好的", "{leads:?}");
+    let frame = type_keys(&mut engine, "haode");
+    assert!(offers_user_haode(&engine, &frame));
+    assert_eq!(
+        engine.current_selection_preference(),
+        None,
+        "the component votes do not create a whole-expression vote"
+    );
 }
 
 #[test]
@@ -379,13 +387,21 @@ fn promoted_word_survives_persist_reopen() {
         }
         engine.reset();
         engine.persist().unwrap();
-        let before = saved_expression_uses(&dir, "豪的");
+        let component_uses = saved_expression_uses(&dir, "豪的");
         let before_ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
         assert!(
             !before_ngram
                 .lines()
                 .any(|line| line.starts_with("<s>\t豪的\t"))
         );
+        // Whole-expression establishment requires two actual whole selections, not component votes.
+        for _ in 0..2 {
+            select_at_start(&mut engine, keys, "豪的");
+        }
+        engine.reset();
+        engine.persist().unwrap();
+        let before = saved_expression_uses(&dir, "豪的");
+        assert_eq!(before, component_uses + 2);
 
         let frame = type_keys(&mut engine, keys);
         assert_eq!(
@@ -409,7 +425,7 @@ fn promoted_word_survives_persist_reopen() {
         engine.persist().unwrap();
         assert_eq!(saved_expression_uses(&dir, "豪的"), before + 1);
         let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
-        assert!(ngram.lines().any(|line| line == "<s>\t豪的\t1"), "{ngram}");
+        assert!(ngram.lines().any(|line| line == "<s>\t豪的\t3"), "{ngram}");
 
         let mut reopened = engine_on_scheme(&dir, config, &scheme);
         let frame = type_keys(&mut reopened, keys);

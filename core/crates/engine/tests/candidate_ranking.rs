@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use engine::lexicon::user_id;
+use engine::lexicon::is_user;
 use engine::testkit::{FakeLearner, user_dictionary};
 use engine::{
     Base, CandidateKind, Dictionary, ENGLISH_RESOURCE_HEADER, Engine, EngineConfig, EnglishIndex,
@@ -102,21 +102,78 @@ fn completion_is_eligible_but_cannot_pass_complete_candidate() {
     assert_eq!(frame.candidates[completion].key_span, 4);
 }
 
-#[test]
-fn primary_domain_and_secondary_sources_keep_public_order() {
-    let mut engine = engine_from(
-        Base::from_dictionary(user_dictionary(&[("是", "shi"), ("一", "yi")]))
-            .with_domain(user_dictionary(&[("是以", "shi yi")]))
-            .with_english(english(&[("shiyi", "shiyi")])),
-        InputScheme::QuanPin,
+fn modeled_primary_sentence(domain_weight: u32, transition: f32) -> Base {
+    let dict = user_dictionary(&[("是", "shi"), ("一", "yi")]);
+    let shi = dict.entries().find(|e| e.text == "是").unwrap().id;
+    let yi = dict.entries().find(|e| e.text == "一").unwrap().id;
+    let mut successors = vec![Vec::new(); dict.len()];
+    successors[shi as usize].push((yi, transition));
+    let model = lm::LanguageModel::from_tables(
+        lm::LmTables::from_rows(successors, vec![(shi, transition)]).unwrap(),
     );
+    let mut base = Base::from_dictionary(dict)
+        .with_domain(
+            Dictionary::parse_tsv(&format!(
+                "是以\tshi yi\t{domain_weight}\n旁边\tpang bian\t1000\n"
+            ))
+            .unwrap(),
+        )
+        .with_english(english(&[("shiyi", "shiyi")]));
+    base.lm = Some(model);
+    base
+}
 
+#[test]
+fn modeled_domain_whole_word_can_beat_primary_composition() {
+    let mut engine = engine_from(modeled_primary_sentence(1000, -3.0), InputScheme::QuanPin);
     let frame = type_keys(&mut engine, "shiyi");
     let candidates = texts(&engine, &frame);
-    assert_eq!(&candidates[..3], ["是一", "是以", "shiyi"]);
+    assert_eq!(&candidates[..3], ["是以", "shiyi", "是一"]);
+    assert_eq!(frame.candidates[0].kind, CandidateKind::Word);
+    // Existing English placement remains after the last full-span exact dictionary word.
+    assert_eq!(frame.candidates[1].kind, CandidateKind::English);
+    assert_eq!(frame.candidates[2].kind, CandidateKind::Sentence);
+}
+
+#[test]
+fn natural_primary_sentence_can_beat_a_rare_domain_word() {
+    let mut engine = engine_from(modeled_primary_sentence(1, -0.2), InputScheme::QuanPin);
+    let frame = type_keys(&mut engine, "shiyi");
+    assert_eq!(&texts(&engine, &frame)[..3], ["是一", "是以", "shiyi"]);
     assert_eq!(frame.candidates[0].kind, CandidateKind::Sentence);
-    assert_eq!(frame.candidates[1].kind, CandidateKind::Word);
-    assert_eq!(frame.candidates[2].kind, CandidateKind::English);
+}
+
+#[test]
+fn whole_word_bonus_rejects_invalid_values_without_mutating_configuration() {
+    let mut config = EngineConfig::default();
+    for value in ["-0.1", "NaN", "inf", "-inf"] {
+        let before = config.clone();
+        assert!(config.set("whole_word_bonus", value).is_err());
+        assert_eq!(config, before);
+    }
+    for value in ["0", "0.5", "1", "2", "3", "4"] {
+        config.set("whole_word_bonus", value).unwrap();
+    }
+}
+
+#[test]
+fn invalid_whole_expression_heat_does_not_destroy_a_valid_sentence_score() {
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let dictionary =
+            Dictionary::parse_tsv("是\tshi\t1000\n一\tyi\t1000\n是以\tshi yi\t1\n").unwrap();
+        let learner = FakeLearner {
+            weights: std::collections::HashMap::from([("是一".into(), invalid)]),
+            ..FakeLearner::default()
+        };
+        let mut engine = Engine::new(Base::from_dictionary(dictionary), EngineConfig::default())
+            .with_learner(Box::new(learner));
+        let frame = type_keys(&mut engine, "shiyi");
+        assert_eq!(
+            engine.resolve(&frame.candidates[0].text),
+            "是一",
+            "{invalid}"
+        );
+    }
 }
 
 #[test]
@@ -172,7 +229,7 @@ fn repeated_public_frames_have_stable_candidate_order_and_identity() {
 }
 
 #[test]
-fn exact_learned_user_word_keeps_user_identity_and_priority() {
+fn same_reading_legacy_user_duplicate_keeps_static_owner() {
     let learner = FakeLearner {
         user: Some(user_dictionary(&[("是以", "shi yi")])),
         ..FakeLearner::default()
@@ -190,11 +247,13 @@ fn exact_learned_user_word_keeps_user_identity_and_priority() {
     let frame = type_keys(&mut engine, "shiyi");
     assert_eq!(engine.resolve(&frame.candidates[0].text), "是以");
     assert_eq!(frame.candidates[0].kind, CandidateKind::Word);
+    assert!(matches!(frame.candidates[0].text, TextRef::Static { word_id } if !is_user(word_id)));
     assert_eq!(
-        frame.candidates[0].text,
-        TextRef::Static {
-            word_id: user_id(0)
-        }
+        texts(&engine, &frame)
+            .iter()
+            .filter(|t| t.as_str() == "是以")
+            .count(),
+        1
     );
 }
 

@@ -13,7 +13,7 @@ fn ambiguous_and_unmatched_fallback_are_deterministic() {
             entries.reverse();
         }
         let dict = Dictionary::from_entries(entries).unwrap();
-        let teacher = Teacher::new(&dict);
+        let teacher = Teacher::new(&dict, None);
         let ambiguous = teacher.resolve("行", "xian", None, InputScheme::QuanPin);
         assert_eq!(ambiguous.category, TeachingCategory::Ambiguous);
         assert_eq!(ambiguous.details[0].syllables, ["xian"]);
@@ -33,7 +33,7 @@ fn duplicate_slots_for_the_same_reading_count_as_one_path() {
         Entry::new("行", "hang", 10).unwrap(),
     ])
     .unwrap();
-    let result = Teacher::new(&dict).resolve("行", "hang", None, InputScheme::QuanPin);
+    let result = Teacher::new(&dict, None).resolve("行", "hang", None, InputScheme::QuanPin);
     assert_eq!(result.category, TeachingCategory::Aligned);
 }
 
@@ -50,7 +50,8 @@ fn annotation_with_non_unit_character_alignment_falls_back() {
         quanpin: q,
         xiaohe: x,
     };
-    let result = Teacher::new(&dict).resolve("行", "xian", Some(&canonical), InputScheme::QuanPin);
+    let result =
+        Teacher::new(&dict, None).resolve("行", "xian", Some(&canonical), InputScheme::QuanPin);
     assert_eq!(result.category, TeachingCategory::Unmatched);
     assert_eq!(result.details[0].source, "unigram-fallback");
 }
@@ -58,8 +59,12 @@ fn annotation_with_non_unit_character_alignment_falls_back() {
 #[test]
 fn longest_match_prefers_long_words_and_marks_unknown_chars_raw() {
     let dict = sample_dictionary();
-    let result =
-        Teacher::new(&dict).resolve("中华人民共和国你好x", "ignored", None, InputScheme::QuanPin);
+    let result = Teacher::new(&dict, None).resolve(
+        "中华人民共和国你好x",
+        "ignored",
+        None,
+        InputScheme::QuanPin,
+    );
     assert_eq!(
         result
             .segments
@@ -85,8 +90,12 @@ fn longest_match_never_looks_past_max_syllables_chars() {
         Entry::new("乙丙丁戊己庚辛壬", "yi", 1).unwrap(),
     ])
     .unwrap();
-    let result =
-        Teacher::new(&dict).resolve("甲乙丙丁戊己庚辛壬", "ignored", None, InputScheme::QuanPin);
+    let result = Teacher::new(&dict, None).resolve(
+        "甲乙丙丁戊己庚辛壬",
+        "ignored",
+        None,
+        InputScheme::QuanPin,
+    );
     assert_eq!(
         result
             .segments
@@ -100,6 +109,6 @@ fn longest_match_never_looks_past_max_syllables_chars() {
 #[test]
 fn unmatched_polyphone_takes_likeliest_slot() {
     let dict = sample_dictionary();
-    let result = Teacher::new(&dict).resolve("行", "ignored", None, InputScheme::QuanPin);
+    let result = Teacher::new(&dict, None).resolve("行", "ignored", None, InputScheme::QuanPin);
     assert_eq!(result.details[0].syllables, ["xing"]);
 }

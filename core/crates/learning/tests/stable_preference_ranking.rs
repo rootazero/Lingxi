@@ -1,0 +1,251 @@
+//! Stable habits compete by canonical reading, not ownership, heat, or last passive use.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use engine::{
+    Base, CandidateKind, Engine, EngineConfig, InputScheme, KeyEvent, SelectionIntent,
+    SelectionThreshold,
+};
+use learning::{FileLearner, LearnerConfig};
+use std::path::Path;
+
+fn dictionary() -> engine::Dictionary {
+    engine::Dictionary::parse_tsv("好好\thao hao\t10000\n豪豪\thao hao\t1\n好\thao\t1000\n豪\thao\t1\n先\txian\t10000\n西安\txi an\t1\n").unwrap()
+}
+fn engine(dir: &Path, domain: bool) -> Engine {
+    let mut base = Base::from_dictionary(dictionary());
+    if domain {
+        base = base.with_domain(dictionary());
+    }
+    Engine::new(base, EngineConfig::new(InputScheme::QuanPin))
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
+}
+fn type_keys(e: &mut Engine, keys: &str) {
+    for k in keys.bytes() {
+        e.handle(KeyEvent::Char(k));
+    }
+}
+fn head(e: &Engine) -> String {
+    e.resolve(&e.frame().candidates[0].text).into()
+}
+fn choose(e: &mut Engine, text: &str) -> engine::Frame {
+    let index = e
+        .candidates(0, 100)
+        .iter()
+        .position(|c| e.resolve(&c.text) == text)
+        .unwrap();
+    e.handle_with_selection_intent(KeyEvent::Select(index as u32), SelectionIntent::Explicit)
+}
+fn reading(names: &str) -> Vec<u16> {
+    names
+        .split(' ')
+        .map(|s| engine::syllable_id(s).unwrap())
+        .collect()
+}
+
+#[test]
+fn static_and_domain_owners_keep_active_preference_and_dedupe() {
+    for domain in [false, true] {
+        for n in 1..=4 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut e = engine(dir.path(), domain);
+            e.set_selection_threshold(SelectionThreshold::try_from(n).unwrap());
+            for vote in 1..=n {
+                type_keys(&mut e, "haohao");
+                if vote == 1 {
+                    assert_eq!(e.current_selection_preference(), None);
+                }
+                choose(&mut e, "豪豪");
+                e.reset();
+            }
+            type_keys(&mut e, "haohao");
+            assert_eq!(head(&e), "豪豪", "domain={domain}, N={n}");
+            let preferred = e.current_selection_preference().unwrap();
+            assert_eq!(preferred.target.text, "豪豪");
+            assert_eq!(preferred.target.syllables, reading("hao hao"));
+            assert!(matches!(
+                e.frame().candidates[0].text,
+                engine::TextRef::Static { .. }
+            ));
+            assert_eq!(
+                e.candidates(0, 100)
+                    .iter()
+                    .filter(|c| e.resolve(&c.text) == "豪豪")
+                    .count(),
+                1
+            );
+            e.persist().unwrap();
+            e.reset();
+            let mut reopened = engine(dir.path(), domain);
+            type_keys(&mut reopened, "haohao");
+            assert_eq!(head(&reopened), "豪豪");
+        }
+    }
+}
+
+#[test]
+fn passive_acceptance_and_one_challenger_vote_do_not_replace_established_habit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), true);
+    for _ in 0..2 {
+        type_keys(&mut e, "haohao");
+        choose(&mut e, "豪豪");
+        e.reset();
+    }
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "好好");
+    e.reset();
+    for _ in 0..20 {
+        type_keys(&mut e, "haohao");
+        assert_eq!(head(&e), "豪豪");
+        assert_eq!(
+            e.current_selection_preference().unwrap().established_tick,
+            2
+        );
+        e.handle(KeyEvent::Space);
+        e.reset();
+    }
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "好好");
+    e.reset();
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    choose(&mut e, "豪豪");
+    e.reset();
+    type_keys(&mut e, "haohao");
+    assert_eq!(
+        head(&e),
+        "好好",
+        "old winner still needs its second new-round vote"
+    );
+}
+
+#[test]
+fn xian_preferences_can_be_reclaimed_after_n_votes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), false);
+    for text in ["先", "西安", "先", "西安"] {
+        for vote in 1..=2 {
+            type_keys(&mut e, "xian");
+            let previous = e.current_selection_preference();
+            let frame = choose(&mut e, text);
+            assert_eq!(
+                frame.confirmed_expression.unwrap().syllables,
+                reading(if text == "先" { "xian" } else { "xi an" })
+            );
+            e.reset();
+            type_keys(&mut e, "xian");
+            if vote == 1 {
+                if let Some(p) = previous {
+                    assert_eq!(head(&e), p.target.text);
+                }
+            } else {
+                assert_eq!(head(&e), text);
+            }
+            e.handle(KeyEvent::Escape);
+        }
+        e.persist().unwrap();
+        e = engine(dir.path(), false);
+    }
+}
+
+#[test]
+fn explicit_separator_excludes_other_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("selection-preferences-v1.tsv"),
+        "# learning v1 tick=4\nxian\t先\tP\t0\t0\t4\t4\nxi an\t西安\tP\t0\t0\t2\t2\n",
+    )
+    .unwrap();
+    let mut e = engine(dir.path(), false);
+    type_keys(&mut e, "xi'an");
+    assert_eq!(head(&e), "西安");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.syllables,
+        reading("xi an")
+    );
+    assert!(
+        !e.candidates(0, 100)
+            .iter()
+            .any(|c| usize::from(c.key_span) == 5 && e.resolve(&c.text) == "先"),
+        "a partial prefix is not a complete xian reading of xi'an"
+    );
+    assert_eq!(
+        choose(&mut e, "西安")
+            .confirmed_expression
+            .unwrap()
+            .syllables,
+        reading("xi an")
+    );
+}
+
+#[test]
+fn oov_without_model_does_not_receive_a_zero_score_advantage() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("expressions-v1.tsv"),
+        "# learning v1 tick=9\nhao hao\t号号\t99\t9\n",
+    )
+    .unwrap();
+    let mut e = engine(dir.path(), false);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    assert!(
+        e.candidates(0, 100)
+            .iter()
+            .any(|c| e.resolve(&c.text) == "号号")
+    );
+    assert_eq!(
+        e.current_selection_preference(),
+        None,
+        "legacy uses cannot create a habit"
+    );
+}
+
+#[test]
+fn preference_reserves_a_recall_slot_but_does_not_recreate_deleted_expression() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut expressions = String::from("# learning v1 tick=100\n");
+    for (i, text) in ["号号", "号浩", "号豪", "浩号", "浩浩", "豪号"]
+        .iter()
+        .enumerate()
+    {
+        expressions.push_str(&format!("hao hao\t{text}\t{}\t100\n", 100 - i));
+    }
+    expressions.push_str("hao hao\t耗耗\t1\t1\n");
+    std::fs::write(dir.path().join("expressions-v1.tsv"), expressions).unwrap();
+    std::fs::write(
+        dir.path().join("selection-preferences-v1.tsv"),
+        "# learning v1 tick=100\nhao hao\t耗耗\tP\t0\t0\t1\t1\n",
+    )
+    .unwrap();
+    let mut e = engine(dir.path(), false);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "耗耗");
+    assert!(matches!(
+        e.frame().candidates[0].kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+    e.handle(KeyEvent::Escape);
+    e.clear_personal_expressions().unwrap();
+    type_keys(&mut e, "haohao");
+    assert_eq!(e.current_selection_preference(), None);
+    assert!(
+        !e.candidates(0, 100)
+            .iter()
+            .any(|c| e.resolve(&c.text) == "耗耗")
+    );
+}
+
+#[test]
+fn incomplete_or_longer_input_cannot_borrow_a_short_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("selection-preferences-v1.tsv"),
+        "# learning v1 tick=1\nhao hao\t豪豪\tP\t0\t0\t1\t1\n",
+    )
+    .unwrap();
+    for keys in ["hh", "haoha", "haohaohao"] {
+        let mut e = engine(dir.path(), false);
+        type_keys(&mut e, keys);
+        assert_eq!(e.current_selection_preference(), None, "{keys}");
+    }
+}

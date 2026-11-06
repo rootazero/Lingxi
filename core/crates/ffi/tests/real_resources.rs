@@ -333,29 +333,28 @@ fn real_resource_unified_ranking_preserves_public_candidate_kinds() {
     let host = Host::new(&res, 0, false, false, None);
 
     let shiyi = host.type_keys("shiyi");
-    assert_eq!(
-        &shiyi[..4],
-        [
-            ("是以".to_owned(), LX_CAND_KIND_WORD, 0),
-            ("十一".to_owned(), LX_CAND_KIND_WORD, 0),
-            ("事宜".to_owned(), LX_CAND_KIND_WORD, 0),
-            ("食邑".to_owned(), LX_CAND_KIND_WORD, 0),
-        ],
-        "shiyi: {shiyi:?}"
-    );
+    // 2026-11-05: the approved joint-score contract removes the old hard source/type
+    // order. This ABI regression pins every named candidate's kind/flags, not that order.
+    for text in ["是以", "十一", "事宜", "食邑"] {
+        assert!(
+            shiyi.contains(&(text.to_owned(), LX_CAND_KIND_WORD, 0)),
+            "shiyi must retain the real word owner for {text}: {shiyi:?}"
+        );
+    }
 
     let zuheci = Host::new(&res, 0, false, false, None).type_keys("zuheci");
-    assert_eq!(
-        &zuheci[..5],
-        [
-            ("组合此".to_owned(), LX_CAND_KIND_SENTENCE, 0),
-            ("组合次".to_owned(), LX_CAND_KIND_SENTENCE, 0),
-            ("组合茨".to_owned(), LX_CAND_KIND_SENTENCE, 0),
-            ("组合".to_owned(), LX_CAND_KIND_WORD, 0),
-            ("组".to_owned(), LX_CAND_KIND_CHAR, 0),
-        ],
-        "zuheci: {zuheci:?}"
-    );
+    for (text, kind) in [
+        ("组合此", LX_CAND_KIND_SENTENCE),
+        ("组合次", LX_CAND_KIND_SENTENCE),
+        ("组合茨", LX_CAND_KIND_SENTENCE),
+        ("组合", LX_CAND_KIND_WORD),
+        ("组", LX_CAND_KIND_CHAR),
+    ] {
+        assert!(
+            zuheci.contains(&(text.to_owned(), kind, 0)),
+            "zuheci must retain the public kind for {text}: {zuheci:?}"
+        );
+    }
 }
 
 #[test]

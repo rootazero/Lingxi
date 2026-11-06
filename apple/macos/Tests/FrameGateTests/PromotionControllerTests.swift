@@ -94,6 +94,13 @@ final class PromotionControllerTests: XCTestCase {
             return frame()
         }
 
+        var selectionIntents: [SelectionIntent] = []
+        func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64,
+                                     stableID: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+            selectionIntents.append(selectionIntent)
+            return try selectL2PromotionTarget(generation: generation, displayRevision: displayRevision, stableID: stableID)
+        }
+
         func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64,
                                      stableID: UInt64) throws -> FrameSnapshot {
             selectTargetCalls.append((displayRevision, stableID))
@@ -268,6 +275,7 @@ final class PromotionControllerTests: XCTestCase {
         XCTAssertEqual(h.backend.selectTargetCalls.count, 1)
         XCTAssertEqual(h.backend.selectTargetCalls.first?.stableID,
                        highlighted.promotionIdentity?.stableID)
+        XCTAssertEqual(h.backend.selectionIntents, [.passive], "Direct Space must stay passive through projection routing")
         // 绝不产生 L1 Select。
         XCTAssertTrue(h.backend.processSelectIndices.isEmpty)
     }
@@ -286,6 +294,7 @@ final class PromotionControllerTests: XCTestCase {
         XCTAssertEqual(h.backend.selectTargetCalls.count, 1)
         // 显示绝对下标 2 = 投影槽 [promoted, l1(0), l1(1), …] 的第 3 项。
         XCTAssertEqual(h.backend.selectTargetCalls.first?.stableID, 9003)
+        XCTAssertEqual(h.backend.selectionIntents, [.explicit])
         XCTAssertTrue(h.backend.processSelectIndices.isEmpty)
     }
 

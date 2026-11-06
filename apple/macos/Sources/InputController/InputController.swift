@@ -304,7 +304,8 @@ public final class InputController: IMKInputController {
             pageSize: UInt32(LingxiConfiguration.normalizedPageSize(stored.pageSize)),
             // 首次建宿主与 `reloadDictionaries` 共用本函数，两个本地候选开关只有这一条读路径。
             englishCandidatesEnabled: stored.englishCandidatesEnabled,
-            emojiCandidatesEnabled: stored.emojiCandidatesEnabled
+            emojiCandidatesEnabled: stored.emojiCandidatesEnabled,
+            selectionThreshold: UInt32(stored.selectionThreshold)
         )
     }
 
@@ -409,6 +410,7 @@ public final class InputController: IMKInputController {
         do {
             _ = try bridge.setScheme(schemeCode)
             _ = try bridge.setJianpin(stored.jianpinEnabled)
+            try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
         } catch {
             os_log(.error, log: .default,
                    "[Config] Failed to push persisted input settings on activation: %{public}@",
@@ -443,12 +445,26 @@ public final class InputController: IMKInputController {
     /// 使隐私开关在同一会话内立即生效。
     public func reloadConfigurationMirrorFromStore() {
         loadConfiguration()
+        do {
+            try bridge?.setSelectionThreshold(UInt32(config.selectionThreshold))
+        } catch {
+            os_log(.error, log: .default, "[Config] Selection threshold runtime apply failed: %{public}@", String(describing: error))
+        }
         clearExpressionChain()
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
     }
     
+    /// Called after the setting has been saved; failure must remain visible to Preferences.
+    func applySelectionThreshold(_ threshold: UInt32) throws {
+        guard let bridge else { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+        try bridge.setSelectionThreshold(threshold)
+        config.selectionThreshold = Int(threshold)
+    }
+
     /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
     let navigation: CandidateNavigationCoordinator?
+    /// Composition-local action fact; all access is serialized on hostContext.
+    var selectionIntentTracker = SelectionIntentTracker()
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
     /// `hostContext.sync` 读；写入由 ``process`` / ``apply`` 路径负责。
     var lastAppliedGeneration: UInt64 = 0
@@ -1032,10 +1048,16 @@ public final class InputController: IMKInputController {
     ///   消费但不写客户端（`true`）；
     /// - 有效帧 → 经唯一 `apply` 路径写客户端，返回 `true`。
     @discardableResult
-    public func selectCandidate(payload: CandidateSelectionPayload) -> Bool {
+    public func selectCandidate(payload: CandidateSelectionPayload,
+                                origin: CandidateConfirmationOrigin = .direct) -> Bool {
+        let intent = hostContext.sync { selectionIntentTracker.intent(for: origin) }
+        return selectCandidate(payload: payload, selectionIntent: intent)
+    }
+
+    private func selectCandidate(payload: CandidateSelectionPayload, selectionIntent: SelectionIntent) -> Bool {
         inputEpoch &+= 1
         guard bridge != nil else { return false }
-        // 选择即提交：在 bridge.select 之前刷新策略（L1 会学习；L2 不学习但继承策略无害）。
+        // 在 bridge.select 之前刷新策略；L1 / 合法 L2 都必须遵守同一学习门禁。
         // 上下文来自本会话自产文本 + 当前 token + 候选文本，不读应用文档。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
 
@@ -1058,19 +1080,20 @@ public final class InputController: IMKInputController {
         // L2 独立 token 域：绝不折算成 L1 下标，也不按文字反查。
         if case let .l2(tokenID, tokenGeneration, stamp) = payload.target {
             return selectL2Candidate(payload: payload, tokenID: tokenID,
-                                     tokenGeneration: tokenGeneration, stamp: stamp, nowMs: nowMs)
+                                     tokenGeneration: tokenGeneration, stamp: stamp, nowMs: nowMs,
+                                     selectionIntent: selectionIntent)
         }
         clearSupplementFocus()
 
         // 已安装 promotion 投影：身份只有 (displayRevision, stableID)，唯一入口
         if case let .promotion(displayRevision, stableID) = payload.target {
             return selectPromotionCandidate(payload: payload, displayRevision: displayRevision,
-                                            stableID: stableID, nowMs: nowMs)
+                                            stableID: stableID, nowMs: nowMs, selectionIntent: selectionIntent)
         }
 
         // V2 owned publication must use its stable identity and the unique typed bridge path.
         if payload.stableID != nil || payload.displayRevision != 0 {
-            return selectV2Candidate(payload: payload, visible: visible, nowMs: nowMs)
+            return selectV2Candidate(payload: payload, visible: visible, nowMs: nowMs, selectionIntent: selectionIntent)
         }
         let feedbackClient = hostContext.sync { session?.client }
         let feedbackTicket = feedbackClient.flatMap { client in
@@ -1094,7 +1117,7 @@ public final class InputController: IMKInputController {
             // 后续只能在 owned publication 的 stamp 校验后调用 selectDisplayCandidate。
             guard !visible.isAIActive, payload.displayRevision == 0, payload.stableID == nil else { return nil }
             // --- 唯一 L1 bridge.process 调用点 ---
-            guard let frame = bridge?.process(.select(index: payload.absoluteIndex, nowMs: nowMs)) else {
+            guard let frame = bridge?.process(.select(index: payload.absoluteIndex, nowMs: nowMs), selectionIntent: selectionIntent) else {
                 return nil
             }
             // 错误帧：复位引擎，消费但不写客户端。
@@ -1104,6 +1127,7 @@ public final class InputController: IMKInputController {
             }
             // generation 未推进（边界 no-op）：消费但不写客户端。
             guard frameGate.shouldConsume(frame) else { return nil }
+            selectionIntentTracker.invalidate()
             navigation?.invalidateCandidates()
             return (frame, session?.client)
         }
@@ -1173,7 +1197,7 @@ public final class InputController: IMKInputController {
                                    tokenID: UInt64,
                                    tokenGeneration: UInt64,
                                    stamp: L2SelectionStamp,
-                                   nowMs: UInt64) -> Bool {
+                                   nowMs: UInt64, selectionIntent: SelectionIntent) -> Bool {
         guard let overlay = validatedL2Overlay,
               overlay.frameGeneration == tokenGeneration,
               payload.generation == tokenGeneration,
@@ -1205,7 +1229,7 @@ public final class InputController: IMKInputController {
             let frame: FrameSnapshot
             do {
                 frame = try bridge.selectL2Candidate(tokenID: tokenID,
-                                                     generation: tokenGeneration)
+                                                     generation: tokenGeneration, selectionIntent: selectionIntent)
             } catch {
                 return nil
             }
@@ -1214,6 +1238,7 @@ public final class InputController: IMKInputController {
                 return nil
             }
             guard frameGate.shouldConsume(frame) else { return nil }
+            selectionIntentTracker.invalidate()
             navigation?.invalidateCandidates()
             // L2 结果已被消费，旧 overlay/槽位不得再次提交。
             validatedL2Overlay = nil
@@ -1238,7 +1263,7 @@ public final class InputController: IMKInputController {
     private func selectPromotionCandidate(payload: CandidateSelectionPayload,
                                           displayRevision: UInt64,
                                           stableID: UInt64,
-                                          nowMs: UInt64) -> Bool {
+                                          nowMs: UInt64, selectionIntent: SelectionIntent) -> Bool {
         let panel = self.panel
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
@@ -1257,7 +1282,7 @@ public final class InputController: IMKInputController {
             do {
                 frame = try bridge.selectL2PromotionTarget(generation: payload.generation,
                                                            displayRevision: displayRevision,
-                                                           stableID: stableID)
+                                                           stableID: stableID, selectionIntent: selectionIntent)
             } catch {
                 // missing / stale：消费，不回落 L1，不重放。
                 return nil
@@ -1267,6 +1292,7 @@ public final class InputController: IMKInputController {
                 return nil
             }
             guard frameGate.shouldConsume(frame) else { return nil }
+            selectionIntentTracker.invalidate()
             navigation?.invalidateCandidates()
             // 投影选择已提交，旧 overlay / 槽位不得再次提交。
             validatedL2Overlay = nil
@@ -1365,6 +1391,47 @@ public final class InputController: IMKInputController {
                                candidates: candidates)
     }
 
+    /// Only called after successful native view-only navigation, on the host queue.
+    private func rebindL2AfterNavigation(from previous: UInt64, to current: UInt64) {
+        guard previous != current else { return }
+        if let report = reportedFirstRow, report.generation == previous {
+            reportedFirstRow = CandidateLayoutReport(generation: current, firstRowCount: report.firstRowCount)
+        }
+        if let overlay = validatedL2Overlay, overlay.frameGeneration == previous {
+            validatedL2Overlay = overlay.rebindingFrameGeneration(current)
+        }
+    }
+
+    /// Preserve the already displayed supplement order, not a freshly reranked result.
+    private func retainedL2Supplements(for frame: FrameSnapshot) -> [L2SupplementCandidate]? {
+        guard let overlay = hostContext.sync({ validatedL2Overlay }),
+              overlay.frameGeneration == frame.generation else { return nil }
+        let panel = self.panel
+        let displayed = MainActor.assumeIsolated { panel.l2Supplements }
+        guard !displayed.isEmpty else { return nil }
+        return displayed.compactMap { item in
+            guard overlay.tokenIDs.contains(item.tokenID) else { return nil }
+            return L2SupplementCandidate(text: item.text, tokenID: item.tokenID,
+                generation: frame.generation, stamp: item.stamp, type: item.type)
+        }
+    }
+
+    private func restoreL2Supplements(_ retained: [L2SupplementCandidate]?, for frame: FrameSnapshot) {
+        guard let retained else { return }
+        let authorized = hostContext.sync {
+            guard let overlay = validatedL2Overlay,
+                  overlay.frameGeneration == frame.generation else { return false }
+            let stamp = Self.l2SelectionStamp(for: overlay)
+            return retained.allSatisfy { $0.stamp == stamp && overlay.tokenIDs.contains($0.tokenID) }
+        }
+        guard authorized else { return }
+        let panel = self.panel
+        MainActor.assumeIsolated {
+            guard panel.currentFrame?.generation == frame.generation else { return }
+            panel.setL2Supplements(retained)
+        }
+    }
+
     /// L2 结果的本地身份快照：面板构造的 payload stamp 必须与当前 overlay 逐字段一致.
     static func l2SelectionStamp(for overlay: AIL2ValidatedOverlay) -> L2SelectionStamp {
         L2SelectionStamp(
@@ -1447,7 +1514,8 @@ public final class InputController: IMKInputController {
     }
 
     private func selectV2Candidate(payload: CandidateSelectionPayload,
-                                   visible: VisibleCandidateSnapshot?, nowMs: UInt64) -> Bool {
+                                   visible: VisibleCandidateSnapshot?, nowMs: UInt64,
+                                   selectionIntent: SelectionIntent) -> Bool {
         let publisher = self.trackBPublisher
         let publication = MainActor.assumeIsolated { publisher?.currentV2Publication() }
         guard let stableID = payload.stableID, payload.displayRevision > 0,
@@ -1483,11 +1551,12 @@ public final class InputController: IMKInputController {
         defer { l2Feedback.cancel(feedbackTicket) }
         let coordinator = trackB
         let frame = MainActor.assumeIsolated {
-            coordinator?.selectV2Candidate(payload, visible: visible)
+            coordinator?.selectV2Candidate(payload, visible: visible, selectionIntent: selectionIntent)
         }
         guard let frame else { return true }
         let accepted = hostContext.sync {
             guard frame.error == nil, frameGate.shouldConsume(frame) else { return false }
+            selectionIntentTracker.invalidate()
             navigation?.invalidateCandidates()
             installedV2Publication = nil
             return true
@@ -2404,6 +2473,7 @@ public final class InputController: IMKInputController {
             }
             moved?(result != nil)
             if let result {
+                hostContext.sync { selectionIntentTracker.navigated() }
                 if applyNavigation(frame: result.frame, viewport: result.viewport,
                     visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
                     numberMetrics: measurement.numberMetrics, client: client) {
@@ -2429,8 +2499,14 @@ public final class InputController: IMKInputController {
         numberMetrics: StableNumberMetrics?,
         client: (any IMKTextInput)?
     ) -> Bool {
-        let accepted = hostContext.sync { frameGate.acceptDisplay(frame) }
+        let accepted = hostContext.sync {
+            guard frameGate.acceptDisplay(frame) else { return false }
+            rebindL2AfterNavigation(from: lastAppliedGeneration, to: frame.generation)
+            return true
+        }
         guard accepted else { return false }
+        let retainedL2 = retainedL2Supplements(for: frame)
+        defer { restoreL2Supplements(retainedL2, for: frame) }
         let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
         guard let client else { return false }
         hostContext.sync {
@@ -2572,6 +2648,20 @@ public final class InputController: IMKInputController {
         nowMs: UInt64,
         client: (any IMKTextInput)?
     ) -> Bool {
+        let selectionIntent: SelectionIntent = hostContext.sync {
+            let intent: SelectionIntent
+            switch semantic {
+            case .select: intent = .explicit
+            case .space: intent = selectionIntentTracker.intent(for: .keyboard)
+            default: intent = .passive
+            }
+            switch semantic {
+            case .char, .backspace, .escape, .reset, .select, .enter, .space:
+                selectionIntentTracker.invalidate()
+            default: break
+            }
+            return intent
+        }
         let panel = self.panel
         // L2 聚焦时 Space 提交当前补充候选（与 L1 共用 selectCandidate 验证管线）。
         // 焦点存在即由 L2 域消费本次 Space：payload 为 nil（overlay 已作废 / 槽位
@@ -2581,7 +2671,7 @@ public final class InputController: IMKInputController {
             let leadPayload = MainActor.assumeIsolated { () -> CandidateSelectionPayload? in
                 panel.isLeadEnglishFocused ? panel.leadSelectionPayload() : nil
             }
-            if let leadPayload { return selectCandidate(payload: leadPayload) }
+            if let leadPayload { return selectCandidate(payload: leadPayload, selectionIntent: selectionIntent) }
             if MainActor.assumeIsolated({ panel.isLeadEnglishFocused }) {
                 // lead 焦点存在但载荷已失效（换帧 / 重排）：只清焦点，不回落 L1 空格。
                 clearLeadEnglishFocus()
@@ -2592,7 +2682,7 @@ public final class InputController: IMKInputController {
             }
             switch Self.supplementSpaceDisposition(focus: supplementFocus, payload: payload) {
             case let .submit(payload):
-                return selectCandidate(payload: payload)
+                return selectCandidate(payload: payload, selectionIntent: selectionIntent)
             case .consumeAndClear:
                 clearSupplementFocus()
                 return true
@@ -2602,6 +2692,7 @@ public final class InputController: IMKInputController {
         }
         // Tab/ShiftTab：lead → L1 末项 → L2 首槽 → 下一槽；反向对称。
         if case let .moveSelection(delta, _) = semantic, moveSupplementFocus(delta) {
+            hostContext.sync { selectionIntentTracker.navigated() }
             return true
         }
         // 翻页 / 行移动会重建视口：L2 与 lead 焦点都不再对应可见槽位。
@@ -2645,7 +2736,7 @@ public final class InputController: IMKInputController {
                 } else {
                     payload = visible.payload(forHighlight: visible.highlight)
                 }
-                if let payload { return selectCandidate(payload: payload) }
+                if let payload { return selectCandidate(payload: payload, selectionIntent: selectionIntent) }
                 return true
             }
             if hasV2 { return true }
@@ -2672,7 +2763,7 @@ public final class InputController: IMKInputController {
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
         updateStatisticsDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            guard let frame = bridge?.process(semantic) else { return nil }
+            guard let frame = bridge?.process(semantic, selectionIntent: selectionIntent) else { return nil }
             if frame.error != nil {
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
                 resetEngineOnHostQueue(nowMs: nowMs)
@@ -2706,6 +2797,8 @@ public final class InputController: IMKInputController {
         hostContext.sync {
             switch semantic {
             case .moveSelection, .movePage:
+                rebindL2AfterNavigation(from: lastAppliedGeneration, to: frame.generation)
+                if !frame.candidates.isEmpty { selectionIntentTracker.navigated() }
                 navigation?.rebase(generation: frame.generation)
             default:
                 navigation?.invalidateCandidates()
@@ -3268,6 +3361,7 @@ public final class InputController: IMKInputController {
         // 宿主状态，不再 `hostContext.sync`：同队列同步重入是**死锁**（`queue.sync`）
         // 而不是断言，所以不能用「先 assert 再说」的凑合方案。
         hostContext.assertCurrent()
+        selectionIntentTracker.invalidate()
         let frame = bridge?.process(.reset(nowMs: nowMs))
         
         // [DEBUG 2026-10-21] Bug 4 诊断: 记录reset frame
@@ -3534,6 +3628,8 @@ public final class InputController: IMKInputController {
             return
         }
         guard let bridge else { return }
+        let retainedL2 = retainedL2Supplements(for: frame)
+        defer { restoreL2Supplements(retainedL2, for: frame) }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
         // 英文精确词 / 补全与 emoji 都是 Rust 产出的普通 L1 候选；正常帧不再由 Swift 注入。
 

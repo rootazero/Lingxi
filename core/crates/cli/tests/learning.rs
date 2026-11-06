@@ -328,7 +328,13 @@ fn a_learner_path_that_is_a_file_mounts_empty_and_leaves_the_file_alone() {
     blocked.sort_unstable();
     assert_eq!(
         blocked,
-        ["counts.tsv", "expressions-v1.tsv", "ngram.tsv", "words.tsv"]
+        [
+            "counts.tsv",
+            "expressions-v1.tsv",
+            "ngram.tsv",
+            "selection-preferences-v1.tsv",
+            "words.tsv"
+        ]
     );
     assert!(
         learner

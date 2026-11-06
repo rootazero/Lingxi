@@ -475,11 +475,9 @@
 
 #define L2_TIMER_BYTES 24
 
-#define LX_VOICE_API_VERSION 1
+#define LX_SELECTION_INTENT_PASSIVE 0
 
-#define LX_VOICE_MAX_PAYLOAD_BYTES 1048576
-
-#define LX_VOICE_MAX_RESPONSE_BYTES 1048576
+#define LX_SELECTION_INTENT_EXPLICIT 1
 
 /**
  * `lx_host_create` / 各入口的统一返回码。
@@ -1217,23 +1215,6 @@ typedef struct LxStatisticsSummary {
 } LxStatisticsSummary;
 
 /**
- * Opaque independent voice host handle.
- */
-typedef struct LxVoiceHost {
-    uint8_t _private[0];
-} LxVoiceHost;
-
-/**
- * Versioned UTF-8 JSON envelope used by the independent voice ABI.
- */
-typedef struct LxVoiceEnvelope {
-    uint32_t api_version;
-    uint32_t flags;
-    const uint8_t *payload;
-    uint32_t payload_len;
-} LxVoiceEnvelope;
-
-/**
  * 旧版候选记录（v1，32 字节），仅由旧 frame / slice 结果携带。
  *
  * 末位是填充，必须保持为 0；保留为具名类型，使旧结果能在不赋予旧字节新含义的前提下解码。
@@ -1323,6 +1304,17 @@ LxStatus lx_host_select_l2_candidate(struct lx_host *host,
                                      uint64_t token_id,
                                      uint64_t expected_generation,
                                      const struct LxFrame **out);
+
+/**
+ * Select a published L2 token with explicit action intent, using the unchanged identity gates.
+ * # Safety
+ * The caller supplies a live serially owned host and a writable frame-pointer output.
+ */
+LxStatus lx_host_select_l2_candidate_with_intent(struct lx_host *host,
+                                                 uint64_t token_id,
+                                                 uint64_t expected_generation,
+                                                 uint32_t intent,
+                                                 const struct LxFrame **out);
 
 /**
  * `lx_host_promoted_l2`：读取当前 generation 的 promoted 视图。
@@ -1423,6 +1415,18 @@ LxStatus lx_host_select_l2_promotion_target(struct lx_host *host,
                                             uint64_t display_revision,
                                             uint64_t stable_id,
                                             const struct LxFrame **out_frame);
+
+/**
+ * Select a projection slot with action intent; display identity and token gates are unchanged.
+ * # Safety
+ * The caller supplies a live serially owned host and a writable frame-pointer output.
+ */
+LxStatus lx_host_select_l2_promotion_target_with_intent(struct lx_host *host,
+                                                        uint64_t expected_generation,
+                                                        uint64_t display_revision,
+                                                        uint64_t stable_id,
+                                                        uint32_t intent,
+                                                        const struct LxFrame **out_frame);
 
 /**
  * 建立宿主。成功时写入 `*out_host`（唯一写入点）并返回 [`LxStatus::Ok`]。
@@ -1803,36 +1807,21 @@ LxStatus lx_host_maintain(struct lx_host *host,
 void lx_host_destroy(struct lx_host *host);
 
 /**
- * Creates an independent voice host. The keyboard engine is not initialized.
+ * Process a selection with action intent. Explicit is valid only for Select/Space.
+ * # Safety
+ * Same host, event and writable output pointer contract as `lx_host_process`.
  */
-struct LxVoiceHost *lx_voice_create(void);
+LxStatus lx_host_process_with_selection_intent(struct lx_host *host,
+                                               const struct LxEvent *event,
+                                               uint32_t intent,
+                                               const struct LxFrame **out_frame);
 
 /**
- * Destroys a voice host. Null and valid non-voice handles are ignored.
- *
+ * Set the threshold for the next composition. Does not publish a frame or advance generation.
  * # Safety
- * `host` must be null, a live pointer returned by `lx_voice_create`, or a live pointer to a
- * different Lingxi opaque handle. A pointer to an arbitrary allocation is outside the C ABI
- * contract.
+ * A non-null host must be a live serially owned keyboard handle from create.
  */
-void lx_voice_destroy(struct LxVoiceHost *host);
-
-/**
- * Processes one versioned voice input JSON envelope.
- *
- * # Safety
- * `host` must be a live voice handle or null. `request.payload` must point to `payload_len`
- * readable bytes for the duration of the call, unless `payload_len` is zero.
- */
-struct LxVoiceEnvelope lx_voice_process(struct LxVoiceHost *host, struct LxVoiceEnvelope request);
-
-/**
- * Delivers one provider result through the voice runtime identity checks.
- *
- * # Safety
- * The pointer and envelope rules are the same as [`lx_voice_process`].
- */
-struct LxVoiceEnvelope lx_voice_deliver(struct LxVoiceHost *host, struct LxVoiceEnvelope request);
+LxStatus lx_host_set_selection_threshold(struct lx_host *host, uint32_t threshold);
 
 #ifdef __cplusplus
 }  // extern "C"

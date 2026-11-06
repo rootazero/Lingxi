@@ -166,9 +166,22 @@ impl<'a> Lexicon<'a> {
         out
     }
 
-    /// 词补全只查 base（v1，spec §7.3）。
+    /// Bounded prefix pool: at most `limit` from each enabled static source. The completion
+    /// scorer applies the unchanged total budget after comparing context scores and extra syllables.
     pub fn lookup_prefix(&self, specs: &[SyllableSpec], limit: usize) -> Vec<WordId> {
-        self.base.lookup_prefix(specs, limit)
+        let mut out = self.base.lookup_prefix(specs, limit);
+        if let Some(domain) = self.domain {
+            out.extend(
+                domain
+                    .lookup_prefix(specs, limit)
+                    .into_iter()
+                    .filter(|index| index & DOMAIN_WORD_TAG == 0)
+                    .map(domain_id),
+            );
+        }
+        let mut seen = HashSet::new();
+        out.retain(|&id| seen.insert((self.key_of(id), self.text(id))));
+        out
     }
 
     pub fn text(&self, id: WordId) -> Option<&'a str> {

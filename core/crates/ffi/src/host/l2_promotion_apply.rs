@@ -111,6 +111,20 @@ impl LxHostInner {
         {
             return Some(PromotionRejection::Stale);
         }
+        let target = match pending.target {
+            SlotTarget::L1 { base_index } => self
+                .cached_candidate_snapshot
+                .as_ref()
+                .and_then(|baseline| baseline.get(base_index as usize))
+                .map(|candidate| self.engine.resolve(&candidate.text).to_owned()),
+            SlotTarget::L2Token { token_id } => self.token_text(token_id).ok(),
+        };
+        let Some(target) = target else {
+            return Some(PromotionRejection::Stale);
+        };
+        if self.promotion_conflicts_with_selection_preference(&target) {
+            return Some(PromotionRejection::HabitConflict);
+        }
         None
     }
 
@@ -310,11 +324,12 @@ impl LxHostInner {
     ///
     /// 执行权判定（全部通过才允许上屏）：投影存在、revision 匹配、risk 已验证、
     /// 无 legacy V2 排序冲突、未超时、frame generation 一致、完整 stamp 一致。
-    pub(crate) fn select_projection_target(
+    pub(crate) fn select_projection_target_with_intent(
         &mut self,
         expected_generation: u64,
         display_revision: u64,
         stable_id: u64,
+        intent: engine::SelectionIntent,
     ) -> Result<*const crate::LxFrame, LxStatus> {
         if expected_generation != self.generation {
             return Err(LxStatus::StaleResult);
@@ -333,7 +348,7 @@ impl LxHostInner {
             return Err(LxStatus::StaleResult);
         }
         let slot = projection.find(stable_id).ok_or(LxStatus::StaleResult)?;
-        self.commit_target(slot.target)
+        self.commit_target_with_intent(slot.target, intent)
     }
 
     /// 导航（翻页/移高亮）后把投影与 overlay 重新绑定到新 generation。
@@ -341,6 +356,12 @@ impl LxHostInner {
     /// 导航本身不改变投影内容：唯一展示表继续有效，只是它的 generation 随宿主推进。
     pub(crate) fn rebind_projection_generation(&mut self) {
         let generation = self.generation;
+        // The measured row has not changed merely because the highlight moved. Rebind
+        // that fact too, so an identical render report cannot discard the retained overlay.
+        // A genuinely different count still follows set_first_row_count's invalidation gate.
+        if let Some((_, count)) = self.reported_first_row {
+            self.reported_first_row = Some((generation, count));
+        }
         if let Some(projection) = self.l2_projection.as_mut() {
             projection.frame_generation = generation;
         }

@@ -36,7 +36,13 @@ fn type_keys(engine: &mut Engine, keys: &str) {
 
 #[test]
 fn engine_blocked_persist_preserves_directory() {
-    for name in ["words.tsv", "counts.tsv", "ngram.tsv", "expressions-v1.tsv"] {
+    for name in [
+        "words.tsv",
+        "counts.tsv",
+        "ngram.tsv",
+        "expressions-v1.tsv",
+        "selection-preferences-v1.tsv",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         learning::testkit::write_sample_tables(dir.path());
         std::fs::write(dir.path().join(name), "# learning v2 tick=99\nprivate\n").unwrap();

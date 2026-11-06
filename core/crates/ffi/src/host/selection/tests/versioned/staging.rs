@@ -282,9 +282,15 @@ fn assert_install_once(
         geometry_revision: result.order.geometry_revision,
         stable_id: item.stable_id,
     };
-    inner.select_trusted(selection).unwrap();
+    inner
+        .select_trusted_with_intent(selection, engine::SelectionIntent::Passive)
+        .unwrap();
     assert_eq!(log.commits().len(), 1);
-    assert!(inner.select_trusted(selection).is_err());
+    assert!(
+        inner
+            .select_trusted_with_intent(selection, engine::SelectionIntent::Passive)
+            .is_err()
+    );
     assert_eq!(log.commits().len(), 1);
 }
 

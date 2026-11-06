@@ -11,6 +11,7 @@ pub mod expressions;
 pub mod intern;
 pub mod learner;
 pub mod ngram;
+pub mod preferences;
 pub mod tables;
 pub mod tsv;
 pub mod words;

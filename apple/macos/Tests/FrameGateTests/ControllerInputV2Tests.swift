@@ -1352,6 +1352,12 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
 
     func frame() -> FrameSnapshot { snapshot(commit: nil) }
 
+    private(set) var selectionIntents: [SelectionIntent] = []
+    func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        selectionIntents.append(selectionIntent)
+        return try process(event)
+    }
+
     func process(_ event: SemanticEvent) throws -> FrameSnapshot {
         events.append("process")
         switch event {

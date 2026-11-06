@@ -12,6 +12,12 @@ pub use format::SENTENCE_START;
 
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 ffi spec 裁决（spec §13）。
 pub trait Learner {
+    /// Bounded canonical-key lookup; no preference is inferred from legacy heat/uses.
+    fn selection_preferences(&self, _readings: &[Vec<u16>]) -> Vec<crate::SelectionPreference> {
+        Vec::new()
+    }
+    /// Applied immediately after on_commit, using that commit's tick without advancing it.
+    fn on_active_selections(&mut self, _selections: &[crate::ActiveSelection]) {}
     /// 按完整规范音节键查询已确认表达，最多四条。
     fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
         Vec::new()

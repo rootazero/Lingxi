@@ -168,6 +168,26 @@ pub unsafe extern "C" fn lx_host_select_candidate_v2(
     )
 }
 
+/// Select a trusted V2 target with action intent and return the host-owned borrowed frame.
+/// # Safety
+/// The live host, readable event/payload and writable output follow the normal host ABI contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_candidate_v2_with_intent(
+    host: *mut LxHost,
+    event: *const LxAiEvent,
+    intent: u32,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    // SAFETY: promotion_frame_entry validates pointers and contains panics before this resolver.
+    unsafe {
+        promotion_frame_entry(host, out_frame, |inner| {
+            let intent = crate::host::selection_intent::decode_intent(intent)?;
+            // SAFETY: The ABI caller supplies readable event/payload bytes for this call.
+            ai_host::exports::select_candidate_v2_frame(inner, event, intent)
+        })
+    }
+}
+
 /// `lx_host_ai_deliver`：收一条物理 Provider 返回，发布一个 borrowed batch。
 /// # Safety
 /// 同上；`now_ms` 由宿主单调时钟注入（spec：时间由宿主注入）。
@@ -229,34 +249,28 @@ pub unsafe extern "C" fn lx_host_select_l2_candidate(
     expected_generation: u64,
     out: *mut *const LxFrame,
 ) -> LxStatus {
-    if out.is_null() {
-        return LxStatus::InvalidArgument;
-    }
-    // SAFETY: 上面已排除 NULL，指针可写；进入即清空，失败不残留旧帧指针。
-    unsafe { out.write(core::ptr::null()) };
-    if host.is_null() {
-        return LxStatus::InvalidArgument;
-    }
-    // SAFETY: 句柄由 create 返回且未销毁；与其他入口一致，调用开始即结束旧借用。
+    // SAFETY: Unchanged legacy pointer contract; old hosts do not provide explicit intent.
+    unsafe { lx_host_select_l2_candidate_with_intent(host, token_id, expected_generation, 0, out) }
+}
+
+/// Select a published L2 token with explicit action intent, using the unchanged identity gates.
+/// # Safety
+/// The caller supplies a live serially owned host and a writable frame-pointer output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_l2_candidate_with_intent(
+    host: *mut LxHost,
+    token_id: u64,
+    expected_generation: u64,
+    intent: u32,
+    out: *mut *const LxFrame,
+) -> LxStatus {
+    // SAFETY: The shared entry validates pointers and returns only host-owned frame storage.
     unsafe {
-        crate::host::clear_slice_borrow(host);
-        crate::host::clear_ai_borrow(host);
+        promotion_frame_entry(host, out, |inner| {
+            let intent = crate::host::selection_intent::decode_intent(intent)?;
+            inner.select_l2_candidate_with_intent(token_id, expected_generation, intent)
+        })
     }
-    ffi_guard(
-        || {
-            // SAFETY: host 非 NULL 且由 create 返回未销毁；同 handle 串行调用。
-            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
-            match inner.select_l2_candidate(token_id, expected_generation) {
-                Ok(frame) => {
-                    // SAFETY: out 非 NULL 可写；frame 由 host FrameStore 借用持有。
-                    unsafe { out.write(frame) };
-                    LxStatus::Ok
-                }
-                Err(status) => status,
-            }
-        },
-        LxStatus::Internal,
-    )
 }
 
 /// `lx_host_promoted_l2`：读取当前 generation 的 promoted 视图。
@@ -481,9 +495,41 @@ pub unsafe extern "C" fn lx_host_select_l2_promotion_target(
     stable_id: u64,
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
+    // SAFETY: Forward the legacy pointer contract without inferring active intent.
+    unsafe {
+        lx_host_select_l2_promotion_target_with_intent(
+            host,
+            expected_generation,
+            display_revision,
+            stable_id,
+            0,
+            out_frame,
+        )
+    }
+}
+
+/// Select a projection slot with action intent; display identity and token gates are unchanged.
+/// # Safety
+/// The caller supplies a live serially owned host and a writable frame-pointer output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_l2_promotion_target_with_intent(
+    host: *mut LxHost,
+    expected_generation: u64,
+    display_revision: u64,
+    stable_id: u64,
+    intent: u32,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    // SAFETY: The shared entry validates pointers and returns only host-owned frame storage.
     unsafe {
         promotion_frame_entry(host, out_frame, |inner| {
-            inner.select_projection_target(expected_generation, display_revision, stable_id)
+            let intent = crate::host::selection_intent::decode_intent(intent)?;
+            inner.select_projection_target_with_intent(
+                expected_generation,
+                display_revision,
+                stable_id,
+                intent,
+            )
         })
     }
 }

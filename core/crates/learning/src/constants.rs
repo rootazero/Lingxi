@@ -4,6 +4,12 @@
 /// Maximum canonical expression records and exact-key query results.
 pub const MAX_PERSONAL_EXPRESSIONS: usize = 4096;
 pub const PERSONAL_EXPRESSION_RESULTS: usize = 4;
+/// Bounded canonical preference buckets and pending challengers per bucket.
+pub const MAX_SELECTION_PREFERENCE_KEYS: usize = 4096;
+pub const MAX_SELECTION_CHALLENGERS: usize = 4;
+/// Canonical Chinese choice boundary, including single-character words.
+pub const MAX_SELECTION_SYLLABLES: usize = 16;
+pub const MAX_SELECTION_TEXT_BYTES: usize = 64;
 
 /// 热度半衰期（次上屏）：`heat_now = heat · 2^(−(tick − last_tick) / H)`。未扫参（spec §13）。
 pub const HEAT_HALF_LIFE: f32 = 200.0;

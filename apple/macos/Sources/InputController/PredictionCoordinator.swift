@@ -613,7 +613,8 @@ public final class TrackBCoordinator {
     /// 同一 publication 的所有选择源共用入口；preview 及旧 L1 payload 无选择授权。
     /// 保留完整请求戳调用一次 typed V2 selector，失败不回退到旧 index Select。
     public func selectV2Candidate(_ payload: CandidateSelectionPayload,
-                                  visible: VisibleCandidateSnapshot) -> FrameSnapshot? {
+                                  visible: VisibleCandidateSnapshot,
+                                  selectionIntent: SelectionIntent = .passive) -> FrameSnapshot? {
         guard let host, let publication = publisher?.currentV2Publication(),
               visible.isAIActive, visible.accepts(payload),
               payload.activation == host.activation,
@@ -629,7 +630,7 @@ public final class TrackBCoordinator {
             let frame = try bridge.selectDisplayCandidate(
                 stamp: V2PublicationAdapter.requestStamp(from: publication.stamp),
                 displayRevision: publication.displayRevision,
-                geometryRevision: publication.geometryRevision, stableID: stableID)
+                geometryRevision: publication.geometryRevision, stableID: stableID, selectionIntent: selectionIntent)
             guard frame.error == nil, frame.generation > payload.generation else {
                 failV2Publication()
                 return nil

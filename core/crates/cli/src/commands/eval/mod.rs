@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use engine::{Base, Engine, EngineConfig, Frame, InputScheme, KeyEvent, Learner};
+use engine::{Engine, EngineConfig, Frame, InputScheme, KeyEvent, Learner};
 
 use super::CommandResult;
 use crate::tune;
@@ -29,6 +29,9 @@ pub struct Options {
     /// 词库 .lx（.tsv 也可，但没有语言模型）
     #[arg(long)]
     pub dict: PathBuf,
+    /// 可选扩展词库 .lx；查询、教学与学习后重评使用同一资源
+    #[arg(long)]
+    pub domain: Option<PathBuf>,
     /// quanpin 或 xiaohe，决定取第 2 还是第 3 列
     #[arg(long, default_value = "quanpin")]
     pub scheme: String,
@@ -73,6 +76,7 @@ struct Setup {
     config: EngineConfig,
     cases: Vec<set::Case>,
     dict_bytes: u64,
+    domain_bytes: Option<u64>,
     learner_config: learning::LearnerConfig,
 }
 
@@ -93,7 +97,8 @@ pub fn run(options: &Options) -> CommandResult {
         .learner
         .as_deref()
         .map(|dir| learn::mount(dir, options.learning == "on", setup.learner_config));
-    let notes: Vec<String> = mount.iter().map(learn::Mount::note).collect();
+    let mut notes: Vec<String> = mount.iter().map(learn::Mount::note).collect();
+    notes.extend(domain_note(options, &setup));
     let pass = evaluate(options, &setup, mount.map(learn::Mount::into_learner))?;
     json_report::write(options, &setup, &[("eval", &pass)], None, &notes)?;
     finish(options, &setup, &pass, &notes, "")
@@ -114,12 +119,26 @@ fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
         readings::attach(path, &mut cases)?;
     }
     let dict_bytes = std::fs::metadata(&options.dict)?.len();
+    let domain_bytes = options
+        .domain
+        .as_ref()
+        .map(|path| std::fs::metadata(path).map(|metadata| metadata.len()))
+        .transpose()?;
     Ok(Setup {
         config,
         cases,
         dict_bytes,
+        domain_bytes,
         learner_config,
     })
+}
+
+fn domain_note(options: &Options, setup: &Setup) -> Option<String> {
+    options
+        .domain
+        .as_ref()
+        .zip(setup.domain_bytes)
+        .map(|(path, bytes)| format!("domain: `{}` ({bytes} bytes)", path.display()))
 }
 
 /// 按 `--limit` 截取的用例；超过 max_keys 的由调用方跳过（评测计数、教学直接略过）。
@@ -133,7 +152,7 @@ fn evaluate(
     setup: &Setup,
     learner: Option<(Box<dyn Learner>, bool)>,
 ) -> Result<Pass, Box<dyn std::error::Error>> {
-    let base = Base::open(&options.dict)?;
+    let base = super::base::open(&options.dict, options.domain.as_deref())?;
     let has_lm = base.lm.is_some();
     let mut engine = Engine::new(base, setup.config.clone());
     if let Some((learner, learning)) = learner {

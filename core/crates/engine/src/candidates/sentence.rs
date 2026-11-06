@@ -113,13 +113,29 @@ pub(super) fn sentence_source(
         tier,
         tier == SourceTier::User && sentence.all_exact,
     );
-    Some(CandidateEvidence::new(
-        candidate,
-        coverage,
-        source,
-        ScoreEvidence::new(sentence.score, 0.0, 0.0, 0),
-        StableEvidence::new(word_id, &sentence.text, generation),
-    ))
+    Some(
+        CandidateEvidence::new(
+            candidate,
+            coverage,
+            source,
+            ScoreEvidence::new(sentence.score, 0.0, 0.0, 0),
+            StableEvidence::new(word_id, &sentence.text, generation),
+        )
+        .with_reading(
+            sentence
+                .parts
+                .iter()
+                .map(|part| match part {
+                    Part::Word(id) => lexicon.key_of(*id),
+                    Part::Raw(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .collect(),
+        ),
+    )
 }
 
 fn sentence_tier(sentence: &Sentence, lexicon: &Lexicon<'_>) -> SourceTier {

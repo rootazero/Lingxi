@@ -276,10 +276,14 @@ impl LxHostInner {
 
     /// 按目标域真正上屏：L1 走正常 `Select`（学习层照常记录），L2 token 走 Engine 的
     /// 一次性 token 选择（`learning = false`：promote 后不学习）。
-    pub(crate) fn commit_target(&mut self, target: SlotTarget) -> Result<*const LxFrame, LxStatus> {
+    pub(crate) fn commit_target_with_intent(
+        &mut self,
+        target: SlotTarget,
+        intent: engine::SelectionIntent,
+    ) -> Result<*const LxFrame, LxStatus> {
         match target {
             SlotTarget::L1 { base_index } => self
-                .handle_key(KeyEvent::Select(base_index), false)
+                .handle_key_with_intent(KeyEvent::Select(base_index), false, intent)
                 .map(|(frame, _)| frame),
             SlotTarget::L2Token { token_id } => {
                 // 投影必须是这份 token 的唯一权威，且 Engine 仍持有同一份注册。
@@ -293,7 +297,7 @@ impl LxHostInner {
                 {
                     return Err(LxStatus::StaleResult);
                 }
-                self.commit_published_token(token_id)
+                self.commit_published_token_with_intent(token_id, intent)
             }
         }
     }

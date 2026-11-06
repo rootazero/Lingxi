@@ -24,6 +24,7 @@ impl L2OverlayView {
         result: L2Result,
         token_ids: Vec<u64>,
         frame_generation: u64,
+        baseline_count: usize,
     ) -> Result<Self, WireError> {
         let view = Self {
             result,
@@ -38,7 +39,8 @@ impl L2OverlayView {
                 .iter()
                 .map(|c| c.base_rank() as u32)
                 .collect(),
-            append_index: overlay.append_index() as u32,
+            // Prefix is a bounded observation; appending still follows the entire native L1.
+            append_index: u32::try_from(baseline_count).map_err(|_| WireError::Capacity)?,
             frame_generation,
             associations: overlay
                 .associations()
@@ -60,8 +62,8 @@ impl L2OverlayView {
                 .enumerate()
                 .any(|(i, id)| self.token_ids[..i].contains(id))
             || self.l1_prefix.len() > ai::MAX_CANDIDATE_ITEMS
-            || self.displaced_l1.len() > 2
-            || self.append_index as usize != self.l1_prefix.len()
+            || !self.displaced_l1.is_empty()
+            || self.l1_prefix.len() != (self.append_index as usize).min(ai::MAX_CANDIDATE_ITEMS)
             || self
                 .l1_prefix
                 .iter()

@@ -57,6 +57,12 @@ public struct HostRuntimeCapabilities: Equatable, Sendable {
 ///   帧内 `error != nil` 表示「入口成功但帧级错误」，不抛异常。
 /// - 返回的 ``FrameSnapshot`` 必须已经**深拷贝**全部借用字节，调用后可安全跨界。
 public protocol HostBackend: AnyObject {
+    func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) throws -> FrameSnapshot
+    func setSelectionThreshold(_ threshold: UInt32) throws
+    func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot
+    func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                                 selectionIntent: SelectionIntent) throws -> FrameSnapshot
     /// 推进一次事件。
     func process(_ event: SemanticEvent) throws -> FrameSnapshot
     /// 落盘学习层。
@@ -174,6 +180,29 @@ public protocol HostBackend: AnyObject {
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
 public extension HostBackend {
+    func setSelectionThreshold(_ threshold: UInt32) throws {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    // Legacy adapters may serve passive calls, but must not pretend to support active votes.
+    func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        guard selectionIntent == .passive else { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+        return try process(event)
+    }
+    func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        guard selectionIntent == .passive else { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+        return try aiSelectDisplayCandidate(event, nowMs: nowMs)
+    }
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        guard selectionIntent == .passive else { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+        return try selectL2Candidate(tokenID: tokenID, generation: generation)
+    }
+    func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                                 selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        guard selectionIntent == .passive else { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+        return try selectL2PromotionTarget(generation: generation, displayRevision: displayRevision, stableID: stableID)
+    }
+
     func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
@@ -337,6 +366,23 @@ public final class RustHostBridge {
         return performOnQueue { try? backend.process(event) }
     }
 
+    public func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) -> FrameSnapshot? {
+        guard event.isFFIEncodable else { return nil }
+        return performOnQueue { try? backend.process(event, selectionIntent: selectionIntent) }
+    }
+
+    public func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        try performOnQueue { try backend.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent) }
+    }
+
+    public func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                                       selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+        try performOnQueue {
+            try backend.selectL2PromotionTarget(generation: generation, displayRevision: displayRevision,
+                                                 stableID: stableID, selectionIntent: selectionIntent)
+        }
+    }
+
     /// 持久化学习状态；失败抛 ``BridgeError``。
     public func persist() throws {
         try performOnQueue { try backend.persist() }
@@ -403,6 +449,10 @@ public final class RustHostBridge {
     /// 运行时切换每页候选数（Task 7）；未导出该符号时抛 ``BridgeError``。
     public func setPageSize(_ pageSize: UInt32) throws -> FrameSnapshot {
         try performOnQueue { try backend.setPageSize(pageSize) }
+    }
+
+    public func setSelectionThreshold(_ threshold: UInt32) throws {
+        try performOnQueue { try backend.setSelectionThreshold(threshold) }
     }
 
     /// 运行时安装模糊音掩码（Task 7）；未导出该符号时抛 ``BridgeError``。

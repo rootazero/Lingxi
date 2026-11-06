@@ -31,19 +31,34 @@ pub fn completions(lattice: &Lattice, scorer: &Scorer<'_>, config: &EngineConfig
         exact_keys: u8::try_from(key_span).unwrap_or(u8::MAX),
         ..SpellingStats::default()
     };
+    let typed_syllables = syllables.len();
     let specs: Vec<SyllableSpec> = syllables.into_iter().map(SyllableSpec::exact).collect();
-    lexicon
+    let mut ranked: Vec<_> = lexicon
         .lookup_prefix(&specs, config.completion_candidates)
         .into_iter()
-        .map(|word_id| Ranked {
-            word_id,
-            key_span,
-            syllables: lexicon.key_of(word_id).map_or(0, |key| key.len()),
-            exact: true,
-            complete: false,
-            score: scorer.prefix_score(lattice.context(), word_id, &spelling),
+        .map(|word_id| {
+            let syllables = lexicon.key_of(word_id).map_or(0, |key| key.len());
+            Ranked {
+                word_id,
+                key_span,
+                syllables,
+                added_syllables: syllables.saturating_sub(typed_syllables),
+                exact: true,
+                complete: false,
+                score: scorer.prefix_score(lattice.context(), word_id, &spelling),
+            }
         })
-        .collect()
+        .collect();
+    ranked.sort_by(|a, b| {
+        a.added_syllables
+            .cmp(&b.added_syllables)
+            .then(b.score.total_cmp(&a.score))
+            .then_with(|| lexicon.key_of(a.word_id).cmp(&lexicon.key_of(b.word_id)))
+            .then_with(|| lexicon.text(a.word_id).cmp(&lexicon.text(b.word_id)))
+            .then(a.word_id.cmp(&b.word_id))
+    });
+    ranked.truncate(config.completion_candidates);
+    ranked
 }
 
 /// 路径全由全 `Exact` 的词弧组成时，返回它的音节序列；含占位弧或非精确弧返回 None。

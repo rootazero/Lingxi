@@ -23,6 +23,7 @@ pub mod learner;
 pub mod lexicon;
 pub mod preedit;
 pub mod scorer;
+pub mod selection;
 pub mod types;
 
 #[cfg(any(test, feature = "testkit"))]
@@ -58,4 +59,8 @@ pub use lexicon::{Lexicon, UserLexicon};
 // 学习层（learning）只依赖引擎：词典与音节表的类型、函数从这里再导出。
 pub use dict::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, WordId};
 pub use pinyin::{FUZZY_RULES, FuzzyRule, InputScheme, SyllableSpec, syllable, syllable_id};
+pub use selection::{
+    ActiveSelection, InvalidSelectionThreshold, SelectionContext, SelectionIntent,
+    SelectionPreference, SelectionTarget, SelectionThreshold,
+};
 pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};

@@ -56,6 +56,38 @@ fn type_keys(engine: &mut Engine, keys: &str) -> Frame {
 }
 
 #[test]
+fn canonical_merge_preserves_english_prefix_frequency_order() {
+    // Literal Zipf ordering deliberately differs from the required lexical input-file order.
+    let resource = format!(
+        "{}\napplicability\tapplicability\t1000\tmeasured\ttest\tenglish\napplicable\tapplicable\t500\tmeasured\ttest\tenglish\napplication\tapplication\t9000\tmeasured\ttest\tenglish",
+        engine::ENGLISH_RESOURCE_HEADER
+    );
+    for scheme in ["quanpin", "xiaohe"] {
+        let base = base().with_english(EnglishIndex::from_bytes(resource.as_bytes()).unwrap());
+        let mut engine = Engine::new(
+            base,
+            EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
+        );
+        let frame = type_keys(&mut engine, "applic");
+        let english: Vec<_> = frame
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::English)
+            .map(|candidate| engine.resolve(&candidate.text))
+            .collect();
+        assert_eq!(
+            english,
+            ["application", "applicability", "applicable"],
+            "{scheme}"
+        );
+        assert_eq!(
+            engine.handle(KeyEvent::Select(0)).commit.as_deref(),
+            Some("application")
+        );
+    }
+}
+
+#[test]
 fn single_letter_english_does_not_participate_in_normal_candidates() {
     let mut engine = engine("quanpin");
     let frame = type_keys(&mut engine, "a");

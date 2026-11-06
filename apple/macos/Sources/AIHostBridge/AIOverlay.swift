@@ -50,6 +50,14 @@ public struct AIL2ValidatedOverlay: Equatable, Sendable {
     public let appendIndex: UInt32
     public let frameGeneration: UInt64
     public let associations: [AssociationDisplay]
+
+    /// A successful view-only host navigation retains tokens/proofs and advances frame ownership.
+    /// The native selector still rejects the previous generation and rechecks token authority.
+    public func rebindingFrameGeneration(_ generation: UInt64) -> Self {
+        Self(stamp: stamp, candidates: candidates, tokenIDs: tokenIDs, l1Prefix: l1Prefix,
+             displacedL1: displacedL1, appendIndex: appendIndex, frameGeneration: generation,
+             associations: associations)
+    }
 }
 
 extension AIL2WireCodec {
@@ -147,8 +155,9 @@ extension AIL2WireCodec {
         }
         try r.finish()
         guard ids.count == candidates.count, !ids.contains(0), Set(ids).count == ids.count,
-              associations.count == texts.count, Int(append) == prefix.count,
-              (prefix + displaced).enumerated().allSatisfy({ $0.element == UInt32($0.offset) }) else {
+              associations.count == texts.count, displaced.isEmpty,
+              prefix.count == min(Int(append), AIWireLimit.candidates),
+              prefix.enumerated().allSatisfy({ $0.element == UInt32($0.offset) }) else {
             throw AIL2WireError.field
         }
         return AIL2ValidatedOverlay(stamp: stamp, candidates: candidates, tokenIDs: ids,

@@ -17,18 +17,24 @@ includes = ["lingxi_track_a.h"]
 item_types = ["structs", "functions"]
 include = ["LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
            "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
-           "lx_host_select_candidate_v2",
+           "lx_host_select_candidate_v2", "lx_host_select_candidate_v2_with_intent",
+           "lx_host_select_l2_candidate_with_intent", "lx_host_select_l2_promotion_target_with_intent",
            "lx_host_l2_promotion_readiness", "lx_host_apply_l2_promotion",
            "lx_host_l2_promotion_snapshot", "lx_host_select_l2_promotion_target"]
 exclude = ["LxStatus", "LxBytes", "LxEvent", "LxPreedit", "LxCandidate", "LxFrame",
            "LxHostConfig", "LxSliceRequest", "LxSliceResult", "LxViewRequest", "LxHost",
-           "lx_host_create", "lx_host_process", "lx_host_persist", "lx_host_maintain",
+           "lx_host_create", "lx_host_process", "lx_host_process_with_selection_intent",
+           "lx_host_set_selection_threshold", "lx_host_persist", "lx_host_maintain",
            "lx_host_destroy", "lx_host_query_slice", "lx_host_set_view",
            "lx_host_set_scheme", "lx_host_set_jianpin", "lx_host_set_page_size",
            "lx_host_set_max_candidates", "lx_host_set_fuzzy_mask",
            "lx_host_set_learning_enabled", "lx_host_current_frame", "lx_host_settings",
            "lx_host_learning_statistics", "lx_host_dictionary_info", "lx_host_scheme_info",
-           "LxHostSettings", "LxLearningStatistics", "LxDictionaryInfo", "LxSchemeInfo"]
+           "LxHostSettings", "LxLearningStatistics", "LxDictionaryInfo", "LxSchemeInfo",
+           "LxUsageCounts", "LxUsageSummary", "LxVocabularyLevel", "LxVocabularySummary",
+           "LxStatisticsSummary", "lx_host_statistics",
+           "LxVoiceHost", "LxVoiceEnvelope", "lx_voice_create", "lx_voice_destroy",
+           "lx_voice_process", "lx_voice_deliver"]
 
 [export.rename]
 "LxHost" = "lx_host"

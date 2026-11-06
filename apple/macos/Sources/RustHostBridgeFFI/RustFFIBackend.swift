@@ -143,6 +143,20 @@ public final class RustFFIBackend: HostBackend {
             throw BridgeError.from(status: status, stage: stage)
         }
         self.handle = handle
+        do {
+            try setSelectionThreshold(config.selectionThreshold)
+        } catch {
+            destroy()
+            throw error
+        }
+    }
+
+    public func setSelectionThreshold(_ threshold: UInt32) throws {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_selection_threshold(handle, threshold))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
     }
 
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
@@ -165,13 +179,17 @@ public final class RustFFIBackend: HostBackend {
     // MARK: - HostBackend
 
     public func process(_ event: SemanticEvent) throws -> FrameSnapshot {
+        try process(event, selectionIntent: .passive)
+    }
+
+    public func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard event.isFFIEncodable else {
             throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
         }
         guard let handle else { throw Self.destroyed() }
         var raw = Self.encode(event)
         var frame: UnsafePointer<LxFrame>?
-        let status = UInt32(lx_host_process(handle, &raw, &frame))
+        let status = UInt32(lx_host_process_with_selection_intent(handle, &raw, selectionIntent.rawValue, &frame))
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.event)
         }
@@ -453,9 +471,13 @@ public final class RustFFIBackend: HostBackend {
     /// 缺失即为链接失败，运行时不会伪造帧。stale 由 Rust 侧以 `STALE_RESULT`
     /// 拒绝，调用方保留旧状态。
     public func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
+        try selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: .passive)
+    }
+
+    public func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         var frame: UnsafePointer<LxFrame>?
-        let status = UInt32(lx_host_select_l2_candidate(handle, tokenID, generation, &frame))
+        let status = UInt32(lx_host_select_l2_candidate_with_intent(handle, tokenID, generation, selectionIntent.rawValue, &frame))
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
@@ -908,29 +930,20 @@ extension RustFFIBackend {
     /// Task 5：宿主选择 L1/Correction 候选。
     /// 唯一 C 入口 `lx_host_select_candidate_v2`（kind=24, schema=2）。该符号在
     /// `lingxi_track_b_ai.h` 中已由 cbindgen 声明，Swift 可直接导入。
-    /// Rust 侧实现在 Task 4 合并后才会在 libffi.a 出现；Task 5 阶段尚不链接可用，
-    /// 此入口的集成测试需在 Task 4 合入后补跑。
-    /// 旧 fake backend 默认抛错（`.abi`），不进入此路径。
+    /// 意图重载使用新增 borrowed-frame 入口；旧方法明确传 Passive。
+    /// 未支持 Explicit 的旧 fake backend 抛错（`.abi`），不伪造支持。
     /// 调用一次 C 函数后立即深拷贝 LxFrame，不额外 setView/process/moveSelection。
     public func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
+        try aiSelectDisplayCandidate(event, nowMs: nowMs, selectionIntent: .passive)
+    }
+
+    public func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard event.flags == 0, event.payload.count <= AIABILimit.eventPayloadBytes,
               event.tag == AIABILimit.selectionRecordTag else {
             throw BridgeError.from(status: BridgeStatus.invalidArgument, stage: BridgeStage.event)
         }
         guard let handle else { throw Self.destroyed() }
-        // 零初始化 LxFrame：Rust 会填全部字段；使用堆分配以避开栈结构手工布局。
-        let framePtr = UnsafeMutablePointer<LxFrame>.allocate(capacity: 1)
-        defer { framePtr.deallocate() }
-        framePtr.pointee = LxFrame(
-            size: 0, version: 0, generation: 0, session_id: 0,
-            preedit_ptr: nil, preedit_count: 0, has_more: 0,
-            candidates_ptr: nil, candidate_count: 0,
-            window_start: 0, highlight: 0, truncated: 0,
-            commit: LxBytes(ptr: nil, len: 0, _pad: 0), persist_hint: 0,
-            error_stage: 0, error_code: 0, error_flags: 0,
-            error_detail: LxBytes(ptr: nil, len: 0, _pad: 0),
-            candidate_abi_version: 0, candidate_stride: 0
-        )
+        var frame: UnsafePointer<LxFrame>?
         let status: UInt32 = event.payload.withUnsafeBytes { bytes -> UInt32 in
             var raw = LxAiEvent(
                 size: UInt32(MemoryLayout<LxAiEvent>.size),
@@ -943,13 +956,14 @@ extension RustFFIBackend {
                 reserved0: 0,
                 reserved1: 0
             )
-            return UInt32(lx_host_select_candidate_v2(handle, &raw, framePtr))
+            return UInt32(lx_host_select_candidate_v2_with_intent(handle, &raw, selectionIntent.rawValue, &frame))
         }
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         // 在本次调用返回前深拷贝帧，再取展示拼音（后者会终止帧借用）。
-        return try Self.snapshot(handle, UnsafePointer(framePtr))
+        guard let frame else { throw Self.malformedABI() }
+        return try Self.snapshot(handle, frame)
     }
 
     // MARK: 度量 / promotion 视图（Track B 2026-10-20）
@@ -1035,17 +1049,23 @@ extension RustFFIBackend {
     /// 选择投影槽位并上屏。
     ///
     /// 首槽可能是 L1 既有候选（普通 Select，学习层照常）或已注册 L2 token
-    /// （一次性提交、不学习）。stale / 已清投影 / 与 legacy 排序冲突 → Rust 零副作用
+    /// （一次性提交，遵守学习门禁与动作意图）。stale / 已清投影 / 与 legacy 排序冲突 → Rust 零副作用
     ///，本方法抛错。
     public func selectL2PromotionTarget(
         generation: UInt64,
         displayRevision: UInt64,
         stableID: UInt64
     ) throws -> FrameSnapshot {
+        try selectL2PromotionTarget(generation: generation, displayRevision: displayRevision,
+                                    stableID: stableID, selectionIntent: .passive)
+    }
+
+    public func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                                        selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         var frame: UnsafePointer<LxFrame>?
         let status = UInt32(
-            lx_host_select_l2_promotion_target(handle, generation, displayRevision, stableID, &frame)
+            lx_host_select_l2_promotion_target_with_intent(handle, generation, displayRevision, stableID, selectionIntent.rawValue, &frame)
         )
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)

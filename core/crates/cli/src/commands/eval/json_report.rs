@@ -66,6 +66,8 @@ struct EvaluationReport<'a> {
     scheme: &'a str,
     set: &'a Path,
     dict: &'a Path,
+    domain: Option<&'a Path>,
+    domain_bytes: Option<u64>,
     engine_config: Value,
     learner_config: Value,
     learning_mode: &'a str,
@@ -97,7 +99,7 @@ fn engine_config(s: &Setup) -> Value {
         "beam_width":c.beam_width,"span_candidates":c.span_candidates,"abbrev_span_candidates":c.abbrev_span_candidates,
         "backoff_penalty":c.backoff_penalty,"placeholder_score":c.placeholder_score,"user_unigram_floor":c.user_unigram_floor,
         "abbrev_penalty":c.abbrev_penalty,"partial_penalty":c.partial_penalty,"fuzzy_penalty":c.fuzzy_penalty,
-        "correction_penalty":c.correction_penalty,"correction_enabled":c.correction_enabled,
+        "correction_penalty":c.correction_penalty,"correction_enabled":c.correction_enabled,"whole_word_bonus":c.whole_word_bonus,
         "fuzzy_bits":c.fuzzy.bits(),"completion_min_syllables":c.completion_min_syllables,"completion_candidates":c.completion_candidates})
 }
 
@@ -134,6 +136,8 @@ pub(super) fn write(
         scheme: &options.scheme,
         set: &options.set,
         dict: &options.dict,
+        domain: options.domain.as_deref(),
+        domain_bytes: setup.domain_bytes,
         engine_config: engine_config(setup),
         learner_config: learner_config(setup),
         learning_mode: if options.learn.is_some() {

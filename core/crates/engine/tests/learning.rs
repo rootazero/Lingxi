@@ -263,7 +263,10 @@ fn learning_off_skips_on_commit_and_enter_never_learns() {
 
 #[test]
 fn learning_off_still_tracks_the_last_commit_and_scores_user_words() {
-    let learner = with_user(&[("豪的", "hao de")]);
+    let mut learner = with_user(&[("豪的", "hao de")]);
+    learner
+        .bigrams
+        .insert((SENTENCE_START.into(), "豪的".into()), (0.0, 0.5));
     let log = learner.log.clone();
     let mut engine = engine_with(learner, true);
     engine.set_learning(false);
@@ -271,15 +274,21 @@ fn learning_off_still_tracks_the_last_commit_and_scores_user_words() {
     engine.handle(KeyEvent::Space);
     assert!(log.commits().is_empty());
     assert_eq!(engine.last_commit().map(|w| w.text.as_str()), Some("我"));
-    // 用户词照常查、照常打分：R3 下仍领前缀第一层
+    // Pausing writes retains the existing personal bigram contribution and user lexicon.
     engine.reset();
     let frame = type_keys(&mut engine, "haodeni");
-    let first_word = frame
-        .candidates
-        .iter()
-        .find(|c| !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw))
-        .unwrap();
-    assert_eq!(engine.resolve(&first_word.text), "豪的");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|c| engine.resolve(&c.text) == "豪的")
+    );
+    assert_eq!(
+        engine.resolve(&frame.candidates[0].text),
+        "豪的你",
+        "personal bigram still scores the sentence while learning is paused"
+    );
+    assert!(log.commits().is_empty());
 }
 
 #[test]
@@ -564,7 +573,7 @@ fn a_base_last_word_keeps_its_id_across_an_epoch_change() {
 }
 
 #[test]
-fn user_word_leads_the_first_prefix_tier() {
+fn user_word_without_active_preference_competes_by_score_in_prefix_tier() {
     let mut engine = engine_with(with_user(&[("豪的", "hao de")]), true);
     let frame = type_keys(&mut engine, "haodeni");
     let first_word = frame
@@ -572,15 +581,19 @@ fn user_word_leads_the_first_prefix_tier() {
         .iter()
         .position(|c| !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw))
         .unwrap();
-    // R3：同覆盖键数（5）的第一层里用户词在首位，先于分数更高的「好的」
-    assert_eq!(engine.resolve(&frame.candidates[first_word].text), "豪的");
+    assert_eq!(engine.resolve(&frame.candidates[first_word].text), "好的");
     assert_eq!(frame.candidates[first_word].key_span, 5);
-    let haode = frame
+    let user_word = frame
         .candidates
         .iter()
-        .position(|c| engine.resolve(&c.text) == "好的")
+        .position(|c| engine.resolve(&c.text) == "豪的")
         .unwrap();
-    assert!(first_word < haode);
+    assert!(first_word < user_word);
+    assert_eq!(
+        engine.current_selection_preference(),
+        None,
+        "short user words do not force a longer input"
+    );
 }
 
 #[test]

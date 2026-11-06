@@ -14,6 +14,7 @@ pub struct Segment {
     /// 规范音节（`Lexicon::key_of`），供上屏记录（spec §7.4、§8.1）。
     pub syllables: Vec<u16>,
     pub source: SegmentSource,
+    pub active_selection: Option<crate::ActiveSelection>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct Composition {
     pub keys: Vec<u8>,
     /// 达到键数上限后有字符被丢弃。
     pub truncated: bool,
+    /// Captured on the first accepted key; settings changes only affect a new composition.
+    pub selection_threshold: Option<crate::SelectionThreshold>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +110,7 @@ impl Composition {
         segment: CommittedSegment,
         last_word: Option<WordId>,
         span: usize,
+        active_selection: Option<crate::ActiveSelection>,
     ) {
         let span = span.min(self.keys.len());
         let rest = self.keys.split_off(span);
@@ -117,6 +121,7 @@ impl Composition {
             keys,
             syllables: segment.syllables,
             source: segment.source,
+            active_selection,
         });
     }
 
@@ -138,6 +143,7 @@ impl Composition {
         self.segments.clear();
         self.keys.clear();
         self.truncated = false;
+        self.selection_threshold = None;
     }
 }
 
@@ -190,14 +196,14 @@ mod tests {
     #[test]
     fn partial_commit_moves_keys_into_a_segment() {
         let mut c = typed(b"nihao");
-        c.commit_partial(seg("你", &[221]), Some(3), 2);
+        c.commit_partial(seg("你", &[221]), Some(3), 2, None);
         assert_eq!(c.keys, b"hao");
         assert_eq!(c.segments[0].keys, b"ni");
         assert_eq!(c.segments[0].syllables, [221]);
         assert_eq!(c.committed_text(), "你");
         assert_eq!(c.last_word(), Some(3));
         assert_eq!(c.total_keys(), 5);
-        c.commit_partial(seg("好", &[119]), None, 99);
+        c.commit_partial(seg("好", &[119]), None, 99, None);
         assert!(c.keys.is_empty() && c.segments.len() == 2 && c.last_word().is_none());
         assert_eq!(c.last_segment().map(|s| s.text.as_str()), Some("好"));
     }
@@ -205,8 +211,8 @@ mod tests {
     #[test]
     fn committed_segments_are_all_explicit_selections() {
         let mut c = typed(b"nihao");
-        c.commit_partial(seg("你", &[221]), Some(3), 2);
-        c.commit_partial(seg("好", &[119]), Some(4), 3);
+        c.commit_partial(seg("你", &[221]), Some(3), 2, None);
+        c.commit_partial(seg("好", &[119]), Some(4), 3, None);
         let segments = c.committed_segments();
         assert_eq!(segments, [seg("你", &[221]), seg("好", &[119])]);
         assert!(segments.iter().all(|s| s.selected));
@@ -215,7 +221,7 @@ mod tests {
     #[test]
     fn restore_only_when_no_keys_remain() {
         let mut c = typed(b"nihao");
-        c.commit_partial(seg("你", &[221]), Some(3), 2);
+        c.commit_partial(seg("你", &[221]), Some(3), 2, None);
         assert!(!c.restore_segment());
         while c.pop_key() {}
         assert!(c.restore_segment());
@@ -227,7 +233,7 @@ mod tests {
     #[test]
     fn limit_counts_segment_keys_too() {
         let mut c = typed(b"ab");
-        c.commit_partial(seg("x", &[]), None, 2);
+        c.commit_partial(seg("x", &[]), None, 2, None);
         assert_eq!(c.push_key(b'c', 2), Push::Truncated);
         c.clear();
         assert!(c.is_empty() && !c.truncated);

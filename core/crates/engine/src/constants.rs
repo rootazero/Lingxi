@@ -1,5 +1,8 @@
 //! 可调常数的默认值（spec 附录 B）。运行时值在 `EngineConfig`，CLI `--tune 名=值` 可覆盖。
 pub const MAX_KEYS: usize = 48;
+/// Active selections needed to establish/reclaim a stable preference.
+pub const DEFAULT_SELECTION_THRESHOLD: u8 = 2;
+pub const MAX_SELECTION_THRESHOLD: u8 = 4;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PATHS_PER_START: usize = 64;
 pub const MAX_WORD_SYLLABLES: usize = 8;
@@ -37,6 +40,8 @@ pub const COMPLETION_CANDIDATES: usize = 4;
 /// 用户词的一元分下限（奈特，spec §7.2、§8.2，2026-09-24 修订（分期 4））：用户词一元 = 它 + 个人
 /// 权重 `weight(text)`。brainstorm 值，未扫参（spec §13）；可 `--tune user_unigram_floor`。
 pub const USER_UNIGRAM_FLOOR: f32 = -8.0;
+/// Bounded lexical support, calibrated only on the frozen development inputs.
+pub const WHOLE_WORD_BONUS: f32 = 1.0;
 
 /// 建词护栏（spec §8.1，裁决 R6；附录 B 位置为 engine）：拼接词最多几个字。由引擎在上屏时判定，
 /// 不进 `TUNABLES`。

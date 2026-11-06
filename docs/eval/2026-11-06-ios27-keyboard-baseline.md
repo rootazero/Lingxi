@@ -174,3 +174,139 @@ python3 -I '<isolated-harness>/capture.py' '<UDID>' '<profile>-dark-search' 2 6
 | 横屏/浮动/拆分/外接键盘 |首批范围外；安全降级仍需后续UI层验证|
 
 未做：产品 UIKit canvas/touch/proxy实现、expanded candidate grid、Rust/ABI改动、云端/语音/剪贴板接入、真机安装、iOS26 runtime安装、性能/jetsam或像素一致承诺；没有推送、合并main或外部发布。本记录只写入当前隔离工作树。后续 Task7 应扩展此记录加入实际产品对比与验收证据，不能用新报告覆盖原始溯源。
+
+## 7. 2026-11-07 增补：实际生产画布与集成证据
+
+**状态：选定自动化检查有通过记录；原生视觉验收 OPEN，平台/真机验收仍不完整。** 以下是 Task7 实现及 controller 证据核验记录，不是独立任务审查、Task8 全分支审查或出货批准。§1–§6 保留为 Task5 当时的证据快照；其中“后续 UI”“未实现 expanded”等描述不是当前产品实现状态。
+
+实现提交 `29741ab776f36cf35efe78446e003a80fe3188a7`（tree `b59a2ea8c39840c86fa2ad9774fe6a7e4c28902b`），BASE `b3e4a27495278dc3d680bac54a3171ad7d9c968e`。Task7 没有改动生产 Swift/Rust 输入行为；新增集成 fixtures、runner、构建工具回归及视觉证据，Xcode 中使用既有 keyboard test target 的 source membership。Task6 已实现真实展开候选网格、共享触控/VoiceOver 几何和 partial-settlement 反馈；其较广交互测试保留原来源，不计为 Task7 新跑结果。
+
+### 7.1 采集方法、矩阵及溯源
+
+证据目录：[2026-11-07-ios27-production-canvas](assets/2026-11-07-ios27-production-canvas/)。
+
+- [inputs.json](assets/2026-11-07-ios27-production-canvas/inputs.json)：复用 Rust archives、合法 sample/staged dictionary 与640个 Rust 输入文件的哈希及来源。
+- [acceptance.json](assets/2026-11-07-ios27-production-canvas/acceptance.json)：自动化、编译、覆盖、失败历史、视觉问题和未运行验收层级。
+- [comparison.json](assets/2026-11-07-ios27-production-canvas/comparisons/comparison.json)：35份实际生产/复现 Swift 源码 SHA256、图像哈希、逻辑点几何、字形墨迹边界及差异指标。每张 capture JSON 同时保留尺寸、traits、字体、计算 baseline、真实候选顺序和源文件身份。
+
+使用实际 `KeyboardRootView → KeyboardDrawingSurface` 生产视图层及真实 Router/Session/Rust；不是重新画一份示意键盘。hostless test 通过 `CALayer.render` 采集键盘范围，背景为合成 `UIColor.systemBackground`。此前两次 `drawHierarchy` 尝试返回 false/黑图，32项完整性断言均失败，已拒用；不能将 layer capture 冒充完整 UIKit hierarchy 成功。**系统 blur/backdrop 材质保真尚未采集。**
+
+四个逻辑 profile 与 Task5 相同，各采 light/dark × Return/Search × idle/composition，共32张生产 PNG。测试运行在 arm64 iPhone 18 Pro、iOS27.2/build24B8117、UDID `C43F405F-6C9F-4CFA-BEC9-5E479DC987CD`。iPad profile 是该进程内的逻辑尺寸与 trait override，**不是 iPad Simulator/设备上运行的键盘**。
+
+八个与既有原生上下文相符的 idle 组合各有50%叠加图及×4放大差异图：
+
+| Profile | light Return 叠加 | dark Search 叠加 |
+|---|---|---|
+| iPhone |[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/iphone-light-return-overlay.png)|[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/iphone-dark-search-overlay.png)|
+| mini |[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/ipadmini-light-return-overlay.png)|[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/ipadmini-dark-search-overlay.png)|
+| 11-inch |[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/ipad11-light-return-overlay.png)|[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/ipad11-dark-search-overlay.png)|
+| 13-inch |[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/ipad13-light-return-overlay.png)|[overlay](assets/2026-11-07-ios27-production-canvas/comparisons/ipad13-dark-search-overlay.png)|
+
+另外八个生产 light Search / dark Return 上下文没有相应原生截图，标为 `NATIVE_CONTEXT_NOT_CAPTURED`，未借用另一上下文替代。原生参考为 idle prediction 状态，不是相同 `nihao` composition；生产候选顺序对照真实 Rust frame 断言，**没有比较原生 composition 的候选顺序**。不复制原生预测为产品候选。
+
+Controller 只读核验35/35源码、32/32生产 PNG、8/8原生 PNG、4/4 archive/dictionary 哈希及640文件 Rust 输入摘要；Task5 `measurements.json` 与原生截图未重采、未覆盖。源码/图像身份吻合不代表像素或行为批准。
+
+### 7.2 明确未通过的视觉项目
+
+严格原生设计原则不变。以下实测差异未获豁免；既不是视觉通过，也不是本次获准的广泛 UI 重设计：
+
+| ID | 具体差异 | 当前判断 |
+|---|---|---|
+| V1 |生产 Search 是中性背景“搜索”文字，原生为蓝色放大镜；Return 也仍是文字而非原生图标|OPEN，需校准|
+| V2 |Shift/Delete/Globe/Tab/Hide 使用文字替代系统图标；phone/compact Globe 标签可见省略裁切|OPEN；命中区/可访问性可用不等于外观一致|
+| V3 |浅色 q 键填充生产 RGB(242,242,247)，原生(255,255,255)；生产5pt圆角，原生可见轮廓更圆；精确原生圆角/材质未测|OPEN，layer capture 不证明 blur 保真|
+| V4 |compact iPad q 墨迹顶部生产87pt、原生97.5pt，底部102.5/112.5pt；生产缺少次级字符。iPhone 顶部71.667/69pt、底部87/86.333pt；full iPad 顶部140.5/141pt|OPEN；墨迹边界不是原生字体 baseline 身份测量|
+| V5 |原生 idle predictions 有内容，生产 idle strip 不编造预测；原生 iPad 编辑 toolbar/次级字符未绘制；没有等价 composition 的原生候选顺序证据|记录功能差异及证据缺口，不宣称一致|
+| V6 |底行原生/生产表面数 phone4/3、compact6/5、full6/5；省略 emoji/mic 改变 space 宽度/位置|省略功能已在范围内，但不自动豁免所有视觉细节|
+
+全图不同像素比例98.35%–99.77%同时受宿主 backdrop、idle 状态及上述差异影响，**不是经过校准的相似度分数或验收阈值**。不能仅以 PNG 非空或 comparator exit0 判定肉眼不可分。
+
+### 7.3 新跑自动化、复用结果及覆盖率
+
+最终源码一次完整选定 gate：
+
+```sh
+apple/ios/Scripts/run-ios-gates.sh --simulator \
+  > apple/ios/.build/task7-final-selected.log 2>&1
+```
+
+记录 exit0；逐项日志与 `simulator.xcresult` 在 `apple/ios/.build/ios-gates-PEgxe3/`。controller 读取既有日志/xcresult/coverage 并核验源码身份，没有为了写本文重跑测试或 Rust。
+
+| 层级 | 记录结果 | 不代表什么 |
+|---|---|---|
+| Tooling |31个测试，0失败/跳过|不等于 shell source/branch coverage|
+| archive-free SwiftPM |52声明/156展开，0失败；Shared20+Bridge8+Layout24分别输出 summary|不是真实 FFI 或已安装键盘|
+| 选定 Simulator |23声明/49展开，0失败/跳过，runtimeWarnings0；Build9+FFI4+Flow9/20+Visual1/16|不是完整产品全套测试；不是 iPad runtime|
+| provenance / resource / embed / metadata / imported symbols |记录 PASS，不启动 Cargo|不是签名/App Group 运行时或任意网络行为拦截|
+| visual generation |32图与八组 overlay/difference 生成且身份吻合|不是原生视觉 PASS|
+| 单独 device compile/link |27.2SDK、26.0最低部署、unsigned `generic/platform=iOS` build成功|不是26runtime、签名或设备执行|
+
+新 Swift fixture 可执行行覆盖 Flow173/174、Visual104/104、Canvas115/118，总392/396=98.99%。Python auditor125/140=89.29%，comparator116/132=87.88%；使用标准库 trace、whole-file missing-line 分母，按同一源码规范化 relative/absolute 两份行集合后取并集。没有安装 coverage 依赖；没有分支或 shell 源码覆盖率声明。
+
+这不是 whole-product coverage：该选定切片中未改动 Root188/282=66.67%、Controller147/212=69.34%、Candidate drawing34/52=65.38%。Task6 较广 affected suites 的源码专属覆盖仍是独立历史证据，不拼接成新的全产品比例。
+
+复用经过纠正的 Task2 archives/sample（本次未运行 Cargo）、Task5 原生截图/metadata、Task6 各轮较广交互结果；本次新跑的是 tooling、archive-free package、选定 Simulator integration/capture、审计/比较及单独 device compile。sample.lx 源于项目原始 sample.tsv，不证明生产词库大小/质量。
+
+输出并非无警告：Simulator 七条 diagnostics（六条 AppIntents metadata 跳过、一条 hostless `UIWindow(frame:)` deprecation），另五条 unsigned strip-bitcode notices；device compile 两条 AppIntents 和一条 unsigned notice；SwiftPM 无 warning diagnostics。
+
+保留失败事实：缺失 runner/auditor/comparator 的 RED，初次 fixture/API 编译错误，Python3.14 空 unittest fixture 的四次失败，三次跨文件 actor-closure getter metadata 链接错误及五个行为 fixture 问题，均在最终成功前修正。两次黑图采集被拒用；最初 observed-lines-only100%覆盖摘要已纠正。初次 `/tmp` RED log 提取遭 workspace boundary 拒绝，未换 reader 绕过。缺失 API/编译 RED 不冒充行为断言 RED。
+
+`/verify` 在实现提交前仅 detect/status，拒绝无已知 guard 的自动 Cargo lane：`NOT_READY tree=b59a2ea8c398: the last run was at da63b08e49fa; run gstack-checks run`。这些为当时直接工具记录，没有独立 verify 日志。历史 Task6 自动 Cargo 的 guard compliance 仍 **UNVERIFIED**，本次工具修复不能追认历史合规，也未改用户 policy 制造 green。
+
+## 8. 可复现构建工具与验收分层
+
+### 8.1 本地入口，不依赖临时 guard 脚本
+
+所有命令从当前隔离工作树根目录执行。需要既有 Xcode/Swift6.4、Python3、Pillow及已安装 Rust device/simulator targets。本文不是安装 runtime、设备桥或修改全局配置的授权。
+
+```sh
+apple/ios/Scripts/run-ios-gates.sh --help
+apple/ios/Scripts/run-ios-gates.sh --tooling
+```
+
+`--tooling` 只运行隔离 fixture 回归，不运行真实 Cargo/Xcode。`--simulator` 先审计 source/archives/resources/targets/destination；失败保留非零退出且不自动构建缺失 Rust、不下载 runtime、不回退 native-host archive。当前 destination 明确固定于上述27.2 UDID；换机器/目标需重新核验并更新对应 runner/测试选择，不能悄悄选 x86_64 或把逻辑 iPad render 称为 iPad 部署。
+
+确需重建 prerequisites 时才使用下列入口；本次 Task7 未重跑它们：
+
+```sh
+apple/ios/Scripts/build-rust-ios.sh
+apple/ios/Scripts/prepare-ios-ffi-tests.sh
+apple/ios/Scripts/prepare-ios-resources.sh apple/ios/.build/ffi-fixtures/sample.lx
+```
+
+`build-rust-ios.sh` 生成 `core/target/aarch64-apple-ios/release/libffi.a` 与 `aarch64-apple-ios-sim/release/libffi.a`，打印各自 archive export；不能交换平台。`prepare-ios-ffi-tests.sh` 只由项目原始 sample 构建合法测试词库；资源脚本将其放入 `LingxiKeyboard/Dictionaries/lingxi_dictionary.lx`。生成文件不提交。
+
+所有本地 Cargo（包括 fmt 与间接 runner 子进程）须经 `apple/ios/Scripts/cargo-guarded.sh COMMAND [ARG ...]`：先 `/tmp/lingxi-cargo.lock`，后 `/tmp/lingxi-cargo-build.lock`；两锁内运行 checked-in `cargo-memory-guard.sh`，以实际 `vm_stat` 的 `(free + inactive + speculative) × page_size` ≥4GiB 为门槛。解析异常拒绝；低内存只允许 `purge` / 非交互 `sudo -n purge` 后复查，仍不足拒绝。保留命令退出码，不删数据、不终止应用、不收密码。这是项目门槛，不是 Linux MemAvailable 或立即可回收保证；直接调用 internal memory guard 不能替代双锁入口。
+
+`inputs.json` 是本次审阅来源的 pin，不是“任意重建结果都自动可信”。Rust 输入、编译环境或生成资源变化导致哈希不符时，先记录新构建命令、guard 合规与来源并审阅，再更新证据 pin；不可只改哈希来使 gate 变绿。
+
+### 8.2 复现生产对比
+
+有合法且身份匹配的 prerequisites 后：
+
+```sh
+apple/ios/Scripts/run-ios-gates.sh --simulator
+python3 -I apple/ios/Scripts/compare-ios-visuals.py compare
+```
+
+runner 在 `.build/visual-evidence/` 生成新生产 captures，`.build/visual-comparison/` 生成比较。比较会核验新鲜 marker、源码/图像身份及全部场景，缺项或过期不能借旧截图成功。`compare-ios-visuals.py retain` 是**人工检查后**的显式 durable promotion，会写 tracked evidence；不是日常只读检查，也不能无审阅覆盖旧溯源。复现生产视图不需要重采未变的原生基线。
+
+### 8.3 仍须完成的人工/设备矩阵
+
+以下均不能从 selected gate exit0 推导完成。26runtime缺失沿用2026-11-06 controller inventory，本次没有重新枚举26或下载安装；本次新核验的是明确27.2destination。
+
+| 验收项 | 当前状态 | 后续需记录的证据 |
+|---|---|---|
+| iOS26 runtime |NOT RUN|在已授权可用26runtime/device上跑行为矩阵；部署26.0编译不替代它|
+| iOS27已安装扩展、普通文本/Search/secure field/真实Spotlight |NOT RUN|签名、启用与实际宿主输入，包含全拼/小鹤 raw Enter、partial punctuation refusal及基础编辑|
+| 实际 Full Access/App Group |NOT RUN|系统设置开/关与实际共享配置、扩展唯一学习写入；controller override不是系统toggle|
+| iPad compact/full真实运行 |NOT RUN|实际iPad设备/Simulator上的四行/五行布局、上下文、退出与生命周期|
+| 系统Globe与多点触控 |NOT RUN|tap/hold/drag完整事件；兄弟触点取消不丢Globe；按住候选期间面板收起不误提交；取消一个Shift保留另一个|
+| liveVoiceOver/Dynamic Type |NOT RUN|实际焦点、同一候选窗口滚动、诊断可见性与可读性；结构测试不替代体验|
+| 严格原生视觉 |OPEN|修正V1–V6中未获功能范围允许的差异，真实backdrop/气泡/图标/字体与等价composition叠加验收|
+| 延迟P50/P95/P99 |NOT RUN|选定真机按键处理与首候选可见，保留样本/统计；测试耗时不算输入延迟|
+| extension内存/终止恢复 |NOT RUN|真机phys_footprint峰值、jetsam/重启恢复；普通recreation不等于jetsam|
+| runtime网络拦截 |NOT RUN|当前没有构造网络/AI/语音/剪贴板路径；源码/导入符号审计不证明任意宿主运行时|
+| central /verify |NOT_READY / UNMAPPED|用户现有policy未支持此iOS验收；不修改全局policy绕过|
+
+未做：原生视觉豁免、广泛 UI 重设计、iOS26/runtime/桥下载、真机部署、生产词库验收、硬件性能/内存结论、网络运行时拦截、Task8全分支批准、外部发布、push、合并或main修改。此增补仅记录本地隔离工作树的真实证据与开放验收。

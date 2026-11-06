@@ -2,7 +2,7 @@
 
 日期：2026-11-07。对应 [最终验证报告](2026-11-07-ios-l1-final-verification.md) §7 的一次完整修复派工；行为先由 [spec §7.9](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md#79-最终审查后的宿主行为澄清) 与 [裁决 33–41](../decisions/2026-11-07-ios-l1-implementation-rulings.md) 写定。本报告不是产品、原生对齐、设备、发布或合并批准。
 
-**状态：修复 worker DONE_WITH_CONCERNS，已交回 Git；原最终 reviewer 的一次 scoped re-review 尚待完成。worker 报告 F1/F4/F5/F6/F7 及 D1–D3 已修复，F2 部分修复但仍 OPEN，F3 BLOCKED；这些是待独立复核的实现结论，不是 controller 代审通过。严格原生视觉与设备验收仍阻塞。**
+**状态：原最终 reviewer 已完成一次 scoped re-review，Spec Issues found / quality Needs fixes，whole-branch NOT READY。F4/F5/F7 与 D1/D3 的限定实现获确认；F1/F6/D2 仍有三项具体源码残余（见 §7）。F2 原生要求 OPEN、F3 外部验收 BLOCKED 且未豁免。§2 保留 worker 在 `76c8cfd0` 的交回主张，不将其冒充独立通过。**
 
 ## 1. 精确源码身份与交接
 
@@ -112,4 +112,16 @@ NOT_READY tree=15b173c3b22f: the last run was at da63b08e49fa; run gstack-checks
 
 **NOT RUN / NOT DONE：** iOS26、实际iPad runtime、已安装键盘/Spotlight/secure field、真实 Full Access/App Group 切换、live VoiceOver/Dynamic Type/系统Globe触控、硬件P50/P95/P99、phys_footprint/jetsam/recovery、运行时网络拦截、生产词库验收、原生 material/font/touch/timing、超出64字符/unknown上下文的任意宿主编辑证明。没有新 runtime/依赖安装、设备部署、权限改动、Rust/Cargo重建、外部发布、push、merge 或 main 修改。
 
-下一步仅由原最终 reviewer 对 `276b6a85` → 修复及本次文档的准确冻结 HEAD 做 **一次 scoped re-review**：复核全部 F1–F7/D1–D5 处置、修复引入问题及证据，不重做 unrelated whole-branch pass。Spec/quality 与 product/native/device readiness 分别裁决；未满足 binding requirement 不能因为诚实留档而改称 PASS。
+## 7. 已完成 scoped re-review 与三项残余
+
+原 reviewer 对 `276b6a855eaba7a7a28e54038d595845b8455572` → `657a14c6728ae39bc9b605c75402420cbb10c700` / tree `a84191459726fe0ec5330e57b4ce602b117488dc` 完成约定的一次限定复核。完整读取30项 substantive patch，核对111项 inventory、全部新来源/像素/metric 一致性与既有测试/coverage，未运行测试/build/Cargo。**Spec Issues found / quality Needs fixes / NOT READY**，无 Critical、5项 Important（3项源码、1项未满足原生要求、1项外部验证缺失）。完整实际报告已保存到本计划 SDD scratch，未伪造成新用户批准。
+
+| 残余 | 触发 → 失败 | controller 处置 |
+|---|---|---|
+| D2 字母完整 action | 中文 one-shot 下两个重叠大写触点；第二个只 lower-case captured literal，仍 raw 直写，不回 `.input`。下按时 captured `.input` 也未按接受时 case 重算。 | 接受；由原 worker 按 spec §7.9 后续澄清复用完整映射并补中文/Latin 及反向 case 行为回归。 |
+| F1 iPad 菜单入口 | `languageKey(at:)` 只搜 bottomActions；iPad 语言键在 rows，因而 recognizer/菜单入口均拒绝。 | 接受；统一 key 集合，phone/mini/11/full 逐项入口测试；不宣称实际 iPad 菜单已验收。 |
+| F6 消息裁切 | 正常120×44区域扣除inset仅108pt宽、15–18pt字体；16字未启用学习、21字暂停保存重试及组合说明无法像 punctuation 特例那样完整容纳。 | 接受；准确有界可见摘要/完整a11y，量测真实字体与消息，不增加高度或吞候选。 |
+
+F4/F5/F7 及 D1/D3 的限定实现被 reviewer 认可，D4 有界限制/D5 unsupported 维持；这不修复 F2/F3。所有保留判断依 [裁决42–45](../decisions/2026-11-07-ios-l1-implementation-rulings.md) 明确维持 NOT RUN/不可证明/未诊断边界，没有外部授权。
+
+恢复**原实施 worker**定点纠正这三处，不开第二个独立审查/广泛重测循环。后续源码变更将使本报告的原 source hashes/coverage/截图成为该提交的历史证据，不能贴为新源码证明。后续定点 RED→GREEN 与 controller 裁决不冒充新的独立 review PASS；原 Needs fixes 报告及严格原生/设备阻塞均保留。

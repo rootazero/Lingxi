@@ -55,6 +55,19 @@
 | 40 | 对 declined additional Return/number-email layouts，保持现有 unsupported 安全降级，首批不顺便增加 done/go/send 或新布局。 | 这些宿主类型不能获得完整输入体验，不将其记成额外已支持场景。 |
 | 41 | 一轮集中修复完整 finding list；原生项仅修已有证据支持且不违背 L1 范围的部分。V1–V6 与设备验收不因 spec 澄清、hostless 测试或 scoped code approval 自动关闭；需要新权限的设备/runtime 操作不派 worker 绕行。 | 本轮可能仍不能达到产品完成/合并条件，但不能以假预测词、未实现按钮或验收豁免换取 green。 |
 
+## 一次 scoped re-review 后的残余处置（2026-11-07）
+
+原 reviewer 已完成约定的一次 scoped re-review：`276b6a85..657a14c6`，Spec **Issues found** / quality **Needs fixes**，whole-branch **NOT READY**。实际报告确认 F4/F5/F7 与 D1/D3 的限定实现已解决，F1/F6/D2 仍有三项具体源码缺陷，另有 F2 原生要求与 F3 外部验收阻塞。controller 对三项源码路径作有限核实后接受发现；不会以“一轮已结束”为由将可修复错误判为通过，也不再启动另一轮广泛/独立审查循环。
+
+| # | 裁决与理由 | 若判断错误的代价 |
+|---|---|---|
+| 42 | 交回原实施 worker 定点纠正 D2：复用完整当前字母 action 映射，而非只对 captured `.literal` re-case；中文 one-shot 消耗后应回到 Rust composition，反向 pending `.input` 也需反映当前 case。保留物理键/held Shift、epoch、语言/层及候选 token 约束。 | 增加中文/Latin 释放顺序、大小写改变和策略直通测试；若仅改 glyph 会继续绕过核心组合。 |
+| 43 | F1 的语言菜单入口统一覆盖 rows + bottom actions，按现有可命中 key 集合定位，并测试 phone/compact mini/compact 11/full iPad 的真实入口。 | 多 profile 回归不能代替实际 iPad 或已安装扩展的原生菜单验收；不得增加新按钮弥补遗漏。 |
+| 44 | F6 采用语义准确的有界可见摘要/完整辅助功能描述，量测真实消息和组合状态的字体边界。仅 punctuation 特例或盲目裁切不是视觉可读性证明。 | 多一组状态文案与尺寸测试，尤其暂停重试/学习未启用不能被“正常”短文案掩盖；仍不可增高或挤掉候选。 |
+| 45 | 原修复派工恢复原 worker，仅处理此三项残余及必要相邻回归，不再派新实施者、广泛 reviewer 或循环运行旧绿色套件。交回后 controller 据定点 RED→GREEN、实际 diff 和证据裁决；本次后续纠正没有新的独立审查结论，原 Issues found / Needs fixes 历史不改写为 APPROVED。 | 局部自动化通过仍不等于独立 code approval；F2/F3 与其他未执行项继续阻塞产品/合并，避免靠无限审查循环制造 green。 |
+
+本次 reviewer 的保留判断逐项维持：installed extension/系统菜单及宿主行为、原生 material/font/icon/touch/timing/候选顺序、实际 iPad/iOS26、live accessibility/Globe、硬件延迟/内存/网络/词库仍未验；相同/unknown64字符的任意宿主编辑不可证明；额外 Return/layout 继续 unsupported；SourceKit 根因与历史 Cargo guard 均不能由当前证据追认。没有新外部操作授权。
+
 ## 不可被此记录关闭的验收
 
 原生视觉 V1–V6 仍 OPEN；iOS26 runtime、已安装扩展/Spotlight/secure field、实际 Full Access/App Group、真实 iPad 部署、live VoiceOver/系统 Globe、硬件 P50/P95/P99 与 extension phys_footprint/jetsam 仍未验收。逻辑尺寸渲染、hostless UIKit/Rust 测试与最低部署编译不能代替它们。Task6 历史自动 Cargo guard compliance 为 UNVERIFIED，后续合法运行不能追认；central `/verify` NOT_READY/UNMAPPED 不包装成成功。

@@ -377,7 +377,13 @@ Return/Search 等底部 action key 的 label、颜色和 enabled 状态来自输
 - **诊断与能力边界：** 激活降级、设置保存失败、context reset 失败与异步 persist 失败必须刷新成真实可见/可访问诊断；无 learner 的空 learning path 应明确为学习未启用，不能说内存学习。一般诊断不得固定复用“标点未插入”文案。诊断、panel echo 与候选的纯几何和语义分开；沿用 §7.8 既有区域、不增加键盘高度、不遮挡按键/系统出口。64 字符有界上下文相同或未知不能证明任意宿主编辑，不能扩大读取范围或声称普适所有权；额外 Return 类型和 number/email 布局继续显式 unsupported，不顺便扩范围。
 - **原生差异与证据：** 本轮修复有数据支撑的 action 图标、Search 状态色、表面/字形位置与有效副标，继续以保留的 iOS27 原生来源校准。不生成 Rust 未提供的 idle prediction、Emoji，不增加语音/剪贴板，不通过假按钮凑数。§7.5 必要项目语言 action 与原生缺省表面的冲突须持续明确记录，不能由 controller 将 V1–V6 整体改为已通过；未测材质、等价 composition 顺序和设备事项继续 OPEN/NOT RUN。
 
-**取舍：** 这增加一个扩展内设置呈现接缝、意图值、触点 epoch/调度与候选区非候选内容的布局测试；会使手工触控和后续原生校准更复杂。代价用于恢复既定 L1 行为和拒绝旧输入，而不是放宽原生目标、扩大文档观察或引入平台专用 Rust。
+**2026-11-07 修订（一次 scoped re-review 的三项残余裁决）：**
+
+- 接受时解析的是物理字母的**完整当前 action**，不只是改 captured literal 的大小写。中文无 ASCII 直通时，one-shot 被首个成功字母消耗后，第二个字母必须恢复 Rust `.input`；反向从下按时 `.input` 到接受时有效 uppercase literal 也须按同一映射处理。Latin / ASCII 结构直通仍遵守既有策略，真实 held-Shift chord 保留；不能复制一套与纯布局分叉的字母语义。中文/Latin 两种释放顺序和 pending lowercase 期间大小写改变均须行为回归。
+- 方案菜单的物理入口覆盖所有受支持布局。语言键可能位于 rows，也可能位于 bottom actions；按与 drawing/hit/accessibility 相同的有效 key 集合查找，不只搜 iPhone 的 bottom actions。不增加新 surface；phone、紧凑 mini/11 与完整 iPad 的实际入口须分别回归，hostless 测试不冒充真实 iPad 安装。
+- 每类真实诊断都必须在既有 diagnostic geometry 中可读，不能只给 `compositionNotSettled` 特制短文案。允许对存储、未启用学习、仅本次配置和暂停重试等状态提供准确有界的可见摘要，保留完整辅助功能描述；组合状态不得因摘要而承诺未实现的持久化或自动重试。以真实字体/可用宽高验证当前消息、组合状态和支持的放大字号，不缩成不可读小字、不增高、不遮挡候选或 panel echo。
+
+**取舍：** 这增加一个扩展内设置呈现接缝、意图值、触点 epoch/调度与候选区非候选内容的布局测试；会使手工触控和后续原生校准更复杂。完整字母映射复用和有界摘要增加接缝/文案测试，避免在 router 复制语义或靠裁切隐藏重要状态。代价用于恢复既定 L1 行为和拒绝旧输入，而不是放宽原生目标、扩大文档观察或引入平台专用 Rust。
 
 ## 8. 数据、资源和持久化
 

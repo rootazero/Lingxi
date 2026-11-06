@@ -167,7 +167,8 @@ class LingxiKeyboardViewController: UIInputViewController {
         let layout = KeyboardLayout.make(traits: traits, frame: frame,
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
-            literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight)
+            literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight,
+            showsDiagnostic: session.isActive && router.lastError == .compositionNotSettled)
         root.statusMessage = !session.isActive ? activationDiagnostic : router.diagnostic
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"

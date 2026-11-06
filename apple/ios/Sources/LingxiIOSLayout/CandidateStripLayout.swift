@@ -19,6 +19,7 @@ public struct CandidateStripLayout: Equatable, Sendable {
     }
     public let frame: KeyboardRect
     public let contentFrame: KeyboardRect
+    public let diagnosticFrame: KeyboardRect?
     public let contentWidth: Double
     public let contentHeight: Double
     public let scrollOffset: Double
@@ -28,19 +29,29 @@ public struct CandidateStripLayout: Equatable, Sendable {
 
     public static func make(
         frame: IOSFrame, bounds: KeyboardRect, contentSize: KeyboardTraits.ContentSize = .large,
-        expanded: Bool = false, measuredTextWidths: [UInt32: Double] = [:], scrollOffset: Double = 0
+        expanded: Bool = false, measuredTextWidths: [UInt32: Double] = [:], scrollOffset: Double = 0,
+        showsDiagnostic: Bool = false
     ) -> CandidateStripLayout {
         guard [bounds.x, bounds.y, bounds.width, bounds.height].allSatisfy(\.isFinite),
               bounds.width >= 44, bounds.height > 0, scrollOffset.isFinite,
               measuredTextWidths.values.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
-            return CandidateStripLayout(frame: .zero, contentFrame: .zero, contentWidth: 0,
+            return CandidateStripLayout(frame: .zero, contentFrame: .zero, diagnosticFrame: nil, contentWidth: 0,
                 contentHeight: 0, scrollOffset: 0, cells: [], toggle: nil, pageControls: [])
         }
         let fallback: Double = switch contentSize { case .small: 120; case .large: 136; case .accessibility: 184 }
         let widths = frame.candidates.map { measuredTextWidths[$0.absoluteIndex].map { max(64, $0 + 24) } ?? fallback }
         let total = widths.reduce(0, +)
-        let showsToggle = !frame.candidates.isEmpty && (expanded || frame.hasMore || total > bounds.width)
-        let content = KeyboardRect(x: bounds.x, y: bounds.y, width: bounds.width - (showsToggle ? 44 : 0), height: bounds.height)
+        // A reserved panel region, not an overlay or a host-height change. 120pt fits six
+        // 18pt glyphs plus horizontal insets; supported canvases retain a candidate viewport.
+        let diagnostic = showsDiagnostic && bounds.width >= 228 && bounds.height >= 44
+        let showsToggle = !frame.candidates.isEmpty && (expanded || frame.hasMore || total + (diagnostic ? 120 : 0) > bounds.width)
+        let viewportWidth = bounds.width - (showsToggle ? 44 : 0)
+        let diagnosticFrame = diagnostic ? KeyboardRect(x: bounds.x, y: bounds.y,
+            width: expanded ? viewportWidth : 120, height: 44) : nil
+        let content = KeyboardRect(x: bounds.x + (diagnostic && !expanded ? 120 : 0),
+            y: bounds.y + (diagnostic && expanded ? 44 : 0),
+            width: viewportWidth - (diagnostic && !expanded ? 120 : 0),
+            height: bounds.height - (diagnostic && expanded ? 44 : 0))
         let height = expanded ? (contentSize == .accessibility ? 56.0 : 44.0) : bounds.height
         var x = 0.0, y = 0.0
         let positions = widths.map { width -> KeyboardRect in
@@ -68,7 +79,8 @@ public struct CandidateStripLayout: Equatable, Sendable {
             let rect = KeyboardRect(x: content.maxX, y: bounds.y + 54 + Double(index) * 44, width: 44, height: 44)
             return Toggle(action: action, visualFrame: rect, hitFrame: rect, accessibilityFrame: rect)
         } : []
-        return CandidateStripLayout(frame: bounds, contentFrame: content, contentWidth: expanded ? content.width : total,
+        return CandidateStripLayout(frame: bounds, contentFrame: content, diagnosticFrame: diagnosticFrame,
+            contentWidth: expanded ? content.width : total,
             contentHeight: contentHeight, scrollOffset: offset, cells: cells, toggle: toggle, pageControls: pages)
     }
 

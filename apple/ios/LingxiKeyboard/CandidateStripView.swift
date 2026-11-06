@@ -25,10 +25,27 @@ enum CandidateStripView {
                 font: KeyboardKeyView.font(for: traits, candidates: true), color: .label)
         }
         context.restoreGState()
+        if let frame = strip.diagnosticFrame { drawPartialSettlementDiagnostic(in: frame.cgRect, traits: traits) }
         for control in strip.pageControls + (strip.toggle.map { [$0] } ?? []) {
             KeyboardKeyView.drawText(label(control.action), in: control.visualFrame.cgRect,
                                      font: .systemFont(ofSize: 17), color: .label)
         }
+    }
+
+    private static func drawPartialSettlementDiagnostic(in frame: CGRect, traits: UITraitCollection) {
+        let scaled = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 15),
+            maximumPointSize: 18, compatibleWith: traits)
+        let font = UIFont.systemFont(ofSize: max(15, scaled.pointSize))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
+        let text = "请先完成选词\n标点未插入" as NSString
+        let size = text.boundingRect(with: CGSize(width: frame.width - 12, height: frame.height),
+            options: .usesLineFragmentOrigin, attributes: attributes, context: nil).size
+        text.draw(with: CGRect(x: frame.minX + 6, y: frame.midY - size.height / 2,
+            width: frame.width - 12, height: size.height), options: .usesLineFragmentOrigin,
+            attributes: attributes, context: nil)
     }
 
     static func label(_ action: CandidateStripLayout.Toggle.Action) -> String {

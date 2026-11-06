@@ -49,7 +49,16 @@ enum KeyboardAccessibility {
             if key.action == .shift { element.accessibilityValue = key.label }
             return element
         }
-        return candidates + controls + keys
+        let diagnostic: [UIAccessibilityElement]
+        if let frame = layout.candidateStrip.diagnosticFrame {
+            let element = UIAccessibilityElement(accessibilityContainer: canvas)
+            element.accessibilityLabel = "请先完成选词，标点未插入"
+            element.accessibilityIdentifier = "partial-settlement-diagnostic"
+            element.accessibilityTraits = .staticText
+            element.accessibilityFrameInContainerSpace = frame.cgRect
+            diagnostic = [element]
+        } else { diagnostic = [] }
+        return diagnostic + candidates + controls + keys
     }
 
     private static func controlElement(_ control: CandidateStripLayout.Toggle, canvas: UIView,

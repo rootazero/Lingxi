@@ -154,6 +154,13 @@ final class KeyboardInteractionRouter {
         onChange()
     }
 
+    /// Contact participation is known at touch-down, before either release can toggle Shift.
+    func beginChordContact() {
+        guard isActive && inputState.shiftHeld else { return }
+        heldShiftUsed = true
+        lastShiftTap = nil
+    }
+
     func endShift(cancelled: Bool = false) {
         guard isActive else { return }
         inputState = inputState.replacing(shiftHeld: false)

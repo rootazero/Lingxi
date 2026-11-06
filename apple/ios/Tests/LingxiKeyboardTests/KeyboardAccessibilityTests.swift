@@ -12,6 +12,56 @@ func keyboardTraits(width: Double = 440, height: Double = 348,
 
 @MainActor
 struct KeyboardAccessibilityTests {
+    @Test func cancelledLetterChordDoesNotConsumeOneShot() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session,
+            inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        router.activate(.key(.shift))
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: router.inputState)
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let shift = layout.rows[2][0].hitFrame, letter = layout.rows[0][0].hitFrame
+        root.beginTouch(id: 1, at: CGPoint(x: shift.x + 5, y: shift.y + 5))
+        root.beginTouch(id: 2, at: CGPoint(x: letter.x + 5, y: letter.y + 5))
+        root.cancelTouches()
+        #expect(router.inputState.letterCase == .upper && !router.inputState.shiftHeld)
+        #expect(host.writes.isEmpty)
+        router.deactivate()
+        try session.deactivate()
+    }
+
+    @Test(arguments: [false, true])
+    func globeRetainsListDispatchForTheFullContactLifecycle(_ cancelled: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        var advances = 0
+        let router = KeyboardInteractionRouter(session: session,
+            inputModeActions: .init(advance: { advances += 1 }, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0))
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let rect = layout.bottomActions[0].hitFrame
+        let start = CGPoint(x: rect.x + 10, y: rect.y + 10)
+        let moved = CGPoint(x: start.x, y: start.y - 80)
+        var forwarded: [String] = []
+        // Structural evidence: the production value-contact path receives per-phase forwarders.
+        // Only actual UIKit callbacks construct a forwarder carrying a real UIEvent.
+        root.beginTouch(id: 1, at: start, forwardInputModeList: { forwarded.append("began") })
+        root.moveTouch(id: 1, to: moved, forwardInputModeList: { forwarded.append("moved") })
+        if cancelled { root.cancelTouches(forwardInputModeList: { forwarded.append("cancelled") }) }
+        else { root.endTouch(id: 1, at: moved, forwardInputModeList: { forwarded.append("ended") }) }
+        #expect(forwarded == ["began", "moved", cancelled ? "cancelled" : "ended"])
+        root.endTouch(id: 1, at: moved, forwardInputModeList: { forwarded.append("late") })
+        #expect(forwarded.count == 3 && advances == 0)
+        let globe = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityIdentifier == "system-globe"
+        })
+        #expect(globe.accessibilityActivate())
+        #expect(advances == 1 && host.writes.isEmpty)
+        try session.deactivate()
+    }
+
     @Test func elementFramesLabelsOrderAndActivationComeFromSharedGeometry() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)
@@ -103,17 +153,243 @@ struct KeyboardAccessibilityTests {
         #expect(root.subviews.last?.isUserInteractionEnabled == false)
         let globe = layout.bottomActions[0].hitFrame
         let point = CGPoint(x: globe.x + 5, y: globe.y + 5)
-        root.beginTouch(id: 1, at: point, event: UIEvent())
-        root.endTouch(id: 1, at: point)
-        #expect(lists == 1 && advances == 0)
+        root.beginTouch(id: 1, at: point, forwardInputModeList: { lists += 1 })
+        root.endTouch(id: 1, at: point, forwardInputModeList: { lists += 1 })
+        #expect(lists == 2 && advances == 0)
         root.beginTouch(id: 2, at: point)
         root.endTouch(id: 2, at: point)
-        #expect(lists == 1 && advances == 1)
+        #expect(lists == 2 && advances == 1)
         root.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
         NotificationCenter.default.post(name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
         root.touchesBegan([], with: nil); root.touchesMoved([], with: nil)
         root.touchesEnded([], with: nil); root.touchesCancelled([], with: nil)
         #expect(host.writes.isEmpty)
+        try session.deactivate()
+    }
+
+    @Test(arguments: [(320.0, 348.0, KeyboardTraits.Idiom.phone), (440, 348, .phone),
+                       (700, 340, .pad), (756, 340, .pad), (950, 403, .pad), (1032, 403, .pad)],
+          [(false, false), (false, true), (true, false), (true, true)])
+    func partialPunctuationRendersLegibleNonoverlappingFeedback(_ profile: (Double, Double, KeyboardTraits.Idiom),
+                                                              _ options: (Bool, Bool)) throws {
+        let (expanded, largeType) = options
+        let host = UIKitProxyHost()
+        let session = KeyboardSession(proxy: TextDocumentProxyAdapter { host })
+        try session.activate(configuration: testConfiguration(), nowMs: 0)
+        for byte in "nihao".utf8 { try session.handle(.char(byte, nowMs: 1)) }
+        let before = session.frame!
+        let prefix = try #require(before.candidates.first { $0.text == "你" && $0.keySpan < 5 })
+        try session.handle(.moveSelection(delta: Int16(prefix.absoluteIndex) - Int16(before.highlight), nowMs: 2))
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        #expect(!router.activate(.key(.literal("，", raw: false))))
+        #expect(router.lastError == .compositionNotSettled)
+        let frame = session.frame!, document = host.textView.text, tokens = session.candidateTokens
+        #expect(!frame.candidates.isEmpty && session.hasComposition && !document!.contains("，"))
+        let root = KeyboardRootView(router: router)
+        root.frame = CGRect(x: 0, y: 0, width: profile.0, height: profile.1)
+        root.overrideUserInterfaceStyle = .light
+        if largeType { root.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge }
+        root.statusMessage = router.diagnostic
+        let traits = keyboardTraits(width: profile.0, height: profile.1, idiom: profile.2)
+        let ordinary = KeyboardLayout.make(traits: traits, frame: frame, candidatesExpanded: expanded)
+        let layout = KeyboardLayout.make(traits: traits, frame: frame, candidatesExpanded: expanded, showsDiagnostic: true)
+        root.render(layout: layout, frame: frame, tokens: tokens)
+        let diagnostic = try #require(layout.candidateStrip.diagnosticFrame)
+        let measured = ("请先完成选词\n标点未插入" as NSString).boundingRect(
+            with: CGSize(width: diagnostic.width - 12, height: 1000), options: .usesLineFragmentOrigin,
+            attributes: [.font: UIFont.systemFont(ofSize: largeType ? 18 : 15)], context: nil)
+        #expect(measured.width <= diagnostic.width - 12 && measured.height <= diagnostic.height)
+        #expect(layout.rows == ordinary.rows && layout.bottomActions == ordinary.bottomActions)
+        #expect(layout.candidateStrip.frame == ordinary.candidateStrip.frame)
+        #expect(layout.candidateStrip.cells.map(\.candidate) == frame.candidates)
+        #expect(layout.candidateStrip.cells.contains { $0.visualFrame.width >= 64 && $0.visualFrame.height >= 44 })
+        let candidateRects = layout.candidateStrip.cells.flatMap { [$0.visualFrame, $0.hitFrame, $0.accessibilityFrame] }
+        let controls = layout.candidateStrip.pageControls + (layout.candidateStrip.toggle.map { [$0] } ?? [])
+        let rects = candidateRects + controls.flatMap { [$0.visualFrame, $0.hitFrame, $0.accessibilityFrame] } +
+            (layout.rows.flatMap { $0 } + layout.bottomActions).flatMap { [$0.visualFrame, $0.hitFrame, $0.accessibilityFrame] }
+        #expect(rects.allSatisfy { !$0.cgRect.intersects(diagnostic.cgRect) || $0.width == 0 || $0.height == 0 })
+        root.layoutIfNeeded()
+        let surface = try #require(root.subviews.last)
+        surface.layer.displayIfNeeded()
+        let renderer = UIGraphicsImageRenderer(size: root.bounds.size)
+        let image = renderer.image { context in
+            UIColor.white.setFill(); context.fill(root.bounds)
+            surface.layer.render(in: context.cgContext)
+        }
+        let cropped = try #require(image.cgImage?.cropping(to: CGRect(x: diagnostic.x * image.scale,
+            y: diagnostic.y * image.scale, width: diagnostic.width * image.scale, height: diagnostic.height * image.scale)))
+        let width = cropped.width, height = cropped.height
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        let darkPixels = bytes.withUnsafeMutableBytes { buffer -> Int in
+            let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let pixels = buffer.bindMemory(to: UInt8.self)
+            return stride(from: 0, to: pixels.count, by: 4).filter {
+                pixels[$0] < 100 && pixels[$0 + 1] < 100 && pixels[$0 + 2] < 100 && pixels[$0 + 3] > 200
+            }.count
+        }
+        #expect(darkPixels > 50) // Actual canvas pixels, not status assignment or an image-size check.
+        let element = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityIdentifier == "partial-settlement-diagnostic"
+        })
+        #expect(element.accessibilityLabel == "请先完成选词，标点未插入")
+        #expect(element.accessibilityTraits.contains(.staticText) && !element.accessibilityTraits.contains(.button))
+        #expect(session.frame == frame && session.candidateTokens == tokens && host.textView.text == document)
+        try session.deactivate()
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func voiceOverScrollRevealsOriginalWindowTokensWithoutRustPaging(_ expanded: Bool, _ diagnostic: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: Array(0..<20)), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let originalTokens = session.candidateTokens
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let refresh = {
+            root.render(layout: KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!,
+                candidateScrollOffset: router.candidateScrollOffset, candidatesExpanded: expanded,
+                showsDiagnostic: diagnostic),
+                frame: session.frame!, tokens: session.candidateTokens)
+        }
+        router.onChange = refresh
+        if expanded { router.activate(.toggle) }
+        refresh()
+        let labels = { (root.accessibilityElements as? [UIAccessibilityElement]) ?? [] }
+        #expect(!labels().contains { $0.accessibilityIdentifier == "candidate-19" })
+        #expect(!root.accessibilityScroll(expanded ? .down : .right))
+        #expect(!root.accessibilityScroll(expanded ? .left : .up))
+        let writes = host.writes.count, calls = engine.events.count
+        #expect(root.accessibilityScroll(expanded ? .up : .left))
+        #expect(router.candidateScrollOffset > 0)
+        for _ in 0..<20 { _ = root.accessibilityScroll(.next) }
+        #expect(!root.accessibilityScroll(.next))
+        #expect(engine.events.count == calls && host.writes.count == writes)
+        #expect(session.candidateTokens == originalTokens)
+        let end = try #require(labels().first { $0.accessibilityIdentifier == "candidate-19" })
+        let endCell = try #require(root.keyboardLayout?.candidateStrip.cells.last)
+        #expect(end.accessibilityFrameInContainerSpace == endCell.accessibilityFrame.cgRect)
+        #expect(root.accessibilityScroll(.previous))
+        for _ in 0..<20 { _ = root.accessibilityScroll(.previous) }
+        #expect(!root.accessibilityScroll(.previous))
+        for _ in 0..<20 { _ = root.accessibilityScroll(.next) }
+        let last = try #require(labels().first { $0.accessibilityIdentifier == "candidate-19" })
+        #expect(last.accessibilityActivate())
+        #expect(engine.events.last == .select(index: 19, nowMs: 0))
+        #expect(host.textView.text == "你")
+        router.deactivate()
+        try session.deactivate()
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func candidateOffAxisEscapeCannotCommitEvenIfItReturns(_ expanded: Bool, _ returnInside: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        if expanded { router.activate(.toggle) }
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, candidatesExpanded: expanded)
+        root.render(layout: layout, frame: session.frame!, tokens: session.candidateTokens)
+        let cell = layout.candidateStrip.cells[0].hitFrame
+        let start = CGPoint(x: cell.x + 10, y: cell.y + 10)
+        let outside = expanded ? CGPoint(x: -30, y: start.y) : CGPoint(x: start.x, y: 120)
+        let writes = host.writes.count, events = engine.events.count
+        root.beginTouch(id: 1, at: start)
+        root.moveTouch(id: 1, to: outside)
+        root.endTouch(id: 1, at: returnInside ? start : outside)
+        #expect(host.writes.count == writes && engine.events.count == events)
+        #expect(session.hasComposition && host.textView.text == "ni")
+        try session.deactivate()
+    }
+
+    @Test func candidateReleaseJustOutsideItsClippedCellIsNotATap() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!)
+        root.render(layout: layout, frame: session.frame!, tokens: session.candidateTokens)
+        let cell = layout.candidateStrip.cells[0].hitFrame
+        root.beginTouch(id: 1, at: CGPoint(x: cell.x + 10, y: cell.maxY - 2))
+        let writes = host.writes.count
+        root.endTouch(id: 1, at: CGPoint(x: cell.x + 10, y: cell.maxY + 2))
+        #expect(host.writes.count == writes && session.hasComposition)
+        try session.deactivate()
+    }
+
+    @Test(arguments: [false, true])
+    func capsShiftLetterChordPreservesCapsInEitherReleaseOrder(_ shiftFirst: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let refresh = {
+            root.render(layout: KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, inputState: router.inputState),
+                        frame: session.frame!, tokens: session.candidateTokens)
+        }
+        router.onChange = refresh
+        router.activate(.key(.shift)); router.activate(.key(.shift))
+        refresh()
+        let shift = root.keyboardLayout!.rows[2][0].hitFrame
+        let shiftPoint = CGPoint(x: shift.x + 10, y: shift.y + 10)
+        root.beginTouch(id: 1, at: shiftPoint)
+        let letter = root.keyboardLayout!.rows[0][0].hitFrame
+        let letterPoint = CGPoint(x: letter.x + 10, y: letter.y + 10)
+        root.beginTouch(id: 2, at: letterPoint)
+        if shiftFirst {
+            root.endTouch(id: 1, at: shiftPoint)
+            #expect(router.inputState.letterCase == .caps)
+            root.endTouch(id: 2, at: letterPoint)
+        } else {
+            root.endTouch(id: 2, at: letterPoint)
+            root.endTouch(id: 1, at: shiftPoint)
+        }
+        #expect(router.inputState.letterCase == .caps && !router.inputState.shiftHeld)
+        #expect(host.textView.text == "Q")
+        router.deactivate()
+        try session.deactivate()
+    }
+
+    @Test(arguments: [false, true])
+    func shiftCandidateChordNeverBecomesAnUnusedShiftTap(_ shiftFirst: Bool) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        let original = session.candidateTokens[0]
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router)
+        let refresh = {
+            root.render(layout: KeyboardLayout.make(traits: keyboardTraits(), frame: session.frame!, inputState: router.inputState),
+                        frame: session.frame!, tokens: session.candidateTokens)
+        }
+        router.onChange = refresh
+        refresh()
+        let shift = root.keyboardLayout!.rows[2][0].hitFrame
+        let shiftPoint = CGPoint(x: shift.x + 10, y: shift.y + 10)
+        root.beginTouch(id: 1, at: shiftPoint)
+        let cell = root.keyboardLayout!.candidateStrip.cells[0].hitFrame
+        let candidatePoint = CGPoint(x: cell.x + 10, y: cell.y + 10)
+        root.beginTouch(id: 2, at: candidatePoint)
+        if shiftFirst {
+            root.endTouch(id: 1, at: shiftPoint)
+            #expect(router.inputState.letterCase == .lower)
+            root.endTouch(id: 2, at: candidatePoint)
+        } else {
+            root.endTouch(id: 2, at: candidatePoint)
+            root.endTouch(id: 1, at: shiftPoint)
+        }
+        #expect(router.inputState.letterCase == .lower && !router.inputState.shiftHeld)
+        #expect(host.textView.text == "你")
+        #expect(engine.events.last == .select(index: original.identity.absoluteIndex, nowMs: 0))
+        router.deactivate()
         try session.deactivate()
     }
 

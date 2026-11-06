@@ -4,7 +4,7 @@ import UIKit
 
 @MainActor
 final class KeyboardRootView: UIView {
-    private enum Target { case shift, key(KeyboardActivation), candidate(KeyboardActivation) }
+    private enum Target { case shift, inputModeList, key(KeyboardActivation), candidate(KeyboardActivation, KeyboardRect) }
     private struct Contact {
         let start: CGPoint
         var last: CGPoint
@@ -12,6 +12,7 @@ final class KeyboardRootView: UIView {
         var key: KeyboardKeyLayout?
         let bubble: Int
         var scrolling = false
+        var candidateEscaped = false
     }
     let router: KeyboardInteractionRouter
     private(set) var keyboardLayout: KeyboardLayout?
@@ -94,27 +95,36 @@ final class KeyboardRootView: UIView {
     }
 
     /// Shared value-touch path used by UIKit callbacks; no synthesized UIKit events or controls.
-    func beginTouch(id: Int, at point: CGPoint, event: UIEvent? = nil) {
+    func beginTouch(id: Int, at point: CGPoint, forwardInputModeList: (() -> Void)? = nil) {
         guard contacts.count < bubbles.count else { return }
         let found = target(at: point)
-        if case .key(.key(.globe)) = found.0, let event {
-            router.showInputModeList(from: self, with: event)
-            return // This gesture chose list dispatch, never also advance on release.
-        }
         let used = Set(contacts.values.map(\.bubble))
         guard let index = bubbles.indices.first(where: { !used.contains($0) }) else { return }
+        if found.0 != nil && found.1?.action != .shift { router.beginChordContact() }
+        if case .key(.key(.globe)) = found.0, let forwardInputModeList {
+            contacts[id] = Contact(start: point, last: point, target: .inputModeList, key: found.1, bubble: index)
+            forwardInputModeList()
+            return // Retain the full list gesture. Release must never also call advance.
+        }
         contacts[id] = Contact(start: point, last: point, target: found.0, key: found.1, bubble: index)
         if case .shift = found.0, !router.inputState.shiftHeld { router.beginShift() }
         showBubble(index, key: found.1)
         setNeedsDisplay()
     }
 
-    func moveTouch(id: Int, to point: CGPoint) {
+    func moveTouch(id: Int, to point: CGPoint, forwardInputModeList: (() -> Void)? = nil) {
         guard var contact = contacts[id] else { return }
+        if case .inputModeList = contact.target {
+            forwardInputModeList?()
+            return
+        }
         if case .candidate = contact.target {
             let vertical = router.candidatesExpanded
             let distance = vertical ? point.y - contact.start.y : point.x - contact.start.x
-            if abs(distance) > 8 || contact.scrolling {
+            let offAxis = vertical ? point.x - contact.start.x : point.y - contact.start.y
+            let insidePanel = keyboardLayout?.candidateStrip.contentFrame.cgRect.contains(point) == true
+            if abs(offAxis) > 8 && !insidePanel { contact.candidateEscaped = true }
+            if !contact.candidateEscaped && (abs(distance) > 8 || contact.scrolling) {
                 contact.scrolling = true
                 let delta = vertical ? contact.last.y - point.y : contact.last.x - point.x
                 // Store before publication: render may run synchronously from onChange.
@@ -138,7 +148,12 @@ final class KeyboardRootView: UIView {
         setNeedsDisplay()
     }
 
-    func endTouch(id: Int, at point: CGPoint) {
+    func endTouch(id: Int, at point: CGPoint, forwardInputModeList: (() -> Void)? = nil) {
+        if case .inputModeList = contacts[id]?.target {
+            contacts.removeValue(forKey: id)
+            forwardInputModeList?()
+            return
+        }
         moveTouch(id: id, to: point)
         guard let contact = contacts.removeValue(forKey: id) else { return }
         bubbles[contact.bubble].isHidden = true
@@ -146,14 +161,19 @@ final class KeyboardRootView: UIView {
             switch contact.target {
             case .shift:
                 if !contacts.values.contains(where: { $0.key?.action == .shift }) { router.endShift() }
-            case .key(let activation), .candidate(let activation): router.activate(activation)
-            case nil: break
+            case .key(let activation): router.activate(activation)
+            case .candidate(let activation, let frame):
+                if !contact.candidateEscaped && frame.cgRect.contains(point) { router.activate(activation) }
+            case .inputModeList, nil: break
             }
         }
         setNeedsDisplay()
     }
 
-    func cancelTouches() {
+    func cancelTouches(forwardInputModeList: (() -> Void)? = nil) {
+        if contacts.values.contains(where: { if case .inputModeList = $0.target { true } else { false } }) {
+            forwardInputModeList?()
+        }
         let shifted = contacts.values.contains { if case .shift = $0.target { true } else { false } }
         contacts.removeAll()
         for bubble in bubbles { bubble.isHidden = true }
@@ -180,7 +200,7 @@ final class KeyboardRootView: UIView {
         }
         for cell in layout.candidateStrip.cells where cell.hitFrame.cgRect.contains(point) && router.acceptsText {
             if let token = tokens.first(where: { $0.identity == cell.candidate.identity }) {
-                return (.candidate(.candidate(token)), nil)
+                return (.candidate(.candidate(token), cell.hitFrame), nil)
             }
         }
         for key in layout.rows.flatMap({ $0 }) + layout.bottomActions where key.hitFrame.cgRect.contains(point) && key.isEnabled {
@@ -197,17 +217,48 @@ final class KeyboardRootView: UIView {
             let right = target(at: $1.location(in: self)).1?.action == .shift
             return left == right ? $0.timestamp < $1.timestamp : left
         }
-        for touch in ordered { beginTouch(id: touch.hash, at: touch.location(in: self), event: event) }
+        for touch in ordered { beginTouch(id: touch.hash, at: touch.location(in: self), forwardInputModeList: inputModeForwarder(event)) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches { moveTouch(id: touch.hash, to: touch.location(in: self)) }
+        for touch in touches { moveTouch(id: touch.hash, to: touch.location(in: self), forwardInputModeList: inputModeForwarder(event)) }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         // Text first: ending a modifier at the same instant cannot turn a chord into a tap.
         let ordered = touches.sorted { contacts[$0.hash]?.key?.action != .shift && contacts[$1.hash]?.key?.action == .shift }
-        for touch in ordered { endTouch(id: touch.hash, at: touch.location(in: self)) }
+        for touch in ordered { endTouch(id: touch.hash, at: touch.location(in: self), forwardInputModeList: inputModeForwarder(event)) }
     }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancelTouches() }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        cancelTouches(forwardInputModeList: inputModeForwarder(event))
+    }
+
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard router.acceptsText, let layout = keyboardLayout, !layout.candidateStrip.cells.isEmpty else { return false }
+        let vertical = router.candidatesExpanded
+        let forward: Bool
+        switch direction {
+        case .next: forward = true
+        case .previous: forward = false
+        case .up where vertical, .left where !vertical: forward = true
+        case .down where vertical, .right where !vertical: forward = false
+        default: return false
+        }
+        let viewport = layout.candidateStrip.contentFrame
+        let distance = vertical ? viewport.height : viewport.width
+        let originalOffset = layout.candidateStrip.scrollOffset
+        router.scroll(by: forward ? distance : -distance)
+        // onChange publishes the same window through the shared geometry, including its clamp.
+        guard let updated = keyboardLayout?.candidateStrip, updated.scrollOffset != originalOffset else { return false }
+        UIAccessibility.post(notification: .pageScrolled, argument: "候选可视区域已滚动")
+        if let first = (accessibilityElements as? [UIAccessibilityElement])?.first {
+            UIAccessibility.post(notification: .layoutChanged, argument: first)
+        }
+        return true
+    }
+
+    private func inputModeForwarder(_ event: UIEvent?) -> (() -> Void)? {
+        guard let event else { return nil }
+        return { [unowned self] in router.showInputModeList(from: self, with: event) }
+    }
 }
 
 /// A single transparent canvas above the material, never one subview per key.

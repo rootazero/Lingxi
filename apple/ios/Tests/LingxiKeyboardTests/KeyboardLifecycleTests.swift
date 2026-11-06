@@ -18,6 +18,36 @@ private final class OfflineKeyboardController: LingxiKeyboardViewController {
 
 @MainActor
 struct KeyboardLifecycleTests {
+    @Test func onlyPartialSettlementUsesTheReservedDiagnosticAndOtherMessagesStayTruthful() throws {
+        let controller = OfflineKeyboardController()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.loadViewIfNeeded()
+        let router = controller.interactionRouter!, session = controller.session!
+        for byte in "nihao".utf8 { try session.handle(.char(byte, nowMs: 1)) }
+        let prefix = try #require(session.frame?.candidates.first { $0.text == "你" && $0.keySpan < 5 })
+        try session.handle(.moveSelection(delta: Int16(prefix.absoluteIndex) - Int16(session.frame!.highlight), nowMs: 2))
+        #expect(!router.activate(.key(.literal("，", raw: false))))
+        controller.renderKeyboard(traits: keyboardTraits())
+        #expect(controller.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
+        let partialMessage = controller.rootView?.statusMessage
+        #expect(partialMessage?.contains("标点未插入") == true)
+        controller.renderKeyboard(traits: keyboardTraits(context: .number))
+        #expect(controller.rootView?.statusMessage?.contains("形态暂不支持") == true)
+        #expect(controller.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame == nil)
+        router.activate(.key(.delete))
+        controller.renderKeyboard(traits: keyboardTraits())
+        #expect(controller.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame == nil)
+        controller.viewWillDisappear(false)
+        let unavailable = OfflineKeyboardController()
+        unavailable.resourcePaths = { () throws(IOSResourceError) in throw .dictionaryUnavailable }
+        unavailable.loadViewIfNeeded()
+        unavailable.renderKeyboard(traits: keyboardTraits())
+        #expect(unavailable.rootView?.statusMessage?.contains("未启动 L1") == true)
+        #expect(unavailable.rootView?.keyboardLayout?.candidateStrip.diagnosticFrame == nil)
+    }
+
     @Test func canvasLifecycleUsesControllerActionsAndTraitChangesNeverResetComposition() throws {
         let controller = OfflineKeyboardController()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)

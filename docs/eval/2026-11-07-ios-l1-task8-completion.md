@@ -30,7 +30,7 @@
 |---|---|---|
 | Task 1 — freeze baseline and ledger | PASS | Product/source identity, evidence tiers and clean-state rules recorded; final link/diff check remains part of this docs update. |
 | Task 2 — current-source local automation | PASS (bounded) | Worker `a0ca6502d65671861`: guarded fmt/clippy/FFI, SwiftPM, Python tooling and simulator gate all exit 0; 507 Rust tests, 55 SwiftPM tests, 32 tooling tests, 25 declared simulator tests. Evidence is hostless/simulator only; 2 Rust performance/resource tests ignored. |
-| Task 3 — boundary/warning/SourceKit disposition | NOT RUN | SourceKit messages are not compiler failures unless reproduced by Xcode. |
+| Task 3 — boundary/warning/SourceKit disposition | PARTIAL / bounded | Static boundaries PASS; SourceKit diagnostics remain unresolved IDE/indexing state, not reproduced compiler failures. Full report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementation/task-8-task3-report.md`. |
 | Task 4 — native parity | OPEN / CONDITIONAL | V1–V6 are binding; no visual waiver. |
 | Task 5 — device/runtime matrix | BLOCKED / NOT RUN | Requires authorized iOS 26/device/installed-keyboard environment. |
 | Task 6 — final adjudication | NOT READY | Cannot close until evidence rows are reconciled. |
@@ -46,18 +46,30 @@ Worker report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementation/task-
 - Raw simulator log retains App Intents metadata messages, `CanvasFlowFixture.swift:83:18` iOS 26 `init(frame:)` deprecation, and UAFAssetProvider/UAFAssetManager `SUCoreError Code=8113` entitlement messages. Structured `runtimeWarnings: []` does not erase those raw-log warnings.
 - The worker’s first fmt capture marker failed and the exact command was rerun successfully; both facts remain recorded rather than hidden.
 
-## 5. Current blockers retained
+## 5. Task 3 boundary and diagnostic disposition
+
+Worker report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementation/task-8-task3-report.md`.
+
+- iOS/Rust platform boundary: PASS; no AppKit/IMK/Carbon in iOS targets and no Apple/UIKit imports in audited Rust FFI/engine sources.
+- Proxy ownership: PASS; product `UITextDocumentProxy` writes remain inside `@MainActor KeyboardSession`; test-only proxy hosts are fixtures.
+- Canonical ABI: PASS; the iOS header is a forwarding wrapper to `core/crates/ffi/include/lingxi_track_a.h`; no duplicate Swift declarations.
+- Current iOS L1 constructs no network/cloud provider, speech, clipboard-content, Keychain or Security API path. Reserved `cloudApiKey` configuration is schema-only and not consumed by L1.
+- Foundation-only `AsciiStructureContext.swift` reuse is intentional and does not enter `LingxiIOSShared` SwiftPM.
+- `No such module 'LingxiIOSLayout'` and `Extra argument 'wideDiagnostic' in call` remain unresolved SourceKit/module-indexing diagnostics; current selected Xcode evidence passes and neither was reproduced as a compiler failure. No IDE root-cause fix is claimed.
+- AppIntents, deprecated test fixture API and UAF/SUCoreError 8113 warnings are retained; no entitlement/policy workaround was made.
+
+## 6. Current blockers retained
 
 - Strict native V1–V6 remains OPEN: system icon/material/font/legend placement, prediction/toolbar and equivalent composition order, and bottom-surface differences are not all proven equal.
 - iOS 26 runtime, installed keyboard, actual iPad runtime, Full Access/App Group transitions, live VoiceOver/Dynamic Type/Globe, hardware performance percentiles, extension memory/jetsam/recovery, runtime network interception and production dictionary quality remain NOT RUN.
 - SourceKit `No such module 'LingxiIOSLayout'` and `Extra argument 'wideDiagnostic' in call` remain an IDE diagnostic disposition item; the prior selected Xcode build passed, but the IDE root cause was not diagnosed.
 - Central `/verify` remains `NOT_READY/UNMAPPED`; historical Task 6 Cargo guard compliance remains `UNVERIFIED`.
 
-## 6. Completion checklist
+## 7. Completion checklist
 
 - [x] Task 1 exact product/docs Git identity and initial clean state recorded.
 - [x] Task 2 worker final Git identity was clean; all evidence paths are current-source or explicitly labeled.
-- [ ] Task 3 boundary/warning/SourceKit disposition completed.
+- [x] Task 3 static boundary/warning/SourceKit disposition recorded; IDE root cause remains unresolved.
 - [ ] Task 4 native parity closed or explicitly adjudicated with current evidence.
 - [ ] Task 5 device/runtime matrix completed or separately recorded as blocked/not run.
 - [ ] Local links resolve and `git diff --check` passes after this update.

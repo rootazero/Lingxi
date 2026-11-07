@@ -9,10 +9,14 @@ func hostConfigurationBoundary() throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let dictionary = root.appendingPathComponent("sample.lx")
+    let domain = root.appendingPathComponent("domain.lx")
     try Data([0]).write(to: dictionary)
+    try Data([1]).write(to: domain)
     let available = try IOSRustHostConfiguration(
-        dictionaryPath: dictionary.path, learningDirectoryPath: root.path, scheme: .xiaohe, pageSize: 9
+        dictionaryPath: dictionary.path, domainPath: domain.path,
+        learningDirectoryPath: root.path, scheme: .xiaohe, pageSize: 9
     )
+    #expect(available.domainPath == domain.path)
     #expect(available.learningDirectoryPath == root.path)
     #expect(!available.learningDirectoryUnavailable)
     #expect(available.scheme == .xiaohe)
@@ -25,6 +29,9 @@ func hostConfigurationBoundary() throws {
     #expect(try IOSRustHostConfiguration(dictionaryPath: dictionary.path).learningDirectoryPath == nil)
     for path in ["relative.lx", "/missing/ios-fixture.lx", dictionary.path + "\0", root.path] {
         #expect(throws: IOSHostError.self) { try IOSRustHostConfiguration(dictionaryPath: path) }
+    }
+    #expect(throws: IOSHostError.self) {
+        try IOSRustHostConfiguration(dictionaryPath: dictionary.path, domainPath: root.appendingPathComponent("missing.lx").path)
     }
     for size: UInt32 in [0, 65] {
         #expect(throws: IOSHostError.self) {

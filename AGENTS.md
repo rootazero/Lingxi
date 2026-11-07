@@ -93,7 +93,14 @@
 
 ---
 
-## 4. 其他开发规则
+## 4. 跨平台共享与 `platform-only`（2026-11-07）
+
+- `core/` 的 Rust 引擎、词库与 C ABI 全平台共享；平台 UI、生命周期、资源装载、签名与特性适配必须留在各自 `platform-only` 边界，禁止混入共享 target。
+- 完整词库统一来自 `core/data/out/base.lx` + `domain.lx`；各平台只负责复制、校验和签名。执行细则见 [`docs/architecture/platform-boundary.md`](docs/architecture/platform-boundary.md)。
+
+---
+
+## 5. 其他开发规则
 
 测试要求、代码规范、提交信息等细则以 `CLAUDE.md` §10 与 `docs/` 下治理文档为准。
 

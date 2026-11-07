@@ -1,0 +1,23 @@
+{
+  "complete": true,
+  "files": {
+    "NOTICE-base.txt": {
+      "bytes": 48110,
+      "sha256": "9b87b46834209043e35d90f978a947c1c049082e07fb4ab16f3a33b578efb14d"
+    },
+    "NOTICE-domain.txt": {
+      "bytes": 48259,
+      "sha256": "96e813e7bb85e8ee7b73aff9afddf8d57b7a423a8ee78f052a4bac090c0c9818"
+    },
+    "base.lx": {
+      "bytes": 53270120,
+      "sha256": "3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef"
+    },
+    "domain.lx": {
+      "bytes": 38329568,
+      "sha256": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0"
+    }
+  },
+  "schema": 1,
+  "source": "core/data/out"
+}

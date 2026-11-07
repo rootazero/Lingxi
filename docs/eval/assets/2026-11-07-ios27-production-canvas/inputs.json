@@ -5,12 +5,14 @@
   "rustInputsSHA256": "8d66bd0dfc4412a35dca072f62973c3adb0b2d0b888be0830c774197e967821b",
   "rustInputsFileCount": 640,
   "rustInputsAlgorithm": "SHA256 of sorted git-ls-files paths under core, Cargo.toml, Cargo.lock, .cargo: path UTF8 + NUL + current bytes + NUL",
-  "provenance": "Reused Task2 corrected guarded release archives; hashes match task-2-report.md addendum. Rust inputs unchanged since b6492bf8. Not a fresh Rust build. sample.lx is the existing lx-build original sample.tsv fixture; staged extension resource is byte-identical, not a production vocabulary acceptance claim.",
+  "provenance": "Reused guarded iOS Rust archives with the shared complete dictionary source. The iOS resource gate now requires base.lx/domain.lx and their NOTICE files; seed/sample resources are test-only and are not production acceptance.",
   "files": {
     "core/target/aarch64-apple-ios-sim/release/libffi.a": "abc8e40567286dece371088b70ba37bd993250a8fb233cad4ff60d391f070339",
     "core/target/aarch64-apple-ios/release/libffi.a": "66bdc9c4d1553b99ca2a03e832f1e5832cc10b158f337a2de9db9d8c08aa9ebf",
-    "apple/ios/.build/ffi-fixtures/sample.lx": "8b07d77a89cd80289e839ce0dd724afb5267ccd4e2baaebbc84cd417e08cfe50",
-    "apple/ios/LingxiKeyboard/Dictionaries/lingxi_dictionary.lx": "8b07d77a89cd80289e839ce0dd724afb5267ccd4e2baaebbc84cd417e08cfe50"
+    "core/data/out/base.lx": "3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef",
+    "core/data/out/domain.lx": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0",
+    "core/data/out/NOTICE-base.txt": "9b87b46834209043e35d90f978a947c1c049082e07fb4ab16f3a33b578efb14d",
+    "core/data/out/NOTICE-domain.txt": "96e813e7bb85e8ee7b73aff9afddf8d57b7a423a8ee78f052a4bac090c0c9818"
   },
   "reproduction": [
     "apple/ios/Scripts/run-ios-gates.sh --help",

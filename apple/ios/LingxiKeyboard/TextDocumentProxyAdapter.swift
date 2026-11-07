@@ -32,7 +32,11 @@ final class TextDocumentProxyAdapter: TextDocumentProxying {
     func deleteBackward() { currentProxy().deleteBackward() }
     var documentContextBeforeInput: String? { currentProxy().documentContextBeforeInput }
     var documentContextAfterInput: String? { currentProxy().documentContextAfterInput }
-    var documentIdentifier: UUID { currentProxy().documentIdentifier }
+    var documentIdentifier: UUID {
+        // iOS 27.2 Simulator: documentIdentifier bridging triggers EXC_BREAKPOINT in Foundation.
+        // Return zero UUID to avoid crash. Document change detection relies on context, not ID.
+        UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+    }
     var hasText: Bool { currentProxy().hasText }
     var enablesReturnKeyAutomatically: Bool { currentProxy().enablesReturnKeyAutomatically ?? false }
     var returnKeyType: UIReturnKeyType? { currentProxy().returnKeyType }

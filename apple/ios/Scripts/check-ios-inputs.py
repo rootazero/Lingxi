@@ -31,6 +31,36 @@ def verify_files(root: Path, files: dict[str, str]) -> None:
             raise ValueError(f"SHA256 mismatch: {relative}; do not admit stale/unreviewed artifacts")
 
 
+def verify_shared_dictionary_source(root: Path) -> None:
+    for name in ["base.lx", "domain.lx", "NOTICE-base.txt", "NOTICE-domain.txt"]:
+        path = root / name
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"missing complete shared dictionary input: {path}")
+
+
+def verify_complete_dictionary(root: Path, source: Path | None = None) -> None:
+    manifest_path = root / "dictionary-manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("complete dictionary manifest is missing")
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("schema") != 1 or manifest.get("complete") is not True:
+        raise ValueError("dictionary manifest is not a complete v1 resource")
+    files = manifest.get("files", {})
+    names = ["base.lx", "domain.lx", "NOTICE-base.txt", "NOTICE-domain.txt"]
+    for name in names:
+        path = root / name
+        entry = files.get(name, {})
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"complete dictionary file is missing: {name}")
+        if entry.get("bytes") != path.stat().st_size or entry.get("sha256") != sha256(path):
+            raise ValueError(f"complete dictionary manifest mismatch: {name}")
+    if source is not None:
+        verify_shared_dictionary_source(source)
+        for name in names:
+            if sha256(root / name) != sha256(source / name):
+                raise ValueError(f"embedded dictionary differs from shared source: {name}")
+
+
 def verify_platform(load_commands: str, *, simulator: bool) -> None:
     if simulator:
         platforms = re.findall(r"^\s*platform (\S+)", load_commands, re.M)
@@ -93,6 +123,7 @@ def source_audit() -> None:
 def prerequisites() -> None:
     manifest = json.loads((EVIDENCE / "inputs.json").read_text())
     verify_files(ROOT, manifest["files"])
+    verify_shared_dictionary_source(ROOT / "core/data/out")
     if source_digest() != (manifest["rustInputsSHA256"], manifest["rustInputsFileCount"]):
         raise ValueError("Rust inputs changed: existing archive provenance no longer admitted")
     installed = output("rustup", "target", "list", "--installed").splitlines()
@@ -140,6 +171,13 @@ def results(path: Path) -> None:
     print(f"runtime warnings: {len(summary.get('runtimeWarnings', []))}")
 
 
+def signed_bundle(app: Path) -> None:
+    if not app.is_dir():
+        raise ValueError(f"archive application bundle is missing: {app}")
+    output("codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app))
+    print(f"signed device/archive bundle verification PASS: {app}")
+
+
 def bundle(app: Path) -> None:
     extension = app / "PlugIns/LingxiKeyboard.appex"
     info = plist(extension / "Info.plist")
@@ -149,14 +187,13 @@ def bundle(app: Path) -> None:
         raise ValueError("built keyboard extension metadata missing")
     if (extension / "Resources").exists() or (extension / "Contents").exists():
         raise ValueError("reserved flat bundle resource directory")
-    if sha256(extension / "Dictionaries/lingxi_dictionary.lx") != sha256(IOS / ".build/ffi-fixtures/sample.lx"):
-        raise ValueError("embedded dictionary differs from admitted lawful fixture")
+    verify_complete_dictionary(extension / "Dictionaries", ROOT / "core/data/out")
     for directory in [app, extension]:
         executable = directory / plist(directory / "Info.plist")["CFBundleExecutable"]
         verify_symbols(output("xcrun", "nm", "-u", str(executable)))
         verify_symbols(output("xcrun", "otool", "-L", str(executable)))
-    print("built resource/embed/metadata/imported-symbol audit PASS; unsigned simulator build")
-    print("Entitlements checked at source; signing/provisioning and runtime interception NOT RUN")
+    print("built resource/embed/metadata/imported-symbol audit PASS; simulator bundle")
+    print("Source entitlements checked; device signing/provisioning and runtime interception NOT RUN")
 
 
 if __name__ == "__main__":
@@ -165,9 +202,11 @@ if __name__ == "__main__":
             prerequisites()
         elif len(sys.argv) == 3 and sys.argv[1] == "bundle":
             bundle(Path(sys.argv[2]))
+        elif len(sys.argv) == 3 and sys.argv[1] == "signed":
+            signed_bundle(Path(sys.argv[2]))
         elif len(sys.argv) == 3 and sys.argv[1] == "results":
             results(Path(sys.argv[2]))
         else:
-            raise ValueError("usage: check-ios-inputs.py prerequisites | bundle APP_PATH | results XCRESULT")
+            raise ValueError("usage: check-ios-inputs.py prerequisites | bundle APP_PATH | signed APP_PATH | results XCRESULT")
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"iOS gate prerequisite/audit FAILED: {error}")

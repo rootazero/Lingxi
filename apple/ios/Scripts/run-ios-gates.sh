@@ -8,10 +8,11 @@ usage() {
         '--tooling: isolated shell/guard regression tests only; no Cargo/Xcode.' \
         '--simulator: tooling, archive/resource/target provenance, archive-free SwiftPM coverage,' \
         '  selected real-FFI/UIKit integration + canvas capture, embedded-bundle checks, visual comparisons.' \
-        'Requires existing arm64 iOS/simulator archives and lawful sample fixtures (no automatic rebuild).' \
+        'Requires existing arm64 iOS/simulator archives and the complete shared base/domain dictionary (no automatic rebuild).' \
         'Build prerequisites explicitly with Scripts/build-rust-ios.sh and prepare-ios-ffi-tests.sh;' \
         'both use repository-local cargo-guarded.sh, dual shared locks, and actual >=4GiB vm_stat.' \
-        'Stage the lawful dictionary with prepare-ios-resources.sh; update reviewed provenance if inputs change.' \
+        'Stage shared resources with prepare-ios-resources.sh; update reviewed provenance if inputs change.' \
+        'For a full simulator/archive build use build-ios.sh; archive signing requires explicit identity/team.' \
         'No runtime download, device deployment, policy edits, or native-host archive fallback.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi

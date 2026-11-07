@@ -106,22 +106,30 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
     }
 }
 
-public enum IOSResourceError: Error, Equatable, Sendable { case dictionaryUnavailable }
+public enum IOSResourceError: Error, Equatable, Sendable {
+    case dictionaryUnavailable
+    case domainDictionaryUnavailable
+}
 
 /// Extension-owned resources only. Settings must never invoke the learning-directory factory.
 public struct IOSResourcePaths: Sendable {
     public let dictionaryPath: String
+    public let domainPath: String?
     public let learningDirectoryPath: String?
     public let learningStorageUnavailable: Bool
     public static let learningDirectoryName = "KeyboardLearning"
 
-    public init(dictionaryPath: String, learningDirectoryPath: String? = nil) throws(IOSResourceError) {
+    public init(
+        dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil
+    ) throws(IOSResourceError) {
         let files = FileManager.default
-        var isDirectory: ObjCBool = false
-        guard Self.isAbsolutePath(dictionaryPath),
-              files.fileExists(atPath: dictionaryPath, isDirectory: &isDirectory), !isDirectory.boolValue,
-              files.isReadableFile(atPath: dictionaryPath) else { throw .dictionaryUnavailable }
+        guard Self.isReadableRegularFile(dictionaryPath, files: files) else { throw .dictionaryUnavailable }
+        if let domainPath, !Self.isReadableRegularFile(domainPath, files: files) {
+            throw .domainDictionaryUnavailable
+        }
         self.dictionaryPath = dictionaryPath
+        self.domainPath = domainPath
+        var isDirectory: ObjCBool = false
         let available: Bool
         if let learningDirectoryPath, Self.isAbsolutePath(learningDirectoryPath) {
             available = files.fileExists(atPath: learningDirectoryPath, isDirectory: &isDirectory)
@@ -135,9 +143,20 @@ public struct IOSResourcePaths: Sendable {
     public static func forKeyboard(
         extensionBundle: Bundle = .main, sharedDirectoryURL: URL?
     ) throws(IOSResourceError) -> Self {
-        guard let dictionary = extensionBundle.url(forResource: "lingxi_dictionary", withExtension: "lx",
-                                                    subdirectory: "Dictionaries") else {
-            throw .dictionaryUnavailable
+        let base = extensionBundle.url(forResource: "base", withExtension: "lx", subdirectory: "Dictionaries")
+        let legacy = extensionBundle.url(forResource: "lingxi_dictionary", withExtension: "lx",
+                                         subdirectory: "Dictionaries")
+        let dictionary = base ?? legacy
+        guard let dictionary else { throw .dictionaryUnavailable }
+        let domain: URL?
+        if base != nil {
+            guard let completeDomain = extensionBundle.url(forResource: "domain", withExtension: "lx",
+                                                            subdirectory: "Dictionaries") else {
+                throw .domainDictionaryUnavailable
+            }
+            domain = completeDomain
+        } else {
+            domain = nil
         }
         let learning = sharedDirectoryURL?.appendingPathComponent(learningDirectoryName, isDirectory: true)
         if let learning {
@@ -145,10 +164,17 @@ public struct IOSResourcePaths: Sendable {
                 try FileManager.default.createDirectory(at: learning, withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
             } catch {
-                return try Self(dictionaryPath: dictionary.path)
+                return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path)
             }
         }
-        return try Self(dictionaryPath: dictionary.path, learningDirectoryPath: learning?.path)
+        return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path,
+                        learningDirectoryPath: learning?.path)
+    }
+
+    private static func isReadableRegularFile(_ path: String, files: FileManager) -> Bool {
+        guard isAbsolutePath(path), files.isReadableFile(atPath: path) else { return false }
+        var isDirectory: ObjCBool = false
+        return files.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
     }
 
     private static func isAbsolutePath(_ path: String) -> Bool {

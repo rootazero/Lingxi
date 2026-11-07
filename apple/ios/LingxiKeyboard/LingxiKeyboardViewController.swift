@@ -2,6 +2,7 @@ import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
 import UIKit
+import os.log
 
 @MainActor
 struct KeyboardInputModeActions {
@@ -102,15 +103,21 @@ class LingxiKeyboardViewController: UIInputViewController {
         if let issue = loaded.issue { activationDiagnostic += issue.localizedDescription }
         do {
             let paths = try resourcePaths()
+            NSLog("[LingxiKeyboard] Resource paths: dict=%@, domain=%@, learning=%@",
+                  paths.dictionaryPath, paths.domainPath ?? "nil", paths.learningDirectoryPath ?? "nil")
             if paths.learningStorageUnavailable {
                 let message = "学习存储不可用，本次未启用学习。"
                 activationDiagnostic += message
                 noLearningDiagnostic = message
             }
             let configuration = try IOSRustHostConfiguration(dictionaryPath: paths.dictionaryPath,
-                learningDirectoryPath: paths.learningDirectoryPath, scheme: effectiveConfiguration.scheme)
+                domainPath: paths.domainPath, learningDirectoryPath: paths.learningDirectoryPath,
+                scheme: effectiveConfiguration.scheme)
+            NSLog("[LingxiKeyboard] Configuration created, calling session.activate")
             try session?.activate(configuration: configuration, nowMs: Self.nowMs)
+            NSLog("[LingxiKeyboard] Session activated successfully, isActive=%@", session?.isActive == true ? "true" : "false")
         } catch {
+            NSLog("[LingxiKeyboard] Activation failed: %@", String(describing: error))
             if let error = error as? KeyboardSessionError { sessionError = error }
             activationDiagnostic = "本地词库或输入引擎不可用；未启动 L1。"
         }
@@ -185,7 +192,15 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     private func refreshKeyboard() {
         guard let root = rootView else { return }
-        let size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
+        var size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
+        // Fallback: if windowScene geometry is unavailable or invalid, use screen bounds
+        if size.width <= 0 || size.height <= 0 {
+            let screen = view.window?.screen ?? UIScreen.main
+            size = screen.bounds.size
+        }
+        os_log(.info, log: OSLog(subsystem: "com.lingxi.app.keyboard", category: "layout"),
+               "refreshKeyboard viewport=(%g,%g), canvas=(%g,%g), view=(%g,%g)",
+               size.width, size.height, root.bounds.width, root.bounds.height, view.bounds.width, view.bounds.height)
         let insets = view.safeAreaInsets
         let idiom: KeyboardTraits.Idiom = switch traitCollection.userInterfaceIdiom {
         case .phone: .phone; case .pad: .pad; default: .other

@@ -147,6 +147,11 @@
 - **时间由宿主注入**（2026-09-24 修订（分期 4））：Rust 层不读时钟、不起线程、不设定时器。引擎与学习层只认逻辑 tick（每次上屏加一）；落盘由宿主在看到 `Frame.persist_hint` 后调用唯一入口 `Engine::persist()`，停用与退出时必调。`ai` 的 Scheduler 需要毫秒级 debounce 时，由宿主把单调时间戳 `now_ms` 作为事件的一部分传入，Scheduler 是按注入时间推进的纯状态机，定时器由 Swift 持有。
 - 数据两层：只读 mmap 静态基座（`seed.lx` / `base.lx`）+ 内存动态学习层防抖落盘 TSV；用户永不手动导入词库。
 
+### 6.1 跨平台共享与 `platform-only`（2026-11-07）
+
+- `core/` 的 Rust 引擎、词库与 C ABI 全平台共享；平台 UI、生命周期、资源装载、签名与特性适配必须留在各自 `platform-only` 边界，禁止混入共享 target。
+- 完整词库统一来自 `core/data/out/base.lx` + `domain.lx`；各平台只负责复制、校验和签名，不生成另一套语义。执行细则与构建契约见 [`docs/architecture/platform-boundary.md`](docs/architecture/platform-boundary.md)。
+
 ---
 
 ## 7. AI 铁律（2026-09-23 新增）

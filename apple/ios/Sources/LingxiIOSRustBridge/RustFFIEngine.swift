@@ -12,21 +12,29 @@ public final class RustFFIEngine: IOSRustEngine {
 
     public init(configuration: IOSRustHostConfiguration) throws(IOSHostError) {
         let dictionary = Array(configuration.dictionaryPath.utf8)
+        let domain = Array((configuration.domainPath ?? "").utf8)
         let learning = Array((configuration.learningDirectoryPath ?? "").utf8)
         var created: OpaquePointer?
         let status = dictionary.withUnsafeBufferPointer { dictionaryBuffer in
-            learning.withUnsafeBufferPointer { learningBuffer in
-                var raw = LxHostConfig()
-                raw.size = UInt32(MemoryLayout<LxHostConfig>.size)
-                raw.version = UInt32(LX_HOST_CONFIG_VERSION)
-                raw.dict_path = Self.bytes(dictionaryBuffer)
-                raw.learn_dir = Self.bytes(learningBuffer)
-                raw.page_size = configuration.pageSize
-                raw.scheme = configuration.scheme.rawValue
-                raw.jianpin_enabled = 1
-                raw.max_candidates = UInt32(LX_MAX_CANDIDATES_LIMIT)
-                // Zero initialization disables fuzzy/English/emoji resources and their flags.
-                return lx_host_create(&raw, &created)
+            domain.withUnsafeBufferPointer { domainBuffer in
+                learning.withUnsafeBufferPointer { learningBuffer in
+                    var raw = LxHostConfig()
+                    raw.size = UInt32(MemoryLayout<LxHostConfig>.size)
+                    raw.version = UInt32(LX_HOST_CONFIG_VERSION)
+                    raw.dict_path = Self.bytes(dictionaryBuffer)
+                    raw.learn_dir = Self.bytes(learningBuffer)
+                    raw.page_size = configuration.pageSize
+                    raw.scheme = configuration.scheme.rawValue
+                    raw.jianpin_enabled = 1
+                    raw.max_candidates = UInt32(LX_MAX_CANDIDATES_LIMIT)
+                    // Zero initialization disables fuzzy/English/emoji resources and their flags.
+                    if domainBuffer.isEmpty {
+                        return lx_host_create(&raw, &created)
+                    }
+                    return lx_host_create_with_domain(
+                        &raw, Self.bytes(domainBuffer), &created
+                    )
+                }
             }
         }
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))

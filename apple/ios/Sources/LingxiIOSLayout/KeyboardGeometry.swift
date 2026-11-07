@@ -29,11 +29,28 @@ enum KeyboardGeometry {
     }
 
     static func mode(traits: KeyboardTraits, bounds: KeyboardRect) -> KeyboardLayoutMode {
+        // iOS 26.5 workaround: when viewport is unavailable/invalid, skip validation and infer mode from idiom + bounds
         let viewport = traits.hostViewport
-        guard viewport.width.isFinite, viewport.height.isFinite,
-              viewport.width > 0, viewport.height > viewport.width,
+        let hasValidViewport = viewport.width.isFinite && viewport.height.isFinite &&
+                               viewport.width > 0 && viewport.height > viewport.width
+
+        guard hasValidViewport,
               traits.canvasWidth <= viewport.width, traits.availableHeight <= viewport.height,
-              traits.inputContext == .text else { return .unsupported }
+              traits.inputContext == .text else {
+            // Fallback: infer mode directly from idiom + canvas bounds
+            guard traits.inputContext == .text else { return .unsupported }
+            switch traits.idiom {
+            case .phone where (320...500).contains(bounds.width) && (314...400).contains(bounds.height):
+                return .iPhonePortrait
+            case .pad where (700..<950).contains(bounds.width) && (320...430).contains(bounds.height):
+                return .iPadCompactPortrait
+            case .pad where (950...1100).contains(bounds.width) && (383...460).contains(bounds.height):
+                return .iPadFullPortrait
+            default:
+                return .unsupported
+            }
+        }
+
         // These support envelopes and breakpoints are project calibration, not Apple thresholds.
         switch traits.idiom {
         case .phone where (320...500).contains(bounds.width) && (314...400).contains(bounds.height):

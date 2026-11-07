@@ -1,5 +1,7 @@
 """Boundary tests for provenance/metadata auditing; no toolchain subprocesses."""
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,6 +24,58 @@ class IOSInputsTests(unittest.TestCase):
             (root / "sample.lx").write_bytes(b"not the admitted dictionary")
             with self.assertRaisesRegex(ValueError, "SHA256"):
                 self.module.verify_files(root, {"sample.lx": "0" * 64})
+
+    def test_complete_dictionary_manifest_is_required_and_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            files = {}
+            for name, data in {
+                "base.lx": b"base",
+                "domain.lx": b"domain",
+                "NOTICE-base.txt": b"base notice",
+                "NOTICE-domain.txt": b"domain notice",
+            }.items():
+                path = root / name
+                path.write_bytes(data)
+                files[name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            (root / "dictionary-manifest.json").write_text(json.dumps({
+                "schema": 1, "complete": True, "files": files
+            }))
+            self.module.verify_complete_dictionary(root)
+            (root / "domain.lx").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                self.module.verify_complete_dictionary(root)
+
+    def test_complete_dictionary_must_match_shared_source(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = root / "source"
+            bundle = root / "bundle"
+            source.mkdir()
+            bundle.mkdir()
+            files = {}
+            for name, data in {
+                "base.lx": b"base",
+                "domain.lx": b"domain",
+                "NOTICE-base.txt": b"base notice",
+                "NOTICE-domain.txt": b"domain notice",
+            }.items():
+                (source / name).write_bytes(data)
+                (bundle / name).write_bytes(data)
+                files[name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            (bundle / "dictionary-manifest.json").write_text(json.dumps({
+                "schema": 1, "complete": True, "files": files
+            }))
+            self.module.verify_complete_dictionary(bundle, source)
+            (bundle / "domain.lx").write_bytes(b"different")
+            (bundle / "dictionary-manifest.json").write_text(json.dumps({
+                "schema": 1, "complete": True, "files": {
+                    **files,
+                    "domain.lx": {"bytes": 9, "sha256": hashlib.sha256(b"different").hexdigest()},
+                }
+            }))
+            with self.assertRaisesRegex(ValueError, "differs from shared source"):
+                self.module.verify_complete_dictionary(bundle, source)
 
     def test_native_archive_platform_is_rejected_for_simulator(self) -> None:
         with self.assertRaisesRegex(ValueError, "platform"):

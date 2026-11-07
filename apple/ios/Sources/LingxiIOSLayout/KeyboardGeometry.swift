@@ -211,7 +211,11 @@ enum KeyboardGeometry {
     }
 
     private static func secondaryLegend(_ key: KeyboardKeyLayout, state: KeyboardInputState, mode: KeyboardLayoutMode) -> String? {
-        guard mode == .iPadFullPortrait, state.layer == .alphabet, !state.shiftHeld else { return nil }
+        guard state.layer == .alphabet, !state.shiftHeld else { return nil }
+        if mode == .iPadCompactPortrait {
+            return compactSecondaryLegends[key.label]
+        }
+        guard mode == .iPadFullPortrait else { return nil }
         let ascii = ["【": "[", "】": "]", "、": "\\", "。": "."][key.label] ?? key.label
         // Reverse full-width primary presentation; the legend is the REAL supported Shift action.
         let primary = KeyboardInputState.fullwidth.first { $0.value == ascii }?.key ?? ascii
@@ -219,6 +223,14 @@ enum KeyboardGeometry {
               case .literal(let glyph, _) = state.literal(shifted, policy: .init(), forcedShift: true) else { return nil }
         return glyph
     }
+
+    // Native compact iPad uses fixed secondary legends above the alphabet glyphs;
+    // these are presentation values, not alternate actions or Shift semantics.
+    private static let compactSecondaryLegends: [String: String] = [
+        "q": "1", "w": "2", "e": "3", "r": "4", "t": "5", "y": "6", "u": "7", "i": "8", "o": "9", "p": "0",
+        "a": "@", "s": "#", "d": "¥", "f": "/", "g": "(", "h": ")", "j": "\"", "k": "\"", "l": "'",
+        "z": "%", "x": "-", "c": "~", "v": "…", "b": "`", "n": ";", "m": ":", "，": "!", "。": "?"
+    ]
 
     static func place(_ rows: [Row], in bounds: KeyboardRect, stripHeight: Double) -> [[KeyboardKeyLayout]] {
         rows.enumerated().map { rowIndex, row in

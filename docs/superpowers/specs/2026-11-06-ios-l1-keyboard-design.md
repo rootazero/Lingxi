@@ -377,6 +377,8 @@ Return/Search 等底部 action key 的 label、颜色和 enabled 状态来自输
 - **诊断与能力边界：** 激活降级、设置保存失败、context reset 失败与异步 persist 失败必须刷新成真实可见/可访问诊断；无 learner 的空 learning path 应明确为学习未启用，不能说内存学习。一般诊断不得固定复用“标点未插入”文案。诊断、panel echo 与候选的纯几何和语义分开；沿用 §7.8 既有区域、不增加键盘高度、不遮挡按键/系统出口。64 字符有界上下文相同或未知不能证明任意宿主编辑，不能扩大读取范围或声称普适所有权；额外 Return 类型和 number/email 布局继续显式 unsupported，不顺便扩范围。
 - **原生差异与证据：** 本轮修复有数据支撑的 action 图标、Search 状态色、表面/字形位置与有效副标，继续以保留的 iOS27 原生来源校准。不生成 Rust 未提供的 idle prediction、Emoji，不增加语音/剪贴板，不通过假按钮凑数。§7.5 必要项目语言 action 与原生缺省表面的冲突须持续明确记录，不能由 controller 将 V1–V6 整体改为已通过；未测材质、等价 composition 顺序和设备事项继续 OPEN/NOT RUN。
 
+**2026-11-07 修订（Task 4 compact-iPad 副标裁决）：** 已有原生来源 `docs/eval/assets/2026-11-06-ios27-keyboard/ipadmini-light-return-keyboard.png` 与 `docs/eval/assets/2026-11-06-ios27-keyboard/ipad11-light-return-keyboard.png` 均显示字母层键面上的浅灰数字/符号副标；对应生产证据 `docs/eval/assets/2026-11-07-ios27-production-canvas/captures/ipadmini-light-return-idle.json` 与 `docs/eval/assets/2026-11-07-ios27-production-canvas/captures/ipad11-light-return-idle.json` 的 compact rows 没有这些副标。决定将已存在的纯 `secondaryLegend` 呈现扩展到 `.iPadCompactPortrait`，仅补齐有证据的 qwerty/标点副标，不改变 action、hit/accessibility geometry、Shift/字符事务或键盘高度。映射值按上述原生来源固定为 `1…0`、`@ # ¥ / ( ) " '`、`% - ~ …`、反引号、`; :` 及逗号/句号键的 `!/?`。这是对 V4 的局部可测修正，不是整项 native acceptance；副标的精确字体、颜色、材质和设备运行时仍保持 OPEN。采用显式 compact 映射会增加一份平台呈现表，换取不把 full-iPad 的 Shift glyph 规则错误复用于 compact 原生副标；后续若新证据改变键位，必须先修订本条。
+
 **2026-11-07 修订（一次 scoped re-review 的三项残余裁决）：**
 
 - 接受时解析的是物理字母的**完整当前 action**，不只是改 captured literal 的大小写。中文无 ASCII 直通时，one-shot 被首个成功字母消耗后，第二个字母必须恢复 Rust `.input`；反向从下按时 `.input` 到接受时有效 uppercase literal 也须按同一映射处理。Latin / ASCII 结构直通仍遵守既有策略，真实 held-Shift chord 保留；不能复制一套与纯布局分叉的字母语义。中文/Latin 两种释放顺序和 pending lowercase 期间大小写改变均须行为回归。

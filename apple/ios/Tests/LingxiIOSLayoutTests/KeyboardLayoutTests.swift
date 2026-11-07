@@ -65,6 +65,25 @@ func glyphPresentation() throws {
     #expect(search.rows.flatMap { $0 }.first { $0.action == .returnAction(.search(enabled: true)) }?.symbolName == "magnifyingglass")
 }
 
+@Test("Compact iPad keys expose the measured native secondary legends")
+func compactIPadSecondaryLegends() {
+    let expected = [
+        "q": "1", "w": "2", "e": "3", "r": "4", "t": "5", "y": "6", "u": "7", "i": "8", "o": "9", "p": "0",
+        "a": "@", "s": "#", "d": "¥", "f": "/", "g": "(", "h": ")", "j": "\"", "k": "\"", "l": "'",
+        "z": "%", "x": "-", "c": "~", "v": "…", "b": "`", "n": ";", "m": ":", "，": "!", "。": "?"
+    ]
+    for (width, viewportHeight) in [(756.0, 1158.0), (834.0, 1210.0)] {
+        let layout = KeyboardLayout.make(traits: layoutTraits(
+            idiom: .pad, width: width, height: 340,
+            viewport: .init(width: width, height: viewportHeight), safeArea: .init(bottom: 20)
+        ), frame: layoutFrame())
+        let legends = Dictionary(uniqueKeysWithValues: layout.rows.flatMap { $0 }.compactMap { key in
+            key.secondaryLegend.map { (key.label, $0) }
+        })
+        #expect(legends == expected)
+    }
+}
+
 @Test("Local safe area and constrained canvas, not host screen, own geometry")
 func constrainedCanvas() {
     let layout = KeyboardLayout.make(traits: layoutTraits(

@@ -13,9 +13,9 @@
 | current product source | `aa26cf5d82704b17de6514eac68546721663bc7e` |
 | current product tree | `164b576ba63392f524354735bcdc80706ea5e99f` |
 | Task 2/3 evidence source | `1a40a840aca51b021a3988c49afa8f970d5d6e98` / `22482146a11aeee223c16578bd0d68409d4e5621` |
-| current docs/product HEAD | `aa26cf5d82704b17de6514eac68546721663bc7e` |
-| current tree | `164b576ba63392f524354735bcdc80706ea5e99f` |
-| tracked state | Task 4 worker and scoped reviewer both ended clean |
+| last product HEAD | `aa26cf5d82704b17de6514eac68546721663bc7e` |
+| last product tree | `164b576ba63392f524354735bcdc80706ea5e99f` |
+| tracked state | Task 4 worker and scoped reviewer both ended clean; this record is the next docs-only update |
 
 ## 2. Evidence tiers and claims boundary
 
@@ -33,8 +33,8 @@
 | Task 2 — current-source local automation | PASS (bounded) | Worker `a0ca6502d65671861`: guarded fmt/clippy/FFI, SwiftPM, Python tooling and simulator gate all exit 0; 507 Rust tests, 55 SwiftPM tests, 32 tooling tests, 25 declared simulator tests. Evidence is hostless/simulator only; 2 Rust performance/resource tests ignored. |
 | Task 3 — boundary/warning/SourceKit disposition | PARTIAL / bounded | Static boundaries PASS; SourceKit diagnostics remain unresolved IDE/indexing state, not reproduced compiler failures. Full report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementation/task-8-task3-report.md`. |
 | Task 4 — native parity | PASS / APPROVED for scoped change; V1–V6 still open overall | Compact iPad secondary legends corrected for 756pt/834pt with native evidence; scoped review `PASS / APPROVED`. V1/V2/V3/V5 and the non-legend portions of V4 remain open; V6 is a recorded scope difference, not a blanket waiver. |
-| Task 5 — device/runtime matrix | BLOCKED / NOT RUN | Requires authorized iOS 26/device/installed-keyboard environment. |
-| Task 6 — final adjudication | NOT READY | Cannot close until evidence rows are reconciled. |
+| Task 5 — device/runtime matrix | BLOCKED / NOT RUN (explicit) | No authorized signed device/runtime/installed-keyboard environment is available in this execution; no installation, permission change or runtime bridge action was attempted. |
+| Task 6 — final adjudication | NOT READY (final current record) | Local bounded gates and the compact-legend correction are recorded; binding native/device/central gates remain unresolved. |
 
 ## 4. Task 2 evidence and warnings
 
@@ -72,19 +72,35 @@ Scoped reviewer report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementat
 - V1 remains OPEN for Search/Return icon/color parity; V2 OPEN for native system icons; V3 OPEN for fill/radius/material; V4 is PARTIAL (compact legends fixed, exact font/color/material and primary baseline open); V5 OPEN for prediction/toolbar/composition order; V6 is `RECORDED_SCOPE_DIFFERENCE_NOT_BLANKET_WAIVER`.
 - The reviewer’s requested alternate report path did not exist; this is a report-path gap, not a product finding. The controller’s worker/reviewer reports are stored under the implementation SDD directory shown above.
 
-## 7. Current blockers retained
+## 7. Task 5 device/runtime gate
+
+Task 5 is explicitly blocked/not run. This execution has no authorized signed iOS 26 device/runtime environment for installation or permission changes, and no device bridge/runtime download/installation is authorized. Therefore none of the following are claimed: installed keyboard typing E2E, Full Access/App Group transitions, actual iPad compact/full runtime, Spotlight/secure-field behavior, live VoiceOver/Dynamic Type/Globe, hardware P50/P95/P99 latency, extension `phys_footprint`, jetsam or recovery. The required next step is an authorized device/runtime acceptance pass; hostless and iOS 27 simulator evidence cannot close these rows.
+
+## 8. Current blockers retained
 
 - Strict native V1–V6 remains OPEN: system icon/material/font/legend placement, prediction/toolbar and equivalent composition order, and bottom-surface differences are not all proven equal.
 - iOS 26 runtime, installed keyboard, actual iPad runtime, Full Access/App Group transitions, live VoiceOver/Dynamic Type/Globe, hardware performance percentiles, extension memory/jetsam/recovery, runtime network interception and production dictionary quality remain NOT RUN.
 - SourceKit `No such module 'LingxiIOSLayout'` and `Extra argument 'wideDiagnostic' in call` remain an IDE diagnostic disposition item; the prior selected Xcode build passed, but the IDE root cause was not diagnosed.
 - Central `/verify` remains `NOT_READY/UNMAPPED`; historical Task 6 Cargo guard compliance remains `UNVERIFIED`.
 
-## 8. Completion checklist
+## 9. Task 6 final adjudication
+
+**Local source correctness:** bounded PASS. Rust fmt/clippy/FFI, SwiftPM, tooling, simulator gate and static boundary audit passed within their stated scopes. The compact iPad secondary-legend product change is independently reviewed `Spec Compliance: PASS` and `quality: APPROVED`.
+
+**Native visual readiness:** NOT READY. V1, V2, V3 and V5 remain OPEN; V4 is only partially corrected; V6 is a recorded project scope difference and not a blanket waiver. No new native recapture or material/font/device proof was performed.
+
+**Runtime/device readiness:** NOT READY / BLOCKED. iOS 26 runtime, installed extension, actual iPad runtime, Full Access/App Group, live accessibility/Globe, physical performance, extension memory and recovery were not run.
+
+**Central/repository readiness:** NOT READY. Central `/verify` remains `NOT_READY/UNMAPPED`; historical Task 6 Cargo guard compliance remains `UNVERIFIED`. No push, merge, deployment, signing or release approval is implied.
+
+**Whole-branch status:** NOT READY. This record does not convert prior `Issues found / Needs fixes` whole-branch review history into approval, and it does not claim a whole-product coverage threshold or release readiness.
+
+## 10. Completion checklist
 
 - [x] Task 1 exact product/docs Git identity and initial clean state recorded.
 - [x] Task 2 worker final Git identity was clean; all evidence paths are current-source or explicitly labeled.
 - [x] Task 3 static boundary/warning/SourceKit disposition recorded; IDE root cause remains unresolved.
 - [x] Task 4 scoped compact-legend correction reviewed and explicitly adjudicated; remaining V1–V6 gaps stay OPEN.
-- [ ] Task 5 device/runtime matrix completed or separately recorded as blocked/not run.
+- [x] Task 5 device/runtime matrix explicitly recorded as blocked/not run; no device/runtime action was attempted.
 - [ ] Local links resolve and `git diff --check` passes after this update.
 - [ ] No generated binaries, credentials, screenshots with private host content or build outputs are tracked.

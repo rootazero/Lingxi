@@ -2,7 +2,7 @@
 
 日期：2026-11-07。本文记录 Task 8 在当前分支上的逐阶段执行结果；不是自动化绿灯、原生对齐、设备、发布或合并批准。设计与行为以 [iOS spec](../superpowers/specs/2026-11-06-ios-l1-keyboard-design.md) 为唯一真相，执行计划见 [Task 8 completion plan](../superpowers/plans/2026-11-07-ios-l1-task8-completion.md)。
 
-**初始状态：** Task 2/3 的产品证据基线为 `1a40a840aca51b021a3988c49afa8f970d5d6e98`；Task 4 在其后新增了有原生证据支持的紧凑 iPad 副标修复，当前产品 HEAD 为 `aa26cf5d82704b17de6514eac68546721663bc7e`。其间包含文档提交 `3e4e4760772df367d84e57af6a6e287a81cf74eb`、Task 8 计划 `26197673da0e724ff9ffd1cbb057c036a9701a8a`、初始记录 `4609a03cd93dca21152fcc5bb41c1a099c7e4d64` 和 Task 2/3 证据记录。Task 4 scoped review 已 `PASS / APPROVED`，但原生设备和其他 whole-branch acceptance 仍未完成。
+**初始状态：** Task 2/3 的产品证据基线为 `1a40a840aca51b021a3988c49afa8f970d5d6e98`；Task 4 在其后新增了有原生证据支持的紧凑 iPad 副标修复，当前产品 HEAD 为 `aa26cf5d82704b17de6514eac68546721663bc7e`。其间包含文档提交 `3e4e4760772df367d84e57af6a6e287a81cf74eb`、Task 8 计划 `26197673da0e724ff9ffd1cbb057c036a9701a8a`、初始记录 `4609a03cd93dca21152fcc5bb41c1a099c7e4d64` 和 Task 2/3 证据记录。Task 4 scoped review 已 `PASS / APPROVED`；本次补充完成了 iOS 26.5 模拟器的有限运行时验收，但物理设备、已安装键盘和完整原生视觉验收仍未完成。
 
 ## 1. 固定源码身份
 
@@ -20,9 +20,9 @@
 ## 2. Evidence tiers and claims boundary
 
 - **Current-source local automation:** only results whose command, result bundle, coverage and source identity point to the current product source are current evidence.
-- **Hostless/simulator:** proves selected Swift/Rust/FFI/layout behavior only; it does not prove installed keyboard, iOS 26, actual iPad runtime, native material/font parity, live VoiceOver, performance or memory.
-- **Native reference:** iOS 27 baseline crops/measurements remain separate from production canvas captures; no hostless capture is a native parity waiver.
-- **External/device:** requires an authorized signed/device/runtime environment and is not executed by a worker without that authorization.
+- **Hostless/simulator:** proves selected Swift/Rust/FFI/layout behavior and, for the new Task 5 evidence, bounded iOS 26.5 simulator execution; it does not prove an installed keyboard, physical-device behavior, Full Access transitions, native material/font parity, live VoiceOver, performance or extension memory.
+- **Native reference:** iOS 27 baseline crops/measurements remain separate from production canvas captures; no hostless or simulator capture is a native parity waiver.
+- **External/device:** physical-device and installed-keyboard claims require an authorized signed/device/runtime environment; the iOS 26.5 simulator pass is recorded separately and does not substitute for them.
 - **Central verification:** `NOT_READY`, `UNMAPPED` and historical Cargo-guard uncertainty remain independent gates.
 
 ## 3. Stage results
@@ -33,8 +33,8 @@
 | Task 2 — current-source local automation | PASS (bounded) | Worker `a0ca6502d65671861`: guarded fmt/clippy/FFI, SwiftPM, Python tooling and simulator gate all exit 0; 507 Rust tests, 55 SwiftPM tests, 32 tooling tests, 25 declared simulator tests. Evidence is hostless/simulator only; 2 Rust performance/resource tests ignored. |
 | Task 3 — boundary/warning/SourceKit disposition | PARTIAL / bounded | Static boundaries PASS; SourceKit diagnostics remain unresolved IDE/indexing state, not reproduced compiler failures. Full report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementation/task-8-task3-report.md`. |
 | Task 4 — native parity | PASS / APPROVED for scoped change; V1–V6 still open overall | Compact iPad secondary legends corrected for 756pt/834pt with native evidence; scoped review `PASS / APPROVED`. V1/V2/V3/V5 and the non-legend portions of V4 remain open; V6 is a recorded scope difference, not a blanket waiver. |
-| Task 5 — device/runtime matrix | BLOCKED / NOT RUN (explicit) | No authorized signed device/runtime/installed-keyboard environment is available in this execution; no installation, permission change or runtime bridge action was attempted. |
-| Task 6 — final adjudication | NOT READY (final current record) | Local bounded gates and the compact-legend correction are recorded; binding native/device/central gates remain unresolved. |
+| Task 5 — device/runtime matrix | PASS (bounded iOS 26.5 simulator) / physical-device gates OPEN | iPhone 17 Pro, iPad Pro 11-inch and iPad mini on `com.apple.CoreSimulator.SimRuntime.iOS-26-5` passed the selected archive-free Xcode suite and bundle/source audits. No physical device, installed keyboard or permission transition was available. |
+| Task 6 — final adjudication | NOT READY (final current record) | Local gates, bounded iOS 26.5 simulator evidence and the compact-legend correction are recorded; binding native visual, physical-device, installed-keyboard and central gates remain unresolved. |
 
 ## 4. Task 2 evidence and warnings
 
@@ -74,22 +74,28 @@ Scoped reviewer report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementat
 
 ## 7. Task 5 device/runtime gate
 
-Task 5 is explicitly blocked/not run. This execution has no authorized signed iOS 26 device/runtime environment for installation or permission changes, and no device bridge/runtime download/installation is authorized. Therefore none of the following are claimed: installed keyboard typing E2E, Full Access/App Group transitions, actual iPad compact/full runtime, Spotlight/secure-field behavior, live VoiceOver/Dynamic Type/Globe, hardware P50/P95/P99 latency, extension `phys_footprint`, jetsam or recovery. The required next step is an authorized device/runtime acceptance pass; hostless and iOS 27 simulator evidence cannot close these rows.
+Worker report: `.superpowers/sdd/2026-11-06-ios-l1-keyboard-implementation/task-8-task5-report.md`.
+
+- iOS 26.5 runtime `com.apple.CoreSimulator.SimRuntime.iOS-26-5` build `23F77` was available and used. The iPhone 17 Pro (`1458CE26-FE8D-4CC1-AA3A-E49A722EAF1F`), iPad Pro 11-inch (M5) (`1109CD8F-2004-4BE8-82F7-F33B4E67CAF0`) and iPad mini (A17 Pro) (`C2B6BAB2-F8B5-4556-B0DE-62F63F49E222`) archive-free Xcode runs all exited 0.
+- Each result bundle reported 25 declarations passed, 0 failed, 0 skipped, 0 expected failures, 32 argument nodes and structured `runtimeWarnings: 0`. Per destination: BuildConfigurationTests 9, KeyboardFlowIntegrationTests 10, KeyboardVisualEvidenceTests 1 and FFI tests 5.
+- Built unsigned simulator app resource/embedding/metadata/imported-symbol/dictionary audits and source declaration/dependency audits passed for all three destinations. Selected coverage was 3,804/7,116 (53.45699831365935%) for iPhone and 3,878/7,116 (54.49690837549185%) for each iPad; this is not whole-product 80% coverage.
+- Raw logs retain six App Intents metadata warnings and `CanvasFlowFixture.swift:83:18` iOS 26 `init(frame:)` deprecation. No UAF/SUCore occurrence appeared in these three runs. The initial wrong iOS 27 UDID boot failure remains preserved in `apple/ios/.build/task5-ios26/iphone-boot.log` and is not treated as a product failure.
+- This is a bounded simulator result, not physical-device or installed-keyboard acceptance. No connected physical Apple device was present. The following remain unclaimed: installed keyboard typing E2E, Full Access/App Group transitions, Spotlight/secure-field behavior, actual signed device behavior, live VoiceOver/Dynamic Type/Globe, hardware P50/P95/P99 latency, extension `phys_footprint`, jetsam/recovery, runtime network interception, signing/provisioning and native visual parity. A separate simulator app install/launch and keyboard-settings transition were not exercised.
 
 ## 8. Current blockers retained
 
 - Strict native V1–V6 remains OPEN: system icon/material/font/legend placement, prediction/toolbar and equivalent composition order, and bottom-surface differences are not all proven equal.
-- iOS 26 runtime, installed keyboard, actual iPad runtime, Full Access/App Group transitions, live VoiceOver/Dynamic Type/Globe, hardware performance percentiles, extension memory/jetsam/recovery, runtime network interception and production dictionary quality remain NOT RUN.
-- SourceKit `No such module 'LingxiIOSLayout'` and `Extra argument 'wideDiagnostic' in call` remain an IDE diagnostic disposition item; the prior selected Xcode build passed, but the IDE root cause was not diagnosed.
+- Installed keyboard, physical device, Full Access/App Group transitions, live VoiceOver/Dynamic Type/Globe, hardware performance percentiles, extension memory/jetsam/recovery, runtime network interception and production dictionary quality remain NOT RUN.
+- SourceKit `No such module 'LingxiIOSLayout'` and `Extra argument 'wideDiagnostic' in call` remain an IDE diagnostic disposition item; the selected Xcode runs pass, but the IDE root cause was not diagnosed.
 - Central `/verify` remains `NOT_READY/UNMAPPED`; historical Task 6 Cargo guard compliance remains `UNVERIFIED`.
 
 ## 9. Task 6 final adjudication
 
-**Local source correctness:** bounded PASS. Rust fmt/clippy/FFI, SwiftPM, tooling, simulator gate and static boundary audit passed within their stated scopes. The compact iPad secondary-legend product change is independently reviewed `Spec Compliance: PASS` and `quality: APPROVED`.
+**Local source correctness:** bounded PASS. Rust fmt/clippy/FFI, SwiftPM, tooling, iOS 27 selected simulator, iOS 26.5 iPhone/iPad simulator runs and static boundary audit passed within their stated scopes. The compact iPad secondary-legend product change is independently reviewed `Spec Compliance: PASS` and `quality: APPROVED`.
 
-**Native visual readiness:** NOT READY. V1, V2, V3 and V5 remain OPEN; V4 is only partially corrected; V6 is a recorded project scope difference and not a blanket waiver. No new native recapture or material/font/device proof was performed.
+**Native visual readiness:** NOT READY. V1, V2, V3 and V5 remain OPEN; V4 is only partially corrected; V6 is a recorded project scope difference and not a blanket waiver. The iOS 26.5 simulator run does not prove native material/font/icon/pixel parity.
 
-**Runtime/device readiness:** NOT READY / BLOCKED. iOS 26 runtime, installed extension, actual iPad runtime, Full Access/App Group, live accessibility/Globe, physical performance, extension memory and recovery were not run.
+**Runtime/device readiness:** NOT READY / PARTIAL. The selected iOS 26.5 simulator and bundle audits passed, but no physical device or installed keyboard extension acceptance was run; Full Access/App Group, live accessibility/Globe, physical performance, extension memory and recovery remain open.
 
 **Central/repository readiness:** NOT READY. Central `/verify` remains `NOT_READY/UNMAPPED`; historical Task 6 Cargo guard compliance remains `UNVERIFIED`. No push, merge, deployment, signing or release approval is implied.
 
@@ -101,6 +107,6 @@ Task 5 is explicitly blocked/not run. This execution has no authorized signed iO
 - [x] Task 2 worker final Git identity was clean; all evidence paths are current-source or explicitly labeled.
 - [x] Task 3 static boundary/warning/SourceKit disposition recorded; IDE root cause remains unresolved.
 - [x] Task 4 scoped compact-legend correction reviewed and explicitly adjudicated; remaining V1–V6 gaps stay OPEN.
-- [x] Task 5 device/runtime matrix explicitly recorded as blocked/not run; no device/runtime action was attempted.
+- [x] Task 5 bounded iOS 26.5 simulator matrix and its physical-device/installed-keyboard limits recorded; no physical-device or permission action was attempted.
 - [ ] Local links resolve and `git diff --check` passes after this update.
 - [ ] No generated binaries, credentials, screenshots with private host content or build outputs are tracked.

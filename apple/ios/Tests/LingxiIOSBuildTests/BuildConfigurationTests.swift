@@ -61,6 +61,29 @@ struct BuildConfigurationTests {
         #expect(files.contains { objects[$0]?["fileRef"] as? String == product })
     }
 
+    @Test("app target compiles its universal AppIcon asset")
+    func appCompilesTheAppIconCatalog() throws {
+        let objects = try projectObjects()
+        let app = try target(named: "LingxiApp", in: objects)
+        let phases = try #require(app.value["buildPhases"] as? [String])
+        let resourceFiles = phases.compactMap { objects[$0] }
+            .filter { $0["isa"] as? String == "PBXResourcesBuildPhase" }
+            .flatMap { $0["files"] as? [String] ?? [] }
+        #expect(resourceFiles.contains { file in
+            guard let reference = objects[file]?["fileRef"] as? String else { return false }
+            return objects[reference]?["path"] as? String == "Assets.xcassets"
+        })
+        let iconDirectory = projectRoot.appendingPathComponent("LingxiApp/Assets.xcassets/AppIcon.appiconset")
+        let contents = try JSONSerialization.jsonObject(with: Data(contentsOf: iconDirectory.appendingPathComponent("Contents.json")))
+        let images = try #require((contents as? [String: Any])?["images"] as? [[String: Any]])
+        let image = try #require(images.first)
+        #expect(image["idiom"] as? String == "universal")
+        #expect(image["platform"] as? String == "ios")
+        #expect(image["size"] as? String == "1024x1024")
+        let filename = try #require(image["filename"] as? String)
+        #expect(FileManager.default.fileExists(atPath: iconDirectory.appendingPathComponent(filename).path))
+    }
+
     @Test("keyboard bundle ID is contained by app ID in every configuration")
     func bundleIdentifiersMatchContainment() throws {
         let objects = try projectObjects()

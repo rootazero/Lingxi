@@ -192,12 +192,10 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     private func refreshKeyboard() {
         guard let root = rootView else { return }
-        var size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size ?? .zero
-        // Fallback: if windowScene geometry is unavailable or invalid, use screen bounds
-        if size.width <= 0 || size.height <= 0 {
-            let screen = view.window?.screen ?? UIScreen.main
-            size = screen.bounds.size
-        }
+        // An extension's hosted window need not belong to UIApplication.connectedScenes.
+        // Use this view's screen, never a process-global screen or an invented viewport.
+        let size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size
+            ?? view.window?.screen.bounds.size ?? .zero
         os_log(.info, log: OSLog(subsystem: "com.lingxi.app.keyboard", category: "layout"),
                "refreshKeyboard viewport=(%g,%g), canvas=(%g,%g), view=(%g,%g)",
                size.width, size.height, root.bounds.width, root.bounds.height, view.bounds.width, view.bounds.height)
@@ -220,8 +218,12 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     private var inputContext: KeyboardTraits.InputContext {
-        switch textDocumentProxy.keyboardType ?? .default {
-        case .default, .asciiCapable, .webSearch: .text
+        Self.inputContext(for: textDocumentProxy.keyboardType ?? .default)
+    }
+
+    static func inputContext(for keyboardType: UIKeyboardType) -> KeyboardTraits.InputContext {
+        switch keyboardType {
+        case .default, .asciiCapable, .webSearch, .URL: .text
         case .numberPad, .decimalPad, .phonePad, .asciiCapableNumberPad, .numbersAndPunctuation: .number
         case .emailAddress: .email
         default: .other

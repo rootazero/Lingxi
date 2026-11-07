@@ -153,6 +153,7 @@
 		A30000000000000000000010 = {isa = XCSwiftPackageProductDependency; productName = LingxiIOSShared; };
 
 /* Begin PBXBuildFile section */
+		B60000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B60000000000000000000002 /* Assets.xcassets */; };
 		F20000000000000000000001 /* RustFFISmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* RustFFISmokeTests.swift */; };
 		F20000000000000000000003 /* ffi-fixtures in Resources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* ffi-fixtures */; };
 		F20000000000000000000005 /* LingxiIOSRustBridge in Frameworks */ = {isa = PBXBuildFile; productRef = F20000000000000000000006 /* LingxiIOSRustBridge */; };
@@ -202,6 +203,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		B60000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F20000000000000000000002 /* RustFFISmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiIOSRustBridgeTests/RustFFISmokeTests.swift; sourceTree = SOURCE_ROOT; };
 		F20000000000000000000004 /* ffi-fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; path = .build/ffi-fixtures; sourceTree = SOURCE_ROOT; };
 		F20000000000000000000009 /* LingxiIOSFFITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LingxiIOSFFITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -240,6 +242,7 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
+		B60000000000000000000003 /* App Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B60000000000000000000001 /* Assets.xcassets in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
 		F2000000000000000000000B /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F20000000000000000000003, ); runOnlyForDeploymentPostprocessing = 0; };
 		D6D3E20C17A44998B3B7B5E1 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
@@ -336,6 +339,7 @@
 				3F7CAC547C8FCE70FDE2D0BD /* LingxiAppDelegate.swift */,
 				A3000000000000000000000A /* SettingsModel.swift */,
 				A3000000000000000000000B /* SettingsViewController.swift */,
+				B60000000000000000000002 /* Assets.xcassets */,
 			);
 			path = LingxiApp;
 			sourceTree = "<group>";
@@ -382,6 +386,7 @@
 			buildConfigurationList = 7B8B575E490AA11F41BF02CE /* Build configuration list for PBXNativeTarget "LingxiApp" */;
 			buildPhases = (
 				F3FD0A8D7DCD38CE1355E045 /* Sources */,
+				B60000000000000000000003 /* App Resources */,
 				31E170B4DA38949431238B87 /* Frameworks */,
 				81051BF1E9DC43AF95CB2B44 /* Embed App Extensions */,
 			);

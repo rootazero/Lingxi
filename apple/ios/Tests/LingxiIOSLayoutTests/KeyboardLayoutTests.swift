@@ -194,7 +194,10 @@ func returnStates(_ sample: (KeyboardReturnAction, String, Bool)) {
 
 @Test("Unsupported host/canvas/context combinations expose no active geometry", arguments: [
     layoutTraits(width: 319), layoutTraits(width: 501, viewport: KeyboardSize(width: 600, height: 1000)),
+    layoutTraits(height: 216, safeArea: KeyboardInsets()), layoutTraits(height: 226, safeArea: KeyboardInsets()),
     layoutTraits(height: 280), layoutTraits(height: 347), layoutTraits(viewport: KeyboardSize(width: 956, height: 440)),
+    layoutTraits(viewport: KeyboardSize(width: 0, height: 0)),
+    layoutTraits(viewport: KeyboardSize(width: 300, height: 1000)),
     layoutTraits(idiom: .pad, width: 440), layoutTraits(idiom: .other),
     layoutTraits(idiom: .pad, width: 1032, height: 340, viewport: KeyboardSize(width: 1032, height: 1376)),
     layoutTraits(idiom: .pad, width: 1101, height: 430, viewport: KeyboardSize(width: 1200, height: 1600)),

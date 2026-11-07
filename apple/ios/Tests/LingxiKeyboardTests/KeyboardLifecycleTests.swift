@@ -18,6 +18,17 @@ private final class OfflineKeyboardController: LingxiKeyboardViewController {
 
 @MainActor
 struct KeyboardLifecycleTests {
+    @Test(arguments: [UIKeyboardType.default, .asciiCapable, .webSearch, .URL])
+    func textAndSearchFieldsKeepTheTypingCanvas(_ type: UIKeyboardType) {
+        #expect(LingxiKeyboardViewController.inputContext(for: type) == .text)
+    }
+
+    @Test(arguments: [UIKeyboardType.numberPad, .decimalPad, .phonePad, .asciiCapableNumberPad,
+                      .numbersAndPunctuation, .emailAddress])
+    func specializedFieldsRemainOutsideTheTextCanvas(_ type: UIKeyboardType) {
+        #expect(LingxiKeyboardViewController.inputContext(for: type) != .text)
+    }
+
     @Test func actualDiagnosticClassesAndCombinedStatesFitVisibleGeometry() async throws {
         let controller = OfflineKeyboardController(), engine = ScriptedEngine()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)

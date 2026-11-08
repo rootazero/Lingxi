@@ -201,6 +201,7 @@ enum KeyboardGeometry {
         switch action {
         case .returnAction(.return): "return"
         case .returnAction(.search): "magnifyingglass"
+        case .returnAction(.go): "arrow.right"
         case .shift: state.letterCase == .caps ? "capslock.fill" :
             (state.letterCase == .upper || state.shiftHeld ? "shift.fill" : "shift")
         case .delete: "delete.left"
@@ -273,6 +274,7 @@ enum KeyboardGeometry {
         case .hideKeyboard: label = "隐藏键盘"; enabled = true
         case .returnAction(.return): label = "换行"; enabled = true
         case .returnAction(.search(let allowed)): label = "搜索"; enabled = allowed
+        case .returnAction(.go(let allowed)): label = "前往"; enabled = allowed
         case .returnAction(.unsupported): label = "不可用"; enabled = false
         }
         return KeyboardKeyLayout(

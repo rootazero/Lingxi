@@ -136,7 +136,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         self.tokens = tokens
         router.acceptScrollOffset(layout.candidateStrip.scrollOffset)
         accessibilityElements = KeyboardAccessibility.makeElements(from: layout, in: self, router: router, tokens: tokens,
-            statusMessage: statusMessage, panelEchoText: frame.panelEchoText)
+            statusMessage: statusMessage,
+            panelEchoText: layout.candidateStrip.panelEchoFrame == nil ? "" : frame.panelEchoText)
         accessibilityHint = statusMessage
         setNeedsDisplay()
     }
@@ -147,10 +148,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
             KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
         }
+        let panelEchoText = layout.candidateStrip.panelEchoFrame == nil ? "" : renderedFrame?.panelEchoText ?? ""
         CandidateStripView.draw(layout.candidateStrip, traits: traitCollection, statusMessage: visibleStatusText,
-            panelEchoText: renderedFrame?.panelEchoText ?? "")
+            panelEchoText: panelEchoText)
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
-            let message = visibleStatusText ?? renderedFrame?.panelEchoText ?? ""
+            let message = visibleStatusText ?? ""
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
         }

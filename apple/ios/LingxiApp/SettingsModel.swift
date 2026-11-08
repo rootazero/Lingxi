@@ -37,6 +37,11 @@ final class SettingsModel {
         save(current.withCloudApiKey(apiKey))
     }
 
+    func updateShowPinyinInCandidates(_ value: Bool) {
+        guard let current = loadLatestConfiguration() else { return }
+        save(current.withShowPinyinInCandidates(value))
+    }
+
     private func loadLatestConfiguration() -> IOSConfiguration? {
         do {
             let latest = try store.load()

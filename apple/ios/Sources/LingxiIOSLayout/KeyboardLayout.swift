@@ -54,10 +54,6 @@ public struct KeyboardLayout: Equatable, Sendable {
     }
 
     private static func systemActions(mode: KeyboardLayoutMode, bounds: KeyboardRect) -> [KeyboardKeyLayout] {
-        if mode == .iPhonePortrait {
-            return [systemKey(.globe, x: bounds.x + 14, y: bounds.y + 274, width: 44, id: "system-globe"),
-                    systemKey(.switchToLatin, x: bounds.x + 72, y: bounds.y + 274, width: 56, id: "system-language")]
-        }
         if mode == .unsupported && bounds.width >= 108 && bounds.height >= 44 {
             return [systemKey(.globe, x: bounds.x + 4, y: bounds.maxY - 44, width: 44, id: "fallback-globe"),
                     systemKey(.hideKeyboard, x: bounds.maxX - 60, y: bounds.maxY - 44, width: 56, id: "fallback-hide")]

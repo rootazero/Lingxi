@@ -66,9 +66,12 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             } catch { throw .invalidJSON }
         }
         // Merge known values into the latest JSON, preserving fields this phase does not own.
-        object["schemaVersion"] = configuration.schemaVersion
-        object["scheme"] = configuration.scheme == .quanpin ? "quanpin" : "xiaohe"
+        object["schemaVersion"] = nil
+        object["scheme"] = nil
+        object["version"] = configuration.schemaVersion
+        object["inputScheme"] = configuration.inputScheme
         object["cloudApiKey"] = configuration.cloudApiKey
+        object["showPinyinInCandidates"] = configuration.showPinyinInCandidates
         do {
             let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
             try writePrivately(data, to: url, directory: directoryURL)

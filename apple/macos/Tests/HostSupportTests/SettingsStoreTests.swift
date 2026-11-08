@@ -198,13 +198,17 @@ final class L2SettingsStoreTests: XCTestCase {
         XCTAssertTrue(loaded.aiMasterEnabled)
     }
 
-    func testUnknownSchemaVersionIsIgnored() throws {
+    func testFutureConfigVersionFallsBackLocallyAndCannotBeOverwritten() throws {
         let store = makeStore()
-        // config.json 无 plist schema 概念：未知 version 不阻止读取已知字段。
+        // Portable config v1 rejects future versions, including through the L2 settings adapter.
         try writeJSON(["version": 999, "ai_master_enabled": true, "l2_enabled": true, "l2_provider": "cloud"])
+        let original = try Data(contentsOf: settingsURL)
         let loaded = store.load()
-        XCTAssertTrue(loaded.aiMasterEnabled)
-        XCTAssertEqual(loaded.provider, .cloud)
+        XCTAssertFalse(loaded.aiMasterEnabled)
+        XCTAssertFalse(loaded.l2Enabled)
+        XCTAssertEqual(loaded.provider, .local)
+        XCTAssertThrowsError(try store.save(loaded))
+        XCTAssertEqual(try Data(contentsOf: settingsURL), original)
     }
 
     // MARK: atomic replace + save 失败保留

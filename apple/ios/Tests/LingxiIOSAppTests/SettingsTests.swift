@@ -33,7 +33,7 @@ struct SettingsTests {
         #expect(original.scheme == .quanpin)
         #expect(model.configuration.scheme == .xiaohe)
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["scheme"] as? String == "xiaohe")
+        #expect(json["inputScheme"] as? String == "xiaohe")
         #expect((json["futureSetting"] as? [String: Bool])?["keep"] == true)
         #expect(controller.statusLabel.text == model.diagnostic)
         #expect(model.diagnostic.contains("已保存"))
@@ -42,6 +42,58 @@ struct SettingsTests {
         let reopened = SettingsViewController(model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory)))
         reopened.loadViewIfNeeded()
         #expect(reopened.schemeControl.selectedSegmentIndex == 1)
+    }
+
+    @Test func candidateSwitchPersistsAndReloadsWithoutChangingUnavailableScheme() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        try Data(#"{"version":1,"inputScheme":"ziranma","futureFlag":true}"#.utf8).write(to: url)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let model = SettingsModel(store: store)
+        let controller = SettingsDetailViewController(category: .candidateWindow, model: model)
+        controller.loadViewIfNeeded()
+        let row = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        #expect(row.accessoryView === controller.showPinyinSwitch)
+        #expect(!controller.showPinyinSwitch.isOn)
+        controller.showPinyinSwitch.isOn = true
+        controller.showPinyinSwitch.sendActions(for: .valueChanged)
+        #expect(model.configuration.showPinyinInCandidates)
+        #expect(try store.load().showPinyinInCandidates)
+        let reopened = SettingsDetailViewController(category: .candidateWindow, model: SettingsModel(store: store))
+        reopened.loadViewIfNeeded()
+        #expect(reopened.showPinyinSwitch.isOn)
+        reopened.showPinyinSwitch.isOn = false
+        reopened.showPinyinSwitch.sendActions(for: .valueChanged)
+        #expect(try !store.load().showPinyinInCandidates)
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(json["inputScheme"] as? String == "ziranma")
+        #expect(json["futureFlag"] as? Bool == true)
+    }
+
+    @Test(arguments: [nil, "corrupt", #"{"version":99}"#] as [String?])
+    func failedCandidateSwitchShowsDiagnosticAndPreservesOriginalFile(_ contents: String?) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        if let contents { try Data(contents.utf8).write(to: url) }
+        let model = SettingsModel(store: AppGroupStore(
+            sharedDirectoryURL: contents == nil ? nil : directory))
+        let controller = SettingsDetailViewController(category: .candidateWindow, model: model)
+        controller.loadViewIfNeeded()
+        controller.showPinyinSwitch.isOn = true
+        controller.showPinyinSwitch.sendActions(for: .valueChanged)
+        #expect(!controller.showPinyinSwitch.isOn)
+        #expect(!model.configuration.showPinyinInCandidates)
+        let footer = try #require(controller.tableView(controller.tableView, titleForFooterInSection: 0))
+        #expect(!footer.isEmpty)
+        #expect(footer == model.diagnostic)
+        #expect(!footer.contains("已保存"))
+        if let contents { #expect(try String(contentsOf: url, encoding: .utf8) == contents) }
     }
 
     @Test func failedControlSaveIsNotPresentedAsSharedSuccess() {
@@ -58,7 +110,7 @@ struct SettingsTests {
     }
 
     @Test(arguments: ["corrupt", "{\"schemaVersion\":99,\"scheme\":\"xiaohe\"}",
-                      "{\"schemaVersion\":1,\"scheme\":\"unknown\"}"])
+                      "{\"version\":1,\"inputScheme\":42}"])
     func failedSaveRetainsLoadedXiaoheWithoutClaimingDefaultOrQuanpin(_ replacement: String) throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -134,7 +186,7 @@ struct SettingsTests {
         let json = try #require(JSONSerialization.jsonObject(
             with: Data(contentsOf: directory.appendingPathComponent("config.json"))) as? [String: Any])
         #expect(json["cloudApiKey"] == nil)
-        #expect(json["scheme"] as? String == "quanpin")
+        #expect(json["inputScheme"] as? String == "quanpin")
     }
 
     @Test func categoryMenuMatchesMacOSOrderAndLabels() {
@@ -146,6 +198,36 @@ struct SettingsTests {
             "通用", "候选窗口", "中文输入", "模糊音", "云服务",
             "语音输入", "词库", "统计", "高级", "关于"
         ])
+    }
+
+    @Test(arguments: SettingsCategory.allCases)
+    func everySettingsCategoryRendersItsDeclaredRows(_ category: SettingsCategory) throws {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let categories = SettingsCategoryListViewController(model: model)
+        categories.loadViewIfNeeded()
+        let categoryIndex = try #require(SettingsCategory.allCases.firstIndex(of: category))
+        let menuCell = categories.tableView(categories.tableView,
+                                           cellForRowAt: IndexPath(row: categoryIndex, section: 0))
+        #expect(menuCell.accessibilityLabel == category.title)
+        #expect(menuCell.accessoryType == .disclosureIndicator)
+
+        let page = SettingsDetailViewController(category: category, model: model)
+        page.loadViewIfNeeded()
+        page.viewWillAppear(false)
+        #expect(page.title == category.title)
+        #expect(page.tableView.accessibilityIdentifier == "settings.page.\(category.rawValue)")
+        let rows = category == .chineseInput ? [2, 1] : category == .cloud ? [1, 3] : [1]
+        #expect(page.numberOfSections(in: page.tableView) == rows.count)
+        for (section, count) in rows.enumerated() {
+            #expect(page.tableView(page.tableView, numberOfRowsInSection: section) == count)
+            #expect(page.tableView(page.tableView, titleForHeaderInSection: section) != nil)
+            for row in 0..<count {
+                let cell = page.tableView(page.tableView,
+                                          cellForRowAt: IndexPath(row: row, section: section))
+                #expect(cell.textLabel?.text?.isEmpty == false)
+                #expect(cell.accessibilityIdentifier != nil)
+            }
+        }
     }
 
     @Test func iPhoneUsesHierarchicalNavigation() throws {

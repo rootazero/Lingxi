@@ -257,7 +257,8 @@ class LingxiKeyboardViewController: UIInputViewController {
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
             literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight,
-            showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !frame.panelEchoText.isEmpty,
+            showsDiagnostic: root.statusMessage != nil,
+            showsPanelEcho: effectiveConfiguration.showPinyinInCandidates && !frame.panelEchoText.isEmpty,
             wideDiagnostic: status?.wide == true,
             spaceLabel: effectiveConfiguration.scheme == .quanpin ? "拼" : "双")
         if layout.mode == .unsupported && session.isActive {

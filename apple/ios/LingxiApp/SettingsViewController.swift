@@ -139,6 +139,7 @@ class SettingsDetailViewController: UITableViewController {
     /// The visible iOS control is the native checkmark list below, not a segmented control.
     let schemeControl = UISegmentedControl(items: ["全拼", "小鹤双拼"])
     let statusLabel = UILabel()
+    let showPinyinSwitch = UISwitch()
     private let apiKeyField = UITextField(frame: .zero)
 
     init(category: SettingsCategory, model: SettingsModel) {
@@ -159,6 +160,9 @@ class SettingsDetailViewController: UITableViewController {
         tableView.estimatedRowHeight = 56
         schemeControl.accessibilityLabel = "输入方案"
         schemeControl.addTarget(self, action: #selector(schemeChanged), for: .valueChanged)
+        showPinyinSwitch.accessibilityLabel = "在候选栏显示拼音"
+        showPinyinSwitch.accessibilityIdentifier = "settings.candidateWindow.showPinyin"
+        showPinyinSwitch.addTarget(self, action: #selector(showPinyinChanged), for: .valueChanged)
         statusLabel.numberOfLines = 0
         statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.accessibilityIdentifier = "settings.status"
@@ -190,10 +194,15 @@ class SettingsDetailViewController: UITableViewController {
         }
     }
 
+    override func tableView(_: UITableView, titleForFooterInSection _: Int) -> String? {
+        category == .candidateWindow ? model.diagnostic : nil
+    }
+
     override func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch category {
         case .chineseInput: return section == 0 ? 2 : 1
         case .cloud: return section == 0 ? 1 : 3
+        case .candidateWindow: return 1
         default: return 1
         }
     }
@@ -202,6 +211,8 @@ class SettingsDetailViewController: UITableViewController {
         switch category {
         case .chineseInput:
             return chineseInputCell(at: indexPath)
+        case .candidateWindow:
+            return candidateWindowCell()
         case .cloud:
             return cloudCell(at: indexPath)
         default:
@@ -255,6 +266,14 @@ class SettingsDetailViewController: UITableViewController {
             return cell
         }
         return statusCell(title: "使用说明", message: statusMessage)
+    }
+
+    private func candidateWindowCell() -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.textLabel?.text = "在候选栏显示拼音"
+        cell.accessoryView = showPinyinSwitch
+        cell.accessibilityIdentifier = "settings.candidateWindow.showPinyinRow"
+        return cell
     }
 
     private func cloudCell(at indexPath: IndexPath) -> UITableViewCell {
@@ -312,6 +331,11 @@ class SettingsDetailViewController: UITableViewController {
         refresh()
     }
 
+    @objc private func showPinyinChanged() {
+        model.updateShowPinyinInCandidates(showPinyinSwitch.isOn)
+        refresh()
+    }
+
     private func saveAPIKey() {
         apiKeyField.resignFirstResponder()
         guard let apiKey = apiKeyField.text, !apiKey.isEmpty else {
@@ -330,6 +354,7 @@ class SettingsDetailViewController: UITableViewController {
 
     private func refresh() {
         schemeControl.selectedSegmentIndex = model.configuration.scheme == .xiaohe ? 1 : 0
+        showPinyinSwitch.isOn = model.configuration.showPinyinInCandidates
         statusLabel.text = model.diagnostic
         apiKeyField.text = ""
         apiKeyField.placeholder = model.configuration.cloudApiKey == nil ? "未设置" : "已设置（不回显）"

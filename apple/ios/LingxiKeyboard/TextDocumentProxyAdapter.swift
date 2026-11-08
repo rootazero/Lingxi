@@ -19,9 +19,25 @@ protocol TextDocumentProxying: AnyObject {
 @MainActor
 final class TextDocumentProxyAdapter: TextDocumentProxying {
     private let currentProxy: @MainActor () -> any UITextDocumentProxy
+    private let readDocumentIdentifier: @MainActor (any UITextDocumentProxy) -> UUID?
+    private weak var unidentifiedProxy: AnyObject?
+    private var unidentifiedDocumentIdentifier = UUID()
 
-    init(_ currentProxy: @escaping @MainActor () -> any UITextDocumentProxy) {
+    convenience init(_ currentProxy: @escaping @MainActor () -> any UITextDocumentProxy) {
+        self.init(currentProxy, documentIdentifier: { proxy in
+            // UIKit can return nil while its document connection is being established,
+            // despite the nonnull Swift UUID import. Read the public Objective-C getter
+            // without invoking that unconditional bridge, then bridge only a real NSUUID.
+            guard let raw = proxy.perform(#selector(getter: UITextDocumentProxy.documentIdentifier))?
+                .takeUnretainedValue() as? NSUUID else { return nil }
+            return raw as UUID
+        })
+    }
+
+    init(_ currentProxy: @escaping @MainActor () -> any UITextDocumentProxy,
+         documentIdentifier: @escaping @MainActor (any UITextDocumentProxy) -> UUID?) {
         self.currentProxy = currentProxy
+        self.readDocumentIdentifier = documentIdentifier
     }
 
     func insertText(_ text: String) { currentProxy().insertText(text) }
@@ -33,9 +49,15 @@ final class TextDocumentProxyAdapter: TextDocumentProxying {
     var documentContextBeforeInput: String? { currentProxy().documentContextBeforeInput }
     var documentContextAfterInput: String? { currentProxy().documentContextAfterInput }
     var documentIdentifier: UUID {
-        // iOS 27.2 Simulator: documentIdentifier bridging triggers EXC_BREAKPOINT in Foundation.
-        // Return zero UUID to avoid crash. Document change detection relies on context, not ID.
-        UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+        let proxy = currentProxy()
+        if let identifier = readDocumentIdentifier(proxy) { return identifier }
+        // Keep unknown identity stable only for this proxy; never conflate all documents
+        // with a global zero UUID or retain a UIKit proxy across document replacement.
+        if unidentifiedProxy !== proxy {
+            unidentifiedProxy = proxy
+            unidentifiedDocumentIdentifier = UUID()
+        }
+        return unidentifiedDocumentIdentifier
     }
     var hasText: Bool { currentProxy().hasText }
     var enablesReturnKeyAutomatically: Bool { currentProxy().enablesReturnKeyAutomatically ?? false }

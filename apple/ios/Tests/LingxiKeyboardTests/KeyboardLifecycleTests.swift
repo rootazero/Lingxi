@@ -29,6 +29,48 @@ struct KeyboardLifecycleTests {
         #expect(LingxiKeyboardViewController.inputContext(for: type) != .text)
     }
 
+    @Test func canvasHeightParticipatesInHostedAutoLayoutAfterReactivation() throws {
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+
+        var previousRoot: KeyboardRootView?
+        var previousHeight: NSLayoutConstraint?
+        for _ in 0..<2 {
+            let root = try #require(controller.rootView)
+            #expect(root.superview === controller.view)
+            #expect(!root.translatesAutoresizingMaskIntoConstraints,
+                    "A frame-only canvas does not register fitting-size changes with the keyboard host")
+            for attribute in [NSLayoutConstraint.Attribute.leading, .trailing, .top, .bottom] {
+                #expect(controller.view.constraints.contains {
+                    $0.isActive && $0.firstItem === root && $0.secondItem === controller.view &&
+                    $0.firstAttribute == attribute && $0.secondAttribute == attribute &&
+                    $0.relation == .equal && $0.constant == 0
+                })
+            }
+            let height = try #require(root.constraints.first {
+                $0.isActive && $0.firstItem === root && $0.firstAttribute == .height && $0.secondItem == nil
+            })
+            #expect(height.constant == 348)
+            #expect(height.priority == UILayoutPriority(999))
+            let fitting = controller.view.systemLayoutSizeFitting(CGSize(width: 402, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+            #expect(fitting.width == 402 && fitting.height == 348)
+            if let previousRoot {
+                #expect(previousRoot !== root && previousRoot.superview == nil)
+                #expect(previousHeight?.isActive == false)
+            }
+            previousRoot = root
+            previousHeight = height
+            controller.viewWillDisappear(false)
+            controller.viewWillAppear(false)
+        }
+    }
+
     @Test func actualDiagnosticClassesAndCombinedStatesFitVisibleGeometry() async throws {
         let controller = OfflineKeyboardController(), engine = ScriptedEngine()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)

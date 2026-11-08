@@ -28,6 +28,32 @@ struct TextDocumentProxyAdapterTests {
         #expect(second.textView.text == "")
     }
 
+    @Test func unavailableIdentifiersAreStableOnlyForTheCurrentProxy() {
+        let source = ProxySelection(UIKitProxyHost())
+        let proxy = TextDocumentProxyAdapter({ source.current }, documentIdentifier: { _ in nil })
+        let first = proxy.documentIdentifier
+        #expect(proxy.documentIdentifier == first)
+        source.current = UIKitProxyHost()
+        let second = proxy.documentIdentifier
+        #expect(second != first)
+        #expect(proxy.documentIdentifier == second)
+    }
+
+    @Test func realDocumentIdentityReplacesTheTemporaryFallback() {
+        let host = UIKitProxyHost()
+        var connected = false
+        let proxy = TextDocumentProxyAdapter({ host }, documentIdentifier: { proxy in
+            connected ? proxy.documentIdentifier : nil
+        })
+        let fallback = proxy.documentIdentifier
+        #expect(proxy.documentIdentifier == fallback)
+        connected = true
+        #expect(proxy.documentIdentifier == host.documentIdentifier)
+        #expect(proxy.documentIdentifier != fallback)
+        host.documentIdentifier = UUID()
+        #expect(proxy.documentIdentifier == host.documentIdentifier)
+    }
+
     @Test func markingReplacesWholeOwnedSegmentButUnmarkingDoesNotRemoveText() {
         let host = UIKitProxyHost()
         let proxy = TextDocumentProxyAdapter { host }

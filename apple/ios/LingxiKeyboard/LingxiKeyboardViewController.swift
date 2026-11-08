@@ -44,10 +44,6 @@ class LingxiKeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         inputView?.allowsSelfSizing = true
-        let constraint = view.heightAnchor.constraint(equalToConstant: 348)
-        constraint.priority = .init(999)
-        constraint.isActive = true
-        heightConstraint = constraint
         activateSession()
     }
 
@@ -58,11 +54,13 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // Measured portrait budgets. Unsupported shapes are not promoted to supported layouts.
-        let height: CGFloat = traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 348
-        if heightConstraint?.constant != height { heightConstraint?.constant = height }
-        rootView?.frame = view.bounds
+        if heightConstraint?.constant != preferredKeyboardHeight { heightConstraint?.constant = preferredKeyboardHeight }
         refreshKeyboard()
+    }
+
+    private var preferredKeyboardHeight: CGFloat {
+        // Measured portrait budgets. Unsupported shapes are not promoted to supported layouts.
+        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 348
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -165,17 +163,29 @@ class LingxiKeyboardViewController: UIInputViewController {
         guard let session else { return }
         interactionRouter?.deactivate()
         rootView?.cancelTouches()
+        heightConstraint?.isActive = false
         rootView?.removeFromSuperview()
         let router = KeyboardInteractionRouter(session: session, inputModeActions: inputModeActions,
             hide: { [weak self] in self?.dismissKeyboard() }, nowMs: { Self.nowMs })
         router.onSchemeChoices = { [weak self] in self?.showSchemeChoices(in: $0) }
         router.onSelectScheme = { [weak self] in self?.selectScheme($0) ?? false }
         let root = KeyboardRootView(router: router)
-        root.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        root.frame = view.bounds
+        root.translatesAutoresizingMaskIntoConstraints = false
         rootView = root
         interactionRouter = router
         view.addSubview(root)
+        // Size the hosted canvas, not the system-owned input view. A complete content
+        // constraint chain lets UIKit observe fitting-size changes and resize the remote host.
+        let height = root.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
+        height.priority = .init(999)
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            root.topAnchor.constraint(equalTo: view.topAnchor),
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            height
+        ])
+        heightConstraint = height
         router.onChange = { [weak self, weak router] in
             guard let self, let router, self.interactionRouter === router else { return }
             self.sessionError = router.lastError

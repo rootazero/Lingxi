@@ -161,7 +161,8 @@ struct KeyboardAccessibilityTests {
         let traits = keyboardTraits(width: width, height: width == 440 ? 348 : (width == 1032 ? 403 : 340), idiom: width == 440 ? .phone : .pad)
         let layout = KeyboardLayout.make(traits: traits, frame: session.frame!)
         root.render(layout: layout, frame: session.frame!, tokens: [])
-        let key = try #require((layout.rows.flatMap { $0 } + layout.bottomActions).first { $0.action == .switchToLatin })
+        let schemeAction: KeyboardKeyAction = width == 440 ? .space : .switchToLatin
+        let key = try #require((layout.rows.flatMap { $0 } + layout.bottomActions).first { $0.action == schemeAction })
         let point = CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)
         var anchors: [CGRect] = []
         let activationEvents = engine.events.count
@@ -216,7 +217,7 @@ struct KeyboardAccessibilityTests {
         let root = KeyboardRootView(router: router)
         let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: .init(language: .latin))
         root.render(layout: layout, frame: testFrame(0), tokens: [])
-        let globe = layout.bottomActions[0].hitFrame, key = layout.rows[0][0].hitFrame
+        let globe = try #require(layout.bottomActions.first { $0.action == .globe }).hitFrame, key = layout.rows[0][0].hitFrame
         let start = CGPoint(x: globe.x + 5, y: globe.y + 5)
         let letter = CGPoint(x: key.x + 5, y: key.y + 5)
         root.beginTouch(id: 1, at: start, forwardInputModeList: { phases.append("began") })
@@ -245,7 +246,7 @@ struct KeyboardAccessibilityTests {
         let root = KeyboardRootView(router: router)
         let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0), inputState: router.inputState)
         root.render(layout: layout, frame: testFrame(0), tokens: [])
-        let globe = layout.bottomActions[0].hitFrame, key = layout.rows[0][0].hitFrame
+        let globe = try #require(layout.bottomActions.first { $0.action == .globe }).hitFrame, key = layout.rows[0][0].hitFrame
         let start = CGPoint(x: globe.x + 5, y: globe.y + 5)
         let letter = CGPoint(x: key.x + 5, y: key.y + 5)
         root.beginTouch(id: 1, at: start, forwardInputModeList: { phases.append("began") })
@@ -338,7 +339,7 @@ struct KeyboardAccessibilityTests {
         let root = KeyboardRootView(router: router)
         let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0))
         root.render(layout: layout, frame: testFrame(0), tokens: [])
-        let rect = layout.bottomActions[0].hitFrame
+        let rect = try #require(layout.bottomActions.first { $0.action == .globe }).hitFrame
         let start = CGPoint(x: rect.x + 10, y: rect.y + 10)
         let moved = CGPoint(x: start.x, y: start.y - 80)
         var forwarded: [String] = []
@@ -449,7 +450,7 @@ struct KeyboardAccessibilityTests {
         #expect(root.subviews.count == 2)
         #expect(root.subviews.last !== material)
         #expect(root.subviews.last?.isUserInteractionEnabled == false)
-        let globe = layout.bottomActions[0].hitFrame
+        let globe = try #require((layout.rows.flatMap { $0 } + layout.bottomActions).first { $0.action == .globe }).hitFrame
         let point = CGPoint(x: globe.x + 5, y: globe.y + 5)
         root.beginTouch(id: 1, at: point, forwardInputModeList: { lists += 1 })
         root.endTouch(id: 1, at: point, forwardInputModeList: { lists += 1 })

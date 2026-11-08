@@ -16,7 +16,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         candidateTextWidths: [UInt32: Double] = [:], candidatesExpanded: Bool = false,
         inputState: KeyboardInputState = .init(), literalPolicy: KeyboardLiteralPolicySnapshot = .init(),
         textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false,
-        wideDiagnostic: Bool = false
+        wideDiagnostic: Bool = false, spaceLabel: String = "拼"
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
         let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds)
@@ -48,13 +48,12 @@ public struct KeyboardLayout: Equatable, Sendable {
                 showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic)
         } else { revealed = strip }
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
-            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode) } },
-            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode) },
+            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, spaceLabel: spaceLabel) } },
+            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, spaceLabel: spaceLabel) },
             candidateStrip: revealed)
     }
 
     private static func systemActions(mode: KeyboardLayoutMode, bounds: KeyboardRect) -> [KeyboardKeyLayout] {
-        // Added language surface is project calibration (§7.5), not a native measured key.
         if mode == .iPhonePortrait {
             return [systemKey(.globe, x: bounds.x + 14, y: bounds.y + 274, width: 44, id: "system-globe"),
                     systemKey(.switchToLatin, x: bounds.x + 72, y: bounds.y + 274, width: 56, id: "system-language")]

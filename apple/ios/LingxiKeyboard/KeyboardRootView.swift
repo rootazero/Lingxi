@@ -16,13 +16,15 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func languageKey(at point: CGPoint) -> KeyboardKeyLayout? {
-        keyboardLayout?.keys.first { $0.action == .switchToLatin && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
+        guard let layout = keyboardLayout else { return nil }
+        let schemeAction: KeyboardKeyAction = layout.mode == .iPhonePortrait ? .space : .switchToLatin
+        return layout.keys.first { $0.action == schemeAction && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
     }
 
     @discardableResult
     func showSchemeChoices(at point: CGPoint) -> Bool {
         guard let key = languageKey(at: point), router.acceptsText else { return false }
-        let ids = Set(contacts.filter { $0.value.key?.action == .switchToLatin }.keys)
+        let ids = Set(contacts.filter { $0.value.key?.action == key.action }.keys)
         cancelTouches(ids: ids)
         router.showSchemeChoices(in: key.visualFrame.cgRect)
         return true
@@ -114,11 +116,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func updateMaterial() {
         material.isHidden = UIAccessibility.isReduceTransparencyEnabled
-        // Project tint sampled from the tracked native surfaces; blur remains a platform effect,
-        // not something a hostless layer snapshot can establish as materially equivalent.
-        backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .systemBackground :
-            UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) :
-                UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 1) }
+        // Let the host's keyboard material show through. Reduce Transparency needs an opaque,
+        // system-provided fallback because the blur layer is intentionally hidden in that mode.
+        backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .systemBackground : .secondarySystemBackground
         setNeedsDisplay()
     }
 

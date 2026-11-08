@@ -40,6 +40,10 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     #expect(layout.rows.flatMap { $0 }.contains { $0.action == .input("m") })
     #expect(layout.rows.flatMap { $0 }.filter { $0.action == .returnAction(.return) }.count == 1)
     #expect(layout.bottomActions.map(\.action) == (idiom == .phone ? [.globe, .switchToLatin] : []))
+    if idiom == .phone {
+        #expect(layout.rows[3].map(\.action) == [.numbers, .space, .returnAction(.return)])
+        #expect(layout.rows[3].first { $0.action == .space }?.label == "拼")
+    }
     if mode == .iPadFullPortrait {
         let digits: [KeyboardKeyAction] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map { .literal($0, raw: true) }
         #expect(layout.rows[0].dropLast().map(\.action) == [.literal("·", raw: false)] + digits +
@@ -51,9 +55,10 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
 func glyphPresentation() throws {
     let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame())
     let keys = layout.rows.flatMap { $0 } + layout.bottomActions
-    #expect(keys.first { $0.action == .returnAction(.return) }?.symbolName == "arrow.turn.down.left")
+    #expect(keys.first { $0.action == .returnAction(.return) }?.symbolName == "return")
     #expect(keys.first { $0.action == .delete }?.symbolName == "delete.left")
     #expect(keys.first { $0.action == .globe }?.symbolName == "globe")
+    #expect(keys.first { $0.action == .space }?.label == "拼")
     #expect(keys.first { $0.action == .delete }?.accessibilityLabel == "删除")
     let traits = layoutTraits(idiom: .pad, width: 1032, height: 403,
         viewport: .init(width: 1032, height: 1376), safeArea: .init(bottom: 20))

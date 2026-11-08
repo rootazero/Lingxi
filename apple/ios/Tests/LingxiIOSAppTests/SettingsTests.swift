@@ -99,4 +99,75 @@ struct SettingsTests {
         #expect(controller.schemeControl.selectedSegmentIndex == 0)
         #expect(!model.diagnostic.contains("已保存"))
     }
+
+    @Test func cloudAPIKeyActionsAreExplicitAndMergeLatestConfiguration() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration(scheme: .quanpin))
+        let model = SettingsModel(store: store)
+        let controller = SettingsDetailViewController(category: .cloud, model: model)
+        controller.loadViewIfNeeded()
+
+        try store.save(IOSConfiguration(scheme: .xiaohe))
+        let apiKeyField = try #require(
+            controller.tableView(controller.tableView,
+                                 cellForRowAt: IndexPath(row: 0, section: 0)).accessoryView as? UITextField)
+        apiKeyField.text = "sk-test"
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 1))
+        #expect(model.configuration.scheme == .xiaohe)
+        #expect(model.configuration.cloudApiKey == "sk-test")
+
+        apiKeyField.text = ""
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 1))
+        #expect(model.configuration.cloudApiKey == "sk-test")
+
+        try store.save(IOSConfiguration(scheme: .xiaohe, cloudApiKey: "external-key"))
+        model.selectScheme(.quanpin)
+        #expect(model.configuration.scheme == .quanpin)
+        #expect(model.configuration.cloudApiKey == "external-key")
+
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 1))
+        #expect(model.configuration.cloudApiKey == nil)
+        let json = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: directory.appendingPathComponent("config.json"))) as? [String: Any])
+        #expect(json["cloudApiKey"] == nil)
+        #expect(json["scheme"] as? String == "quanpin")
+    }
+
+    @Test func categoryMenuMatchesMacOSOrderAndLabels() {
+        #expect(SettingsCategory.allCases.map(\.rawValue) == [
+            "general", "candidateWindow", "chineseInput", "fuzzy", "cloud",
+            "voice", "dictionary", "statistics", "advanced", "about"
+        ])
+        #expect(SettingsCategory.allCases.map(\.title) == [
+            "通用", "候选窗口", "中文输入", "模糊音", "云服务",
+            "语音输入", "词库", "统计", "高级", "关于"
+        ])
+    }
+
+    @Test func iPhoneUsesHierarchicalNavigation() throws {
+        let root = SettingsNavigationFactory.makeRoot(
+            model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil)), idiom: .phone)
+        let navigation = try #require(root as? UINavigationController)
+        #expect(navigation.navigationBar.prefersLargeTitles)
+        #expect(navigation.viewControllers.first is SettingsCategoryListViewController)
+    }
+
+    @Test func iPadUsesTwoColumnNavigationAndUpdatesDetailSelection() throws {
+        let root = SettingsNavigationFactory.makeRoot(
+            model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil)), idiom: .pad)
+        let split = try #require(root as? UISplitViewController)
+        let primary = try #require(split.viewController(for: .primary) as? UINavigationController)
+        let categories = try #require(primary.viewControllers.first as? SettingsCategoryListViewController)
+        #expect(primary.navigationBar.prefersLargeTitles)
+        #expect(split.viewController(for: .secondary) is UINavigationController)
+
+        categories.loadViewIfNeeded()
+        categories.tableView(categories.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
+        let secondary = try #require(split.viewController(for: .secondary) as? UINavigationController)
+        #expect((secondary.topViewController as? SettingsDetailViewController)?.category == .chineseInput)
+    }
 }

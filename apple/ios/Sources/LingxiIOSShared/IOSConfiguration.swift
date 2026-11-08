@@ -17,6 +17,10 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         Self(scheme: scheme, cloudApiKey: cloudApiKey)
     }
 
+    public func withCloudApiKey(_ cloudApiKey: String?) -> Self {
+        Self(scheme: scheme, cloudApiKey: cloudApiKey)
+    }
+
     private enum CodingKeys: String, CodingKey { case schemaVersion, scheme, cloudApiKey }
 
     public init(from decoder: any Decoder) throws {

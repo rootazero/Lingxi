@@ -131,7 +131,9 @@ class LingxiKeyboardViewController: UIInputViewController {
         effectiveConfiguration = effectiveConfiguration.withScheme(scheme)
         do {
             guard let effectiveStore else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
-            try effectiveStore.save(effectiveConfiguration)
+            let nextConfiguration = try effectiveStore.load().withScheme(scheme)
+            try effectiveStore.save(nextConfiguration)
+            effectiveConfiguration = nextConfiguration
             processScheme = nil
             configurationSaveDiagnostic = nil
         } catch {

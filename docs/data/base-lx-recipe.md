@@ -101,6 +101,29 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
    另外，类别层**不能拿词表范围过窄的表去切词**：
    `segment` 的规则是「单字不在词表里的字是边界、二元不跨越它」，类别词表覆盖不了日常语料的
    大部分汉字，单独切会让整段语料变成 `Break`、计数≈ 0。
+
+### 冻结成员后重算的实验配方
+
+`make retained-base` 是独立的离线实验目标，不改变 `make base` 的默认语义，也不覆盖
+`data/out/base.lx`。它解决一个具体的数据一致性问题：如果先用完整词表切词计数、随后在
+`pack` 阶段裁掉词条，已被裁掉的长词会吞掉本应留给短词组合的文本证据。实验配方固定为：
+
+1. 用原 `vocab-base.tsv` 和原 wiki + LCCC 计数，按选择参数运行 `pack --retained-vocab-out`；
+2. 从这次选择得到的五列词表导出冻结成员（文本、规范读音、weight、prior、flags 原样保留）；
+3. 只用冻结词表重新计数，再以 `--max-entries 0 --ambiguous-min-count 0 --min-category-count 0`
+   打包。最终语言模型仍使用原 `kappa=100`、`lambda=0.8`、`min_bigram=3`、
+   `max_successors=$(BASE_SUCCESSORS)`，不再进行第二次成员筛选。
+
+所有中间产物放在 `data/generated/retained/base/`，最终实验产物是
+`data/out/base-retained.lx` 与 `data/generated/report-base-retained.md`。正式运行时必须显式传入
+由 `/tmp/lingxi-cargo-guard.sh` 构建的 `LXB=/absolute/path/to/lx-build`，禁止让 Make 在测试进程
+内嵌套未加锁的 `cargo run`。该目标只读已有、已许可的 corpus/vocab；缺少输入、许可证清单、磁盘
+或 guard 时必须报告 BLOCKED，不能下载新来源、手改 counts 或覆盖正式产物。
+
+`lx-build pack` 报告的语言模型统计分成 `<s>` 起始文本对与普通文本对两组；文本行数、读音
+展开后的 pair 数、未知文本映射、`min_bigram` 过滤和 `max_successors` 裁剪分别记账，不能把
+不同单位相加。正式替换 `base.lx` 仍需单独审批，并须同时验证 base + domain 的组合与输入文件哈希。
+
 6. `make seed base category keys` —— 打包与留出集按键
 7. `make check` —— 体积门禁与冒烟查询。`check` 的依赖链里已经挂了 `check-policy`（注册表 `core/dictionaries.toml` ↔ `core/Makefile` ↔ `core/tools/corpus/sources.toml` ↔ `core/assets/licenses/` 的 10 项一致性校验，判定口径见 `docs/governance/dictionary-management.md` §6），所以 `make check` 顺带做策略校验；校验不碰语料、不下载数据，也可以单独跑 `make check-policy`。
 

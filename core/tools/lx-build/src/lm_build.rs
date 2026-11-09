@@ -15,6 +15,15 @@ pub struct LmParams {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LmStageStats {
+    pub input_text_pairs: u64,
+    pub unknown_text_pairs: u64,
+    pub pruned_reading_pairs_min: u64,
+    pub pruned_reading_pairs_cap: u64,
+    pub kept_reading_pairs: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LmStats {
     pub text_pairs: u64,
     pub split_pairs: u64,
@@ -24,6 +33,8 @@ pub struct LmStats {
     pub rows_with_successors: usize,
     pub start_pairs: usize,
     pub unknown_text: u64,
+    pub start: LmStageStats,
+    pub ordinary: LmStageStats,
 }
 
 pub type SlotMap = HashMap<String, Vec<(WordId, f32)>>;
@@ -56,34 +67,67 @@ pub fn build_lm(
     let mut start: Vec<(u32, f64)> = Vec::new();
     for_each_bigram(path, |prev, next, count| {
         stats.text_pairs += 1;
+        if prev == START {
+            stats.start.input_text_pairs += 1;
+        } else {
+            stats.ordinary.input_text_pairs += 1;
+        }
         let Some(nexts) = slots.get(next) else {
             stats.unknown_text += 1;
+            if prev == START {
+                stats.start.unknown_text_pairs += 1;
+            } else {
+                stats.ordinary.unknown_text_pairs += 1;
+            }
             return Ok(());
         };
         if prev == START {
-            split_into(&mut start, 1.0, nexts, count, params.min_bigram, &mut stats);
+            let (split, pruned) = split_into(
+                &mut start,
+                1.0,
+                nexts,
+                count,
+                params.min_bigram,
+                &mut stats.start,
+            );
+            stats.split_pairs += split;
+            stats.pruned_min += pruned;
             return Ok(());
         }
         let Some(prevs) = slots.get(prev) else {
             stats.unknown_text += 1;
+            stats.ordinary.unknown_text_pairs += 1;
             return Ok(());
         };
         for &(prev_id, prev_prior) in prevs {
             if let Some(row) = rows.get_mut(prev_id as usize) {
-                split_into(row, prev_prior, nexts, count, params.min_bigram, &mut stats);
+                let (split, pruned) = split_into(
+                    row,
+                    prev_prior,
+                    nexts,
+                    count,
+                    params.min_bigram,
+                    &mut stats.ordinary,
+                );
+                stats.split_pairs += split;
+                stats.pruned_min += pruned;
             }
         }
         Ok(())
     })?;
     let mut encoded = Vec::with_capacity(rows.len());
     for row in rows {
-        let done = finish_row(row, unigram_logp, params, &mut stats);
+        let done = finish_row(row, unigram_logp, params, &mut stats.ordinary);
         stats.rows_with_successors += usize::from(!done.is_empty());
         stats.kept_pairs += done.len() as u64;
+        stats.ordinary.kept_reading_pairs += done.len() as u64;
         encoded.push(done);
     }
-    let start = finish_row(start, unigram_logp, params, &mut stats);
+    let start = finish_row(start, unigram_logp, params, &mut stats.start);
     stats.start_pairs = start.len();
+    stats.start.kept_reading_pairs = start.len() as u64;
+    stats.pruned_cap =
+        stats.start.pruned_reading_pairs_cap + stats.ordinary.pruned_reading_pairs_cap;
     Ok((LmTables::from_rows(encoded, start)?, stats))
 }
 
@@ -94,17 +138,21 @@ fn split_into(
     nexts: &[(WordId, f32)],
     count: u32,
     min: u32,
-    stats: &mut LmStats,
-) {
+    stage: &mut LmStageStats,
+) -> (u64, u64) {
+    let mut split = 0;
+    let mut pruned = 0;
     for &(next_id, next_prior) in nexts {
-        stats.split_pairs += 1;
+        split += 1;
         let c = f64::from(count) * f64::from(prev_prior) * f64::from(next_prior);
         if c < f64::from(min) {
-            stats.pruned_min += 1;
+            pruned += 1;
+            stage.pruned_reading_pairs_min += 1;
             continue;
         }
         row.push((next_id, c));
     }
+    (split, pruned)
 }
 
 /// 按次数降序截到上限，再插值：`P = λ·c/Σc + (1−λ)·P(w)`。`Σc` 按剪枝前（过了
@@ -113,7 +161,7 @@ fn finish_row(
     mut row: Vec<(u32, f64)>,
     unigram_logp: &[f32],
     params: &LmParams,
-    stats: &mut LmStats,
+    stage: &mut LmStageStats,
 ) -> Vec<(u32, f32)> {
     if row.is_empty() {
         return Vec::new();
@@ -122,7 +170,7 @@ fn finish_row(
     // 次数降序；同次数按 id 升序，保证跟 HashMap 迭代顺序无关的确定性截断。
     row.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     if row.len() > params.max_successors {
-        stats.pruned_cap += (row.len() - params.max_successors) as u64;
+        stage.pruned_reading_pairs_cap += (row.len() - params.max_successors) as u64;
         row.truncate(params.max_successors);
     }
     let lambda = f64::from(params.lambda);
@@ -241,6 +289,16 @@ mod tests {
         assert_eq!(stats.pruned_min, 1);
         assert_eq!(stats.kept_pairs, 3);
         assert_eq!(stats.start_pairs, 1);
+        assert_eq!(stats.start.input_text_pairs, 1);
+        assert_eq!(stats.start.unknown_text_pairs, 0);
+        assert_eq!(stats.start.pruned_reading_pairs_min, 0);
+        assert_eq!(stats.start.pruned_reading_pairs_cap, 0);
+        assert_eq!(stats.start.kept_reading_pairs, 1);
+        assert_eq!(stats.ordinary.input_text_pairs, 3);
+        assert_eq!(stats.ordinary.unknown_text_pairs, 1);
+        assert_eq!(stats.ordinary.pruned_reading_pairs_min, 1);
+        assert_eq!(stats.ordinary.pruned_reading_pairs_cap, 0);
+        assert_eq!(stats.ordinary.kept_reading_pairs, 3);
         let model = LanguageModel::from_tables(tables);
         let nihao = dict.entries().find(|e| e.text == "你好").unwrap().id;
         let de = dict

@@ -1,0 +1,8 @@
+[
+  {"id":"already-input","family":"aspect-input","main_verb":"输入","canonical_reading":"yi shu ru","quanpin":"yishuru","xiaohe":"yiuuru","accepted_texts":["已输入"]},
+  {"id":"not-input","family":"negation-input","main_verb":"输入","canonical_reading":"wei shu ru","quanpin":"weishuru","xiaohe":"wwuuru","accepted_texts":["未输入"]},
+  {"id":"already-corrected","family":"aspect-correct","main_verb":"修正","canonical_reading":"yi xiu zheng","quanpin":"yixiuzheng","xiaohe":"yixqvg","accepted_texts":["已修正"]},
+  {"id":"not-corrected","family":"negation-correct","main_verb":"修正","canonical_reading":"wei xiu zheng","quanpin":"weixiuzheng","xiaohe":"wwxqvg","accepted_texts":["未修正"]},
+  {"id":"already-present","family":"aspect-present","main_verb":"存在","canonical_reading":"yi cun zai","quanpin":"yicunzai","xiaohe":"yicyzd","accepted_texts":["已存在"]},
+  {"id":"currently-overtime","family":"progress-overtime","main_verb":"加班","canonical_reading":"zheng jia ban","quanpin":"zhengjiaban","xiaohe":"vgjxbj","accepted_texts":["正加班"]}
+]

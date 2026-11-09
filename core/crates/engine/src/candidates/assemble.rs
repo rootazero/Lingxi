@@ -619,10 +619,11 @@ mod tests {
         let base = Base::from_dictionary(sample_dictionary());
         let list = list(&base, "xiaohe", b"hcde");
         let texts: Vec<&str> = list.iter().map(|c| text(&base, c)).collect();
-        // 三条整句（好的 退化为 Static、好得、好+地）在前，前缀词里重复的 好的/好得 被去掉
+        // 三条整句（好的 退化为 Static、好得、号+的）在前，前缀词里重复的 好的/好得 被去掉。
+        // 有界多历史会保留同末词的另一条合法组合路径，仍由统一排序决定顺序。
         assert_eq!(
             texts,
-            vec!["好的", "好得", "好地", "好", "号", "豪", "浩", "耗"]
+            vec!["好的", "好得", "号的", "好", "号", "豪", "浩", "耗"]
         );
         assert!(matches!(list[0].text, TextRef::Static { .. }));
         assert_eq!(list[0].kind, CandidateKind::Word);

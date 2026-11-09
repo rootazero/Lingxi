@@ -72,6 +72,9 @@ DOMAIN_DESC         ?= 从大而全词库中筛出的 4 字及以上长词条（
 # 领域层体积门禁 40 MiB：全量实测 38,328,352 B（约 36.6 MiB），取 40 MiB 留约 9% 余量。
 # 与 base.lx 的门禁同构：防失控上限，不是层级标识。
 DOMAIN_SIZE_LIMIT   ?= 41943040
+RETAINED_BASE_LAMBDA ?= 0.8
+RETAINED_BASE_KAPPA ?= 100
+RETAINED_BASE_MIN_BIGRAM ?= 3
 BASIC_DISPLAY       ?= 基础词库
 BASIC_DESC          ?= 高频基础词，随安装包分发；其它词库都在它之上扩充
 BASE_DISPLAY        ?= 大而全词库
@@ -109,7 +112,7 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack emoji-pack emoji-download vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack emoji-pack emoji-download vocab counts seed category domain base base-wx retained-base keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
 all: seed base category domain english-pack emoji-pack keys check
@@ -312,6 +315,25 @@ base: dirs counts
 	  --max-successors $(BASE_SUCCESSORS) \
 	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
 	$(call append_licenses,$(OUT)/NOTICE-$(BASE_NAME).txt,$(NOTICE_SRCS_BASE))
+
+# 冻结词表后的实验性 base 配方：先按旧词表选择并导出，再只对冻结成员重算计数，
+# 最终 pack 关闭成员筛选。它不改变 `base` 的默认语义，也不覆盖正式 base.lx。
+# 所有路径均可由 DATA 覆盖；调用方应传入已经由 guard 构建的绝对 LXB。
+retained-base: dirs
+	@mkdir -p $(GEN)/retained/base $(OUT)
+	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/retained/base/selection-counts --min-bigram $(RETAINED_BASE_MIN_BIGRAM)
+	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/retained/base/selection-counts --out $(GEN)/retained/base/selection.lx \
+	  --name comprehensive-selection --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0" \
+	  --lambda $(RETAINED_BASE_LAMBDA) --kappa $(RETAINED_BASE_KAPPA) --min-bigram $(RETAINED_BASE_MIN_BIGRAM) \
+	  --max-successors $(BASE_SUCCESSORS) --retained-vocab-out $(GEN)/retained/base/vocab.tsv \
+	  --report $(GEN)/retained/base/report-selection.md --ambiguous-min-count 150 --min-category-count 0 $(PACK_FLAGS)
+	$(LXB) count --vocab $(GEN)/retained/base/vocab.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/retained/base/counts --min-bigram $(RETAINED_BASE_MIN_BIGRAM)
+	$(LXB) pack --vocab $(GEN)/retained/base/vocab.tsv --counts $(GEN)/retained/base/counts --out $(OUT)/base-retained.lx \
+	  --name comprehensive-retained --display-name "$(BASE_DISPLAY)（冻结成员）" --description "$(BASE_DESC)；成员先冻结后重算语言模型" \
+	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0" \
+	  --lambda $(RETAINED_BASE_LAMBDA) --kappa $(RETAINED_BASE_KAPPA) --min-bigram $(RETAINED_BASE_MIN_BIGRAM) \
+	  --max-successors $(BASE_SUCCESSORS) --max-entries 0 --ambiguous-min-count 0 --min-category-count 0 \
+	  --report $(GEN)/report-base-retained.md --probe 我 --probe 你 --probe 好 --probe 的
 
 # 万象变体：大而全词库的全宽松许可版本（comprehensive-wanxiang → base-wx.lx）。
 # 词表与 base.lx **完全相同**（万象清洗后三本词表 + 基础词库 + THUOCL 类别词），

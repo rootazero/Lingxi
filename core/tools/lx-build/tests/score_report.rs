@@ -67,6 +67,8 @@ fn pruned_total_adds_up_the_tiers() {
         "- pruned total (every entry dropped from the dictionary): 3",
         "- of which basic tier (reservation overflow): 1",
         "- of which category tier (reservation overflow): 2",
+        "- start input text pairs: 0",
+        "- ordinary reading pairs kept: 0",
     ] {
         assert!(report.contains(expected), "缺 `{expected}`\n{report}");
     }

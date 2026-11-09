@@ -249,6 +249,30 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv
 | `check` | `data/out/*.lx` | 体积门禁 + 4 条冒烟查询 | 见 §4.3 |
 | `check-nesting-wx` / `check-wx` | `data/out/{seed,category,base-wx}.lx` | 万象变体的嵌套断言 + 体积门禁 + 3 条冒烟查询 | **不挂进默认 `check`**（变体旁路），见 §4.3 |
 
+### 4.1.1 冻结成员重算实验（`retained-base`）
+
+`retained-base` 是一个独立的离线实验目标，不属于默认 `base` 发布链，也不得覆盖
+`data/out/base.lx`。它用于验证“先按完整词表统计、再裁剪词表”是否让组合词的语言模型证据
+在成员裁剪时丢失：先从完整 `vocab-base.tsv` 选择成员并导出冻结五列词表，再只用这批成员
+重新切词、计数和打包。该实验不能写成已输入、未输入等特例词规则，也不能把实验结果解释为
+完整语义语言模型的准确率证明。
+
+实验门禁如下：
+
+- 输入必须是注册表中已通过许可准入的同一词表、语料和来源版本；不下载新来源、不手改
+  `counts`，缺少输入或许可证证据时报告 `BLOCKED`。
+- 选择阶段的 `--retained-vocab-out` 必须保留原始文本、规范读音、weight、prior、flags，
+  并以文本 + 读音的集合核对最终 `.lx` 槽位；不允许用量化后的 `.lx` 反推词表。
+- 重算阶段必须使用冻结成员；最终 `pack` 关闭成员筛选（`max_entries=0`、
+  `ambiguous_min_count=0`、`min_category_count=0`），但保留原 `kappa`、`lambda`、
+  `min_bigram`、`max_successors`，因此不能把“成员改变”和“LM 参数改变”混为一谈。
+- 起始文本对（`<s>`）与普通文本对、文本级 pair 与读音展开 pair、未知映射、最小次数
+  过滤和后继上限裁剪必须分组报告；它们是不同单位，不能相加伪造单一保留率。
+- 产物只写入 `data/generated/retained/base/` 与实验输出路径。正式替换 `base.lx` 需要
+  单独评审，并再次核对 base + domain 的输入哈希、嵌套关系、许可和体积门禁。
+- 构建必须显式传入受 guard 保护的 `LXB` 二进制；不得在测试进程内嵌套未加锁的默认
+  `cargo run`。磁盘空间、内存或 guard 不满足时停止，不绕过门禁。
+
 ### 4.2 每一步的输入输出与失败
 
 上表即口径。补充两条：

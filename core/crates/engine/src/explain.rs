@@ -186,8 +186,8 @@ mod tests {
 
     #[test]
     fn chosen_is_the_first_candidate_not_the_top_score() {
-        // 简拼惩罚置 0：「大道安的」分最高但含简拼，候选首位是全精确的「大胆得」；
-        // explain 的中选必须与候选首位（空格上屏的那条）一致，最高分那条进落选
+        // 简拼惩罚置 0：「大道安的」分最高但含简拼，候选首位是全精确的「大胆的」；
+        // explain 的中选必须与候选首位（空格上屏的那条）一致，最高分那条进落选。
         let config = EngineConfig {
             abbrev_penalty: 0.0,
             ..EngineConfig::new(InputScheme::QuanPin)
@@ -201,7 +201,7 @@ mod tests {
         let explain = engine.explain();
         let chosen: String = explain.chosen.iter().map(|a| a.text.as_str()).collect();
         assert_eq!(chosen, first);
-        assert_eq!(chosen, "大胆得");
+        assert_eq!(chosen, "大胆的");
         assert!(
             explain.losers.iter().any(|(t, _)| t == "大道安的"),
             "{:?}",

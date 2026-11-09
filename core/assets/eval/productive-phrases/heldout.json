@@ -1,0 +1,22 @@
+[
+{"id":"heldout-01","family":"aspect-upload","main_verb":"上传","canonical_reading":"yi shang chuan","quanpin":"yishangchuan","xiaohe":"yiuhir","accepted_texts":["已上传"]},
+{"id":"heldout-02","family":"aspect-download","main_verb":"下载","canonical_reading":"yi xia zai","quanpin":"yixiazai","xiaohe":"yixxzd","accepted_texts":["已下载"]},
+{"id":"heldout-03","family":"aspect-install","main_verb":"安装","canonical_reading":"yi an zhuang","quanpin":"yianzhuang","xiaohe":"yianvl","accepted_texts":["已安装"]},
+{"id":"heldout-04","family":"aspect-approve","main_verb":"批准","canonical_reading":"yi pi zhun","quanpin":"yipizhun","xiaohe":"yipivy","accepted_texts":["已批准"]},
+{"id":"heldout-05","family":"aspect-receive","main_verb":"收到","canonical_reading":"yi shou dao","quanpin":"yishoudao","xiaohe":"yiuzdc","accepted_texts":["已收到"]},
+{"id":"heldout-06","family":"aspect-complete","main_verb":"实现","canonical_reading":"yi shi xian","quanpin":"yishixian","xiaohe":"yiuixm","accepted_texts":["已实现"]},
+{"id":"heldout-07","family":"aspect-join","main_verb":"加入","canonical_reading":"yi jia ru","quanpin":"yijiaru","xiaohe":"yijxru","accepted_texts":["已加入"]},
+{"id":"heldout-08","family":"aspect-return","main_verb":"返回","canonical_reading":"yi fan hui","quanpin":"yifanhui","xiaohe":"yifjhv","accepted_texts":["已返回"]},
+{"id":"heldout-09","family":"negation-upload","main_verb":"上传","canonical_reading":"wei shang chuan","quanpin":"weishangchuan","xiaohe":"wwuhir","accepted_texts":["未上传"]},
+{"id":"heldout-10","family":"negation-download","main_verb":"下载","canonical_reading":"wei xia zai","quanpin":"weixiazai","xiaohe":"wwxxzd","accepted_texts":["未下载"]},
+{"id":"heldout-11","family":"negation-install","main_verb":"安装","canonical_reading":"wei an zhuang","quanpin":"weianzhuang","xiaohe":"wwanvl","accepted_texts":["未安装"]},
+{"id":"heldout-12","family":"negation-approve","main_verb":"批准","canonical_reading":"wei pi zhun","quanpin":"weipizhun","xiaohe":"wwpivy","accepted_texts":["未批准"]},
+{"id":"heldout-13","family":"negation-receive","main_verb":"收到","canonical_reading":"wei shou dao","quanpin":"weishoudao","xiaohe":"wwuzdc","accepted_texts":["未收到"]},
+{"id":"heldout-14","family":"progress-review","main_verb":"审核","canonical_reading":"zheng shen he","quanpin":"zhengshenhe","xiaohe":"vgufhe","accepted_texts":["正审核"]},
+{"id":"heldout-15","family":"progress-respond","main_verb":"回复","canonical_reading":"zheng hui fu","quanpin":"zhenghuifu","xiaohe":"vghvfu","accepted_texts":["正回复"]},
+{"id":"heldout-16","family":"progress-test","main_verb":"测试","canonical_reading":"zheng ce shi","quanpin":"zhengceshi","xiaohe":"vgceui","accepted_texts":["正测试"]},
+{"id":"heldout-17","family":"progress-organize","main_verb":"整理","canonical_reading":"zheng zheng li","quanpin":"zhengzhengli","xiaohe":"vgvgli","accepted_texts":["正整理"]},
+{"id":"heldout-18","family":"progress-discuss","main_verb":"讨论","canonical_reading":"zheng tao lun","quanpin":"zhengtaolun","xiaohe":"vgtcly","accepted_texts":["正讨论"]},
+{"id":"heldout-19","family":"state-verify","main_verb":"验证","canonical_reading":"yi yan zheng","quanpin":"yiyanzheng","xiaohe":"yiyjvg","accepted_texts":["已验证"]},
+{"id":"heldout-20","family":"state-retry","main_verb":"重试","canonical_reading":"wei chong shi","quanpin":"weichongshi","xiaohe":"wwisui","accepted_texts":["未重试"]}
+]

@@ -1,0 +1,22 @@
+[
+{"id":"dev-01","family":"aspect-read","main_verb":"阅读","canonical_reading":"yi yue du","quanpin":"yiyuedu","xiaohe":"yiytdu","accepted_texts":["已阅读"]},
+{"id":"dev-02","family":"aspect-open","main_verb":"打开","canonical_reading":"yi da kai","quanpin":"yidakai","xiaohe":"yidakd","accepted_texts":["已打开"]},
+{"id":"dev-03","family":"aspect-close","main_verb":"关闭","canonical_reading":"yi guan bi","quanpin":"yiguanbi","xiaohe":"yigrbi","accepted_texts":["已关闭"]},
+{"id":"dev-04","family":"aspect-save","main_verb":"保存","canonical_reading":"yi bao cun","quanpin":"yibaocun","xiaohe":"yibccy","accepted_texts":["已保存"]},
+{"id":"dev-05","family":"aspect-send","main_verb":"发送","canonical_reading":"yi fa song","quanpin":"yifasong","xiaohe":"yifass","accepted_texts":["已发送"]},
+{"id":"dev-06","family":"aspect-delete","main_verb":"删除","canonical_reading":"yi shan chu","quanpin":"yishanchu","xiaohe":"yiujiu","accepted_texts":["已删除"]},
+{"id":"dev-07","family":"aspect-finish","main_verb":"完成","canonical_reading":"yi wan cheng","quanpin":"yiwancheng","xiaohe":"yiwjig","accepted_texts":["已完成"]},
+{"id":"dev-08","family":"aspect-start","main_verb":"开始","canonical_reading":"yi kai shi","quanpin":"yikaishi","xiaohe":"yikdui","accepted_texts":["已开始"]},
+{"id":"dev-09","family":"negation-read","main_verb":"阅读","canonical_reading":"wei yue du","quanpin":"weiyuedu","xiaohe":"wwytdu","accepted_texts":["未阅读"]},
+{"id":"dev-10","family":"negation-open","main_verb":"打开","canonical_reading":"wei da kai","quanpin":"weidakai","xiaohe":"wwdakd","accepted_texts":["未打开"]},
+{"id":"dev-11","family":"negation-close","main_verb":"关闭","canonical_reading":"wei guan bi","quanpin":"weiguanbi","xiaohe":"wwgrbi","accepted_texts":["未关闭"]},
+{"id":"dev-12","family":"negation-save","main_verb":"保存","canonical_reading":"wei bao cun","quanpin":"weibaocun","xiaohe":"wwbccy","accepted_texts":["未保存"]},
+{"id":"dev-13","family":"negation-send","main_verb":"发送","canonical_reading":"wei fa song","quanpin":"weifasong","xiaohe":"wwfass","accepted_texts":["未发送"]},
+{"id":"dev-14","family":"progress-wait","main_verb":"等待","canonical_reading":"zheng deng dai","quanpin":"zhengdengdai","xiaohe":"vgdgdd","accepted_texts":["正等待"]},
+{"id":"dev-15","family":"progress-think","main_verb":"思考","canonical_reading":"zheng si kao","quanpin":"zhengsikao","xiaohe":"vgsikc","accepted_texts":["正思考"]},
+{"id":"dev-16","family":"progress-write","main_verb":"写作","canonical_reading":"zheng xie zuo","quanpin":"zhengxiezuo","xiaohe":"vgxpzo","accepted_texts":["正写作"]},
+{"id":"dev-17","family":"progress-prepare","main_verb":"准备","canonical_reading":"zheng zhun bei","quanpin":"zhengzhunbei","xiaohe":"vgvybw","accepted_texts":["正准备"]},
+{"id":"dev-18","family":"progress-search","main_verb":"搜索","canonical_reading":"zheng sou suo","quanpin":"zhengsousuo","xiaohe":"vgszso","accepted_texts":["正搜索"]},
+{"id":"dev-19","family":"state-connect","main_verb":"连接","canonical_reading":"yi lian jie","quanpin":"yilianjie","xiaohe":"yilmjp","accepted_texts":["已连接"]},
+{"id":"dev-20","family":"state-update","main_verb":"更新","canonical_reading":"wei geng xin","quanpin":"weigengxin","xiaohe":"wwggxb","accepted_texts":["未更新"]}
+]

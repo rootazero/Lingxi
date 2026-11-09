@@ -1,0 +1,30 @@
+{
+  "schema": "general-expression-evaluation-v1",
+  "dataset_id": "productive-short-2026-11-08",
+  "source_head": "c97073fab3fad2fe3e60239accb8441ba5bc3b37",
+  "files": {
+    "dev.json": "c7aa370f282f850da975020cea790efda623d15284163798c077a8ff5acf438d",
+    "heldout.json": "7da9ac8deeb51ecabf82e381adcef2d776deb40ad4f5d8eb16ae6ff229eb0174",
+    "negative.json": "4959773e645ec61d6ce7b23d83804543a6cf2277799a75298891c3a574635173"
+  },
+  "categories": ["productive_short_phrase"],
+  "minimum_per_category": 20,
+  "minimum_heldout": 20,
+  "minimum_negative": 20,
+  "stages": ["proposal", "decoded", "proved", "published", "learned", "reloaded"],
+  "result_record_fields": ["case_id", "repetition", "provider", "model", "prompt_hash", "stage", "candidate_texts", "visible_candidate_texts", "reject_reason", "elapsed_us"],
+  "expected_runs": {
+    "case_ids": [
+      "short-dev-01", "short-dev-02", "short-dev-03", "short-dev-04", "short-dev-05", "short-dev-06", "short-dev-07", "short-dev-08", "short-dev-09", "short-dev-10", "short-dev-11", "short-dev-12", "short-dev-13", "short-dev-14", "short-dev-15", "short-dev-16", "short-dev-17", "short-dev-18", "short-dev-19", "short-dev-20",
+      "short-heldout-01", "short-heldout-02", "short-heldout-03", "short-heldout-04", "short-heldout-05", "short-heldout-06", "short-heldout-07", "short-heldout-08", "short-heldout-09", "short-heldout-10", "short-heldout-11", "short-heldout-12", "short-heldout-13", "short-heldout-14", "short-heldout-15", "short-heldout-16", "short-heldout-17", "short-heldout-18", "short-heldout-19", "short-heldout-20",
+      "short-negative-01", "short-negative-02", "short-negative-03", "short-negative-04", "short-negative-05", "short-negative-06", "short-negative-07", "short-negative-08", "short-negative-09", "short-negative-10", "short-negative-11", "short-negative-12", "short-negative-13", "short-negative-14", "short-negative-15", "short-negative-16", "short-negative-17", "short-negative-18", "short-negative-19", "short-negative-20"
+    ],
+    "stages": ["proposal", "decoded", "proved", "published", "learned", "reloaded"],
+    "repetitions": [1, 2, 3]
+  },
+  "generalization": {
+    "reported_probe_ids_excluded_from_denominators": true,
+    "independent_families_and_verbs": true,
+    "natural_short_phrases_are_not_forced_completions": true
+  }
+}

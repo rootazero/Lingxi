@@ -1,10 +1,10 @@
-//! 一个节点上的束。可延伸路径 `paths` 与末尾半音节路径 `tail` 分开保留，各自按末词合并
-//! （Viterbi merge：bigram 下未来只看末词）后取前 `width`；输出时两束合并。
-use std::collections::HashSet;
-
+//! 一个节点上的束。可延伸路径 `paths` 与末尾半音节路径 `tail` 分开保留；每个状态先保留
+//! 一个最佳代表，再按内部的有界上限保留可观察输出不同的历史，最后取前 `width`；输出时两束合并。
 use dict::WordId;
 
 use crate::lattice::arcs::Arc;
+use crate::lattice::history::same_output;
+use crate::lexicon::Lexicon;
 use crate::scorer::Context;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,13 +48,20 @@ impl Node {
         }
     }
 
-    pub fn from_candidates(candidates: Vec<PartialPath>, width: usize) -> Node {
+    pub(super) fn from_candidates(
+        candidates: Vec<PartialPath>,
+        width: usize,
+        per_state_limit: usize,
+        nodes: &[Node],
+        lexicon: &Lexicon<'_>,
+        keys: &[u8],
+    ) -> Node {
         let (tail, paths): (Vec<PartialPath>, Vec<PartialPath>) = candidates
             .into_iter()
             .partition(|p| p.arc.as_ref().is_some_and(|a| a.tail));
         Node {
-            paths: prune(paths, width),
-            tail: prune(tail, width),
+            paths: prune(paths, width, per_state_limit, nodes, lexicon, keys),
+            tail: prune(tail, width, per_state_limit, nodes, lexicon, keys),
         }
     }
 
@@ -76,19 +83,73 @@ fn order(a: &PartialPath, b: &PartialPath) -> std::cmp::Ordering {
         .then(a.back.cmp(&b.back))
 }
 
-/// 按 `order` 排好，同末词只留第一条，截到 `width`。
-fn prune(mut paths: Vec<PartialPath>, width: usize) -> Vec<PartialPath> {
+/// 按 `order` 排好，按状态保留有界的不同输出历史，截到 `width`。
+fn prune(
+    mut paths: Vec<PartialPath>,
+    width: usize,
+    per_state_limit: usize,
+    nodes: &[Node],
+    lexicon: &Lexicon<'_>,
+    keys: &[u8],
+) -> Vec<PartialPath> {
     paths.sort_by(order);
-    let mut seen: HashSet<Option<WordId>> = HashSet::new();
-    paths.retain(|p| seen.insert(p.last_word()));
-    paths.truncate(width);
-    paths
+    let mut kept = Vec::with_capacity(width);
+
+    // Preserve the old Viterbi representative for every state before spending the
+    // remaining beam slots on alternate histories. This keeps distinct terminal words
+    // visible when one state has several plausible segmentations.
+    for path in &paths {
+        if kept.len() >= width {
+            break;
+        }
+        let same_state =
+            |other: &PartialPath| other.last_word() == path.last_word() && other.ctx == path.ctx;
+        if kept.iter().any(same_state) {
+            continue;
+        }
+        kept.push(path.clone());
+    }
+
+    for path in paths {
+        if kept.len() >= width {
+            break;
+        }
+        let same_state =
+            |other: &PartialPath| other.last_word() == path.last_word() && other.ctx == path.ctx;
+        let state_count = kept.iter().filter(|other| same_state(other)).count();
+        if state_count >= per_state_limit {
+            continue;
+        }
+        // Placeholder paths are the raw fallback for an unreadable prefix. Keep their
+        // existing single representative so bounded n-best does not turn a partial
+        // preedit into a different raw segmentation.
+        if path.last_word().is_none() && state_count > 0 {
+            continue;
+        }
+        if kept
+            .iter()
+            .any(|other| same_state(other) && same_output(&path, other, nodes, lexicon, keys))
+        {
+            continue;
+        }
+        kept.push(path);
+    }
+    kept
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dag::SpellingStats;
+    use crate::lexicon::Lexicon;
+    use crate::testkit::sample_dictionary;
+
+    fn node(candidates: Vec<PartialPath>, width: usize) -> Node {
+        let dict = sample_dictionary();
+        let lexicon = Lexicon::new(&dict, None);
+        let nodes = vec![Node::root(Context::Start)];
+        Node::from_candidates(candidates, width, 2, &nodes, &lexicon, b"")
+    }
 
     fn arc(start: usize, word: Option<WordId>, tail: bool) -> Arc {
         Arc {
@@ -123,7 +184,7 @@ mod tests {
 
     #[test]
     fn merges_same_last_word_keeps_best_and_truncates() {
-        let node = Node::from_candidates(
+        let node = node(
             vec![
                 path(-3.0, (0, 0), arc(0, Some(1), false)),
                 path(-1.0, (0, 1), arc(0, Some(1), false)),
@@ -142,8 +203,267 @@ mod tests {
     }
 
     #[test]
-    fn tail_paths_are_kept_apart_and_merged_for_output() {
+    fn keeps_distinct_histories_with_same_state() {
+        let prefixes = vec![
+            PartialPath {
+                score: 0.0,
+                exact_keys: 0,
+                back: None,
+                arc: Some(arc(0, Some(1), false)),
+                ctx: Context::Word(1),
+            },
+            PartialPath {
+                score: 0.0,
+                exact_keys: 0,
+                back: None,
+                arc: Some(arc(0, Some(2), false)),
+                ctx: Context::Word(2),
+            },
+        ];
+        let nodes = vec![Node {
+            paths: prefixes,
+            tail: Vec::new(),
+        }];
+        let dict = sample_dictionary();
+        let lexicon = Lexicon::new(&dict, None);
+        let current = |score: f32, index: usize| PartialPath {
+            score,
+            exact_keys: 0,
+            back: Some((0, index)),
+            arc: Some(arc(1, Some(3), false)),
+            ctx: Context::Word(3),
+        };
         let node = Node::from_candidates(
+            vec![current(10.0, 0), current(9.0, 1)],
+            8,
+            2,
+            &nodes,
+            &lexicon,
+            b"ab",
+        );
+        assert_eq!(node.paths.len(), 2);
+        assert_eq!(node.paths[0].score, 10.0);
+        assert_eq!(node.paths[1].score, 9.0);
+    }
+
+    #[test]
+    fn equivalent_output_uses_one_quota() {
+        let mut first = path(10.0, (0, 0), arc(0, Some(3), false));
+        let mut duplicate = first.clone();
+        duplicate.score = 9.0;
+        first.ctx = Context::Word(3);
+        duplicate.ctx = Context::Word(3);
+        let node = node(vec![first, duplicate], 8);
+        assert_eq!(node.paths.len(), 1);
+        assert_eq!(node.paths[0].score, 10.0);
+    }
+
+    #[test]
+    fn different_context_placeholder_paths_are_not_merged() {
+        let mut start = path(10.0, (0, 0), arc(0, None, false));
+        let mut word = path(9.0, (0, 0), arc(0, None, false));
+        start.ctx = Context::Start;
+        word.ctx = Context::Word(7);
+        let node = node(vec![start, word], 8);
+        assert_eq!(node.paths.len(), 2);
+    }
+
+    #[test]
+    fn same_text_with_different_readings_keeps_both_histories() {
+        use dict::{Dictionary, Entry};
+
+        let dict = Dictionary::from_entries(vec![
+            Entry::new("重", "zhong", 10).unwrap(),
+            Entry::new("重", "chong", 9).unwrap(),
+            Entry::new("词", "ci", 8).unwrap(),
+        ])
+        .unwrap();
+        let duplicate_ids: Vec<WordId> = dict
+            .entries()
+            .filter(|entry| entry.text == "重")
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(duplicate_ids.len(), 2);
+        let final_id = dict.entries().find(|entry| entry.text == "词").unwrap().id;
+        let nodes = vec![Node {
+            paths: duplicate_ids
+                .iter()
+                .map(|&word| PartialPath {
+                    score: 0.0,
+                    exact_keys: 0,
+                    back: None,
+                    arc: Some(arc(0, Some(word), false)),
+                    ctx: Context::Word(word),
+                })
+                .collect(),
+            tail: Vec::new(),
+        }];
+        let lexicon = Lexicon::new(&dict, None);
+        let candidates = duplicate_ids
+            .iter()
+            .enumerate()
+            .map(|(index, _)| PartialPath {
+                score: 10.0 - index as f32,
+                exact_keys: 0,
+                back: Some((0, index)),
+                arc: Some(arc(1, Some(final_id), false)),
+                ctx: Context::Word(final_id),
+            })
+            .collect();
+        let node = Node::from_candidates(candidates, 8, 2, &nodes, &lexicon, b"ab");
+        assert_eq!(node.paths.len(), 2);
+    }
+
+    #[test]
+    fn equivalent_text_and_reading_merge_across_word_segmentation() {
+        use dict::{Dictionary, Entry};
+
+        let dict = Dictionary::from_entries(vec![
+            Entry::new("他", "ta", 10).unwrap(),
+            Entry::new("们", "men", 10).unwrap(),
+            Entry::new("他们", "ta men", 10).unwrap(),
+            Entry::new("好", "hao", 10).unwrap(),
+        ])
+        .unwrap();
+        let id = |text: &str| dict.entries().find(|entry| entry.text == text).unwrap().id;
+        let arc = |start: usize, end: usize, word: WordId| Arc {
+            start,
+            end,
+            word: Some(word),
+            spelling: SpellingStats::default(),
+            tail: false,
+            bounds: vec![end],
+            logp: 0.0,
+        };
+        let ta = id("他");
+        let men = id("们");
+        let tamen = id("他们");
+        let hao = id("好");
+        let nodes = vec![
+            Node {
+                paths: vec![PartialPath {
+                    score: 0.0,
+                    exact_keys: 0,
+                    back: None,
+                    arc: Some(arc(0, 1, ta)),
+                    ctx: Context::Word(ta),
+                }],
+                tail: Vec::new(),
+            },
+            Node {
+                paths: vec![path(0.0, (0, 0), arc(1, 2, men))],
+                tail: Vec::new(),
+            },
+            Node {
+                paths: vec![PartialPath {
+                    score: 0.0,
+                    exact_keys: 0,
+                    back: None,
+                    arc: Some(arc(0, 2, tamen)),
+                    ctx: Context::Word(tamen),
+                }],
+                tail: Vec::new(),
+            },
+        ];
+        let first = path(10.0, (1, 0), arc(2, 3, hao));
+        let second = path(9.0, (2, 0), arc(2, 3, hao));
+        let lexicon = Lexicon::new(&dict, None);
+
+        assert!(super::same_output(
+            &first, &second, &nodes, &lexicon, b"abc"
+        ));
+    }
+
+    #[test]
+    fn raw_placeholder_position_is_part_of_output_identity() {
+        use dict::{Dictionary, Entry};
+
+        let dict = Dictionary::from_entries(vec![Entry::new("a", "a", 10).unwrap()]).unwrap();
+        let word = dict.entries().next().unwrap().id;
+        let word_arc = |start: usize, end: usize| Arc {
+            start,
+            end,
+            word: Some(word),
+            spelling: SpellingStats::default(),
+            tail: false,
+            bounds: vec![end],
+            logp: 0.0,
+        };
+        let raw_arc = |start: usize, end: usize| Arc {
+            start,
+            end,
+            word: None,
+            spelling: SpellingStats::default(),
+            tail: false,
+            bounds: vec![end],
+            logp: 0.0,
+        };
+        let nodes = vec![
+            Node {
+                paths: vec![PartialPath {
+                    score: 0.0,
+                    exact_keys: 0,
+                    back: None,
+                    arc: Some(word_arc(0, 1)),
+                    ctx: Context::Word(word),
+                }],
+                tail: Vec::new(),
+            },
+            Node {
+                paths: vec![PartialPath {
+                    score: 0.0,
+                    exact_keys: 0,
+                    back: None,
+                    arc: Some(raw_arc(0, 1)),
+                    ctx: Context::Start,
+                }],
+                tail: Vec::new(),
+            },
+            Node {
+                paths: vec![
+                    PartialPath {
+                        score: 0.0,
+                        exact_keys: 0,
+                        back: Some((0, 0)),
+                        arc: Some(raw_arc(1, 2)),
+                        ctx: Context::Word(word),
+                    },
+                    PartialPath {
+                        score: 0.0,
+                        exact_keys: 0,
+                        back: Some((1, 0)),
+                        arc: Some(word_arc(1, 2)),
+                        ctx: Context::Word(word),
+                    },
+                ],
+                tail: Vec::new(),
+            },
+        ];
+        let candidates = vec![
+            PartialPath {
+                score: 10.0,
+                exact_keys: 0,
+                back: Some((2, 0)),
+                arc: Some(word_arc(2, 3)),
+                ctx: Context::Word(word),
+            },
+            PartialPath {
+                score: 9.0,
+                exact_keys: 0,
+                back: Some((2, 1)),
+                arc: Some(word_arc(2, 3)),
+                ctx: Context::Word(word),
+            },
+        ];
+        let lexicon = Lexicon::new(&dict, None);
+        let node = Node::from_candidates(candidates, 8, 2, &nodes, &lexicon, b"aab");
+
+        assert_eq!(node.paths.len(), 2);
+    }
+
+    #[test]
+    fn tail_paths_are_kept_apart_and_merged_for_output() {
+        let node = node(
             vec![
                 path(-1.0, (0, 0), arc(0, Some(1), false)),
                 path(-0.2, (0, 0), arc(0, Some(2), true)),
@@ -160,7 +480,7 @@ mod tests {
     #[test]
     #[allow(clippy::type_complexity)]
     fn ordering_is_deterministic_on_ties() {
-        let node = Node::from_candidates(
+        let node = node(
             vec![
                 path(-1.0, (0, 1), arc(0, Some(5), false)),
                 path(-1.0, (0, 0), arc(0, Some(5), false)),
@@ -183,7 +503,7 @@ mod tests {
         let mut more = path(-1.0, (0, 1), arc(0, Some(9), false));
         more.exact_keys = 3;
         let better = path(-0.5, (0, 2), arc(0, Some(5), false));
-        let node = Node::from_candidates(vec![fewer, more, better], 8);
+        let node = node(vec![fewer, more, better], 8);
         let words: Vec<Option<WordId>> = node
             .paths
             .iter()

@@ -57,6 +57,9 @@ proptest! {
             prop_assert_eq!(best.len(), 1);
             prop_assert_eq!(best[0].arcs.last().unwrap().end, a.len());
             prop_assert_eq!(best[0].arcs.first().unwrap().start, 0);
+
+            let traces = incremental.best_traces(usize::MAX);
+            prop_assert!(traces.len() <= config.beam_width.saturating_mul(2));
         }
     }
 }

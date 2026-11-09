@@ -298,7 +298,7 @@ pub fn render_pack_report(r: &PackReport) -> String {
     ));
     out.push_str("\n## language model\n\n");
     out.push_str(&format!(
-        "- text pairs read: {}\n- unknown text pairs: {}\n- pairs after prior split: {}\n- pruned below min count: {}\n- pruned by per-row cap: {}\n- kept pairs: {}\n- rows with successors: {}\n- start pairs: {}\n- replica ratio (split / text): {:.3}\n",
+        "- text pairs read: {}\n- unknown text pairs: {}\n- pairs after prior split: {}\n- pruned below min count: {}\n- pruned by per-row cap: {}\n- kept pairs: {}\n- rows with successors: {}\n- start pairs: {}\n- replica ratio (split / text): {:.3}\n\n### stage units\n\n- start input text pairs: {}\n- start unknown text pairs: {}\n- start reading pairs pruned below min count: {}\n- start reading pairs pruned by cap: {}\n- start reading pairs kept: {}\n- ordinary input text pairs: {}\n- ordinary unknown text pairs: {}\n- ordinary reading pairs pruned below min count: {}\n- ordinary reading pairs pruned by cap: {}\n- ordinary reading pairs kept: {}\n",
         r.lm.text_pairs,
         r.lm.unknown_text,
         r.lm.split_pairs,
@@ -307,7 +307,17 @@ pub fn render_pack_report(r: &PackReport) -> String {
         r.lm.kept_pairs,
         r.lm.rows_with_successors,
         r.lm.start_pairs,
-        r.lm.split_pairs as f64 / r.lm.text_pairs.max(1) as f64
+        r.lm.split_pairs as f64 / r.lm.text_pairs.max(1) as f64,
+        r.lm.start.input_text_pairs,
+        r.lm.start.unknown_text_pairs,
+        r.lm.start.pruned_reading_pairs_min,
+        r.lm.start.pruned_reading_pairs_cap,
+        r.lm.start.kept_reading_pairs,
+        r.lm.ordinary.input_text_pairs,
+        r.lm.ordinary.unknown_text_pairs,
+        r.lm.ordinary.pruned_reading_pairs_min,
+        r.lm.ordinary.pruned_reading_pairs_cap,
+        r.lm.ordinary.kept_reading_pairs
     ));
     out.push_str("\n## params\n\n");
     for (k, v) in &r.params {

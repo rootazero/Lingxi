@@ -18,6 +18,8 @@ use crate::report::{PackReport, render_notice, render_pack_report};
 use crate::score::{ScoreParams, ScoreStats, Scored, score};
 use crate::vocab::read_vocab;
 
+mod retained_vocab;
+
 #[derive(Args)]
 pub struct Options {
     #[arg(long)]
@@ -47,6 +49,9 @@ pub struct Options {
     pub report: Option<PathBuf>,
     #[arg(long)]
     pub notice: Option<PathBuf>,
+    /// 从本次筛选结果导出五列冻结词表，不影响 .lx 输出。
+    #[arg(long)]
+    pub retained_vocab_out: Option<PathBuf>,
     /// 报告里打印这些词的后继
     #[arg(long = "probe")]
     pub probes: Vec<String>,
@@ -120,6 +125,18 @@ pub fn run(options: &Options) -> Result<()> {
     let build_id = build_id(&options.vocab, &unigram_path, &bigram_path, &params)?;
 
     let scored = score_vocab(options, &unigram_path)?;
+    if let Some(path) = &options.retained_vocab_out {
+        let mut other_paths = vec![
+            options.vocab.as_path(),
+            options.out.as_path(),
+            unigram_path.as_path(),
+            bigram_path.as_path(),
+        ];
+        other_paths.extend(options.report.as_deref());
+        other_paths.extend(options.notice.as_deref());
+        retained_vocab::reject_alias(path, &other_paths)?;
+        retained_vocab::write(&options.vocab, path, &scored)?;
+    }
     let dict = Dictionary::from_scored(scored.entries)?;
     let (tables, lm_stats) = build_language_model(options, &dict, &scored.priors, &bigram_path)?;
 

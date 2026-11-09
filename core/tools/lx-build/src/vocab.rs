@@ -1,4 +1,5 @@
 //! 五列 `vocab.tsv`：文本、音节名、权重、读音先验、flags。所有导入器写它，count/keys/pack 读它。
+use std::io::Write;
 use std::path::Path;
 
 use dict::{
@@ -204,6 +205,38 @@ pub fn read_vocab_rows(path: &Path) -> Result<Vec<VocabRow>> {
 /// 按已有的原始行写出词表（表头 + 行文本）。行文本逐字节保留，所以 base 的行搬过去就是
 /// 原来的样子。调用方负责先跑 `check_entries`（与 `write_vocab` 同款校验）。
 pub fn write_vocab_rows(path: &Path, rows: &[&VocabRow]) -> Result<()> {
+    let out = encode_vocab_rows(rows);
+    write_bytes(path, out.as_bytes())
+}
+
+/// Atomically replace a vocabulary output without following a destination link.
+///
+/// The temporary file is created in the destination directory and then renamed into
+/// place. A pre-existing symlink or hard link is replaced at its path, leaving the
+/// linked target untouched even if the destination changed after alias validation.
+pub fn write_vocab_rows_atomic(path: &Path, rows: &[&VocabRow]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| crate::error::io_error(parent, source))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|source| crate::error::io_error(parent, source))?;
+    let out = encode_vocab_rows(rows);
+    temporary
+        .write_all(out.as_bytes())
+        .map_err(|source| crate::error::io_error(path, source))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|source| crate::error::io_error(path, source))?;
+    temporary
+        .persist(path)
+        .map_err(|error| crate::error::io_error(path, error.error))?;
+    Ok(())
+}
+
+fn encode_vocab_rows(rows: &[&VocabRow]) -> String {
     let mut out = String::with_capacity(rows.len() * 24 + HEADER.len() + 1);
     out.push_str(HEADER);
     out.push('\n');
@@ -211,7 +244,7 @@ pub fn write_vocab_rows(path: &Path, rows: &[&VocabRow]) -> Result<()> {
         out.push_str(&row.line);
         out.push('\n');
     }
-    write_bytes(path, out.as_bytes())
+    out
 }
 
 /// 词库文件的不变量：每个文本的读音先验都落在 `[0, 1]`，且同一文本各读音的先验之和为
@@ -378,6 +411,27 @@ mod tests {
         assert!(text.contains("好的\thao de\t9000\t1.000000\t0\n"), "{text}");
         assert!(text.contains("的\tdi\t100\t1.000000\t2\n"), "{text}");
         assert_eq!(read_vocab(&path).unwrap(), entries);
+    }
+
+    #[test]
+    fn atomic_rows_replace_destination_without_mutating_hard_link_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.tsv");
+        let victim = dir.path().join("victim.tsv");
+        std::fs::write(&victim, b"victim").unwrap();
+        std::fs::hard_link(&victim, &output).unwrap();
+        let row = VocabRow {
+            entry: entry("好", "hao", 100),
+            line: "好\thao\t100\t1.000000\t0".into(),
+        };
+
+        write_vocab_rows_atomic(&output, &[&row]).unwrap();
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert_eq!(
+            std::fs::read_to_string(&output).unwrap(),
+            "# lx-build vocab v1\n好\thao\t100\t1.000000\t0\n"
+        );
     }
 
     #[test]

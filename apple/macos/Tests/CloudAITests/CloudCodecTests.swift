@@ -162,6 +162,21 @@ import Testing
         #expect(userJSON["timing_eligible"] as? Bool == false)
     }
 
+    @Test func promptPrioritizesNaturalPhrasesWithoutForcedFilling() throws {
+        let body = try CloudL2Codec.encodeL2(
+            Self.request(normalizedPinyin: "yi shu ru"), configuration: Self.configuration)
+        let prompt = try Self.systemPrompt(from: body)
+        #expect(prompt.contains("自然短语"))
+        #expect(prompt.contains("没有足够把握时可以少给或返回空"))
+        #expect(!prompt.contains("尽量多给，常用词、同音词、少见词都可以"))
+        #expect(!prompt.contains("已输入"))
+        #expect(!prompt.contains("未输入"))
+        #expect(!prompt.contains("已修正"))
+        #expect(!prompt.contains("未修正"))
+        #expect(!prompt.contains("正加班"))
+        #expect(!prompt.contains("已存在"))
+    }
+
     @Test func l2PromptKeepsFixedCompletionGenericAndAnswerFree() throws {
         let body = try CloudL2Codec.encodeL2(
             Self.request(normalizedPinyin: "chuang qian ming yue"), configuration: Self.configuration)

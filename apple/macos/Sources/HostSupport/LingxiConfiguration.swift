@@ -98,7 +98,12 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var fuzzyIanIang: Bool = false
     public var fuzzyUanUang: Bool = false
     public var inputModeSwitchKey: String = "shift"
-    public var inputScheme: String = "quanpin"
+    private var persistedInputScheme: String = "quanpin"
+    /// Runtime projection; preserve unsupported persisted values until an explicit selection.
+    public var inputScheme: String {
+        get { Self.normalizedInputScheme(persistedInputScheme) }
+        set { persistedInputScheme = newValue }
+    }
     public var jianpinEnabled: Bool = true
     public var chinesePunctuationMode: String = "fullwidth"
     public var englishPunctuationMode: String = "halfwidth"
@@ -152,8 +157,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var cloudApiKey: String?
     public var l2Consent: L2ConsentRecord?
 
-    private enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme
+        case schemaVersion, scheme // Read-only iOS migration aliases.
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled
         case english_candidates_enabled, emoji_candidates_enabled
@@ -176,10 +182,16 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        version = try c.decodeIfPresent(Int.self, forKey: .version)
+            ?? c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        guard version == 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .version, in: c,
+                                                   debugDescription: "Unsupported configuration version")
+        }
         showPinyinInCandidates = try c.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
         inputModeSwitchKey = try c.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
-        inputScheme = Self.normalizedInputScheme(try c.decodeIfPresent(String.self, forKey: .inputScheme))
+        persistedInputScheme = try c.decodeIfPresent(String.self, forKey: .inputScheme)
+            ?? c.decodeIfPresent(String.self, forKey: .scheme) ?? "quanpin"
         jianpinEnabled = try c.decodeIfPresent(Bool.self, forKey: .jianpinEnabled) ?? true
         chinesePunctuationMode = Self.normalizedPunctuationMode(
             try c.decodeIfPresent(String.self, forKey: .chinesePunctuationMode), fallback: "fullwidth")
@@ -271,7 +283,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(version, forKey: .version)
         try c.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
         try c.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
-        try c.encode(inputScheme, forKey: .inputScheme)
+        try c.encode(persistedInputScheme, forKey: .inputScheme)
         try c.encode(jianpinEnabled, forKey: .jianpinEnabled)
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
@@ -318,7 +330,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// 可持久化的输入方案白名单（与 Rust `InputScheme::protocol_key()` 一致）。
     ///
     /// 冻结顺序（数值编码）：0 全拼 / 1 小鹤 / 2 自然码 / 3 微软 / 4 搜狗 /
-    /// 5 智能 ABC / 6 加加 / 7 紫光。未知历史值一律回落全拼；白名单外的值不会被写出。
+    /// 5 智能 ABC / 6 加加 / 7 紫光。未知值仅在运行时回落全拼；保存时保留原字符串。
     public static let supportedInputSchemes: [String] = [
         "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"
     ]
@@ -469,11 +481,38 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
 
     public func save(_ config: LingxiConfiguration) throws {
         lock.lock(); defer { lock.unlock() }
+        var object: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let data = try Data(contentsOf: fileURL)
+            _ = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+            object = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        }
+        // Clear owned keys first so omitted optional and retired fields stay removed.
+        for key in LingxiConfiguration.CodingKeys.allCases { object[key.rawValue] = nil }
+        let encoded = try JSONEncoder().encode(config)
+        let updates = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+        let merged = object.merging(updates) { _, updated in updated }
+        let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+        try writePrivately(data)
+    }
+
+    private func writePrivately(_ data: Data) throws {
+        let files = FileManager.default
         let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(config).write(to: fileURL, options: .atomic)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                  attributes: [.posixPermissions: 0o700])
+        let staging = directory.appendingPathComponent(".config-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: staging) }
+        let temporary = staging.appendingPathComponent("config.json")
+        try data.write(to: temporary, options: .atomic)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        if files.fileExists(atPath: fileURL.path) {
+            _ = try files.replaceItemAt(fileURL, withItemAt: temporary, options: .usingNewMetadataOnly)
+        } else {
+            try files.moveItem(at: temporary, to: fileURL)
+        }
     }
 
     /// 配置文件位置（只读暴露，供「高级」页的「打开配置文件」使用）。

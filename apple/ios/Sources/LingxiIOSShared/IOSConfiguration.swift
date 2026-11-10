@@ -4,40 +4,62 @@ import Foundation
 public struct IOSConfiguration: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
     public let schemaVersion: Int
-    public let scheme: IOSInputScheme
+    /// Portable persisted value; an unavailable scheme must survive unrelated saves.
+    public let inputScheme: String
+    public var scheme: IOSInputScheme { inputScheme == "xiaohe" ? .xiaohe : .quanpin }
     public let cloudApiKey: String?
+    public let showPinyinInCandidates: Bool
 
-    public init(scheme: IOSInputScheme = .quanpin, cloudApiKey: String? = nil) {
+    public init(scheme: IOSInputScheme = .quanpin, cloudApiKey: String? = nil,
+                showPinyinInCandidates: Bool = false) {
+        self.init(inputScheme: scheme == .xiaohe ? "xiaohe" : "quanpin",
+                  cloudApiKey: cloudApiKey, showPinyinInCandidates: showPinyinInCandidates)
+    }
+
+    private init(inputScheme: String, cloudApiKey: String?, showPinyinInCandidates: Bool) {
         schemaVersion = Self.currentSchemaVersion
-        self.scheme = scheme
+        self.inputScheme = inputScheme
         self.cloudApiKey = cloudApiKey
+        self.showPinyinInCandidates = showPinyinInCandidates
     }
 
     public func withScheme(_ scheme: IOSInputScheme) -> Self {
-        Self(scheme: scheme, cloudApiKey: cloudApiKey)
+        Self(scheme: scheme, cloudApiKey: cloudApiKey, showPinyinInCandidates: showPinyinInCandidates)
     }
 
-    private enum CodingKeys: String, CodingKey { case schemaVersion, scheme, cloudApiKey }
+    public func withCloudApiKey(_ cloudApiKey: String?) -> Self {
+        Self(inputScheme: inputScheme, cloudApiKey: cloudApiKey, showPinyinInCandidates: showPinyinInCandidates)
+    }
+
+    public func withShowPinyinInCandidates(_ value: Bool) -> Self {
+        Self(inputScheme: inputScheme, cloudApiKey: cloudApiKey, showPinyinInCandidates: value)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, inputScheme, cloudApiKey, showPinyinInCandidates
+        case schemaVersion, scheme // Read-only migration aliases.
+    }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        guard try values.decodeIfPresent(Int.self, forKey: .schemaVersion) == Self.currentSchemaVersion else {
+        let version = try values.decodeIfPresent(Int.self, forKey: .version)
+            ?? values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
+        guard version == Self.currentSchemaVersion else {
             throw IOSConfigurationStoreError.unsupportedSchema
         }
-        switch try values.decodeIfPresent(String.self, forKey: .scheme) {
-        case "quanpin": scheme = .quanpin
-        case "xiaohe": scheme = .xiaohe
-        default: throw IOSConfigurationStoreError.unsupportedScheme
-        }
-        schemaVersion = Self.currentSchemaVersion
+        schemaVersion = version
+        inputScheme = try values.decodeIfPresent(String.self, forKey: .inputScheme)
+            ?? values.decodeIfPresent(String.self, forKey: .scheme) ?? "quanpin"
         cloudApiKey = try values.decodeIfPresent(String.self, forKey: .cloudApiKey)
+        showPinyinInCandidates = try values.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(schemaVersion, forKey: .schemaVersion)
-        try values.encode(scheme == .quanpin ? "quanpin" : "xiaohe", forKey: .scheme)
+        try values.encode(schemaVersion, forKey: .version)
+        try values.encode(inputScheme, forKey: .inputScheme)
         try values.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
+        try values.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
     }
 }
 

@@ -13,6 +13,13 @@ struct KeyboardActionResolverTests {
         #expect(resolver.resolveReturnAction(proxy: proxy, hasComposition: true) == .unsupported)
     }
 
+    @Test func goReturnKeyIsSupportedByTheKeyboard() {
+        let host = UIKitProxyHost()
+        host.returnKeyType = .go
+        let proxy = TextDocumentProxyAdapter { host }
+        #expect(KeyboardActionResolver().resolveReturnAction(proxy: proxy, hasComposition: true) != .unsupported)
+    }
+
     @Test(arguments: [false, true])
     func searchDisablesEmptyOnlyWhenHostRequestsIt(_ automatic: Bool) {
         let host = UIKitProxyHost()

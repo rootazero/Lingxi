@@ -100,6 +100,26 @@ struct KeyboardSessionTests {
         #expect(host.textView.text == "hc\n")
     }
 
+    @Test func goHonorsAutoEnableAndComposingEnterDoesNotSubmit() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        host.returnKeyType = .go
+        host.enablesReturnKeyAutomatically = true
+        engine.frames = [testFrame(1, pending: "hc", display: "hao"), testFrame(2, commit: "hc")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.enter(nowMs: 1))
+        #expect(host.textView.text == "")
+        #expect(host.writes.isEmpty)
+        try session.handle(.char(104, nowMs: 2))
+        try session.handle(.enter(nowMs: 3))
+        #expect(host.textView.text == "hc")
+        #expect(!session.hasComposition)
+        #expect(engine.events.suffix(2) == [.char(104, nowMs: 2), .enter(nowMs: 3)])
+        let writes = host.writes.count
+        try session.handle(.enter(nowMs: 4))
+        #expect(host.textView.text == "hc\n")
+        #expect(host.writes.count == writes + 1)
+    }
+
     @Test func ownCallbacksIncludingSynchronousWritesDoNotResetComposition() throws {
         let host = UIKitProxyHost()
         let engine = ScriptedEngine()

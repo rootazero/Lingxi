@@ -18,7 +18,10 @@ struct AppGroupStoreTests {
         let store = AppGroupStore(sharedDirectoryURL: directory)
         try store.save(try store.load().withScheme(.xiaohe))
         let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["scheme"] as? String == "xiaohe")
+        #expect(object["inputScheme"] as? String == "xiaohe")
+        #expect(object["version"] as? Int == 1)
+        #expect(object["scheme"] == nil)
+        #expect(object["schemaVersion"] == nil)
         #expect(object["cloudApiKey"] as? String == "reserved")
         let future = try #require(object["future"] as? [String: Any])
         #expect(future["enabled"] as? Bool == true)
@@ -27,6 +30,26 @@ struct AppGroupStoreTests {
         let attributes = try files.attributesOfItem(atPath: url.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         #expect(try files.contentsOfDirectory(atPath: directory.path).sorted() == ["config.json", "old-config-link"])
+    }
+
+    @Test func pinyinSaveRetainsPortableSchemeUnknownValuesAndClearsAPIKey() throws {
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let original = #"{"version":1,"inputScheme":"ziranma","cloudApiKey":"reserved","page_size":6,"future":{"items":[1,null,"value"]},"futureNull":null}"#
+        try Data(original.utf8).write(to: url)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let loaded = try store.load()
+        #expect(loaded.scheme == .quanpin)
+        #expect(loaded.showPinyinInCandidates == false)
+        try store.save(loaded.withShowPinyinInCandidates(true).withCloudApiKey(nil))
+        #expect(try store.load().showPinyinInCandidates)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(object["inputScheme"] as? String == "ziranma")
+        #expect(object["page_size"] as? Int == 6)
+        #expect(object["cloudApiKey"] == nil)
+        #expect(object["futureNull"] is NSNull)
+        #expect(((object["future"] as? [String: Any])?["items"] as? [Any])?.count == 3)
+        #expect((object["future"] as? NSDictionary) == (["items": [1, NSNull(), "value"]] as NSDictionary))
     }
 
     @Test func firstWriteIsPrivateAndSettingsNeverCreateLearningStorage() throws {

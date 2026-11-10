@@ -321,16 +321,17 @@ public final class InputController: IMKInputController {
     /// 先复用写路径的 `schemeCodeThrowing` 校验方案（未知方案抛
     /// `.invalidConfiguration`，**不**静默回落全拼），再写 `config.json`；不触碰 FFI。
     /// 与 `applySettings` 共享同一校验与字段，避免 UI 重复实现一套方案语义。
+    /// `scheme == nil` 表示用户未改选，保留持久化原字符串（包括未知方案）。
     @MainActor
     @discardableResult
     static func persistInputSettingsForNextActivation(
-        scheme: String,
+        scheme: String?,
         jianpin: Bool,
         configStore: LingxiConfigurationStore
     ) throws -> LingxiConfiguration {
-        _ = try schemeCodeThrowing(for: scheme)
+        if let scheme { _ = try schemeCodeThrowing(for: scheme) }
         var updated = try configStore.load()
-        updated.inputScheme = scheme
+        if let scheme { updated.inputScheme = scheme }
         updated.jianpinEnabled = jianpin
         try configStore.save(updated)
         return updated

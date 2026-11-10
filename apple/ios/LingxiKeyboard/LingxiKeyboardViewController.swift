@@ -131,7 +131,9 @@ class LingxiKeyboardViewController: UIInputViewController {
         effectiveConfiguration = effectiveConfiguration.withScheme(scheme)
         do {
             guard let effectiveStore else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
-            try effectiveStore.save(effectiveConfiguration)
+            let nextConfiguration = try effectiveStore.load().withScheme(scheme)
+            try effectiveStore.save(nextConfiguration)
+            effectiveConfiguration = nextConfiguration
             processScheme = nil
             configurationSaveDiagnostic = nil
         } catch {
@@ -255,8 +257,10 @@ class LingxiKeyboardViewController: UIInputViewController {
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
             literalPolicy: session.literalPolicy, textEnabled: session.isActive, revealHighlight: router.revealHighlight,
-            showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !frame.panelEchoText.isEmpty,
-            wideDiagnostic: status?.wide == true)
+            showsDiagnostic: root.statusMessage != nil,
+            showsPanelEcho: effectiveConfiguration.showPinyinInCandidates && !frame.panelEchoText.isEmpty,
+            wideDiagnostic: status?.wide == true,
+            spaceLabel: effectiveConfiguration.scheme == .quanpin ? "拼" : "双")
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
             root.statusSummary = "请切换键盘"

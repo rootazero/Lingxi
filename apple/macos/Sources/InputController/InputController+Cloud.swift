@@ -256,9 +256,10 @@ extension InputController {
     /// 下发 FFI setter → 全部成功后才推进运行配置/revision 并刷新 gate 镜像。
     /// 写入或 setter 任一失败即抛错，gate 保持关闭；已落盘的配置不回滚（下次宿主激活生效），
     /// 也不伪造运行时已切换。`bridge == nil` 时只落盘，不重建 Host/词库。
+    /// `scheme == nil` 只更新简拼，不覆盖磁盘原方案或调用 scheme setter。
     @MainActor
-    public func applySettings(scheme: String, jianpin: Bool) throws {
-        let schemeCode = try Self.schemeCodeThrowing(for: scheme)
+    public func applySettings(scheme: String?, jianpin: Bool) throws {
+        let schemeCode = try scheme.map { try Self.schemeCodeThrowing(for: $0) }
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else {
@@ -267,14 +268,14 @@ extension InputController {
 
         closeCloud()
         var updated = try configStore.load()
-        updated.inputScheme = scheme
+        if let scheme { updated.inputScheme = scheme }
         updated.jianpinEnabled = jianpin
         try configStore.save(updated)
 
         if let bridge {
             // setter 发布的帧（清空未提交合成）不在此渲染：prefs 前台时没有可保证的
             // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
-            _ = try bridge.setScheme(schemeCode)
+            if let schemeCode { _ = try bridge.setScheme(schemeCode) }
             _ = try bridge.setJianpin(jianpin)
         }
 

@@ -2,5 +2,6 @@
 public enum KeyboardReturnAction: Equatable, Sendable {
     case `return`
     case search(enabled: Bool)
+    case go(enabled: Bool)
     case unsupported
 }

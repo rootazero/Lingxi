@@ -22,7 +22,38 @@ final class SettingsModel {
     }
 
     func selectScheme(_ scheme: IOSInputScheme) {
-        let next = configuration.withScheme(scheme)
+        guard let current = loadLatestConfiguration() else { return }
+        save(current.withScheme(scheme))
+    }
+
+    func updateCloudAPIKey(_ apiKey: String?) {
+        guard let apiKey else {
+            guard let current = loadLatestConfiguration() else { return }
+            save(current.withCloudApiKey(nil))
+            return
+        }
+        guard !apiKey.isEmpty else { return }
+        guard let current = loadLatestConfiguration() else { return }
+        save(current.withCloudApiKey(apiKey))
+    }
+
+    func updateShowPinyinInCandidates(_ value: Bool) {
+        guard let current = loadLatestConfiguration() else { return }
+        save(current.withShowPinyinInCandidates(value))
+    }
+
+    private func loadLatestConfiguration() -> IOSConfiguration? {
+        do {
+            let latest = try store.load()
+            configuration = latest
+            return latest
+        } catch {
+            diagnostic = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func save(_ next: IOSConfiguration) {
         do {
             try store.save(next)
             configuration = next

@@ -39,7 +39,11 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
         (width == 834 || mode == .iPadFullPortrait ? .switchToLatin : .input("a")))
     #expect(layout.rows.flatMap { $0 }.contains { $0.action == .input("m") })
     #expect(layout.rows.flatMap { $0 }.filter { $0.action == .returnAction(.return) }.count == 1)
-    #expect(layout.bottomActions.map(\.action) == (idiom == .phone ? [.globe, .switchToLatin] : []))
+    #expect(layout.bottomActions.map(\.action) == [])
+    if idiom == .phone {
+        #expect(layout.rows[3].map(\.action) == [.numbers, .space, .returnAction(.return)])
+        #expect(layout.rows[3].first { $0.action == .space }?.label == "拼")
+    }
     if mode == .iPadFullPortrait {
         let digits: [KeyboardKeyAction] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map { .literal($0, raw: true) }
         #expect(layout.rows[0].dropLast().map(\.action) == [.literal("·", raw: false)] + digits +
@@ -51,9 +55,10 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
 func glyphPresentation() throws {
     let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame())
     let keys = layout.rows.flatMap { $0 } + layout.bottomActions
-    #expect(keys.first { $0.action == .returnAction(.return) }?.symbolName == "arrow.turn.down.left")
+    #expect(keys.first { $0.action == .returnAction(.return) }?.symbolName == "return")
     #expect(keys.first { $0.action == .delete }?.symbolName == "delete.left")
-    #expect(keys.first { $0.action == .globe }?.symbolName == "globe")
+    #expect(keys.first { $0.action == .globe } == nil)
+    #expect(keys.first { $0.action == .space }?.label == "拼")
     #expect(keys.first { $0.action == .delete }?.accessibilityLabel == "删除")
     let traits = layoutTraits(idiom: .pad, width: 1032, height: 403,
         viewport: .init(width: 1032, height: 1376), safeArea: .init(bottom: 20))
@@ -63,6 +68,8 @@ func glyphPresentation() throws {
     #expect(full.rows.flatMap { $0 }.first { $0.action == .hideKeyboard }?.symbolName == "keyboard.chevron.compact.down")
     let search = KeyboardLayout.make(traits: layoutTraits(returnAction: .search(enabled: true)), frame: layoutFrame())
     #expect(search.rows.flatMap { $0 }.first { $0.action == .returnAction(.search(enabled: true)) }?.symbolName == "magnifyingglass")
+    let go = KeyboardLayout.make(traits: layoutTraits(returnAction: .go(enabled: true)), frame: layoutFrame())
+    #expect(go.rows.flatMap { $0 }.first { $0.action == .returnAction(.go(enabled: true)) }?.symbolName == "arrow.right")
 }
 
 @Test("Compact iPad keys expose the measured native secondary legends")
@@ -181,6 +188,7 @@ func traitStability(_ appearance: KeyboardTraits.Appearance, _ size: KeyboardTra
 @Test("Shared Return action controls labels and enabled state", arguments: [
     (KeyboardReturnAction.return, "换行", true),
     (.search(enabled: true), "搜索", true), (.search(enabled: false), "搜索", false),
+    (.go(enabled: true), "前往", true), (.go(enabled: false), "前往", false),
     (.unsupported, "不可用", false)
 ])
 func returnStates(_ sample: (KeyboardReturnAction, String, Bool)) {

@@ -12,4 +12,6 @@ pub enum Error {
     },
     #[error("row {row}: {msg}")]
     BadRow { row: usize, msg: String },
+    #[error("invalid character model: {0}")]
+    InvalidCharacter(&'static str),
 }

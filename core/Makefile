@@ -327,8 +327,8 @@ retained-base: dirs
 	  --lambda $(RETAINED_BASE_LAMBDA) --kappa $(RETAINED_BASE_KAPPA) --min-bigram $(RETAINED_BASE_MIN_BIGRAM) \
 	  --max-successors $(BASE_SUCCESSORS) --retained-vocab-out $(GEN)/retained/base/vocab.tsv \
 	  --report $(GEN)/retained/base/report-selection.md --ambiguous-min-count 150 --min-category-count 0 $(PACK_FLAGS)
-	$(LXB) count --vocab $(GEN)/retained/base/vocab.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/retained/base/counts --min-bigram $(RETAINED_BASE_MIN_BIGRAM)
-	$(LXB) pack --vocab $(GEN)/retained/base/vocab.tsv --counts $(GEN)/retained/base/counts --out $(OUT)/base-retained.lx \
+	$(LXB) count --vocab $(GEN)/retained/base/vocab.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/retained/base/counts --min-bigram $(RETAINED_BASE_MIN_BIGRAM) --character
+	$(LXB) pack --vocab $(GEN)/retained/base/vocab.tsv --counts $(GEN)/retained/base/counts --char-counts $(GEN)/retained/base/counts --out $(OUT)/base-retained.lx \
 	  --name comprehensive-retained --display-name "$(BASE_DISPLAY)（冻结成员）" --description "$(BASE_DESC)；成员先冻结后重算语言模型" \
 	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0" \
 	  --lambda $(RETAINED_BASE_LAMBDA) --kappa $(RETAINED_BASE_KAPPA) --min-bigram $(RETAINED_BASE_MIN_BIGRAM) \

@@ -95,21 +95,10 @@ fn prune(
     paths.sort_by(order);
     let mut kept = Vec::with_capacity(width);
 
-    // Preserve the old Viterbi representative for every state before spending the
-    // remaining beam slots on alternate histories. This keeps distinct terminal words
-    // visible when one state has several plausible segmentations.
-    for path in &paths {
-        if kept.len() >= width {
-            break;
-        }
-        let same_state =
-            |other: &PartialPath| other.last_word() == path.last_word() && other.ctx == path.ctx;
-        if kept.iter().any(same_state) {
-            continue;
-        }
-        kept.push(path.clone());
-    }
-
+    // Bounded n-best competes in the shared score order: a second history of one
+    // state may outscore the representative of another state. Reserving a seat per
+    // distinct state first would silently switch that off whenever the states fill
+    // the beam, so the score order decides admission.
     for path in paths {
         if kept.len() >= width {
             break;
@@ -244,6 +233,85 @@ mod tests {
         assert_eq!(node.paths.len(), 2);
         assert_eq!(node.paths[0].score, 10.0);
         assert_eq!(node.paths[1].score, 9.0);
+    }
+
+    #[test]
+    fn configured_state_limit_keeps_a_third_distinct_history() {
+        let dict = sample_dictionary();
+        let ids: Vec<WordId> = dict.entries().take(4).map(|entry| entry.id).collect();
+        let nodes = vec![Node {
+            paths: ids[..3]
+                .iter()
+                .map(|&word| PartialPath {
+                    score: 0.0,
+                    exact_keys: 0,
+                    back: None,
+                    arc: Some(arc(0, Some(word), false)),
+                    ctx: Context::Word(word),
+                })
+                .collect(),
+            tail: Vec::new(),
+        }];
+        let lexicon = Lexicon::new(&dict, None);
+        let current = |score: f32, index: usize| PartialPath {
+            score,
+            exact_keys: 0,
+            back: Some((0, index)),
+            arc: Some(arc(1, Some(ids[3]), false)),
+            ctx: Context::Word(ids[3]),
+        };
+        let node = Node::from_candidates(
+            vec![current(10.0, 0), current(9.0, 1), current(8.0, 2)],
+            8,
+            crate::constants::STATE_PATHS_PER_WORD,
+            &nodes,
+            &lexicon,
+            b"ab",
+        );
+        assert_eq!(node.paths.len(), 3);
+    }
+
+    #[test]
+    fn higher_scoring_second_history_precedes_a_lower_scoring_state() {
+        let prefixes = [1, 2]
+            .into_iter()
+            .map(|word| PartialPath {
+                score: 0.0,
+                exact_keys: 0,
+                back: None,
+                arc: Some(arc(0, Some(word), false)),
+                ctx: Context::Word(word),
+            })
+            .collect();
+        let nodes = vec![Node {
+            paths: prefixes,
+            tail: Vec::new(),
+        }];
+        let dict = sample_dictionary();
+        let lexicon = Lexicon::new(&dict, None);
+        let candidate = |score, index, word| PartialPath {
+            score,
+            exact_keys: 0,
+            back: Some((0, index)),
+            arc: Some(arc(1, Some(word), false)),
+            ctx: Context::Word(word),
+        };
+        let node = Node::from_candidates(
+            vec![
+                candidate(10.0, 0, 3),
+                candidate(9.0, 1, 3),
+                candidate(1.0, 0, 4),
+            ],
+            2,
+            2,
+            &nodes,
+            &lexicon,
+            b"ab",
+        );
+        assert_eq!(
+            node.paths.iter().map(|path| path.score).collect::<Vec<_>>(),
+            vec![10.0, 9.0]
+        );
     }
 
     #[test]

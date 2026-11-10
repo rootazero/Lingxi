@@ -143,7 +143,13 @@ impl<'a> Scorer<'a> {
         let (base, bigram_hit) = match (self.lm, hit) {
             (None, _) => (unigram, false),
             (Some(_), Some(score)) => (score, true),
-            (Some(_), None) => (unigram + self.backoff_penalty, false),
+            (Some(_), None) => (
+                unigram
+                    + self
+                        .character_backoff(ctx, word)
+                        .unwrap_or(self.backoff_penalty),
+                false,
+            ),
         };
         Transition {
             unigram,
@@ -184,6 +190,25 @@ impl<'a> Scorer<'a> {
             .unwrap_or(0.0)
     }
 
+    /// Character evidence is a separate backoff, never a synthetic word-bigram hit.
+    fn character_backoff(&self, ctx: Context, word: WordId) -> Option<f32> {
+        if is_user(word) {
+            return None;
+        }
+        let lm = self.lm?;
+        let mut chars = self.lexicon.text(word)?.chars();
+        let next = chars.next()?;
+        let second = chars.next();
+        match ctx {
+            Context::Start => lm.character_start(next),
+            Context::Word(prev) if !is_user(prev) => {
+                let previous = self.lexicon.text(prev)?.chars().next_back()?;
+                lm.character_transition(previous, next, second, self.backoff_penalty)
+            }
+            Context::Word(_) => None,
+        }
+    }
+
     /// 个人 n-gram 插值：前词已知或句首（前文 `<s>`），且 learner 给出 (logp, μ) 时
     /// `ln((1−μ)·e^base + μ·e^logp)`，否则原样。v1 只传一个前词（`Context` 只有一个前词，三元停放
     /// 分期 5，spec §13）；句首传 `SENTENCE_START`（2026-09-24 修订（分期 4，句首上下文））。
@@ -221,8 +246,15 @@ pub fn mix(base: f32, logp: f32, mu: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lattice::arcs::placeholder;
-    use crate::testkit::{sample_base_with_lm, sample_dictionary};
+    use crate::lattice::{Lattice, arcs::placeholder};
+    use crate::lexicon::user_id;
+    use crate::testkit::{
+        sample_base_with_lm, sample_dictionary, sample_lm_tables, user_dictionary,
+    };
+    use format::{Container, Kind, Writer};
+    use lm::CharTables;
+    use pinyin::TABLE_HASH;
+    use std::sync::Arc as StdArc;
 
     fn id(base: &Base, text: &str) -> WordId {
         base.dict.entries().find(|e| e.text == text).unwrap().id
@@ -230,6 +262,54 @@ mod tests {
 
     fn plain() -> Base {
         Base::from_dictionary(sample_dictionary())
+    }
+
+    fn base_with_character(
+        start: Vec<(u32, f32)>,
+        pairs: Vec<(u32, u32, f32)>,
+        triples: Option<Vec<(u32, u32, u32, f32)>>,
+    ) -> Base {
+        let base = sample_base_with_lm();
+        let tables = sample_lm_tables(&base.dict);
+        let character = match triples {
+            Some(triples) => CharTables::from_rows_with_triples(start, pairs, triples).unwrap(),
+            None => CharTables::from_rows(start, pairs).unwrap(),
+        };
+        let mut writer = Writer::new(Kind::Base, 1, TABLE_HASH);
+        tables.write(&mut writer);
+        character.write(&mut writer);
+        let container = StdArc::new(Container::from_vec(writer.finish()).unwrap());
+        let lm = LanguageModel::from_container(container).unwrap();
+        Base {
+            lm: Some(lm),
+            ..base
+        }
+    }
+
+    fn character_fixture() -> Base {
+        base_with_character(
+            vec![(u32::from('先'), -0.25), (u32::from('你'), 0.0)],
+            vec![
+                (u32::from('我'), u32::from('线'), -0.05),
+                (u32::from('我'), u32::from('先'), -0.5),
+                (u32::from('你'), u32::from('线'), 0.0),
+                (u32::from('先'), u32::from('先'), -0.1),
+            ],
+            None,
+        )
+    }
+
+    fn character_v2_fixture() -> Base {
+        base_with_character(
+            Vec::new(),
+            vec![(u32::from('我'), u32::from('北'), -0.5)],
+            Some(vec![(
+                u32::from('我'),
+                u32::from('北'),
+                u32::from('京'),
+                -0.75,
+            )]),
+        )
     }
 
     fn word_arc(word: WordId, spelling: SpellingStats) -> Arc {
@@ -365,5 +445,94 @@ mod tests {
         let scorer = Scorer::for_base(&base, &EngineConfig::default());
         assert_eq!(scorer.lexicon().text(0), Some("啊"));
         assert!(scorer.lexicon().user.is_none());
+    }
+
+    #[test]
+    fn character_backoff_applies_only_to_static_word_model_misses() {
+        let base = character_fixture();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let (wo, ni, xian, xian2) = (
+            id(&base, "我"),
+            id(&base, "你"),
+            id(&base, "线"),
+            id(&base, "先"),
+        );
+        let hit = scorer.breakdown(Context::Word(wo), xian, &exact());
+        assert!(hit.bigram_hit && (hit.score + 0.2).abs() < 0.001);
+        let start = scorer.breakdown(Context::Start, xian2, &exact());
+        assert!((start.score - (scorer.unigram(xian2) - 0.25)).abs() < 0.001);
+        let pair = scorer.breakdown(Context::Word(wo), xian2, &exact());
+        assert!((pair.score - (scorer.unigram(xian2) - 0.5)).abs() < 0.001);
+        let missing = scorer.breakdown(Context::Word(ni), xian2, &exact());
+        assert!((missing.score - (scorer.unigram(xian2) - 4.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn trigram_residual_requires_v2_and_a_two_character_next_word() {
+        let base = character_v2_fixture();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let (wo, ni, beijing) = (id(&base, "我"), id(&base, "你"), id(&base, "北京"));
+        let observed = scorer.breakdown(Context::Word(wo), beijing, &exact());
+        assert!((observed.score - (scorer.unigram(beijing) - 1.25)).abs() < 0.001);
+        let missing = scorer.breakdown(Context::Word(ni), beijing, &exact());
+        assert!((missing.score - (scorer.unigram(beijing) - 8.0)).abs() < 0.001);
+        let single = scorer.breakdown(Context::Word(wo), id(&base, "先"), &exact());
+        assert!((single.score - (scorer.unigram(id(&base, "先")) - 4.0)).abs() < 0.001);
+
+        let v1 = base_with_character(
+            Vec::new(),
+            vec![(u32::from('我'), u32::from('北'), -0.5)],
+            None,
+        );
+        let v1_scorer = Scorer::for_base(&v1, &EngineConfig::default());
+        let old = v1_scorer.breakdown(Context::Word(wo), beijing, &exact());
+        assert!((old.score - (v1_scorer.unigram(beijing) - 0.5)).abs() < 0.001);
+    }
+
+    #[test]
+    fn user_words_keep_the_fixed_backoff_on_either_side() {
+        let base = character_fixture();
+        let user = user_dictionary(&[("先", "xian")]);
+        let scorer = Scorer::new(
+            Lexicon::new(&base.dict, Some(&user)),
+            base.lm.as_ref(),
+            None,
+            &EngineConfig::default(),
+        );
+        let word = user_id(0);
+        let start = scorer.breakdown(Context::Start, word, &exact());
+        assert!((start.score - (scorer.unigram(word) - 4.0)).abs() < 0.001);
+        let next = scorer.breakdown(Context::Word(word), id(&base, "先"), &exact());
+        let expected = scorer.unigram(id(&base, "先")) - 4.0;
+        assert!((next.score - expected).abs() < 0.001);
+    }
+
+    #[test]
+    fn character_backoff_preserves_a_path_that_old_beam_pruning_drops() {
+        let config = EngineConfig {
+            beam_width: 1,
+            ..EngineConfig::default()
+        };
+        let old = sample_base_with_lm();
+        let old_scorer = Scorer::for_base(&old, &config);
+        let mut old_lattice = Lattice::new(Context::Start);
+        old_lattice.rebuild(&old_scorer, &config, b"nixian", Context::Start);
+        let old_words: Vec<&str> = old_lattice.best_traces(1)[0]
+            .arcs
+            .iter()
+            .map(|arc| old.dict.text(arc.word.unwrap()).unwrap())
+            .collect();
+        assert_eq!(old_words, ["你", "先"]);
+
+        let base = character_fixture();
+        let scorer = Scorer::for_base(&base, &config);
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(&scorer, &config, b"nixian", Context::Start);
+        let words: Vec<&str> = lattice.best_traces(1)[0]
+            .arcs
+            .iter()
+            .map(|arc| base.dict.text(arc.word.unwrap()).unwrap())
+            .collect();
+        assert_eq!(words, ["你", "线"]);
     }
 }

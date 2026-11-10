@@ -466,7 +466,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try "好\thao\t100\n号\thao\t90\n".write(to: dictionary, atomically: true, encoding: .utf8)
         let inner = try JSONSerialization.data(withJSONObject: ["schema_version": 1,
             "words": [["text": "好好", "pinyin": "hao hao", "type": "exact", "confidence": 0.9],
-                      ["text": "号号", "pinyin": "hao hao", "type": "exact", "confidence": 0.9]], "associations": [] as [String]])
+                      ["text": "浩浩", "pinyin": "hao hao", "type": "exact", "confidence": 0.9]], "associations": [] as [String]])
         let response = try JSONSerialization.data(withJSONObject: ["choices": [["index": 0, "finish_reason": "stop",
             "message": ["role": "assistant", "content": String(decoding: inner, as: UTF8.self)]]]])
         let h = try CloudL2HostHarness(test: self, settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
@@ -476,12 +476,14 @@ final class GeneralExpressionQualityTests: XCTestCase {
         h.type("haohao")
         h.wake()
         await h.settle { h.bridge.l2Deliveries > 0 }
+        await h.quiesce()
         let frame = try XCTUnwrap(h.panel.currentFrame)
         let personal = try XCTUnwrap(frame.candidates.firstIndex { $0.text == "好好" })
         XCTAssertEqual(frame.candidates[personal].kind.rawValue, 6)
         XCTAssertEqual(frame.candidates.filter { $0.text == "好好" }.count + h.panel.l2Supplements.filter { $0.text == "好好" }.count, 1)
         XCTAssertFalse(h.panel.l2Supplements.contains { $0.text == "好好" })
-        XCTAssertTrue(h.panel.l2Supplements.contains { $0.text == "号号" && $0.tokenID > 0 })
+        XCTAssertTrue(h.panel.l2Supplements.contains { $0.text == "浩浩" && $0.tokenID > 0 },
+            "L1=\(frame.candidates.map(\.text)) L2=\(h.panel.l2Supplements.map(\.text)) errors=\(h.bridge.l2DeliveryErrors)")
         let payload = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forAbsolute: UInt32(personal)))
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.insertions.last, "好好")

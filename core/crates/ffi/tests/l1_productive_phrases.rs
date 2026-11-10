@@ -192,9 +192,33 @@ fn productive_probes_enter_the_first_l1_page_and_commit_exactly() {
     let probes_value = fixture("probes");
     let probes = probes_value.as_array().unwrap();
     for (scheme, key_field) in [(0_u32, "quanpin"), (1_u32, "xiaohe")] {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(&resources, dir.path(), scheme);
-        for case in probes {
+        let first_keys = probes[0][key_field].as_str().unwrap();
+        let baseline: Vec<String> = {
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(&resources, dir.path(), scheme);
+            host.feed(first_keys)
+                .into_iter()
+                .take(5)
+                .map(|candidate| candidate.text)
+                .collect()
+        };
+        for (case_index, case) in probes.iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(&resources, dir.path(), scheme);
+            if case_index > 0 {
+                let canary: Vec<String> = host
+                    .feed(first_keys)
+                    .into_iter()
+                    .take(5)
+                    .map(|candidate| candidate.text)
+                    .collect();
+                assert_eq!(
+                    canary, baseline,
+                    "case={} must start with cold learning state",
+                    case["id"]
+                );
+                host.reset();
+            }
             let keys = case[key_field].as_str().unwrap();
             let accepted = case["accepted_texts"].as_array().unwrap();
             let candidates = host.feed(keys);
@@ -238,7 +262,6 @@ fn productive_probes_enter_the_first_l1_page_and_commit_exactly() {
                     .map(|candidate| &candidate.text)
                     .collect::<Vec<_>>()
             );
-            host.reset();
         }
     }
 }

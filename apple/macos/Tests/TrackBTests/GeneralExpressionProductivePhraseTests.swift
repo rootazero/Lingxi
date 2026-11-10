@@ -12,10 +12,6 @@ struct ProductiveReplayResult {
     let l2DeliveryErrors: [String]
 }
 
-private enum ProductiveReplayError: Error {
-    case deliveryTimedOut
-}
-
 @MainActor
 final class GeneralExpressionProductivePhraseTests: XCTestCase {
     override func setUpWithError() throws {
@@ -118,6 +114,8 @@ private func runProductiveReplay(
     var afterGenerationTexts = beforeTexts
     if staleSentence {
         harness.wake()
+        let requested = await harness.settle { !cloudHostStubProtocol.recorded.isEmpty }
+        XCTAssertTrue(requested, "expected the replay provider request to start before advancing generation")
         harness.type("a")
         let afterGeneration = try XCTUnwrap(harness.panel.currentFrame)
         afterGenerationTexts = afterGeneration.candidates.map(\.text)
@@ -125,11 +123,12 @@ private func runProductiveReplay(
         harness.wake()
         harness.wake()
     }
-    let delivered = await harness.settle { harness.bridge.l2Deliveries > 0 }
-    guard delivered else {
-        XCTFail("expected the replay provider response to reach PredictionCoordinator")
-        throw ProductiveReplayError.deliveryTimedOut
+    let settled = await harness.settle {
+        staleSentence ? cloudHostStubProtocol.stoppedCount > 0 : harness.bridge.l2Deliveries > 0
     }
+    XCTAssertTrue(settled, staleSentence
+        ? "expected continued input to cancel the stale provider request"
+        : "expected the replay provider response to reach PredictionCoordinator")
     await harness.quiesce()
     let frame = try XCTUnwrap(harness.panel.currentFrame)
     return ProductiveReplayResult(

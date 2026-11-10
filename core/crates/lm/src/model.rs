@@ -5,6 +5,7 @@ use format::le::U32;
 use format::quant::decode_logp;
 use format::{Container, Table};
 
+use crate::character::CharacterModel;
 use crate::error::Error;
 use crate::record::{Successor, TAG_BOFF, TAG_BSUC, TAG_SSUC};
 use crate::tables::LmTables;
@@ -13,6 +14,7 @@ pub struct LanguageModel {
     offsets: Table<U32>,
     successors: Table<Successor>,
     start: Table<Successor>,
+    character: Option<CharacterModel>,
 }
 
 impl LanguageModel {
@@ -21,6 +23,7 @@ impl LanguageModel {
             offsets: Table::owned(tables.offsets),
             successors: Table::owned(tables.successors),
             start: Table::owned(tables.start),
+            character: None,
         }
     }
 
@@ -30,7 +33,8 @@ impl LanguageModel {
         let model = LanguageModel {
             offsets: Table::mapped(Arc::clone(&container), TAG_BOFF)?,
             successors: Table::mapped(Arc::clone(&container), TAG_BSUC)?,
-            start: Table::mapped(container, TAG_SSUC)?,
+            start: Table::mapped(Arc::clone(&container), TAG_SSUC)?,
+            character: CharacterModel::from_container(container)?,
         };
         model.validate_offsets()?;
         Ok(model)
@@ -86,6 +90,34 @@ impl LanguageModel {
 
     pub fn start_bigram(&self, next: u32) -> Option<f32> {
         lookup(&self.start, next)
+    }
+
+    pub fn character_start(&self, c: char) -> Option<f32> {
+        self.character.as_ref()?.start_backoff(c)
+    }
+
+    pub fn character_pair(&self, previous: char, next: char) -> Option<f32> {
+        self.character.as_ref()?.pair_backoff(previous, next)
+    }
+
+    pub fn character_triple(&self, first: char, second: char, third: char) -> Option<f32> {
+        self.character
+            .as_ref()?
+            .triple_backoff(first, second, third)
+    }
+
+    pub fn character_transition(
+        &self,
+        previous: char,
+        next: char,
+        third: Option<char>,
+        fixed: f32,
+    ) -> Option<f32> {
+        Some(
+            self.character
+                .as_ref()?
+                .transition_backoff(previous, next, third, fixed),
+        )
     }
 
     /// 返回按概率降序、同概率按 word id 升序的有界静态 successors。

@@ -86,7 +86,8 @@ impl Tables {
 
     pub fn set_day(&mut self, day: u32) {
         self.day = Some(self.day.map_or(day, |old| old.max(day)));
-        self.counts.set_day(day);
+        self.counts
+            .set_day(day, self.tick, crate::constants::HEAT_HALF_LIFE);
     }
 
     /// 清除全部学习统计：计数表与个人 n-gram。用户词源表（文本、读音、建词 tick）、墓碑与逻辑 tick
@@ -173,7 +174,7 @@ impl Tables {
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
         self.tick = self.tick.saturating_add(1);
         if let Some(day) = self.day {
-            self.counts.set_day(day);
+            self.counts.set_day(day, self.tick, config.heat_half_life);
         }
         let mut chain: Vec<u32> = Vec::new();
         // `None` = 句首：链以 `<s>` 起头（spec §8.2，2026-09-24 修订（分期 4，句首上下文））。`<s>` 只驻留、

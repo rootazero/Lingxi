@@ -2,6 +2,7 @@
 //! 只存一份。读时按半衰期折算到当前 tick；写时先折算再累加份数。超限淘汰热度最低者。
 use foldhash::HashMap;
 
+use crate::calendar::DatedMass;
 use crate::constants::EVICT_BATCH_DIVISOR;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,32 +36,35 @@ pub fn lowest_first<K: Ord>(ranked: &mut [(f32, K)], n: usize) {
 #[derive(Debug, Default)]
 pub struct Counts {
     day: Option<u32>,
+    dated: HashMap<u32, DatedMass>,
     map: HashMap<u32, Heat>,
 }
 
 impl Counts {
-    pub fn set_day(&mut self, day: u32) {
-        self.day = Some(self.day.map_or(day, |old| old.max(day)));
+    pub fn set_day(&mut self, day: u32, tick: u32, legacy_half_life: f32) {
+        let next = self.day.map_or(day, |old| old.max(day));
+        if self.day.is_none() {
+            for (&id, heat) in &self.map {
+                let baseline = decay(heat.heat, heat.last_tick, tick, legacy_half_life) as f64;
+                if let Some(mass) = DatedMass::new(baseline, Some(next)) {
+                    self.dated.insert(id, mass);
+                }
+            }
+        }
+        self.day = Some(next);
     }
 
     pub fn heat_now_dated(&self, id: u32, half_life: f32) -> f32 {
-        let Some(h) = self.map.get(&id) else {
-            return 0.0;
-        };
-        let Some(day) = self.day else { return h.heat };
-        let age = day.saturating_sub(h.last_tick) as f32;
-        h.heat * (-age / half_life.max(1.0)).exp2()
+        self.dated
+            .get(&id)
+            .map_or(0.0, |mass| mass.value(self.day) as f32)
     }
 
     pub fn add_dated(&mut self, id: u32, amount: f32, half_life: f32) {
-        let now = self.heat_now_dated(id, half_life);
-        self.map.insert(
-            id,
-            Heat {
-                heat: now + amount,
-                last_tick: self.day.unwrap_or(0),
-            },
-        );
+        self.dated
+            .entry(id)
+            .or_default()
+            .add(amount as f64, self.day);
     }
 
     pub fn len(&self) -> usize {

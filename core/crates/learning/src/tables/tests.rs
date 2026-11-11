@@ -90,6 +90,100 @@ fn haode() -> Commit {
 }
 
 #[test]
+fn calendar_date_uses_day_not_logical_tick() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(&commit(vec![seg("甲", true)], None, None), &c);
+    t.set_day(0, c.heat_half_life);
+    let day_zero = t.weight("甲", &c);
+    for _ in 0..200 {
+        t.apply(&commit(vec![seg("乙", false)], None, None), &c);
+    }
+    assert!((t.weight("甲", &c) - day_zero).abs() < 1e-6);
+    t.set_day(30, c.heat_half_life);
+    let expected = (1.0_f32 + 2.0 * 0.5).ln();
+    assert!((t.weight("甲", &c) - expected).abs() < 1e-6);
+    assert_eq!(t.tick(), 201);
+}
+
+#[test]
+fn first_day_migration_uses_legacy_tick_half_life() {
+    let c = LearnerConfig {
+        heat_half_life: 10.0,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&commit(vec![seg("甲", true)], None, None), &c);
+    for _ in 0..9 {
+        t.apply(&commit(vec![seg("乙", false)], None, None), &c);
+    }
+    t.set_day(0, c.heat_half_life);
+    let expected = (1.0 + 2.0 * 2.0_f32.powf(-9.0 / 10.0)).ln();
+    assert!((t.weight("甲", &c) - expected).abs() < 1e-6);
+}
+
+#[test]
+fn day_zero_is_valid_and_rollback_does_not_rejuvenate() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(&commit(vec![seg("甲", true)], None, None), &c);
+    t.set_day(0, c.heat_half_life);
+    t.set_day(30, c.heat_half_life);
+    let aged = t.weight("甲", &c);
+    t.set_day(0, c.heat_half_life);
+    assert!((t.weight("甲", &c) - aged).abs() < 1e-6);
+}
+
+#[test]
+fn dated_eviction_ranks_current_calendar_mass() {
+    let mut counts = Counts::default();
+    counts.set_day(0, 0, 200.0);
+    counts.add_dated(1, 1.0);
+    counts.set_day(30, 0, 200.0);
+    counts.add_dated(2, 0.6);
+    let evicted = counts.evict_over(1, 0, 200.0);
+    assert_eq!(evicted, [1]);
+    assert_eq!(counts.len(), 1);
+}
+
+#[test]
+fn dated_commits_keep_count_caps_and_interner_bounded() {
+    let c = LearnerConfig {
+        max_counts: 8,
+        max_transitions: 8,
+        max_trigrams: 8,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.set_day(0, c.heat_half_life);
+    for i in 0..200 {
+        t.apply(&commit(vec![seg(&format!("词{i}"), false)], None, None), &c);
+    }
+    assert!(t.sizes().counts <= c.max_counts);
+    let (active, allocated, free) = t.intern_stats();
+    assert!(
+        active <= 24,
+        "active={active}, allocated={allocated}, free={free}"
+    );
+    assert!(
+        allocated <= 64,
+        "active={active}, allocated={allocated}, free={free}"
+    );
+}
+#[test]
+fn clear_statistics_removes_dated_heat_and_is_idempotent() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    t.set_day(0, c.heat_half_life);
+    assert!(t.clear_statistics());
+    assert_eq!(t.weight("豪", &c), 0.0);
+    assert_eq!(t.sizes().counts, 0);
+    assert!(!t.clear_statistics());
+    assert_eq!(t.tick(), 1);
+    assert_eq!(user_texts(&t), ["豪的"]);
+}
+#[test]
 fn explicit_selections_count_two_shares_and_sentence_words_one() {
     let c = config();
     let mut t = Tables::default();

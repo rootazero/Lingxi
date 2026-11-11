@@ -21,6 +21,65 @@ fn haode() -> Commit {
     }
 }
 
+fn single_commit(text: &str, selected: bool) -> Commit {
+    Commit {
+        segments: vec![CommittedSegment {
+            text: text.into(),
+            syllables: vec![syllable_id("hao").unwrap()],
+            source: if selected {
+                SegmentSource::Static(0)
+            } else {
+                SegmentSource::Sentence
+            },
+            selected,
+        }],
+        context: None,
+        confirmed: None,
+        joined: None,
+    }
+}
+
+#[test]
+fn file_learner_uses_injected_days_and_preserves_tick() {
+    let root = tempfile::tempdir().unwrap();
+    let config = LearnerConfig {
+        heat_half_life: 10.0,
+        ..LearnerConfig::default()
+    };
+    let mut learner = FileLearner::open(root.path(), config);
+    learner.on_commit(&single_commit("甲", true));
+    for _ in 0..9 {
+        learner.on_commit(&single_commit("乙", false));
+    }
+    engine::Learner::set_day(&mut learner, 0);
+    let migrated = (1.0 + 2.0 * 2.0_f32.powf(-9.0 / 10.0)).ln();
+    assert!((learner.weight("甲") - migrated).abs() < 1e-6);
+    let tick = learner.tick();
+    for _ in 0..200 {
+        learner.on_commit(&single_commit("乙", false));
+    }
+    assert!((learner.weight("甲") - migrated).abs() < 1e-6);
+    engine::Learner::set_day(&mut learner, 30);
+    let half = (1.0 + 2.0 * 2.0_f32.powf(-9.0 / 10.0) * 0.5).ln();
+    assert!((learner.weight("甲") - half).abs() < 1e-6);
+    assert_eq!(learner.tick(), tick + 200);
+    engine::Learner::set_day(&mut learner, 0);
+    assert!((learner.weight("甲") - half).abs() < 1e-6);
+}
+
+#[test]
+fn file_learner_clear_removes_dated_statistics_and_keeps_user_words() {
+    let root = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
+    learner.on_commit(&haode());
+    engine::Learner::set_day(&mut learner, 0);
+    assert!(learner.clear_statistics().unwrap());
+    assert_eq!(learner.table_sizes().counts, 0);
+    assert_eq!(learner.weight("豪"), 0.0);
+    assert_eq!(learner.tick(), 1);
+    assert!(learner.user_words().is_some());
+    assert!(!learner.clear_statistics().unwrap());
+}
 #[test]
 fn a_missing_directory_starts_empty() {
     let root = tempfile::tempdir().unwrap();
@@ -264,7 +323,7 @@ fn entries_over_capacity_at_load_are_counted_in_the_report() {
 }
 
 /// 一条写前校验必丢的计数（热度 NaN；加载与上屏都进不来，只能直接建表）。
-fn with_unwritable_count(learner: &mut FileLearner) {
+fn with_unwritable_count(learner: &mut FileLearner) -> u32 {
     let rows = Rows {
         tick: 1,
         counts: vec![CountRow {
@@ -274,25 +333,19 @@ fn with_unwritable_count(learner: &mut FileLearner) {
         }],
         ..Rows::default()
     };
-    learner.tables = Tables::from_rows(rows, &learner.config).0;
+    let (tables, dropped) = Tables::from_rows(rows, &learner.config);
+    learner.tables = tables;
+    dropped
 }
 
 #[test]
-fn write_time_drops_count_only_when_the_write_succeeds() {
+fn invalid_count_mass_is_rejected_before_persist() {
     let root = tempfile::tempdir().unwrap();
-    let blocker = root.path().join("file");
-    let mut failing = FileLearner::open(&blocker, LearnerConfig::default());
-    std::fs::write(&blocker, "x").unwrap();
-    with_unwritable_count(&mut failing);
-    assert!(matches!(failing.persist(), Err(LearnError::Persist { .. })));
-    assert_eq!(failing.load_report().dropped_entries, 0);
-
-    let mut learner = FileLearner::open(&root.path().join("ok"), LearnerConfig::default());
-    with_unwritable_count(&mut learner);
+    let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
+    assert_eq!(with_unwritable_count(&mut learner), 1);
     learner.persist().unwrap();
-    assert_eq!(learner.load_report().dropped_entries, 1);
-    learner.persist().unwrap();
-    assert_eq!(learner.load_report().dropped_entries, 2, "still in memory");
+    assert_eq!(learner.load_report().dropped_entries, 0);
+    assert_eq!(learner.table_sizes().counts, 0);
 }
 
 #[test]

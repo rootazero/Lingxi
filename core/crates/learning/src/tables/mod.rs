@@ -149,11 +149,7 @@ impl Tables {
         let Some(id) = self.interner.get(text) else {
             return 0.0;
         };
-        let heat = if self.day.is_some() {
-            self.counts.heat_now_dated(id, config.heat_half_life)
-        } else {
-            self.counts.heat_now(id, self.tick, config.heat_half_life)
-        };
+        let heat = self.counts.heat_now(id, self.tick, config.heat_half_life);
         (1.0 + heat).ln().min(config.weight_cap)
     }
 
@@ -224,7 +220,7 @@ impl Tables {
             self.interner.retain(id);
         }
         if self.day.is_some() {
-            self.counts.add_dated(id, share, config.heat_half_life);
+            self.counts.add_dated(id, share);
         } else {
             self.counts.add(id, share, self.tick, config.heat_half_life);
         }
@@ -265,8 +261,7 @@ impl Tables {
             self.interner.retain(id);
         }
         if self.day.is_some() {
-            self.counts
-                .add_dated(id, config.explicit_selection_weight, config.heat_half_life);
+            self.counts.add_dated(id, config.explicit_selection_weight);
         } else {
             self.counts.add(
                 id,
@@ -481,16 +476,20 @@ impl Tables {
                     return false;
                 }
                 if let Some(id) = self.interner.intern(&row.text) {
-                    if self.counts.get(id).is_none() {
-                        self.interner.retain(id);
-                    }
-                    self.counts.insert(
+                    let was_present = self.counts.get(id).is_some();
+                    if !self.counts.insert(
                         id,
                         Heat {
                             heat: row.heat,
                             last_tick: row.last_tick,
                         },
-                    );
+                    ) {
+                        self.interner.reclaim();
+                        return false;
+                    }
+                    if !was_present {
+                        self.interner.retain(id);
+                    }
                 }
                 true
             }

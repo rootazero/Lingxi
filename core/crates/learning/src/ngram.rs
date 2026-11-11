@@ -3,19 +3,27 @@
 //! 句首前文 `<s>` 与普通前词同表同公式（2026-09-24 修订（分期 4，句首上下文））。
 use foldhash::HashMap;
 
+use crate::calendar::DatedMass;
 use crate::config::LearnerConfig;
 use crate::constants::NGRAM_EVICT_BATCH;
 
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    count: u32,
+    mass: DatedMass,
+}
+
 #[derive(Debug, Default)]
 pub struct Ngram {
-    bigrams: HashMap<(u32, u32), u32>,
-    trigrams: HashMap<(u32, u32, u32), u32>,
-    /// c(v) = Σ_w c(v, w)。
-    context_totals: HashMap<u32, u64>,
-    /// c(w) = Σ_v c(v, w)。
-    word_totals: HashMap<u32, u64>,
-    /// N = Σ c(v, w)。
-    total: u64,
+    bigrams: HashMap<(u32, u32), Edge>,
+    trigrams: HashMap<(u32, u32, u32), Edge>,
+    /// c(v) = Σ_w c(v, w), represented as dated evidence.
+    context_totals: HashMap<u32, DatedMass>,
+    /// c(w) = Σ_v c(v, w), represented as dated evidence.
+    word_totals: HashMap<u32, DatedMass>,
+    /// N = Σ c(v, w), represented as dated evidence.
+    total: DatedMass,
+    day: Option<u32>,
 }
 
 /// 被淘汰的转移键，供调用者释放对应的驻留引用。
@@ -25,28 +33,34 @@ pub enum NgramEviction {
     Trigram(u32, u32, u32),
 }
 
-/// 只选择前 K 项，排序范围限于被淘汰的小批；返回顺序也保持确定。
-fn lowest_keys<K: Copy + Ord>(table: &HashMap<K, u32>, count: usize) -> Vec<K> {
-    let mut ranked: Vec<_> = table.iter().map(|(&key, &count)| (count, key)).collect();
+fn lowest_keys<K: Copy + Ord>(table: &HashMap<K, Edge>, count: usize, day: Option<u32>) -> Vec<K> {
+    let mut ranked: Vec<_> = table
+        .iter()
+        .map(|(&key, edge)| (edge.mass.value(day), key))
+        .collect();
+    let compare = |a: &(f64, K), b: &(f64, K)| {
+        a.0.total_cmp(&b.0).then(if day.is_some() {
+            b.1.cmp(&a.1)
+        } else {
+            a.1.cmp(&b.1)
+        })
+    };
     if count < ranked.len() {
-        ranked.select_nth_unstable(count);
+        ranked.select_nth_unstable_by(count - 1, compare);
         ranked.truncate(count);
     }
-    ranked.sort_unstable();
+    ranked.sort_unstable_by(compare);
     ranked.into_iter().map(|(_, key)| key).collect()
 }
 
-fn subtract_total(totals: &mut HashMap<u32, u64>, key: u32, count: u32) {
-    if let std::collections::hash_map::Entry::Occupied(mut entry) = totals.entry(key) {
-        *entry.get_mut() -= u64::from(count);
-        if *entry.get() == 0 {
-            entry.remove();
-        }
+fn subtract_total(totals: &mut HashMap<u32, DatedMass>, key: u32, amount: f64, day: Option<u32>) {
+    let Some(mut total) = totals.remove(&key) else {
+        return;
+    };
+    total.subtract(amount, day);
+    if total.value(day) > 0.0 {
+        totals.insert(key, total);
     }
-}
-
-fn bump(slot: &mut u32, count: u32) {
-    *slot = slot.saturating_add(count);
 }
 
 impl Ngram {
@@ -59,41 +73,95 @@ impl Ngram {
         self.len() == 0
     }
 
+    /// Legacy TSV n-gram rows never stored timestamps. At the first valid calendar
+    /// day, preserve their undated mass and only anchor it to that day; configured
+    /// legacy tick decay applies to count/expression rows that actually carry a
+    /// legacy timestamp, never to n-gram evidence.
+    pub fn set_day(&mut self, day: u32, _tick: u32, _legacy_half_life: f32) {
+        let next = self.day.map_or(day, |old| old.max(day));
+        if self.day.is_none() {
+            for edge in self.bigrams.values_mut() {
+                let mass = edge.mass.value(None);
+                edge.mass = DatedMass::new(mass, Some(next)).unwrap_or_default();
+            }
+            for edge in self.trigrams.values_mut() {
+                let mass = edge.mass.value(None);
+                edge.mass = DatedMass::new(mass, Some(next)).unwrap_or_default();
+            }
+            self.day = Some(next);
+            self.recount();
+            return;
+        }
+        self.day = Some(next);
+    }
+
+    fn edge_mass(&self, edge: Edge) -> f64 {
+        edge.mass.value(self.day)
+    }
+
     pub fn add_bigram(&mut self, v: u32, w: u32, count: u32) {
         if count == 0 {
             return;
         }
-        let slot = self.bigrams.entry((v, w)).or_insert(0);
-        let before = *slot;
-        bump(slot, count);
-        // 单键饱和后只把实际增加量记入合计。
-        let added = u64::from(*slot - before);
-        *self.context_totals.entry(v).or_insert(0) += added;
-        *self.word_totals.entry(w).or_insert(0) += added;
-        self.total += added;
+        let key = (v, w);
+        let mut edge = self.bigrams.get(&key).copied().unwrap_or(Edge {
+            count: 0,
+            mass: DatedMass::default(),
+        });
+        let actual = count.min(u32::MAX.saturating_sub(edge.count));
+        if actual == 0 {
+            return;
+        }
+        if !edge.mass.add(f64::from(actual), self.day) {
+            return;
+        }
+        let mut context = self.context_totals.get(&v).copied().unwrap_or_default();
+        let mut word = self.word_totals.get(&w).copied().unwrap_or_default();
+        let mut total = self.total;
+        if !context.add(f64::from(actual), self.day)
+            || !word.add(f64::from(actual), self.day)
+            || !total.add(f64::from(actual), self.day)
+        {
+            return;
+        }
+        edge.count += actual;
+        self.bigrams.insert(key, edge);
+        self.context_totals.insert(v, context);
+        self.word_totals.insert(w, word);
+        self.total = total;
     }
 
     pub fn add_trigram(&mut self, u: u32, v: u32, w: u32, count: u32) {
         if count == 0 {
             return;
         }
-        bump(self.trigrams.entry((u, v, w)).or_insert(0), count);
+        let key = (u, v, w);
+        let mut edge = self.trigrams.get(&key).copied().unwrap_or(Edge {
+            count: 0,
+            mass: DatedMass::default(),
+        });
+        let actual = count.min(u32::MAX.saturating_sub(edge.count));
+        if actual == 0 || !edge.mass.add(f64::from(actual), self.day) {
+            return;
+        }
+        edge.count += actual;
+        self.trigrams.insert(key, edge);
     }
 
     pub fn bigram(&self, v: u32, w: u32) -> u32 {
-        self.bigrams.get(&(v, w)).copied().unwrap_or(0)
+        self.bigrams.get(&(v, w)).map_or(0, |edge| edge.count)
     }
 
     pub fn trigram(&self, u: u32, v: u32, w: u32) -> u32 {
-        self.trigrams.get(&(u, v, w)).copied().unwrap_or(0)
+        self.trigrams.get(&(u, v, w)).map_or(0, |edge| edge.count)
     }
 
     pub fn bigrams(&self) -> impl Iterator<Item = ((u32, u32), u32)> + '_ {
-        self.bigrams.iter().map(|(&key, &count)| (key, count))
+        self.bigrams.iter().map(|(&key, edge)| (key, edge.count))
     }
 
     pub fn trigrams(&self) -> impl Iterator<Item = ((u32, u32, u32), u32)> + '_ {
-        self.trigrams.iter().map(|(&key, &count)| (key, count))
+        self.trigrams.iter().map(|(&key, edge)| (key, edge.count))
     }
 
     /// 先满足三元上限，再满足总上限；每次越限删除至少一小批，超额更大时删足硬上限。
@@ -102,22 +170,30 @@ impl Ngram {
         let mut evicted = Vec::new();
         let trigram_cap = trigram_cap.min(total_cap);
         if self.trigrams.len() > trigram_cap {
-            let count = (self.trigrams.len() - trigram_cap).max(NGRAM_EVICT_BATCH);
+            let count = if self.day.is_some() {
+                self.trigrams.len() - trigram_cap
+            } else {
+                (self.trigrams.len() - trigram_cap).max(NGRAM_EVICT_BATCH)
+            };
             self.evict_trigrams(count, &mut evicted);
         }
         if self.len() > total_cap {
-            let count = (self.len() - total_cap)
-                .max(NGRAM_EVICT_BATCH)
-                .min(self.len());
+            let count = if self.day.is_some() {
+                self.len() - total_cap
+            } else {
+                (self.len() - total_cap).max(NGRAM_EVICT_BATCH)
+            }
+            .min(self.len());
             let trigram_count = count.min(self.trigrams.len());
             self.evict_trigrams(trigram_count, &mut evicted);
             let bigram_count = count - trigram_count;
             if bigram_count > 0 {
-                for (v, w) in lowest_keys(&self.bigrams, bigram_count) {
-                    if let Some(count) = self.bigrams.remove(&(v, w)) {
-                        subtract_total(&mut self.context_totals, v, count);
-                        subtract_total(&mut self.word_totals, w, count);
-                        self.total -= u64::from(count);
+                for (v, w) in lowest_keys(&self.bigrams, bigram_count, self.day) {
+                    if let Some(edge) = self.bigrams.remove(&(v, w)) {
+                        let amount = self.edge_mass(edge);
+                        subtract_total(&mut self.context_totals, v, amount, self.day);
+                        subtract_total(&mut self.word_totals, w, amount, self.day);
+                        self.total.subtract(amount, self.day);
                         evicted.push(NgramEviction::Bigram(v, w));
                     }
                 }
@@ -142,7 +218,7 @@ impl Ngram {
         if count == 0 {
             return;
         }
-        for (u, v, w) in lowest_keys(&self.trigrams, count) {
+        for (u, v, w) in lowest_keys(&self.trigrams, count, self.day) {
             self.trigrams.remove(&(u, v, w));
             evicted.push(NgramEviction::Trigram(u, v, w));
         }
@@ -158,21 +234,21 @@ impl Ngram {
         w: Option<u32>,
         config: &LearnerConfig,
     ) -> Option<(f32, f32)> {
-        let cv = *self.context_totals.get(&v)?;
-        if cv == 0 || self.total == 0 {
+        let cv = self.context_totals.get(&v)?.value(self.day);
+        let total = self.total.value(self.day);
+        if cv <= 0.0 || total <= 0.0 || !cv.is_finite() || !total.is_finite() {
             return None;
         }
-        let cvw = w.map_or(0, |w| self.bigram(v, w));
+        let cvw = w
+            .and_then(|w| self.bigrams.get(&(v, w)))
+            .map_or(0.0, |edge| self.edge_mass(*edge));
         let cw = w
             .and_then(|w| self.word_totals.get(&w))
-            .copied()
-            .unwrap_or(0);
+            .map_or(0.0, |mass| mass.value(self.day));
         let lambda = f64::from(config.personal_lambda);
-        let p =
-            lambda * f64::from(cvw) / cv as f64 + (1.0 - lambda) * cw as f64 / self.total as f64;
-        let cv = cv as f32;
-        let mu = (cv / (cv + config.personal_k)).min(config.personal_mu_cap);
-        Some(((p as f32).ln(), mu))
+        let p = lambda * cvw / cv + (1.0 - lambda) * cw / total;
+        let mu = (cv / (cv + f64::from(config.personal_k))).min(f64::from(config.personal_mu_cap));
+        Some(((p as f32).ln(), mu as f32))
     }
 
     /// 全部出现过的文本 id（驻留表压缩用）。
@@ -200,14 +276,25 @@ impl Ngram {
     }
 
     fn recount(&mut self) {
-        self.context_totals.clear();
-        self.word_totals.clear();
-        self.total = 0;
-        for (&(v, w), &count) in &self.bigrams {
-            *self.context_totals.entry(v).or_insert(0) += u64::from(count);
-            *self.word_totals.entry(w).or_insert(0) += u64::from(count);
-            self.total = self.total.saturating_add(u64::from(count));
+        let day = self.day;
+        let mut context = HashMap::<u32, f64>::default();
+        let mut word = HashMap::<u32, f64>::default();
+        let mut total = 0.0;
+        for (&(v, w), edge) in &self.bigrams {
+            let mass = edge.mass.value(day);
+            *context.entry(v).or_default() += mass;
+            *word.entry(w).or_default() += mass;
+            total += mass;
         }
+        self.context_totals = context
+            .into_iter()
+            .filter_map(|(id, mass)| Some((id, DatedMass::new(mass, day)?)))
+            .collect();
+        self.word_totals = word
+            .into_iter()
+            .filter_map(|(id, mass)| Some((id, DatedMass::new(mass, day)?)))
+            .collect();
+        self.total = DatedMass::new(total, day).unwrap_or_default();
     }
 }
 
@@ -287,12 +374,18 @@ mod tests {
         let mut n = Ngram::default();
         n.add_bigram(0, 1, u32::MAX);
         n.add_bigram(0, 1, 5);
-        assert_eq!(n.total, u64::from(u32::MAX));
+        assert_eq!(n.total.value(None) as u64, u64::from(u32::MAX));
         n.add_bigram(0, 2, u32::MAX);
         n.add_bigram(3, 1, u32::MAX);
-        assert_eq!(n.context_totals[&0], 2 * u64::from(u32::MAX));
-        assert_eq!(n.word_totals[&1], 2 * u64::from(u32::MAX));
-        assert_eq!(n.total, 3 * u64::from(u32::MAX));
+        assert_eq!(
+            n.context_totals[&0].value(None) as u64,
+            2 * u64::from(u32::MAX)
+        );
+        assert_eq!(
+            n.word_totals[&1].value(None) as u64,
+            2 * u64::from(u32::MAX)
+        );
+        assert_eq!(n.total.value(None) as u64, 3 * u64::from(u32::MAX));
     }
 
     #[test]
@@ -326,11 +419,11 @@ mod tests {
         for key in 1..300 {
             assert_eq!(n.bigram(0, key), u32::from(key >= 255));
         }
-        assert_eq!(n.context_totals[&0], 55);
-        assert_eq!(n.context_totals[&500], 20);
-        assert_eq!(n.word_totals[&1], 20);
+        assert_eq!(n.context_totals[&0].value(None) as u64, 55);
+        assert_eq!(n.context_totals[&500].value(None) as u64, 20);
+        assert_eq!(n.word_totals[&1].value(None) as u64, 20);
         assert!(!n.word_totals.contains_key(&2));
-        assert_eq!(n.total, 75);
+        assert_eq!(n.total.value(None) as u64, 75);
         let (logp, _) = n.personal_log_prob(0, Some(0), &config()).unwrap();
         assert!((logp.exp() - (0.8 * 10.0 / 55.0 + 0.2 * 10.0 / 75.0)).abs() < 1e-6);
     }
@@ -369,9 +462,12 @@ mod tests {
         n.add_bigram(0, 299, 5);
         n.add_trigram(0, 1, 2, u32::MAX);
         assert_eq!(n.evict_over(300, 300).len(), 256);
-        assert_eq!(n.context_totals[&0], 45 * u64::from(u32::MAX));
         assert_eq!(
-            n.total,
+            n.context_totals[&0].value(None) as u64,
+            45 * u64::from(u32::MAX)
+        );
+        assert_eq!(
+            n.total.value(None) as u64,
             n.bigrams().map(|(_, count)| u64::from(count)).sum()
         );
         let evicted = n.evict_over(0, 0);
@@ -379,7 +475,7 @@ mod tests {
         assert!(n.is_empty());
         assert!(n.context_totals.is_empty());
         assert!(n.word_totals.is_empty());
-        assert_eq!(n.total, 0);
+        assert_eq!(n.total.value(None), 0.0);
         assert!(n.evict_over(0, usize::MAX).is_empty());
     }
 

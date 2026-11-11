@@ -1,7 +1,7 @@
 mod full_capacity;
 
 use super::*;
-use engine::{JoinedWord, SENTENCE_START, syllable_id};
+use engine::{ConfirmedExpression, JoinedWord, PersonalExpression, SENTENCE_START, syllable_id};
 
 use crate::tsv::write::render;
 
@@ -48,6 +48,14 @@ fn commit(
     }
 }
 
+fn confirmed(text: &str, names: &str) -> ConfirmedExpression {
+    ConfirmedExpression {
+        text: text.into(),
+        syllables: syl(names),
+        sources: Vec::new(),
+    }
+}
+
 fn joined(text: &str, names: &str, exists: bool) -> Option<JoinedWord> {
     Some(JoinedWord {
         text: text.into(),
@@ -56,6 +64,14 @@ fn joined(text: &str, names: &str, exists: bool) -> Option<JoinedWord> {
     })
 }
 
+fn expression_commit(expression: ConfirmedExpression) -> Commit {
+    Commit {
+        segments: Vec::new(),
+        context: None,
+        confirmed: Some(expression),
+        joined: None,
+    }
+}
 fn heat(t: &Tables, text: &str) -> f32 {
     t.interner.get(text).map_or(0.0, |id| {
         t.counts.heat_now(id, t.tick, config().heat_half_life)
@@ -81,6 +97,152 @@ fn user_texts(t: &Tables) -> Vec<String> {
     texts
 }
 
+#[test]
+fn ngram_decay_reduces_personal_mu() {
+    let c = config();
+    let mut t = Tables::default();
+    t.set_day(0, c.heat_half_life);
+    t.apply(&commit(vec![seg("爱", false)], Some("我"), None), &c);
+    let (_, fresh_mu) = t.personal_log_prob(&["我"], "爱", &c).unwrap();
+    t.set_day(30, c.heat_half_life);
+    let (aged_logp, aged_mu) = t.personal_log_prob(&["我"], "爱", &c).unwrap();
+    assert!(aged_logp.is_finite());
+    assert!(aged_mu < fresh_mu);
+}
+
+#[test]
+fn mixed_age_context_totals_match_edges() {
+    let c = config();
+    let mut t = Tables::default();
+    t.set_day(0, c.heat_half_life);
+    t.apply(&commit(vec![seg("丁", false)], Some("甲"), None), &c);
+    t.set_day(15, c.heat_half_life);
+    t.apply(&commit(vec![seg("丙", false)], Some("甲"), None), &c);
+    t.set_day(30, c.heat_half_life);
+    t.apply(&commit(vec![seg("丁", false)], Some("乙"), None), &c);
+
+    let half = 2.0_f64.powf(-0.5);
+    let context_total = 0.5 + half;
+    let word_total = 0.5 + 1.0;
+    let total = context_total + 1.0;
+    let expected_p = 0.8 * 0.5 / context_total + 0.2 * word_total / total;
+    let (logp, mu) = t.personal_log_prob(&["甲"], "丁", &c).unwrap();
+    assert!((logp.exp() as f64 - expected_p).abs() < 1e-6);
+    assert!((f64::from(mu) - context_total / (context_total + 8.0)).abs() < 1e-6);
+}
+
+#[test]
+fn eviction_subtracts_current_mass() {
+    let c = LearnerConfig {
+        max_transitions: 300,
+        max_trigrams: 300,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.set_day(0, c.heat_half_life);
+    t.ngram.add_bigram(1, 10_000, 2);
+    t.set_day(59, c.heat_half_life);
+    for word in 2..301 {
+        t.ngram.add_bigram(1, word, 2);
+    }
+    t.set_day(60, c.heat_half_life);
+    t.ngram.add_bigram(1, 400, 1);
+    t.ngram.add_bigram(1, 401, 1);
+    t.ngram.evict_over(c.max_transitions, c.max_trigrams);
+    assert_eq!(t.ngram.bigram(1, 10_000), 0);
+    assert_eq!(t.ngram.bigram(1, 400), 1);
+}
+
+#[test]
+fn dated_expression_capacity_evicts_cold_mass() {
+    let c = config();
+    let alphabet: Vec<char> = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳云腾致雨露结为霜金生丽水玉出昆冈"
+        .chars()
+        .fold(Vec::new(), |mut chars, ch| {
+            if !chars.contains(&ch) {
+                chars.push(ch);
+            }
+            chars
+        });
+    assert!(alphabet.len() >= 64);
+    let reading = syl("jia yi");
+    let expressions = (0..4096)
+        .map(|i| PersonalExpression {
+            text: format!("{}{}", alphabet[i / 64], alphabet[i % 64]),
+            syllables: reading.clone(),
+            uses: 1,
+            last_tick: 1,
+        })
+        .collect();
+    let (mut tables, dropped) = Tables::from_rows(
+        Rows {
+            tick: 100,
+            expressions,
+            ..Rows::default()
+        },
+        &c,
+    );
+    assert_eq!(dropped, 0);
+    tables.set_day(0, c.heat_half_life);
+    for _ in 0..9 {
+        tables.apply(&expression_commit(confirmed("甲丙", "jia yi")), &c);
+    }
+    tables.apply(&expression_commit(confirmed("龙凤", "jia yi")), &c);
+    assert!(tables.expressions.find(&reading, "甲丙").is_some());
+    assert!(tables.expressions.find(&reading, "甲甲").is_none());
+    assert!(tables.expressions.find(&reading, "龙凤").is_some());
+}
+#[test]
+fn legacy_loaded_ngrams_anchor_without_tick_decay() {
+    let c = config();
+    let rows = Rows {
+        tick: 120,
+        ngrams: vec![NgramRow {
+            context: vec!["甲".into()],
+            word: "乙".into(),
+            count: 4,
+        }],
+        ..Rows::default()
+    };
+    let (mut tables, dropped) = Tables::from_rows(rows, &c);
+    assert_eq!(dropped, 0);
+    let before = tables.personal_log_prob(&["甲"], "乙", &c).unwrap();
+
+    tables.set_day(0, c.heat_half_life);
+    let baseline = tables.personal_log_prob(&["甲"], "乙", &c).unwrap();
+    assert!((baseline.0 - before.0).abs() < 1e-6);
+    assert!((baseline.1 - before.1).abs() < 1e-6);
+
+    tables.set_day(30, c.heat_half_life);
+    let aged = tables.personal_log_prob(&["甲"], "乙", &c).unwrap();
+    assert!((aged.0 - baseline.0).abs() < 1e-6);
+    assert!((aged.1 - 2.0 / 10.0).abs() < 1e-6);
+}
+#[test]
+fn expression_heat_shares_half_life() {
+    let c = config();
+    let mut t = Tables::default();
+    t.set_day(0, c.heat_half_life);
+    t.apply(&expression_commit(confirmed("甲乙", "jia yi")), &c);
+    t.apply(&expression_commit(confirmed("甲乙", "jia yi")), &c);
+    t.set_day(30, c.heat_half_life);
+    t.apply(&expression_commit(confirmed("丙丁", "jia yi")), &c);
+    let day30 = t.personal_expressions(&syl("jia yi"));
+    assert_eq!(day30[0].text, "丙丁");
+    t.set_day(60, c.heat_half_life);
+    t.apply(&expression_commit(confirmed("戊己", "jia yi")), &c);
+    let day60 = t.personal_expressions(&syl("jia yi"));
+    assert_eq!(day60[0].text, "戊己");
+    assert!(day60.iter().any(|row| row.text == "甲乙"));
+    assert_eq!(
+        day60
+            .iter()
+            .find(|row| row.text == "甲乙")
+            .unwrap()
+            .syllables,
+        syl("jia yi")
+    );
+}
 fn haode() -> Commit {
     commit(
         vec![seg("豪", true), seg("的", true)],

@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use engine::{PersonalExpression, SyllableSpec, syllable};
 use foldhash::HashMap;
 
+use crate::calendar::DatedMass;
 use crate::constants::{MAX_PERSONAL_EXPRESSIONS, PERSONAL_EXPRESSION_RESULTS};
+use crate::counts::decay;
 
 // A separate range within local delta user IDs; legacy delta slots remain untouched.
 const DERIVED_TAG: u32 = 0x6000_0000;
@@ -14,6 +16,7 @@ type Rank = (Reverse<u32>, Reverse<u32>, String, Vec<u16>, u32);
 #[derive(Default)]
 pub struct Expressions {
     slots: Vec<Option<PersonalExpression>>,
+    masses: Vec<Option<DatedMass>>,
     free: Vec<u32>,
     identities: HashMap<(Vec<u16>, String), u32>,
     buckets: HashMap<Vec<u16>, BTreeSet<Rank>>,
@@ -22,6 +25,8 @@ pub struct Expressions {
     ranked: BTreeSet<Rank>,
     full: bool,
     epoch: u32,
+    day: Option<u32>,
+    tick: u32,
 }
 
 pub fn valid(text: &str, syllables: &[u16]) -> bool {
@@ -43,6 +48,54 @@ fn rank(row: &PersonalExpression, slot: u32) -> Rank {
 }
 
 impl Expressions {
+    fn ordered_slots(&self, slots: impl Iterator<Item = u32>) -> Vec<u32> {
+        let mut slots: Vec<_> = slots.collect();
+        slots.sort_unstable_by(|&a, &b| {
+            let ma = self.masses[a as usize].map_or(0.0, |m| m.value(self.day));
+            let mb = self.masses[b as usize].map_or(0.0, |m| m.value(self.day));
+            mb.total_cmp(&ma).then_with(|| {
+                let Some(ra) = self.slots[a as usize].as_ref() else {
+                    return a.cmp(&b);
+                };
+                let Some(rb) = self.slots[b as usize].as_ref() else {
+                    return a.cmp(&b);
+                };
+                if self.day.is_some() {
+                    Reverse(ra.last_tick)
+                        .cmp(&Reverse(rb.last_tick))
+                        .then(Reverse(ra.uses).cmp(&Reverse(rb.uses)))
+                        .then(ra.text.cmp(&rb.text))
+                        .then(ra.syllables.cmp(&rb.syllables))
+                        .then(a.cmp(&b))
+                } else {
+                    rank(ra, a).cmp(&rank(rb, b))
+                }
+            })
+        });
+        slots
+    }
+
+    pub fn set_day(&mut self, day: u32, tick: u32, legacy_half_life: f32) {
+        let next = self.day.map_or(day, |old| old.max(day));
+        if self.day.is_none() {
+            for (slot, row) in self.slots.iter().enumerate() {
+                let Some(row) = row else { continue };
+                let baseline = self.masses[slot].unwrap_or_else(|| {
+                    DatedMass::new(f64::from(row.uses), None).unwrap_or_default()
+                });
+                let migrated = decay(
+                    baseline.value(None) as f32,
+                    row.last_tick,
+                    tick,
+                    legacy_half_life,
+                ) as f64;
+                self.masses[slot] = DatedMass::new(migrated, Some(next));
+            }
+        }
+        self.day = Some(next);
+        self.tick = tick;
+    }
+
     pub fn len(&self) -> usize {
         self.identities.len()
     }
@@ -67,16 +120,17 @@ impl Expressions {
     }
 
     pub fn query(&self, syllables: &[u16]) -> Vec<PersonalExpression> {
-        self.buckets
-            .get(syllables)
+        let Some(bucket) = self.buckets.get(syllables) else {
+            return Vec::new();
+        };
+        self.ordered_slots(bucket.iter().map(|entry| entry.4))
             .into_iter()
-            .flatten()
             .take(PERSONAL_EXPRESSION_RESULTS)
-            .filter_map(|r| self.slots[r.4 as usize].clone())
+            .filter_map(|slot| self.slots[slot as usize].clone())
             .collect()
     }
 
-    pub fn confirm(&mut self, text: &str, syllables: &[u16], tick: u32) {
+    pub fn confirm(&mut self, text: &str, syllables: &[u16], tick: u32, day: Option<u32>) {
         if !valid(text, syllables) {
             return;
         }
@@ -89,10 +143,18 @@ impl Expressions {
                 return;
             };
             let old = rank(row, slot);
+            let Some(old_mass) = self.masses[slot as usize] else {
+                return;
+            };
+            let mut new_mass = old_mass;
+            if !new_mass.add(1.0, day) {
+                return;
+            }
             self.ranked.remove(&old);
             bucket.remove(&old);
             row.uses = row.uses.saturating_add(1);
             row.last_tick = tick;
+            self.masses[slot as usize] = Some(new_mass);
             let new = rank(row, slot);
             bucket.insert(new.clone());
             self.ranked.insert(new);
@@ -126,6 +188,7 @@ impl Expressions {
         let slot = self.free.pop().unwrap_or_else(|| {
             let slot = self.slots.len() as u32;
             self.slots.push(None);
+            self.masses.push(None);
             slot
         });
         let order = rank(&row, slot);
@@ -141,7 +204,9 @@ impl Expressions {
             .insert(order.clone());
         self.ranked.insert(order);
         self.identities.insert(identity, slot);
+        let uses = row.uses;
         self.slots[slot as usize] = Some(row);
+        self.masses[slot as usize] = DatedMass::new(f64::from(uses), self.day);
         self.epoch = self.epoch.wrapping_add(1);
         true
     }
@@ -160,9 +225,25 @@ impl Expressions {
     }
 
     fn evict_coldest(&mut self) {
-        let Some(order) = self.ranked.pop_last() else {
+        let Some(order) = (if self.day.is_some() {
+            self.ranked.iter().cloned().min_by(|a, b| {
+                let ma = self.masses[a.4 as usize].map_or(0.0, |m| m.value(self.day));
+                let mb = self.masses[b.4 as usize].map_or(0.0, |m| m.value(self.day));
+                ma.total_cmp(&mb).then_with(|| {
+                    let ra = self.slots[a.4 as usize].as_ref();
+                    let rb = self.slots[b.4 as usize].as_ref();
+                    match (ra, rb) {
+                        (Some(ra), Some(rb)) => ra.last_tick.cmp(&rb.last_tick).then(a.4.cmp(&b.4)),
+                        _ => a.4.cmp(&b.4),
+                    }
+                })
+            })
+        } else {
+            self.ranked.iter().next_back().cloned()
+        }) else {
             return;
         };
+        self.ranked.remove(&order);
         let Some(row) = self.slots[order.4 as usize].take() else {
             return;
         };
@@ -180,6 +261,7 @@ impl Expressions {
                 }
             }
         }
+        self.masses[order.4 as usize] = None;
         self.free.push(order.4);
     }
 
@@ -203,6 +285,7 @@ impl Expressions {
             };
             row.uses = 0;
             row.last_tick = 0;
+            self.masses[slot] = DatedMass::new(0.0, self.day);
             let order = rank(row, slot as u32);
             self.buckets
                 .entry(row.syllables.clone())
@@ -232,10 +315,10 @@ impl Expressions {
                     }
                     if let Some(bucket) = self.buckets.get(key) {
                         result.extend(
-                            bucket
-                                .iter()
+                            self.ordered_slots(bucket.iter().map(|entry| entry.4))
+                                .into_iter()
                                 .take(PERSONAL_EXPRESSION_RESULTS)
-                                .map(|r| DERIVED_TAG | r.4),
+                                .map(|slot| DERIVED_TAG | slot),
                         );
                     }
                 }
@@ -243,13 +326,13 @@ impl Expressions {
             return result;
         }
         let key: Vec<_> = specs.iter().map(|s| s.lo).collect();
-        self.buckets
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .take(PERSONAL_EXPRESSION_RESULTS)
-            .map(|r| DERIVED_TAG | r.4)
-            .collect()
+        self.buckets.get(&key).map_or_else(Vec::new, |bucket| {
+            self.ordered_slots(bucket.iter().map(|entry| entry.4))
+                .into_iter()
+                .take(PERSONAL_EXPRESSION_RESULTS)
+                .map(|slot| DERIVED_TAG | slot)
+                .collect()
+        })
     }
 
     pub fn get(&self, id: u32) -> Option<&PersonalExpression> {

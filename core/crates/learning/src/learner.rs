@@ -8,12 +8,14 @@ use crate::config::LearnerConfig;
 use crate::tables::{TableSizes, Tables};
 #[cfg(test)]
 use crate::tsv::Rows;
-use crate::tsv::read::{LoadReport, load_into};
-use crate::tsv::write::{render, write_all, write_atomic};
-use crate::tsv::{
-    COUNTS_FILE, EXPRESSIONS_FILE, NGRAM_FILE, PREFERENCES_FILE, STATISTICS_CLEAR_FILE, header,
-    statistics_clear_marker,
-};
+use crate::tsv::generation::{load_into, persist};
+use crate::tsv::read::LoadReport;
+use crate::tsv::write::write_atomic;
+#[cfg(test)]
+use crate::tsv::write::{render, write_all};
+#[cfg(test)]
+use crate::tsv::{COUNTS_FILE, NGRAM_FILE, header};
+use crate::tsv::{STATISTICS_CLEAR_FILE, statistics_clear_marker};
 
 pub struct FileLearner {
     dir: PathBuf,
@@ -114,15 +116,8 @@ impl FileLearner {
         )?;
         self.clear_pending = true;
         self.tables.clear_statistics();
-        let empty = header(self.tables.tick());
-        write_atomic(&self.dir, COUNTS_FILE, &empty)?;
-        write_atomic(&self.dir, NGRAM_FILE, &empty)?;
-        write_atomic(
-            &self.dir,
-            EXPRESSIONS_FILE,
-            &render(&self.tables.to_rows()).expressions,
-        )?;
-        write_atomic(&self.dir, PREFERENCES_FILE, &empty)?;
+        let dropped = persist(&self.dir, &self.tables.to_dated_rows())?;
+        self.report.dropped_entries = self.report.dropped_entries.saturating_add(dropped);
         remove_clear_marker(&self.dir)?;
         self.clear_pending = false;
         Ok(had_statistics)
@@ -162,11 +157,11 @@ impl Learner for FileLearner {
 
     fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {
         self.refuse_when_load_blocked()?;
-        std::fs::create_dir_all(&self.dir).map_err(|source| LearnError::Persist {
-            file: self.dir.display().to_string(),
-            source,
-        })?;
-        write_atomic(&self.dir, EXPRESSIONS_FILE, &header(self.tables.tick()))?;
+        let mut rows = self.tables.to_dated_rows();
+        rows.expressions.clear();
+        rows.dated_expressions.clear();
+        let dropped = persist(&self.dir, &rows)?;
+        self.report.dropped_entries = self.report.dropped_entries.saturating_add(dropped);
         Ok(self.tables.clear_personal_expressions())
     }
 
@@ -225,15 +220,14 @@ impl Learner for FileLearner {
         self.since_persist = 0;
         self.refuse_when_load_blocked()?;
         self.tables.mark_pending_rebuild(&self.config);
-        let rendered = render(&self.tables.to_rows());
-        write_all(&self.dir, &rendered)?;
+        let dropped = persist(&self.dir, &self.tables.to_dated_rows())?;
         // 统计表与表达源刚按内存（加载标记时统计归零）重写完毕，现在才能删标记；删不掉就报错，
         // 标记留着让读取方继续按空表看，不出现半清状态。
         if self.clear_pending {
             remove_clear_marker(&self.dir)?;
             self.clear_pending = false;
         }
-        self.report.dropped_entries = self.report.dropped_entries.saturating_add(rendered.dropped);
+        self.report.dropped_entries = self.report.dropped_entries.saturating_add(dropped);
         Ok(())
     }
 

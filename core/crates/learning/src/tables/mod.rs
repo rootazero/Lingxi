@@ -411,7 +411,53 @@ impl Tables {
             words,
             counts,
             ngrams,
+            ..Rows::default()
         }
+    }
+
+    pub(crate) fn to_dated_rows(&self) -> Rows {
+        let mut rows = self.to_rows();
+        rows.day = self.day;
+        rows.dated_counts = self
+            .counts
+            .dated_rows()
+            .filter_map(|(id, mass, day, last_tick)| {
+                Some(crate::tsv::DatedCountRow {
+                    text: self.interner.text(id)?.to_string(),
+                    mass,
+                    day,
+                    last_tick,
+                })
+            })
+            .collect();
+        rows.dated_counts.sort_by(|a, b| a.text.cmp(&b.text));
+        rows.dated_ngrams = self
+            .ngram
+            .dated_rows()
+            .filter_map(|(context, word, count, mass)| {
+                Some(crate::tsv::DatedNgramRow {
+                    context: context
+                        .into_iter()
+                        .map(|id| self.interner.text(id).map(str::to_string))
+                        .collect::<Option<Vec<_>>>()?,
+                    word: self.interner.text(word)?.to_string(),
+                    count,
+                    mass,
+                    day: self.day,
+                })
+            })
+            .collect();
+        rows.dated_ngrams
+            .sort_by(|a, b| a.context.cmp(&b.context).then(a.word.cmp(&b.word)));
+        rows.dated_expressions = self.expressions.dated_rows().collect();
+        rows.dated_expressions.sort_by(|a, b| {
+            a.expression
+                .text
+                .cmp(&b.expression.text)
+                .then(a.expression.syllables.cmp(&b.expression.syllables))
+        });
+        rows.dated_preferences = self.preferences.dated_rows();
+        rows
     }
 
     fn ngram_rows(&self) -> Vec<NgramRow> {
@@ -442,20 +488,40 @@ impl Tables {
             words,
             counts,
             ngrams,
+            day,
+            dated_counts,
+            dated_ngrams,
+            dated_expressions,
+            dated_preferences,
         } = rows;
         let mut tables = Tables {
             tick,
             ..Tables::default()
         };
         let mut dropped = 0u32;
-        for row in preferences {
+        if let Some(day) = day {
+            tables.set_day(day, config.heat_half_life);
+        }
+        for row in if dated_preferences.is_empty() {
+            preferences
+        } else {
+            Vec::new()
+        } {
             tables.accept_load_row(LoadRow::Preference(row));
         }
-        for row in expressions {
+        for row in if dated_expressions.is_empty() {
+            expressions
+        } else {
+            Vec::new()
+        } {
             dropped = dropped
                 .saturating_add(u32::from(!tables.accept_load_row(LoadRow::Expression(row))));
         }
-        for row in counts {
+        for row in if dated_counts.is_empty() {
+            counts
+        } else {
+            Vec::new()
+        } {
             dropped =
                 dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Count(row))));
         }
@@ -463,9 +529,29 @@ impl Tables {
             dropped =
                 dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Word(row))));
         }
-        for row in ngrams {
+        for row in if dated_ngrams.is_empty() {
+            ngrams
+        } else {
+            Vec::new()
+        } {
             dropped =
                 dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Ngram(row))));
+        }
+        for row in dated_counts {
+            dropped = dropped
+                .saturating_add(u32::from(!tables.accept_load_row(LoadRow::DatedCount(row))));
+        }
+        for row in dated_ngrams {
+            dropped = dropped
+                .saturating_add(u32::from(!tables.accept_load_row(LoadRow::DatedNgram(row))));
+        }
+        for row in dated_expressions {
+            dropped = dropped.saturating_add(u32::from(
+                !tables.accept_load_row(LoadRow::DatedExpression(row)),
+            ));
+        }
+        for row in dated_preferences {
+            tables.accept_load_row(LoadRow::DatedPreference(row));
         }
         dropped = dropped.saturating_add(tables.finish_load(config));
         (tables, dropped)
@@ -473,6 +559,54 @@ impl Tables {
 
     pub(crate) fn accept_load_row(&mut self, row: LoadRow) -> bool {
         match row {
+            LoadRow::Day(day) => {
+                // Generation metadata arrives before its rows; no legacy heat exists yet.
+                self.set_day(day, crate::constants::HEAT_HALF_LIFE);
+                true
+            }
+            LoadRow::DatedExpression(row) => self.expressions.insert_dated(row),
+            LoadRow::DatedPreference(row) => {
+                self.preferences.load_dated(row);
+                true
+            }
+            LoadRow::DatedCount(row) => {
+                let Some(mass) = crate::calendar::DatedMass::new(row.mass, row.day) else {
+                    return false;
+                };
+                if !word_ok(&row.text) {
+                    return false;
+                }
+                let Some(id) = self.interner.intern(&row.text) else {
+                    return false;
+                };
+                if self.counts.get(id).is_none() {
+                    self.interner.retain(id);
+                }
+                self.counts.insert_dated(id, mass, row.last_tick);
+                true
+            }
+            LoadRow::DatedNgram(row) => {
+                let Some(mass) = crate::calendar::DatedMass::new(row.mass, row.day) else {
+                    return false;
+                };
+                let row = NgramRow {
+                    context: row.context,
+                    word: row.word,
+                    count: row.count,
+                };
+                if !self.load_ngram(&row) {
+                    return false;
+                }
+                let context = row
+                    .context
+                    .iter()
+                    .map(|text| self.interner.get(text))
+                    .collect::<Option<Vec<_>>>();
+                if let (Some(context), Some(word)) = (context, self.interner.get(&row.word)) {
+                    self.ngram.restore_mass(&context, word, mass);
+                }
+                true
+            }
             LoadRow::Expression(row) => self.expressions.insert(row),
             LoadRow::Preference(row) => {
                 self.preferences.load(row);
@@ -527,6 +661,7 @@ impl Tables {
     }
 
     pub(crate) fn finish_load(&mut self, config: &LearnerConfig) -> u32 {
+        self.ngram.recount();
         let dropped = self
             .enforce_caps(config)
             .saturating_add(self.preferences.finish_load());

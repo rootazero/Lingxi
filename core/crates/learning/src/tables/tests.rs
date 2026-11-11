@@ -763,6 +763,7 @@ fn from_rows_drops_sum_counts_words_and_ngrams() {
                 count: 1,
             })
             .to_vec(),
+        ..Rows::default()
     };
     let c = LearnerConfig {
         max_counts: 2,
@@ -931,6 +932,7 @@ fn from_rows_rejects_reserved_positions_before_interning() {
                 count: 1,
             },
         ],
+        ..Rows::default()
     };
     let (t, dropped) = Tables::from_rows(rows, &config());
     assert_eq!(dropped, 7);

@@ -62,6 +62,7 @@ fn rows() -> impl Strategy<Value = Rows> {
             words,
             counts,
             ngrams,
+            ..Rows::default()
         })
 }
 
@@ -235,6 +236,7 @@ proptest! {
                 last_tick,
             }],
             ngrams: Vec::new(),
+            ..Rows::default()
         };
         let dir = tempfile::tempdir().unwrap();
         let rendered = render(&rows);

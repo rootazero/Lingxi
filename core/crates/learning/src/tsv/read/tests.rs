@@ -1,23 +1,27 @@
 use super::*;
+use crate::testkit::current_table;
 use engine::syllable_id;
 
 #[test]
 fn unknown_version_is_preserved_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = b"# learning v2 tick=99\nprivate learning\n";
-    std::fs::write(dir.path().join(WORDS_FILE), bytes).unwrap();
+    std::fs::write(current_table(dir.path(), WORDS_FILE), bytes).unwrap();
     let (_, report) = load(dir.path());
     assert!(report.corrupt_files.is_empty());
-    assert_eq!(std::fs::read(dir.path().join(WORDS_FILE)).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read(current_table(dir.path(), WORDS_FILE)).unwrap(),
+        bytes
+    );
 }
 
 #[test]
 fn read_failure_is_not_quarantined() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join(WORDS_FILE)).unwrap();
+    std::fs::create_dir(current_table(dir.path(), WORDS_FILE)).unwrap();
     let (_, report) = load(dir.path());
     assert!(report.corrupt_files.is_empty());
-    assert!(dir.path().join(WORDS_FILE).is_dir());
+    assert!(current_table(dir.path(), WORDS_FILE).is_dir());
 }
 
 fn put(dir: &Path, name: &str, body: &str) {
@@ -158,7 +162,7 @@ fn a_bad_header_is_quarantined_and_other_tables_still_load() {
     assert_eq!(report.corrupt_files, ["counts.tsv"]);
     assert!(rows.counts.is_empty());
     assert_eq!(rows.words.len(), 1);
-    assert!(!d.join("counts.tsv").exists());
+    assert!(!current_table(d, "counts.tsv").exists());
     assert_eq!(
         std::fs::read_to_string(d.join("counts.tsv.corrupt")).unwrap(),
         "hello\n豪的\t1\t1\n"
@@ -170,14 +174,14 @@ fn non_utf8_file_is_quarantined_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let bytes = [0xff, 0xfe, b'\n', 0x80];
-    std::fs::write(d.join(WORDS_FILE), bytes).unwrap();
+    std::fs::write(current_table(d, WORDS_FILE), bytes).unwrap();
     put(d, NGRAM_FILE, "");
     let (rows, report) = load(d);
     assert_eq!(rows, Rows::default());
     assert_eq!(report.corrupt_files, ["words.tsv", "ngram.tsv"]);
     // 原字节保留在 .corrupt 里，原名空出来，之后的 persist 不会覆盖用户数据
     assert_eq!(std::fs::read(d.join("words.tsv.corrupt")).unwrap(), bytes);
-    assert!(!d.join(WORDS_FILE).exists() && d.join("ngram.tsv.corrupt").exists());
+    assert!(!current_table(d, WORDS_FILE).exists() && d.join("ngram.tsv.corrupt").exists());
 }
 
 #[test]
@@ -227,7 +231,7 @@ fn a_failed_quarantine_rename_is_reported_and_the_file_left_in_place() {
         LoadBlockReason::Quarantine(ErrorKind::PermissionDenied)
     );
     assert_eq!(
-        std::fs::read(dir.path().join(WORDS_FILE)).unwrap(),
+        std::fs::read(current_table(dir.path(), WORDS_FILE)).unwrap(),
         b"garbage\n"
     );
 }
@@ -241,7 +245,7 @@ fn a_header_only_file_is_an_empty_table_and_tick_zero_is_valid() {
     let (rows, report) = load(d);
     assert_eq!(report, LoadReport::default());
     assert_eq!(rows, Rows::default());
-    assert!(d.join(WORDS_FILE).exists() && d.join(COUNTS_FILE).exists());
+    assert!(current_table(d, WORDS_FILE).exists() && current_table(d, COUNTS_FILE).exists());
     assert_eq!(parse_header("# learning v1 tick=0\n"), Some(0));
 }
 
@@ -326,7 +330,7 @@ fn header_versions_are_classified_without_integer_conversion() {
                     LoadBlockReason::UnsupportedVersion(v.into())
                 );
                 assert_eq!(
-                    std::fs::read_to_string(dir.path().join(WORDS_FILE)).unwrap(),
+                    std::fs::read_to_string(current_table(dir.path(), WORDS_FILE)).unwrap(),
                     header
                 );
             }

@@ -259,6 +259,7 @@ mod tests {
                 word: "爱".into(),
                 count: 1,
             }],
+            ..Rows::default()
         };
         let rendered = render(&rows);
         assert_eq!(rendered.words, "# learning v1 tick=42\nhao de\t豪的\t3\n");

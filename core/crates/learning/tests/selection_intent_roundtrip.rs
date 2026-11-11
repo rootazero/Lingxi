@@ -9,11 +9,14 @@ use learning::{FileLearner, LearnerConfig};
 use std::path::Path;
 
 fn engine(dir: &Path, scheme: &str) -> Engine {
-    Engine::new(
-        engine::testkit::sample_base_with_lm(),
-        EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
-    )
-    .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
+    let mut engine = Engine::new(engine::testkit::sample_base_with_lm(), {
+        let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        config.correction_enabled = false;
+        config
+    })
+    .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
+    engine.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    engine
 }
 fn type_keys(e: &mut Engine, keys: &str) {
     for key in keys.bytes() {
@@ -248,14 +251,12 @@ fn exact_alternative_readings_use_the_current_competition_round() {
         )
         .unwrap();
         let dict = engine::testkit::user_dictionary(&[("先", "xian"), ("西安", "xi an")]);
-        let mut e = Engine::new(
-            Base::from_dictionary(dict),
-            EngineConfig::new(InputScheme::QuanPin),
-        )
-        .with_learner(Box::new(FileLearner::open(
-            dir.path(),
-            LearnerConfig::default(),
-        )));
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.correction_enabled = false;
+        let mut e = Engine::new(Base::from_dictionary(dict), config).with_learner(Box::new(
+            FileLearner::open(dir.path(), LearnerConfig::default()),
+        ));
+        e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
         type_keys(&mut e, keys);
         select(&mut e, text, keys.len(), SelectionIntent::Explicit);
         let saved = rows(&mut e, dir.path());
@@ -345,6 +346,7 @@ fn long_completion_votes_for_final_reading_not_typed_prefix() {
         dir.path(),
         LearnerConfig::default(),
     )));
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
     type_keys(&mut e, "haohao");
     let span = e
         .candidates(0, 100)
@@ -398,6 +400,7 @@ fn correction_votes_for_normalized_reading_and_consumes_once() {
     let mut e = engine::testkit::correction_engine("quanpin").with_learner(Box::new(
         FileLearner::open(dir.path(), LearnerConfig::default()),
     ));
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
     type_keys(&mut e, "nihap");
     let proposal = CorrectionProposal {
         original_keys: b"nihap".to_vec(),

@@ -3,6 +3,7 @@ use engine::selection::selection_context;
 use engine::{
     ActiveSelection, Commit, Learner, SelectionIntent, SelectionTarget, SelectionThreshold,
 };
+use learning::testkit::current_table;
 use learning::{FileLearner, LearnerConfig};
 use std::path::Path;
 
@@ -110,7 +111,7 @@ fn failed_persist_preserves_in_memory_preference() {
     let dir = tempfile::tempdir().unwrap();
     let mut learner = open(dir.path());
     choose(&mut learner, 1);
-    let block = dir.path().join(format!("{FILE}.tmp"));
+    let block = dir.path().join("learning-current.tmp");
     std::fs::create_dir(&block).unwrap();
     assert!(learner.persist().is_err());
     assert_eq!(preferred(&learner).as_deref(), Some("豪"));
@@ -136,7 +137,7 @@ fn loading_over_capacity_drops_only_the_coldest_key() {
             index + 1
         ));
     }
-    std::fs::write(dir.path().join(FILE), body).unwrap();
+    std::fs::write(current_table(dir.path(), FILE), body).unwrap();
     let learner = open(dir.path());
     let first = vec![engine::syllable_id("yi").unwrap(); 12];
     let mut second = first.clone();
@@ -150,12 +151,12 @@ fn loading_over_capacity_drops_only_the_coldest_key() {
 fn legacy_uses_do_not_become_votes() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        dir.path().join("expressions-v1.tsv"),
+        current_table(dir.path(), "expressions-v1.tsv"),
         "# learning v1 tick=20\nhao hao\t豪豪\t99\t20\n",
     )
     .unwrap();
     std::fs::write(
-        dir.path().join("counts.tsv"),
+        current_table(dir.path(), "counts.tsv"),
         "# learning v1 tick=20\n豪\t100\t20\n",
     )
     .unwrap();
@@ -189,7 +190,7 @@ fn preferences_only_statistics_clear_is_not_noop() {
 fn clear_marker_blocks_preference_resurrection() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        dir.path().join(FILE),
+        current_table(dir.path(), FILE),
         "# learning v1 tick=7\nhao\t豪\tP\t0\t0\t7\t7\n",
     )
     .unwrap();
@@ -205,7 +206,7 @@ fn clear_marker_blocks_preference_resurrection() {
     learner.persist().unwrap();
     assert!(!dir.path().join("statistics.clear").exists());
     assert!(
-        !std::fs::read_to_string(dir.path().join(FILE))
+        !std::fs::read_to_string(current_table(dir.path(), FILE))
             .unwrap()
             .contains("豪")
     );
@@ -215,10 +216,10 @@ fn clear_marker_blocks_preference_resurrection() {
 #[test]
 fn unreadable_preferences_refuse_all_persist() {
     let dir = tempfile::tempdir().unwrap();
-    let counts = dir.path().join("counts.tsv");
+    let counts = current_table(dir.path(), "counts.tsv");
     let original = "# learning v1 tick=5\n豪\t2\t5\n";
     std::fs::write(&counts, original).unwrap();
-    std::fs::create_dir(dir.path().join(FILE)).unwrap();
+    std::fs::create_dir(current_table(dir.path(), FILE)).unwrap();
     let mut learner = open(dir.path());
     assert!(
         learner
@@ -232,18 +233,18 @@ fn unreadable_preferences_refuse_all_persist() {
         Err(engine::LearnError::LoadBlocked { .. })
     ));
     assert_eq!(std::fs::read_to_string(counts).unwrap(), original);
-    assert!(dir.path().join(FILE).is_dir());
+    assert!(current_table(dir.path(), FILE).is_dir());
 }
 
 #[test]
 fn future_version_is_preserved_and_blocks_writes() {
     let dir = tempfile::tempdir().unwrap();
     let original = "# learning v2 tick=7\nfuture data\n";
-    std::fs::write(dir.path().join(FILE), original).unwrap();
+    std::fs::write(current_table(dir.path(), FILE), original).unwrap();
     let mut learner = open(dir.path());
     assert!(learner.persist().is_err());
     assert_eq!(
-        std::fs::read_to_string(dir.path().join(FILE)).unwrap(),
+        std::fs::read_to_string(current_table(dir.path(), FILE)).unwrap(),
         original
     );
 }
@@ -261,7 +262,7 @@ fn invalid_rows_are_skipped_and_duplicate_winners_are_stable() {
         "hao\t豪\tP\t0\t0\t8\t8\n",
         "hao\t豪\tunknown\t0\t0\t7\t7\n"
     );
-    std::fs::write(dir.path().join(FILE), content).unwrap();
+    std::fs::write(current_table(dir.path(), FILE), content).unwrap();
     let learner = open(dir.path());
     assert_eq!(preferred(&learner).as_deref(), Some("豪"));
     assert_eq!(learner.load_report().skipped_lines, 5);
@@ -276,7 +277,7 @@ fn clear_failure_after_marker_cannot_revive_old_preference() {
     let mut learner = open(dir.path());
     choose(&mut learner, 1);
     learner.persist().unwrap();
-    let block = dir.path().join(format!("{FILE}.tmp"));
+    let block = dir.path().join("learning-current.tmp");
     std::fs::create_dir(&block).unwrap();
     assert!(learner.clear_statistics().is_err());
     assert!(dir.path().join("statistics.clear").is_file());

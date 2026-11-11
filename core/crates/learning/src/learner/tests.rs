@@ -1,4 +1,5 @@
 use super::*;
+use crate::testkit::{current_table, read_table};
 use crate::tsv::{CountRow, Rows, WORDS_FILE};
 use engine::{
     ActiveSelection, CommittedSegment, ConfirmedExpression, JoinedWord, SegmentSource,
@@ -247,6 +248,44 @@ fn file_learner_clear_removes_dated_statistics_and_keeps_user_words() {
     assert!(!learner.clear_statistics().unwrap());
 }
 #[test]
+fn versioned_generation_round_trips_fractional_dated_mass_without_second_decay() {
+    let root = tempfile::tempdir().unwrap();
+    let rows = Rows {
+        tick: 9,
+        day: Some(30),
+        dated_counts: vec![crate::tsv::DatedCountRow {
+            text: "豪".into(),
+            mass: 1.5,
+            day: Some(0),
+            last_tick: 9,
+        }],
+        ..Rows::default()
+    };
+    crate::tsv::generation::persist(root.path(), &rows).unwrap();
+    let mut loaded = Vec::new();
+    let report = crate::tsv::generation::load_into(root.path(), |row| {
+        if let crate::tsv::generation::LoadRow::DatedCount(row) = row {
+            loaded.push(row);
+        }
+        true
+    });
+    assert!(report.blocked_files.is_empty());
+    assert_eq!(loaded[0].mass, 1.5);
+    assert_eq!(loaded[0].day, Some(0));
+}
+
+#[test]
+fn invalid_current_generation_manifest_blocks_v1_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join(crate::tsv::generation::CURRENT_MANIFEST),
+        "truncated",
+    )
+    .unwrap();
+    let report = crate::tsv::generation::load_into(root.path(), |_| true);
+    assert!(!report.blocked_files.is_empty());
+}
+#[test]
 fn a_missing_directory_starts_empty() {
     let root = tempfile::tempdir().unwrap();
     let learner = FileLearner::open(&root.path().join("none"), LearnerConfig::default());
@@ -336,6 +375,7 @@ fn streamed_load_keeps_count_tie_eviction_order() {
             })
             .collect(),
         ngrams: Vec::new(),
+        ..Rows::default()
     };
     write_all(root.path(), &render(&rows)).unwrap();
     let config = LearnerConfig {
@@ -360,7 +400,7 @@ fn sentence_start_transitions_survive_persist_and_reopen() {
     learner.on_commit(&at_start);
     learner.on_commit(&at_start);
     learner.persist().unwrap();
-    let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+    let ngram = read_table(dir.as_ref(), "ngram.tsv");
     assert!(ngram.lines().any(|line| line == "<s>\t豪\t2"), "{ngram}");
     let reopened = FileLearner::open(&dir, config);
     assert_eq!(reopened.load_report(), &LoadReport::default());
@@ -475,7 +515,7 @@ fn a_zero_persist_interval_is_clamped_to_one() {
 fn entries_over_capacity_at_load_are_counted_in_the_report() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
-        root.path().join("counts.tsv"),
+        current_table(root.path(), "counts.tsv"),
         "# learning v1 tick=1\n甲\t1\t1\n乙\t1\t1\n丙\t1\t1\n",
     )
     .unwrap();
@@ -562,7 +602,7 @@ fn dead_texts_are_reclaimed_even_when_persist_fails() {
 #[test]
 fn corrupt_files_are_reported_on_open() {
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("words.tsv"), "garbage\n").unwrap();
+    std::fs::write(current_table(root.path(), "words.tsv"), "garbage\n").unwrap();
     let learner = FileLearner::open(root.path(), LearnerConfig::default());
     assert_eq!(learner.load_report().corrupt_files, ["words.tsv"]);
     assert!(root.path().join("words.tsv.corrupt").exists());
@@ -587,7 +627,11 @@ fn blocked_persist_never_writes_any_table() {
         for failed_isolation in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             crate::testkit::write_sample_tables(dir.path());
-            std::fs::write(dir.path().join("counts.tsv.tmp"), "temporary sentinel").unwrap();
+            std::fs::write(
+                dir.path().join("learning-current.tmp"),
+                "temporary sentinel",
+            )
+            .unwrap();
             std::fs::write(dir.path().join("words.tsv.corrupt"), "backup sentinel").unwrap();
             if failed_isolation {
                 std::fs::write(dir.path().join(name), "bad header").unwrap();
@@ -665,7 +709,9 @@ fn missing_or_safely_quarantined_tables_can_be_saved() {
     let mut missing = FileLearner::open(&dir, LearnerConfig::default());
     missing.on_commit(&haode());
     missing.persist().unwrap();
-    std::fs::write(dir.join("counts.tsv"), [0xff]).unwrap();
+    let dir = root.path().join("corrupt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(current_table(dir.as_ref(), "counts.tsv"), [0xff]).unwrap();
     let mut bad = FileLearner::open(&dir, LearnerConfig::default());
     assert_eq!(bad.load_report().corrupt_files, ["counts.tsv"]);
     assert!(bad.load_report().blocked_files.is_empty());
@@ -674,7 +720,13 @@ fn missing_or_safely_quarantined_tables_can_be_saved() {
         std::fs::read(dir.join("counts.tsv.corrupt")).unwrap(),
         [0xff]
     );
-    std::fs::write(dir.join("counts.tsv"), "# learning v1 tick=1\nbad row\n").unwrap();
+    let dir = root.path().join("lines");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        current_table(dir.as_ref(), "counts.tsv"),
+        "# learning v1 tick=1\nbad row\n",
+    )
+    .unwrap();
     let mut lines = FileLearner::open(&dir, LearnerConfig::default());
     assert_eq!(lines.load_report().skipped_lines, 1);
     assert!(lines.load_report().blocked_files.is_empty());
@@ -715,7 +767,7 @@ fn clear_statistics_keeps_user_words_on_disk_and_in_memory() {
     let tick = learner.tick();
     let sizes = learner.table_sizes();
     let epoch = learner.user_words_epoch();
-    let words_before = std::fs::read(dir.join(WORDS_FILE)).unwrap();
+    let words_before = read_table(dir.as_ref(), WORDS_FILE).into_bytes();
     let word_rows = learner.tables.to_rows().words;
     assert!(sizes.counts > 0 && sizes.ngrams > 0, "{sizes:?}");
     assert_eq!(sizes.user_words, 1);
@@ -745,16 +797,13 @@ fn clear_statistics_keeps_user_words_on_disk_and_in_memory() {
         word_rows,
         "词条、读音、建词 tick 原样"
     );
-    assert_eq!(std::fs::read(dir.join(WORDS_FILE)).unwrap(), words_before);
+    assert_eq!(
+        read_table(dir.as_ref(), WORDS_FILE).into_bytes(),
+        words_before
+    );
     let empty = format!("# learning v1 tick={tick}\n");
-    assert_eq!(
-        std::fs::read_to_string(dir.join(COUNTS_FILE)).unwrap(),
-        empty
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(NGRAM_FILE)).unwrap(),
-        empty
-    );
+    assert_eq!(read_table(dir.as_ref(), COUNTS_FILE), empty);
+    assert_eq!(read_table(dir.as_ref(), NGRAM_FILE), empty);
     assert!(!dir.join(STATISTICS_CLEAR_FILE).exists(), "收尾后标记删除");
     for (name, bytes) in &assets {
         assert_eq!(
@@ -826,7 +875,7 @@ fn learning_after_a_clear_restarts_from_empty_statistics() {
     let tick = learner.tick();
     assert_eq!(tick, 3, "tick 接着走，不归零");
 
-    let counts = std::fs::read_to_string(dir.join(COUNTS_FILE)).unwrap();
+    let counts = read_table(dir.as_ref(), COUNTS_FILE);
     let mut lines: Vec<&str> = counts.lines().skip(1).collect();
     lines.sort_unstable();
     assert_eq!(
@@ -834,7 +883,7 @@ fn learning_after_a_clear_restarts_from_empty_statistics() {
         ["的\t2\t3", "豪\t2\t3", "豪的\t2\t3"],
         "只算清空后的这一次上屏"
     );
-    let ngrams = std::fs::read_to_string(dir.join(NGRAM_FILE)).unwrap();
+    let ngrams = read_table(dir.as_ref(), NGRAM_FILE);
     assert!(ngrams.contains("我\t豪\t1"), "{ngrams}");
     assert!(ngrams.contains("豪\t的\t1"), "{ngrams}");
     assert!(
@@ -862,21 +911,17 @@ fn an_interrupted_clear_reads_as_empty_and_heals_on_the_next_persist() {
     let config = LearnerConfig::default();
     let learner = learner_with_statistics(&dir);
     let tick = learner.tick();
-    let words_before = std::fs::read(dir.join(WORDS_FILE)).unwrap();
-    assert!(
-        std::fs::read_to_string(dir.join(NGRAM_FILE))
-            .unwrap()
-            .lines()
-            .count()
-            > 1
-    );
-    // 模拟清理中途断电：标记已落盘、counts.tsv 已清空、ngram.tsv 还是旧内容。
+    let words_before = read_table(dir.as_ref(), WORDS_FILE).into_bytes();
+    assert!(read_table(dir.as_ref(), NGRAM_FILE).lines().count() > 1);
+    // 模拟清理中途断电：标记已落盘，下一代只写了 counts.tsv，尚未发布。
     std::fs::write(
         dir.join(STATISTICS_CLEAR_FILE),
         statistics_clear_marker(tick),
     )
     .unwrap();
-    std::fs::write(dir.join(COUNTS_FILE), header(tick)).unwrap();
+    let staging = dir.join(".learning-staging-2");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(staging.join(COUNTS_FILE), header(tick)).unwrap();
 
     let mut reopened = FileLearner::open(&dir, config);
     assert!(reopened.load_report().statistics_clear_pending);
@@ -892,12 +937,15 @@ fn an_interrupted_clear_reads_as_empty_and_heals_on_the_next_persist() {
         reopened.personal_log_prob(&["我"], "豪").is_none(),
         "旧 ngram.tsv 必须被忽略"
     );
-    assert_eq!(std::fs::read(dir.join(WORDS_FILE)).unwrap(), words_before);
+    assert_eq!(
+        read_table(dir.as_ref(), WORDS_FILE).into_bytes(),
+        words_before
+    );
 
     reopened.persist().unwrap();
     assert!(!dir.join(STATISTICS_CLEAR_FILE).exists());
     assert_eq!(
-        std::fs::read_to_string(dir.join(NGRAM_FILE)).unwrap(),
+        read_table(dir.as_ref(), NGRAM_FILE),
         format!("# learning v1 tick={tick}\n")
     );
     let healed = FileLearner::open(&dir, config);
@@ -920,13 +968,12 @@ fn a_failed_clear_leaves_a_marker_so_readers_never_see_half_cleared_statistics()
     let mut learner = learner_with_statistics(&dir);
     let tick = learner.tick();
     let user_words = learner.table_sizes().user_words;
-    // counts.tsv 的原子写必然失败：目标名被非空目录占住
-    std::fs::remove_file(dir.join(COUNTS_FILE)).unwrap();
-    std::fs::create_dir_all(dir.join(COUNTS_FILE).join("inner")).unwrap();
+    // 已发布的表保持完整，只让 manifest 的最终发布失败。
+    std::fs::create_dir_all(dir.join("learning-current.tmp").join("inner")).unwrap();
 
     let err = learner.clear_statistics().unwrap_err();
     assert!(matches!(err, LearnError::Persist { .. }), "{err}");
-    assert!(err.to_string().contains(COUNTS_FILE), "{err}");
+    assert!(err.to_string().contains("learning-current"), "{err}");
     assert!(dir.join(STATISTICS_CLEAR_FILE).exists(), "标记必须留下");
     assert_eq!(
         learner.table_sizes().counts,
@@ -944,20 +991,14 @@ fn a_failed_clear_leaves_a_marker_so_readers_never_see_half_cleared_statistics()
             ngrams: 0,
         }
     );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(WORDS_FILE))
-            .unwrap()
-            .lines()
-            .count(),
-        2
-    );
+    assert_eq!(read_table(dir.as_ref(), WORDS_FILE).lines().count(), 2);
 
     // 故障修好后一次调用收尾
-    std::fs::remove_dir_all(dir.join(COUNTS_FILE)).unwrap();
+    std::fs::remove_dir_all(dir.join("learning-current.tmp")).unwrap();
     assert!(!learner.clear_statistics().unwrap(), "内存里已经没有统计");
     assert!(!dir.join(STATISTICS_CLEAR_FILE).exists());
     assert_eq!(
-        std::fs::read_to_string(dir.join(COUNTS_FILE)).unwrap(),
+        read_table(dir.as_ref(), COUNTS_FILE),
         format!("# learning v1 tick={tick}\n")
     );
 }
@@ -967,7 +1008,7 @@ fn clear_is_refused_when_a_table_could_not_be_loaded() {
     let dir = tempfile::tempdir().unwrap();
     crate::testkit::write_sample_tables(dir.path());
     std::fs::write(
-        dir.path().join(COUNTS_FILE),
+        current_table(dir.path(), COUNTS_FILE),
         "# learning v2 tick=99\n未来\n",
     )
     .unwrap();

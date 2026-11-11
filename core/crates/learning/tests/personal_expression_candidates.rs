@@ -3,6 +3,7 @@ use engine::{
     Base, CandidateKind, Commit, CommittedSegment, ConfirmedExpression, Engine, EngineConfig,
     InputScheme, KeyEvent, Learner, SegmentSource, SyllableSpec, TextRef, UserLexicon, syllable_id,
 };
+use learning::testkit::current_table;
 use learning::{FileLearner, LearnerConfig};
 
 fn key(reading: &str) -> Vec<u16> {
@@ -225,12 +226,12 @@ fn legacy_and_static_ownership_are_preserved() {
     assert!(!dictionary.is_personal_expression(id));
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        dir.path().join("words.tsv"),
+        current_table(dir.path(), "words.tsv"),
         "# learning v1 tick=1\nhao hao\t好好\t1\n",
     )
     .unwrap();
     std::fs::write(
-        dir.path().join("counts.tsv"),
+        current_table(dir.path(), "counts.tsv"),
         "# learning v1 tick=1\n好好\t2\t1\n",
     )
     .unwrap();

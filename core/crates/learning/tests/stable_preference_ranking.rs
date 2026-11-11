@@ -15,6 +15,18 @@ fn engine(dir: &Path, domain: bool) -> Engine {
     if domain {
         base = base.with_domain(dictionary());
     }
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = false;
+    let mut engine = Engine::new(base, config)
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
+    engine.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    engine
+}
+fn calendar_engine(dir: &Path, domain: bool) -> Engine {
+    let mut base = Base::from_dictionary(dictionary());
+    if domain {
+        base = base.with_domain(dictionary());
+    }
     Engine::new(base, EngineConfig::new(InputScheme::QuanPin))
         .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
 }
@@ -259,7 +271,7 @@ fn preference_reserves_a_recall_slot_but_does_not_recreate_deleted_expression() 
 #[test]
 fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
     let dir = tempfile::tempdir().unwrap();
-    let mut e = engine(dir.path(), false);
+    let mut e = calendar_engine(dir.path(), false);
     e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
     type_keys(&mut e, "haohao");
     choose(&mut e, "豪豪");
@@ -287,7 +299,7 @@ fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
 #[test]
 fn unknown_day_keeps_active_preference_without_calendar_expiry() {
     let dir = tempfile::tempdir().unwrap();
-    let mut e = engine(dir.path(), false);
+    let mut e = calendar_engine(dir.path(), false);
     e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
     type_keys(&mut e, "haohao");
     choose(&mut e, "豪豪");
@@ -311,7 +323,7 @@ fn legacy_preference_uses_first_calendar_day_as_baseline() {
         "# learning v1 tick=120\nhao hao\t豪豪\tP\t0\t0\t1\t120\n",
     )
     .unwrap();
-    let mut e = engine(dir.path(), false);
+    let mut e = calendar_engine(dir.path(), false);
     e.set_learning_day(30);
     type_keys(&mut e, "haohao");
     assert_eq!(head(&e), "豪豪");

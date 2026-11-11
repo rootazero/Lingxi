@@ -3,6 +3,7 @@ use engine::{
     Base, CandidateKind, Engine, EngineConfig, InputScheme, KeyEvent, Learner, MaintainOutcome,
     syllable_id,
 };
+use learning::testkit::{current_table, read_table};
 use learning::{FileLearner, LearnerConfig};
 
 fn engine(dir: &std::path::Path) -> Engine {
@@ -31,12 +32,12 @@ fn recalled(e: &mut Engine, keys: &str, text: &str) -> bool {
 }
 fn seed(dir: &std::path::Path) {
     std::fs::write(
-        dir.join("expressions-v1.tsv"),
+        current_table(dir, "expressions-v1.tsv"),
         "# learning v1 tick=4\nwo ai\t我爱\t3\t4\n",
     )
     .unwrap();
     std::fs::write(
-        dir.join("words.tsv"),
+        current_table(dir, "words.tsv"),
         "# learning v1 tick=4\nhao hao\t好好\t1\n",
     )
     .unwrap();
@@ -45,7 +46,7 @@ fn seed(dir: &std::path::Path) {
 fn scoped_clear_keeps_legacy_and_reopens_empty() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
-    let words = std::fs::read(dir.path().join("words.tsv")).unwrap();
+    let words = read_table(dir.path(), "words.tsv").into_bytes();
     let mut e = engine(dir.path());
     assert_eq!(
         e.clear_personal_expressions().unwrap(),
@@ -57,7 +58,7 @@ fn scoped_clear_keeps_legacy_and_reopens_empty() {
             .personal_expressions(&[syllable_id("wo").unwrap(), syllable_id("ai").unwrap()])
             .is_empty()
     );
-    assert_eq!(std::fs::read(dir.path().join("words.tsv")).unwrap(), words);
+    assert_eq!(read_table(dir.path(), "words.tsv").into_bytes(), words);
     let mut reopened_engine = engine(dir.path());
     for b in b"haohao" {
         reopened_engine.handle(KeyEvent::Char(*b));
@@ -102,11 +103,11 @@ fn clear_personal_expressions_reports_failure_and_preserves_pending_chain() {
     output(&mut e, "wo", Some(1));
     output(&mut e, "ai", Some(2));
     output(&mut e, "hao", None);
-    let before = std::fs::read(dir.path().join("expressions-v1.tsv")).unwrap();
-    std::fs::create_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+    let before = read_table(dir.path(), "expressions-v1.tsv").into_bytes();
+    std::fs::create_dir(dir.path().join("learning-current.tmp")).unwrap();
     assert!(e.clear_personal_expressions().is_err());
     assert_eq!(
-        std::fs::read(dir.path().join("expressions-v1.tsv")).unwrap(),
+        read_table(dir.path(), "expressions-v1.tsv").into_bytes(),
         before
     );
     e.observe_expression_output(3, 9, 30);
@@ -149,7 +150,7 @@ fn statistics_retains_readings_and_partial_marker_recovers_without_resurrection(
         seed(dir.path());
         let mut e = engine(dir.path());
         if fail_after_marker {
-            std::fs::create_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+            std::fs::create_dir(dir.path().join("learning-current.tmp")).unwrap();
         }
         let result = e.clear_learning_statistics();
         assert_eq!(result.is_err(), fail_after_marker);
@@ -165,7 +166,7 @@ fn statistics_retains_readings_and_partial_marker_recovers_without_resurrection(
         assert_eq!(rows[0].uses, 0);
         assert_eq!(rows[0].syllables, key);
         if fail_after_marker {
-            std::fs::remove_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+            std::fs::remove_dir(dir.path().join("learning-current.tmp")).unwrap();
             reopened.persist().unwrap();
         }
         assert!(!dir.path().join("statistics.clear").exists());

@@ -3,6 +3,7 @@ use engine::{
     Commit, CommittedSegment, ConfirmedExpression, JoinedWord, Learner, SegmentSource,
     SyllableSpec, syllable_id,
 };
+use learning::testkit::{current_table, read_table};
 use learning::{FileLearner, LearnerConfig};
 
 fn reading(n: usize) -> Vec<u16> {
@@ -63,13 +64,7 @@ fn confirmed_expression_roundtrip() {
             );
         }
     }
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("words.tsv"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(read_table(dir.path(), "words.tsv").lines().count(), 1);
 }
 
 #[test]
@@ -114,7 +109,7 @@ fn expression_statistics_clear_survives_restart() {
 #[test]
 fn unknown_expression_version_never_overwrites_source() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("expressions-v1.tsv");
+    let path = current_table(dir.path(), "expressions-v1.tsv");
     let original = "# learning v2 tick=4\nfuture data\n";
     std::fs::write(&path, original).unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
@@ -130,12 +125,12 @@ fn unknown_expression_version_never_overwrites_source() {
 fn legacy_words_and_derived_words_have_one_display_identity() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        dir.path().join("words.tsv"),
+        current_table(dir.path(), "words.tsv"),
         "# learning v1 tick=1\nhao hao\t好好\t1\n",
     )
     .unwrap();
     std::fs::write(
-        dir.path().join("counts.tsv"),
+        current_table(dir.path(), "counts.tsv"),
         "# learning v1 tick=1\n好好\t2\t1\n",
     )
     .unwrap();
@@ -152,7 +147,7 @@ fn legacy_words_and_derived_words_have_one_display_identity() {
     learner.persist().unwrap();
     let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
     assert_eq!(reopened.user_words().unwrap().lookup(&ranges).len(), 1);
-    let original = std::fs::read(dir.path().join("words.tsv")).unwrap();
+    let original = read_table(dir.path(), "words.tsv").into_bytes();
     learner.clear_personal_expressions().unwrap();
     assert!(
         learner
@@ -161,10 +156,7 @@ fn legacy_words_and_derived_words_have_one_display_identity() {
             .find(&reading(2), "好好")
             .is_some()
     );
-    assert_eq!(
-        std::fs::read(dir.path().join("words.tsv")).unwrap(),
-        original
-    );
+    assert_eq!(read_table(dir.path(), "words.tsv").into_bytes(), original);
 }
 
 #[test]
@@ -189,7 +181,7 @@ fn capacity_and_bucket_return_are_bounded() {
     assert!(learner.maintain().unwrap());
     assert_eq!(learner.personal_expressions(&reading(2))[0].uses, 1);
     learner.persist().unwrap();
-    let source = std::fs::read_to_string(dir.path().join("expressions-v1.tsv")).unwrap();
+    let source = read_table(dir.path(), "expressions-v1.tsv");
     assert!(source.lines().skip(1).count() <= 4096);
     assert!(!source.contains("\t0\t0\n"));
     assert_eq!(
@@ -223,7 +215,7 @@ fn confirmed_segments_and_ngrams_are_credited_once() {
     assert_ne!(learner.user_words_epoch(), epoch);
     assert_eq!(learner.user_words().unwrap().text(id), Some("好好"));
     learner.persist().unwrap();
-    let counts = std::fs::read_to_string(dir.path().join("counts.tsv")).unwrap();
+    let counts = read_table(dir.path(), "counts.tsv");
     assert!(
         counts.lines().any(|line| line.starts_with("好\t")),
         "{counts}"
@@ -232,7 +224,7 @@ fn confirmed_segments_and_ngrams_are_credited_once() {
         !counts.lines().any(|line| line.starts_with("好好\t")),
         "{counts}"
     );
-    let ngram = std::fs::read_to_string(dir.path().join("ngram.tsv")).unwrap();
+    let ngram = read_table(dir.path(), "ngram.tsv");
     assert!(ngram.lines().any(|line| line == "<s>\t好\t2"), "{ngram}");
     assert!(ngram.lines().any(|line| line == "好\t好\t2"), "{ngram}");
     assert_eq!(learner.personal_expressions(&reading(2))[0].uses, 2);
@@ -360,7 +352,7 @@ fn capacity_admits_once_replaces_one_and_invalid_confirmation_never_evicts() {
     learner.on_commit(&confirm("好的", reading(2)));
     assert_eq!(learner.personal_expressions(&reading(2))[0].text, "好的");
     learner.persist().unwrap();
-    let source = std::fs::read_to_string(dir.path().join("expressions-v1.tsv")).unwrap();
+    let source = read_table(dir.path(), "expressions-v1.tsv");
     assert_eq!(source.lines().skip(1).count(), 4096);
     assert!(
         !source
@@ -370,7 +362,7 @@ fn capacity_admits_once_replaces_one_and_invalid_confirmation_never_evicts() {
     learner.on_commit(&confirm("好的", reading(2)));
     assert_eq!(learner.personal_expressions(&reading(2))[0].uses, 2);
     learner.persist().unwrap();
-    let before = std::fs::read_to_string(dir.path().join("expressions-v1.tsv")).unwrap();
+    let before = read_table(dir.path(), "expressions-v1.tsv");
     let epoch = learner.user_words_epoch();
     for (text, key) in [
         ("好".repeat(17), reading(17)),
@@ -382,7 +374,7 @@ fn capacity_admits_once_replaces_one_and_invalid_confirmation_never_evicts() {
     }
     assert_eq!(learner.user_words_epoch(), epoch);
     learner.persist().unwrap();
-    let after = std::fs::read_to_string(dir.path().join("expressions-v1.tsv")).unwrap();
+    let after = read_table(dir.path(), "expressions-v1.tsv");
     assert_eq!(
         before.lines().skip(1).collect::<Vec<_>>(),
         after.lines().skip(1).collect::<Vec<_>>()
@@ -405,12 +397,12 @@ fn oversized_source_is_bounded_without_pending_admission_eviction() {
             char::from_u32(0x4e00 + i % 100).unwrap()
         ));
     }
-    std::fs::write(dir.path().join("expressions-v1.tsv"), source).unwrap();
+    std::fs::write(current_table(dir.path(), "expressions-v1.tsv"), source).unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
     assert_eq!(learner.load_report().dropped_entries, 4);
     assert!(!learner.maintain().unwrap());
     learner.persist().unwrap();
-    let source = std::fs::read_to_string(dir.path().join("expressions-v1.tsv")).unwrap();
+    let source = read_table(dir.path(), "expressions-v1.tsv");
     assert_eq!(source.lines().skip(1).count(), 4096);
     let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
     assert_eq!(

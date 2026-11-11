@@ -98,6 +98,33 @@ impl Expressions {
     pub fn epoch(&self) -> u32 {
         self.epoch
     }
+    pub(crate) fn dated_rows(&self) -> impl Iterator<Item = crate::tsv::DatedExpressionRow> + '_ {
+        self.slots.iter().enumerate().filter_map(|(slot, row)| {
+            Some(crate::tsv::DatedExpressionRow {
+                expression: row.as_ref()?.clone(),
+                mass: self.masses[slot]?.value(self.day),
+                day: self.day,
+            })
+        })
+    }
+
+    pub(crate) fn insert_dated(&mut self, row: crate::tsv::DatedExpressionRow) -> bool {
+        let Some(mass) = DatedMass::new(row.mass, row.day) else {
+            return false;
+        };
+        let identity = (
+            row.expression.syllables.clone(),
+            row.expression.text.clone(),
+        );
+        if !self.insert(row.expression) {
+            return false;
+        }
+        if let Some(&slot) = self.identities.get(&identity) {
+            self.masses[slot as usize] = Some(mass);
+        }
+        true
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = &PersonalExpression> {
         self.slots.iter().flatten()
     }

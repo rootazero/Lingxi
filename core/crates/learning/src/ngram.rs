@@ -275,7 +275,29 @@ impl Ngram {
         self.recount();
     }
 
-    fn recount(&mut self) {
+    pub(crate) fn dated_rows(&self) -> impl Iterator<Item = (Vec<u32>, u32, u32, f64)> + '_ {
+        self.bigrams
+            .iter()
+            .map(|(&(v, w), edge)| (vec![v], w, edge.count, edge.mass.value(self.day)))
+            .chain(
+                self.trigrams.iter().map(|(&(u, v, w), edge)| {
+                    (vec![u, v], w, edge.count, edge.mass.value(self.day))
+                }),
+            )
+    }
+
+    pub(crate) fn restore_mass(&mut self, context: &[u32], word: u32, mass: DatedMass) {
+        let edge = match context {
+            [v] => self.bigrams.get_mut(&(*v, word)),
+            [u, v] => self.trigrams.get_mut(&(*u, *v, word)),
+            _ => None,
+        };
+        if let Some(edge) = edge {
+            edge.mass = mass;
+        }
+    }
+
+    pub(crate) fn recount(&mut self) {
         let day = self.day;
         let mut context = HashMap::<u32, f64>::default();
         let mut word = HashMap::<u32, f64>::default();

@@ -2,6 +2,7 @@
 //! `joined` + `exists`）→ `FileLearner` 建词与重建 → epoch → 引擎重解析末词 → `persist` → 重开。
 //! 两边的单测各自用手搭 `Commit` 或 `FakeLearner`，契约只有这里在真实实现之间验证。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use learning::testkit::{current_table, read_table};
 use std::path::Path;
 
 use engine::lexicon::is_user;
@@ -107,7 +108,7 @@ fn full_expression_store_reuses_one_new_engine_confirmation_immediately() {
             char::from_u32(0x4e00 + i % 100).unwrap()
         ));
     }
-    std::fs::write(root.path().join("expressions-v1.tsv"), source).unwrap();
+    std::fs::write(current_table(root.path(), "expressions-v1.tsv"), source).unwrap();
     let mut engine = engine_on(root.path(), LearnerConfig::default());
     build_haode(&mut engine);
     let frame = type_keys(&mut engine, "haode");
@@ -116,7 +117,7 @@ fn full_expression_store_reuses_one_new_engine_confirmation_immediately() {
         "one confirmation must be reusable at full capacity"
     );
     engine.persist().unwrap();
-    let source = std::fs::read_to_string(root.path().join("expressions-v1.tsv")).unwrap();
+    let source = read_table(root.path(), "expressions-v1.tsv");
     assert_eq!(source.lines().skip(1).count(), 4096);
     let reopened = FileLearner::open(root.path(), LearnerConfig::default());
     assert_eq!(
@@ -155,7 +156,7 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
         );
         engine.handle(KeyEvent::Escape);
         engine.persist().unwrap();
-        let words = std::fs::read_to_string(dir.join("expressions-v1.tsv")).unwrap();
+        let words = read_table(dir.as_ref(), "expressions-v1.tsv");
         assert!(
             words.lines().any(|line| line.starts_with("hao de\t豪的\t")),
             "{words}"
@@ -222,7 +223,7 @@ fn a_joined_word_is_built_persisted_and_reloaded() {
     assert!(engine.persist_hint(), "reset with unsaved learning");
     engine.persist().unwrap();
     assert!(!engine.persist_hint());
-    let words = std::fs::read_to_string(dir.join("expressions-v1.tsv")).unwrap();
+    let words = read_table(dir.as_ref(), "expressions-v1.tsv");
     assert!(
         words.lines().any(|line| line.starts_with("hao de\t豪的\t")),
         "{words}"
@@ -340,7 +341,7 @@ fn sentence_start_learning_survives_persist_and_reopen() {
 
     engine.reset();
     engine.persist().unwrap();
-    let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+    let ngram = read_table(dir.as_ref(), "ngram.tsv");
     assert!(
         ngram.lines().any(|line| line.starts_with("<s>\t豪\t")),
         "{ngram}"
@@ -360,7 +361,7 @@ fn saved_expression_uses(dir: &Path, text: &str) -> u32 {
 }
 
 fn saved_heat(dir: &Path, text: &str) -> f32 {
-    let counts = std::fs::read_to_string(dir.join("counts.tsv")).unwrap();
+    let counts = read_table(dir, "counts.tsv");
     counts
         .lines()
         .filter_map(|line| {
@@ -388,7 +389,7 @@ fn promoted_word_survives_persist_reopen() {
         engine.reset();
         engine.persist().unwrap();
         let component_uses = saved_expression_uses(&dir, "豪的");
-        let before_ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        let before_ngram = read_table(dir.as_ref(), "ngram.tsv");
         assert!(
             !before_ngram
                 .lines()
@@ -424,7 +425,7 @@ fn promoted_word_survives_persist_reopen() {
         assert_eq!((last.text.as_str(), last.syllables.len()), ("豪的", 2));
         engine.persist().unwrap();
         assert_eq!(saved_expression_uses(&dir, "豪的"), before + 1);
-        let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        let ngram = read_table(dir.as_ref(), "ngram.tsv");
         assert!(ngram.lines().any(|line| line == "<s>\t豪的\t3"), "{ngram}");
 
         let mut reopened = engine_on_scheme(&dir, config, &scheme);
@@ -529,7 +530,7 @@ fn maintain_preserves_promoted_identity_learning_and_last_word_in_both_schemes()
         select_text(&mut engine, "豪的");
         engine.persist().unwrap();
         assert!(saved_heat(&dir, "豪的") > before + 1.0);
-        let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        let ngram = read_table(dir.as_ref(), "ngram.tsv");
         assert!(ngram.lines().any(|line| line == "豪的\t豪的\t1"), "{ngram}");
     }
 }

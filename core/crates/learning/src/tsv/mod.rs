@@ -1,6 +1,7 @@
 //! 学习数据的 TSV 形式：词条、热度、n-gram、个人表达及主动偏好，每文件首行
 //! `# learning v1 tick=<n>`。行以文本为键，与内存驻留 id 无关。
 pub mod expressions;
+pub mod generation;
 mod load_report;
 pub mod preferences;
 mod quarantine;
@@ -49,15 +50,149 @@ pub struct NgramRow {
     pub count: u32,
 }
 
-/// 全部学习表的行与逻辑 tick。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatedCountRow {
+    pub text: String,
+    pub mass: f64,
+    pub day: Option<u32>,
+    pub last_tick: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatedNgramRow {
+    pub context: Vec<String>,
+    pub word: String,
+    pub count: u32,
+    pub mass: f64,
+    pub day: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatedExpressionRow {
+    pub expression: engine::PersonalExpression,
+    pub mass: f64,
+    pub day: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatedPreferenceRow {
+    pub row: crate::preferences::PreferenceRow,
+    pub last_day: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub enum LoadRow {
+    Expression(engine::PersonalExpression),
+    DatedExpression(DatedExpressionRow),
+    Preference(crate::preferences::PreferenceRow),
+    DatedPreference(DatedPreferenceRow),
+    Tick(u32),
+    Day(u32),
+    Word(WordRow),
+    Count(CountRow),
+    DatedCount(DatedCountRow),
+    Ngram(NgramRow),
+    DatedNgram(DatedNgramRow),
+}
+
+/// 全部学习表的行与逻辑 tick。`dated_*` 是 v2 的精确证据投影；v1 字段保留给旧格式。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows {
     pub tick: u32,
+    pub day: Option<u32>,
     pub expressions: Vec<engine::PersonalExpression>,
+    pub dated_expressions: Vec<DatedExpressionRow>,
     pub preferences: Vec<crate::preferences::PreferenceRow>,
+    pub dated_preferences: Vec<DatedPreferenceRow>,
     pub words: Vec<WordRow>,
     pub counts: Vec<CountRow>,
+    pub dated_counts: Vec<DatedCountRow>,
     pub ngrams: Vec<NgramRow>,
+    pub dated_ngrams: Vec<DatedNgramRow>,
+}
+
+impl Rows {
+    pub(crate) fn accept(&mut self, row: LoadRow) -> bool {
+        use crate::constants::{
+            MAX_COUNTS, MAX_PERSONAL_EXPRESSIONS, MAX_SELECTION_CHALLENGERS,
+            MAX_SELECTION_PREFERENCE_KEYS, MAX_TRANSITIONS, MAX_USER_WORDS,
+        };
+        match row {
+            LoadRow::Tick(tick) => self.tick = self.tick.max(tick),
+            LoadRow::Day(day) => self.day = Some(self.day.map_or(day, |old| old.max(day))),
+            LoadRow::Word(row) => {
+                if self.words.len() >= MAX_USER_WORDS {
+                    return false;
+                }
+                self.words.push(row);
+            }
+            LoadRow::Count(row) => {
+                if self.counts.len() >= MAX_COUNTS {
+                    return false;
+                }
+                self.counts.push(row);
+            }
+            LoadRow::Ngram(row) => {
+                if self.ngrams.len() >= MAX_TRANSITIONS {
+                    return false;
+                }
+                self.ngrams.push(row);
+            }
+            LoadRow::Expression(row) => {
+                if self.expressions.len() >= MAX_PERSONAL_EXPRESSIONS {
+                    return false;
+                }
+                self.expressions.push(row);
+            }
+            LoadRow::Preference(row) => {
+                if self.preferences.len()
+                    >= MAX_SELECTION_PREFERENCE_KEYS * (1 + MAX_SELECTION_CHALLENGERS)
+                {
+                    return false;
+                }
+                self.preferences.push(row);
+            }
+            LoadRow::DatedCount(row) => {
+                if self.counts.len() >= MAX_COUNTS {
+                    return false;
+                }
+                self.counts.push(CountRow {
+                    text: row.text.clone(),
+                    heat: row.mass as f32,
+                    last_tick: row.last_tick,
+                });
+                self.dated_counts.push(row);
+            }
+            LoadRow::DatedNgram(row) => {
+                if self.ngrams.len() >= MAX_TRANSITIONS {
+                    return false;
+                }
+                self.ngrams.push(NgramRow {
+                    context: row.context.clone(),
+                    word: row.word.clone(),
+                    count: row.count,
+                });
+                self.dated_ngrams.push(row);
+            }
+            LoadRow::DatedExpression(row) => {
+                if self.expressions.len() >= MAX_PERSONAL_EXPRESSIONS {
+                    return false;
+                }
+                self.expressions.push(row.expression.clone());
+                self.dated_expressions.push(row);
+            }
+            LoadRow::DatedPreference(row) => {
+                if self.preferences.len()
+                    >= MAX_SELECTION_PREFERENCE_KEYS * (1 + MAX_SELECTION_CHALLENGERS)
+                {
+                    return false;
+                }
+                self.preferences.push(row.row.clone());
+                self.dated_preferences.push(row);
+            }
+        }
+        true
+    }
 }
 
 /// 每个文件的首行。

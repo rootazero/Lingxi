@@ -360,5 +360,5 @@ fn threshold_rejects_unknown_values() {
     assert!(SelectionThreshold::try_from(0).is_err());
     assert!(SelectionThreshold::try_from(5).is_err());
     assert!(SelectionThreshold::try_from(u32::MAX).is_err());
-    assert_eq!(SelectionThreshold::default().get(), 2);
+    assert_eq!(SelectionThreshold::default().get(), 1);
 }

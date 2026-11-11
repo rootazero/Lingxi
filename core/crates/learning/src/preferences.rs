@@ -221,6 +221,28 @@ impl SelectionPreferences {
     }
 
     /// Rows have already passed the owning TSV boundary's structural validation.
+    pub(crate) fn dated_rows(&self) -> Vec<crate::tsv::DatedPreferenceRow> {
+        self.rows()
+            .into_iter()
+            .map(|row| {
+                let last_day = self
+                    .buckets
+                    .get(&row.syllables)
+                    .and_then(|bucket| bucket.last_day);
+                crate::tsv::DatedPreferenceRow { row, last_day }
+            })
+            .collect()
+    }
+
+    pub(crate) fn load_dated(&mut self, dated: crate::tsv::DatedPreferenceRow) {
+        let key = dated.row.syllables.clone();
+        let preferred = dated.row.role == PreferenceRole::Established;
+        self.load(dated.row);
+        if preferred && let Some(bucket) = self.buckets.get_mut(&key) {
+            bucket.last_day = dated.last_day;
+        }
+    }
+
     pub fn load(&mut self, row: PreferenceRow) {
         let bucket = self.buckets.entry(row.syllables.clone()).or_default();
         bucket.last_tick = bucket.last_tick.max(row.last_explicit_tick);

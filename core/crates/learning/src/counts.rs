@@ -67,6 +67,16 @@ impl Counts {
         self.tick = tick;
     }
 
+    pub(crate) fn dated_rows(&self) -> impl Iterator<Item = (u32, f64, Option<u32>, u32)> + '_ {
+        self.counts
+            .iter()
+            .map(|(&id, count)| (id, count.mass.value(self.day), self.day, count.last_tick))
+    }
+
+    pub(crate) fn insert_dated(&mut self, id: u32, mass: DatedMass, last_tick: u32) {
+        self.counts.insert(id, Count { mass, last_tick });
+    }
+
     pub fn is_dated(&self) -> bool {
         self.day.is_some()
     }

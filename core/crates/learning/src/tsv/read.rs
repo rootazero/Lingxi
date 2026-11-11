@@ -14,18 +14,17 @@ use crate::constants::{MAX_COUNTS, MAX_TRANSITIONS, MAX_USER_WORDS};
 use engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
 
 pub fn load(dir: &Path) -> (Rows, LoadReport) {
-    load_with(dir, &mut |p| std::fs::read(p), &mut quarantine)
+    if matches!(dir.join(super::generation::CURRENT_MANIFEST).symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+    {
+        return load_with(dir, &mut |p| std::fs::read(p), &mut quarantine);
+    }
+    let mut rows = Rows::default();
+    let report = super::generation::load_into(dir, |row| rows.accept(row));
+    (rows, report)
 }
 
 /// 加载期逐行交给内存表，避免同时保留整份解析结果和已建好的表。
-pub(crate) enum LoadRow {
-    Expression(engine::PersonalExpression),
-    Preference(crate::preferences::PreferenceRow),
-    Tick(u32),
-    Word(WordRow),
-    Count(CountRow),
-    Ngram(NgramRow),
-}
+pub(crate) use super::LoadRow;
 
 pub(crate) fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadReport {
     load_into_with(dir, &mut |p| std::fs::read(p), &mut quarantine, &mut accept)

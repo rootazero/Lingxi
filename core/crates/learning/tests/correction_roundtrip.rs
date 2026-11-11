@@ -4,6 +4,7 @@
 //! - 容量满时新选择仍只上屏一次（沿用原学习降级策略，不为纠错开新通道）。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use learning::testkit::current_table;
 use std::path::Path;
 
 use engine::correction::{CorrectionProposal, KeyboardEdit};
@@ -59,7 +60,7 @@ fn select_nihao_correction(engine: &mut Engine) -> Frame {
 }
 
 fn read(dir: &Path, name: &str) -> String {
-    std::fs::read_to_string(dir.join(name)).unwrap_or_else(|_| panic!("{name} must exist"))
+    learning::testkit::read_table(dir, name)
 }
 
 /// 真实 FileLearner：纠错上屏后 TSV 只含规范词与真实上下文；重开后权重与二元链可用。
@@ -148,7 +149,7 @@ fn capacity_eviction_keeps_single_commit() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
     std::fs::write(
-        dir.join("counts.tsv"),
+        current_table(dir, "counts.tsv"),
         "# learning v1 tick=1\n好的\t10\t1\n我们\t10\t1\n",
     )
     .expect("prefill counts");

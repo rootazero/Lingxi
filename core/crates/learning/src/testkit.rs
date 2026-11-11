@@ -1,7 +1,7 @@
 //! 测试固定件：给 cli 的测试写一个小学习目录。只在 `cfg(test)` 或 feature `testkit` 下编译，
 //! 不是学习层 API。词条手写，与样例词库 `assets/sample/sample.tsv` 的词对得上。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::tsv::{COUNTS_FILE, NGRAM_FILE, WORDS_FILE};
 
@@ -18,6 +18,36 @@ pub fn write_sample_tables(dir: &Path) {
     std::fs::write(dir.join(WORDS_FILE), SAMPLE_WORDS).expect("write words.tsv");
     std::fs::write(dir.join(COUNTS_FILE), SAMPLE_COUNTS).expect("write counts.tsv");
     std::fs::write(dir.join(NGRAM_FILE), SAMPLE_NGRAM).expect("write ngram.tsv");
+}
+
+/// 已发布的表；没有 manifest 的固定件仍使用旧版根目录布局。
+pub fn current_table(dir: &Path, name: &str) -> PathBuf {
+    let manifest = match std::fs::read_to_string(dir.join("learning-current")) {
+        Ok(manifest) => manifest,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return dir.join(name),
+        Err(error) => panic!("read fixture manifest: {error}"),
+    };
+    let generation = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("generation="))
+        .expect("fixture generation");
+    dir.join(format!("learning-generation-{generation}"))
+        .join(name)
+}
+
+/// 用实际加载器与旧版导出器读取规范行，避免内容断言依赖当前持久化版本。
+pub fn read_table(dir: &Path, name: &str) -> String {
+    let (rows, report) = crate::tsv::read::load(dir);
+    assert!(report.blocked_files.is_empty(), "{report:?}");
+    let rendered = crate::tsv::write::render(&rows);
+    match name {
+        crate::tsv::WORDS_FILE => rendered.words,
+        crate::tsv::COUNTS_FILE => rendered.counts,
+        crate::tsv::NGRAM_FILE => rendered.ngram,
+        crate::tsv::EXPRESSIONS_FILE => rendered.expressions,
+        crate::tsv::PREFERENCES_FILE => rendered.preferences,
+        _ => panic!("unknown fixture table {name}"),
+    }
 }
 
 #[cfg(test)]

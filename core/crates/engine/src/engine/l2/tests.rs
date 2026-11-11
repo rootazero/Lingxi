@@ -422,6 +422,74 @@ fn exact_reading_proof_keeps_known_match_and_known_mismatch_rules() {
     );
 }
 
+fn strict_exact_fixture(
+    rows: &[(&str, &str)],
+    text: &str,
+) -> (Engine, L2CandidateClaim, L2RegistrationStamp) {
+    let mut engine = Engine::new(
+        Base::from_dictionary(crate::testkit::user_dictionary(rows)),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    for key in b"nihao" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let stamp = engine.l2_registration_stamp();
+    let mut claim = L2CandidateClaim {
+        text: text.into(),
+        typed_syllables: vec!["ni".into(), "hao".into()],
+        normalized_syllables: vec!["ni".into(), "hao".into()],
+        continuation_syllables: Vec::new(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    (engine, claim, stamp)
+}
+
+#[test]
+fn strict_exact_reading_requires_positive_word_or_every_character_without_changing_legacy() {
+    for (rows, text, legacy, strict) in [
+        (READING_ROWS, "你好", true, true),
+        (&[("你好", "ni hao")][..], "你好", true, true),
+        (READING_ROWS, "好龘", true, false),
+        (READING_ROWS, "你龘", true, false),
+        (READING_ROWS, "龘龘", true, false),
+        (READING_ROWS, "好你", false, false),
+    ] {
+        let (engine, claim, stamp) = strict_exact_fixture(rows, text);
+        assert_eq!(
+            engine.prove_l2_candidate(&claim, &stamp).is_ok(),
+            legacy,
+            "legacy {text}"
+        );
+        assert_eq!(
+            engine.prove_l2_candidate_strict(&claim, &stamp).is_ok(),
+            strict,
+            "strict {text}"
+        );
+        assert!(engine.ai_commits.entries.is_empty());
+    }
+}
+
+#[test]
+fn strict_exact_reading_still_requires_current_full_span_and_exact_kind() {
+    for mutation in 0..3 {
+        let (mut engine, mut claim, stamp) = strict_exact_fixture(READING_ROWS, "你好");
+        match mutation {
+            0 => claim.key_span.end -= 1,
+            1 => {
+                engine.handle(KeyEvent::Char(b'a'));
+            }
+            _ => claim.proof_kind = ProofKind::Correction,
+        }
+        claim.proof_digest = claim.digest_for(&stamp);
+        assert!(engine.prove_l2_candidate_strict(&claim, &stamp).is_err());
+        assert!(engine.ai_commits.entries.is_empty());
+    }
+}
+
 /// Any locally unknown character keeps the OOV allowance, even beside a mismatched one.
 #[test]
 fn exact_reading_proof_keeps_unknown_character_allowance() {

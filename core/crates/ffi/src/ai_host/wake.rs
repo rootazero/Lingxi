@@ -332,10 +332,13 @@ pub(crate) fn wake(
     if revision != cohort.candidate_revision {
         return Ok(Vec::new());
     }
-    // v2 Cloud 与“生产 Local”（未携带 local model identity）都走 `start_cloud_l2`：快照仍在
-    // Rust debounce 之后构造，失败保留 L1。`start_cloud_l2` 名字是历史遗留，实际按
-    // `config.mode` 选择 `L2Privacy`，Local 绝不会出网。
-    // 只有仍携带 `local_model_identity` 的 versioned 客户端保留旧 typed
+    // Native identity uses the existing envelope stream regardless of profile admission.
+    if inner.has_registered_local_context_model() {
+        return Ok(inner.start_cloud_l2(cohort, now_ms).unwrap_or_default());
+    }
+    // v2 Cloud 与未携带 local model identity 的 Local 也走 `start_cloud_l2`：
+    // 快照仍在 Rust debounce 之后构造，失败保留 L1；实际 privacy 由 config.mode 决定。
+    // 其它携带 `local_model_identity` 的 versioned 客户端保留旧 typed
     // CandidateChanged(witness)→RankRequest/versioned correction 链；无 v2 配置时退回旧
     // Track B/C 事件。所有这些进程内路径都只产生 LocalOnly 请求，本地 transport 不得转云。
     match inner

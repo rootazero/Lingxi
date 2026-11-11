@@ -774,11 +774,28 @@ fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
 fn empty_l2_result_falls_back_to_l1_without_overlay_or_tokens() {
     let host = Host::new();
     let stamp = host.prepare();
+    let baseline = baseline_texts(&host);
     let mut result = host.result(&stamp, L2_ONLY_WORD);
     result.replacement_candidates.clear();
     assert!(result.associations.is_empty());
-    let (status, _) = host.deliver(&result);
+    let (status, batch) = host.deliver(&result);
     assert_eq!(status, LxStatus::Ok, "an empty L2 result is not an error");
+    let batch = unsafe { &*batch };
+    assert_eq!(batch.effect_count, 1, "success must acknowledge completion");
+    let effect = unsafe { &*batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
+    assert_eq!(effect.kind, crate::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    let payload =
+        unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
+    let view = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
+    assert!(view.token_ids.is_empty());
+    assert!(view.result.replacement_candidates.is_empty());
+    assert_eq!(
+        view.l1_prefix,
+        (0..baseline.len() as u32).collect::<Vec<_>>()
+    );
+    assert!(view.displaced_l1.is_empty());
+    assert!(!host.inner().promotion_pending());
+    assert_eq!(projected_texts(&host), baseline);
     assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
     assert!(
         host.inner().l2_input.is_none(),
@@ -849,6 +866,32 @@ fn out_of_dictionary_wire_value_enters_l2_when_key_coverage_matches() {
             .preview_l2_candidate(overlay.token_ids[0])
             .is_ok()
     );
+}
+
+#[test]
+fn local_preview_binds_twelve_and_cloud_preview_five() {
+    let host = Host::new();
+    let texts = [
+        "你", "我", "他", "好", "是", "的", "在", "不", "人", "有", "这", "中",
+    ];
+    let candidates = texts
+        .iter()
+        .map(|text| engine::Candidate {
+            text: engine::TextRef::Owned((*text).to_owned()),
+            key_span: 3,
+            kind: engine::CandidateKind::Word,
+        })
+        .collect();
+    host.inner().override_candidates_for_test(candidates);
+    host.inner().ensure_candidates().unwrap();
+
+    let local = host.inner().bind_l2_dispatch(host.envelope()).unwrap();
+    assert_eq!(local.payload().l1_preview.len(), 12);
+
+    let mut cloud_envelope = host.envelope();
+    cloud_envelope.privacy = crate::ai_wire::l2_codec::PRIVACY_CLOUD;
+    let cloud = host.inner().bind_l2_dispatch(cloud_envelope).unwrap();
+    assert_eq!(cloud.payload().l1_preview.len(), 5);
 }
 
 #[test]

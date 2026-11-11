@@ -40,6 +40,17 @@ impl LxHostInner {
         let Some((target, _text)) = self.resolve_grant_target(&grant) else {
             return false;
         };
+        self.stage_promotion_target(target, current, expires_at_ms);
+        true
+    }
+
+    /// Shared execution seam; callers must authorize the target under their own policy.
+    pub(super) fn stage_promotion_target(
+        &mut self,
+        target: SlotTarget,
+        current: &L2RequestStamp,
+        expires_at_ms: u64,
+    ) {
         let display_revision = self.next_display_revision();
         let stable_id = self.next_stable_id();
         let frame_generation = self.generation;
@@ -53,7 +64,6 @@ impl LxHostInner {
             stamp: current.clone(),
             target,
         });
-        true
     }
 
     /// `l1_index` 指向**完整 L1 基线**的既有候选（文本必须仍然一致）；否则目标必须是
@@ -285,7 +295,7 @@ impl LxHostInner {
             expires_at_ms: expiry,
             slots,
             promoted_stable_id: stable_id,
-            // 只有经 `ai::evaluate_promotion` 判定 Promote 的 grant 才会走到这里。
+            // Only locally authorized legacy or registered local-context targets reach staging.
             risk_verified: true,
         });
         // 首行是展示度量：把度量对齐到刚安装的投影，使 Swift 随后同帧上报的

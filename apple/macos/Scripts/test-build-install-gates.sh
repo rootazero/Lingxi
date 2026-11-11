@@ -34,6 +34,8 @@ class ReleaseGates(unittest.TestCase):
                 shutil.copy2(src, self.scripts / src.name)
         shutil.copy2(SCRIPTS / 'validate-emoji-resource.py', self.scripts / 'validate-emoji-resource.py')
         shutil.copy2(SCRIPTS / 'verify-voice-metadata.py', self.scripts / 'verify-voice-metadata.py')
+        shutil.copy2(SCRIPTS / 'prepare-local-context-model.py', self.scripts / 'prepare-local-context-model.py')
+        shutil.copytree(SCRIPTS.parent / 'Resources', self.repo / 'apple/macos/Resources')
         self.script = self.scripts / 'build-input-method.sh'
         self.verifier = self.scripts / 'verify-navigation-bundle.sh'
         app = self.repo / 'apple/macos/Sources/MacInputMethodApp'
@@ -278,6 +280,9 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         }
         for name in fields:
             (full / name).write_text(f'official {name}\n')
+        # Exercise copy/hash integrity with a fixture above the production 40 MiB size gate.
+        with (full / 'base.lx').open('r+b') as stream:
+            stream.truncate(40 * 1024 * 1024 + 1)
         result = self.run_build('--no-sign', '--full-dictionaries', str(full))
         self.assertEqual(result.returncode, 0, result.stdout)
         manifest = json.loads(self.manifest.read_text())

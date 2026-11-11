@@ -29,6 +29,7 @@ mod l2_overlay;
 pub mod l2_promotion;
 pub mod l3_contract;
 pub mod l3_host_records;
+mod local_context_score;
 pub mod produced_span_ledger;
 mod sentence_boundary;
 pub use l2_contract::L2Result;
@@ -52,7 +53,9 @@ pub use candidate::{
 };
 pub use constants::{
     DECISION_ACTION_NONE, DECISION_ACTION_PROMOTE, DECISION_ACTION_SUPPLEMENT,
-    DECISION_CLAIM_TEXT_BYTES, L2_FOLLOW_UP_WAKE_MS, L2_SHORT_SYLLABLE_LIMIT, MAX_ANCHOR_BYTES,
+    DECISION_CLAIM_TEXT_BYTES, L2_FOLLOW_UP_WAKE_MS, L2_SHORT_SYLLABLE_LIMIT,
+    LOCAL_CONTEXT_MAX_CONTEXT_SCALARS, LOCAL_CONTEXT_MAX_TEXT_SCALARS, LOCAL_CONTEXT_MIN_MARGIN,
+    LOCAL_CONTEXT_MIN_TEXT_SCALARS, LOCAL_CONTEXT_PREVIEW_ITEMS, MAX_ANCHOR_BYTES,
     MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_CONFIDENCE_BPS, MAX_CONTEXT_BYTES,
     MAX_CONTEXT_SEGMENTS, MAX_CONTINUATION_BYTES, MAX_DELETE_COUNT, MAX_FAILURE_CODE_BYTES,
     MAX_PHONETIC_BYTES, MAX_REORDER_IDS, MAX_REWRITE_BYTES, MAX_UTF16_UNITS, MAX_VOICE_EFFECTS,
@@ -88,6 +91,7 @@ pub use l2_promotion::{
     PromotionGrant, PromotionOutcome, PromotionRejection, PromotionRiskProfile, RiskDimension,
     RiskSignal, evaluate as evaluate_promotion, promoted_first_order,
 };
+pub use local_context_score::{LocalContextScore, local_context_winner};
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};
 

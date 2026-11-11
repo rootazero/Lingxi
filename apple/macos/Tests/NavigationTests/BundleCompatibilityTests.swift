@@ -24,17 +24,17 @@ final class BundleCompatibilityTests: XCTestCase {
         for _ in 0..<5 { url.deleteLastPathComponent() }
         return url
     }()
-    private var repoRoot: URL { Self.repoRoot }
-    private var scriptsDir: URL { repoRoot.appendingPathComponent("apple/macos/Scripts") }
+    var repoRoot: URL { Self.repoRoot }
+    var scriptsDir: URL { repoRoot.appendingPathComponent("apple/macos/Scripts") }
     private var verifier: URL { scriptsDir.appendingPathComponent("verify-navigation-bundle.sh") }
     private var buildScript: URL { scriptsDir.appendingPathComponent("build-input-method.sh") }
     private var headerURL: URL { repoRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h") }
     private var aiHeaderURL: URL { repoRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_b_ai.h") }
 
-    private struct Run { let status: Int32; let output: String }
+    struct Run { let status: Int32; let output: String }
 
     @discardableResult
-    private func run(_ exe: String, _ args: [String], cwd: URL? = nil, env: [String: String] = [:]) throws -> Run {
+    func run(_ exe: String, _ args: [String], cwd: URL? = nil, env: [String: String] = [:]) throws -> Run {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: exe)
         process.arguments = args
@@ -51,7 +51,7 @@ final class BundleCompatibilityTests: XCTestCase {
         return Run(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
     }
 
-    private func bash(_ script: URL, _ args: [String], cwd: URL? = nil, env: [String: String] = [:]) throws -> Run {
+    func bash(_ script: URL, _ args: [String], cwd: URL? = nil, env: [String: String] = [:]) throws -> Run {
         try run("/bin/bash", [script.path] + args, cwd: cwd, env: env)
     }
 
@@ -81,7 +81,7 @@ final class BundleCompatibilityTests: XCTestCase {
 
     // MARK: - 夹具
 
-    private final class Fixture {
+    final class Fixture {
         let root: URL
         init() throws {
             root = FileManager.default.temporaryDirectory
@@ -151,7 +151,7 @@ final class BundleCompatibilityTests: XCTestCase {
     static let levelsFixture = "A1\tapple\nA2\tanswer\nB1\tbenefit\nB2\tstatistics\nC1\tabstract\nC2\tphilosophy\n"
     static let levelsNoticeFixture = "CEFR-J Wordlist 1.5 attribution\nOctanove C1/C2 1.0, CC BY-SA 4.0\n"
 
-    private struct Bundle {
+    struct Bundle {
         let app: URL
         let manifest: URL
         let repo: URL
@@ -160,7 +160,7 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     /// 生成一个自洽 bundle：真实 Mach-O 可执行文件 + 完整符号归档 + `--emit-manifest` 产出的 manifest。
-    private func makeMatchedBundle(_ fixture: Fixture) throws -> Bundle {
+    func makeMatchedBundle(_ fixture: Fixture) throws -> Bundle {
         let symbols = try headerSymbols()
         XCTAssertFalse(symbols.isEmpty, "头文件没有解析出任何 lx_* 符号")
         let repo = try makeGitRepo(in: fixture)
@@ -176,6 +176,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
         try copyLevelResources(to: resources)
+        try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(
             at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
@@ -196,6 +197,12 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data(Self.levelsNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-levels-en.txt"))
     }
 
+    private func copyRuntimeNotices(to resources: URL) throws {
+        let result = try run("/usr/bin/env", ["python3", "-I", scriptsDir.appendingPathComponent("prepare-local-context-model.py").path,
+                                               "--copy-runtime-notices", resources.appendingPathComponent("LocalContextModel").path])
+        XCTAssertEqual(result.status, 0, "ORT notice fixture copy failed: \(result.output)")
+    }
+
     private func copyBundleIcons(to resources: URL) throws {
         let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Resources")
         for icon in ["AppIcon.icns", "MenuBarIcon.tiff"] {
@@ -204,7 +211,7 @@ final class BundleCompatibilityTests: XCTestCase {
         }
     }
 
-    private func verify(_ bundle: Bundle, extra: [String] = []) throws -> Run {
+    func verify(_ bundle: Bundle, extra: [String] = []) throws -> Run {
         try bash(verifier, ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
                             "--repo-root", bundle.repo.path, "--archive", bundle.archive.path] + extra)
     }
@@ -509,10 +516,12 @@ final class BundleCompatibilityTests: XCTestCase {
         let macos = tree.appendingPathComponent("apple/macos")
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py", "make-app-icon.sh"] {
+        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py", "make-app-icon.sh", "prepare-local-context-model.py"] {
             try FileManager.default.copyItem(at: scriptsDir.appendingPathComponent(name), to: scripts.appendingPathComponent(name))
         }
         try "// fixture\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("apple/macos/Resources"),
+                                        to: macos.appendingPathComponent("Resources"))
         let plistDir = macos.appendingPathComponent("Sources/MacInputMethodApp")
         try FileManager.default.createDirectory(at: plistDir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(
@@ -748,6 +757,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
         try copyLevelResources(to: resources)
+        try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
         let manifest = resources.appendingPathComponent("navigation-build.json")

@@ -32,8 +32,9 @@ pub(crate) struct PromotedL2View {
 #[derive(Clone)]
 pub(crate) struct L2Input {
     pub(crate) input: L2RankingInput,
-    frame_generation: u64,
-    deadline_ms: u64,
+    pub(super) frame_generation: u64,
+    pub(super) deadline_ms: u64,
+    pub(super) local_context: Option<super::local_context_score::PendingLocalContext>,
 }
 
 /// Sentence and expression-completion admissions grant a supplemental choice only,
@@ -554,6 +555,13 @@ impl LxHostInner {
     ) -> Result<L2RankingInput, LxStatus> {
         let snapshot = self.l2_snapshot()?;
         let local = self.engine.l2_registration_stamp();
+        let preview_limit = match envelope.privacy {
+            crate::ai_wire::l2_codec::PRIVACY_LOCAL => format::constants::L1_PREVIEW_MAX_ITEMS,
+            crate::ai_wire::l2_codec::PRIVACY_CLOUD => {
+                format::constants::L1_CLOUD_PREVIEW_MAX_ITEMS
+            }
+            _ => return Err(LxStatus::InvalidArgument),
+        };
         let mut stamp = envelope.stamp;
         stamp.generation = local.generation;
         stamp.composition_revision = local.composition_revision;
@@ -578,37 +586,11 @@ impl LxHostInner {
         payload.l1_preview = snapshot
             .candidates()
             .iter()
-            .filter_map(|candidate| {
-                let span = format::ai_contract::ByteSpan {
-                    start: local.remaining_key_span.start,
-                    end: local
-                        .remaining_key_span
-                        .start
-                        .checked_add(u64::from(candidate.key_span()))?,
-                };
-                if span != local.remaining_key_span
-                    || matches!(
-                        candidate.kind(),
-                        CandidateKind::Raw | CandidateKind::Completion
-                    )
-                {
-                    return None;
-                }
-                let mut binding = stamp.l1_candidate_digest.to_vec();
-                binding.extend_from_slice(&candidate.base_rank().to_le_bytes());
-                binding.extend_from_slice(&span.start.to_le_bytes());
-                binding.extend_from_slice(&span.end.to_le_bytes());
-                binding.extend_from_slice(candidate.text().as_bytes());
-                let preview = BoundedLocalCandidate {
-                    text: candidate.text().to_owned(),
-                    normalized_syllables: syllables.clone(),
-                    key_span: span,
-                    source_digest: digest(&binding),
-                };
-                preview.validate().ok().map(|()| preview)
-            })
-            .take(format::constants::L1_PREVIEW_MAX_ITEMS)
+            .filter_map(|candidate| bounded_l2_preview(candidate, &stamp, &syllables))
+            .take(preview_limit)
             .collect();
+        let local_context =
+            self.prepare_local_context(envelope.privacy, &stamp, &mut payload, &snapshot);
         let input = L2RankingInput::new(stamp, payload);
         input.validate().map_err(|_| LxStatus::InvalidArgument)?;
         self.invalidate_l2();
@@ -616,6 +598,7 @@ impl LxHostInner {
             input: input.clone(),
             frame_generation: self.generation,
             deadline_ms: 0,
+            local_context,
         });
         Ok(input)
     }
@@ -1096,15 +1079,14 @@ impl LxHostInner {
             self.l2_overlay = prepared;
         }
         self.finish_l2_promotion(resolution, current, &overlay);
-        // 零 supplement 但有 pending promotion：用**现成的** kind=28 空 overlay effect
-        // 终止本次 L2 投递，让宿主拿到一个正常 payload 后再读 readiness。
-        // 空 overlay = token_ids 为空、l1_prefix 为完整原 L1、append_index = len，
-        // 因此它不新增任何候选、不挪动 L1；host 侧 `l2_overlay` 仍然是 `None`
-        // （没有 token 可被选择，promotion 目标只能是既有 L1 候选）。
-        if self.l2_overlay.is_none() && self.promotion_pending() {
+        // 无 supplement 的成功投递也须终结宿主 pending；复用 kind28 空 overlay，
+        // 不注册 token、不挪动 L1。若有 promotion，宿主随后读 readiness。
+        if self.l2_overlay.is_none() {
+            let mut terminal = supplements.as_result().clone();
+            terminal.replacement_candidates.clear();
             let view = L2OverlayView::from_installed(
                 &overlay,
-                supplements.as_result().clone(),
+                terminal,
                 Vec::new(),
                 pending.frame_generation,
                 baseline_count,
@@ -1121,7 +1103,7 @@ impl LxHostInner {
                 })?;
             self.ai.batch = staged;
         }
-        // 合法 none / 零候选：不造 token、不发 effect，L1 批次原样保留。
+        // 合法 none / 零候选只确认终结，不造 token，保留完整 L1。
         self.l2_input = None;
         Ok(())
     }
@@ -1190,6 +1172,41 @@ impl LxHostInner {
         }
         Ok(&self.display_pinyin_scratch)
     }
+}
+
+/// Full-span source identity is shared by generic and strictly proven local previews.
+pub(super) fn bounded_l2_preview(
+    candidate: &CandidateItem,
+    stamp: &ai::l2_contract::L2RequestStamp,
+    syllables: &[String],
+) -> Option<BoundedLocalCandidate> {
+    let span = format::ai_contract::ByteSpan {
+        start: stamp.remaining_key_span.start,
+        end: stamp
+            .remaining_key_span
+            .start
+            .checked_add(u64::from(candidate.key_span()))?,
+    };
+    if span != stamp.remaining_key_span
+        || matches!(
+            candidate.kind(),
+            CandidateKind::Raw | CandidateKind::Completion
+        )
+    {
+        return None;
+    }
+    let mut binding = stamp.l1_candidate_digest.to_vec();
+    binding.extend_from_slice(&candidate.base_rank().to_le_bytes());
+    binding.extend_from_slice(&span.start.to_le_bytes());
+    binding.extend_from_slice(&span.end.to_le_bytes());
+    binding.extend_from_slice(candidate.text().as_bytes());
+    let preview = BoundedLocalCandidate {
+        text: candidate.text().to_owned(),
+        normalized_syllables: syllables.to_vec(),
+        key_span: span,
+        source_digest: digest(&binding),
+    };
+    preview.validate().ok().map(|()| preview)
 }
 
 fn snapshot_digest(snapshot: &CandidateSnapshot) -> [u8; 32] {

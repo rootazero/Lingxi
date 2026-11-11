@@ -204,6 +204,8 @@ final class CloudL2IntegrationTests: XCTestCase {
 
     func testLocalModeStaysLocal() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
+        XCTAssertNotNil(h.coordinator.currentL2Config, "Local configuration must reach Rust")
+        XCTAssertEqual(h.coordinator.rejectedEvents, 0)
         h.type("ni")
         h.wake()
         await h.settle { h.localL2.requests.count == 1 }

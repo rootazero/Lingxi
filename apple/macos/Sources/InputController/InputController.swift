@@ -3009,6 +3009,7 @@ public final class InputController: IMKInputController {
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
     /// 已进入主投影的 token / 同字不得双显。
     fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
+        guard currentLocalAIAllowed else { return false }
         guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
                   && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
@@ -3061,6 +3062,7 @@ public final class InputController: IMKInputController {
     /// 返回已应用成功的帧；未 pending / 无 gate / 拒绝 / 抛错时返回 `nil`，且**不**产生
     /// 任何 L1 变更。调用方负责在成功后走现有 `apply(frame:)` 渲染。
     func applyPendingL2Promotion(generation: UInt64) -> FrameSnapshot? {
+        guard currentLocalAIAllowed else { return nil }
         let args: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
             guard lastAppliedGeneration == generation, let bridge,
                   let readiness = bridge.l2PromotionReadiness(generation: generation),
@@ -3880,7 +3882,7 @@ public final class InputController: IMKInputController {
             cloudPolicy: policy,
             consentRevision: cloudConsentRevision(for: configRevision),
             cloudReady: settings.aiMasterEnabled && settings.l2Enabled && policy == .cloud,
-            localModelIdentity: nil
+            localModelIdentity: settings.provider == .local ? Self.localContextModelIdentity : nil
         )
     }
 }

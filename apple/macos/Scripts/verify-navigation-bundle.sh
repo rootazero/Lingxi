@@ -35,6 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 EXECUTABLE_NAME="LingxiHost"
 EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
+LOCAL_CONTEXT_PREPARER="${SCRIPT_DIR}/prepare-local-context-model.py"
 # 候选导航交付必需的 Rust 符号（T7-T9 导航契约锚点）；仅解析出 lx_* 是不够的，
 # 旧头文件或来源不明的头文件可能在 parse 时漏过这俩，从而让旧 archive / fake archive 滑过。
 required_nav_symbols=(lx_host_query_slice lx_host_set_view)
@@ -320,6 +321,8 @@ if [[ "${MODE}" == "emit" ]]; then
     || blocked "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
   python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${res}/emoji-annotations.tsv" \
     || blocked "emoji-annotations.tsv 未通过运行时语义验证"
+  python3 -I "${LOCAL_CONTEXT_PREPARER}" --verify-bundle-resources "${res}/LocalContextModel" \
+    || blocked "LocalContextModel 固定资源或 ORT 许可校验失败"
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
   tree="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" || blocked "无法读取 HEAD tree"
   dirty=false
@@ -364,6 +367,9 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
   put_string generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
   put_string generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
+  put_string generated.ortLicenseSha256 "$(sha256_of "${res}/LocalContextModel/LICENSE-ORT-MIT.txt")"
+  put_string generated.ortThirdPartyNoticesSha256 "$(sha256_of "${res}/LocalContextModel/ORT-ThirdPartyNotices.txt")"
+  [[ ! -f "${res}/LocalContextModel/manifest.json" ]] || put_string generated.localContextManifestSha256 "$(sha256_of "${res}/LocalContextModel/manifest.json")"
   put_string generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
   put_string generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"
   put_string generated.menuBarIconSha256 "$(sha256_of "${res}/MenuBarIcon.tiff")"
@@ -422,18 +428,18 @@ done
 [[ -f "${res}/NOTICE-levels-en.txt" ]] || fail_check "bundle 缺少 Contents/Resources/NOTICE-levels-en.txt"
 if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
-    base="$(basename "${file}")"
-    case "${base}" in
+    case "${file#"${res}"/}" in
       seed.lx|base.lx|domain.lx|NOTICE-seed.txt|NOTICE-base.txt|NOTICE-domain.txt|english-words.tsv|emoji-annotations.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
-      InfoPlist.strings)
-        case "${file#"${res}"/}" in
-          zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
-          *) fail_check "未登记的本地化资源 ${file#"${res}"/}" ;;
-        esac ;;
+      zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
+      LocalContextModel/lm_step.ort|LocalContextModel/model.json|LocalContextModel/vocab.json|LocalContextModel/manifest.json|LocalContextModel/NOTICE|LocalContextModel/LICENSE-Apache-2.0.txt|LocalContextModel/LICENSE-ORT-MIT.txt|LocalContextModel/ORT-ThirdPartyNotices.txt) ;;
       *) fail_check "Resources 里有不在白名单内的文件 ${file#"${res}"/}（baseline.json / 性能报告 / 截图不是代码资源，不得入包）" ;;
     esac
   done < <(find "${res}" -type f | sort)
 fi
+
+# Independently pinned notices are mandatory; any model-bearing directory must be complete.
+python3 -I "${LOCAL_CONTEXT_PREPARER}" --verify-bundle-resources "${res}/LocalContextModel" \
+  || fail_check "LocalContextModel 固定资源或 ORT 许可校验失败"
 
 # 2) 生成物 hash：与 manifest 逐项对账。
 compare_hash() { # 名称 manifest键 实际值
@@ -470,6 +476,13 @@ if [[ -f "${res}/NOTICE-emoji.txt" ]]; then
 fi
 [[ -f "${res}/levels-en.tsv" ]] && compare_hash "levels-en" generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
 [[ -f "${res}/NOTICE-levels-en.txt" ]] && compare_hash "levels NOTICE" generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
+[[ -f "${res}/LocalContextModel/LICENSE-ORT-MIT.txt" ]] && compare_hash "ORT license" generated.ortLicenseSha256 "$(sha256_of "${res}/LocalContextModel/LICENSE-ORT-MIT.txt")"
+[[ -f "${res}/LocalContextModel/ORT-ThirdPartyNotices.txt" ]] && compare_hash "ORT notices" generated.ortThirdPartyNoticesSha256 "$(sha256_of "${res}/LocalContextModel/ORT-ThirdPartyNotices.txt")"
+if [[ -f "${res}/LocalContextModel/manifest.json" ]]; then
+  compare_hash "local model manifest" generated.localContextManifestSha256 "$(sha256_of "${res}/LocalContextModel/manifest.json")"
+elif [[ -n "$(jget generated.localContextManifestSha256)" ]]; then
+  fail_check "bundle 缺少 LocalContextModel/manifest.json"
+fi
 [[ -f "${res}/AppIcon.icns" ]] && compare_hash "AppIcon" generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"
 [[ -f "${res}/MenuBarIcon.tiff" ]] && compare_hash "MenuBarIcon" generated.menuBarIconSha256 "$(sha256_of "${res}/MenuBarIcon.tiff")"
 [[ -f "${contents}/Info.plist" ]] && compare_hash "Info.plist" generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"

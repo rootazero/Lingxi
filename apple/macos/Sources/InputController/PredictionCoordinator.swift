@@ -521,8 +521,19 @@ public final class TrackBCoordinator {
         }
     }
 
+    private var localAIAllowed: Bool {
+        host != nil && currentL2Config?.aiEnabled == true && currentL2Config?.mode == .local
+            && cloudPolicy?.aiEnabled == true && cloudPolicy?.targetConfigured == true
+            && cloudPolicy?.privacyAllowsAI == true && cloudPolicy?.secureInputActive == false && !cloudSecure
+    }
+
     /// Typed provider delivery. No stale callback may refresh facts or re-open a gate.
     public func deliverL2(_ result: AIL2ResultDelivery) {
+        guard (result.kind != AIL2WireTag.localContextScore && currentL2Config?.mode != .local)
+                || localAIAllowed else {
+            rejectL2(result.owner)
+            return
+        }
         let s = result.stamp
         Self.log.error("[Coordinator] deliverL2 ENTER gen=\(result.owner.identity.generation, privacy: .public) curGen=\(self.generation, privacy: .public) pending=\(self.pendingL2 != nil ? 1 : 0, privacy: .public)")
         guard let host, result.owner.handle_epoch == handleEpoch,
@@ -814,6 +825,9 @@ public final class TrackBCoordinator {
                 guard config.aiEnabled else {
                     dx("ai-disabled"); continue
                 }
+                guard payload.privacy != .local || localAIAllowed else {
+                    dx("local-privacy-denied"); continue
+                }
                 // Exact L2 may run without document context after activation/reset. A context-bearing
                 // request still requires a verified Lingxi-owned commit; this keeps continuation
                 // evidence tied to a real readback while preserving pinyin-only cloud L2.
@@ -880,9 +894,9 @@ public final class TrackBCoordinator {
                 // 原子终结：同一个 L2 请求只允许生效一次，重复/迟到结果不再匹配。
                 pendingL2 = nil
                 guard !overlay.candidates.isEmpty || !overlay.tokenIDs.isEmpty else {
-                    // 合法空结果（本地证明后无可追加候选）：只清本次 overlay，不 reset L1。
+                    // Promote-only completion must reach the host readiness authority too.
                     l2Overlay = nil
-                    publisher?.clearL2Overlay()
+                    if publisher?.publishL2Overlay(overlay) != true { publisher?.clearL2Overlay() }
                     continue
                 }
                 l2Overlay = overlay

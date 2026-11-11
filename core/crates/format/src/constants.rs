@@ -16,7 +16,9 @@ pub const SENTENCE_MAX_SYLLABLES: usize = 64;
 pub const ASSOCIATION_MAX_ITEMS: usize = 3;
 pub const ASSOCIATION_TEXT_SCALARS: usize = 32;
 pub const ASSOCIATION_TEXT_BYTES: usize = 128;
-pub const L1_PREVIEW_MAX_ITEMS: usize = 5;
+/// Structural L2 preview cap; cloud source/privacy validation remains five items.
+pub const L1_PREVIEW_MAX_ITEMS: usize = 12;
+pub const L1_CLOUD_PREVIEW_MAX_ITEMS: usize = 5;
 pub const L2_OWNED_BYTES: usize = 8192;
 pub const PROVIDER_RESPONSE_BYTES: usize = 65536;
 pub const L3_TEXT_SCALARS: usize = 1024;

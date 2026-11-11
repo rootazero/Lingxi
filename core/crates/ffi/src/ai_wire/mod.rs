@@ -7,6 +7,7 @@ pub mod l2_codec;
 pub mod l2_overlay;
 pub(crate) mod l2_promotion_wire;
 pub mod l2_timer;
+pub mod local_context_score;
 mod reader;
 mod records;
 mod result;
@@ -64,7 +65,7 @@ impl core::fmt::Display for WireError {
 }
 impl std::error::Error for WireError {}
 
-fn identity(id: LxAiIdentity) -> TrackBCIdentity {
+pub(crate) fn identity(id: LxAiIdentity) -> TrackBCIdentity {
     TrackBCIdentity {
         session_id: id.session_id,
         generation: id.generation,

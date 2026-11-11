@@ -3,6 +3,7 @@ import AIProvider
 import CloudAI
 import Foundation
 import HostSupport
+import LocalContextModel
 import RustHostBridge
 import os.log
 
@@ -111,6 +112,18 @@ private final class CloudCoordinatorBox: Sendable {
 }
 
 extension InputController {
+    // One process-lifetime physical slot, including while a cancelled native Run completes.
+    private static let localContextScorer = LocalContextModel(resourceDirectory:
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/LocalContextModel", isDirectory: true))
+
+    static var localContextModelIdentity: L2ModelIdentity { LocalContextModel.identity }
+
+    /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
+    var currentLocalAIAllowed: Bool {
+        !cloudSettingsFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
+            && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !SecureInputState.isSecure()
+    }
+
     /// 构造 Track B 栈：CloudProvider 注入既有 router 的 cloud slot；gate 初始关闭，
     /// 构造本身不发任何网络请求。生产与集成测试共用此入口。
     @MainActor
@@ -130,8 +143,8 @@ extension InputController {
         let dispatcher = AIProviderDispatcher(
             router: router,
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
-        let localL2 = localL2 ?? LocalAILanguageModelProvider(backend: SystemFoundationModelBackend())
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: cloud,
+            localScorer: localL2 == nil ? Self.localContextScorer : nil,
             clock: clock, deliver: { result in
                 os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
                        "[Dispatch] deliver closure called, box.value=%{public}@",

@@ -488,6 +488,12 @@ pub(crate) unsafe fn deliver_impl(
     }
     // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
     let result_ref = unsafe { &*result };
+    if result_ref.kind == crate::ai_wire::local_context_score::LOCAL_CONTEXT_SCORE_RESULT_KIND {
+        // SAFETY: the caller owns this live handle; result bytes and non-null out_batch
+        // remain readable/writable for the call under the existing deliver contract.
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        return unsafe { inner.deliver_local_context_scores(result_ref, now_ms, out_batch) };
+    }
     if result_ref.kind == crate::ai_wire::L2_RESULT_KIND {
         if result_ref.size as usize != core::mem::size_of::<LxAiResult>()
             || result_ref.version != 1
@@ -675,6 +681,7 @@ fn publish_to_batch(
     let (legacy, l2, l2_results) = split_effects(effects);
     for request in &l2 {
         inner.record_l2_request(&request.payload, request.deadline_ms);
+        inner.record_local_context_request(request.privacy);
     }
     let result = if inner.ai.prebuilt_v2 {
         inner.ai.prebuilt_v2 = false;
@@ -779,7 +786,7 @@ fn split_effects(
 /// # Safety
 /// `bytes.ptr` 非空且 `bytes.len ≤ cap` 时必须指向 `bytes.len` 个可读字节，且本调用
 /// 期间（caller 提供的 `event`/`result` 借用范围内）有效。
-unsafe fn payload_slice<T>(_owner: &T, bytes: LxBytes, cap: usize) -> &[u8] {
+pub(crate) unsafe fn payload_slice<T>(_owner: &T, bytes: LxBytes, cap: usize) -> &[u8] {
     let Ok(len) = usize::try_from(bytes.len) else {
         return &[];
     };

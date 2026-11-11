@@ -225,7 +225,8 @@ public enum CloudL2Codec {
               p.scheme == request.stamp.scheme, p.association_mode == request.stamp.association_mode,
               p.remaining_key_digest.count == 32,
               !p.normalized_pinyin.isEmpty, p.normalized_pinyin.utf8.count <= 4096,
-              p.selected_prefix.utf8.count <= 4096, p.l1_preview.count <= 5,
+              p.selected_prefix.utf8.count <= 4096,
+              p.l1_preview.count <= AIL2WireLimit.l1CloudPreviewMaxItems,
               p.l1_preview.allSatisfy({ !$0.text.isEmpty && $0.text.utf8.count <= 64 }),
               p.context == nil || p.association_mode == .enabled else {
             throw CloudL2CodecError.encodingFailed

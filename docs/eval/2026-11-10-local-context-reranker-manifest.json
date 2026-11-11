@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "task": 6,
+  "date": "2026-11-10",
+  "scope": "Calibration154 and directed26 only. Executor evidence freeze, not approval to unseal final/test or enable production.",
+  "repository_root": "/Volumes/TBU/Workspace/Lingxi/.claude/worktrees/local-context-reranker",
+  "git_base": "e6feda2a9c1399f440525ef4661d063e5ae7c911",
+  "code_state": "Uncommitted worktree with prior Tasks1-5 already present at task start. Task6 preserves all baseline files except its five explicitly listed changes. No staging/commit/push/merge.",
+  "aggregate_report": {
+    "path": "docs/eval/2026-11-10-local-context-reranker.json",
+    "sha256": "71fd787f25dc076d25bc88506e4b84723367fc571288c822731db207a84b8fdd"
+  },
+  "hashing": {
+    "files": "SHA256 of exact file bytes",
+    "source_components": "Sort repository-relative paths lexically, hash each file's exact bytes, then SHA256(concatenated UTF8(relative_path + NUL + lowercase_hex_file_sha256 + LF)). Component directories include their src test modules; .swift/.mm/.h component excludes the separate Swift Tests tree.",
+    "rust_sources": {"scope": "core/crates/*/src/**/*.rs", "files": 266, "sha256": "3bb0009f5e7045f518c16ef3d93dcd54dc114f330aea76e433a927f6763ddf21"},
+    "swift_native_sources": {"scope": "apple/macos/Sources/**/*.{swift,mm,h}", "files": 181, "sha256": "8fbde039c29bf927d8c39b7d4865c67462734a42801530541022bb3a6bced4c1"}
+  },
+  "code_files": {
+    "Cargo.lock": "4653bf316b9dd107974851128c3a240c533fab6dc5706d03d91bbfee36a2dd0c",
+    "apple/macos/Package.swift": "b3d5ff94985622b60ac787f32b02208821b8a0f58132db3f298ea4d0ad3e3a74",
+    "apple/macos/Sources/LocalContextModel/LocalContextSession.swift": "5ef23622603aa9300aca6ad38169a0cec9dd18b972b975f8854f4428e9313ce9",
+    "apple/macos/Tests/AIProviderTests/LocalContextModelTests.swift": "0ed698b0c8cdb8244a3d03510689b921b10c23c048550ababd41cca29ad9cb0c",
+    "core/crates/ai/src/constants.rs": "f637b602a368245a1b6c129b2c5b0212ddf6dae1f964d4068b0a717797bccb02",
+    "core/crates/ai/src/local_context_score.rs": "ee3162395e15cc5cd4117d581da942dcf156903f53c1a1de5c7c1137ec12069a",
+    "core/crates/ffi/src/host/local_context_score.rs": "7319ad4c175c00676783e18acda146627115cc719270c0aabf7728429c4ed303",
+    "core/crates/ffi/src/host/local_context_score/tests.rs": "3ab72a228acaaf2abf768154ee8d5f5a9f447590974436ef44c4b253be4ef84c",
+    "core/crates/cli/Cargo.toml": "5062c4757a2bc3de8c8e049361b3ca0db757e0508cbc412baf7d28c39d0b4656",
+    "core/crates/cli/examples/local_context_replay.rs": "304ab227302b29a1905d0c46677aa3a7c049ef0d67feb76c3dfd1b4a25d70bac",
+    "core/tools/experiments/local_context_replay.py": "a55848bcd203a563a06ac14e489ab3c7f5a1a0e6cf6440391cf23045b7b5325a",
+    "core/tools/experiments/test_local_context_replay.py": "96be0462e8c60e17c85e749ae82b19ee27b8f1402eafdf50ba2957911c9621b3"
+  },
+  "policy": {
+    "function": "ai::local_context_winner",
+    "version": 1,
+    "identity": "Hash of ai/src/local_context_score.rs plus constants.rs above; full Rust source component pins eligibility/readiness/Engine dependencies.",
+    "profile_constant": "core/crates/ffi/src/host/local_context_score.rs::LOCAL_CONTEXT_PROFILE_APPROVED",
+    "profile_approved": false,
+    "overrides": "None in production or offline CLI. Existing cfg(test) approved fixture is used only for the separately labeled Rust kind6 timing test.",
+    "threshold_model_vocabulary_dictionary_changes": false
+  },
+  "runtime": {
+    "version": "ONNX Runtime 1.24.2",
+    "build_commit": "3ba85bd",
+    "provider": "CPU",
+    "intra_op_threads": 1,
+    "graph_optimization": "ORT_ENABLE_ALL",
+    "official_archive_expected_sha256": "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54",
+    "archive_checksum_scope": "Expected pinned official archive checksum; not a claim that an absent archive was re-downloaded or rehashed in Task6.",
+    "actual_macos_framework": {
+      "path": "apple/macos/.build/artifacts/macos/onnxruntime/onnxruntime.xcframework/macos-arm64_x86_64/onnxruntime.framework/Versions/A/onnxruntime",
+      "bytes": 90585848,
+      "sha256": "1e57e861aae21b03780d796a5725288e16d68510a2916c26b3b479fa35c91b92"
+    }
+  },
+  "model": {
+    "prepared_directory": "apple/macos/.build/local-context-model",
+    "manifest_sha256": "809aed26fcba75f8116a9aa1a33a4f14f6ad04d0b20f84b9dcda4c0adf35d81e",
+    "files": {
+      "lm_step.ort": {"bytes": 30834960, "sha256": "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f"},
+      "model.json": {"bytes": 954, "sha256": "fdeb4f150fd6a9f937b130ccef4f3248436a9b783202e125fd0a2d1fe3661283"},
+      "vocab.json": {"bytes": 85613, "sha256": "d7fb2e70de9f0c2c65b822a8fbf604655bfef6d0dcd8f1975d73f1cd5ea7f038"},
+      "NOTICE": {"bytes": 2302, "sha256": "e120d424d4d7d8cc006c7adcd02a748e83a07cdae8f35f31fefd431e56168d1e"},
+      "LICENSE-Apache-2.0.txt": {"sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"},
+      "LICENSE-ORT-MIT.txt": {"sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"},
+      "ORT-ThirdPartyNotices.txt": {"sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"}
+    },
+    "preprocessing": "Actual production LocalContextInput/Tokenizer/NativeContextScorer from source hash: last 64 Unicode scalars, BOS, unknown context token allowed, unknown candidate rejects the whole request, unchanged candidate order/batch. No alternate Python model."
+  },
+  "dictionaries": {
+    "/Volumes/TBU/Workspace/Lingxi/core/data/out/base.lx": {"bytes": 53270120, "sha256": "3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef"},
+    "/Volumes/TBU/Workspace/Lingxi/core/data/out/domain.lx": {"bytes": 38329568, "sha256": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0"}
+  },
+  "designated_native_probe": {
+    "path": "/tmp/lingxi-ime-reranker-bench.vg3Tan/harness/swift-ort-probe/.build/release/MsimeORTProbe",
+    "sha256": "64c5c79b27f9a11381b372552d7be4a193558d9e7175336031a6ae0e7119a029",
+    "current_input_output_rows": 318,
+    "reported_build_commit": "3ba85bd",
+    "reported_load_ns": 54191625,
+    "scope": "Prior Lingxi native C API implementation, read/execute permission explicitly supplied; not the blocked generator or a downloaded repository/GPL script."
+  },
+  "reference_inputs": {
+    "root": "/tmp/lingxi-ime-reranker-bench.vg3Tan/results/original-v2",
+    "allowlist_sha256": {
+      "original_calibration.tsv": "3cf8718cc59cbaf0f7675a760c6b12f31889f2a2c32f58d56345944e09533da6",
+      "original_track_b.tsv": "84edd7e6c90679fdf7be5daed5bd29f436cadd379ee78c0bf506922e017bcfb1",
+      "calibration_pools.tsv": "e361d8825f0d40f02904231e038fd73c34f93c0695468ca427a2ad6d9ef999fd",
+      "track_b_pools.tsv": "72243d05ba60b031b283009aa9a6f0925cc50d082216ba4ef8e1ab636959b04c",
+      "context_ablation_input.jsonl": "1d676eeb661205cea28d8d3c4ee5e8d38611f4cf7e38770328e045610cf15409",
+      "swift_context_ablation_scores.jsonl": "495882c72a961557ae6ccb71cba0a1677e2c88a5ad591d49c5cd24b959dab786",
+      "track/context_ablation_input.jsonl": "767cc98a1b5827f09fa6ebcd4c6040bce0d583ad89d899cd33b0c3e6dd1cf02f",
+      "track/swift_context_ablation_scores.jsonl": "855849772b1e335b578aa03f2dbb8b98d5648ad72fc355edcfcdf6818648d32c"
+    },
+    "source_records": {"path": "core/assets/eval/hand-200.tsv", "sha256": "eaa747de1c1aefd7b0eeab06e404f739eb21f2e14610d5d0052dad94190c3438"},
+    "source_identity": "SHA256(UTF8(full original three-column TSV record without newline)), original one-based data-row retained. No explicit source ID exists and case hashes are not source IDs.",
+    "cluster_freeze": {"cases": 154, "sources": 92, "histogram": {"1": 39, "2": 44, "3": 9}, "exact_sizes_and_pairs": "Ignored mapping.json and mapping-freeze.json, both hashed below; frozen before bootstrap."},
+    "bootstrap": {"numpy": "2.5.4", "seed": 20261110, "rounds": 10000, "algorithm": "Sorted source IDs; default_rng multinomial(92, uniform_weights), duplicate full source clusters, paired case-weighted gain per variable denominator, percentile95 linear quantile", "ci95": [0.042682926829268296, 0.13333333333333333]},
+    "sealed": "Final163 and LCCC test stay sealed. No discovery glob or opening of those artifacts is part of this manifest/replay."
+  },
+  "current_input_contract": {
+    "engine": "Reset reused current Engine; type setup_keys, passive Space commit first setup candidate, type target_keys. Separate fresh run has no setup. Current Base+domain, real l2_request_pinyin and prove_l2_candidate_strict.",
+    "preview": "Full-span, non-Raw/non-Completion, strict-proven candidates in Engine order; take LOCAL_CONTEXT_PREVIEW_ITEMS=12 before same-length filtering; first must remain original index0, at least two; first length1..4. Frozen vocabulary rejects whole preview if any candidate scalar is unknown.",
+    "context_scope": "Uses the supplied fixed calibration context for scoring/gate, not proof of live produced-context ownership. Eligibility is Engine-equivalent, but scorer/pure-gate replay is not kind6 authorization or a live IMK replay.",
+    "counts": {"fixed_cases": 180, "engine_pool_runs": 360, "scoreable_cases": 159, "engine_ineligible": 3, "oov_ineligible": 18, "candidate_arm_scores": 2004, "actual_rust_gate_calls": 477},
+    "freeze_producer_cli_sha256": "ff13c80eb267af55e5a8f0cd77b5efc9b19aa9aaa11ccb6f8d10a3fc29857dea",
+    "current_cli_sha256": "295844b1af4190c297f50a299b00aa4860b339d8fd14629dc1ab5daf0ff5b0fa",
+    "current_cli_equivalence": "After final edits/rebuild, all 360 pools and 477 decisions matched original freeze producer at JSON-value equality; all 180 final Swift rows match first valid current replay."
+  },
+  "local_evidence": {
+    "workspace": ".superpowers/sdd/2026-11-10-local-context-reranker",
+    "raw_directory": ".superpowers/sdd/2026-11-10-local-context-reranker/task-6-replay",
+    "privacy": "Raw contexts/candidates/scores remain ignored local files, not fixtures or repository report content. No raw third-party text is embedded in this manifest.",
+    "raw_sha256": {
+      "mapping.json": "7437ecd6a81388b911d023271aac8bb9458b970105d95ac10e546234384a66db",
+      "mapping-freeze.json": "d9347c9b2d4def5a62a9e4adc04ad8351451291bacff8ddbbf3800c9c119a2d6",
+      "actual-input-freeze.json": "e9d36bec09c474f00764d35a4e85bc7f6a0bbd52d56bdc2ca92d4596542c605d",
+      "actual-probe-input.jsonl": "54e69aa0b046dea23843ea24fd3024fd1f77bca874fea1a69109f755bd2f5f39",
+      "actual-probe-output.jsonl": "4182a65f4ef0099a6ad857caefbdd14ad85483ee0cb87f1f66aaa5704c6bbc98",
+      "actual-native-input.json": "32057627c06f9096838814ff3fdd0e36d1b4117d48da24a286515cc63d30cbf9",
+      "final-native-output.json": "f75a9a6222e8678a3bc41c459c9d58f576860eb2b63ecda8b5e1e899e54dbbba",
+      "actual-gate-output.jsonl": "2307fd76326c622796a7a576453cd17b34721ebad514174514519c86f00f8d63",
+      "actual-aggregate.json": "eb8ef3c200b5de1c85bfd2edb2f2821cc56eb59f17bedc3c6a9cf0857ece3f7c",
+      "legacy-policy-comparison.json": "83b7096685619c63b3dff1daa218729dbad1d379d7a19b46cc6583d70b321cb0",
+      "cold-load.json": "a5ac5a217e1f29fcefd00b4f44671d4e7af5ad572fc7b7556d61ee35a3223260",
+      "arm-perf.json": "2cba7f6185ae3ad648b8228fb4e498720da4f3b83b1f6e25192a79bcd95cdaa3",
+      "isolated-native-output.json": "6c7d2ed7a76021d7e5405b9106435276dadc9656670101365943d45832c70d67",
+      "rust-perf.json": "e774debbf145cc3c00e7c64c894ca3f05c9d89acc1f48504007489d1abec9cc6"
+    },
+    "earlier_invalid_comparator_raw_sha256": {
+      "native-input.json": "d2c49659f7de4ebe274664b212e7d311312401352c54f8519cf0e449e6c9a4f0",
+      "native-output.json": "0f72079ffe12ea6e7b7c270dc000010b96c4806e304c1383633f20a7200a354a"
+    },
+    "workspace_sha256": {
+      "task-6-baseline.json": "2f62ce4cf2ffb182fe1ca5a6a46e4bdee6409338be5dba663a328300cc046e03",
+      "task-6-experiment.py": "9eb5377d2a24692ab69d3eb6c9c1fa9554094c6c2e1208181f618244a797dfce",
+      "task-6-coverage.py": "1d5a740e2974b6c3e300fa22ed68559cef004177b7b6565a82e3fdc30dc2c4c8",
+      "task-6-checks.sh": "feb2cf7fba94564c356784f5f90d53db82dd1628738cafc4ae96845b2667bb51",
+      "task-6-final-coverage-evidence.json": "b96d27c7d6189221eaebfa4b8c383302b7d323165b3c50d17e034c6fe0eb130a",
+      "task-6-final-swift.log": "92efa50d7daa73db438e4198aaf2425f5a1be12e5f56059130a059aa8b7952bf",
+      "task-6-workspace-tests.log": "c5e5e606570ef01a1d10f0963c027c724cdab86af94c23bcaa2f302927e905a5",
+      "task-6-workspace-default.log": "991673725f7750d1ab995b50b944d13cccd9923dda7099945689e9768e329fc5"
+    }
+  },
+  "execution": {
+    "cargo_working_directory": "core",
+    "every_cargo_prefix": ["flock", "/tmp/lingxi-cargo.lock", "/tmp/lingxi-cargo-guard.sh", "cargo"],
+    "cargo_successful_commands": [
+      "fmt --all --check",
+      "check --workspace --all-targets --all-features --locked --offline",
+      "clippy --workspace --all-targets --all-features --locked --offline -- -D warnings",
+      "test --workspace --all-targets --all-features --locked --offline",
+      "llvm-cov --workspace --all-targets --all-features --locked --offline --json --output-path <workspace>/task-6-rust-coverage.json",
+      "test --workspace --locked --offline",
+      "build --release -p ffi --locked --offline",
+      "build --release -p cli --example local_context_replay --locked --offline"
+    ],
+    "release_ffi": {"path": "core/target/release/libffi.a", "sha256": "03f29f8946f50835cd91c4cea2ec8b8cad4e47513d7c4849f188244e6bf61349"},
+    "external_python": {"executable": "/tmp/lingxi-ime-reranker-bench.vg3Tan/venv/bin/python", "isolation_flag": "-I", "numpy": "2.5.4", "download_or_install": false},
+    "native_probe_argv": ["<designated_native_probe.path>", "<model.prepared_directory>", "<raw_directory>/actual-probe-input.jsonl", "<raw_directory>/actual-probe-output.jsonl"],
+    "replay_order": ["metadata prepare and source-mapping freeze", "real Engine pools and strict eligibility freeze", "identical-input designated native reference", "production Swift scorer and numerical parity", "actual Rust product/reference/empty policy calls", "aggregate full denominators and source bootstrap", "guarded workspace checks/coverage and release FFI", "focused Swift and exactly one final full actual-model-opted-in acceptance", "current source/tool equivalence and metadata verification"],
+    "swift_final_command": "env -u LINGXI_FFI_ARCHIVE LINGXI_LOCAL_CONTEXT_MODEL_DIR=<model.prepared_directory> LINGXI_LOCAL_CONTEXT_REPLAY_INPUT=<raw_directory>/actual-native-input.json LINGXI_LOCAL_CONTEXT_REPLAY_OUTPUT=<raw_directory>/final-native-output.json LINGXI_LOCAL_CONTEXT_PERF_OUTPUT=<raw_directory>/final-cold.json LINGXI_LOCAL_CONTEXT_ARM_PERF_OUTPUT=<raw_directory>/final-arms.json swift test --package-path apple/macos --enable-code-coverage",
+    "swift_linking": "Worktree release FFI rebuilt before final full test; no archive override. Removed only generated debug test executables to force relink, not resources, bundle or installed files.",
+    "coverage": "Official LLVM LCOV added business DA lines versus BASE; separately exported instrumented CLI example object so it is not silently omitted; exact per-file counts and uncovered lines in hashed evidence.",
+    "failure_logs": ["task-6-python-red.log", "task-6-rust-red.log", "task-6-rust-red-behavior.log", "task-6-stream-red.log", "task-6-native-parity.log", "task-6-prefix-diagnostic.log", "task-6-native-diagnostic.log", "task-6-rust-perf-setup.log", "task-6-clippy-first.log", "task-6-rust-lcov.log"],
+    "green_logs": ["task-6-python-final.log", "task-6-rust-green.log", "task-6-stream-green.log", "task-6-actual-native-parity.log", "task-6-rust-perf.log", "task-6-cold-performance.log", "task-6-arm-performance.log", "task-6-public-performance.log", "task-6-fmt-check.log", "task-6-check.log", "task-6-clippy.log", "task-6-workspace-tests.log", "task-6-workspace-default.log", "task-6-rust-coverage.log", "task-6-rust-lcov-final.log", "task-6-example-coverage.log", "task-6-release-ffi.log", "task-6-release-tool-final.log", "task-6-swift-focused.log", "task-6-final-swift.log", "task-6-aggregate.log"]
+  },
+  "acceptance_boundaries": [
+    "No sealed reads/scoring, no Task7, no production enablement. Controller owns independent reviews and any documented eligibility re-freeze/final-evaluation ruling.",
+    "Identical-input native parity is exact for 159 eligible cases. The earlier two subset mismatches are retained diagnostics, not an equivalent-input parity success. References must preserve the full ordered batch.",
+    "All 180 cases remain accuracy denominators; 21 ineligible cases are L1 outcomes, not numeric parity samples. Directed data is development evidence only.",
+    "Separate isolated offline performance distributions and time-l process accounting are in the aggregate report. No real IMK key-to-L1/promotion latency or model-only memory guarantee.",
+    "No third-party raw context/candidate/score values in repository JSON or original toy tests. No Markdown report due worker runtime restriction; final handoff is inline."
+  ]
+}

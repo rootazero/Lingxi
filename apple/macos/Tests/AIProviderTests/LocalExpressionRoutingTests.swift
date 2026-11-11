@@ -6,6 +6,7 @@ import HostSupport
 @testable import InputController
 import RustHostBridge
 import RustHostBridgeFFI
+import Testing
 import XCTest
 
 private actor ExpressionBackend: FoundationModelBackend {
@@ -80,7 +81,7 @@ private final class ExpressionHarness {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         test.addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let dictionary = directory.appendingPathComponent("dictionary.tsv")
-        try "里\tli\t9000\n临\tlin\t9000\n砾\tli\t100\n林\tlin\t100\n啊\ta\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
+        try "里\tli\t9000\n临\tlin\t9000\n邻\tlin\t8000\n霖\tlin\t7000\n砾\tli\t100\n林\tlin\t100\n啊\ta\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
         let config = HostConfig(dictPath: dictionary.path, learnDir: directory.path, pageSize: 45,
                                 scheme: HostConfig.schemeQuanpin)
         host = RustHostBridge(config: config, queue: DispatchQueue(label: "test.expression.\(UUID())"),
@@ -183,30 +184,46 @@ final class LocalExpressionRoutingTests: XCTestCase {
     }
 
     func testSlowLocalExactSurvivesFollowUp() async throws {
-        let h = try ExpressionHarness(self)
-        defer { h.close() }
-        try h.type("lilin")
-        h.advance(150)
-        try await waitUntil { await h.backend.pending() == 1 }
-        let original = try XCTUnwrap(h.requests.first)
-        XCTAssertFalse(original.payload.timing_eligible)
-        h.advance(499)
-        XCTAssertEqual(h.requests.count, 1)
-        h.advance(500)
-        XCTAssertEqual(h.requests.count, 1, "same-input follow-up must retain the original exact identity")
-        h.advance(650)
-        await h.backend.finish(Self.exactReply)
-        try await waitUntil { !h.deliveries.isEmpty }
-        XCTAssertEqual(h.deliveries.first?.stamp, original.stamp)
-        XCTAssertTrue(h.publisher.overlays.flatMap(\.candidates).map(\.text).contains("砾林"))
-        XCTAssertEqual(h.publisher.overlays.first?.stamp, original.stamp)
-        XCTAssertEqual(h.requests.count, 2, "existing eligible follow-up runs after original delivery")
-        XCTAssertTrue(h.requests.last?.payload.timing_eligible == true)
-        try await waitUntil { await h.backend.pending() == 1 }
-        await h.backend.finish("{\"schema_version\":1,\"words\":[]}")
-        try await waitUntil { h.deliveries.count == 2 }
-        let maximum = await h.backend.maximumConcurrentCalls
-        XCTAssertEqual(maximum, 1)
+        let duplicateReply = """
+            {"schema_version":1,"words":[{"text":"里临","pinyin":"li lin","type":"exact","confidence":0.9}]}
+            """
+        for reply in [Self.exactReply, "{\"schema_version\":1,\"words\":[]}", duplicateReply] {
+            let h = try ExpressionHarness(self)
+            defer { h.close() }
+            try h.type("lilin")
+            h.advance(150)
+            try await waitUntil { await h.backend.pending() == 1 }
+            let original = try XCTUnwrap(h.requests.first)
+            XCTAssertFalse(original.payload.l1_preview.prefix(5).map(\.text).contains("砾林"),
+                           "fixture reply must not be deduplicated by the FM adapter")
+            if reply == duplicateReply {
+                XCTAssertTrue(original.payload.l1_preview.prefix(5).map(\.text).contains("里临"),
+                              "duplicate reply must be deduplicated by the FM adapter")
+            }
+            XCTAssertFalse(original.payload.timing_eligible)
+            h.advance(499)
+            XCTAssertEqual(h.requests.count, 1)
+            h.advance(500)
+            XCTAssertEqual(h.requests.count, 1, "same-input follow-up must retain the original exact identity")
+            h.advance(650)
+            await h.backend.finish(reply)
+            try await waitUntil { !h.deliveries.isEmpty }
+            XCTAssertEqual(h.deliveries.first?.stamp, original.stamp)
+            if reply == Self.exactReply {
+                XCTAssertTrue(h.publisher.overlays.flatMap(\.candidates).map(\.text).contains("砾林"))
+                XCTAssertEqual(h.publisher.overlays.first?.stamp, original.stamp)
+            } else {
+                XCTAssertTrue(h.publisher.overlays.flatMap(\.candidates).isEmpty, "an empty acknowledgment adds no candidates")
+                XCTAssertNil(h.coordinator.l2Overlay)
+            }
+            XCTAssertEqual(h.requests.count, 2, "existing eligible follow-up runs after original delivery")
+            XCTAssertTrue(h.requests.last?.payload.timing_eligible == true)
+            try await waitUntil { await h.backend.pending() == 1 }
+            await h.backend.finish("{\"schema_version\":1,\"words\":[]}")
+            try await waitUntil { h.deliveries.count == 2 }
+            let maximum = await h.backend.maximumConcurrentCalls
+            XCTAssertEqual(maximum, 1)
+        }
     }
 
     func testSavedFollowUpIsDiscardedAcrossInvalidationBoundaries() async throws {
@@ -274,4 +291,45 @@ final class LocalExpressionRoutingTests: XCTestCase {
     private static let exactReply = """
         {"schema_version":1,"words":[{"text":"砾林","pinyin":"li lin","type":"exact","confidence":0.9}]}
         """
+}
+
+struct LocalFoundationModelPreviewTests {
+    private actor Backend: FoundationModelBackend {
+        private(set) var prompt = ""
+        func isAvailable() async -> Bool { true }
+        func respond(instructions: String, prompt: String) async throws -> String {
+            self.prompt = prompt
+            return """
+                {"schema_version":1,"words":[
+                  {"text":"你","pinyin":"ni","type":"exact","confidence":0.9},
+                  {"text":"逆","pinyin":"ni","type":"exact","confidence":0.9}]}
+                """
+        }
+    }
+
+    @Test func promptAndResponseUseTheSameFiveCandidateWindow() async throws {
+        let digest = [UInt8](repeating: 0x22, count: 32)
+        let stamp = AIL2RequestStamp(schema_version: 1, request_id: 1, session_id: 1, activation_id: 4,
+            generation: 2, config_revision: 1, privacy_revision: 1, composition_revision: 1,
+            raw_key_digest: digest, normalized_key_digest: digest, remaining_key_span: .init(start: 0, end: 2),
+            selected_prefix_digest: digest, l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1,
+            dictionary_epoch: 1, scheme: "quanpin", association_mode: .disabledWithoutContext,
+            context_revision: 0, context_digest: digest)
+        let names = ["你", "泥", "妮", "倪", "拟", "逆"]
+        let preview = names.enumerated().map { index, text in
+            AIL2BoundedLocalCandidate(text: text, normalized_syllables: ["ni"],
+                key_span: .init(start: 0, end: 2), source_digest: [UInt8](repeating: UInt8(index + 1), count: 32))
+        }
+        let request = AIL2Request(request_id: 1, generation: 2, deadline_ms: 5000, privacy: .local,
+            stamp: stamp, payload: AIL2ProviderRequest(schema_version: 1, scheme: "quanpin",
+                normalized_pinyin: "ni", selected_prefix: "", remaining_key_digest: digest,
+                association_mode: .disabledWithoutContext, context: nil, l1_preview: preview))
+        let backend = Backend()
+        let result = try await LocalAILanguageModelProvider(backend: backend).run(request)
+        let prompt = await backend.prompt
+        for name in names.prefix(5) { #expect(prompt.contains(name)) }
+        #expect(!prompt.contains(names[5]))
+        #expect(result.stamp == stamp)
+        #expect(result.words.map(\.text) == ["逆"])
+    }
 }

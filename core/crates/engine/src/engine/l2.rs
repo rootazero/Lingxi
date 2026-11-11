@@ -65,6 +65,44 @@ impl Engine {
         }
     }
 
+    /// Exact span proof plus positive local word/character readings; no legacy OOV allowance.
+    /// Read-only admission for policies that require strictly proven existing L1 readings.
+    pub fn prove_l2_candidate_strict(
+        &self,
+        candidate: &L2CandidateClaim,
+        stamp: &L2RegistrationStamp,
+    ) -> Result<format::parse_proof::ParseProof, L2TokenError> {
+        if candidate.proof_kind != ProofKind::Exact {
+            return Err(L2TokenError::Reading);
+        }
+        let proof = self.prove_l2_candidate(candidate, stamp)?;
+        let syllables = candidate
+            .normalized_syllables
+            .iter()
+            .map(|syllable| pinyin::syllable_id(syllable).ok_or(L2TokenError::Reading))
+            .collect::<Result<Vec<_>, _>>()?;
+        let lexicon = self.lexicon();
+        if lexicon.find(&syllables, &candidate.text).is_some()
+            || candidate
+                .text
+                .chars()
+                .zip(&syllables)
+                .all(|(character, syllable)| {
+                    let mut buffer = [0; 4];
+                    lexicon
+                        .find(
+                            std::slice::from_ref(syllable),
+                            character.encode_utf8(&mut buffer),
+                        )
+                        .is_some()
+                })
+        {
+            Ok(proof)
+        } else {
+            Err(L2TokenError::Reading)
+        }
+    }
+
     pub fn register_l2_candidates(
         &mut self,
         candidates: &[ValidatedL2Candidate],

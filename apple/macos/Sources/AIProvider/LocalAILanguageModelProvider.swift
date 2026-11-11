@@ -21,7 +21,18 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
         // 复用有界 schema/prompt，不复用旧 Rank/Continuation，也不创建网络 transport。
         let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "local",
                                                epoch: request.stamp.config_revision)
-        let body = try CloudL2Codec.encodeL2(request, configuration: config)
+        let cloudCompatibleRequest = AIL2Request(
+            request_id: request.request_id, generation: request.generation, deadline_ms: request.deadline_ms,
+            privacy: request.privacy, stamp: request.stamp,
+            payload: AIL2ProviderRequest(
+                schema_version: request.payload.schema_version, scheme: request.payload.scheme,
+                normalized_pinyin: request.payload.normalized_pinyin,
+                selected_prefix: request.payload.selected_prefix,
+                remaining_key_digest: request.payload.remaining_key_digest,
+                association_mode: request.payload.association_mode, context: request.payload.context,
+                l1_preview: Array(request.payload.l1_preview.prefix(AIL2WireLimit.l1CloudPreviewMaxItems)),
+                timing_eligible: request.payload.timing_eligible))
+        let body = try CloudL2Codec.encodeL2(cloudCompatibleRequest, configuration: config)
         guard let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               let messages = json["messages"] as? [[String: String]],
               let instructions = messages.first(where: { $0["role"] == "system" })?["content"],
@@ -35,7 +46,7 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
         let envelope = try JSONSerialization.data(withJSONObject: ["choices": [
             ["finish_reason": "stop", "message": ["content": reply]]
         ]])
-        let raw = try CloudL2Codec.decodeL2(envelope, request: request)
+        let raw = try CloudL2Codec.decodeL2(envelope, request: cloudCompatibleRequest)
         return .init(stamp: request.stamp, words: raw.words.map {
             .init(text: $0.text,
                   typed_syllables: $0.typed_syllables,

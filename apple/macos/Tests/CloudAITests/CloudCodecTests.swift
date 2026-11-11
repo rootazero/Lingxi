@@ -564,6 +564,13 @@ import Testing
         #expect(decoded.words.count == 1)
         #expect(decoded.sentence_candidate == nil)
     }
+    @Test func cloudPreviewRejectsSixItems() throws {
+        let request = Self.request(l1: ["你", "我", "他", "好", "是", "的"])
+        #expect(throws: CloudL2CodecError.encodingFailed) {
+            _ = try CloudL2Codec.encodeL2(request, configuration: Self.configuration)
+        }
+    }
+
     @Test func disabledRequestNeverSendsContext() throws {
         let request = Self.request(context: nil)
         _ = try CloudL2Codec.encodeL2(request, configuration: Self.configuration)

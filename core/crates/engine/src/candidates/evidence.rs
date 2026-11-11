@@ -276,9 +276,13 @@ fn compare_identity(a: &CandidateEvidence, b: &CandidateEvidence) -> Ordering {
         })
 }
 
+pub(crate) fn sort_evidence(entries: &mut [CandidateEvidence]) {
+    sort::by_reference(entries, compare_evidence);
+}
+
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
     let mut entries = merge_evidence(entries);
-    sort::by_reference(&mut entries, compare_evidence);
+    sort_evidence(&mut entries);
     let mut seen = HashSet::with_capacity(entries.len());
     entries
         .into_iter()

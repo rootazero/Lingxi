@@ -34,18 +34,21 @@ impl Ranked {
 
 /// 前缀候选，在来源内排序并去除相同证据；文本去重由装配层完成。
 pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
-    rank_paths(
-        scorer,
-        paths_from(
-            config.scheme.clone(),
-            &config.edge_options(),
-            keys,
-            0,
-            config.max_word_syllables,
-            config.max_paths_per_start,
+    merge(
+        rank_paths(
+            scorer,
+            paths_from(
+                config.scheme.clone(),
+                &config.edge_options(),
+                keys,
+                0,
+                config.max_word_syllables,
+                config.max_paths_per_start,
+            ),
+            ctx,
+            config,
         ),
-        ctx,
-        config,
+        &scorer.lexicon(),
     )
 }
 
@@ -95,17 +98,20 @@ pub fn shuangpin_fallback_rank(
     keys: &[u8],
     ctx: Context,
 ) -> Vec<Ranked> {
-    rank_paths(
-        scorer,
-        shuangpin_fallback_paths_from(
-            config.scheme.clone(),
-            keys,
-            0,
-            config.max_word_syllables,
-            config.max_paths_per_start,
+    merge(
+        rank_paths(
+            scorer,
+            shuangpin_fallback_paths_from(
+                config.scheme.clone(),
+                keys,
+                0,
+                config.max_word_syllables,
+                config.max_paths_per_start,
+            ),
+            ctx,
+            config,
         ),
-        ctx,
-        config,
+        &scorer.lexicon(),
     )
 }
 
@@ -142,7 +148,8 @@ fn rank_paths(
             });
         }
     }
-    merge(ranked, &lexicon)
+    // Callers merge after all of their evidence sources have been added.
+    ranked
 }
 
 /// 来源内排序仅安排枚举顺序；不丢弃同文本的不同覆盖、词库身份或评分证据。

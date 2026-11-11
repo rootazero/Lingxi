@@ -373,7 +373,7 @@ fn collect_evidence(
         },
     ));
     // Keep alternate readings and ownership evidence until Engine attaches active preferences.
-    entries.sort_by(crate::candidates::evidence::compare_evidence);
+    crate::candidates::evidence::sort_evidence(&mut entries);
     entries.truncate(limit);
     entries
 }

@@ -17,7 +17,7 @@ struct SelectionThresholdSettingsTests {
         let root = try #require(preferences.window?.contentView)
         let popup = try #require(find("Preferences.learning.selectionThreshold", in: root) as? NSPopUpButton)
         #expect(popup.itemTitles == ["1 次", "2 次", "3 次", "4 次"])
-        #expect(popup.indexOfSelectedItem == 1)
+        #expect(popup.indexOfSelectedItem == 0)
         popup.selectItem(at: 3)
         #expect(popup.sendAction(popup.action, to: popup.target))
         #expect(try fixture.store.load().selectionThreshold == 4)

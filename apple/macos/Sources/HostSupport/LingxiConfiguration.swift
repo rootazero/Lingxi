@@ -79,7 +79,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// 偏好设置弹窗使用的稳定有序值，避免把 page size 当作数组下标。
     public static let pageSizeOptions = [5, 6, 7, 8]
 
-    public static let defaultSelectionThreshold = 2
+    public static let defaultSelectionThreshold = 1
     public static let selectionThresholdOptions = [1, 2, 3, 4]
     public var selectionThreshold: Int = Self.defaultSelectionThreshold
 

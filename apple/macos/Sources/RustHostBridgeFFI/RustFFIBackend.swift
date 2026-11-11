@@ -204,6 +204,12 @@ public final class RustFFIBackend: HostBackend {
         guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
     }
 
+    public func setLearningDay(_ day: UInt32) throws {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_learning_day(handle, day))
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+    }
+
     public func recordEnglishExposure(generation: UInt64, word: String) throws {
         guard let handle else { throw Self.destroyed() }
         let bytes = Array(word.utf8)

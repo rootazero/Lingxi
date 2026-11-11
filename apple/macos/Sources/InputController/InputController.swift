@@ -109,6 +109,7 @@ public final class InputController: IMKInputController {
     private let bridgeError: BridgeError?
     internal var statisticsExposureTracker = StatisticsExposureTracker()
     internal var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
+    internal var learningDayCache: (day: UInt32, nextRefresh: Date)?
     private var inputEpoch: UInt64 = 0
     private var voicePipeline: VoicePipeline?
 
@@ -604,6 +605,8 @@ public final class InputController: IMKInputController {
         preloadEnglishLexicon()
         // 加载配置
         loadConfiguration()
+        // Task 5: Inject initial learning day to backend before first event
+        updateLearningDayIfNeeded()
 
         installPanelNotificationBridges()
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
@@ -1617,6 +1620,8 @@ public final class InputController: IMKInputController {
         dictionaryUnavailableNotified = false
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
+        // Inject learning day before first engine process
+        updateLearningDayIfNeeded()
         // 先同步持久化方案/简拼：必须在 `resetEngineOnHostQueue` 之前，让新引擎以新设置建状态。
         syncPersistedInputSettingsToBridge()
         hostContext.sync {
@@ -2763,6 +2768,7 @@ public final class InputController: IMKInputController {
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
         updateStatisticsDayIfNeeded()
+        updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
             guard let frame = bridge?.process(semantic, selectionIntent: selectionIntent) else { return nil }
             if frame.error != nil {
@@ -3452,6 +3458,7 @@ public final class InputController: IMKInputController {
         refreshPrivacyPolicy(client: client)
         if !secure && lastPrivacyDecision?.learningAllowed == true {
             updateStatisticsDayIfNeeded()
+            updateLearningDayIfNeeded()
             try? bridge?.recordTextCommit(text, kind: kind.rawValue)
         }
 
@@ -3553,6 +3560,24 @@ public final class InputController: IMKInputController {
         statisticsDayCache = (day, next)
         try? bridge?.setStatisticsDay(day)
     }
+
+    /// Update learning day (UTC ordinal days since Unix epoch) if needed.
+    /// Separate from statistics day: UTC midnight may differ from local midnight.
+    internal func updateLearningDayIfNeeded(now: Date = Date()) {
+        if let cached = learningDayCache, now < cached.nextRefresh { return }
+        let day = UInt32(now.timeIntervalSince1970 / 86400)
+        // Next UTC midnight
+        let secondsSinceMidnight = now.timeIntervalSince1970.truncatingRemainder(dividingBy: 86400)
+        let next = now.addingTimeInterval(86400 - secondsSinceMidnight)
+        // Only cache after successful bridge call
+        guard let bridge = bridge else { return }
+        do {
+            try bridge.setLearningDay(day)
+            learningDayCache = (day, next)
+        } catch {
+            // Retry on next event
+        }
+    }
     internal func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
         guard !SecureInputState.isSecure(),
               lastPrivacyDecision?.learningAllowed == true,
@@ -3564,6 +3589,7 @@ public final class InputController: IMKInputController {
             guard item.isEnglish,
                   statisticsExposureTracker.shouldRecord(generation: frame.generation, word: item.text) else { continue }
             updateStatisticsDayIfNeeded()
+            updateLearningDayIfNeeded()
             try? bridge.recordEnglishExposure(generation: frame.generation, word: item.text)
         }
     }

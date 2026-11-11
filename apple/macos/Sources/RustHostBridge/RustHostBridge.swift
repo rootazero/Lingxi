@@ -68,6 +68,7 @@ public protocol HostBackend: AnyObject {
     /// 落盘学习层。
     func persist() throws
     func setStatisticsDay(_ day: UInt32) throws
+    func setLearningDay(_ day: UInt32) throws
     func recordEnglishExposure(generation: UInt64, word: String) throws
     func recordTextCommit(_ text: String, kind: UInt32) throws
     func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws
@@ -210,6 +211,7 @@ public extension HostBackend {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
     func setStatisticsDay(_ day: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+    func setLearningDay(_ day: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func recordEnglishExposure(generation: UInt64, word: String) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func recordTextCommit(_ text: String, kind: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func statistics() throws -> StatisticsSnapshot { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
@@ -390,6 +392,10 @@ public final class RustHostBridge {
 
     public func setStatisticsDay(_ day: UInt32) throws {
         try performOnQueue { try backend.setStatisticsDay(day) }
+    }
+
+    public func setLearningDay(_ day: UInt32) throws {
+        try performOnQueue { try backend.setLearningDay(day) }
     }
 
     public func recordEnglishExposure(generation: UInt64, word: String) throws {

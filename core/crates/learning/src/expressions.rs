@@ -7,7 +7,6 @@ use foldhash::HashMap;
 
 use crate::calendar::DatedMass;
 use crate::constants::{MAX_PERSONAL_EXPRESSIONS, PERSONAL_EXPRESSION_RESULTS};
-use crate::counts::decay;
 
 // A separate range within local delta user IDs; legacy delta slots remain untouched.
 const DERIVED_TAG: u32 = 0x6000_0000;
@@ -75,7 +74,7 @@ impl Expressions {
         slots
     }
 
-    pub fn set_day(&mut self, day: u32, tick: u32, legacy_half_life: f32) {
+    pub fn set_day(&mut self, day: u32, tick: u32) {
         let next = self.day.map_or(day, |old| old.max(day));
         if self.day.is_none() {
             for (slot, row) in self.slots.iter().enumerate() {
@@ -83,13 +82,7 @@ impl Expressions {
                 let baseline = self.masses[slot].unwrap_or_else(|| {
                     DatedMass::new(f64::from(row.uses), None).unwrap_or_default()
                 });
-                let migrated = decay(
-                    baseline.value(None) as f32,
-                    row.last_tick,
-                    tick,
-                    legacy_half_life,
-                ) as f64;
-                self.masses[slot] = DatedMass::new(migrated, Some(next));
+                self.masses[slot] = DatedMass::new(baseline.value(None), Some(next));
             }
         }
         self.day = Some(next);

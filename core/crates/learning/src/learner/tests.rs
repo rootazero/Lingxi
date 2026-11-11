@@ -1,6 +1,9 @@
 use super::*;
 use crate::tsv::{CountRow, Rows, WORDS_FILE};
-use engine::{CommittedSegment, JoinedWord, SegmentSource, syllable_id};
+use engine::{
+    ActiveSelection, CommittedSegment, JoinedWord, SegmentSource, SelectionContext,
+    SelectionTarget, SelectionThreshold, syllable_id,
+};
 
 fn haode() -> Commit {
     let seg = |text: &str| CommittedSegment {
@@ -39,6 +42,49 @@ fn single_commit(text: &str, selected: bool) -> Commit {
     }
 }
 
+#[test]
+fn passive_same_canonical_commit_refreshes_expired_preference() {
+    let root = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
+    let reading = vec![syllable_id("hao").unwrap()];
+    let target = SelectionTarget {
+        syllables: reading.clone(),
+        text: "豪".into(),
+    };
+    let commit = Commit {
+        segments: vec![CommittedSegment {
+            text: "豪".into(),
+            syllables: reading.clone(),
+            source: SegmentSource::Sentence,
+            selected: false,
+        }],
+        context: None,
+        confirmed: None,
+        joined: None,
+    };
+    learner.on_commit(&commit);
+    learner.on_active_selections(&[ActiveSelection {
+        target: target.clone(),
+        context: SelectionContext {
+            readings: vec![reading.clone()],
+            winner: None,
+            round_tick: 0,
+        },
+        threshold: SelectionThreshold::try_from(1).unwrap(),
+    }]);
+    engine::Learner::set_day(&mut learner, 0);
+    engine::Learner::set_day(&mut learner, 30);
+    assert!(
+        learner
+            .selection_preferences(std::slice::from_ref(&reading))
+            .is_empty()
+    );
+
+    learner.on_commit(&commit);
+    let preferences = learner.selection_preferences(&[reading]);
+    assert_eq!(preferences.len(), 1);
+    assert_eq!(preferences[0].target.text, "豪");
+}
 #[test]
 fn file_learner_uses_injected_days_and_preserves_tick() {
     let root = tempfile::tempdir().unwrap();

@@ -6,6 +6,8 @@ use engine::{ActiveSelection, SelectionPreference, SelectionTarget};
 
 use crate::constants::{MAX_SELECTION_CHALLENGERS, MAX_SELECTION_PREFERENCE_KEYS};
 
+const PREFERENCE_EXPIRY_DAYS: u32 = 30;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreferenceRole {
     Established,
@@ -35,6 +37,7 @@ struct Bucket {
     preferred: Option<SelectionPreference>,
     pending: BTreeMap<String, Vote>,
     last_tick: u32,
+    last_day: Option<u32>,
 }
 
 impl Bucket {
@@ -58,16 +61,54 @@ impl Bucket {
 #[derive(Default)]
 pub struct SelectionPreferences {
     buckets: BTreeMap<Vec<u16>, Bucket>,
+    day: Option<u32>,
 }
 
 impl SelectionPreferences {
+    pub fn set_day(&mut self, day: u32) {
+        let next = self.day.map_or(day, |old| old.max(day));
+        if self.day.is_none() {
+            for bucket in self.buckets.values_mut() {
+                bucket.last_day = Some(next);
+            }
+        }
+        self.day = Some(next);
+    }
+
+    fn preference_active(&self, bucket: &Bucket) -> bool {
+        match (self.day, bucket.last_day) {
+            (Some(day), Some(last_day)) => day.saturating_sub(last_day) < PREFERENCE_EXPIRY_DAYS,
+            _ => true,
+        }
+    }
+
     pub fn query(&self, readings: &[Vec<u16>]) -> Vec<SelectionPreference> {
         readings
             .iter()
-            .filter_map(|key| self.buckets.get(key)?.preferred.clone())
+            .filter_map(|key| {
+                let bucket = self.buckets.get(key)?;
+                bucket
+                    .preferred
+                    .as_ref()
+                    .filter(|_| self.preference_active(bucket))
+                    .cloned()
+            })
             .collect()
     }
 
+    pub fn refresh_passive(&mut self, syllables: &[u16], text: &str, tick: u32) {
+        let Some(bucket) = self.buckets.get_mut(syllables) else {
+            return;
+        };
+        if bucket
+            .preferred
+            .as_ref()
+            .is_some_and(|preferred| preferred.target.text == text)
+        {
+            bucket.last_tick = tick;
+            bucket.last_day = self.day;
+        }
+    }
     pub fn observe(&mut self, selection: &ActiveSelection, tick: u32) {
         let key = &selection.target.syllables;
         if selection
@@ -78,6 +119,7 @@ impl SelectionPreferences {
         {
             if let Some(bucket) = self.buckets.get_mut(key) {
                 bucket.last_tick = tick;
+                bucket.last_day = self.day;
             }
             return;
         }
@@ -86,6 +128,7 @@ impl SelectionPreferences {
         }
         let bucket = self.buckets.entry(key.clone()).or_default();
         bucket.last_tick = tick;
+        bucket.last_day = self.day;
         bucket
             .pending
             .retain(|_, vote| vote.round_tick == selection.context.round_tick);
@@ -109,6 +152,7 @@ impl SelectionPreferences {
             target: selection.target.clone(),
             established_tick: tick,
         });
+        bucket.last_day = self.day;
         self.reset_round(&selection.context.readings);
     }
 

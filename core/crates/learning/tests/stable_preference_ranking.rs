@@ -236,6 +236,67 @@ fn preference_reserves_a_recall_slot_but_does_not_recreate_deleted_expression() 
 }
 
 #[test]
+fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), false);
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "豪豪");
+    e.reset();
+
+    e.set_learning_day(0);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+    e.reset();
+    e.set_learning_day(29);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+    e.reset();
+    e.set_learning_day(30);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    assert_eq!(e.current_selection_preference(), None);
+    e.reset();
+    e.set_learning_day(1);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    assert_eq!(e.current_selection_preference(), None);
+}
+
+#[test]
+fn unknown_day_keeps_active_preference_without_calendar_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), false);
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "豪豪");
+    e.reset();
+    for _ in 0..40 {
+        type_keys(&mut e, "haohao");
+        assert_eq!(head(&e), "豪豪");
+        e.handle(KeyEvent::Space);
+        e.reset();
+    }
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+    assert!(e.current_selection_preference().is_some());
+}
+
+#[test]
+fn legacy_preference_uses_first_calendar_day_as_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("selection-preferences-v1.tsv"),
+        "# learning v1 tick=120\nhao hao\t豪豪\tP\t0\t0\t1\t120\n",
+    )
+    .unwrap();
+    let mut e = engine(dir.path(), false);
+    e.set_learning_day(30);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+    assert!(e.current_selection_preference().is_some());
+}
+#[test]
 fn incomplete_or_longer_input_cannot_borrow_a_short_preference() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

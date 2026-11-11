@@ -219,6 +219,39 @@ fn legacy_loaded_ngrams_anchor_without_tick_decay() {
     assert!((aged.1 - 2.0 / 10.0).abs() < 1e-6);
 }
 #[test]
+fn legacy_loaded_expressions_anchor_without_tick_decay() {
+    let c = config();
+    let reading = syl("jia yi");
+    let (mut tables, dropped) = Tables::from_rows(
+        Rows {
+            tick: 1000,
+            expressions: vec![
+                PersonalExpression {
+                    text: "甲乙".into(),
+                    syllables: reading.clone(),
+                    uses: 4,
+                    last_tick: 0,
+                },
+                PersonalExpression {
+                    text: "甲丙".into(),
+                    syllables: reading.clone(),
+                    uses: 1,
+                    last_tick: 1000,
+                },
+            ],
+            ..Rows::default()
+        },
+        &c,
+    );
+    assert_eq!(dropped, 0);
+    assert_eq!(tables.personal_expressions(&reading)[0].text, "甲乙");
+
+    tables.set_day(0, c.heat_half_life);
+    assert_eq!(tables.personal_expressions(&reading)[0].text, "甲乙");
+    tables.set_day(30, c.heat_half_life);
+    assert_eq!(tables.personal_expressions(&reading)[0].text, "甲乙");
+}
+#[test]
 fn expression_heat_shares_half_life() {
     let c = config();
     let mut t = Tables::default();

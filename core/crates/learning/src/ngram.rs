@@ -77,7 +77,7 @@ impl Ngram {
     /// day, preserve their undated mass and only anchor it to that day; configured
     /// legacy tick decay applies to count/expression rows that actually carry a
     /// legacy timestamp, never to n-gram evidence.
-    pub fn set_day(&mut self, day: u32, _tick: u32, _legacy_half_life: f32) {
+    pub fn set_day(&mut self, day: u32) {
         let next = self.day.map_or(day, |old| old.max(day));
         if self.day.is_none() {
             for edge in self.bigrams.values_mut() {

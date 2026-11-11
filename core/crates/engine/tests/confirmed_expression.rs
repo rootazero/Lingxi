@@ -14,8 +14,10 @@ fn setup(rows: &[(&str, &str)]) -> (Engine, LearnLog) {
     let learner = FakeLearner::default();
     let log = learner.log.clone();
     let base = Base::from_dictionary(user_dictionary(rows));
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = false;
     (
-        Engine::new(base, EngineConfig::new(InputScheme::QuanPin)).with_learner(Box::new(learner)),
+        Engine::new(base, config).with_learner(Box::new(learner)),
         log,
     )
 }

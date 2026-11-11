@@ -1224,10 +1224,12 @@ mod tests {
 
     #[test]
     fn production_frame_does_not_annotate_partial_sources() {
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.correction_enabled = false;
         let mut engine = Engine::new(
             Base::from_dictionary(crate::testkit::user_dictionary(&[("你", "ni")]))
                 .with_emoji(emoji_index(&[("你", "👤")])),
-            EngineConfig::new(InputScheme::QuanPin),
+            config,
         );
         for &key in b"nih" {
             engine.handle(KeyEvent::Char(key));

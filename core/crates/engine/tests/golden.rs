@@ -7,17 +7,15 @@ use engine::{
 };
 
 fn engine(scheme: &str) -> Engine {
-    Engine::new(
-        Base::from_dictionary(sample_dictionary()),
-        EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
-    )
+    let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+    config.correction_enabled = false;
+    Engine::new(Base::from_dictionary(sample_dictionary()), config)
 }
 
 fn engine_lm(scheme: &str) -> Engine {
-    Engine::new(
-        sample_base_with_lm(),
-        EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
-    )
+    let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+    config.correction_enabled = false;
+    Engine::new(sample_base_with_lm(), config)
 }
 
 fn type_keys(engine: &mut Engine, keys: &str) -> Frame {

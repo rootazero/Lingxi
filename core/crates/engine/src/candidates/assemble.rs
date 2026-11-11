@@ -509,7 +509,8 @@ mod tests {
             .collect()
     }
     fn list(base: &Base, scheme: &str, keys: &[u8]) -> Vec<Candidate> {
-        let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        config.correction_enabled = false;
         let scorer = Scorer::for_base(base, &config);
         let lexicon = scorer.lexicon();
         let mut lattice = Lattice::new(Context::Start);

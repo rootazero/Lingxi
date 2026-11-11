@@ -149,6 +149,33 @@ fn missing_key_word_prefix_keeps_its_whole_raw_span() {
         .unwrap();
     assert_eq!(usize::from(candidate.key_span), keys.len());
 }
+#[test]
+fn default_correction_preserves_exact_partial_selection() {
+    let mut engine = Engine::new(
+        engine::testkit::sample_base_with_lm(),
+        EngineConfig::default(),
+    );
+    for &key in b"nihao" {
+        engine.handle(KeyEvent::Char(key));
+    }
+    let frame = engine.frame();
+    let choice = frame
+        .candidates
+        .iter()
+        .position(|candidate| engine.resolve(&candidate.text) == "你" && candidate.key_span == 2);
+    assert!(
+        choice.is_some(),
+        "{:?}",
+        frame
+            .candidates
+            .iter()
+            .map(|candidate| (engine.resolve(&candidate.text), candidate.key_span))
+            .collect::<Vec<_>>()
+    );
+    engine.handle(KeyEvent::Select(choice.unwrap() as u32));
+    assert_eq!(engine.keys(), b"hao");
+}
+
 fn built(
     base: &Base,
     config: &EngineConfig,

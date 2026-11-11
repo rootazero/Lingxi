@@ -288,7 +288,8 @@ mod tests {
     use pinyin::InputScheme;
 
     fn built(base: &Base, scheme: &str, keys: &[u8]) -> Lattice {
-        let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        config.correction_enabled = false;
         let mut lattice = Lattice::new(Context::Start);
         lattice.rebuild(
             &Scorer::for_base(base, &config),
@@ -362,6 +363,7 @@ mod tests {
         let base = sample_base_with_lm();
         let config = EngineConfig {
             abbrev_penalty: 0.0,
+            correction_enabled: false,
             ..EngineConfig::new(InputScheme::QuanPin)
         };
         let mut lattice = Lattice::new(Context::Start);

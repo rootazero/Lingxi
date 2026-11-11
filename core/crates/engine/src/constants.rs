@@ -1,7 +1,7 @@
 //! 可调常数的默认值（spec 附录 B）。运行时值在 `EngineConfig`，CLI `--tune 名=值` 可覆盖。
 pub const MAX_KEYS: usize = 48;
 /// Active selections needed to establish/reclaim a stable preference.
-pub const DEFAULT_SELECTION_THRESHOLD: u8 = 2;
+pub const DEFAULT_SELECTION_THRESHOLD: u8 = 1;
 pub const MAX_SELECTION_THRESHOLD: u8 = 4;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PATHS_PER_START: usize = 64;
@@ -39,7 +39,7 @@ pub const PARTIAL_PENALTY: f32 = -3.0;
 /// 每个邻键纠错音节：≈ ln 0.05。
 pub const CORRECTION_PENALTY: f32 = -3.0;
 /// 邻键纠错默认开关：全拼、双拼都关（spec §7.1、附录 B）；`--tune correction_enabled=1` 打开。
-pub const CORRECTION_ENABLED: bool = false;
+pub const CORRECTION_ENABLED: bool = true;
 /// 词补全：触发所需的最少音节数，与每帧补全条数（spec §7.3）。
 pub const COMPLETION_MIN_SYLLABLES: usize = 2;
 pub const COMPLETION_CANDIDATES: usize = 4;

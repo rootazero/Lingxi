@@ -243,12 +243,25 @@ mod tests {
     }
 
     #[test]
-    fn correction_is_off_by_default_for_both_schemes() {
-        let quanpin = EngineConfig::new(InputScheme::QuanPin);
-        let xiaohe = EngineConfig::new(InputScheme::by_name("xiaohe").unwrap());
-        assert!(!quanpin.correction_enabled && !xiaohe.correction_enabled);
-        assert_eq!(quanpin.edge_options(), EdgeOptions::PLAIN);
-        assert_eq!(xiaohe.edge_options(), EdgeOptions::PLAIN);
+    fn correction_defaults_on_and_can_be_explicitly_disabled() {
+        for scheme in [
+            InputScheme::QuanPin,
+            InputScheme::by_name("xiaohe").unwrap(),
+        ] {
+            let mut config = EngineConfig::new(scheme);
+            assert!(config.correction_enabled);
+            assert!(config.edge_options().correction);
+            config.set("correction_enabled", "0").unwrap();
+            assert!(!config.correction_enabled);
+            assert_eq!(config.edge_options(), EdgeOptions::PLAIN);
+        }
+        assert_eq!(crate::SelectionThreshold::default().get(), 1);
+        for value in 1..=4 {
+            assert_eq!(
+                crate::SelectionThreshold::try_from(value).unwrap().get(),
+                value as u8
+            );
+        }
     }
 
     #[test]

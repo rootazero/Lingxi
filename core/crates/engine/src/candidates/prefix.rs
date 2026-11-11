@@ -188,7 +188,8 @@ mod tests {
     use pinyin::InputScheme;
 
     fn ranked(base: &Base, scheme: &str, keys: &[u8], ctx: Context) -> Vec<Ranked> {
-        let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        config.correction_enabled = false;
         rank(&Scorer::for_base(base, &config), &config, keys, ctx)
     }
 

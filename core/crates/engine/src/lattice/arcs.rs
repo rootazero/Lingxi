@@ -176,7 +176,9 @@ mod tests {
     }
 
     fn config(scheme: &str) -> EngineConfig {
-        EngineConfig::new(InputScheme::by_name(scheme).unwrap())
+        let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        config.correction_enabled = false;
+        config
     }
 
     fn texts<'a>(dict: &'a Dictionary, arcs: impl Iterator<Item = &'a Arc>) -> Vec<&'a str> {

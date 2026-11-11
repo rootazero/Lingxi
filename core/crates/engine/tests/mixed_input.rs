@@ -43,10 +43,9 @@ fn base() -> Base {
 }
 
 fn engine(scheme: &str) -> Engine {
-    Engine::new(
-        base(),
-        EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
-    )
+    let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+    config.correction_enabled = false;
+    Engine::new(base(), config)
 }
 
 fn type_keys(engine: &mut Engine, keys: &str) -> Frame {

@@ -10,6 +10,7 @@ use format::{Container, Kind, META_TAG, Meta, Source, Writer};
 use lm::{LanguageModel, LmTables};
 use pinyin::TABLE_HASH;
 
+use crate::character::{CharacterStats, build_character_tables, character_paths};
 use crate::counts::read_unigram;
 use crate::error::{Error, Result, write_bytes};
 use crate::hash::{Fnv1a, hash_file};
@@ -17,6 +18,8 @@ use crate::lm_build::{LmParams, LmStats, build_lm, slot_map};
 use crate::report::{PackReport, render_notice, render_pack_report};
 use crate::score::{ScoreParams, ScoreStats, Scored, score};
 use crate::vocab::read_vocab;
+
+mod retained_vocab;
 
 #[derive(Args)]
 pub struct Options {
@@ -26,6 +29,9 @@ pub struct Options {
     // `counts_dir` 派生出 `<COUNTS_DIR>`，跟改动前的 `--help` 输出不一致。
     #[arg(long = "counts", value_name = "COUNTS")]
     pub counts_dir: PathBuf,
+    /// Optional raw character counts; CHST/CHBI are omitted when this is absent.
+    #[arg(long)]
+    pub char_counts: Option<PathBuf>,
     #[arg(long)]
     pub out: PathBuf,
     #[arg(long)]
@@ -47,6 +53,9 @@ pub struct Options {
     pub report: Option<PathBuf>,
     #[arg(long)]
     pub notice: Option<PathBuf>,
+    /// 从本次筛选结果导出五列冻结词表，不影响 .lx 输出。
+    #[arg(long)]
+    pub retained_vocab_out: Option<PathBuf>,
     /// 报告里打印这些词的后继
     #[arg(long = "probe")]
     pub probes: Vec<String>,
@@ -74,6 +83,23 @@ impl Options {
             ("lambda".into(), format!("{}", self.lambda)),
             ("kappa".into(), format!("{}", self.kappa)),
             ("min_bigram".into(), self.min_bigram.to_string()),
+            (
+                "character_evidence".into(),
+                if self.char_counts.is_some() {
+                    if self
+                        .char_counts
+                        .as_ref()
+                        .is_some_and(|dir| dir.join("char-trigram.tsv").is_file())
+                    {
+                        "char-pmi-v2"
+                    } else {
+                        "char-pmi-v1"
+                    }
+                } else {
+                    "off"
+                }
+                .into(),
+            ),
             ("max_successors".into(), self.max_successors.to_string()),
             ("max_entries".into(), self.max_entries.to_string()),
             (
@@ -117,9 +143,32 @@ pub fn run(options: &Options) -> Result<()> {
     let unigram_path = options.counts_dir.join("unigram.tsv");
     let bigram_path = options.counts_dir.join("bigram.tsv");
     let params = options.params();
-    let build_id = build_id(&options.vocab, &unigram_path, &bigram_path, &params)?;
+    let character = options
+        .char_counts
+        .as_deref()
+        .map(|dir| build_character_tables(dir, options.min_bigram))
+        .transpose()?;
+    let build_id = build_id(
+        &options.vocab,
+        &unigram_path,
+        &bigram_path,
+        &params,
+        options.char_counts.as_deref(),
+    )?;
 
     let scored = score_vocab(options, &unigram_path)?;
+    if let Some(path) = &options.retained_vocab_out {
+        let mut other_paths = vec![
+            options.vocab.as_path(),
+            options.out.as_path(),
+            unigram_path.as_path(),
+            bigram_path.as_path(),
+        ];
+        other_paths.extend(options.report.as_deref());
+        other_paths.extend(options.notice.as_deref());
+        retained_vocab::reject_alias(path, &other_paths)?;
+        retained_vocab::write(&options.vocab, path, &scored)?;
+    }
     let dict = Dictionary::from_scored(scored.entries)?;
     let (tables, lm_stats) = build_language_model(options, &dict, &scored.priors, &bigram_path)?;
 
@@ -130,7 +179,14 @@ pub fn run(options: &Options) -> Result<()> {
         params.clone(),
         sources,
     );
-    let bytes = write_lx(&dict, &tables, &meta, build_id, &options.out)?;
+    let bytes = write_lx(
+        &dict,
+        &tables,
+        character.as_ref().map(|(tables, _)| tables),
+        &meta,
+        build_id,
+        &options.out,
+    )?;
 
     let report = describe(
         &options.name,
@@ -139,6 +195,7 @@ pub fn run(options: &Options) -> Result<()> {
         &scored.stats,
         lm_stats,
         params,
+        character.map(|(_, stats)| stats),
         &meta,
         &options.probes,
     )?;
@@ -160,11 +217,21 @@ fn build_id(
     unigram: &Path,
     bigram: &Path,
     params: &[(String, String)],
+    char_counts: Option<&Path>,
 ) -> Result<u64> {
     let mut hasher = Fnv1a::new();
     hash_file(vocab, &mut hasher)?;
     hash_file(unigram, &mut hasher)?;
     hash_file(bigram, &mut hasher)?;
+    if let Some(dir) = char_counts {
+        for path in character_paths(dir) {
+            hash_file(&path, &mut hasher)?;
+        }
+        let trigram = dir.join("char-trigram.tsv");
+        if trigram.is_file() {
+            hash_file(&trigram, &mut hasher)?;
+        }
+    }
     for (k, v) in params {
         hasher.update(k.as_bytes());
         hasher.update(b"=");
@@ -240,6 +307,7 @@ fn build_meta(
 fn write_lx(
     dict: &Dictionary,
     tables: &LmTables,
+    character: Option<&lm::CharTables>,
     meta: &Meta,
     build_id: u64,
     out: &Path,
@@ -248,6 +316,9 @@ fn write_lx(
     writer.add_text(META_TAG, &meta.to_toml());
     dict.write(&mut writer);
     tables.write(&mut writer);
+    if let Some(character) = character {
+        character.write(&mut writer);
+    }
     let bytes = writer.finish();
     writer.write_to(out)?;
     Ok(bytes)
@@ -292,6 +363,7 @@ fn describe(
     score: &ScoreStats,
     lm: LmStats,
     params: Vec<(String, String)>,
+    character: Option<CharacterStats>,
     meta: &Meta,
     probes: &[String],
 ) -> Result<PackReport> {
@@ -321,6 +393,7 @@ fn describe(
         score: *score,
         lm,
         params,
+        character,
         sources: meta.sources.clone(),
         probes,
     })
@@ -350,6 +423,7 @@ fn probe(dict: &Dictionary, model: &LanguageModel, word: &str) -> (String, Vec<(
 mod tests {
     use super::*;
     use dict::ScoredEntry;
+    use lm::{CharTables, TAG_CHBI, TAG_CHST};
 
     fn ids(pinyin: &str) -> Vec<u16> {
         crate::reading::syllable_ids(pinyin).unwrap()
@@ -421,5 +495,78 @@ mod tests {
         let (word, successors) = probe(&dict, &model, "你");
         assert_eq!(word, "你");
         assert!(successors.is_empty());
+    }
+
+    #[test]
+    fn character_sections_are_optional_and_change_build_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let vocab = dir.path().join("vocab.tsv");
+        let unigram = dir.path().join("unigram.tsv");
+        let bigram = dir.path().join("bigram.tsv");
+        std::fs::write(&vocab, "v").unwrap();
+        std::fs::write(&unigram, "u").unwrap();
+        std::fs::write(&bigram, "b").unwrap();
+        let chars = dir.path().join("chars");
+        std::fs::create_dir(&chars).unwrap();
+        std::fs::write(chars.join("char-unigram.tsv"), "A\t1\n").unwrap();
+        std::fs::write(chars.join("char-start.tsv"), "A\t1\n").unwrap();
+        std::fs::write(chars.join("char-bigram.tsv"), "").unwrap();
+        let params = Vec::new();
+        let old = build_id(&vocab, &unigram, &bigram, &params, None).unwrap();
+        let with_chars = build_id(&vocab, &unigram, &bigram, &params, Some(&chars)).unwrap();
+        assert_ne!(old, with_chars);
+        std::fs::write(chars.join("char-bigram.tsv"), "A\tA\t1\n").unwrap();
+        let changed = build_id(&vocab, &unigram, &bigram, &params, Some(&chars)).unwrap();
+        assert_ne!(with_chars, changed);
+
+        let dict = Dictionary::from_scored(vec![ScoredEntry {
+            syllables: ids("hao"),
+            text: "好".into(),
+            logp: 0.0,
+            flags: 0,
+        }])
+        .unwrap();
+        let tables = LmTables::from_rows(vec![Vec::new()], Vec::new()).unwrap();
+        let character = CharTables::from_rows(vec![(u32::from('A'), -0.5)], vec![]).unwrap();
+        let meta = Meta {
+            name: "test".into(),
+            display_name: None,
+            description: None,
+            license: "MIT".into(),
+            attribution: String::new(),
+            entries: 1,
+            build_id: old,
+            params: Vec::new(),
+            sources: Vec::new(),
+        };
+        let bytes = write_lx(
+            &dict,
+            &tables,
+            Some(&character),
+            &meta,
+            old,
+            &dir.path().join("with-char.lx"),
+        )
+        .unwrap();
+        let container = Arc::new(Container::from_vec(bytes).unwrap());
+        assert!(container.section(TAG_CHST).is_some());
+        assert!(container.section(TAG_CHBI).is_some());
+        let model = LanguageModel::from_container(container).unwrap();
+        assert!((model.character_start('A').unwrap() + 0.5).abs() < 0.001);
+
+        let bytes = write_lx(
+            &dict,
+            &tables,
+            None,
+            &meta,
+            old,
+            &dir.path().join("without-char.lx"),
+        )
+        .unwrap();
+        let container = Arc::new(Container::from_vec(bytes).unwrap());
+        assert!(container.section(TAG_CHST).is_none());
+        assert!(container.section(TAG_CHBI).is_none());
+        let model = LanguageModel::from_container(container).unwrap();
+        assert_eq!(model.character_start('A'), None);
     }
 }

@@ -65,7 +65,9 @@ final class KeyboardInteractionRouter {
     func activateContact(_ activation: KeyboardActivation, epoch: UInt64,
                          state: KeyboardInputState) -> Bool {
         // System exits retain their UIKit lifecycle and never edit text.
-        if activation == .key(.globe) || activation == .key(.hideKeyboard) { return activate(activation) }
+        if activation == .key(.globe) || activation == .key(.hideKeyboard) {
+            return activate(activation)
+        }
         do throws(KeyboardSessionError) {
             try session.validateContact(epoch: epoch, nowMs: nowMs())
             guard state.language == inputState.language, state.layer == inputState.layer else { throw KeyboardSessionError.staleContact }

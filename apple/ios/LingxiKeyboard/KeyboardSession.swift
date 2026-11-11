@@ -151,8 +151,8 @@ final class KeyboardSession {
             case .space: write { proxy.insertText(" ") }; return
             case .enter:
                 switch returnAction {
-                case .return, .search(enabled: true): write { proxy.insertText("\n") }
-                case .search(enabled: false), .unsupported: break
+                case .return, .search(enabled: true), .go(enabled: true): write { proxy.insertText("\n") }
+                case .search(enabled: false), .go(enabled: false), .unsupported: break
                 }
                 return
             default: break

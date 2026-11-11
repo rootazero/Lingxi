@@ -111,13 +111,13 @@ public struct AIL2WireResultWriter {
         bytes.append(contentsOf: repeatElement(0, count: padding))
     }
 
-    public mutating func appendTopLevelPrefix() {
+    public mutating func appendTopLevelPrefix(kind: UInt32 = AIL2WireTag.resultDelivery) {
         appendU32(AIL2WireTag.schema)
-        appendU32(AIL2WireTag.resultDelivery)
+        appendU32(kind)
     }
 
     public mutating func appendStamp(_ s: AIL2RequestStamp) throws {
-        try validateStamp(s)
+        try validateL2ResultStamp(s)
         appendU32(s.schema_version)
         appendU64(s.request_id)
         appendU64(s.session_id)
@@ -328,7 +328,7 @@ public enum AIL2WireResultEncoder {
 // MARK: - Validation + low-level write helpers
 
 private func validate(payload: AIL2WireResultPayload) throws {
-    try validateStamp(payload.stamp)
+    try validateL2ResultStamp(payload.stamp)
     guard payload.candidates.count <= AIL2WireResultLimit.maxCandidates else {
         throw AIL2WireResultError.tooManyCandidates
     }
@@ -447,7 +447,7 @@ private func validateDecision(_ d: AIL2WireResultDecision) throws {
     }
 }
 
-private func validateStamp(_ s: AIL2RequestStamp) throws {
+func validateL2ResultStamp(_ s: AIL2RequestStamp) throws {
     guard s.schema_version == 1 else { throw AIL2WireResultError.invalidStamp }
     guard !s.scheme.isEmpty,
           s.scheme.utf8.count <= AIL2WireResultLimit.schemeBytes else {

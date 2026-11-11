@@ -29,7 +29,7 @@ import Foundation
 /// `AIL2WireReader.InitError` → `AIL2WireError` 映射：两者 case 集合对齐
 ///（capacity/schema/tag/truncated），让 `decodeL2Request` 在边界处统一抛
 /// `AIL2WireError`，调用方只需 catch 单一类型。
-fileprivate extension AIL2WireReader.InitError {
+extension AIL2WireReader.InitError {
     var asAIL2WireError: AIL2WireError {
         switch self {
         case .capacity: return .capacity
@@ -206,6 +206,10 @@ public enum AIL2WireCodec {
                 stamp: try r.stamp(),
                 payload: try r.providerRequest()
             )
+            guard envelope.privacy != .cloud
+                    || envelope.payload.l1_preview.count <= AIL2WireLimit.l1CloudPreviewMaxItems else {
+                throw AIL2WireError.capacity
+            }
             try r.finish()
         } catch let e as AIL2WireReader.InitError {
             throw e.asAIL2WireError
@@ -236,6 +240,10 @@ public enum AIL2WireCodec {
             privacy = try AIL2Privacy(wireValue: try r.u32())
             stamp = try r.stamp()
             provider = try r.providerRequest()
+            guard privacy != .cloud
+                    || provider.l1_preview.count <= AIL2WireLimit.l1CloudPreviewMaxItems else {
+                throw AIL2WireError.capacity
+            }
             try r.finish()
         } catch let e as AIL2WireReader.InitError {
             throw e.asAIL2WireError
@@ -315,7 +323,7 @@ extension AIL2WireReader {
         let context = try optionalV1 { (r) -> AIL2ContextRecord in
             try r.contextRecord()
         }
-        // 8: l1_preview: Vec<BoundedLocalCandidate> ≤ 5
+        // 8: l1_preview: Vec<BoundedLocalCandidate> ≤ 12 structurally.
         let l1_preview = try list(
             cap: AIL2WireLimit.l1PreviewMaxItems,
             minimum: 56

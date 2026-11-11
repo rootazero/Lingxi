@@ -1,6 +1,6 @@
 //! 一元最大概率切词：词表给每个文本一个对数概率，Viterbi 选总分最高的切分。
 //! 单字不在词表里的字是边界（`Token::Break`），二元不跨越它。
-use foldhash::HashMap;
+use foldhash::{HashMap, HashSet};
 
 use crate::vocab::VocabEntry;
 
@@ -18,6 +18,8 @@ pub struct Lexicon {
     texts: Vec<Box<str>>,
     /// 以该字开头的最长词的字数；只收单字本身在词表里的字。
     max_len: HashMap<char, u8>,
+    /// Every two-character prefix of a multi-character dictionary entry.
+    two_char_prefixes: HashSet<(char, char)>,
 }
 
 impl Lexicon {
@@ -49,10 +51,18 @@ impl Lexicon {
                 *len = (*len).max(count);
             }
         }
+        let two_char_prefixes = texts
+            .iter()
+            .filter_map(|text| {
+                let mut chars = text.chars();
+                Some((chars.next()?, chars.next()?))
+            })
+            .collect();
         Lexicon {
             words: map,
             texts,
             max_len,
+            two_char_prefixes,
         }
     }
 
@@ -104,6 +114,10 @@ impl Lexicon {
 
     pub fn text_of(&self, id: u32) -> Option<&str> {
         self.texts.get(id as usize).map(|t| &**t)
+    }
+
+    pub fn has_two_char_prefix(&self, first: char, second: char) -> bool {
+        self.two_char_prefixes.contains(&(first, second))
     }
 
     /// 仅供本文件的测试核对词表大小；count/keys 命令不需要它。

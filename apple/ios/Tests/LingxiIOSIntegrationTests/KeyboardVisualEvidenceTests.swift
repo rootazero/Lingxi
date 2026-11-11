@@ -58,13 +58,13 @@ struct KeyboardVisualEvidenceTests {
     private func metadata(_ flow: CanvasFlowFixture, state: String) throws -> [String: Any] {
         let layout = try #require(flow.root.keyboardLayout)
         let rows = layout.rows.map { row in row.map { key -> [String: Any] in
-            let font = key.label.count > 2 ? UIFont.systemFont(ofSize: 15) : KeyboardKeyView.font(for: flow.root.traitCollection)
+            let font = KeyboardKeyView.font(for: key, traits: flow.root.traitCollection)
             return ["id": key.accessibilityIdentifier, "label": key.label,
                     "visualFrame": rect(key.visualFrame), "enabled": key.isEnabled,
                     "symbolName": key.symbolName ?? "", "secondaryLegend": key.secondaryLegend ?? "",
                     "fontName": font.fontName, "fontPointSize": font.pointSize,
                     "fontLineHeight": font.lineHeight, "fontAscender": font.ascender,
-                    "textBaselineApplicable": key.symbolName == nil && key.action != .space,
+                    "textBaselineApplicable": key.symbolName == nil,
                     "calculatedBaselineY": key.visualFrame.y + key.visualFrame.height / 2 - min(key.visualFrame.height, font.lineHeight) / 2 + font.ascender + (key.secondaryLegend == nil ? 0 : 7)]
         } }
         return ["kind": "hostless-production-UIKit-layers", "profile": flow.profile, "state": state,

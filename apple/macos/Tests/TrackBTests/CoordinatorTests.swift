@@ -1,7 +1,8 @@
 import AIHostBridge
 import Foundation
 import HostSupport
-import InputController
+@testable import InputController
+import Testing
 import XCTest
 
 @MainActor
@@ -69,14 +70,15 @@ final class CloudCoordinatorTests: XCTestCase {
     func testValidEmptyOverlayClearsPendingOnceAndLateDuplicateIsCancelledNeverPublished() throws {
         let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
         f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
-        XCTAssertEqual(f.clears, 1, "合法空结果只清本次 overlay")
-        XCTAssertTrue(f.publisher.publishedL2.isEmpty, "空结果不得发布候选")
+        XCTAssertEqual(f.clears, 0, "空终结通知由宿主 readiness 权威处理")
+        XCTAssertEqual(f.publisher.publishedL2.count, 1)
+        XCTAssertTrue(f.publisher.publishedL2.flatMap(\.candidates).isEmpty, "空结果不得发布候选")
         XCTAssertNil(f.coordinator.l2Overlay)
 
         // pending 已原子终结：第二次同样的回传是迟到结果，不得第二次清理或发布。
         f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
-        XCTAssertEqual(f.clears, 1, "迟到回传不得再次清理 overlay")
-        XCTAssertTrue(f.publisher.publishedL2.isEmpty)
+        XCTAssertEqual(f.clears, 0, "迟到回传不得再次清理 overlay")
+        XCTAssertEqual(f.publisher.publishedL2.count, 1)
         XCTAssertEqual(f.recorder.cancels, [f.owner], "迟到回传必须取消完整原始 owner")
         XCTAssertEqual(f.recorder.requests.count, 1, "迟到回传不得重开 L2 派发")
         XCTAssertEqual(f.bridge.l2.count, 1)
@@ -114,6 +116,95 @@ final class CloudCoordinatorTests: XCTestCase {
     }
 }
 
+@MainActor private func localDispatchPolicy() -> CloudPolicy {
+    let decision = InputPrivacyPolicy.evaluate(bundleID: "test.local.context", isSecure: false,
+        context: "普通自产上下文", configuration: LingxiConfiguration())
+    return CloudPolicy(targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .local,
+        consentRevision: 0, origin: "", fieldScope: "", consentGranted: false, configuration: nil,
+        privacyAllowsAI: decision.aiAllowed)
+}
+
+@Suite @MainActor struct LocalContextCoordinatorTests {
+    @Test func initialUnknownOrRestrictedPolicyNeverDispatchesLocal() throws {
+        var restricted = localDispatchPolicy()
+        restricted.privacyAllowsAI = false
+        var unknownTarget = localDispatchPolicy()
+        unknownTarget.targetConfigured = false
+        var secure = localDispatchPolicy()
+        secure.secureInputActive = true
+        var disabled = localDispatchPolicy()
+        disabled.aiEnabled = false
+        for policy in [nil, restricted, unknownTarget, secure, disabled] {
+            let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false,
+                policy: policy, expectDispatch: false)
+            #expect(f.recorder.requests.isEmpty)
+        }
+    }
+
+    @Test func disabledAILeavesL1AndNeverDispatchesLocal() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false,
+            expectDispatch: false, aiEnabled: false)
+        #expect(f.recorder.requests.isEmpty)
+        #expect(f.publisher.publishedL2.isEmpty)
+    }
+
+    @Test func callbackRechecksCurrentPrivacyBeforeRust() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        // Model an already-owned policy changing before a queued callback reaches MainActor.
+        var sensitive = localDispatchPolicy()
+        sensitive.privacyAllowsAI = InputPrivacyPolicy.evaluate(bundleID: "test.local.context", isSecure: false,
+            context: "验证码 123456", configuration: LingxiConfiguration()).aiAllowed
+        f.coordinator.cloudPolicy = sensitive
+        f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
+        #expect(f.bridge.l2.isEmpty)
+        #expect(f.publisher.publishedL2.isEmpty)
+    }
+
+    @Test func restrictionSynchronouslyResetsRustAndOldCallbackCannotRevive() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        var restricted = localDispatchPolicy()
+        restricted.privacyAllowsAI = false
+        f.bridge.events.removeAll()
+        f.coordinator.updateCloudPolicy(restricted)
+        #expect(f.bridge.events.contains { if case .reset = $0 { true } else { false } })
+        #expect(f.coordinator.l2Overlay == nil)
+        f.coordinator.updateCloudPolicy(localDispatchPolicy())
+        f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
+        #expect(f.bridge.l2.isEmpty)
+        #expect(f.publisher.publishedL2.isEmpty)
+        #expect(f.recorder.requests.count == 1)
+        f.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        try f.dispatchCurrentRequest()
+        #expect(f.recorder.requests.count == 2, "New input may compute again after privacy is allowed")
+    }
+
+    @Test(arguments: ["focus", "configuration", "generation", "navigation"])
+    func invalidatedCallbackNeverInstalls(boundary: String) throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        switch boundary {
+        case "focus": f.coordinator.deactivate()
+        case "configuration": f.coordinator.updateCloudPolicy(localDispatchPolicy())
+        case "generation": f.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        default: f.coordinator.freezePendingL2()
+        }
+        f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
+        #expect(f.bridge.l2.isEmpty)
+        #expect(f.publisher.publishedL2.isEmpty)
+    }
+
+    @Test func emptyTerminalOverlayReachesReadinessAuthorityExactlyOnce() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
+        let delivery = try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner)
+        f.coordinator.deliverL2(delivery)
+        #expect(f.publisher.publishedL2.count == 1)
+        #expect(f.publisher.publishedL2.first?.candidates.isEmpty == true)
+        #expect(f.coordinator.l2Overlay == nil)
+        f.coordinator.deliverL2(delivery)
+        #expect(f.publisher.publishedL2.count == 1)
+        #expect(f.bridge.l2.count == 1)
+    }
+}
+
 // MARK: - 真实协调器 L2 夹具
 
 /// Provider 派发记录（取消/派发都记录完整 owner）。
@@ -141,7 +232,8 @@ private final class CoordinatorFixture {
     private let baselineClears: Int
     var clears: Int { publisher.l2Clears - baselineClears }
 
-    init(acceptsL2: Bool, withCandidate: Bool) throws {
+    init(acceptsL2: Bool, withCandidate: Bool, policy: CloudPolicy? = localDispatchPolicy(),
+         expectDispatch: Bool = true, aiEnabled: Bool = true) throws {
         let recorder = self.recorder
         let timers = self.timers
         let publisher = self.publisher
@@ -156,9 +248,10 @@ private final class CoordinatorFixture {
         coordinator.publisher = publisher
         coordinator.activate(session: 1, activation: 4, client: 3,
             config: TrackBConfig(localEnabled: false, continuationEnabled: false), secure: false)
-        coordinator.updateL2Config(L2ConfigV2(configRevision: 2, capabilityRevision: 1, aiEnabled: true,
+        coordinator.updateL2Config(L2ConfigV2(configRevision: 2, capabilityRevision: 1, aiEnabled: aiEnabled,
             mode: .local, continuationEnabled: false, tailSlots: 2, cloudPolicy: .disabled,
             consentRevision: 0, cloudReady: false, localModelIdentity: nil), now_ms: 100)
+        coordinator.updateCloudPolicy(policy)
         // 生产启动会加载用户历史；测试只验证本夹具提交的上下文，清空内存状态但不触碰磁盘用户数据。
         coordinator.reset()
         bridge.events.removeAll()
@@ -191,16 +284,42 @@ private final class CoordinatorFixture {
         bridge.next = batch
         coordinator.ingestKeyMetadata(.timer(identity: idle, timer_kind: .debounce,
             deadline_ms: 100, timer_token: 1), now_ms: 100)
-        let dispatched = try XCTUnwrap(recorder.requests.first, "L2 请求必须先真实派发")
+        if expectDispatch { _ = try XCTUnwrap(recorder.requests.first, "L2 请求必须先真实派发") }
         self.coordinator = coordinator
         self.baselineClears = publisher.l2Clears
-        self.stamp = dispatched.0.stamp
-        self.owner = dispatched.1
+        self.stamp = stamp
+        self.owner = AIRequestStamp(handle_epoch: 5, identity: identity)
         self.raw = AIL2ProviderRawResult(stamp: self.stamp,
             words: [.init(text: "你", normalized_syllables: ["ni"])], associations: [])
         // 与本次 pending stamp 完全匹配的 kind 28 overlay（生产 schema；空/单候选两态）。
         bridge.overlay = try AIL2WireCodec.decodeOverlay(
             Self.overlayPayload(stamp: self.stamp, withCandidate: withCandidate))
+    }
+
+    func dispatchCurrentRequest() throws {
+        let id = try #require(coordinator.idleStamp()).identity
+        let owner = AIIdentity(session_id: id.session_id, generation: id.generation, request_id: 10,
+            cohort_id: 1, client_token: id.client_token, activation_token: id.activation_token,
+            input_epoch: id.input_epoch, composition_revision: id.composition_revision,
+            context_revision: id.context_revision, candidate_revision: 1,
+            publication_revision: id.publication_revision, anchor_revision: id.anchor_revision,
+            frame_generation: 2, transaction_id: 0, apply_nonce: 0)
+        let s = stamp
+        let current = AIL2RequestStamp(schema_version: 1, request_id: 10, session_id: id.session_id,
+            activation_id: id.activation_token, generation: id.generation,
+            config_revision: coordinator.configRevision, privacy_revision: s.privacy_revision,
+            composition_revision: id.composition_revision, raw_key_digest: s.raw_key_digest,
+            normalized_key_digest: s.normalized_key_digest, remaining_key_span: s.remaining_key_span,
+            selected_prefix_digest: s.selected_prefix_digest, l1_revision: s.l1_revision,
+            l1_candidate_digest: s.l1_candidate_digest, engine_instance: s.engine_instance,
+            dictionary_epoch: s.dictionary_epoch, scheme: s.scheme, association_mode: s.association_mode,
+            context_revision: id.context_revision, context_digest: s.context_digest)
+        let request = AIL2Request(request_id: 10, generation: id.generation, deadline_ms: 1000,
+            privacy: .local, stamp: current, payload: recorder.requests[0].0.payload)
+        bridge.next = .init(identity: owner, effects: [
+            .l2Request(identity: owner, arg0: 10, arg1: id.generation, payload: request)])
+        coordinator.ingestKeyMetadata(.timer(identity: id, timer_kind: .debounce,
+            deadline_ms: 100, timer_token: 2), now_ms: 100)
     }
 
     /// kind 28 生产 overlay 字节（布局与 AIOverlayTests 夹具一致，不改 wire）。

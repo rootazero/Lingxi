@@ -57,11 +57,11 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
     public func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         guard result.owner.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
         var writer = AIL2WireResultWriter()
-        writer.appendTopLevelPrefix()
+        if result.kind == AIL2WireTag.resultDelivery { writer.appendTopLevelPrefix(kind: result.kind) }
         let combined = Data(writer.bytes) + result.body
         guard combined.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
         let transport = AITransportResult(status: AIProviderStatus.success.rawValue,
-            kind: AIL2WireTag.resultDelivery, flags: 0, identity: result.owner.identity.transport,
+            kind: result.kind, flags: 0, identity: result.owner.identity.transport,
             error_code: 0, payload: combined, proof: Data())
         let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
         return try AIWireCodec.decode(batch)

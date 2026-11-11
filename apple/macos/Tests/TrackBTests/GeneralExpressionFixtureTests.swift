@@ -10,18 +10,44 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
 
+    func testUnknownDatasetFailsClosed() throws {
+        XCTAssertEqual(try GeneralExpressionDataset.load(environment: [:]), .legacy)
+        XCTAssertEqual(try GeneralExpressionDataset.load(environment: ["LINGXI_EXPRESSION_DATASET": "productive-short-2026-11-08"]), .productiveShort20261108)
+        XCTAssertThrowsError(try GeneralExpressionDataset.load(environment: ["LINGXI_EXPRESSION_DATASET": "arbitrary-path"])) { error in
+            XCTAssertEqual(error as? GeneralExpressionDataset.SelectionError, .unknownDataset("arbitrary-path"))
+        }
+        let selected = try GeneralExpressionDataset.load(environment: ["LINGXI_EXPRESSION_DATASET": "productive-short-2026-11-08"])
+        XCTAssertNotEqual(selected.fixtureRoot(repositoryRoot: root), root)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("apple/macos/Sources/CloudAI/CloudCodec.swift").path))
+    }
+
+    func testProductiveShortFixtureIdentityIsSeparateFromReportedProbes() throws {
+        let dataset = try GeneralExpressionDataset.load(environment: ["LINGXI_EXPRESSION_DATASET": "productive-short-2026-11-08"])
+        let fixtureRoot = dataset.fixtureRoot(repositoryRoot: root)
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixtureRoot.appendingPathComponent("manifest.json"))) as? [String: Any])
+        XCTAssertEqual(manifest["dataset_id"] as? String, "productive-short-2026-11-08")
+        XCTAssertEqual(manifest["source_head"] as? String, "c97073fab3fad2fe3e60239accb8441ba5bc3b37")
+        for name in ["dev.json", "heldout.json", "negative.json"] {
+            let values = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixtureRoot.appendingPathComponent(name))) as? [[String: Any]])
+            XCTAssertGreaterThanOrEqual(values.count, 20)
+            XCTAssertTrue(values.allSatisfy { ($0["id"] as? String)?.hasPrefix("short-") == true })
+        }
+    }
+
     func testFrozenManifestAndPromptBaselineIdentity() throws {
         let manifest = try json(at: "core/tools/experiments/general_expression/manifest.json")
         XCTAssertEqual(manifest["schema"] as? String, "general-expression-evaluation-v1")
         XCTAssertEqual(manifest["baseline_revision"] as? String, "32b5932bd21d8e8c3765de34cd2f7692bad288f5")
         let sources = try XCTUnwrap(manifest["prompt_sources"] as? [String: String])
-        XCTAssertEqual(sources, [
-            "apple/macos/Sources/CloudAI/CloudCodec.swift": "c5c6d03584ebc20df300f0dd067dcfcf3cd8f94d4f923e9fbdd8bc7ce9d7e505",
-            "apple/macos/Sources/AIProvider/AIProviderPrompt.swift": "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255"
-        ])
+        XCTAssertEqual(sources.count, 2)
+        XCTAssertEqual(sources["apple/macos/Sources/CloudAI/CloudCodec.swift"], "c5c6d03584ebc20df300f0dd067dcfcf3cd8f94d4f923e9fbdd8bc7ce9d7e505")
+        XCTAssertEqual(sources["apple/macos/Sources/AIProvider/AIProviderPrompt.swift"], "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255")
+        let frozenPromptRevision = "c97073fab3fad2fe3e60239accb8441ba5bc3b37"
         for (path, expected) in sources {
-            XCTAssertEqual(sha256(try bytes(at: path)), expected, "prompt source changed: \(path)")
+            let baseline = try baselineBytes(at: path, revision: frozenPromptRevision, repository: root)
+            XCTAssertEqual(sha256(baseline), expected, "frozen prompt source changed: \(path)")
         }
+        XCTAssertNotEqual(sha256(try bytes(at: "apple/macos/Sources/CloudAI/CloudCodec.swift")), sources["apple/macos/Sources/CloudAI/CloudCodec.swift"])
         XCTAssertEqual(manifest["prompt_sha256"] as? String, sources["apple/macos/Sources/CloudAI/CloudCodec.swift"])
         // The immutable revision-2 baseline prompt bytes remain retrievable from history.
         XCTAssertEqual(sha256(try baselineBytes(at: "apple/macos/Sources/CloudAI/CloudCodec.swift",

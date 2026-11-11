@@ -354,7 +354,8 @@ mod tests {
         );
         let s = sentences(&lattice, &lex(&base), b"dadande", 3);
         let texts: Vec<&str> = s.iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, ["大胆得", "大胆地", "大道安的"]);
+        // The bounded history keeps the higher-scoring natural "大胆的" path visible.
+        assert_eq!(texts, ["大胆的", "大胆得", "大道安的"]);
         assert_eq!(s.iter().map(|x| x.abbrev).collect::<Vec<_>>(), [0, 0, 1]);
         assert_eq!(
             s.iter().map(|x| x.loose()).collect::<Vec<_>>(),

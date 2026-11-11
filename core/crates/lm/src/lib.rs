@@ -3,12 +3,17 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod character;
 pub mod error;
 pub mod model;
 pub mod record;
 pub mod tables;
 
+pub use character::{CharTables, CharacterModel};
 pub use error::Error;
 pub use model::LanguageModel;
-pub use record::{Successor, TAG_BOFF, TAG_BSUC, TAG_SSUC};
+pub use record::{
+    Successor, TAG_BOFF, TAG_BSUC, TAG_CHBH, TAG_CHBI, TAG_CHSI, TAG_CHST, TAG_CHTO, TAG_CHTR,
+    TAG_SSUC,
+};
 pub use tables::LmTables;

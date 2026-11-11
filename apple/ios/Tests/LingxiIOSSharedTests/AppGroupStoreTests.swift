@@ -158,6 +158,28 @@ struct AppGroupStoreTests {
         #expect(try files.contentsOfDirectory(atPath: directory.path).sorted() == [".lingxi-config.lock", "config.json", "old-config-link"])
     }
 
+    @Test func pinyinSaveRetainsPortableSchemeUnknownValuesAndClearsAPIKey() throws {
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let original = #"{"version":1,"inputScheme":"ziranma","cloudApiKey":"reserved","page_size":6,"future":{"items":[1,null,"value"]},"futureNull":null}"#
+        try Data(original.utf8).write(to: url)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let loaded = try store.load()
+        #expect(loaded.scheme == .ziranma)
+        #expect(loaded.showPinyinInCandidates == false)
+        let changed = try loaded.withInputPreferences(showPinyin: true).withCloudSettings(
+            endpoint: loaded.cloudEndpoint, model: loaded.cloudModel, apiKey: nil)
+        try store.save(changed)
+        #expect(try store.load().showPinyinInCandidates)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(object["inputScheme"] as? String == "ziranma")
+        #expect(object["page_size"] as? Int == 6)
+        #expect(object["cloudApiKey"] == nil)
+        #expect(object["futureNull"] is NSNull)
+        #expect(((object["future"] as? [String: Any])?["items"] as? [Any])?.count == 3)
+        #expect((object["future"] as? NSDictionary) == (["items": [1, NSNull(), "value"]] as NSDictionary))
+    }
+
     @Test func firstWriteIsPrivateAndSettingsNeverCreateLearningStorage() throws {
         defer { try? files.removeItem(at: directory) }
         let store = AppGroupStore(sharedDirectoryURL: directory.appendingPathComponent("new"))

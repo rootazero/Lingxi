@@ -15,6 +15,18 @@ enum KeyboardKeyView {
             maximumPointSize: candidates ? 32 : 28, compatibleWith: traits)
     }
 
+    static func font(for key: KeyboardKeyLayout, traits: UITraitCollection) -> UIFont {
+        if key.action == .numbers {
+            let base = UIFont.systemFont(ofSize: 17, weight: .medium)
+            return UIFontMetrics(forTextStyle: .body).scaledFont(for: base, maximumPointSize: 24, compatibleWith: traits)
+        }
+        if key.action == .space || key.label.count > 2 {
+            let base = UIFont.systemFont(ofSize: 15)
+            return UIFontMetrics(forTextStyle: .body).scaledFont(for: base, maximumPointSize: 22, compatibleWith: traits)
+        }
+        return font(for: traits)
+    }
+
     static func draw(_ key: KeyboardKeyLayout, pressed: Bool, traits: UITraitCollection) {
         let rect = key.visualFrame.cgRect
         let path = UIBezierPath(roundedRect: rect, cornerRadius: min(12, rect.height * 0.2))
@@ -28,17 +40,38 @@ enum KeyboardKeyView {
             UIColor.label.setStroke(); path.lineWidth = 1.5; path.stroke()
         }
         let ink: UIColor = !key.isEnabled ? .tertiaryLabel : (search || dark ? .white : .black)
-        if let symbol = key.symbolName {
+        if case .returnAction(.return) = key.action {
+            drawReturnGlyph(in: rect, color: ink)
+        } else if let symbol = key.symbolName {
             drawSymbol(symbol, in: rect, pointSize: key.action == .globe ? 27 : 23, color: ink)
-        } else if key.action != .space {
+        } else if key.action == .space {
+            let labelRect = CGRect(x: rect.maxX - 50, y: rect.maxY - 27, width: 42, height: 20)
+            drawText(key.label, in: labelRect, font: font(for: key, traits: traits), color: .secondaryLabel)
+        } else {
             let primary = key.secondaryLegend == nil ? rect : rect.offsetBy(dx: 0, dy: 7)
-            let textFont = key.label.count > 2 ? UIFont.systemFont(ofSize: 15) : font(for: traits)
-            drawText(key.label, in: primary, font: textFont, color: ink)
+            drawText(key.label, in: primary, font: font(for: key, traits: traits), color: ink)
         }
         if let legend = key.secondaryLegend {
             drawText(legend, in: CGRect(x: rect.minX, y: rect.minY + 2, width: rect.width, height: 17),
                      font: .systemFont(ofSize: 12), color: ink)
         }
+    }
+
+    private static func drawReturnGlyph(in rect: CGRect, color: UIColor) {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: center.x + 12, y: center.y - 9))
+        path.addLine(to: CGPoint(x: center.x + 12, y: center.y))
+        path.addLine(to: CGPoint(x: center.x - 10, y: center.y))
+        path.move(to: CGPoint(x: center.x - 10, y: center.y))
+        path.addLine(to: CGPoint(x: center.x - 2, y: center.y - 8))
+        path.move(to: CGPoint(x: center.x - 10, y: center.y))
+        path.addLine(to: CGPoint(x: center.x - 2, y: center.y + 8))
+        color.setStroke()
+        path.lineWidth = 3
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        path.stroke()
     }
 
     static func drawSymbol(_ name: String, in rect: CGRect, pointSize: CGFloat, color: UIColor) {

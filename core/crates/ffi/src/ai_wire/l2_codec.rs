@@ -59,7 +59,7 @@ const AI_CONTRACT_SCHEMA: u32 = 1;
 const L2_MAX_CANDIDATES: usize = 4;
 const L2_TEXT_SCALARS: usize = 16;
 const L2_TEXT_BYTES: usize = 64;
-const L1_PREVIEW_MAX_ITEMS: usize = 5;
+const L1_PREVIEW_MAX_ITEMS: usize = format::constants::L1_PREVIEW_MAX_ITEMS;
 const ASSOCIATION_MAX_ITEMS: usize = 3;
 const ASSOCIATION_TEXT_BYTES: usize = 128;
 const SYLLABLE_BYTES: usize = 16;
@@ -334,7 +334,7 @@ pub(super) fn read_decision_body(r: &mut Reader<'_>) -> Result<DecisionClaim, Wi
 
 // MARK: - Shared write helpers
 
-fn encode_v2_l2(
+pub(super) fn encode_v2_l2(
     kind: u32,
     cap: usize,
     record: impl Fn(&mut Writer) -> Result<(), WireError>,
@@ -352,7 +352,7 @@ fn encode_v2_l2(
     writer.into_bytes()
 }
 
-fn write_stamp(w: &mut Writer, s: &L2RequestStamp) -> Result<(), WireError> {
+pub(super) fn write_stamp(w: &mut Writer, s: &L2RequestStamp) -> Result<(), WireError> {
     w.u32(s.schema_version)?;
     w.u64(s.request_id)?;
     w.u64(s.session_id)?;
@@ -455,7 +455,7 @@ fn write_association_list(w: &mut Writer, list: &[Association]) -> Result<(), Wi
 
 // MARK: - Shared read helpers
 
-fn read_stamp(r: &mut Reader<'_>) -> Result<L2RequestStamp, WireError> {
+pub(super) fn read_stamp(r: &mut Reader<'_>) -> Result<L2RequestStamp, WireError> {
     let schema_version = r.u32()?;
     let request_id = r.u64()?;
     let session_id = r.u64()?;
@@ -651,7 +651,14 @@ fn association_mode_wire_to(wire: u32) -> Result<AssociationMode, WireError> {
 impl L2RequestEnvelope {
     fn privacy_check(&self) -> Result<(), WireError> {
         match self.privacy {
-            PRIVACY_LOCAL | PRIVACY_CLOUD => Ok(()),
+            PRIVACY_LOCAL => Ok(()),
+            PRIVACY_CLOUD
+                if self.payload.l1_preview.len()
+                    <= format::constants::L1_CLOUD_PREVIEW_MAX_ITEMS =>
+            {
+                Ok(())
+            }
+            PRIVACY_CLOUD => Err(WireError::Capacity),
             _ => Err(WireError::Tag),
         }
     }
@@ -660,7 +667,14 @@ impl L2RequestEnvelope {
 impl L2DispatchEnvelope {
     fn privacy_check(&self) -> Result<(), WireError> {
         match self.privacy {
-            PRIVACY_LOCAL | PRIVACY_CLOUD => Ok(()),
+            PRIVACY_LOCAL => Ok(()),
+            PRIVACY_CLOUD
+                if self.payload.l1_preview.len()
+                    <= format::constants::L1_CLOUD_PREVIEW_MAX_ITEMS =>
+            {
+                Ok(())
+            }
+            PRIVACY_CLOUD => Err(WireError::Capacity),
             _ => Err(WireError::Tag),
         }
     }
@@ -732,6 +746,64 @@ mod tests {
             L2_SCHEMA
         );
         assert_eq!(decode_l2_request(&bytes).expect("round trip"), expected);
+    }
+
+    #[test]
+    fn cloud_preview_allows_exactly_five_request_and_dispatch_round_trips() {
+        let mut cloud = envelope();
+        cloud.privacy = PRIVACY_CLOUD;
+        cloud.payload.l1_preview = (0..5).map(preview_candidate).collect();
+        let bytes = encode_l2_request(&cloud).expect("cloud preview cap is five");
+        assert_eq!(
+            decode_l2_request(&bytes).expect("cloud request round trip"),
+            cloud
+        );
+
+        let dispatch = L2DispatchEnvelope {
+            privacy: cloud.privacy,
+            stamp: cloud.stamp,
+            payload: cloud.payload,
+        };
+        let bytes = encode_l2_dispatch(&dispatch).expect("cloud preview cap is five");
+        assert_eq!(
+            decode_l2_dispatch(&bytes).expect("cloud dispatch round trip"),
+            dispatch
+        );
+    }
+
+    #[test]
+    fn local_preview_allows_twelve_but_cloud_rejects_six() {
+        let mut local = envelope();
+        local.payload.l1_preview = (0..format::constants::L1_PREVIEW_MAX_ITEMS)
+            .map(preview_candidate)
+            .collect();
+        let bytes = encode_l2_request(&local).expect("local preview cap is twelve");
+        assert_eq!(decode_l2_request(&bytes).expect("local round trip"), local);
+
+        let mut cloud = local;
+        cloud.privacy = PRIVACY_CLOUD;
+        cloud
+            .payload
+            .l1_preview
+            .truncate(format::constants::L1_CLOUD_PREVIEW_MAX_ITEMS + 1);
+        assert_eq!(encode_l2_request(&cloud), Err(WireError::Capacity));
+        assert_eq!(
+            encode_l2_dispatch(&L2DispatchEnvelope {
+                privacy: PRIVACY_CLOUD,
+                stamp: cloud.stamp,
+                payload: cloud.payload,
+            }),
+            Err(WireError::Capacity)
+        );
+    }
+
+    fn preview_candidate(index: usize) -> BoundedLocalCandidate {
+        BoundedLocalCandidate {
+            text: "你".to_owned(),
+            normalized_syllables: vec!["ni".to_owned()],
+            key_span: format::ai_contract::ByteSpan { start: 0, end: 2 },
+            source_digest: [index as u8 + 1; 32],
+        }
     }
 
     fn plain_result(decision: Option<DecisionClaim>) -> L2Result {

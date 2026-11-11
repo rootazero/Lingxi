@@ -53,6 +53,7 @@ final class SettingsCategoryViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        model.reload()
         if category == .statistics { model.refreshStatistics() }
         if category == .dictionary { model.refreshDictionary() }
         refresh()
@@ -247,7 +248,7 @@ final class SettingsCategoryViewController: UIViewController {
         default: detail = descriptor.disposition.explanation
         }
         let button = actionButton("打开主 App 语音控制", id: "voice.open.\(descriptor.id)", action: #selector(openVoice))
-        button.isEnabled = onVoiceEntry != nil
+        button.isEnabled = onVoiceEntry != nil || voiceCoordinator != nil
         return row(title: descriptor.title, detail: detail, control: button)
     }
 
@@ -458,7 +459,10 @@ final class SettingsCategoryViewController: UIViewController {
     }
 
     @objc private func openVoice() {
-        onVoiceEntry?()
+        if let onVoiceEntry { onVoiceEntry(); return }
+        guard let voiceCoordinator else { return }
+        navigationController?.pushViewController(
+            VoiceSettingsViewController(coordinator: voiceCoordinator, settingsModel: model), animated: true)
     }
 
     private func value(for id: String) -> String? {

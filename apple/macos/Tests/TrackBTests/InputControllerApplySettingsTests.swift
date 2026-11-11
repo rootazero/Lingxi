@@ -128,6 +128,55 @@ final class InputControllerApplySettingsTests: XCTestCase {
         XCTAssertEqual(controller.config.jianpinEnabled, false)
     }
 
+    func testPreferencesJianpinOnlyApplyPreservesImportedSchemeUntilExplicitSelection() throws {
+        let previousActive = InputController.active
+        defer { InputController.active = previousActive }
+        for isActive in [false, true] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-portable-preferences")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = ConfigTestSupport.makeStore(in: directory)
+            var initial = try store.load()
+            initial.inputScheme = "future-scheme"
+            initial.jianpinEnabled = true
+            try store.save(initial)
+            let (controller, _) = makeController(store: store, backend: ApplySettingsBackend())
+            InputController.active = isActive ? controller : nil
+            let preferences = PreferencesWindowController(
+                configStore: store, presentation: .headless,
+                voiceSettingsStore: .init(fileURL: directory.appendingPathComponent("voice.json")))
+            defer { preferences.close() }
+            preferences.select(category: .chineseInput)
+            func descendants(_ view: NSView) -> [NSView] {
+                [view] + view.subviews.flatMap(descendants)
+            }
+            let views = descendants(try XCTUnwrap(preferences.window?.contentView))
+            let scheme = try XCTUnwrap(views.first {
+                $0.accessibilityIdentifier() == "Preferences.scheme"
+            } as? NSPopUpButton)
+            let jianpin = try XCTUnwrap(views.first {
+                $0.accessibilityIdentifier() == "Preferences.scheme.jianpin"
+            } as? NSButton)
+            let apply = try XCTUnwrap(views.first {
+                $0.accessibilityIdentifier() == "Preferences.scheme.apply"
+            } as? NSButton)
+            XCTAssertEqual(scheme.selectedItem?.representedObject as? String, "quanpin")
+            jianpin.performClick(nil)
+            apply.performClick(nil)
+            let unchanged = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: store.configurationFileURL)) as? [String: Any]
+            XCTAssertEqual(unchanged?["inputScheme"] as? String, "future-scheme")
+            XCTAssertFalse(try store.load().jianpinEnabled)
+
+            // Selecting the displayed fallback explicitly must still replace the raw value.
+            scheme.selectItem(at: 0)
+            NSApplication.shared.sendAction(try XCTUnwrap(scheme.action), to: scheme.target, from: scheme)
+            apply.performClick(nil)
+            let replaced = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: store.configurationFileURL)) as? [String: Any]
+            XCTAssertEqual(replaced?["inputScheme"] as? String, "quanpin")
+        }
+    }
+
     // MARK: - Failure gates
 
     func testBridgeSetterFailureKeepsGateClosedAndDoesNotPublishRuntimeMirror() throws {

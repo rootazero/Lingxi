@@ -4,6 +4,7 @@ use std::path::Path;
 
 use foldhash::HashMap;
 
+use crate::character::CharCounts;
 #[cfg(test)]
 use crate::error::Error;
 use crate::error::{Result, io_error, parse_error, read_to_string, write_bytes};
@@ -19,11 +20,26 @@ pub struct Counts {
     pub sentences: u64,
     pub tokens: u64,
     pub breaks: u64,
+    pub characters: CharCounts,
 }
 
 impl Counts {
-    /// 切词后计数。第一个词是句首后继；`Break` 断开二元但不算新句首。
+    /// Test convenience wrapper; production uses the explicit character option below.
+    #[cfg(test)]
     pub fn add_sentence(&mut self, lexicon: &Lexicon, sentence: &str, with_bigram: bool) {
+        self.add_sentence_with_options(lexicon, sentence, with_bigram, false);
+    }
+
+    pub fn add_sentence_with_options(
+        &mut self,
+        lexicon: &Lexicon,
+        sentence: &str,
+        with_bigram: bool,
+        with_characters: bool,
+    ) {
+        if with_bigram && with_characters {
+            self.characters.add_line_with_lexicon(sentence, lexicon);
+        }
         let mut prev: Option<u32> = None;
         let mut at_start = true;
         let mut any = false;
@@ -72,6 +88,7 @@ impl Counts {
         self.sentences += other.sentences;
         self.tokens += other.tokens;
         self.breaks += other.breaks;
+        self.characters = self.characters.merge(other.characters);
         self
     }
 }

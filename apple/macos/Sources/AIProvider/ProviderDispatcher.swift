@@ -8,11 +8,16 @@ import os
 public final class AIL2ProviderDispatcher {
     private static let log = OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch")
     public typealias Clock = @MainActor () -> UInt64
+    private enum Target {
+        case provider(any AIL2LanguageModelProvider)
+        case scorer(any AILocalContextScoring)
+    }
+
     private struct Entry {
         let token: UUID
         let owner: AIRequestStamp
         let request: AIL2Request
-        let provider: any AIL2LanguageModelProvider
+        let target: Target
         let task: Task<Void, Never>
         let timeout: Task<Void, Never>
     }
@@ -20,6 +25,7 @@ public final class AIL2ProviderDispatcher {
     private let handleEpoch: UInt64
     private let local: (any AIL2LanguageModelProvider)?
     private let cloud: (any AIL2LanguageModelProvider)?
+    private let localScorer: (any AILocalContextScoring)?
     private let clock: Clock
     private let deliver: @MainActor (AIL2ResultDelivery) -> Void
     private let failed: @MainActor (AIRequestStamp) -> Void
@@ -29,12 +35,14 @@ public final class AIL2ProviderDispatcher {
     private var cancelled: Set<AIRequestStamp> = []
 
     public init(handleEpoch: UInt64, local: (any AIL2LanguageModelProvider)? = nil,
-                cloud: (any AIL2LanguageModelProvider)? = nil, clock: @escaping Clock,
+                cloud: (any AIL2LanguageModelProvider)? = nil,
+                localScorer: (any AILocalContextScoring)? = nil, clock: @escaping Clock,
                 deliver: @escaping @MainActor (AIL2ResultDelivery) -> Void,
                 failed: @escaping @MainActor (AIRequestStamp) -> Void = { _ in }) {
         self.handleEpoch = handleEpoch
         self.local = local
         self.cloud = cloud
+        self.localScorer = localScorer
         self.clock = clock
         self.deliver = deliver
         self.failed = failed
@@ -103,21 +111,30 @@ public final class AIL2ProviderDispatcher {
                        superseded.count, s.generation)
             }
         }
-        guard let provider = request.privacy == .cloud ? cloud : local else { failed(owner); return }
+        let target: Target
+        if request.privacy == .local, let localScorer {
+            target = .scorer(localScorer)
+        } else if let provider = request.privacy == .cloud ? cloud : local {
+            target = .provider(provider)
+        } else { failed(owner); return }
         let token = UUID()
         let task = Task { [weak self] in
             do {
-                let raw = try await provider.run(request)
+                let delivery: AIL2ResultDelivery
+                switch target {
+                case let .scorer(scorer):
+                    delivery = try Self.localContextScoreDelivery(await scorer.score(request), owner: owner)
+                case let .provider(provider):
+                    delivery = try AIL2WireResultEncoder.delivery(await provider.run(request), owner: owner)
+                }
                 guard let self, let entry = self.entries[s.request_id], entry.token == token else { return }
                 guard !Task.isCancelled, !self.revoked,
-                      self.generation == s.generation, raw.stamp == s,
+                      self.generation == s.generation, delivery.stamp == s,
                       request.deadline_ms > self.clock() else {
                     self.cancelEntry(s.request_id)
                     self.failed(owner)
                     return
                 }
-                // Only this bounded encoder can construct a typed delivery.
-                let delivery = try AIL2WireResultEncoder.delivery(raw, owner: owner)
                 entry.timeout.cancel()
                 self.deliver(delivery)
                 // Keep the original provider registered during the synchronous host gate.
@@ -137,7 +154,7 @@ public final class AIL2ProviderDispatcher {
             self.failed(owner)
         }
         entries[s.request_id] = Entry(token: token, owner: owner, request: request,
-                                      provider: provider, task: task, timeout: timeout)
+                                      target: target, task: task, timeout: timeout)
     }
 
     public func cancel(_ owner: AIRequestStamp) {
@@ -156,6 +173,11 @@ public final class AIL2ProviderDispatcher {
         invalidate()
     }
 
+    private static func localContextScoreDelivery(_ scores: AILocalContextScores,
+                                                   owner: AIRequestStamp) throws -> AIL2ResultDelivery {
+        try AIL2ResultDelivery(localContextScores: scores, owner: owner)
+    }
+
     private func clockClamped(to deadline: UInt64) -> UInt64 { min(clock(), deadline) }
 
     private func cancelEntry(_ id: UInt64) {
@@ -164,6 +186,11 @@ public final class AIL2ProviderDispatcher {
         entry.task.cancel()
         entry.timeout.cancel()
         // Always address the original provider, not the current policy/router selection.
-        Task { await entry.provider.cancel(request_id: entry.request.request_id) }
+        Task {
+            switch entry.target {
+            case let .provider(provider): await provider.cancel(request_id: entry.request.request_id)
+            case let .scorer(scorer): await scorer.cancel(request_id: entry.request.request_id)
+            }
+        }
     }
 }

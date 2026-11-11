@@ -17,7 +17,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         inputState: KeyboardInputState = .init(), literalPolicy: KeyboardLiteralPolicySnapshot = .init(),
         textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false,
         wideDiagnostic: Bool = false, candidateItems: [IOSCandidatePresentation]? = nil,
-        candidateItemWidths: [Double]? = nil
+        candidateItemWidths: [Double]? = nil, spaceLabel: String = "拼"
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
         let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds)
@@ -51,17 +51,12 @@ public struct KeyboardLayout: Equatable, Sendable {
             items: candidateItems, itemTextWidths: candidateItemWidths)
         } else { revealed = strip }
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
-            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count) } },
-            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count) },
+            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel) } },
+            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel) },
             candidateStrip: revealed)
     }
 
     private static func systemActions(mode: KeyboardLayoutMode, bounds: KeyboardRect) -> [KeyboardKeyLayout] {
-        // Added language surface is project calibration (§7.5), not a native measured key.
-        if mode == .iPhonePortrait {
-            return [systemKey(.globe, x: bounds.x + 14, y: bounds.y + 274, width: 44, id: "system-globe"),
-                    systemKey(.switchToLatin, x: bounds.x + 72, y: bounds.y + 274, width: 56, id: "system-language")]
-        }
         if mode == .unsupported && bounds.width >= 108 && bounds.height >= 44 {
             return [systemKey(.globe, x: bounds.x + 4, y: bounds.maxY - 44, width: 44, id: "fallback-globe"),
                     systemKey(.hideKeyboard, x: bounds.maxX - 60, y: bounds.maxY - 44, width: 56, id: "fallback-hide")]

@@ -34,11 +34,12 @@
 #      构建期对照 SVG 验证后拷贝；图标键、文件名与资源三方由本脚本核对。
 #   不使用 dlsym 兜底：符号缺失就是失败。
 #
-# 不修改 Rust、不新增第三方依赖、不联网。
+# 不修改 Rust；模型资源只显式离线准备（ORT 为固定 SwiftPM 构建依赖）。
 #
 # 用法：
 #   Scripts/build-input-method.sh [--debug] [--dist DIR] [--install] [--no-sign] [--no-build]
 #                                 [--app-only] [--bin-dir DIR] [--allow-dirty] [--full-dictionaries DIR]
+#                                 [--local-context-model DIR]
 #
 # 环境变量：LINGXI_INSTALL_ROOT 覆盖安装根（默认 ~/Library/Input Methods；供测试隔离）。
 #
@@ -60,6 +61,8 @@ usage() {
                  header / archive / binary 全部真实匹配
   --full-dictionaries DIR
                  完整词库资源目录；必须含 base.lx、domain.lx、NOTICE-base.txt、NOTICE-domain.txt
+  --local-context-model DIR
+                 显式包含离线准备的固定本地模型与许可；无此选项仍可构建完整 L1
   --allow-dirty  仅允许 --app-only / --no-sign 调试构建使用 dirty 工作树；安装或 pkg 禁止
   -h, --help     显示本帮助
 
@@ -106,6 +109,8 @@ EXECUTABLE_NAME="LingxiHost"
 BUNDLE_NAME="Lingxi.app"
 CONNECTION_NAME="com.lingxi.inputmethod.TrackA_Connection"
 MANIFEST_PATH=""
+LOCAL_CONTEXT_MODEL_DIR=""
+LOCAL_CONTEXT_PREPARER="${SCRIPT_DIR}/prepare-local-context-model.py"
 # 默认使用完整词库（当 core/data/out 存在时），避免意外打包轻量词库
 if [[ -d "${REPO_ROOT}/core/data/out" && -f "${REPO_ROOT}/core/data/out/base.lx" && -f "${REPO_ROOT}/core/data/out/domain.lx" ]]; then
   FULL_DICT_DIR="${REPO_ROOT}/core/data/out"
@@ -130,6 +135,9 @@ while [[ $# -gt 0 ]]; do
     --bin-dir)  BIN_DIR_OVERRIDE="$2"; shift 2 ;;
     --manifest) MANIFEST_PATH="$2"; shift 2 ;;
     --full-dictionaries) FULL_DICT_DIR="$2"; shift 2 ;;
+    --local-context-model)
+      [[ $# -ge 2 && -n "$2" ]] || { printf 'error: --local-context-model requires DIR\n' >&2; exit 2; }
+      LOCAL_CONTEXT_MODEL_DIR="$2"; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
@@ -138,6 +146,12 @@ done
 
 fail() { echo "error: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
+
+# Explicit invalid resources fail before any build/bundle side effects; omission stays L1-only.
+if [[ -n "${LOCAL_CONTEXT_MODEL_DIR}" ]]; then
+  python3 -I "${LOCAL_CONTEXT_PREPARER}" --verify "${LOCAL_CONTEXT_MODEL_DIR}" \
+    || fail "固定本地模型资源或许可校验失败"
+fi
 
 # shellcheck source=release-gates.sh
 source "${SCRIPT_DIR}/release-gates.sh"
@@ -338,6 +352,14 @@ codesign --remove-signature "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev
   || fail "无法移除临时 linker signature"
 cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
 cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
+if [[ -n "${LOCAL_CONTEXT_MODEL_DIR}" ]]; then
+  python3 -I "${LOCAL_CONTEXT_PREPARER}" --copy "${LOCAL_CONTEXT_MODEL_DIR}" \
+    "${APP_DIR}/Contents/Resources/LocalContextModel" || fail "本地模型 bundle 拷贝/校验失败"
+else
+  # ORT is statically linked even in an L1-only package; its pinned notices are mandatory.
+  python3 -I "${LOCAL_CONTEXT_PREPARER}" --copy-runtime-notices \
+    "${APP_DIR}/Contents/Resources/LocalContextModel" || fail "ORT 许可拷贝/校验失败"
+fi
 if [[ -n "${FULL_DICT_DIR}" ]]; then
   for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
     cp "${FULL_DICT_DIR}/${resource}" "${APP_DIR}/Contents/Resources/${resource}"

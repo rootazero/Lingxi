@@ -1108,6 +1108,82 @@ struct SettingsTests {
         #expect(model.diagnostic.contains("无需重复写入"))
     }
 
+    @Test func nativePhoneMenuNavigatesToEveryFunctionalCategory() throws {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let root = SettingsNavigationFactory.makeRoot(model: model, idiom: .phone)
+        let navigation = try #require(root as? UINavigationController)
+        let categories = try #require(navigation.viewControllers.first as? UITableViewController)
+        categories.loadViewIfNeeded()
+        #expect(navigation.navigationBar.prefersLargeTitles)
+        #expect(categories.tableView.numberOfRows(inSection: 0) == 10)
+        for (index, category) in SettingsCategory.allCases.enumerated() {
+            navigation.popToRootViewController(animated: false)
+            let position = IndexPath(row: index, section: 0)
+            let cell = try #require(categories.tableView.dataSource?.tableView(categories.tableView, cellForRowAt: position))
+            #expect(cell.accessibilityLabel == category.title)
+            #expect(cell.accessoryType == .disclosureIndicator)
+            categories.tableView.delegate?.tableView?(categories.tableView, didSelectRowAt: position)
+            let page = try #require(navigation.topViewController as? SettingsCategoryViewController)
+            page.loadViewIfNeeded()
+            #expect(page.category == category)
+            #expect(page.itemIDs == category.itemIDs)
+        }
+    }
+
+    @Test func nativePadMenuKeepsFunctionalDetailAndSharedModel() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let model = SettingsModel(store: store)
+        let root = SettingsNavigationFactory.makeRoot(model: model, idiom: .pad)
+        let split = try #require(root as? UISplitViewController)
+        let primary = try #require(split.viewController(for: .primary) as? UINavigationController)
+        let categories = try #require(primary.topViewController as? UITableViewController)
+        categories.loadViewIfNeeded()
+        categories.tableView.delegate?.tableView?(categories.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        let secondary = try #require(split.viewController(for: .secondary) as? UINavigationController)
+        let page = try #require(secondary.topViewController as? SettingsCategoryViewController)
+        page.loadViewIfNeeded()
+        let toggle = try #require(allSubviews(of: page.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "showPinyinInCandidates" })
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        #expect(model.configuration.showPinyinInCandidates)
+        #expect(try store.load().showPinyinInCandidates)
+        _ = try store.mutate { $0.withInputPreferences(showPinyin: false) }
+        page.viewWillAppear(false)
+        let reloaded = try #require(allSubviews(of: page.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "showPinyinInCandidates" })
+        #expect(!reloaded.isOn)
+    }
+
+    @Test func nativeMenuRetainsMainAppVoiceEntryWithoutRequestingPermissions() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let coordinator = MainAppVoiceCoordinator(store: store)
+        defer { coordinator.close() }
+        let model = SettingsModel(store: store, runtimeOwner: coordinator)
+        let root = SettingsNavigationFactory.makeRoot(model: model, idiom: .phone, voiceCoordinator: coordinator)
+        let navigation = try #require(root as? UINavigationController)
+        let categories = try #require(navigation.topViewController as? UITableViewController)
+        categories.loadViewIfNeeded()
+        categories.tableView.delegate?.tableView?(categories.tableView, didSelectRowAt: IndexPath(row: 5, section: 0))
+        let page = try #require(navigation.topViewController as? SettingsCategoryViewController)
+        page.loadViewIfNeeded()
+        let button = try #require(allSubviews(of: page.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier?.hasPrefix("voice.open.") == true })
+        #expect(button.isEnabled)
+        button.sendActions(for: .touchUpInside)
+        #expect(navigation.topViewController is VoiceSettingsViewController)
+        #expect(!model.configuration.voiceSettings.enabled)
+    }
+
     private func allSubviews(of view: UIView) -> [UIView] {
         view.subviews + view.subviews.flatMap(allSubviews)
     }

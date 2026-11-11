@@ -23,6 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+ai.workspace = true
+format.workspace = true
 dict.workspace = true
 engine = { workspace = true, features = ["testkit"] }
 learning = { workspace = true, features = ["testkit"] }

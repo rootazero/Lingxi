@@ -397,7 +397,13 @@ final class CloudL2HostHarness {
 
     /// 经真实 `InputController.handle` 键入（L1 → notifyTrackB → Rust keyInput）。
     func type(_ keys: String) {
-        let codes: [Character: UInt16] = ["n": 45, "i": 34, "h": 4, "a": 0, "o": 31, " ": 49, "\u{1b}": 53, "\u{f72d}": 121]
+        let codes: [Character: UInt16] = [
+            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6,
+            "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
+            "r": 15, "y": 16, "t": 17, "u": 32, "i": 34, "o": 31, "p": 35,
+            "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+            " ": 49, "\u{1b}": 53, "\u{f72d}": 121
+        ]
         for character in keys {
             clock.now += 1
             let text = String(character)
@@ -416,10 +422,12 @@ final class CloudL2HostHarness {
     }
 
     /// 让出 MainActor 直到条件成立（上限约 3s）；只等待桩/派发的异步落地，不依赖真实网络。
-    func settle(timeout: Int = 300, until condition: () -> Bool) async {
+    @discardableResult
+    func settle(timeout: Int = 300, until condition: () -> Bool) async -> Bool {
         for _ in 0..<timeout where !condition() {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
+        return condition()
     }
 
     /// 给已派发的 Task 一段固定时间（用于断言“没有发生”）。

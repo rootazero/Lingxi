@@ -2,13 +2,15 @@
 //!
 //! 节点是按键偏移 0..=n，节点 j 只由 `keys[..j]` 与首词上下文决定，所以追加键只算新节点、
 //! 退格只弹末节点；上下文变化（部分上屏、`reset`）整体重放。每个节点有两束：可延伸路径
-//! `paths`（末词合并后 ≤ width）与末尾半音节路径 `tail`（只在该节点是末节点时参与输出）。
+//! `paths`（每状态保留最佳路径，并按内部上限保留可观察输出不同的历史，最终 ≤ width）与末尾半音节路径 `tail`（只在该节点是末节点时参与输出）。
 //! 占位弧只在「落在 j 的可延伸弧为空」时加，从 j-1 的 `paths` 出发；因此每个节点的 `paths`
 //! 非空（归纳自虚根），路径总能走通。
 pub mod arcs;
 pub mod beam;
+mod history;
 
 use crate::config::EngineConfig;
+use crate::constants::STATE_PATHS_PER_WORD;
 use crate::scorer::{Context, Scorer};
 use arcs::{Arc, arcs_into, placeholder};
 use beam::{Node, PartialPath};
@@ -95,8 +97,16 @@ impl Lattice {
                 });
             }
         }
-        self.nodes
-            .push(Node::from_candidates(candidates, config.beam_width));
+        let lexicon = scorer.lexicon();
+        let node = Node::from_candidates(
+            candidates,
+            config.beam_width,
+            STATE_PATHS_PER_WORD,
+            &self.nodes,
+            &lexicon,
+            keys,
+        );
+        self.nodes.push(node);
     }
 
     pub fn pop_key(&mut self) {

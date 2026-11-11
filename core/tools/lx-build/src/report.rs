@@ -1,6 +1,7 @@
 //! 报告渲染：`import-rime` 的导入报告，`pack` 的打包报告与 NOTICE。纯字符串拼接，不引模板库。
 use format::{Meta, Source};
 
+use crate::character::CharacterStats;
 use crate::lexicon::LexiconStats;
 use crate::lm_build::LmStats;
 use crate::primary::TieStats;
@@ -253,6 +254,7 @@ pub struct PackReport {
     pub score: ScoreStats,
     pub lm: LmStats,
     pub params: Vec<(String, String)>,
+    pub character: Option<CharacterStats>,
     pub sources: Vec<Source>,
     /// 探针词 → 前几条后继 (文本, logp)。
     pub probes: Vec<(String, Vec<(String, f32)>)>,
@@ -298,7 +300,7 @@ pub fn render_pack_report(r: &PackReport) -> String {
     ));
     out.push_str("\n## language model\n\n");
     out.push_str(&format!(
-        "- text pairs read: {}\n- unknown text pairs: {}\n- pairs after prior split: {}\n- pruned below min count: {}\n- pruned by per-row cap: {}\n- kept pairs: {}\n- rows with successors: {}\n- start pairs: {}\n- replica ratio (split / text): {:.3}\n",
+        "- text pairs read: {}\n- unknown text pairs: {}\n- pairs after prior split: {}\n- pruned below min count: {}\n- pruned by per-row cap: {}\n- kept pairs: {}\n- rows with successors: {}\n- start pairs: {}\n- replica ratio (split / text): {:.3}\n\n### stage units\n\n- start input text pairs: {}\n- start unknown text pairs: {}\n- start reading pairs pruned below min count: {}\n- start reading pairs pruned by cap: {}\n- start reading pairs kept: {}\n- ordinary input text pairs: {}\n- ordinary unknown text pairs: {}\n- ordinary reading pairs pruned below min count: {}\n- ordinary reading pairs pruned by cap: {}\n- ordinary reading pairs kept: {}\n",
         r.lm.text_pairs,
         r.lm.unknown_text,
         r.lm.split_pairs,
@@ -307,8 +309,33 @@ pub fn render_pack_report(r: &PackReport) -> String {
         r.lm.kept_pairs,
         r.lm.rows_with_successors,
         r.lm.start_pairs,
-        r.lm.split_pairs as f64 / r.lm.text_pairs.max(1) as f64
+        r.lm.split_pairs as f64 / r.lm.text_pairs.max(1) as f64,
+        r.lm.start.input_text_pairs,
+        r.lm.start.unknown_text_pairs,
+        r.lm.start.pruned_reading_pairs_min,
+        r.lm.start.pruned_reading_pairs_cap,
+        r.lm.start.kept_reading_pairs,
+        r.lm.ordinary.input_text_pairs,
+        r.lm.ordinary.unknown_text_pairs,
+        r.lm.ordinary.pruned_reading_pairs_min,
+        r.lm.ordinary.pruned_reading_pairs_cap,
+        r.lm.ordinary.kept_reading_pairs
     ));
+    if let Some(character) = &r.character {
+        out.push_str(&format!(
+            "\n### character backoff\n\n- start rows: {}\n- start kept: {}\n- pair rows: {}\n- pair kept: {}\n- pairs below min count: {}\n- pairs at the -4 floor (not stored): {}\n- triple rows: {}\n- triple kept: {}\n- triples below min count: {}\n- triples at the -4 floor (not stored): {}\n",
+            character.start_rows,
+            character.start_kept,
+            character.pair_rows,
+            character.pair_kept,
+            character.pair_pruned_min,
+            character.pair_pruned_floor,
+            character.triple_rows,
+            character.triple_kept,
+            character.triple_pruned_min,
+            character.triple_pruned_floor,
+        ));
+    }
     out.push_str("\n## params\n\n");
     for (k, v) in &r.params {
         out.push_str(&format!("- {k} = {v}\n"));

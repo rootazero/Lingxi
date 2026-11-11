@@ -72,7 +72,6 @@ enum KeyboardGeometry {
             Row(keys: text("asdfghjkl"), y: 109, height: 45, left: 28, right: 28, gap: 6),
             Row(keys: [key(.shift, 50.0 / (112.0 / 3))] + text("zxcvbnm") + [key(.delete, 151.0 / 112)],
                 y: 165, height: 45, left: edge, right: edge, gap: 6, outerGap: 44.0 / 3),
-            // Unsupported emoji panel removed; space absorbs that surface rather than a dead slot.
             Row(keys: [key(.numbers, 48), key(.space, 264.667), key(.returnAction(action), 102.333)],
                 y: 221, height: 45, left: edge, right: edge, gap: 6)
         ]
@@ -175,11 +174,12 @@ enum KeyboardGeometry {
 
     static func decorate(_ key: KeyboardKeyLayout, state: KeyboardInputState,
                          frame: IOSFrame, textEnabled: Bool, mode: KeyboardLayoutMode,
-                         candidateCount: Int? = nil) -> KeyboardKeyLayout {
+                         candidateCount: Int? = nil, spaceLabel: String = "拼") -> KeyboardKeyLayout {
         let label: String
         let available: Bool
         switch key.action {
         case .switchToLatin: label = state.language == .chinese ? "abc" : "拼音"; available = true
+        case .space: label = spaceLabel; available = true
         case .alphabet: label = state.language == .chinese ? "拼音" : "ABC"; available = true
         case .shift:
             label = state.letterCase == .caps ? "大写锁定" : (state.letterCase == .upper || state.shiftHeld ? "单次大写" : "大写")
@@ -199,8 +199,9 @@ enum KeyboardGeometry {
 
     private static func symbol(_ action: KeyboardKeyAction, state: KeyboardInputState) -> String? {
         switch action {
-        case .returnAction(.return): "arrow.turn.down.left"
+        case .returnAction(.return): "return"
         case .returnAction(.search): "magnifyingglass"
+        case .returnAction(.go): "arrow.right"
         case .shift: state.letterCase == .caps ? "capslock.fill" :
             (state.letterCase == .upper || state.shiftHeld ? "shift.fill" : "shift")
         case .delete: "delete.left"
@@ -273,6 +274,7 @@ enum KeyboardGeometry {
         case .hideKeyboard: label = "隐藏键盘"; enabled = true
         case .returnAction(.return): label = "换行"; enabled = true
         case .returnAction(.search(let allowed)): label = "搜索"; enabled = allowed
+        case .returnAction(.go(let allowed)): label = "前往"; enabled = allowed
         case .returnAction(.unsupported): label = "不可用"; enabled = false
         }
         return KeyboardKeyLayout(

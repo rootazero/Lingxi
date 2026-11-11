@@ -41,6 +41,15 @@ pub(crate) const L2_CLOUD_DEBOUNCE_MS: u64 = 150;
 pub(crate) const L2_CLOUD_REQUEST_DEADLINE_MS: u64 = 7700;
 /// L2 local follow-up wake for short inputs that pause after the first request.
 pub const L2_FOLLOW_UP_WAKE_MS: u64 = 500;
+/// Maximum number of candidates in a local-context scoring preview.
+pub const LOCAL_CONTEXT_PREVIEW_ITEMS: usize = 12;
+/// Local-context scoring only accepts one-to-four Unicode scalar candidate texts.
+pub const LOCAL_CONTEXT_MIN_TEXT_SCALARS: usize = 1;
+pub const LOCAL_CONTEXT_MAX_TEXT_SCALARS: usize = 4;
+/// Required score lead over every same-length rival.
+pub const LOCAL_CONTEXT_MIN_MARGIN: f64 = 2.0;
+/// Maximum context window, measured in Unicode scalar values by the caller.
+pub const LOCAL_CONTEXT_MAX_CONTEXT_SCALARS: usize = 64;
 /// Inputs longer than this are timing-eligible immediately and do not arm the follow-up wake.
 #[allow(dead_code)]
 pub const L2_SHORT_SYLLABLE_LIMIT: usize = 3;

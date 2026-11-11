@@ -182,6 +182,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var sidebarSelection = PreferencesSidebarSelection()
     /// 输入方案 / 简拼控件（Task 8）；八套方案全部可选（含自然码与其余双拼）。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var pendingInputScheme: String?
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
     private let englishCandidatesCheckbox = NSButton(checkboxWithTitle: "英文候选", target: nil, action: nil)
     private let emojiCandidatesCheckbox = NSButton(checkboxWithTitle: "Emoji 候选", target: nil, action: nil)
@@ -827,6 +828,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         englishPunctuationPopup.action = #selector(inputModeSettingsChanged(_:))
         englishPunctuationPopup.setAccessibilityIdentifier("Preferences.englishPunctuationMode")
 
+        schemePopup.target = self
+        schemePopup.action = #selector(inputSchemeSelected(_:))
         schemePopup.setAccessibilityIdentifier("Preferences.scheme")
         jianpinCheckbox.setAccessibilityIdentifier("Preferences.scheme.jianpin")
         applyInputSettingsButton.setAccessibilityIdentifier("Preferences.scheme.apply")
@@ -1576,6 +1579,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         // 全部项都可选；未知历史值回落到全拼显示。
         let index = items.firstIndex { $0.isSelectable && $0.id == fieldValues.inputScheme.id } ?? 0
         schemePopup.selectItem(at: index)
+        pendingInputScheme = nil
         jianpinCheckbox.state = fieldValues.jianpinEnabled ? .on : .off
         englishCandidatesCheckbox.state = fieldValues.englishCandidatesEnabled ? .on : .off
         emojiCandidatesCheckbox.state = fieldValues.emojiCandidatesEnabled ? .on : .off
@@ -1683,11 +1687,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ?? SchemeCatalogItem.quanpin.id
     }
 
+    @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
+        pendingInputScheme = selectedInputScheme()
+    }
+
     /// 唯一的应用入口：有活动控制器时交由其 `applySettings`（落盘 + FFI + gate）；
     /// 无活动控制器时只落盘这两个非敏感字段（经 `InputController` 的静态 helper，与写路径同一
     /// 方案校验），下次宿主激活生效，不触碰 FFI。
     @objc private func applyInputSettings(_ sender: NSButton) {
-        let scheme = selectedInputScheme()
+        let scheme = pendingInputScheme
         let jianpin = jianpinCheckbox.state == .on
 
         guard let controller = InputController.active else {

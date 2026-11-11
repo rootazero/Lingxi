@@ -39,6 +39,11 @@ final class AIL2WireCodecTests: XCTestCase {
         return le32(UInt32(utf8.count)) + utf8 + Array(repeating: 0, count: pad)
     }
 
+    private static func previewCandidate(digestByte: UInt8) -> Data {
+        Data(writeString("你") + le32(1) + writeString("ni") + [0, 0, 0] + le64(0) + le64(2)
+             + Array(repeating: digestByte, count: 32))
+    }
+
     /// 手写一个最小 L2 envelope body：request_id=1, generation=1, deadline=1000,
     /// privacy=local, stamp=合法 20 字段（用全零 digest 与最小合法字符串）,
     /// provider request=无 context + 空 l1_preview。
@@ -141,14 +146,12 @@ final class AIL2WireCodecTests: XCTestCase {
         }
         // 8. l1_preview list
         bytes.append(contentsOf: le32(UInt32(l1Preview.count)))
-        if l1Preview.count > 0 {
-            // list padding: count=N → (4 - N%4) % 4 字节 0
-            let pad = (4 - l1Preview.count % 4) % 4
-            bytes.append(contentsOf: Array(repeating: 0, count: pad))
-        }
         for item in l1Preview {
             bytes.append(contentsOf: item)
         }
+        // list padding: count=N → (4 - N%4) % 4 字节 0
+        let pad = (4 - l1Preview.count % 4) % 4
+        bytes.append(contentsOf: Array(repeating: 0, count: pad))
         return Data(bytes)
     }
 
@@ -192,6 +195,24 @@ final class AIL2WireCodecTests: XCTestCase {
         let payload = Self.buildMinimalL2Envelope(privacy: .cloud)
         let req = try AIL2WireCodec.decodeL2Request(payload)
         XCTAssertEqual(req.privacy, .cloud)
+    }
+
+    func testLocalPreviewAcceptsTwelveAndCloudRejectsSix() throws {
+        let twelve = (0..<12).map { Self.previewCandidate(digestByte: UInt8($0 + 1)) }
+        XCTAssertNoThrow(try AIL2WireCodec.decodeL2Request(
+            Self.buildMinimalL2Envelope(privacy: .local, l1Preview: twelve)))
+        let cloud = Self.buildMinimalL2Envelope(privacy: .cloud, l1Preview: Array(twelve.prefix(6)))
+        XCTAssertThrowsError(try AIL2WireCodec.decodeL2Request(cloud)) { error in
+            XCTAssertEqual(error as? AIL2WireError, .capacity)
+        }
+        // Dispatch omits the request id, generation and deadline (24 bytes).
+        let cloudDispatch = cloud.prefix(8) + cloud.dropFirst(32)
+        XCTAssertThrowsError(try AIL2WireCodec.decodeL2Dispatch(cloudDispatch)) { error in
+            XCTAssertEqual(error as? AIL2WireError, .capacity)
+        }
+        let local = Self.buildMinimalL2Envelope(privacy: .local, l1Preview: twelve)
+        let localDispatch = local.prefix(8) + local.dropFirst(32)
+        XCTAssertEqual(try AIL2WireCodec.decodeL2Dispatch(localDispatch).payload.l1_preview.count, 12)
     }
 
     // MARK: - Reject paths

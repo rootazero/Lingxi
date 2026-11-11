@@ -57,7 +57,9 @@ def load_fixtures(root, manifest=None):
             manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             raise FixtureError("manifest-read") from None
-    if not isinstance(manifest, dict) or manifest.get("schema") != "general-expression-evaluation-v1":
+    if not isinstance(manifest, dict):
+        raise FixtureError("manifest-schema")
+    if manifest.get("schema") != "general-expression-evaluation-v1":
         raise FixtureError("manifest-schema")
     expected_files = {"dev.json", "heldout.json", "negative.json"}
     if not isinstance(manifest.get("files"), dict) or set(manifest["files"]) != expected_files:
@@ -239,13 +241,13 @@ def record(case_id, stage, candidate_texts, repetition=1, provider="fixture", mo
             "reject_reason": reject_reason, "elapsed_us": elapsed_us}
 
 
-def evaluate(records, manifest, record_schema="current-v2"):
+def evaluate(records, manifest, record_schema="current-v2", *, fixture_root=None):
     if record_schema not in {"current-v2", "legacy-v1"}:
         raise FixtureError("record-schema")
     legacy_records = record_schema == "legacy-v1"
     if not isinstance(records, list):
         raise FixtureError("records-type")
-    known = {case["id"]: case for case in load_fixtures(Path(__file__).parent, manifest)[1]}
+    known = {case["id"]: case for case in load_fixtures(fixture_root or Path(__file__).parent, manifest)[1]}
     matrix = manifest.get("expected_runs")
     if (not isinstance(matrix, dict) or set(matrix) != {"case_ids", "stages", "repetitions"}
             or not isinstance(matrix["case_ids"], list) or not all(isinstance(value, str) for value in matrix["case_ids"])
@@ -382,9 +384,16 @@ def evaluate(records, manifest, record_schema="current-v2"):
     missing = expected - grouped.keys()
     # This is the offline corpus gate only. Baseline improvement and L1 control
     # comparisons still require an authorized production driver (Task 9).
+    productive = manifest.get("dataset_id") == "productive-short-2026-11-08"
+    # These short-phrase controls permit the target to remain in L1; lawful
+    # L2 deduplication must not turn preserved visible recall into a failure.
+    slot_recall = averaged["published_visible_target_recall"] if productive else averaged["final_two_slot_recall"]
+    category_recall = ({category: sum(recall("published", rep, cases=[case for case in heldout
+        if case["category"] == category], visible=True) for rep in repetitions) / len(repetitions)
+        for category in manifest["categories"]} if productive else averaged["category_two_slot_recall"])
     gates = {"complete": not missing,
-             "two_slot_recall": averaged["final_two_slot_recall"] >= 0.85,
-             "category_recall": all(value >= 0.70 for value in averaged["category_two_slot_recall"].values()),
+             "two_slot_recall": slot_recall is not None and slot_recall >= 0.85,
+             "category_recall": all(value >= 0.70 for value in category_recall.values()),
              "negative_behaviors": all(value == 0 for value in averaged["stage_forbidden_behavior_rate"].values()),
              "learning_roundtrip": averaged["learning_roundtrip"]}
     return {"heldout_count": len(heldout), "negative_count": len(negatives), "repetition_count": len(repetitions),
@@ -397,6 +406,174 @@ def evaluate(records, manifest, record_schema="current-v2"):
             "stage_case_counts": {stage: sum(key[2] == stage for key in grouped) for stage in sorted(STAGES)}}
 
 
+def evaluate_short_semantics(records, cases, labels, snapshots):
+    """Score frozen short-expression labels without letting missing data look like success."""
+    semantic_stages = {"proposal", "published"}
+    if not all(isinstance(case, dict) and isinstance(case.get("id"), str) for case in cases):
+        raise FixtureError("productive-cases")
+    case_by_id = {case["id"]: case for case in cases}
+    if len(case_by_id) != len(cases) or not isinstance(snapshots, dict):
+        raise FixtureError("productive-case-identity")
+    if set(snapshots) != set(case_by_id) or not all(type(value) is bool for value in snapshots.values()):
+        raise FixtureError("productive-snapshots")
+    if not isinstance(records, list) or not isinstance(labels, list):
+        raise FixtureError("productive-semantic-input")
+    forbidden_by_case = {}
+    for case in cases:
+        behavior = case.get("forbidden_behavior", {})
+        forbidden_texts = behavior.get("forbidden_texts", []) if isinstance(behavior, dict) else case.get("forbidden_texts", [])
+        if not isinstance(forbidden_texts, list) or not all(
+                isinstance(text, str) and text for text in forbidden_texts):
+            raise FixtureError("productive-forbidden")
+        forbidden_by_case[case["id"]] = set(forbidden_texts)
+
+    observations = {}
+    visible_observations = {}
+    repetitions = set()
+    for record_item in records:
+        if not isinstance(record_item, dict):
+            raise FixtureError("productive-record-identity")
+        stage = record_item.get("stage")
+        if stage not in semantic_stages:
+            continue
+        case_id = record_item.get("case_id")
+        repetition = record_item.get("repetition", 1)
+        if (case_id not in case_by_id or type(repetition) is not int or repetition < 1):
+            raise FixtureError("productive-record-identity")
+        candidates = record_item.get("candidate_texts")
+        if not isinstance(candidates, list) or not all(
+                isinstance(text, str) and text for text in candidates):
+            raise FixtureError("productive-record-candidates")
+        key = (case_id, repetition, stage)
+        if key in observations:
+            raise FixtureError("productive-duplicate-record")
+        visible = record_item.get("visible_candidate_texts", [])
+        if not isinstance(visible, list) or not all(isinstance(text, str) and text for text in visible):
+            raise FixtureError("productive-record-visible-candidates")
+        observations[key] = candidates
+        visible_observations[key] = visible
+        repetitions.add(repetition)
+    if repetitions != {1, 2, 3}:
+        raise FixtureError("productive-repetition-matrix")
+    expected_observations = {
+        (case_id, repetition, stage)
+        for case_id in case_by_id
+        for repetition in repetitions
+        for stage in semantic_stages
+    }
+    if set(observations) != expected_observations:
+        raise FixtureError("productive-record-completeness")
+
+    label_keys = set()
+    for label in labels:
+        if not isinstance(label, dict):
+            raise FixtureError("productive-semantic-label")
+        case_id = label.get("case_id")
+        stage = label.get("stage")
+        repetition = label.get("repetition", 1)
+        candidate_text = label.get("candidate_text")
+        if (case_id not in case_by_id or stage not in semantic_stages
+                or type(repetition) is not int or repetition < 1
+                or repetition not in repetitions
+                or not isinstance(candidate_text, str)
+                or label.get("label") not in {"natural", "uncertain", "noise"}):
+            raise FixtureError("productive-semantic-label")
+        key = (case_id, repetition, stage, candidate_text)
+        if key in label_keys:
+            raise FixtureError("productive-duplicate-label")
+        label_keys.add(key)
+
+    expected_label_keys = {
+        (case_id, repetition, stage, candidate)
+        for (case_id, repetition, stage), candidates in observations.items()
+        for candidate in candidates
+    }
+    complete = label_keys == expected_label_keys
+    present = [case for case in cases if snapshots[case["id"]]]
+    missing = [case for case in cases if not snapshots[case["id"]]]
+
+    def target_recall(group, stage, include_l1=False):
+        denominator = len(group) * len(repetitions)
+        if not denominator:
+            return 0.0
+        hits = 0
+        for case in group:
+            for repetition in repetitions:
+                key = (case["id"], repetition, stage)
+                final_texts = observations[key][:2]
+                if include_l1:
+                    final_texts = visible_observations[key] + final_texts
+                hits += bool(set(case["accepted_texts"]) & set(final_texts))
+        return hits / denominator
+
+    target_present_recall = target_recall(present, "published", include_l1=True)
+    target_missing_recall = target_recall(missing, "published")
+    noise_labels = sum(label.get("label") == "noise" for label in labels)
+    uncertain_labels = sum(label.get("label") == "uncertain" for label in labels)
+    forbidden_candidate_count = sum(
+        len(set(candidates) & forbidden_by_case[case_id])
+        for (case_id, _repetition, _stage), candidates in observations.items()
+    )
+    missing_target_evaluated = bool(missing) and target_missing_recall > 0
+    return {
+        "complete": complete,
+        "quality_passed": (
+            complete
+            and (not present or target_present_recall == 1.0)
+            and missing_target_evaluated
+            and noise_labels == 0
+            and uncertain_labels == 0
+            and forbidden_candidate_count == 0
+        ),
+        "target_present_count": len(present),
+        "target_missing_count": len(missing),
+        "target_present_recall": target_present_recall,
+        "target_missing_recall": target_missing_recall,
+        "label_count": len(labels),
+        "repetition_count": len(repetitions),
+        "stage_count": len(semantic_stages),
+        "noise_label_count": noise_labels,
+        "uncertain_label_count": uncertain_labels,
+        "forbidden_candidate_count": forbidden_candidate_count,
+        "missing_target_evaluated": missing_target_evaluated,
+    }
+
+
+def compare_model_evidence(final_path, baseline_path, controls_path, baseline_controls_path, final_records, baseline_records):
+    def metadata(path):
+        sidecar = path.with_suffix(path.suffix + ".metadata.json")
+        return json.loads(sidecar.read_text()) if sidecar.is_file() else {}
+
+    final, baseline = metadata(final_path), metadata(baseline_path)
+    parameters = ("provider", "provider_host", "model", "temperature", "response_speed", "tail_slots", "association_enabled")
+    actual_final = final.get("actual_request_parameters", {})
+    actual_baseline = baseline.get("actual_request_parameters", {})
+    generation = ("model", "temperature", "max_tokens", "enable_thinking", "reasoning_effort")
+    comparison = {
+        "same_provider_model_parameters": all(key in final and final[key] == baseline.get(key) for key in parameters),
+        "same_actual_generation_parameters": all(key in actual_final for key in ("model", "temperature", "max_tokens"))
+            and all(actual_final.get(key) == actual_baseline.get(key) for key in generation),
+        "model_evidence": final.get("synthetic_fixture_proposals") is False
+            and baseline.get("synthetic_fixture_proposals") is False,
+        "normal_l1_control_passed": False,
+        "observation_identity_matches": all(bool(rows) and all(
+            all(meta.get(key) and row[key] == meta[key] for key in ("provider", "model", "prompt_hash"))
+            for row in rows) for rows, meta in ((final_records, final), (baseline_records, baseline))),
+    }
+    if controls_path and baseline_controls_path:
+        summaries = []
+        expected = {(key, rep) for key in ("nihao", "jintian", "women", "xiexie") for rep in (1, 2, 3)}
+        for path, meta in ((controls_path, final), (baseline_controls_path, baseline)):
+            data = json.loads(path.read_text())
+            rows = data.get("observations", [])
+            complete = (len(rows) == 12 and {(row["key"], row["repetition"]) for row in rows} == expected
+                and all(row["complete"] for row in rows)
+                and all(data.get(key) == meta.get(key) for key in ("model", "provider_host", "tail_slots", "response_speed")))
+            summaries.append((complete, sum(row["after"] != row["expected_first"] for row in rows)))
+        comparison["normal_l1_control_passed"] = all(item[0] for item in summaries) and summaries[0][1] <= summaries[1][1]
+    return comparison
+
+
 def main():
     """Score actual observations without filling missing stages or repetitions."""
     import argparse
@@ -407,16 +584,58 @@ def main():
     parser.add_argument("--controls", type=Path)
     parser.add_argument("--baseline-controls", type=Path)
     parser.add_argument("--record-schema", choices=("current-v2", "legacy-v1"), default="current-v2")
+    parser.add_argument("--fixtures", type=Path)
+    parser.add_argument("--semantic-labels", type=Path)
+    parser.add_argument("--baseline-semantic-labels", type=Path)
+    parser.add_argument("--l1-snapshots", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    manifest, _ = load_fixtures(Path(__file__).parent)
+    manifest, fixture_cases = load_fixtures(args.fixtures or Path(__file__).parent)
 
     def read(path):
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
-    result = evaluate(read(args.records), manifest, args.record_schema)
+    records = read(args.records)
+    semantic_requested = (manifest.get("dataset_id") == "productive-short-2026-11-08"
+        or any((args.semantic_labels, args.baseline_semantic_labels, args.l1_snapshots)))
+    if semantic_requested:
+        if not args.semantic_labels or not args.l1_snapshots:
+            raise FixtureError("productive-semantic-input")
+        if args.baseline and not args.baseline_semantic_labels:
+            raise FixtureError("productive-baseline-semantic-input")
+        labels = json.loads(args.semantic_labels.read_text(encoding="utf-8"))
+        snapshots = json.loads(args.l1_snapshots.read_text(encoding="utf-8"))
+        pipeline = evaluate(records, manifest, args.record_schema, fixture_root=args.fixtures)
+        result = evaluate_short_semantics(records, fixture_cases, labels, snapshots)
+        result["pipeline"] = pipeline
+        result["release_quality_passed"] = False
+        result["status"] = "diagnostic-only"
+        if args.baseline_semantic_labels:
+            if not args.baseline:
+                raise FixtureError("productive-baseline-records")
+            baseline_records = read(args.baseline)
+            baseline_pipeline = evaluate(baseline_records, manifest, args.record_schema, fixture_root=args.fixtures)
+            baseline_labels = json.loads(args.baseline_semantic_labels.read_text(encoding="utf-8"))
+            baseline = evaluate_short_semantics(baseline_records, fixture_cases, baseline_labels, snapshots)
+            result["baseline"] = baseline
+            result["baseline_pipeline"] = baseline_pipeline
+            comparison = compare_model_evidence(args.records, args.baseline, args.controls, args.baseline_controls, records, baseline_records)
+            comparison.update({
+                "target_present_not_lower": result["target_present_recall"] >= baseline["target_present_recall"],
+                "higher_target_missing_recall": result["target_missing_recall"] > baseline["target_missing_recall"],
+                "noise_not_higher": result["noise_label_count"] <= baseline["noise_label_count"],
+                "both_complete": result["complete"] and baseline["complete"] and pipeline["complete"] and baseline_pipeline["complete"],
+            })
+            result["comparison"] = comparison
+            result["release_quality_passed"] = result["quality_passed"] and pipeline["quality_passed"] and all(comparison.values())
+            if result["release_quality_passed"]:
+                result["status"] = "model-quality-passed"
+        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        return 0 if result["release_quality_passed"] else 1
+
+    result = evaluate(records, manifest, args.record_schema, fixture_root=args.fixtures)
     if args.baseline:
-        baseline = evaluate(read(args.baseline), manifest, args.record_schema)
+        baseline = evaluate(read(args.baseline), manifest, args.record_schema, fixture_root=args.fixtures)
         final_metadata = json.loads(args.records.with_suffix(args.records.suffix + ".metadata.json").read_text())
         baseline_metadata = json.loads(args.baseline.with_suffix(args.baseline.suffix + ".metadata.json").read_text())
         parameters = ("provider", "provider_host", "model", "temperature", "response_speed", "tail_slots", "association_enabled")

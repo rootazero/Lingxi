@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "task": 7,
+  "date": "2026-11-11",
+  "status": "DONE_WITH_CONCERNS",
+  "scope": "One sealed original163 production LocalContextModel dual-arm run followed by unchanged actual Rust policy and fixed source-cluster bootstrap. No final reference-model run or tuning.",
+  "base": "e6feda2a9c1399f440525ef4661d063e5ae7c911",
+  "pre_score_manifest": {
+    "path": "docs/eval/2026-11-10-local-context-reranker-final-manifest.json",
+    "sha256": "d323409add6827e55a73551e87c7ad9e4ad49bf19b93e75aa86e8994e708f10a"
+  },
+  "task6_evidence_preserved": {
+    "report_sha256": "71fd787f25dc076d25bc88506e4b84723367fc571288c822731db207a84b8fdd",
+    "manifest_sha256": "a230cc61c15938919bb4d5d336ad5fee136a7df269d95141c8b213036e735a87",
+    "fix_addendum": ".superpowers/sdd/2026-11-10-local-context-reranker/task-6-fix-1-report.json",
+    "prerequisites": "Controller records Task5 privacy/readiness and Task6 complete-current-batch native parity/reviews complete in the pre-score hashed progress.md. Original calibration bytes unchanged; no calibration/parity rerun."
+  },
+  "single_run": {
+    "attempts": 1,
+    "complete_rows": 163,
+    "scoreable_complete_batches": 152,
+    "candidate_arm_values": 1778,
+    "raw_scores_sha256": "2292ae77e484d1df78497456832673867086d0c8c3550ccaf5fdad7c5e22df03",
+    "raw_directory": ".superpowers/sdd/2026-11-10-local-context-reranker/task-7-final-run",
+    "input_sha256": "018dc7b608f2a86a5fdb09f5372798a32738070b540bb0496f891f4a31ee3474",
+    "reservation": "Exclusive new run directory and run-reservation.json before Swift; exclusive scores.jsonl creation before inference. Each completed row is synced; partial failure propagates and requires controller adjudication, never a retry.",
+    "runner": "Test-only sealedFinalExportsProductionScoresOnce; same request helper and public LocalContextModel.score as Task6. Separate explicit FINAL_INPUT/FINAL_OUTPUT environment, unset in all ordinary suites. No invented reference vectors, Python ORT, independent reference run, historical score slicing, or singleton-invariance assumption."
+  },
+  "metrics_definition": {
+    "gold": "One fixed original exact target per case; all163 cases retained, including target-absent and ineligible previews.",
+    "pool_hit": "Target in entire current Engine frame; strict and scoreable preview hits separately disclosed.",
+    "mrr": "Entire original Engine frame with stable front insertion only for an admitted existing winner.",
+    "rescues": "!baseline_correct && reranked_correct",
+    "breaks": "baseline_correct && !reranked_correct",
+    "wrong_changed": "changed && !reranked_correct",
+    "accuracy_when_changed": "rescued/changed; null at zero changes",
+    "scope_limit": "Offline scorer plus pure Rust policy, not live kind6 ownership/readiness/apply or IMK typing acceptance. Task5 and admission regressions separately exercise authorization."
+  },
+  "final": {
+    "cases": 163,
+    "baseline_correct": 134,
+    "reranked_correct": 143,
+    "baseline_top1": 0.8220858895705522,
+    "reranked_top1": 0.8773006134969326,
+    "baseline_mrr": 0.8752418593676262,
+    "reranked_mrr": 0.9102623092653768,
+    "pool_hit": 158,
+    "gold_in_strict_preview": 153,
+    "gold_in_scoreable_preview": 146,
+    "eligibility": {"eligible": 152, "unknownCandidate": 7, "engine_ineligible": 4},
+    "rescues": 9,
+    "breaks": 0,
+    "net_rescues": 9,
+    "changed": 9,
+    "wrong_changed": 0,
+    "accuracy_when_changed": 1.0,
+    "paired_accuracy_gain_ci95": [0.01948051948051948, 0.09524567788898987]
+  },
+  "controls_from_same_saved_scores": {
+    "no_context_gate": {"correct": 134, "changed": 0, "mrr": 0.8752418593676262, "accuracy_when_changed": null},
+    "fresh_L1": {"correct": 126, "pool_hit": 157, "mrr": 0.8440557652980967},
+    "actual_rust_policy_calls": 304,
+    "no_extra_inference": true
+  },
+  "bootstrap": {
+    "method": "Same unchanged Task6 replay.bootstrap: sorted stable source IDs, full-source multinomial frequencies, paired case-weighted accuracy gain divided by each draw's actual weighted case count.",
+    "source_id": "SHA256 UTF8 full original hand-200 TSV record without newline; unique original context+gold prefix mapping frozen before inference.",
+    "clusters": 93,
+    "cluster_size_histogram": {"1": 34, "2": 48, "3": 11},
+    "exact_cluster_sizes": ".superpowers/sdd/2026-11-10-local-context-reranker/task-7-final-run/mapping-freeze.json",
+    "exact_cluster_sizes_sha256": "7c6935a52d1c7911d0f73aac86ae2ae5e90fa6896b24b845117ebda5879e3f45",
+    "numpy": "2.5.4",
+    "rng": "default_rng(20261110).multinomial(93, uniform_weights, size=10000)",
+    "rounds": 10000,
+    "seed": 20261110,
+    "quantile": "two-sided percentile95 [0.025,0.975], method=linear",
+    "code": "core/tools/experiments/local_context_replay.py; frozen exact code hash in pre-score manifest",
+    "not_used": "Independent case bootstrap or model-derived labels/source groups."
+  },
+  "directed_residuals_unchanged_task6": {
+    "cases": 26,
+    "baseline_correct": 13,
+    "reranked_correct": 17,
+    "rescues": 4,
+    "breaks": 0,
+    "changed": 6,
+    "wrong_changed": 2,
+    "accuracy_when_changed": 0.6666666666666666,
+    "known_unresolved": "参考→shili→示例 remains unresolved; no whitelist, single-case threshold, dictionary addition or label change was used.",
+    "interpretation": "Zero baseline-correct breaks is not zero changed-but-wrong risk. This small original final is first-profile admission evidence, not a bound on real-world semantic mispromotion."
+  },
+  "admission": {
+    "criteria": {"net_rescues_positive": true, "baseline_correct_breaks_zero": true, "source_cluster_gain_ci95_lower_positive": true},
+    "profile_approved": true,
+    "only_production_edit": "LOCAL_CONTEXT_PROFILE_APPROVED false→true after saved final gate passed; policy/model/thresholds/eligibility unchanged.",
+    "test_only_edit": "cfg(test) Option<bool> override supports explicit Some(false), Some(true), None for production fallback. Existing disabled-profile assertions retained; new production-default delivery regression. This is post-score admission validation, not ranking retuning.",
+    "defaults_unchanged": "l2_enabled remains false by default; local/cloud, consent, model-missing fallback, privacy and L1 boundaries remain unchanged.",
+    "final_not_rerun": true
+  },
+  "validation": {
+    "state": "PASSED_WITH_EXPLICIT_SKIPS",
+    "guarded_cargo": "All Cargo commands ran from current worktree/core via flock /tmp/lingxi-cargo.lock /tmp/lingxi-cargo-guard.sh cargo; restored guards unchanged. No gate refusal or bypass.",
+    "fmt_check_workspace_check_clippy": "Passed: fmt --all --check; check and clippy --workspace --all-targets --all-features --locked --offline, clippy -D warnings.",
+    "rust_all_targets_all_features": {"passed": 2208, "failed": 0, "ignored": 7},
+    "rust_default_workspace_including_doctests": {"passed": 2206, "failed": 0, "ignored": 7},
+    "rust_local_admission_focused": {"passed": 28, "failed": 0, "ignored": 1},
+    "release_ffi_rebuilt_before_swift": {
+      "path": "core/target/release/libffi.a",
+      "sha256": "d1aef1349ded096b8d9c3a9b6a2b3efbb904d48463ad44d8d250beba10e5e96f",
+      "archive_override": "LINGXI_FFI_ARCHIVE explicitly unset",
+      "relink_evidence": "Coverage rebuild completed; all19 generated Swift test executable mtimes are newer than rebuilt worktree release archive."
+    },
+    "swift_full": {
+      "command": "swift test --package-path apple/macos --disable-automatic-resolution --enable-code-coverage; pinned LINGXI_LOCAL_CONTEXT_MODEL_DIR set; FINAL_INPUT/FINAL_OUTPUT, REPLAY_INPUT/REPLAY_OUTPUT, PERF_OUTPUT and ARM_PERF_OUTPUT explicitly unset",
+      "declared": 2030,
+      "passed": 1997,
+      "skipped": 33,
+      "failed": 0,
+      "xctest": {"declared": 1551, "passed": 1523, "skipped": 28, "failed": 0},
+      "swift_testing": {"declared": 479, "passed": 474, "skipped": 5, "failed": 0},
+      "real_model_and_resource_tests": "pinnedNativeGraphScoresBothArmsAndAlignsSources and offlineCopyVerifiesManifestAndRejectsCorruption actually passed on original toy inputs; missingResourcesAreUnavailable and native routing/privacy regressions passed.",
+      "final_runner_not_repeated": "sealedFinalExportsProductionScoresOnce was explicitly skipped in ordinary suite; its sole authorized isolated run passed earlier for163 rows."
+    },
+    "original_toy_python": {"new_pipeline_tests_passed": 4, "unchanged_metrics_source_bootstrap_tests_passed": 4, "failed": 0},
+    "tdd": {
+      "swift_export": "Three behavioral RED tests before implementation, then3/3 GREEN: both score arms/frozen rejections; existing-output refusal before inference; partial prefix preserved and scoring error propagated.",
+      "python_pipeline": "Initial implementation stubs produced one assertion failure and two errors on valid-case/eligibility tests; all4 tests green before source/model freeze. Invalid-input test initially rejected through stub, not claimed as independent behavioral RED.",
+      "production_admission": "New production-default delivery test first failed StaleResult versus Ok. Constant-only change made it pass and exposed existing explicit-unapproved regression (Ok versus not-Ok). Minimal cfg(test) Option<bool> override restored meaningful false/true/default coverage; focused28/0/1 and complete regressions then passed.",
+      "preflight_setup_failure": "Initial metadata freeze driver treated an addendum interpretation field as a hash path and failed before creating raw directory/reservation or any final scoring. Replaced with exact two historical-evidence keys before the successful immutable freeze; failed log retained."
+    },
+    "coverage": {
+      "source": "Official LLVM LCOV; focused actual native-profile FFI tests and existing full Swift instrumentation, no final rerun for coverage.",
+      "rust_local_context_score_file": {"covered": 274, "total": 279},
+      "rust_profile_override_and_fallback_lines": "All6 DA lines88,90,91,92,93,94 covered; Some(false), Some(true), None exercised.",
+      "swift_test_only_export_helper_body": {"line_range": "LocalContextModelTests.swift:209-230", "covered": 21, "total": 21},
+      "limitation": "Task7 adds no scorer/ranking business implementation: sole production behavior change is admitted constant. Native/scorer business coverage remains Task6 evidence. Test-only final opt-in wrapper is absent from ordinary-suite coverage by design; it executed once before that instrumented suite, never rescored to improve coverage."
+    },
+    "rust_ignored_names": [
+      "navigation_perf",
+      "host::local_context_score::tests::offline_local_validation_and_apply_distribution",
+      "formal_resource_engine_key_latency",
+      "productive_probes_enter_the_first_l1_page_and_commit_exactly",
+      "real_ffi_navigation_measurement",
+      "tables::tests::full_capacity::full_capacity_churn_records_index_and_resident_high_water",
+      "parameter_matrix_pack_smoke"
+    ],
+    "swift_skip_scope": "28 existing XCTest skips: TrackB12, panel1, navigation3, voice-live3, external/resource FFI9. Swift Testing5: existing selectionPreferenceScenarios, calibrationReplayUsesProductionScorer, nativeColdLoadDistribution, nativeScoringArmDistributions and sealedFinalExportsProductionScoresOnce. Calibration/performance/final opt-ins intentionally unset, not passed acceptance.",
+    "warnings": "Rust final checks have no compiler warnings. Swift emits existing warnings in untouched SelectionPreferencePerformanceTests.swift:84 (redundant #require) and:101 (mutated captured now). Not repaired outside Task7 scope.",
+    "review": "Author diff/consistency checks only. Controller retains focused security and final whole-branch review; no independent review claimed.",
+    "logs_workspace": ".superpowers/sdd/2026-11-10-local-context-reranker",
+    "log_sha256": {
+      "task-7-workspace-tests.log": "e5ad8ac85ec2aec09281e3ad7e9a5c8174cdb78f9bdbbff939b0318fb16c86b5",
+      "task-7-workspace-default.log": "90c5dab2bb28a5d68b749506b0c3ee4819a4817a21f29a0cf101037fef27aa8c",
+      "task-7-swift-full.log": "dc85c3abbc1ec5d7ea9a529feb5711dbf9f6cfaed97ad6bf2817482a78748f58",
+      "task-7-release-ffi.log": "380ff91268195deb2a5c24db0d6555a0e371f154939a770caec53b95373a5e37",
+      "task-7-admission-red.log": "7e414226ca37cee282d5bc643b444f7a728763358835c188310292110e10829d",
+      "task-7-override-red.log": "73b3e7336999db9abde382e9b8bbda41a0856fa2a7d90134c00a5647f2947847",
+      "task-7-export-red.log": "35525b7dea54aa2564798b292cd00f15aa3d3dba18b9d03d4ce6ae96130a81f4",
+      "task-7-export-green.log": "9f20c7897fef57777d21512bdca201ed9e2c83e40eb1ca1ead10df4b4649a0b7",
+      "task-7-preflight.log": "4b06ca03bdca85cffd5b5ab5ec77b46425c83da8a4a5ec8fc9d6f487036226ad",
+      "task-7-preflight-2.log": "8db27f6b1850f4fb2bc444c526495d6bb03448b215288edf7edc48a39cfca84b"
+    }
+  },
+  "post_score_admission_code": {
+    "separate_from_pre_score_freeze": true,
+    "hashes": {
+      "core/crates/ffi/src/host/local_context_score.rs": "8f42f0a444bd1815e24056242441c6131d8238f96dcb243270bebbe58a0b8783",
+      "core/crates/ffi/src/host.rs": "b7c154e85e386a7fe8a6700f7c460915e2cbf0989caed707540ca6a0433fe99a",
+      "core/crates/ffi/src/host/local_context_score/tests.rs": "9e6ce74a92e17b67583bb5cbf774413039b8e39fbc07ac7c326a2712e0d1ba1e",
+      "core/crates/ffi/src/host/local_context_score/tests/routing.rs": "7282c7cfc3ab8b3fcabd77e53675025df1fd55b26ffc67d36ba0f5f61b90d7ed"
+    },
+    "unchanged_pre_score_export_test_source_sha256": "57282d21a44f23e1aeca65c9396c1cd772759dfb8128de9d0c73e439e7c80cd1",
+    "pure_rust_policy_unchanged_sha256": "ee3162395e15cc5cd4117d581da942dcf156903f53c1a1de5c7c1137ec12069a",
+    "bookkeeping_bootstrap_unchanged_sha256": "a55848bcd203a563a06ac14e489ab3c7f5a1a0e6cf6440391cf23045b7b5325a",
+    "baseline_preservation": "All2800 baseline files preserved, none deleted. Only test-only Swift export support and four authorized Rust admission/test-seam files changed. Pre-score frozen source/hash delta after results contains exactly those four Rust files plus rebuilt release FFI and instrumented Swift test executable."
+  },
+  "saved_result_evidence": {
+    "aggregate_sha256": "8ee6fd86ed5432f152efbec9545c3536ac2325361c8a5eb43f207027faba3014",
+    "actual_rust_gate_output_sha256": "ba459617d0883603dc39f1b7b2256b0175e0b7af860b4af65291adad0198d4e4",
+    "run_reservation_sha256": "20c56edd86af292c04aeefb57ab65f4a9e299fe148efc822711c0e4278069395",
+    "score_run_log_sha256": "9dbeba444e073a3222205e4a97330950671803921be151d1de52e37556dd71af",
+    "score_complete_sha256": "e47e1fab42d05ea6db6edc0163a9e291642012a62ffd4aa9a732dc163bcc5477"
+  },
+  "delivery": {
+    "model_bearing_development_bundle": "NOT_BUILT_RESOURCE_PREFLIGHT_BLOCKED",
+    "missing_worktree_resources": ["core/data/out/seed.lx", "core/data/out/NOTICE-seed.txt", "core/data/out/base.lx", "core/data/out/domain.lx", "core/data/out/NOTICE-base.txt", "core/data/out/NOTICE-domain.txt", "core/data/out/english-words.tsv", "core/data/out/emoji-annotations.tsv", "core/data/out/NOTICE-emoji.txt"],
+    "reason": "The documented developer route requires seed and other resources at fixed worktree paths. The frozen offline replay explicitly reads existing base/domain outside the worktree; that does not supply bundle resources. Did not copy, regenerate, symlink resources or weaken build/release/receipt guards to force a bundle.",
+    "signed_resource_seal_verified": false,
+    "installed_or_replaced_bundle": false,
+    "live_IMK_or_target_device_memory_acceptance": false,
+    "timing": "Task6 offline distributions remain separately reported; final scorer timings or signed resources cannot establish IMK key-to-visible latency."
+  },
+  "not_done": [
+    "No LCCC test or blocked-generator access; no final rescoring, tuning, reference-model run, calibration rerun or label changes.",
+    "No model-bearing signed development bundle due missing required worktree resources; no release receipt, installation, installed-bundle replacement, live typing timing or model-only memory acceptance.",
+    "No subagents/reviewers. Controller owns focused security and final whole-branch review; author checks do not replace them.",
+    "No stage, commit, push, merge, permission/settings edits, runtime downloads, external publishing, or production default/consent broadening."
+  ]
+}

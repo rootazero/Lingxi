@@ -91,6 +91,14 @@ let package = Package(
         .package(path: "../shared")
     ],
     targets: [
+        .binaryTarget(
+            name: "onnxruntime",
+            url: "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip",
+            checksum: "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54"
+        ),
+        .target(name: "ORTContextBridge", dependencies: ["onnxruntime"]),
+        .target(name: "LocalContextModel", dependencies: ["AIHostBridge", "ORTContextBridge"]),
+
         // 独立语音宿主：只依赖系统框架，不依赖任何 Lingxi 键盘 target。
         .target(name: "LingxiVoiceHost", dependencies: [.product(name: "LingxiVoiceContracts", package: "shared")]),
         .target(
@@ -211,6 +219,7 @@ let package = Package(
                 "CloudAI",
                 "AIHostBridge",
                 "AIProvider",
+                "LocalContextModel",
                 "LingxiVoiceHost",
                 "LingxiVoiceIMK",
                 "RustVoiceBridgeFFI"
@@ -243,7 +252,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AIProviderTests",
-            dependencies: ["AIProvider", "AIHostBridge", "CloudAI", "HostSupport", "InputController",
+            dependencies: ["AIProvider", "AIHostBridge", "LocalContextModel", "ORTContextBridge", "CloudAI", "HostSupport", "InputController",
                            "RustHostBridge", "RustHostBridgeFFI", "CandidatePanelController"]
         ),
         .testTarget(
@@ -301,5 +310,6 @@ let package = Package(
             exclude: ["baseline.json"]
         )
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
+    cxxLanguageStandard: .cxx17
 )

@@ -48,10 +48,10 @@ fn preedit(frame: &Frame) -> Vec<(&str, PreeditKind)> {
 fn xiaohe_hcde_gives_haode() {
     let mut engine = engine("xiaohe");
     let frame = type_keys(&mut engine, "hcde");
-    // 整句 K=3 条全进候选：好的（单词退化为 Static）、好得、好+地；然后是前缀词
+    // 有界多历史让另一条完整组合路径进入现有句子通道；K=4 后前缀词从第 5 项开始。
     assert_eq!(
         texts(&engine, &frame),
-        ["好的", "好得", "好地", "好", "号", "豪", "浩", "耗"]
+        ["好的", "好得", "号的", "好地", "好", "号", "豪", "浩", "耗"]
     );
     assert_eq!(frame.candidates[0].key_span, 4);
     assert_eq!(frame.candidates[0].kind, CandidateKind::Word);
@@ -68,7 +68,10 @@ fn xiaohe_hcde_gives_haode() {
 fn quanpin_nihao() {
     let mut engine = engine("quanpin");
     let frame = type_keys(&mut engine, "nihao");
-    assert_eq!(texts(&engine, &frame), ["你好", "你号", "你豪", "你", "泥"]);
+    assert_eq!(
+        texts(&engine, &frame),
+        ["你好", "你号", "你豪", "你浩", "你", "泥"]
+    );
     assert_eq!(frame.candidates[0].key_span, 5);
     assert_eq!(
         preedit(&frame),
@@ -207,7 +210,7 @@ fn sentence_woaibeijing_and_preedit_follows_best_path() {
 fn partial_commit_then_space_commits_whole_text() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "nihao");
-    let frame = engine.handle(KeyEvent::Select(3)); // 你（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）
+    let frame = engine.handle(KeyEvent::Select(4)); // 你（K=4 后 `nihao` 的候选是 你好 / 你号 / 你豪 / 你浩 / 你 / 泥）
     assert!(frame.commit.is_none());
     assert_eq!(engine.segment_count(), 1);
     assert_eq!(engine.keys(), b"hao");
@@ -233,7 +236,7 @@ fn partial_commit_then_space_commits_whole_text() {
 fn backspace_restores_the_segment() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "nihao");
-    engine.handle(KeyEvent::Select(3)); // 你（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）
+    engine.handle(KeyEvent::Select(4)); // 你（K=4 后 `nihao` 的候选是 你好 / 你号 / 你豪 / 你浩 / 你 / 泥）
     for _ in 0..3 {
         engine.handle(KeyEvent::Backspace);
     }
@@ -253,7 +256,7 @@ fn backspace_restores_the_segment() {
 fn enter_commits_segments_plus_raw_keys() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "nihao");
-    engine.handle(KeyEvent::Select(3)); // 你（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）
+    engine.handle(KeyEvent::Select(4)); // 你（K=4 后 `nihao` 的候选是 你好 / 你号 / 你豪 / 你浩 / 你 / 泥）
     let frame = engine.handle(KeyEvent::Enter);
     assert_eq!(frame.commit.as_deref(), Some("你hao"));
     assert!(engine.keys().is_empty() && engine.segment_count() == 0);
@@ -310,7 +313,7 @@ fn engine_lm_tuned(scheme: &str, tunes: &[(&str, &str)]) -> Engine {
 
 #[test]
 fn dadande_middle_abbreviation_does_not_steal_full_pinyin() {
-    // 大道(da d) 安 的 的 bigram 链比 大胆 的 高 0.3，但中间的 d 是简拼：扣默认简拼惩罚（-3.5）后全拼整句胜出
+    // 大道(da d) 安 的 的 bigram 链比 大胆 的 高 0.3，但中间的 d 是简拼：扣默认简拼惩罚（-3.5）后全拼整句仍居首。
     let mut engine = engine_lm("quanpin");
     let frame = type_keys(&mut engine, "dadande");
     assert_eq!(texts(&engine, &frame)[0], "大胆的");
@@ -322,26 +325,38 @@ fn dadande_middle_abbreviation_does_not_steal_full_pinyin() {
             ("de", PreeditKind::Pending)
         ]
     );
-    assert!(!texts(&engine, &frame)[..3].contains(&"大道安的"));
+    assert_eq!(&texts(&engine, &frame)[..2], ["大胆的", "大胆得"]);
 }
 
 #[test]
 fn sentence_n_best_all_listed_exact_first() {
-    // 简拼惩罚置 0：「大道安的」分数最高，但它含简拼，排在两条全精确整句之后。
-    // 「大胆的」不在其中：束按末词合并，同以「的」结尾的「大道安的」分更高，把它并掉了
-    // （spec §7.2 取舍；§13 的第一后备「末节点过滤」针对的就是这种情形）。
+    // 简拼惩罚置 0：「大道安的」分数最高但含简拼；有界多历史保留新的全精确「大胆的」
+    // 路径，并继续经现有句子通道排序。
     let mut engine = engine_lm_tuned("quanpin", &[("abbrev_penalty", "0")]);
     let frame = type_keys(&mut engine, "dadande");
     assert_eq!(
         &texts(&engine, &frame)[..3],
-        ["大胆得", "大胆地", "大道安的"]
+        ["大胆的", "大胆得", "大道安的"]
     );
     assert!(
         frame.candidates[..3]
             .iter()
             .all(|c| c.kind == CandidateKind::Sentence && c.key_span == 7)
     );
-    assert_eq!(frame.candidates[3].kind, CandidateKind::Word);
+    assert_eq!(frame.candidates[3].kind, CandidateKind::Sentence);
+}
+
+#[test]
+fn sentence_budget_keeps_a_fourth_distinct_path() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "woxian");
+    assert!(
+        frame.candidates[..4]
+            .iter()
+            .all(|c| c.kind == CandidateKind::Sentence && c.key_span == 6),
+        "{:?}",
+        texts(&engine, &frame)
+    );
 }
 
 #[test]
@@ -422,14 +437,14 @@ fn one_neighbor_key_typo_exact_reading_precedes_corrected_sentence() {
     assert!(tier.contains(&"你高"), "{tier:?}");
 }
 
-/// 整句层：首帧开头覆盖全部剩余键的候选，至多 K=3 条（spec §7.3 第 1 条）。
+/// 整句层：首帧开头覆盖全部剩余键的候选，至多 K=4 条（2026-11-09 终点预算修订）。
 fn sentence_tier<'a>(engine: &'a Engine, frame: &'a Frame) -> Vec<&'a str> {
     let span = engine.keys().len();
     frame
         .candidates
         .iter()
         .take_while(|c| usize::from(c.key_span) == span && c.kind != CandidateKind::Completion)
-        .take(3)
+        .take(4)
         .map(|c| engine.resolve(&c.text))
         .collect()
 }

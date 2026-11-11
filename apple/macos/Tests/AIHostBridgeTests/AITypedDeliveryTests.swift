@@ -41,6 +41,7 @@ final class AIL2TypedDeliveryTests: XCTestCase {
         let transport = try XCTUnwrap(backend.result)
         XCTAssertTrue(backend.onQueue)
         XCTAssertEqual(backend.now, 101)
+        XCTAssertEqual(delivery.kind, AIL2WireTag.resultDelivery)
         XCTAssertEqual(transport.kind, AIL2WireTag.resultDelivery)
         XCTAssertEqual(transport.status, AIProviderStatus.success.rawValue)
         XCTAssertEqual(transport.flags, 0)

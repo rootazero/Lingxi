@@ -176,9 +176,36 @@ fn selection_preference_absent_or_pending_does_not_disable_complete_exact_promot
 #[test]
 fn selection_preference_matching_model_target_is_not_moved_again() {
     let (host, _dir, result) = prepared(2, HABIT, false);
-    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let baseline = baseline_texts(&host);
+    assert_eq!(baseline[0], HABIT);
+    assert_eq!(result.replacement_candidates.len(), 1);
+    assert_eq!(result.replacement_candidates[0].text, HABIT);
+    let (status, batch) = host.deliver(&result);
+    assert_eq!(status, LxStatus::Ok);
+    let batch = unsafe { &*batch };
+    assert_eq!(batch.effect_count, 1, "success must acknowledge completion");
+    let effect = unsafe { &*batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
+    assert_eq!(effect.kind, crate::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    let payload =
+        unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
+    let view = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
+    assert!(view.token_ids.is_empty());
+    assert!(view.result.replacement_candidates.is_empty());
+    assert_eq!(
+        view.l1_prefix,
+        (0..baseline.len() as u32).collect::<Vec<_>>()
+    );
+    assert!(view.displaced_l1.is_empty());
     assert!(host.inner().l2_pending_promotion.is_none());
-    assert_eq!(baseline_texts(&host)[0], HABIT);
+    assert!(!host.inner().promotion_pending());
+    assert!(host.inner().promoted_l2.is_none());
+    assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
+    assert!(
+        host.inner().l2_input.is_none(),
+        "pending request is cleared"
+    );
+    assert_eq!(baseline_texts(&host), baseline);
+    assert_eq!(projected_texts(&host), baseline);
 }
 
 #[test]

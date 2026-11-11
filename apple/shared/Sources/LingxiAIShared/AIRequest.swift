@@ -111,8 +111,10 @@ public enum AIL2WireLimit {
     public static let contextBytes: Int = 4_096
     /// ContextRecord.segments 数量上限。
     public static let contextSegments: Int = 64
-    /// L1 preview 候选数上限。
-    public static let l1PreviewMaxItems: Int = 5
+    /// Structural L1 preview cap.
+    public static let l1PreviewMaxItems: Int = 12
+    /// Cloud source/privacy cap remains unchanged.
+    public static let l1CloudPreviewMaxItems: Int = 5
     /// normalized_syllables 数量上限。
     public static let textScalars: Int = 16
     /// 单段文本/单音节字节上限。
@@ -380,12 +382,14 @@ public enum AIL2WireTag {
     public static let effectRequest: UInt32 = 27
     /// `LxAiEvent.kind` = 27：host → runtime 的 L2 dispatch event。
     public static let eventDispatch: UInt32 = 27
-    /// `LxAiResult.kind` = 5：physical provider → host 的 L2 result。
+    /// `LxAiResult.kind` = 5：physical provider → host 的 legacy L2 result。
     public static let resultDelivery: UInt32 = 5
     /// `LxAiEffect.kind` = 29：runtime → host 的 L2 wake。
     public static let effectWake: UInt32 = 29
     /// `LxAiEvent.kind` = 28：host → runtime 的 L2 timer。
     public static let eventTimer: UInt32 = 28
+    /// `LxAiResult.kind` = 6：local-only numeric context scores。
+    public static let localContextScore: UInt32 = 6
     /// PRIVACY_LOCAL/CLOUD 数值。
     public static let privacyLocal: UInt32 = 0
     public static let privacyCloud: UInt32 = 1

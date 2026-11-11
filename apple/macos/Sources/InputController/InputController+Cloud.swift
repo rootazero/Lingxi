@@ -3,6 +3,7 @@ import AIProvider
 import CloudAI
 import Foundation
 import HostSupport
+import LocalContextModel
 import RustHostBridge
 import os.log
 
@@ -111,6 +112,18 @@ private final class CloudCoordinatorBox: Sendable {
 }
 
 extension InputController {
+    // One process-lifetime physical slot, including while a cancelled native Run completes.
+    private static let localContextScorer = LocalContextModel(resourceDirectory:
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/LocalContextModel", isDirectory: true))
+
+    static var localContextModelIdentity: L2ModelIdentity { LocalContextModel.identity }
+
+    /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
+    var currentLocalAIAllowed: Bool {
+        !cloudSettingsFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
+            && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !SecureInputState.isSecure()
+    }
+
     /// 构造 Track B 栈：CloudProvider 注入既有 router 的 cloud slot；gate 初始关闭，
     /// 构造本身不发任何网络请求。生产与集成测试共用此入口。
     @MainActor
@@ -130,8 +143,8 @@ extension InputController {
         let dispatcher = AIProviderDispatcher(
             router: router,
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
-        let localL2 = localL2 ?? LocalAILanguageModelProvider(backend: SystemFoundationModelBackend())
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: cloud,
+            localScorer: localL2 == nil ? Self.localContextScorer : nil,
             clock: clock, deliver: { result in
                 os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
                        "[Dispatch] deliver closure called, box.value=%{public}@",
@@ -256,9 +269,10 @@ extension InputController {
     /// 下发 FFI setter → 全部成功后才推进运行配置/revision 并刷新 gate 镜像。
     /// 写入或 setter 任一失败即抛错，gate 保持关闭；已落盘的配置不回滚（下次宿主激活生效），
     /// 也不伪造运行时已切换。`bridge == nil` 时只落盘，不重建 Host/词库。
+    /// `scheme == nil` 只更新简拼，不覆盖磁盘原方案或调用 scheme setter。
     @MainActor
-    public func applySettings(scheme: String, jianpin: Bool) throws {
-        let schemeCode = try Self.schemeCodeThrowing(for: scheme)
+    public func applySettings(scheme: String?, jianpin: Bool) throws {
+        let schemeCode = try scheme.map { try Self.schemeCodeThrowing(for: $0) }
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else {
@@ -267,14 +281,14 @@ extension InputController {
 
         closeCloud()
         var updated = try configStore.load()
-        updated.inputScheme = scheme
+        if let scheme { updated.inputScheme = scheme }
         updated.jianpinEnabled = jianpin
         try configStore.save(updated)
 
         if let bridge {
             // setter 发布的帧（清空未提交合成）不在此渲染：prefs 前台时没有可保证的
             // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
-            _ = try bridge.setScheme(schemeCode)
+            if let schemeCode { _ = try bridge.setScheme(schemeCode) }
             _ = try bridge.setJianpin(jianpin)
         }
 

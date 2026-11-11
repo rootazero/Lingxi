@@ -1,0 +1,62 @@
+{
+  "model": "rerank-v2-25M-8x448",
+  "release": "https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/rerank-v2",
+  "scope": "macOS platform-only; model weights Apache-2.0, not the GPL repository implementation",
+  "provider_revision": "onnxruntime-1.24.2-cpu-3ba85bd",
+  "model_revision": "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f",
+  "prompt_revision": "local-context-v1",
+  "policy_version": 1,
+  "runtime": {
+    "url": "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip",
+    "sha256": "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54",
+    "build_commit": "3ba85bd",
+    "execution_provider": "CPU",
+    "intra_op_threads": 1,
+    "optimization": "ORT_ENABLE_ALL",
+    "license": "MIT"
+  },
+  "files": {
+    "lm_step.ort": {
+      "bytes": 30834960,
+      "sha256": "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f",
+      "url": "https://github.com/metasequoiaime/chinese-ime-lm/releases/download/rerank-v2/rerank-8x448.ort",
+      "license": "Apache-2.0"
+    },
+    "model.json": {
+      "bytes": 954,
+      "sha256": "fdeb4f150fd6a9f937b130ccef4f3248436a9b783202e125fd0a2d1fe3661283",
+      "url": "https://github.com/metasequoiaime/chinese-ime-lm/releases/download/rerank-v2/rerank-8x448.model.json",
+      "license": "Apache-2.0"
+    },
+    "vocab.json": {
+      "bytes": 85613,
+      "sha256": "d7fb2e70de9f0c2c65b822a8fbf604655bfef6d0dcd8f1975d73f1cd5ea7f038",
+      "url": "https://github.com/metasequoiaime/chinese-ime-lm/releases/download/rerank-v2/rerank-8x448.vocab.json",
+      "license": "Apache-2.0"
+    },
+    "NOTICE": {
+      "bytes": 2302,
+      "sha256": "e120d424d4d7d8cc006c7adcd02a748e83a07cdae8f35f31fefd431e56168d1e",
+      "url": "https://github.com/metasequoiaime/chinese-ime-lm/blob/rerank-v2/NOTICE",
+      "license": "model and corpus attribution; preserved verbatim"
+    },
+    "LICENSE-Apache-2.0.txt": {
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+      "license": "Apache-2.0 model license text"
+    },
+    "LICENSE-ORT-MIT.txt": {
+      "bytes": 1073,
+      "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+      "url": "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip",
+      "license": "MIT; archive LICENSE"
+    },
+    "ORT-ThirdPartyNotices.txt": {
+      "bytes": 325054,
+      "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+      "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.24.2/ThirdPartyNotices.txt",
+      "license": "ORT third-party notices; preserved verbatim"
+    }
+  }
+}

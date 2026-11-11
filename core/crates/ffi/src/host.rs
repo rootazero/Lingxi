@@ -156,6 +156,8 @@ pub(crate) struct LxHostInner {
     /// 创建时是否启用了 learner（只影响查询结果，学习器本身由 engine 持有）。
     has_learner: bool,
     l2_input: Option<l2::L2Input>,
+    #[cfg(test)]
+    local_context_profile_approved: Option<bool>,
     l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
     promotion_token: Option<(u64, String)>,
     /// 展示拼音 owned 借用缓冲（`lx_host_display_pinyin`）；只与 `display_pinyin_generation`
@@ -241,6 +243,7 @@ pub(crate) struct LxHostInner {
 }
 
 mod l2;
+mod local_context_score;
 pub(crate) mod selection_intent;
 pub use selection_intent::{
     lx_host_process_with_selection_intent, lx_host_set_selection_threshold,
@@ -1109,6 +1112,8 @@ unsafe fn create_impl_with_domain(
         source_path: dict_path_c,
         has_learner,
         l2_input: None,
+        #[cfg(test)]
+        local_context_profile_approved: None,
         l2_overlay: None,
         promotion_token: None,
         display_pinyin_scratch: Vec::new(),

@@ -106,6 +106,38 @@ struct KeyboardLifecycleTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func candidatePinyinVisibilityControlsGeometryAndAccessibilityWithoutChangingMarkedText(_ enabled: Bool) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let json = enabled ? #"{"version":1,"inputScheme":"quanpin","showPinyinInCandidates":true}"# : #"{"version":1,"inputScheme":"quanpin"}"#
+        try Data(json.utf8).write(to: directory.appendingPathComponent("config.json"))
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "hc", display: "hao", indices: [0])]
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: directory)
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        let session = try #require(controller.session)
+        try session.handle(.char(104, nowMs: 1))
+        controller.renderKeyboard(traits: keyboardTraits())
+        let root = try #require(controller.rootView)
+        let strip = try #require(root.keyboardLayout?.candidateStrip)
+        #expect((strip.panelEchoFrame != nil) == enabled)
+        let elements = try #require(root.accessibilityElements as? [UIAccessibilityElement])
+        let echo = elements.first { $0.accessibilityIdentifier == "panel-echo" }
+        #expect((echo != nil) == enabled)
+        if enabled { #expect(echo?.accessibilityLabel == "hao") }
+        let mark = try #require(controller.host.textView.markedTextRange)
+        #expect(controller.host.textView.text(in: mark) == "hao")
+        #expect(session.frame?.displayPinyin == "hao")
+        #expect(strip.cells.count == 1)
+    }
+
     @Test func actualDiagnosticClassesAndCombinedStatesFitVisibleGeometry() async throws {
         let controller = OfflineKeyboardController(), engine = ScriptedEngine()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
@@ -224,13 +256,15 @@ struct KeyboardLifecycleTests {
         controller.loadViewIfNeeded()
         controller.renderKeyboard(traits: keyboardTraits())
         let root = try #require(controller.rootView)
-        let key = try #require(root.keyboardLayout?.bottomActions.first { $0.action == .switchToLatin })
+        let key = try #require(root.keyboardLayout?.rows.flatMap { $0 }.first { $0.action == .space })
         #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
         #expect(controller.schemeChoiceMenu?.actions.map(\.title) == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
         let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == key.accessibilityIdentifier })
         let xiaohe = try #require(language.accessibilityCustomActions?.first { $0.name == "小鹤双拼" })
         #expect(xiaohe.actionHandler?(xiaohe) == true)
         #expect(controller.effectiveConfiguration.scheme == .xiaohe)
+        controller.renderKeyboard(traits: keyboardTraits())
+        #expect(root.keyboardLayout?.rows.flatMap { $0 }.first { $0.action == .space }?.label == "双")
         #expect(controller.configurationSaveDiagnostic?.contains("本次进程") == true)
         for byte in "hcde".utf8 { try controller.session?.handle(.char(byte, nowMs: 1)) }
         #expect(controller.session?.frame?.displayPinyin == "haode")
@@ -520,7 +554,7 @@ struct KeyboardLifecycleTests {
         controller.loadViewIfNeeded()
         controller.renderKeyboard(traits: keyboardTraits())
         let keys = controller.rootView!.keyboardLayout!.rows.flatMap { $0 }
-        #expect(keys.allSatisfy { !$0.isEnabled })
+        #expect(keys.filter { $0.action != .globe && $0.action != .hideKeyboard }.allSatisfy { !$0.isEnabled })
         controller.interactionRouter!.activate(.key(.globe))
         #expect(controller.advances == 1)
         #expect(controller.host.writes.isEmpty)

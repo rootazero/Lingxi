@@ -110,10 +110,27 @@ final class GeneralExpressionQualityTests: XCTestCase {
 
     private static let realStages = ["proposal", "decoded", "proved", "published",
         "effective_first", "space", "learned", "reloaded"]
-    private var root: URL {
+    private var repositoryRoot: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../../core/tools/experiments/general_expression").standardizedFileURL
+            .appendingPathComponent("../../../../").standardizedFileURL
     }
+    private var root: URL {
+        get throws {
+            try GeneralExpressionDataset.load().fixtureRoot(repositoryRoot: repositoryRoot)
+        }
+    }
+    func testSelectedDatasetControlsReplayCaseIds() throws {
+        let dataset = try GeneralExpressionDataset.load()
+        let samples = try cases()
+        if dataset == .productiveShort20261108 {
+            XCTAssertEqual(samples.count, 60)
+            XCTAssertTrue(samples.allSatisfy { $0.id.hasPrefix("short-") })
+        } else {
+            XCTAssertFalse(samples.contains { $0.id.hasPrefix("short-") })
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent("apple/macos/Sources/CloudAI/CloudCodec.swift").path))
+    }
+
     private func cases() throws -> [Case] {
         try ["dev", "heldout", "negative"].flatMap {
             try JSONDecoder().decode([Case].self, from: Data(contentsOf: root.appendingPathComponent("\($0).json")))
@@ -122,7 +139,8 @@ final class GeneralExpressionQualityTests: XCTestCase {
     private func developmentCases() throws -> [Case] {
         let samples = try JSONDecoder().decode([Case].self,
             from: Data(contentsOf: root.appendingPathComponent("dev.json")))
-        guard samples.count == 90, Set(samples.map(\.id)).count == 90,
+        let expectedCount = try GeneralExpressionDataset.load() == .legacy ? 90 : 20
+        guard samples.count == expectedCount, Set(samples.map(\.id)).count == expectedCount,
               samples.allSatisfy({ $0.forbidden_behavior == nil && $0.context.isEmpty }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -194,8 +212,9 @@ final class GeneralExpressionQualityTests: XCTestCase {
         XCTAssertEqual(samples.map(\.scheme), ["quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "quanpin", "shuangpin_xiaohe"])
         XCTAssertTrue(samples.allSatisfy { $0.context.isEmpty && $0.selected_prefix.isEmpty && $0.forbidden_behavior == nil })
         let frozen = try cases()
-        XCTAssertEqual(frozen.count, 226)
-        XCTAssertEqual(try developmentCases().count, 90)
+        let legacy = try GeneralExpressionDataset.load() == .legacy
+        XCTAssertEqual(frozen.count, legacy ? 226 : 60)
+        XCTAssertEqual(try developmentCases().count, legacy ? 90 : 20)
         XCTAssertTrue(Set(samples.map(\.id)).isDisjoint(with: frozen.map(\.id)))
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("reported-missing-\(UUID()).jsonl")
         defer { try? FileManager.default.removeItem(at: output.appendingPathExtension("missing-cells.json")) }
@@ -287,7 +306,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
     }
 
     func testDevelopmentDiagnosticsExcludeProviderErrorsAndUnrelatedFields() throws {
-        XCTAssertEqual(try developmentCases().count, 90)
+        XCTAssertEqual(try developmentCases().count, try GeneralExpressionDataset.load() == .legacy ? 90 : 20)
         let response = try JSONSerialization.data(withJSONObject: [
             "headers": ["Authorization": "synthetic-secret"],
             "error": ["message": "synthetic-private-provider-error"],
@@ -436,6 +455,10 @@ final class GeneralExpressionQualityTests: XCTestCase {
     }
 
     func testSameTextPersonalCandidateAndAISupplementUseProductionDedup() async throws {
+        try XCTSkipIf(
+            SecureInputState.isSecure(),
+            "production candidate panels are intentionally hidden while macOS secure input is enabled"
+        )
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("expression-dedup-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -443,7 +466,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try "好\thao\t100\n号\thao\t90\n".write(to: dictionary, atomically: true, encoding: .utf8)
         let inner = try JSONSerialization.data(withJSONObject: ["schema_version": 1,
             "words": [["text": "好好", "pinyin": "hao hao", "type": "exact", "confidence": 0.9],
-                      ["text": "号号", "pinyin": "hao hao", "type": "exact", "confidence": 0.9]], "associations": [] as [String]])
+                      ["text": "浩浩", "pinyin": "hao hao", "type": "exact", "confidence": 0.9]], "associations": [] as [String]])
         let response = try JSONSerialization.data(withJSONObject: ["choices": [["index": 0, "finish_reason": "stop",
             "message": ["role": "assistant", "content": String(decoding: inner, as: UTF8.self)]]]])
         let h = try CloudL2HostHarness(test: self, settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
@@ -453,12 +476,14 @@ final class GeneralExpressionQualityTests: XCTestCase {
         h.type("haohao")
         h.wake()
         await h.settle { h.bridge.l2Deliveries > 0 }
+        await h.quiesce()
         let frame = try XCTUnwrap(h.panel.currentFrame)
         let personal = try XCTUnwrap(frame.candidates.firstIndex { $0.text == "好好" })
         XCTAssertEqual(frame.candidates[personal].kind.rawValue, 6)
         XCTAssertEqual(frame.candidates.filter { $0.text == "好好" }.count + h.panel.l2Supplements.filter { $0.text == "好好" }.count, 1)
         XCTAssertFalse(h.panel.l2Supplements.contains { $0.text == "好好" })
-        XCTAssertTrue(h.panel.l2Supplements.contains { $0.text == "号号" && $0.tokenID > 0 })
+        XCTAssertTrue(h.panel.l2Supplements.contains { $0.text == "浩浩" && $0.tokenID > 0 },
+            "L1=\(frame.candidates.map(\.text)) L2=\(h.panel.l2Supplements.map(\.text)) errors=\(h.bridge.l2DeliveryErrors)")
         let payload = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forAbsolute: UInt32(personal)))
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.insertions.last, "好好")
@@ -676,7 +701,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let samples = try filteredReportedExamples()
         var observations: [RealObservation] = []
         var unavailable: [String] = []
-        let source = try String(contentsOf: root.appendingPathComponent("../../../../apple/macos/Sources/CloudAI/CloudCodec.swift").standardizedFileURL, encoding: .utf8)
+        let source = try String(contentsOf: repositoryRoot.appendingPathComponent("apple/macos/Sources/CloudAI/CloudCodec.swift"), encoding: .utf8)
         let prompt = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         let metadata: [String: Any] = ["status": "configured-real-resource-diagnostic",
             "provider": "configured-cloud", "model": live.model, "provider_host": URL(string: live.endpoint)?.host ?? "",
@@ -810,7 +835,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         }
         let provider = live == nil ? "synthetic-closed-URLProtocol" : "configured-cloud"
         let model = live?.model ?? "frozen-answer-fixture"
-        let source = try String(contentsOf: root.appendingPathComponent("../../../../apple/macos/Sources/CloudAI/CloudCodec.swift").standardizedFileURL, encoding: .utf8)
+        let source = try String(contentsOf: repositoryRoot.appendingPathComponent("apple/macos/Sources/CloudAI/CloudCodec.swift"), encoding: .utf8)
         // Manifest prompt provenance is the complete production codec source, including
         // its active L2 template and conditional context instructions.
         let prompt = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()

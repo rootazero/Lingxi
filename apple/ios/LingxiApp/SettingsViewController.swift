@@ -181,3 +181,81 @@ final class SettingsViewController: UIViewController {
         statusLabel.text = model.diagnostic
     }
 }
+
+@MainActor
+enum SettingsNavigationFactory {
+    static func makeRoot(
+        model: SettingsModel, idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom,
+        voiceCoordinator: MainAppVoiceCoordinator? = nil
+    ) -> UIViewController {
+        let categories = SettingsCategoryListViewController(model: model, voiceCoordinator: voiceCoordinator)
+        let primary = UINavigationController(rootViewController: categories)
+        primary.navigationBar.prefersLargeTitles = true
+        guard idiom == .pad else { return primary }
+        let split = UISplitViewController(style: .doubleColumn)
+        split.preferredDisplayMode = .oneBesideSecondary
+        split.preferredPrimaryColumnWidth = 280
+        split.setViewController(primary, for: .primary)
+        split.setViewController(UINavigationController(rootViewController:
+            SettingsCategoryViewController(category: .general, model: model, voiceCoordinator: voiceCoordinator)), for: .secondary)
+        categories.onSelect = { [weak split] category in
+            split?.setViewController(UINavigationController(rootViewController:
+                SettingsCategoryViewController(category: category, model: model, voiceCoordinator: voiceCoordinator)), for: .secondary)
+        }
+        return split
+    }
+}
+
+@MainActor
+final class SettingsCategoryListViewController: UITableViewController {
+    private let model: SettingsModel
+    private let voiceCoordinator: MainAppVoiceCoordinator?
+    var onSelect: ((SettingsCategory) -> Void)?
+
+    init(model: SettingsModel, voiceCoordinator: MainAppVoiceCoordinator?) {
+        self.model = model
+        self.voiceCoordinator = voiceCoordinator
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init(model:voiceCoordinator:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "设置"
+        navigationItem.largeTitleDisplayMode = .always
+        tableView.accessibilityIdentifier = "settings.categoryList"
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 56
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "category")
+    }
+
+    override func numberOfSections(in _: UITableView) -> Int { 1 }
+
+    override func tableView(_: UITableView, numberOfRowsInSection _: Int) -> Int {
+        SettingsCategory.allCases.count
+    }
+
+    override func tableView(_: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let category = SettingsCategory.allCases[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: "category", for: indexPath)
+        var content = cell.defaultContentConfiguration()
+        content.text = category.title
+        cell.contentConfiguration = content
+        cell.accessoryType = .disclosureIndicator
+        cell.accessibilityIdentifier = "settings.category.\(category.rawValue)"
+        cell.accessibilityLabel = category.title
+        return cell
+    }
+
+    override func tableView(_: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let category = SettingsCategory.allCases[indexPath.row]
+        tableView.deselectRow(at: indexPath, animated: true)
+        if let onSelect { onSelect(category) }
+        else {
+            navigationController?.pushViewController(SettingsCategoryViewController(
+                category: category, model: model, voiceCoordinator: voiceCoordinator), animated: false)
+        }
+    }
+}

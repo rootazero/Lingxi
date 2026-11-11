@@ -104,7 +104,8 @@ struct KeyboardLayerTests {
             viewport: .init(width: profile.0, height: 1400), safeArea: .init(bottom: profile.2 == .phone ? 34 : 20)),
             frame: layerFrame(count: 3), inputState: .init(layer: layer))
         let keys = layout.rows.flatMap { $0 } + layout.bottomActions
-        #expect(keys.contains { $0.action == .switchToLatin || (layer != .alphabet && $0.action == .alphabet) })
+        let languageAction: KeyboardKeyAction = profile.2 == .phone ? .space : .switchToLatin
+        #expect(keys.contains { $0.action == languageAction || (layer != .alphabet && $0.action == .alphabet) })
         for (index, key) in keys.enumerated() {
             #expect(layout.usableBounds.contains(key.hitFrame))
             #expect(key.hitFrame.contains(key.visualFrame))

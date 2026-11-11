@@ -2,6 +2,9 @@ import AppKit
 import Foundation
 import InputMethodKit
 import XCTest
+import Testing
+@testable import AIHostBridge
+@testable import LingxiAIShared
 @testable import CandidatePanelController
 @testable import HostSupport
 @testable import InputController
@@ -174,6 +177,12 @@ final class PromotionControllerTests: XCTestCase {
             queue: HostExecutionContext.shared.queue, backend: backend)
         let controller = InputController(bridge: bridge, panel: panel, client: client, configStore: store)
         controller.replaceL2SettingsStore(L2SettingsStore(configStore: store))
+        controller.currentClientToken = 3
+        controller.lastPrivacyDecision = InputPrivacyPolicy.evaluate(bundleID: client.bundleIdentifier(),
+            isSecure: false, context: nil, configuration: LingxiConfiguration())
+        controller.currentL2Config = L2ConfigV2(configRevision: 1, capabilityRevision: 1, aiEnabled: true,
+            mode: .local, continuationEnabled: false, tailSlots: 2, cloudPolicy: .disabled,
+            consentRevision: 0, cloudReady: false, localModelIdentity: nil)
         return Harness(controller: controller, backend: backend, client: client, panel: panel)
     }
 
@@ -206,6 +215,84 @@ final class PromotionControllerTests: XCTestCase {
         ]
         return L2PromotionSnapshot(frameGeneration: 10, displayRevision: displayRevision,
                                    promotedStableID: 9001, stamp: stamp, slots: slots)
+    }
+
+    @Suite @MainActor struct LocalContextPromotionTests {
+        @Test func readinessRejectsUnknownAndSensitiveHostWithoutTouchingL1() throws {
+            let support = PromotionControllerTests()
+            for restriction in ["unknown", "sensitive", "target", "config", "disabled", "secure", "fault"] {
+                let h = try support.makeHarness()
+                h.backend.readiness = support.makeReadiness(displayRevision: 5, stableID: 9001,
+                    prediction: .l1Base(index: 1))
+                h.controller.seedDisplayForTesting(h.backend.frame())
+                h.backend.installed = support.makeSnapshot(displayRevision: 5)
+                switch restriction {
+                case "unknown": h.controller.lastPrivacyDecision = nil
+                case "sensitive": h.controller.lastPrivacyDecision = InputPrivacyPolicy.evaluate(
+                    bundleID: h.client.bundleIdentifier(), isSecure: false, context: "验证码 123456",
+                    configuration: LingxiConfiguration())
+                case "target": h.controller.currentClientToken = 0
+                case "config": h.controller.currentL2Config = nil
+                case "disabled": h.controller.currentL2Config = L2ConfigV2(configRevision: 2,
+                    capabilityRevision: 1, aiEnabled: false, mode: .local, continuationEnabled: false,
+                    tailSlots: 2, cloudPolicy: .disabled, consentRevision: 0, cloudReady: false,
+                    localModelIdentity: nil)
+                case "secure": h.controller.lastSecureForTrackB = true
+                default: h.controller.cloudSettingsFault = true
+                }
+                let applied = h.controller.applyPendingL2Promotion(generation: 10) != nil
+                #expect(!applied)
+                #expect(h.backend.applyCalls.isEmpty)
+                #expect(h.panel.visibleSnapshot?.isPromotionProjection == false)
+            }
+        }
+
+        @Test(arguments: [true, false])
+        func emptyNotificationAppliesOnlyReadyPromotionAndClearsOrdinaryOverlay(pending: Bool) throws {
+            let support = PromotionControllerTests()
+            let h = try support.makeHarness()
+            h.backend.preedit = "ni"
+            h.controller.seedDisplayForTesting(h.backend.frame())
+            let coordinator = TrackBCoordinator(
+                bridge: RustAIHostBridge(host: try #require(h.controller.bridge), handleEpoch: 5),
+                handleEpoch: 5, provider: RecordingProvider().port, timers: ManualTimers(), clock: { 100 })
+            h.controller.attachTrackBForTesting(coordinator, clientToken: 3)
+            if pending {
+                h.backend.readiness = support.makeReadiness(displayRevision: 5, stableID: 9001,
+                    prediction: .l1Base(index: 1))
+                h.backend.installed = support.makeSnapshot(displayRevision: 5)
+            }
+            let d = [UInt8](repeating: 1, count: 32)
+            let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
+                generation: 2, config_revision: 1, privacy_revision: 1, composition_revision: 1,
+                raw_key_digest: d, normalized_key_digest: d, remaining_key_span: .init(start: 0, end: 2),
+                selected_prefix_digest: d, l1_revision: 1, l1_candidate_digest: d, engine_instance: 1,
+                dictionary_epoch: 1, scheme: "quanpin", association_mode: .disabledWithoutContext,
+                context_revision: 0, context_digest: d)
+            h.panel.setL2Supplements([.init(text: "旧补充", tokenID: 1, generation: 10,
+                stamp: .init(requestID: 9, compositionRevision: 1, configRevision: 1, privacyRevision: 1))])
+            let overlay = AIL2ValidatedOverlay(stamp: stamp, candidates: [], tokenIDs: [],
+                l1Prefix: [0, 1, 2, 3], displacedL1: [], appendIndex: 4, frameGeneration: 10, associations: [])
+            #expect(coordinator.publisher?.publishL2Overlay(overlay) == true)
+            #expect(h.backend.applyCalls.count == (pending ? 1 : 0))
+            #expect(h.panel.l2Supplements.isEmpty)
+            #expect(h.panel.visibleSnapshot?.isPromotionProjection == pending)
+        }
+
+        @Test func productionConfigRegistersOnlyPinnedLocalIdentity() {
+            var settings = L2Settings()
+            settings.aiMasterEnabled = true
+            settings.l2Enabled = true
+            settings.provider = .local
+            let config = InputController.makeL2ConfigV2(settings: settings, configRevision: 1,
+                capabilityRevision: 1)
+            #expect(config.localModelIdentity?.providerRevision == "onnxruntime-1.24.2-cpu-3ba85bd")
+            #expect(config.localModelIdentity?.modelRevision == "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f")
+            #expect(config.localModelIdentity?.promptRevision == "local-context-v1")
+            settings.provider = .cloud
+            #expect(InputController.makeL2ConfigV2(settings: settings, configRevision: 2,
+                capabilityRevision: 2).localModelIdentity == nil)
+        }
     }
 
     // MARK: - 用例

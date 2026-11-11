@@ -19,14 +19,8 @@ final class SettingsSceneDelegate: UIResponder, UIWindowSceneDelegate {
                                    statisticsHostFactory: { (configuration: IOSConfiguration) throws(IOSHostError) -> any IOSRustStatisticsHost in
             try Self.makeStatisticsHost(configuration: configuration)
         })
-        let settings = SettingsViewController(model: model, voiceCoordinator: coordinator)
-        settings.onVoiceEntry = { [weak settings] in
-            guard let settings else { return }
-            let voice = VoiceSettingsViewController(coordinator: coordinator, settingsModel: model)
-            settings.navigationController?.pushViewController(voice, animated: true)
-        }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UINavigationController(rootViewController: settings)
+        window.rootViewController = SettingsNavigationFactory.makeRoot(model: model, voiceCoordinator: coordinator)
         settingsModel = model
         voiceCoordinator = coordinator
         self.window = window

@@ -84,10 +84,9 @@ impl Tables {
         self.tick
     }
 
-    pub fn set_day(&mut self, day: u32) {
+    pub fn set_day(&mut self, day: u32, legacy_half_life: f32) {
         self.day = Some(self.day.map_or(day, |old| old.max(day)));
-        self.counts
-            .set_day(day, self.tick, crate::constants::HEAT_HALF_LIFE);
+        self.counts.set_day(day, self.tick, legacy_half_life);
     }
 
     /// 清除全部学习统计：计数表与个人 n-gram。用户词源表（文本、读音、建词 tick）、墓碑与逻辑 tick

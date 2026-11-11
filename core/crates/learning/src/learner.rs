@@ -146,7 +146,7 @@ impl FileLearner {
 
 impl Learner for FileLearner {
     fn set_day(&mut self, day: u32) {
-        self.tables.set_day(day);
+        self.tables.set_day(day, self.config.heat_half_life);
     }
     fn selection_preferences(&self, readings: &[Vec<u16>]) -> Vec<engine::SelectionPreference> {
         self.tables.selection_preferences(readings)

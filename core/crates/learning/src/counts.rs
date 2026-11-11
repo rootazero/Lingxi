@@ -61,10 +61,15 @@ impl Counts {
     }
 
     pub fn add_dated(&mut self, id: u32, amount: f32, half_life: f32) {
-        self.dated
-            .entry(id)
-            .or_default()
-            .add(amount as f64, self.day);
+        let entry = self.dated.entry(id).or_default();
+        entry.add(amount as f64, self.day);
+        self.map.insert(
+            id,
+            Heat {
+                heat: entry.value(self.day) as f32,
+                last_tick: self.day.unwrap_or(0),
+            },
+        );
     }
 
     pub fn len(&self) -> usize {
@@ -124,6 +129,7 @@ impl Counts {
         let evicted: Vec<u32> = ranked.into_iter().take(excess).map(|(_, id)| id).collect();
         for id in &evicted {
             self.map.remove(id);
+            self.dated.remove(id);
         }
         self.trim_if_bloated();
         evicted

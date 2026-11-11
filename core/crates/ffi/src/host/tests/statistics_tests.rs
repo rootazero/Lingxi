@@ -32,6 +32,34 @@ fn statistics_day_rejects_zero_without_a_host() {
 }
 
 #[test]
+fn learning_day_ffi_is_not_statistics_date() {
+    assert_eq!(
+        unsafe { lx_host_set_learning_day(ptr::null_mut(), 20_000) },
+        LxStatus::InvalidArgument
+    );
+    let (_dir, dict) = sample_dict();
+    let host = unsafe { create_host(&config(&dict, None)) };
+    assert_eq!(
+        unsafe { lx_host_set_statistics_day(host, 20261111) },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_set_learning_day(host, 20_000) },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { (*host.cast::<LxHostInner>()).statistics_day },
+        20261111
+    );
+    assert_eq!(unsafe { lx_host_set_learning_day(host, 0) }, LxStatus::Ok);
+    assert_eq!(
+        unsafe { (*host.cast::<LxHostInner>()).statistics_day },
+        20261111
+    );
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn malformed_dates_rejected() {
     let (_dir, dict) = sample_dict();
     let host = unsafe { create_host(&config(&dict, None)) };

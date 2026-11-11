@@ -12,6 +12,10 @@ pub use format::SENTENCE_START;
 
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 ffi spec 裁决（spec §13）。
 pub trait Learner {
+    /// Inject UTC days since Unix epoch (zero is valid); never read a system clock.
+    /// Implementations keep the latest day and leave the logical commit tick unchanged.
+    fn set_day(&mut self, _day: u32) {}
+
     /// Bounded canonical-key lookup; no preference is inferred from legacy heat/uses.
     fn selection_preferences(&self, _readings: &[Vec<u16>]) -> Vec<crate::SelectionPreference> {
         Vec::new()

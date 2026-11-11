@@ -2409,6 +2409,27 @@ pub unsafe extern "C" fn lx_host_current_frame(
     )
 }
 
+/// Set UTC days since Unix epoch for learning; zero is valid.
+/// An active composition keeps its previous learning date until it becomes idle.
+///
+/// # Safety
+/// `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_learning_day(host: *mut LxHost, day: u32) -> LxStatus {
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            unsafe {
+                (*host.cast::<LxHostInner>()).engine.set_learning_day(day);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// Set the local statistics day key used by subsequent recording operations.
 ///
 /// # Safety

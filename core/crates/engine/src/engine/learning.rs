@@ -41,7 +41,12 @@ pub(super) fn usage_delta(
 
 impl Engine {
     /// 挂上学习层（spec §7.5）。不挂时引擎行为与分期 3.5 逐字节相同。
-    pub fn with_learner(mut self, learner: Box<dyn Learner>) -> Engine {
+    pub fn with_learner(mut self, mut learner: Box<dyn Learner>) -> Engine {
+        if self.composition.is_empty()
+            && let Some(day) = self.learning_day
+        {
+            learner.set_day(day);
+        }
         // Replacement can change the dictionary even when the new numeric epoch matches.
         self.clear_expression_memory();
         self.advance_revision();
@@ -49,6 +54,18 @@ impl Engine {
         self.learner = Some(learner);
         self.relattice();
         self
+    }
+
+    /// Set UTC days since Unix epoch without changing an active composition's ranking.
+    pub fn set_learning_day(&mut self, day: u32) {
+        let day = self.learning_day.map_or(day, |previous| previous.max(day));
+        if self.learning_day == Some(day) {
+            return;
+        }
+        self.learning_day = Some(day);
+        if self.composition.is_empty() && self.sync_learner() {
+            self.relattice();
+        }
     }
 
     /// 学习开关（默认开）。关时不调 `on_commit`、不推进 tick，用户词仍可查；宿主在密码框与安全
@@ -252,6 +269,9 @@ impl Engine {
         let Some(learner) = self.learner.as_mut() else {
             return false;
         };
+        if let Some(day) = self.learning_day {
+            learner.set_day(day);
+        }
         learner.rebuild_if_pending();
         let epoch = learner.user_words_epoch();
         if epoch == self.user_epoch {
@@ -293,6 +313,41 @@ mod tests {
     use crate::scorer::Context;
     use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
     use crate::{Base, Engine, EngineConfig, Frame, KeyEvent};
+
+    #[test]
+    fn learning_day_is_deferred_until_idle() {
+        let obs = Rc::new(RefCell::new(Obs::default()));
+        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::default())
+            .with_learner(Box::new(ClearFake::new(&obs, 0)));
+        engine.set_learning_day(20_000);
+        assert_eq!(obs.borrow().days.last(), Some(&20_000));
+        engine.handle(KeyEvent::Char(b'n'));
+        engine.handle(KeyEvent::Char(b'i'));
+        let revision = engine.revision;
+        let epoch = engine.user_epoch;
+        engine.set_learning_day(20_030);
+        engine.set_learning_day(20_010);
+        assert_eq!(obs.borrow().days.last(), Some(&20_000));
+        assert_eq!(engine.revision, revision);
+        assert_eq!(engine.user_epoch, epoch);
+        assert_eq!(engine.keys(), b"ni");
+        engine.reset();
+        assert_eq!(obs.borrow().days.last(), Some(&20_030));
+    }
+
+    #[test]
+    fn learning_day_reaches_a_replacement_learner_without_advancing_commit() {
+        let first = Rc::new(RefCell::new(Obs::default()));
+        let second = Rc::new(RefCell::new(Obs::default()));
+        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::default())
+            .with_learner(Box::new(ClearFake::new(&first, 0)));
+        engine.set_learning_day(0);
+        let engine = engine.with_learner(Box::new(ClearFake::new(&second, 0)));
+        assert_eq!(second.borrow().days.last(), Some(&0));
+        assert!(first.borrow().commits.is_empty());
+        assert!(second.borrow().commits.is_empty());
+        assert!(!engine.persist_hint());
+    }
 
     #[test]
     fn emoji_usage_is_not_learned_or_counted_as_a_commit() {
@@ -345,6 +400,7 @@ mod tests {
     }
     #[derive(Default)]
     struct Obs {
+        days: Vec<u32>,
         commits: Vec<Commit>,
         clears: u32,
         persists: u32,
@@ -385,6 +441,10 @@ mod tests {
     }
 
     impl Learner for ClearFake {
+        fn set_day(&mut self, day: u32) {
+            self.obs.borrow_mut().days.push(day);
+        }
+
         fn user_words(&self) -> Option<&dyn UserLexicon> {
             self.user.as_ref().map(|dict| dict as &dyn UserLexicon)
         }

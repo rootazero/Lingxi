@@ -45,6 +45,8 @@ pub struct Engine {
     /// 上一次上屏的末词：下一次合成的首词上下文与个人 n-gram 前文；`reset()` 清空。
     last_commit: Option<LastWord>,
     learner: Option<Box<dyn Learner>>,
+    /// Latest host-injected UTC day; applied to learning only at an idle boundary.
+    learning_day: Option<u32>,
     /// 学习开关（默认开）：关时不调 `on_commit`，用户词与个人分照常参与打分。
     learning: bool,
     selection_threshold: crate::SelectionThreshold,
@@ -120,6 +122,7 @@ impl Engine {
             lattice: Lattice::new(Context::Start),
             last_commit: None,
             learner: None,
+            learning_day: None,
             learning: true,
             selection_threshold: Default::default(),
             dirty: false,

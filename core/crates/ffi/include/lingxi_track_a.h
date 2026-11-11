@@ -475,6 +475,26 @@
 
 #define L2_TIMER_BYTES 24
 
+/**
+ * Dedicated local score result kind. Legacy L2 results remain kind 5.
+ */
+#define LOCAL_CONTEXT_SCORE_RESULT_KIND 6
+
+/**
+ * Maximum bytes for any local score envelope.
+ */
+#define LOCAL_CONTEXT_SCORE_WIRE_BYTES (16 * 1024)
+
+/**
+ * Maximum number of source-bound scores in one local preview.
+ */
+#define LOCAL_CONTEXT_SCORE_MAX_ITEMS 12
+
+/**
+ * Each score is a fixed digest plus two IEEE754 little-endian f32 values.
+ */
+#define LOCAL_CONTEXT_SCORE_ITEM_BYTES 40
+
 #define LX_SELECTION_INTENT_PASSIVE 0
 
 #define LX_SELECTION_INTENT_EXPLICIT 1
@@ -1736,6 +1756,15 @@ LxStatus lx_host_clear_learning_statistics(struct lx_host *host,
  */
 LxStatus lx_host_current_frame(struct lx_host *host,
                                const struct LxFrame **out_frame);
+
+/**
+ * Set UTC days since Unix epoch for learning; zero is valid.
+ * An active composition keeps its previous learning date until it becomes idle.
+ *
+ * # Safety
+ * `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.
+ */
+LxStatus lx_host_set_learning_day(struct lx_host *host, uint32_t day);
 
 /**
  * Set the local statistics day key used by subsequent recording operations.

@@ -1,7 +1,5 @@
 //! 前缀候选与补全的来源内归并：保留不同覆盖、身份及评分证据供装配层统一排序、按文本去重。
 //! 分数是 `Scorer::prefix_score`：转移分（§7.2 同一套），base 词另加个人权重。
-use std::collections::HashSet;
-
 use dict::WordId;
 
 use crate::config::EngineConfig;
@@ -164,24 +162,38 @@ pub fn merge(mut ranked: Vec<Ranked>, lexicon: &Lexicon<'_>) -> Vec<Ranked> {
             .then(b.score.total_cmp(&a.score))
             .then(a.word_id.cmp(&b.word_id))
     });
-    dedupe_evidence(lexicon, ranked)
+    dedupe_sorted_evidence(lexicon, ranked)
 }
 
-fn dedupe_evidence(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
-    let mut seen = HashSet::new();
+// Every identity field except syllable count participates in the preceding sort.
+// Keep the first proof for each syllable count within an equal-key group; distinct
+// counts may be interleaved, so adjacent-only deduplication would lose the contract.
+fn dedupe_sorted_evidence(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
+    let mut previous = None;
+    let mut syllables = Vec::new();
     ranked
         .into_iter()
         .filter(|r| {
-            lexicon.text(r.word_id).is_some()
-                && seen.insert((
-                    r.word_id,
-                    r.key_span,
-                    r.syllables,
-                    r.exact,
-                    r.correction,
-                    r.complete,
-                    r.score.to_bits(),
-                ))
+            if lexicon.text(r.word_id).is_none() {
+                return false;
+            }
+            let key = (
+                r.word_id,
+                r.key_span,
+                r.exact,
+                r.correction,
+                r.complete,
+                r.score.to_bits(),
+            );
+            if previous != Some(key) {
+                previous = Some(key);
+                syllables.clear();
+            }
+            if syllables.contains(&r.syllables) {
+                return false;
+            }
+            syllables.push(r.syllables);
+            true
         })
         .collect()
 }
@@ -193,6 +205,48 @@ mod tests {
     use crate::learner::Learner;
     use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
     use pinyin::InputScheme;
+
+    #[test]
+    fn dedupe_retains_first_interleaved_syllable_count_proofs() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let config = EngineConfig::new(InputScheme::QuanPin);
+        let scorer = Scorer::for_base(&base, &config);
+        let first = Ranked {
+            word_id: 0,
+            correction: 0,
+            key_span: 2,
+            syllables: 1,
+            added_syllables: 11,
+            exact: true,
+            complete: true,
+            score: 0.0,
+        };
+        let different_count = Ranked {
+            syllables: 2,
+            added_syllables: 22,
+            ..first.clone()
+        };
+        let duplicate = Ranked {
+            added_syllables: 99,
+            ..first.clone()
+        };
+        for (input, expected) in [
+            (
+                vec![first.clone(), different_count.clone(), duplicate.clone()],
+                vec![first.clone(), different_count.clone()],
+            ),
+            (
+                vec![different_count.clone(), first.clone(), duplicate.clone()],
+                vec![different_count.clone(), first.clone()],
+            ),
+            (
+                vec![duplicate.clone(), different_count.clone(), first.clone()],
+                vec![duplicate, different_count],
+            ),
+        ] {
+            assert_eq!(merge(input, &scorer.lexicon()), expected);
+        }
+    }
 
     fn ranked(base: &Base, scheme: &str, keys: &[u8], ctx: Context) -> Vec<Ranked> {
         let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());

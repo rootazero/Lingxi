@@ -356,8 +356,8 @@ fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {
         .cmp(&state_rank(a.state()))
         .then_with(|| b.full.cmp(&a.full))
         .then_with(|| b.exact_reading.cmp(&a.exact_reading))
-        .then_with(|| a.correction.cmp(&b.correction))
         .then_with(|| b.key_span.cmp(&a.key_span))
+        .then_with(|| a.correction.cmp(&b.correction))
         .then_with(|| b.complete.cmp(&a.complete))
         .then_with(|| a.partial.cmp(&b.partial))
 }

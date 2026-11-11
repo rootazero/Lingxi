@@ -328,17 +328,18 @@ fn english_on_second_page_never_overtakes_exact_chinese() {
 fn missing_resource_preserves_raw_selection_and_filters_mixed_paths() {
     for scheme in [0, 1] {
         let host = Host::new(scheme, false);
-        let frame = host.type_keys("awo");
+        // Two unsupported syllables also remain raw with bounded correction enabled.
+        let frame = host.type_keys("vvvv");
         let list = candidates(&frame);
         assert!(list.iter().all(|c| c.2 & LX_CAND_FLAG_ENGLISH == 0));
         assert!(
             list.iter()
                 .all(|c| !(c.0.contains('我') && c.0.chars().any(|x| x.is_ascii_alphabetic())))
         );
-        let raw = list.iter().position(|c| c.0 == "awo").unwrap();
+        let raw = list.iter().position(|c| c.0 == "vvvv").unwrap();
         assert_eq!(
             text(host.process(LX_EV_SELECT, raw as u64, 0).commit),
-            "awo"
+            "vvvv"
         );
     }
 }

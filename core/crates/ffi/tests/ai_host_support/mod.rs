@@ -52,7 +52,8 @@ pub fn config(dict: &Path) -> LxHostConfig {
         version: LX_HOST_CONFIG_VERSION,
         dict_path: lx_bytes(dict),
         learn_dir: empty_bytes(),
-        page_size: 5,
+        // These AI/learning fixtures inspect every candidate, including partial choices.
+        page_size: 45,
         scheme: 0,
         jianpin_enabled: 1,
         max_candidates: ffi::abi::LX_MAX_CANDIDATES_LIMIT,

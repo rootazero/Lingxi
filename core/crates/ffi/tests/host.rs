@@ -931,8 +931,8 @@ fn l1_parity_ffi_vs_engine() {
         .collect();
     assert!(!direct.is_empty(), "直接引擎应有候选");
 
-    // FFI 宿主：同样按键序列。
-    let cfg = config(&dict, None, 9, 0);
+    // Use a viewport covering the direct engine list for full candidate parity.
+    let cfg = config(&dict, None, 45, 0);
     let host = create_host(&cfg);
     let frame = feed_chars(host, "hao");
     let via_ffi = unsafe { candidate_texts(frame) };
@@ -1244,22 +1244,22 @@ fn set_page_size_rewindows_and_rejects_out_of_range() {
 #[test]
 fn set_fuzzy_mask_enables_fuzzy_candidates_and_rejects_unknown_bits() {
     let (_dir, dict) = sample_dict();
-    // 关闭简拼：`z` 是 `zhong` 的声母简拼，开着简拼时 `zong` 本来就能经简拼边出「中」，
-    // 那样就测不到模糊音。关掉后 `zong` 只剩精确音节「总」，命中「中」只可能来自模糊边。
+    // Two missing h keys exceed the one-edit correction budget, isolating fuzzy matching.
+    std::fs::write(&dict, "宗族\tzong zu\t8000\n种竹\tzhong zhu\t4000\n").unwrap();
     let mut cfg = config(&dict, None, 9, 0);
     cfg.jianpin_enabled = 0;
     let host = create_host(&cfg);
 
-    // 基线：样例词库同时有 总（zong）与 中（zhong）；未开模糊音时 zong 只出「总」。
-    let baseline = feed_chars(host, "zong");
+    // Baseline: only the exact two-syllable word is available.
+    let baseline = feed_chars(host, "zongzu");
     let baseline_texts = unsafe { candidate_texts(baseline) };
     assert!(
-        baseline_texts.iter().any(|t| t == "总"),
-        "zong 必须命中精确词条「总」：{baseline_texts:?}"
+        baseline_texts.iter().any(|t| t == "宗族"),
+        "zongzu 必须命中精确词条「宗族」：{baseline_texts:?}"
     );
     assert!(
-        !baseline_texts.iter().any(|t| t == "中"),
-        "未开模糊音时 zong 不得命中 zhong 词条：{baseline_texts:?}"
+        !baseline_texts.iter().any(|t| t == "种竹"),
+        "未开模糊音时 zongzu 不得命中 zhong zhu 词条：{baseline_texts:?}"
     );
     process(host, &event(LX_EV_RESET, 0, 0));
 
@@ -1268,26 +1268,25 @@ fn set_fuzzy_mask_enables_fuzzy_candidates_and_rejects_unknown_bits() {
         LxStatus::Ok
     );
     assert_eq!(read_settings(host).fuzzy_mask, LX_FUZZY_Z_ZH);
-    let fuzzy = feed_chars(host, "zong");
+    let fuzzy = feed_chars(host, "zongzu");
     let fuzzy_texts = unsafe { candidate_texts(fuzzy) };
     assert!(
-        fuzzy_texts.iter().any(|t| t == "中"),
-        "z_zh 模糊音必须让 zong 命中 zhong 词条：{fuzzy_texts:?}"
+        fuzzy_texts.iter().any(|t| t == "种竹"),
+        "z_zh 模糊音必须让 zongzu 命中 zhong zhu 词条：{fuzzy_texts:?}"
     );
     process(host, &event(LX_EV_RESET, 0, 0));
 
-    // 换成与 zong/zhong 无关的规则（in_ing）：同样关简拼，仍不得出「中」，
-    // 证明上一步的命中来自 z_zh 这条规则本身，而不是任何模糊位都会放行。
+    // An unrelated fuzzy rule must not admit either missing h.
     assert_eq!(
         unsafe { lx_host_set_fuzzy_mask(host, LX_FUZZY_IN_ING) },
         LxStatus::Ok
     );
     assert_eq!(read_settings(host).fuzzy_mask, LX_FUZZY_IN_ING);
-    let unrelated = feed_chars(host, "zong");
+    let unrelated = feed_chars(host, "zongzu");
     let unrelated_texts = unsafe { candidate_texts(unrelated) };
     assert!(
-        !unrelated_texts.iter().any(|t| t == "中"),
-        "in_ing 不得让 zong 命中 zhong：{unrelated_texts:?}"
+        !unrelated_texts.iter().any(|t| t == "种竹"),
+        "in_ing 不得让 zongzu 命中 zhong zhu：{unrelated_texts:?}"
     );
     process(host, &event(LX_EV_RESET, 0, 0));
 

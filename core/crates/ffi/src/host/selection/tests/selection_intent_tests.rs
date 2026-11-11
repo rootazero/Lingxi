@@ -12,6 +12,9 @@ fn v2_selection_intent_reaches_both_trusted_target_domains_once() {
                 inner.engine = correction_engine("quanpin").with_learner(Box::new(
                     learning::FileLearner::open(dir.path(), learning::LearnerConfig::default()),
                 ));
+                inner
+                    .engine
+                    .set_selection_threshold(engine::SelectionThreshold::try_from(2).unwrap());
                 for key in if correction { b"nihap" } else { b"nihao" } {
                     inner
                         .handle_key(engine::KeyEvent::Char(*key), false)

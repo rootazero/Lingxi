@@ -151,6 +151,10 @@ impl Host {
         };
         let host = Self(unsafe { create_impl(&cfg).unwrap() });
         let inner = host.inner();
+        // These fixtures exercise the two-vote preference round explicitly.
+        inner
+            .engine
+            .set_selection_threshold(engine::SelectionThreshold::try_from(2).unwrap());
         inner.engine.set_commit_target(
             format::commit_contract::DocumentAnchor {
                 document_id: digest(b"document"),
@@ -2664,7 +2668,7 @@ fn promoted_token_does_not_swallow_the_other_supplements() {
 #[test]
 fn l2_token_projection_tail_is_addressable_via_real_abi() {
     use crate::abi::*;
-    let host = Host::new();
+    let host = Host::with_dictionary("hao", "好\thao\t8000\n浩\thao\t400\n");
     let baseline = baseline_texts(&host);
     let n = baseline.len();
     kick_promotion(&host, L2_ONLY_WORD);

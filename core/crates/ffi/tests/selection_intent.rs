@@ -187,6 +187,10 @@ fn invalid_intent_threshold_and_explicit_char_leave_input_unchanged() {
 #[test]
 fn threshold_update_does_not_change_active_frame() {
     let host = Host::new();
+    assert_eq!(
+        unsafe { lx_host_set_selection_threshold(host.raw, 2) },
+        LxStatus::Ok
+    );
     host.feed("h");
     let before = host.current();
     assert_eq!(

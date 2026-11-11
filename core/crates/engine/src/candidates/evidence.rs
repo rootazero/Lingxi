@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use dict::WordId;
 
@@ -281,13 +281,28 @@ pub(crate) fn sort_evidence(entries: &mut [CandidateEvidence]) {
 }
 
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
-    let mut entries = merge_evidence(entries);
-    sort_evidence(&mut entries);
-    let mut seen = HashSet::with_capacity(entries.len());
-    entries
+    let entries = merge_evidence(entries);
+    let mut best = HashMap::<&str, usize>::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        best.entry(entry.text())
+            .and_modify(|old| {
+                if compare_evidence(entry, &entries[*old]).is_lt() {
+                    *old = index;
+                }
+            })
+            .or_insert(index);
+    }
+    // Keep the first merged identity on equal evidence, as the stable full sort did.
+    let mut keep = vec![false; entries.len()];
+    best.values().for_each(|&index| keep[index] = true);
+    drop(best);
+    let mut entries = entries
         .into_iter()
-        .filter(|entry| seen.insert(entry.text().to_owned()))
-        .collect()
+        .enumerate()
+        .filter_map(|(index, entry)| keep[index].then_some(entry))
+        .collect::<Vec<_>>();
+    sort_evidence(&mut entries);
+    entries
 }
 
 pub(crate) fn sort_and_place_resources(
@@ -754,6 +769,27 @@ mod tests {
             Ordering::Equal,
             "only the joint score decides ranking"
         );
+    }
+
+    #[test]
+    fn text_dedupe_preserves_merged_identity_ties() {
+        let mut first = entry(
+            "同",
+            CandidateKind::Word,
+            complete(1),
+            SourceTier::Primary,
+            0.0,
+            None,
+            0,
+        );
+        first.canonical_reading = vec![1];
+        let mut second = first.clone();
+        second.canonical_reading = vec![2];
+        for input in [vec![first.clone(), second.clone()], vec![second, first]] {
+            let result = sort_and_dedupe(input);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].canonical_reading, vec![1]);
+        }
     }
 
     #[test]

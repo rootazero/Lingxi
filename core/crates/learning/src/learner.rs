@@ -24,6 +24,8 @@ pub struct FileLearner {
     report: LoadReport,
     /// 自上次 `persist` 调用起的上屏数。
     since_persist: u32,
+    /// Unpublished durable changes. Opening forces one publication for migration.
+    needs_persist: bool,
     /// 磁盘上有未收尾的「清理学习统计」标记：本实例的内存统计已按空表加载，
     /// 成功落盘后删标记。
     clear_pending: bool,
@@ -49,6 +51,7 @@ impl FileLearner {
             clear_pending: report.statistics_clear_pending,
             report,
             since_persist: 0,
+            needs_persist: true,
         }
     }
 
@@ -67,6 +70,7 @@ impl FileLearner {
             clear_pending: report.statistics_clear_pending,
             report,
             since_persist: 0,
+            needs_persist: true,
         }
     }
 
@@ -115,11 +119,13 @@ impl FileLearner {
             &statistics_clear_marker(self.tables.tick()),
         )?;
         self.clear_pending = true;
+        self.needs_persist = true;
         self.tables.clear_statistics();
         let dropped = persist(&self.dir, &self.tables.to_dated_rows())?;
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(dropped);
         remove_clear_marker(&self.dir)?;
         self.clear_pending = false;
+        self.needs_persist = dropped > 0;
         Ok(had_statistics)
     }
 
@@ -141,13 +147,14 @@ impl FileLearner {
 
 impl Learner for FileLearner {
     fn set_day(&mut self, day: u32) {
-        self.tables.set_day(day, self.config.heat_half_life);
+        self.needs_persist |= self.tables.set_day(day, self.config.heat_half_life);
     }
     fn selection_preferences(&self, readings: &[Vec<u16>]) -> Vec<engine::SelectionPreference> {
         self.tables.selection_preferences(readings)
     }
 
     fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
+        self.needs_persist |= !selections.is_empty();
         self.tables.on_active_selections(selections);
     }
 
@@ -162,6 +169,7 @@ impl Learner for FileLearner {
         rows.dated_expressions.clear();
         let dropped = persist(&self.dir, &rows)?;
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(dropped);
+        self.needs_persist = dropped > 0;
         Ok(self.tables.clear_personal_expressions())
     }
 
@@ -182,6 +190,7 @@ impl Learner for FileLearner {
     }
 
     fn on_commit(&mut self, commit: &Commit) {
+        self.needs_persist = true;
         self.tables.apply(commit, &self.config);
         self.since_persist = self.since_persist.saturating_add(1);
     }
@@ -214,11 +223,14 @@ impl Learner for FileLearner {
         FileLearner::clear_statistics(self)
     }
 
-    /// 加载保护预检 → 标记待可见性变更（不合并快照）→ 渲染并原子写四个文件 → 写成功才累加写前丢弃数。失败只返回
-    /// 错误，内存表照旧；上屏计数不论成败清零（spec §8.3）。
+    /// 加载保护预检 → 标记待可见性变更（不合并快照）→ 原子发布完整五表代。
+    /// 无未保存变更时复用成功发布；失败保留待保存状态。上屏计数不论成败清零（spec §8.3）。
     fn persist(&mut self) -> Result<(), LearnError> {
         self.since_persist = 0;
         self.refuse_when_load_blocked()?;
+        if !self.needs_persist && !self.clear_pending {
+            return Ok(());
+        }
         self.tables.mark_pending_rebuild(&self.config);
         let dropped = persist(&self.dir, &self.tables.to_dated_rows())?;
         // 统计表与表达源刚按内存（加载标记时统计归零）重写完毕，现在才能删标记；删不掉就报错，
@@ -228,14 +240,18 @@ impl Learner for FileLearner {
             self.clear_pending = false;
         }
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(dropped);
+        self.needs_persist = dropped > 0;
         Ok(())
     }
 
     /// 调用者须保证合成为空；维护只改变内存快照，不解除加载保护。
     fn maintain(&mut self) -> Result<bool, LearnError> {
-        self.tables
+        let changed = self
+            .tables
             .maintain_snapshot(&self.config)
-            .map_err(LearnError::Build)
+            .map_err(LearnError::Build)?;
+        self.needs_persist |= changed;
+        Ok(changed)
     }
 
     fn rebuild_if_pending(&mut self) {

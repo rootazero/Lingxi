@@ -37,6 +37,62 @@ fn committed(dir: &Path, day: Option<u32>) {
 }
 
 #[test]
+fn unchanged_persistence_reuses_the_publication_but_new_dates_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    learner.set_day(0);
+    learner.persist().unwrap();
+    let published = std::fs::read(dir.path().join("learning-current")).unwrap();
+    for _ in 0..4 {
+        learner.set_day(0);
+        learner.persist().unwrap();
+        learner.maintain().unwrap();
+    }
+    assert_eq!(
+        std::fs::read(dir.path().join("learning-current")).unwrap(),
+        published
+    );
+    learner.set_day(30);
+    learner.persist().unwrap();
+    assert_ne!(
+        std::fs::read(dir.path().join("learning-current")).unwrap(),
+        published
+    );
+    assert_eq!(learning::tsv::read::load(dir.path()).0.day, Some(30));
+}
+
+#[test]
+fn active_selection_without_an_ordinary_commit_is_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    learner.persist().unwrap();
+    let published = std::fs::read(dir.path().join("learning-current")).unwrap();
+    let reading = vec![syllable_id("hao").unwrap()];
+    learner.on_active_selections(&[engine::ActiveSelection {
+        target: engine::SelectionTarget {
+            syllables: reading.clone(),
+            text: "号".into(),
+        },
+        context: engine::SelectionContext {
+            readings: vec![reading.clone()],
+            winner: None,
+            round_tick: 0,
+        },
+        threshold: engine::SelectionThreshold::try_from(1).unwrap(),
+    }]);
+    learner.persist().unwrap();
+    assert_ne!(
+        std::fs::read(dir.path().join("learning-current")).unwrap(),
+        published
+    );
+    let restored = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(
+        restored.selection_preferences(&[reading])[0].target.text,
+        "号"
+    );
+}
+
+#[test]
 fn successful_publication_keeps_two_generations_and_legacy_files() {
     let dir = tempfile::tempdir().unwrap();
     learning::testkit::write_sample_tables(dir.path());

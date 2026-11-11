@@ -1,5 +1,6 @@
 //! 从某个按键偏移出发枚举音节路径，也就是词图的格子。全拼靠 DAG 边表达切分歧义，
 //! 双拼退化成一条链。计划 3 的整句转换从所有偏移调用它。
+use pinyin::correction::{CorrectionBudget, correction_spans, single_syllable_spans};
 use pinyin::{Edge, EdgeOptions, InputScheme, SpellingKind, SyllableSpec};
 
 /// 一条音节路径的拼写统计（spec §7.1）：各类非精确边的条数与 `Exact` 边消耗的键数。
@@ -49,16 +50,16 @@ impl SpanPath {
 }
 
 /// 从 `start` 出发、最多 `max_syllables` 个音节的所有路径：无纠错路径在前（长音节优先），
-/// 开纠错时纠错路径按前缀分配额度排在其后。
+/// 开纠错时有独立上限的纠错路径排在其后。
 ///
 /// 两遍枚举（spec §7.1「每条路径最多 1 条 Correction 边」）：第一遍不取纠错边（模糊音边照取），
 /// 最多 `cap` 条，结果与关纠错时逐条相同；开纠错时第二遍以「空路径 + 第一遍每条路径」为前缀
 /// （root），在前缀末尾插入恰好一条纠错边、再按第一遍的规则延伸。纠错路径因此永远挤不掉无纠错
 /// 路径，每条路径也至多含 1 条纠错边。
 ///
-/// 第二遍额度按 root 分配：按 root 原顺序，每个 root 最多 `max(1, cap / roots.len())` 条，总数
-/// 仍不超过 `cap`（额度用完后剩下的 root 不再生成）；某个 root 没用完的额度不回填给别的 root。
-/// 否则深度优先时偏移 0 的纠错分支会吃光全部额度，后面音节的错键永远修不了。
+/// 全拼第二遍先处理完整前缀和单音节证明，再处理跨音节证明；相同原始跨度的证明复用，
+/// 所有 root 共享探测和有效证明预算，输出仍不超过 `cap`。跨音节证明一次接入全部音节，
+/// 不发布只使用半个编辑证明的路径。双拼继续按 root 原顺序分配 `max(1, cap / roots.len())`。
 pub fn paths_from(
     scheme: InputScheme,
     options: &EdgeOptions,
@@ -67,11 +68,33 @@ pub fn paths_from(
     max_syllables: usize,
     cap: usize,
 ) -> Vec<SpanPath> {
+    let mut budget = CorrectionBudget::default();
+    paths_from_with_budget(
+        scheme,
+        options,
+        keys,
+        start,
+        max_syllables,
+        cap,
+        &mut budget,
+    )
+}
+
+/// Share correction work across the roots examined for one endpoint.
+pub fn paths_from_with_budget(
+    scheme: InputScheme,
+    options: &EdgeOptions,
+    keys: &[u8],
+    start: usize,
+    max_syllables: usize,
+    cap: usize,
+    budget: &mut CorrectionBudget,
+) -> Vec<SpanPath> {
     let mut walker = Walker::new(scheme, *options, keys, max_syllables, cap, EdgeMode::Normal);
     walker.walk(start, true);
     let mut out = std::mem::take(&mut walker.out);
     if options.correction {
-        let mut corrected = walker.corrections(start, &out, options, cap);
+        let mut corrected = walker.corrections(start, &out, options, cap, budget);
         out.append(&mut corrected);
     }
     out
@@ -152,6 +175,7 @@ impl<'a> Walker<'a> {
         clean: &[SpanPath],
         options: &EdgeOptions,
         total: usize,
+        budget: &mut CorrectionBudget,
     ) -> Vec<SpanPath> {
         let empty = SpanPath {
             specs: Vec::new(),
@@ -159,24 +183,37 @@ impl<'a> Walker<'a> {
             spelling: SpellingStats::default(),
         };
         let quota = (total / (clean.len() + 1)).max(1);
-        for root in std::iter::once(&empty).chain(clean) {
-            let used = self.out.len();
-            if used >= total {
-                break;
+        let full_pinyin = matches!(self.scheme, InputScheme::QuanPin);
+        let mut roots = std::iter::once(&empty).chain(clean).collect::<Vec<_>>();
+        if full_pinyin {
+            roots
+                .sort_by_key(|root| (!root.spelling.is_exact(), std::cmp::Reverse(root.key_end())));
+        }
+        let passes: &[bool] = if full_pinyin { &[true, false] } else { &[true] };
+        for &single in passes {
+            for root in &roots {
+                let used = self.out.len();
+                if used >= total {
+                    break;
+                }
+                if root.specs.len() >= self.max_syllables {
+                    continue;
+                }
+                self.cap = if full_pinyin {
+                    total
+                } else {
+                    used + quota.min(total - used)
+                };
+                let at = if root.specs.is_empty() {
+                    start
+                } else {
+                    root.key_end()
+                };
+                self.specs.clone_from(&root.specs);
+                self.bounds.clone_from(&root.bounds);
+                self.spelling = root.spelling;
+                self.correct(at, options, budget, single);
             }
-            if root.specs.len() >= self.max_syllables {
-                continue;
-            }
-            self.cap = used + quota.min(total - used);
-            let at = if root.specs.is_empty() {
-                start
-            } else {
-                root.key_end()
-            };
-            self.specs.clone_from(&root.specs);
-            self.bounds.clone_from(&root.bounds);
-            self.spelling = root.spelling;
-            self.correct(at, options);
         }
         std::mem::take(&mut self.out)
     }
@@ -205,15 +242,86 @@ impl<'a> Walker<'a> {
     }
 
     /// 第二遍：在 `at` 处只取纠错边（撇号照常跳过），接上后按第一遍的规则延伸。
-    fn correct(&mut self, at: usize, options: &EdgeOptions) {
+    fn correct(
+        &mut self,
+        at: usize,
+        options: &EdgeOptions,
+        budget: &mut CorrectionBudget,
+        single: bool,
+    ) {
+        if matches!(self.scheme, InputScheme::QuanPin) {
+            if self.keys.get(at) == Some(&b'\'') {
+                self.correct(at + 1, options, budget, single);
+                return;
+            }
+            self.correct_full_pinyin(at, budget, single);
+            return;
+        }
         for edge in self.edges_at(at, options) {
             if self.out.len() >= self.cap {
                 return;
             }
             if edge.spec.is_separator() {
-                self.correct(at + usize::from(edge.len), options);
+                self.correct(at + usize::from(edge.len), options, budget, single);
             } else if edge.kind == SpellingKind::Correction {
                 self.follow(at, edge);
+            }
+        }
+    }
+
+    fn correct_full_pinyin(&mut self, at: usize, budget: &mut CorrectionBudget, single: bool) {
+        let Some(raw) = self.keys.get(at..) else {
+            return;
+        };
+        if raw.strip_suffix(b"'").unwrap_or(raw).len() < 2 {
+            return;
+        }
+        let max_len = pinyin::quanpin::MAX_SYLLABLE_LEN * if single { 1 } else { 2 } + 2;
+        let max_end = self.keys.len().min(at + max_len);
+        let mut ends = (at + 2..=max_end).rev().collect::<Vec<_>>();
+        let is_syllable = |end| {
+            std::str::from_utf8(&self.keys[at..end])
+                .ok()
+                .and_then(pinyin::syllable_id)
+                .is_some()
+        };
+        if single && is_syllable(self.keys.len()) {
+            // Shorter corrections of an already complete tail were considered by
+            // earlier incremental nodes; keep this root's single-syllable evidence.
+            ends = vec![self.keys.len()];
+        } else if single {
+            ends.sort_by_key(|&end| !is_syllable(end));
+        }
+        for end in ends {
+            let spans = if single {
+                single_syllable_spans(self.keys, at, end, budget)
+            } else {
+                correction_spans(self.keys, at, end, budget)
+            };
+            for span in spans {
+                if !single && span.syllables().len() != 2 {
+                    continue;
+                }
+                if self.out.len() >= self.cap {
+                    return;
+                }
+                if self.specs.len() + span.syllables().len() > self.max_syllables {
+                    continue;
+                }
+                let len = self.specs.len();
+                let spelling = self.spelling;
+                self.specs
+                    .extend(span.syllables().iter().copied().map(SyllableSpec::exact));
+                self.bounds.extend_from_slice(span.bounds());
+                self.spelling = spelling.with_edge(SpellingKind::Correction, (end - at) as u8);
+                // Record only after the whole proof; a cross-boundary edit has no half-path.
+                self.walk(end, true);
+                self.specs.truncate(len);
+                self.bounds.truncate(len);
+                self.spelling = spelling;
+            }
+            if budget.is_exhausted() {
+                return;
             }
         }
     }

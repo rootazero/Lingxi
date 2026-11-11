@@ -1,5 +1,5 @@
-//! QWERTY 同排邻键表（spec §7.1 邻键纠错、§9.2 `keys --perturb neighbor` 共用）。
-//! 每键只列同排左右相邻的键，关系对称；不跨排、不含自身。
+//! QWERTY adjacency. The original same-row API remains for double pinyin and tools.
+//! Full-pinyin correction also uses adjacent rows on a staggered physical keyboard.
 
 /// 三排字母，从左到右。邻键表由它手写展开，测试逐项核对。
 pub const ROWS: [&[u8]; 3] = [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
@@ -42,6 +42,21 @@ pub fn neighbors(key: u8) -> &'static [u8] {
         .unwrap_or(&[])
 }
 
+// Row offsets are 0, 0.25 and 0.75 key widths; adjacent keys differ by at most
+// one row and one key width. Alphabetic ordering keeps enumeration deterministic.
+const PHYSICAL_NEIGHBORS: [&[u8]; 26] = [
+    b"qswz", b"ghnv", b"dfvx", b"cefrsx", b"drsw", b"cdgrtv", b"bfhtvy", b"bgjnuy", b"jkou",
+    b"hikmnu", b"ijlmo", b"kop", b"jkn", b"bhjm", b"iklp", b"lo", b"aw", b"deft", b"adewxz",
+    b"fgry", b"hijy", b"bcfg", b"aeqs", b"cdsz", b"ghtu", b"asx",
+];
+
+pub fn physical_neighbors(key: u8) -> &'static [u8] {
+    key.checked_sub(b'a')
+        .and_then(|index| PHYSICAL_NEIGHBORS.get(usize::from(index)))
+        .copied()
+        .unwrap_or(&[])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +71,24 @@ mod tests {
             }
         }
         Vec::new()
+    }
+
+    #[test]
+    fn physical_neighbors_are_symmetric_and_keep_same_row_neighbors() {
+        for key in b'a'..=b'z' {
+            assert!(!physical_neighbors(key).contains(&key));
+            assert!(
+                neighbors(key)
+                    .iter()
+                    .all(|neighbor| physical_neighbors(key).contains(neighbor))
+            );
+            for &neighbor in physical_neighbors(key) {
+                assert!(physical_neighbors(neighbor).contains(&key));
+            }
+        }
+        assert!(physical_neighbors(b'n').contains(&b'j'));
+        assert!(!neighbors(b'n').contains(&b'j'));
+        assert!(!physical_neighbors(b'n').contains(&b'o'));
     }
 
     #[test]

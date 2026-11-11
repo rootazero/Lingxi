@@ -57,7 +57,7 @@ pub enum SpellingKind {
     Partial,
     /// 模糊音替换后的完整音节。
     Fuzzy,
-    /// 邻键纠错后的完整音节。
+    /// Complete syllable after one bounded edit (double pinyin retains neighbor-only edits).
     Correction,
 }
 
@@ -69,7 +69,8 @@ pub struct Edge {
     pub kind: SpellingKind,
 }
 
-/// 取边时的拼写扩展开关（spec §7.1）：模糊音规则掩码、邻键纠错与声母简拼。引擎由 `EngineConfig` 生成。
+/// Spelling expansion switches: fuzzy rules, bounded correction and abbreviations.
+/// The engine derives them from `EngineConfig`.
 ///
 /// 不实现 `Default` 派生：`abbrev` 为 `bool`，派生会静默得到 `false`，与「默认行为 = `PLAIN`」的
 /// 约定相反。需要默认值时用 `EdgeOptions::default()`（等价 `PLAIN`）或显式 `..EdgeOptions::PLAIN`。

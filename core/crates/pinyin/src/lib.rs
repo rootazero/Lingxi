@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod correction;
 pub mod fuzzy;
 pub mod keyboard;
 pub mod quanpin;

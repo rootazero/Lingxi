@@ -1,7 +1,7 @@
 //! 全拼 DAG 边：从某个按键偏移出发，能读出哪些完整音节、简拼声母、末尾半音节。
 //! 撇号是强制分隔：紧跟在音节后面的撇号折进该音节的边长里，所以 DAG 通常看不到分隔边；
 //! 只有开头或连续的撇号才产生 `SEPARATOR` 边。
-use crate::keyboard::neighbors;
+use crate::correction::{CorrectionBudget, single_syllable_spans};
 use crate::spec::{Edge, EdgeOptions, SpellingKind, SyllableSpec, fuzzy_edges};
 use crate::syllable::{is_initial, prefix_range, syllable_id};
 
@@ -30,9 +30,7 @@ pub fn edges_at(keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
     let fuzzy = fuzzy_edges(&edges, options.fuzzy);
     edges.extend(fuzzy);
     if options.correction {
-        for (slice, consumed, _) in slices(keys, at) {
-            push_corrections(&mut edges, slice, consumed);
-        }
+        push_corrections(&mut edges, keys, at);
     }
     edges
 }
@@ -52,29 +50,26 @@ fn slices(keys: &[u8], at: usize) -> impl Iterator<Item = (&[u8], u8, bool)> {
     })
 }
 
-/// 邻键纠错（spec §7.1）：切片的每个键位逐一换成同排邻键，一次只换一个，换完是完整音节才成
-/// `Correction` 边，长度同切片（含折进来的撇号）。
-fn push_corrections(edges: &mut Vec<Edge>, slice: &[u8], len: u8) {
-    for (pos, &key) in slice.iter().enumerate() {
-        for &neighbor in neighbors(key) {
-            if let Some(id) = substituted(slice, pos, neighbor) {
+/// Compatibility edges use the same edit generator, restricted to one syllable.
+fn push_corrections(edges: &mut Vec<Edge>, keys: &[u8], at: usize) {
+    let mut budget = CorrectionBudget::default();
+    let max_len = (MAX_SYLLABLE_LEN + 1).min(keys.len().saturating_sub(at));
+    for len in (1..=max_len).rev() {
+        let end = at + len;
+        if keys.get(end - 1) == Some(&SEPARATOR_KEY) {
+            continue;
+        }
+        let end = end + usize::from(keys.get(end) == Some(&SEPARATOR_KEY));
+        for span in single_syllable_spans(keys, at, end, &mut budget) {
+            if let &[id] = span.syllables() {
                 edges.push(Edge {
-                    len,
+                    len: (end - at) as u8,
                     spec: SyllableSpec::exact(id),
                     kind: SpellingKind::Correction,
                 });
             }
         }
     }
-}
-
-/// `slice` 第 `pos` 个键换成 `key` 后的音节 id；超长或不是音节返回 None。栈上缓冲，不分配。
-fn substituted(slice: &[u8], pos: usize, key: u8) -> Option<u16> {
-    let mut buf = [0u8; MAX_SYLLABLE_LEN];
-    let candidate = buf.get_mut(..slice.len())?;
-    candidate.copy_from_slice(slice);
-    *candidate.get_mut(pos)? = key;
-    std::str::from_utf8(candidate).ok().and_then(syllable_id)
 }
 
 /// 完整音节总是一条 `Exact` 边；比完整音节更宽的前缀区间只在「声母简拼」（`Abbrev`，任何位置）
@@ -289,15 +284,37 @@ mod tests {
     }
 
     #[test]
-    fn correction_edges_come_last_and_substitute_one_neighbor_key() {
+    fn full_pinyin_one_edit_families_have_complete_syllables() {
+        for raw in [b"zhogn".as_slice(), b"zhobg", b"zhongg", b"zhon"] {
+            let edges = edges_at(raw, 0, &CORRECTION);
+            assert!(
+                edges.contains(&corrected("zhong", raw.len() as u8)),
+                "missing complete zhong correction for {raw:?}: {edges:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn correction_edges_follow_unchanged_normal_edges_and_keep_neighbor_recall() {
+        let edges = edges_at(b"hap", 0, &CORRECTION);
         assert_eq!(
-            edges_at(b"hap", 0, &CORRECTION),
-            vec![
-                exact("ha", 2),
-                abbrev("h", 1),
-                corrected("hao", 3),
-                corrected("ga", 2)
-            ]
+            edges
+                .iter()
+                .take_while(|edge| edge.kind != SpellingKind::Correction)
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![exact("ha", 2), abbrev("h", 1)]
+        );
+        assert!(edges.contains(&corrected("hao", 3)));
+        assert!(edges.contains(&corrected("ga", 2)));
+        let first = edges
+            .iter()
+            .position(|edge| edge.kind == SpellingKind::Correction)
+            .unwrap();
+        assert!(
+            edges[first..]
+                .iter()
+                .all(|edge| edge.kind == SpellingKind::Correction)
         );
         assert!(
             edges_at(b"hap", 0, &PLAIN)
@@ -313,20 +330,17 @@ mod tests {
     }
 
     #[test]
-    fn every_correction_differs_by_exactly_one_neighbor() {
+    fn correction_edges_use_complete_syllables_and_original_consumption() {
         for keys in [&b"xiabg"[..], b"zhonguo", b"nihap", b"woaibeijinf"] {
             for at in 0..keys.len() {
                 for edge in edges_at(keys, at, &CORRECTION) {
                     if edge.kind != SpellingKind::Correction {
                         continue;
                     }
-                    let typed = &keys[at..at + usize::from(edge.len)];
-                    let fixed = syllable(edge.spec.lo).unwrap().as_bytes();
-                    assert_eq!(typed.len(), fixed.len());
-                    let diffs: Vec<usize> =
-                        (0..typed.len()).filter(|&i| typed[i] != fixed[i]).collect();
-                    assert_eq!(diffs.len(), 1, "{keys:?}@{at} {edge:?}");
-                    assert!(neighbors(typed[diffs[0]]).contains(&fixed[diffs[0]]));
+                    assert!(edge.spec.is_exact());
+                    assert!(syllable(edge.spec.lo).is_some());
+                    assert!(edge.len > 0);
+                    assert!(at + usize::from(edge.len) <= keys.len());
                 }
             }
         }

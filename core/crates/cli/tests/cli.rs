@@ -419,8 +419,16 @@ fn eval_reads_four_column_sets_and_boolean_tunes() {
     );
     let md = std::fs::read_to_string(&report).unwrap();
     assert!(md.contains("correction_enabled 1"), "{md}");
-    // 纠错默认关
-    let off = lingxi(&["eval", "--set", set, "--dict", &lx]);
+    // 显式关闭纠错仍可隔离原始拼写基线。
+    let off = lingxi(&[
+        "eval",
+        "--set",
+        set,
+        "--dict",
+        &lx,
+        "--tune",
+        "correction_enabled=0",
+    ]);
     assert!(
         stdout(&off).contains("top1 0.00% (0/1)"),
         "{}",

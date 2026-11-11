@@ -210,7 +210,7 @@ fn scoped_and_premarker_statistics_failures_keep_pending_receipt_and_generation(
         let pending = h.event(LX_EV_SPACE, 0, 20);
         let learn = h._dir.path().join("learn");
         let obstruction = learn.join(if personal {
-            "expressions-v1.tsv.tmp"
+            "learning-current.tmp"
         } else {
             "statistics.clear.tmp"
         });
@@ -244,7 +244,7 @@ fn postmarker_statistics_failure_retains_recovery_and_never_revives_heat() {
     h.output("ai", 2);
     assert_eq!(unsafe { lx_host_persist(h.raw) }, LxStatus::Ok);
     let learn = h._dir.path().join("learn");
-    std::fs::create_dir(learn.join("expressions-v1.tsv.tmp")).unwrap();
+    std::fs::create_dir(learn.join("learning-current.tmp")).unwrap();
     let mut frame = ptr::dangling();
     assert_eq!(
         unsafe { lx_host_clear_learning_statistics(h.raw, &mut frame) },
@@ -258,7 +258,7 @@ fn postmarker_statistics_failure_retains_recovery_and_never_revives_heat() {
         reopened.personal_expressions(&[syllable_id("hao").unwrap(); 2])[0].uses,
         0
     );
-    std::fs::remove_dir(learn.join("expressions-v1.tsv.tmp")).unwrap();
+    std::fs::remove_dir(learn.join("learning-current.tmp")).unwrap();
     assert_eq!(unsafe { lx_host_persist(h.raw) }, LxStatus::Ok);
     assert!(!learn.join("statistics.clear").exists());
     assert_eq!(

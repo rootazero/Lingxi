@@ -177,7 +177,10 @@ fn learn_runs_three_steps_and_writes_the_tables() {
         stdout(&out)
     );
     for name in FILES {
-        assert!(learn_dir.join(name).exists(), "{name}");
+        assert!(
+            learning::testkit::current_table(&learn_dir, name).exists(),
+            "{name}"
+        );
     }
     let md = std::fs::read_to_string(&report).unwrap();
     assert!(md.contains("## 学习回归（--learn）"), "{md}");
@@ -226,7 +229,7 @@ fn learn_teaches_the_sentence_start_of_every_sentence() {
     let learn_dir = tmp.path().join("learn");
     let out = learn_into(&lx, &learn_dir);
     assert!(out.status.success(), "{}", stderr(&out));
-    let ngram = std::fs::read_to_string(learn_dir.join("ngram.tsv")).unwrap();
+    let ngram = learning::testkit::read_table(&learn_dir, "ngram.tsv");
     for line in [
         "<s>\t好的\t1",
         "<s>\t你好\t3",
@@ -257,7 +260,7 @@ fn learn_refuses_a_non_empty_directory_and_leaves_it_alone() {
     std::fs::create_dir_all(&empty).unwrap();
     let out = learn_into(&lx, &empty);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(empty.join("words.tsv").exists());
+    assert!(learning::testkit::current_table(&empty, "words.tsv").exists());
 }
 
 #[test]
@@ -485,7 +488,7 @@ fn synth_learning_mixed_ngrams_are_deterministic_and_load_cleanly() {
     let (b, out) = run("b", "12");
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(snapshot(&a), snapshot(&b));
-    let ngrams = std::fs::read_to_string(a.join("ngram.tsv")).unwrap();
+    let ngrams = learning::testkit::read_table(&a, "ngram.tsv");
     assert_eq!(
         ngrams
             .lines()

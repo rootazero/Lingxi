@@ -44,7 +44,7 @@ fn input_reading_beats_unigram_for_both_schemes() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let words = std::fs::read_to_string(dir.path().join("learner/words.tsv")).unwrap();
+        let words = learning::testkit::read_table(&dir.path().join("learner"), "words.tsv");
         assert!(
             words
                 .lines()
@@ -71,7 +71,7 @@ fn annotations_teach_canonical_reading_for_typed_keys() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let words = std::fs::read_to_string(dir.path().join("learner/words.tsv")).unwrap();
+    let words = learning::testkit::read_table(&dir.path().join("learner"), "words.tsv");
     assert!(words.contains("hang de\t行的\t"), "{words}");
 }
 
@@ -121,7 +121,7 @@ fn learner_config_is_used_in_teach_and_reopen() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("second"));
     // 教学仍会产表；μ=0 只影响挂载后的评分，不能跳过教学。
-    let counts = std::fs::read_to_string(dir.path().join("learner/counts.tsv")).unwrap();
+    let counts = learning::testkit::read_table(&dir.path().join("learner"), "counts.tsv");
     assert!(counts.contains("行\t"), "{counts}");
 }
 

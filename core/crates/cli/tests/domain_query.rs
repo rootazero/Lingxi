@@ -87,7 +87,7 @@ fn eval_and_teaching_share_domain() {
             serde_json::json!(["hao", "hao"])
         );
     }
-    let counts = std::fs::read_to_string(learn.join("counts.tsv")).unwrap();
+    let counts = learning::testkit::read_table(&learn, "counts.tsv");
     assert!(
         counts.lines().any(|line| line.starts_with("豪豪\t")),
         "{counts}"

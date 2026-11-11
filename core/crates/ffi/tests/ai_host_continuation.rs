@@ -154,16 +154,21 @@ fn repeated_accept_never_reselects() {
 }
 
 fn learned_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            (name, std::fs::read(entry.path()).unwrap())
-        })
-        .collect();
-    files.sort();
-    files
+    [
+        "counts.tsv",
+        "expressions-v1.tsv",
+        "ngram.tsv",
+        "selection-preferences-v1.tsv",
+        "words.tsv",
+    ]
+    .into_iter()
+    .map(|name| {
+        (
+            name.to_string(),
+            learning::testkit::read_table(dir, name).into_bytes(),
+        )
+    })
+    .collect()
 }
 
 #[test]

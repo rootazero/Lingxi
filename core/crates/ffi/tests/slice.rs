@@ -397,7 +397,7 @@ fn frozen_navigation_does_not_move_selected_expression() {
         assert_eq!(selected.commit, text.as_bytes());
         assert_eq!(query(host, &request), Err(LxStatus::StaleResult));
         assert_eq!(unsafe { ffi::host::lx_host_persist(host) }, LxStatus::Ok);
-        let persisted = std::fs::read_to_string(learn.join("expressions-v1.tsv")).unwrap();
+        let persisted = learning::testkit::read_table(&learn, "expressions-v1.tsv");
         assert!(
             persisted.contains(&format!("{reading}\t{text}\t2\t2\n")),
             "{persisted}"

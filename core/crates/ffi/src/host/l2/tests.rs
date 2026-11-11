@@ -2668,7 +2668,7 @@ fn promoted_token_does_not_swallow_the_other_supplements() {
 #[test]
 fn l2_token_projection_tail_is_addressable_via_real_abi() {
     use crate::abi::*;
-    let host = Host::with_dictionary("hao", "好\thao\t8000\n浩\thao\t400\n");
+    let host = Host::with_dictionary("hao", "好\thao\t8000\n浩\thao\t400\n号\thao\t300\n");
     let baseline = baseline_texts(&host);
     let n = baseline.len();
     kick_promotion(&host, L2_ONLY_WORD);

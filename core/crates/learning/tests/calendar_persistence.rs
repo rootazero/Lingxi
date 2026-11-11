@@ -37,6 +37,34 @@ fn committed(dir: &Path, day: Option<u32>) {
 }
 
 #[test]
+fn successful_publication_keeps_two_generations_and_legacy_files() {
+    let dir = tempfile::tempdir().unwrap();
+    learning::testkit::write_sample_tables(dir.path());
+    let legacy = std::fs::read(dir.path().join("words.tsv")).unwrap();
+    for _ in 0..4 {
+        committed(dir.path(), Some(0));
+    }
+    let generations = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("learning-generation-"))
+        .collect::<Vec<_>>();
+    assert_eq!(generations.len(), 2, "{generations:?}");
+    assert!(
+        generations
+            .iter()
+            .any(|name| name == "learning-generation-3")
+    );
+    assert!(
+        generations
+            .iter()
+            .any(|name| name == "learning-generation-4")
+    );
+    assert_eq!(std::fs::read(dir.path().join("words.tsv")).unwrap(), legacy);
+    assert!(FileLearner::open(dir.path(), LearnerConfig::default()).weight("号") > 0.0);
+}
+
+#[test]
 fn restart_preserves_day_zero_and_thirty_day_heat() {
     let dir = tempfile::tempdir().unwrap();
     committed(dir.path(), Some(0));

@@ -165,6 +165,10 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
 /// Root v1 files remain untouched; failed publication leaves the previous manifest intact.
 pub fn persist(dir: &Path, rows: &Rows) -> Result<u32, LearnError> {
     std::fs::create_dir_all(dir).map_err(|source| failure(dir, source))?;
+    let previous = std::fs::read_to_string(dir.join(CURRENT_MANIFEST))
+        .ok()
+        .and_then(|content| parse_manifest(&content))
+        .map(|manifest| manifest.generation);
     let generation = next_generation(dir).map_err(|source| failure(dir, source))?;
     let staging = dir.join(format!("{STAGING_PREFIX}{generation}"));
     let destination = dir.join(format!("{GENERATION_PREFIX}{generation}"));
@@ -183,7 +187,40 @@ pub fn persist(dir: &Path, rows: &Rows) -> Result<u32, LearnError> {
         manifest.push_str(&format!("{name}={}\n", content.len()));
     }
     write_atomic(dir, CURRENT_MANIFEST, &manifest)?;
+    retire_generations(dir, generation, previous);
     Ok(dropped)
+}
+
+fn retire_generations(dir: &Path, current: u64, previous: Option<u64>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let suffix = name
+            .strip_prefix(GENERATION_PREFIX)
+            .map(|suffix| (suffix, false))
+            .or_else(|| {
+                name.strip_prefix(STAGING_PREFIX)
+                    .map(|suffix| (suffix, true))
+            });
+        let Some((suffix, staging)) = suffix else {
+            continue;
+        };
+        let Ok(number) = suffix.parse::<u64>() else {
+            continue;
+        };
+        if number == 0 || number >= current || (!staging && Some(number) == previous) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        // Publication already succeeded. Open readers retain their file handles;
+        // a cleanup refusal must not turn a durable save into a reported failure.
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
 }
 
 fn failure(path: &Path, source: io::Error) -> LearnError {

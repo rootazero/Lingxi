@@ -9,7 +9,7 @@ use ffi::{
     LX_VOICE_API_VERSION, LX_VOICE_MAX_PAYLOAD_BYTES, LxVoiceEnvelope, lx_voice_create,
     lx_voice_deliver, lx_voice_destroy, lx_voice_process,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn envelope(payload: &[u8]) -> LxVoiceEnvelope {
     LxVoiceEnvelope {
@@ -121,6 +121,361 @@ fn ready(host: *mut ffi::LxVoiceHost) {
         Some("capturing"),
         "{response}"
     );
+}
+
+fn privacy(host: *mut ffi::LxVoiceHost, allow_cloud: bool, secure: bool, full: bool) -> Value {
+    let response = process(
+        host,
+        &json!({
+            "kind": "voice_privacy",
+            "allow_cloud": allow_cloud,
+            "secure_input": secure,
+            "full_access": full,
+        })
+        .to_string(),
+    );
+    assert_eq!(status(&response), "ok", "{response}");
+    assert_eq!(response["version"], 1);
+    assert_eq!(response["flags"], 0);
+    assert_eq!(response["target"], "voice");
+    response
+}
+
+fn voice_event(
+    host: *mut ffi::LxVoiceHost,
+    session: u64,
+    sequence: u64,
+    now_ms: u64,
+    payload: Value,
+) -> Value {
+    process(
+        host,
+        &json!({
+            "kind": "voice_input", "session_id": session,
+            "sequence": sequence, "now_ms": now_ms, "payload": payload,
+        })
+        .to_string(),
+    )
+}
+
+fn assert_no_request(response: &Value) {
+    assert_eq!(number_field(response, "request_id"), 0, "{response}");
+    assert!(
+        response["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|effect| { effect["type"] != "provider_request" }),
+        "{response}"
+    );
+}
+
+fn complete_voice(host: *mut ffi::LxVoiceHost, session: u64) {
+    for (sequence, now_ms, payload) in [
+        (1, 0, json!({"type": "start"})),
+        (2, 1, json!({"type": "ready"})),
+        (3, 2, json!({"type": "hypothesis", "text": "raw text"})),
+        (4, 3, json!({"type": "final", "text": "raw text"})),
+    ] {
+        let response = voice_event(host, session, sequence, now_ms, payload);
+        assert_eq!(status(&response), "ok", "{response}");
+        assert_no_request(&response);
+    }
+}
+
+fn refine(host: *mut ffi::LxVoiceHost, session: u64) -> Value {
+    voice_event(
+        host,
+        session,
+        5,
+        4,
+        json!({"type": "refine", "text": "raw text", "locale": "en-US"}),
+    )
+}
+
+fn issue_refinement(host: *mut ffi::LxVoiceHost, session: u64) -> Value {
+    complete_voice(host, session);
+    let response = refine(host, session);
+    assert_eq!(status(&response), "ok", "{response}");
+    let effect = response["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| effect["type"] == "provider_request")
+        .expect("explicit refinement must issue a request");
+    assert_eq!(effect["privacy"], "cloud_allowed");
+    assert_eq!(effect["request_id"], response["request_id"]);
+    assert_eq!(effect["generation"], response["generation"]);
+    assert!(number_field(effect, "request_id") > 0);
+    effect.clone()
+}
+
+fn assert_cancelled(response: &Value) {
+    assert_eq!(response["state"], "cancelled", "{response}");
+    assert_eq!(response["terminal"], true);
+    assert_eq!(response["status"], "dropped");
+    assert_eq!(
+        response["outcome"],
+        json!({"kind": "dropped", "reason": "after_terminal"})
+    );
+    assert_no_request(response);
+}
+
+fn assert_late_delivery_rejected(host: *mut ffi::LxVoiceHost, request: &Value) {
+    let response = deliver(
+        host,
+        &json!({
+            "kind": "voice_delivery", "request_id": request["request_id"],
+            "generation": request["generation"], "status": "succeeded", "text": "late refined text",
+        })
+        .to_string(),
+    );
+    assert_eq!(response["status"], "error");
+    assert_eq!(response["error_code"], "provider_request_not_found");
+    assert_eq!(response["request_id"], request["request_id"]);
+    assert_eq!(
+        response["error_detail"]["request_id"],
+        request["request_id"]
+    );
+    assert!(response.get("final").is_none(), "{response}");
+}
+
+#[test]
+fn voice_privacy_local_only_emits_no_cloud_request() {
+    for (allow, secure, full) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let host = lx_voice_create();
+        assert!(!host.is_null());
+        let updated = privacy(host, allow, secure, full);
+        assert_eq!(updated["effects"], json!([]));
+        complete_voice(host, 7);
+        let response = refine(host, 7);
+        assert_eq!(status(&response), "ok", "{response}");
+        if secure {
+            assert_no_request(&response);
+        } else {
+            let request = &response["effects"][0];
+            assert_eq!(request["type"], "provider_request");
+            assert_eq!(request["privacy"], "local_only");
+            assert!(number_field(request, "request_id") > 0);
+            assert_eq!(request["request_id"], response["request_id"]);
+            let delivered = deliver(host, &json!({
+                "kind": "voice_delivery", "request_id": request["request_id"],
+                "generation": request["generation"], "status": "succeeded", "text": "local refined text",
+            }).to_string());
+            assert_eq!(delivered["session_id"], 7);
+            assert_eq!(delivered["raw"], "raw text");
+            assert_eq!(delivered["final"], "local refined text");
+            assert_eq!(delivered["final_source"], "refined");
+        }
+        // SAFETY: host came from lx_voice_create and has not been destroyed.
+        unsafe { lx_voice_destroy(host) };
+    }
+}
+
+#[test]
+fn voice_privacy_secure_input_cancels_preparing_and_finalizing_sessions() {
+    for finalizing in [false, true] {
+        let host = lx_voice_create();
+        assert!(!host.is_null());
+        let mut before = voice_event(host, 7, 1, 0, json!({"type": "start"}));
+        assert_eq!(before["state"], "preparing");
+        if finalizing {
+            ready(host);
+            before = voice_event(host, 7, 3, 50, json!({"type": "finish"}));
+            assert_eq!(before["state"], "finalizing");
+        }
+        let updated = privacy(host, false, true, false);
+        assert!(number_field(&updated, "generation") > number_field(&before, "generation"));
+        assert_eq!(updated["effects"], json!([]));
+        let after = if finalizing {
+            let timer = &before["effects"][0];
+            assert_eq!(timer["type"], "wake_at");
+            voice_event(
+                host,
+                7,
+                4,
+                number_field(timer, "deadline_ms"),
+                json!({
+                    "type": "timer_fired", "generation": timer["generation"],
+                }),
+            )
+        } else {
+            voice_event(host, 7, 2, 1, json!({"type": "ready"}))
+        };
+        assert_cancelled(&after);
+        assert_eq!(after["generation"], updated["generation"]);
+        // SAFETY: host came from lx_voice_create and has not been destroyed.
+        unsafe { lx_voice_destroy(host) };
+    }
+}
+
+#[test]
+fn voice_privacy_secure_input_cancels_issued_cloud_refinement_and_rejects_late_delivery() {
+    let host = lx_voice_create();
+    assert!(!host.is_null());
+    let first = issue_refinement(host, 6);
+    let delivered = deliver(
+        host,
+        &json!({
+            "kind": "voice_delivery", "request_id": first["request_id"],
+            "generation": first["generation"], "status": "succeeded", "text": "first refined text",
+        })
+        .to_string(),
+    );
+    assert_eq!(delivered["final"], "first refined text");
+    let request = issue_refinement(host, 7);
+    assert!(number_field(&request, "request_id") > number_field(&first, "request_id"));
+    assert!(number_field(&request, "generation") > number_field(&first, "generation"));
+    let updated = privacy(host, false, true, false);
+    assert!(number_field(&updated, "generation") > number_field(&request, "generation"));
+    assert_eq!(
+        updated["effects"],
+        json!([{
+            "type": "cancel_request", "request_id": request["request_id"],
+            "generation": request["generation"],
+        }])
+    );
+    let repeated = privacy(host, false, true, false);
+    assert_eq!(repeated["effects"], json!([]));
+    assert_eq!(repeated["generation"], updated["generation"]);
+    assert_late_delivery_rejected(host, &request);
+    // SAFETY: host came from lx_voice_create and has not been destroyed.
+    unsafe { lx_voice_destroy(host) };
+}
+
+fn malformed_privacy_updates() -> Vec<(u32, u32, Vec<u8>)> {
+    let loose = json!({
+        "kind": "voice_privacy", "allow_cloud": true, "secure_input": false, "full_access": true,
+    });
+    let mut updates = Vec::new();
+    for flag in ["allow_cloud", "secure_input", "full_access"] {
+        for invalid in [
+            None,
+            Some(Value::Null),
+            Some(json!(1)),
+            Some(json!("false")),
+            Some(json!([])),
+            Some(json!({})),
+        ] {
+            let mut value = loose.clone();
+            let object = value.as_object_mut().unwrap();
+            match invalid {
+                Some(invalid) => {
+                    object.insert(flag.to_owned(), invalid);
+                }
+                None => {
+                    object.remove(flag);
+                }
+            }
+            updates.push((LX_VOICE_API_VERSION, 0, value.to_string().into_bytes()));
+        }
+    }
+    for bytes in [
+        b"{".to_vec(),
+        b"null".to_vec(),
+        b"{}".to_vec(),
+        br#"{"kind":"unknown","allow_cloud":true,"secure_input":false,"full_access":true}"#
+            .to_vec(),
+    ] {
+        updates.push((LX_VOICE_API_VERSION, 0, bytes));
+    }
+    updates.push((LX_VOICE_API_VERSION + 1, 0, loose.to_string().into_bytes()));
+    updates.push((LX_VOICE_API_VERSION, 1, loose.to_string().into_bytes()));
+    updates
+}
+
+#[test]
+fn voice_privacy_rejects_malformed_update_without_weakening_existing_context() {
+    for (api_version, flags, bytes) in malformed_privacy_updates() {
+        let host = lx_voice_create();
+        assert!(!host.is_null());
+        privacy(host, false, false, true);
+        // SAFETY: host is live and bytes remain readable for this immediate call; the response is
+        // deep-copied before any further call on the handle.
+        let response = unsafe {
+            response_value(lx_voice_process(
+                host,
+                LxVoiceEnvelope {
+                    api_version,
+                    flags,
+                    ..envelope(&bytes)
+                },
+            ))
+        };
+        assert_eq!(
+            response,
+            json!({
+                "version": 1, "flags": 0, "status": "invalid_request", "request_id": 0,
+                "generation": 0, "target": "voice", "terminal": false,
+                "error": "invalid_request", "error_code": "invalid_request",
+            }),
+            "invalid update: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        complete_voice(host, 7);
+        let refined = refine(host, 7);
+        assert_eq!(refined["effects"][0]["privacy"], "local_only");
+        assert!(
+            refined["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|effect| effect["privacy"] != "cloud_allowed")
+        );
+        // SAFETY: host came from lx_voice_create and has not been destroyed.
+        unsafe { lx_voice_destroy(host) };
+    }
+}
+
+#[test]
+fn voice_privacy_loosening_is_explicit_and_does_not_resurrect_cancelled_work() {
+    let host = lx_voice_create();
+    assert!(!host.is_null());
+    start(host);
+    let closed = privacy(host, false, true, false);
+    let opened = privacy(host, true, false, true);
+    assert_eq!(opened["generation"], closed["generation"]);
+    assert_eq!(opened["effects"], json!([]));
+    assert_cancelled(&voice_event(host, 7, 2, 1, json!({"type": "ready"})));
+    assert_eq!(refine(host, 7)["status"], "rejected");
+    let old_request = issue_refinement(host, 8);
+    let closed = privacy(host, false, true, false);
+    assert_eq!(
+        closed["effects"],
+        json!([{
+            "type": "cancel_request", "request_id": old_request["request_id"],
+            "generation": old_request["generation"],
+        }])
+    );
+    let opened = privacy(host, true, false, true);
+    assert_eq!(opened["generation"], closed["generation"]);
+    assert_eq!(opened["effects"], json!([]));
+    let old_work = refine(host, 8);
+    assert_eq!(old_work["status"], "rejected");
+    assert_no_request(&old_work);
+    assert_late_delivery_rejected(host, &old_request);
+    let new_request = issue_refinement(host, 9);
+    assert_ne!(new_request["request_id"], old_request["request_id"]);
+    assert!(number_field(&new_request, "generation") > number_field(&opened, "generation"));
+    assert_late_delivery_rejected(host, &old_request);
+    let delivered = deliver(
+        host,
+        &json!({
+            "kind": "voice_delivery", "request_id": new_request["request_id"],
+            "generation": new_request["generation"], "status": "succeeded", "text": "refined text",
+        })
+        .to_string(),
+    );
+    assert_eq!(delivered["final"], "refined text");
+    assert_eq!(delivered["final_source"], "refined");
+    // SAFETY: host came from lx_voice_create and has not been destroyed.
+    unsafe { lx_voice_destroy(host) };
 }
 
 #[test]

@@ -263,10 +263,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             case .key(let activation): _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
             case .candidate(let activation, let frame):
                 guard !contact.candidateEscaped, frame.cgRect.contains(point),
-                      case .candidate(let token) = activation,
-                      let current = keyboardLayout?.candidateStrip.cells.first(where: { $0.candidate.identity == token.identity }),
+                      let current = keyboardLayout?.candidateStrip.cells.first(where: {
+                          KeyboardActivation.bind($0.candidate, tokens: tokens, epoch: router.engineEpoch) == activation
+                      }),
                       current.hitFrame.width > 0, current.hitFrame.height > 0,
-                      current.hitFrame.cgRect.contains(point) else { break }
+                      current.hitFrame.cgRect.contains(point) else { router.rejectStaleCandidate(); break }
                 router.activate(activation) // Retain the original token; current geometry only revokes eligibility.
             case .inputModeList, nil: break
             }
@@ -310,13 +311,14 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             }
         }
         for cell in layout.candidateStrip.cells where cell.hitFrame.cgRect.contains(point) && router.acceptsText {
-            if let token = tokens.first(where: { $0.identity == cell.candidate.identity }) {
-                return (.candidate(.candidate(token), cell.hitFrame), nil)
+            if let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch) {
+                return (.candidate(binding, cell.hitFrame), nil)
             }
         }
         for key in layout.keys where key.hitFrame.cgRect.contains(point) && key.isEnabled {
             if key.action == .shift { return (.shift, key) }
-            if let binding = KeyboardActivation.bind(key.action, tokens: tokens) { return (.key(binding), key) }
+            if let binding = KeyboardActivation.bind(key.action, tokens: tokens,
+                items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch) { return (.key(binding), key) }
         }
         return (nil, nil)
     }

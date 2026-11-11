@@ -26,7 +26,7 @@ private let stripBounds = KeyboardRect(x: 12, y: 5, width: 440, height: 44)
 func candidateOrderAndIdentity() {
     let source = [candidate(7, text: "你"), candidate(9, text: "你"), candidate(10, text: "🙂", kind: .emoji)]
     let strip = CandidateStripLayout.make(frame: layoutFrame(candidates: source), bounds: stripBounds)
-    #expect(strip.cells.map(\.candidate) == source)
+    #expect(strip.cells.map(\.candidate) == source.map(IOSCandidatePresentation.init))
     #expect(strip.cells.map(\.isHighlighted) == [false, true, false])
     #expect(zip(strip.cells, strip.cells.dropFirst()).allSatisfy { $0.visualFrame.maxX <= $1.visualFrame.x })
     #expect(strip.cells.first?.visualFrame.x == 12)
@@ -49,7 +49,7 @@ func stableCandidateStrip() {
 func candidateOverflow() {
     let source = (7..<17).map { candidate(UInt32($0)) }
     let strip = CandidateStripLayout.make(frame: layoutFrame(candidates: source), bounds: stripBounds)
-    #expect(strip.cells.map(\.candidate) == source)
+    #expect(strip.cells.map(\.candidate) == source.map(IOSCandidatePresentation.init))
     #expect(strip.contentWidth > strip.contentFrame.width)
     #expect(strip.toggle?.action == .expand)
     #expect(strip.toggle?.hitFrame.width == 44)
@@ -72,7 +72,7 @@ func measuredCandidateWidths() {
     )
     #expect(strip.cells.map(\.visualFrame.width) == [64, 84, 104])
     #expect(strip.contentWidth == 252)
-    #expect(strip.cells.map(\.candidate.identity.absoluteIndex) == [7, 9, 10])
+    #expect(strip.cells.map(\.candidate.absoluteIndex) == [7, 9, 10])
 }
 
 @Test("Large content size increases candidate sizing but not strip height", arguments: [
@@ -90,7 +90,7 @@ func panelMetadataPreservesEveryCandidate() {
     let frame = layoutFrame(preedit: [.init(text: "你", kind: .committed), .init(text: "hao", kind: .pending)])
     let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, showsDiagnostic: true, showsPanelEcho: true)
     let strip = layout.candidateStrip
-    #expect(strip.cells.map(\.candidate) == frame.candidates)
+    #expect(strip.cells.map(\.candidate) == frame.candidates.map(IOSCandidatePresentation.init))
     #expect(strip.diagnosticFrame != nil && strip.panelEchoFrame != nil)
     #expect(strip.diagnosticFrame!.maxX <= strip.panelEchoFrame!.x)
     #expect(strip.cells.allSatisfy { $0.hitFrame.width == 0 || $0.hitFrame.x >= strip.panelEchoFrame!.maxX })
@@ -128,7 +128,7 @@ func candidateScrollGeometry() {
     #expect(strip.cells[1].visualFrame.x == 12)
     #expect(strip.cells[1].hitFrame == strip.cells[1].visualFrame)
     #expect(strip.cells.allSatisfy { $0.hitFrame == $0.accessibilityFrame && strip.contentFrame.contains($0.hitFrame) })
-    #expect(strip.cells.map(\.candidate) == frame.candidates)
+    #expect(strip.cells.map(\.candidate) == frame.candidates.map(IOSCandidatePresentation.init))
     #expect(CandidateStripLayout.make(frame: frame, bounds: stripBounds, scrollOffset: -50).scrollOffset == 0)
     #expect(CandidateStripLayout.make(frame: frame, bounds: stripBounds, scrollOffset: 10000).scrollOffset == 964)
     #expect(CandidateStripLayout.make(frame: frame, bounds: stripBounds, scrollOffset: .nan).cells.isEmpty)

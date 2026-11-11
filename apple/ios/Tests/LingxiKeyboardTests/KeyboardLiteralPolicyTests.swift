@@ -17,6 +17,22 @@ struct KeyboardLiteralPolicyTests {
         try session.deactivate()
     }
 
+    @Test("Configured punctuation and smart punctuation stay in the layout policy")
+    func configuredPunctuationPolicy() {
+        let halfwidth = KeyboardLiteralPolicySnapshot(
+            chinesePunctuationMode: .halfwidth, englishPunctuationMode: .halfwidth,
+            smartPunctuationEnabled: false
+        )
+        #expect(KeyboardInputState().literal(".", policy: halfwidth) == .literal(".", raw: false))
+
+        let smart = KeyboardLiteralPolicySnapshot(
+            rawKeys: ["."], asciiActive: true,
+            chinesePunctuationMode: .fullwidth, englishPunctuationMode: .halfwidth,
+            smartPunctuationEnabled: true
+        )
+        #expect(KeyboardInputState().literal(".", policy: smart) == .literal(".", raw: true))
+    }
+
     @Test func chinesePunctuationCommitsRealHighlightedCandidateThenInsertsOnce() throws {
         let host = UIKitProxyHost()
         let session = KeyboardSession(proxy: TextDocumentProxyAdapter { host })

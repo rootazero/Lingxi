@@ -39,6 +39,32 @@ final class BlockingExecutorRefiner: VoiceRefining, @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class PrivacyExecutorRefiner: VoiceRefining, VoiceRefinementLifecycle {
+    var begins = 0
+    var refines = 0
+    var credentialReads = 0
+    var transports = 0
+    var cancels = 0
+
+    func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken) { begins += 1 }
+    func cancel(requestID: UUID) { cancels += 1 }
+    nonisolated func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        await simulateMayNetworkWork()
+    }
+    private func simulateMayNetworkWork() -> String {
+        refines += 1
+        credentialReads += 1
+        transports += 1
+        return "must not dispatch"
+    }
+}
+
+private struct LocalExecutorRefiner: VoiceRefining {
+    var isLocalOnly: Bool { true }
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { "local refined" }
+}
+
 final class ExecutorResults: @unchecked Sendable {
     var generations: [UInt64] = []
     var results: [VoiceProviderResult] = []
@@ -46,6 +72,41 @@ final class ExecutorResults: @unchecked Sendable {
 
 @MainActor
 struct VoiceEffectExecutorTests {
+    @Test
+    func testLocalOnlyRejectsUnknownRefinerBeforeLifecycleCredentialsAndTransport() async {
+        let refiner = PrivacyExecutorRefiner()
+        #expect(!refiner.isLocalOnly)
+        let clock = ManualVoiceClock()
+        let box = ExecutorResults()
+        let take = makeVoiceTake()
+        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
+        executor.onResult = { box.results.append($0) }
+        let request = VoiceProviderRequest(requestID: UUID(), generation: 9, localeIdentifier: "en-US", text: "raw fixture", privacy: .localOnly)
+        executor.execute([.providerRequest(request)], take: take)
+        #expect(await eventually { box.results.count == 1 })
+        #expect(box.results.first?.status == .failed(errorCode: "refinement_unavailable"))
+        #expect(box.results.first?.take == take && box.results.first?.requestID == request.requestID)
+        #expect(refiner.begins == 0 && refiner.refines == 0 && refiner.cancels == 0)
+        #expect(refiner.credentialReads == 0 && refiner.transports == 0)
+        #expect(executor.pendingRequestCount == 0 && clock.sleeperCount == 0)
+    }
+
+    @Test
+    func testKnownLocalRefinerAcceptsLocalAndCloudAllowedWithoutBackendInference() async {
+        #expect(FoundationVoiceRefinementProvider().isLocalOnly) // Capability only; never invoke the model.
+        for privacy in [VoiceRequestPrivacy.localOnly, .cloudAllowed] {
+            let box = ExecutorResults()
+            let take = makeVoiceTake()
+            let executor = VoiceEffectExecutor(clock: ManualVoiceClock(), refiner: LocalExecutorRefiner())
+            executor.onResult = { box.results.append($0) }
+            let request = VoiceProviderRequest(requestID: UUID(), generation: 9, localeIdentifier: "en-US", text: "raw fixture", privacy: privacy)
+            executor.execute([.providerRequest(request)], take: take)
+            #expect(await eventually { box.results.count == 1 })
+            #expect(box.results.first?.status == .succeeded(text: "local refined"))
+            #expect(box.results.first?.take == take && box.results.first?.requestID == request.requestID)
+        }
+    }
+
     @Test
     func testRefinementTimeoutUsesCurrentRefinerBudget() async {
         for (timeout, expectedMilliseconds) in [(Duration.milliseconds(750), UInt64(750)), (Duration.seconds(8), UInt64(8_000))] {

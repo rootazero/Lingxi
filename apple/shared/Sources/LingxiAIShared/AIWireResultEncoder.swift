@@ -1,5 +1,4 @@
 import Foundation
-import HostSupport
 
 // Task 5 L2 raw-result carrier encoder. The field order and padding mirror the
 // Rust `core/crates/ffi/src/ai_wire/l2_codec.rs` ABI. Provider output crosses
@@ -238,32 +237,7 @@ public struct AIL2WireResultAssociation: Equatable, Sendable {
 
 // MARK: - Public encoder
 
-/// Constructible only through the bounded raw encoder, never from arbitrary envelopes.
-public struct AIL2ResultDelivery: Sendable {
-    public let owner: AIRequestStamp
-    public let stamp: AIL2RequestStamp
-    let body: Data
-
-    fileprivate init(owner: AIRequestStamp, stamp: AIL2RequestStamp, body: Data) {
-        self.owner = owner
-        self.stamp = stamp
-        self.body = body
-    }
-}
-
 public enum AIL2WireResultEncoder {
-    public static func delivery(_ raw: AIL2ProviderRawResult,
-                                owner: AIRequestStamp) throws -> AIL2ResultDelivery {
-        let id = owner.identity
-        let s = raw.stamp
-        guard owner.handle_epoch != 0, id.request_id == s.request_id,
-              id.session_id == s.session_id,
-              id.activation_token == s.activation_id else {
-            throw AIL2WireResultError.invalidStamp
-        }
-        return AIL2ResultDelivery(owner: owner, stamp: s, body: try encodeRaw(raw))
-    }
-
     /// Encode a raw provider carrier. The compatibility slots are zeroed and
     /// are never derived from the request stamp.
     public static func encode(_ payload: AIL2WireResultPayload) throws -> Data {

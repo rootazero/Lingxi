@@ -1,0 +1,393 @@
+import Foundation
+import LingxiAIShared
+import LingxiIOSRustBridge
+import LingxiIOSShared
+
+public enum IOSAICoordinatorError: Error, Equatable, Sendable {
+    case invalidLifecycle, staleSelection
+    case bridge(IOSHostError)
+    case wire
+    case provider(IOSAIProviderError)
+}
+
+/// Owned Rust timer: eventKind/payload/identity must travel together, unchanged.
+public struct IOSAIPendingWake: Equatable, Sendable {
+    public let identity: IOSAIIdentity
+    public let deadlineMs: UInt64
+    public let eventKind: UInt32
+    public let payload: Data
+}
+
+public enum IOSAIKeyboardInvalidation: Sendable {
+    case context, navigation, reset, scheme
+}
+
+/// Does not process Track A, write document text, persist, or destroy its supplied handle.
+@MainActor public final class IOSAIKeyboardCoordinator {
+    public private(set) var publication: AIL2ValidatedOverlay?
+    public private(set) var promotion: L2PromotionSnapshot?
+    public private(set) var promotionFrame: IOSFrame?
+    public var projectionDidChange: (@MainActor (IOSFrame) -> Void)?
+    public private(set) var identity: IOSAIIdentity?
+    public private(set) var pendingWakes: [IOSAIPendingWake] = []
+    public private(set) var lastError: IOSAICoordinatorError?
+    public var publicationDidChange: (@MainActor () -> Void)?
+    public var scheduleDidChange: (@MainActor () -> Void)?
+    public var requestDeadlineMs: UInt64? { work?.request.deadline_ms }
+    public var nextDeadlineMs: UInt64? { (pendingWakes.map(\.deadlineMs) + [requestDeadlineMs].compactMap { $0 }).min() }
+
+    private let engine: any IOSRustAIEngine
+    private let configuration: IOSConfiguration
+    private let hostEpoch: UInt64
+    private let clock: @MainActor @Sendable () -> UInt64
+    private let liveContext: @MainActor @Sendable () -> IOSAIProviderContext
+    private let suppliedRuntime: IOSAIProviderRuntime?
+    private lazy var runtime: IOSAIProviderRuntime = suppliedRuntime ?? IOSAIProviderRuntime(clock: clock,
+        liveContext: { [weak self] in self?.providerContext ?? .init() })
+
+    /// For an injected runtime's LIVE reader. Native request generation is not Track A frame generation.
+    /// Platform facts supplied to init remain bound to the canonical Track A frame.
+    public var providerContext: IOSAIProviderContext {
+        guard let frame else { return .init() }
+        let live = liveContext()
+        return .init(active: admitted(), hostEpoch: hostEpoch, sessionID: hostEpoch, activationID: hostEpoch,
+            generation: work?.request.generation ?? frame.generation,
+            secureInput: live.secureInput, fullAccess: live.fullAccess)
+    }
+    private var active = false
+    private var frame: IOSFrame?
+    private var contextRevision: UInt64 = 0
+    private var nativeSecure: Bool?
+    private var measurement: (generation: UInt64, count: UInt32)?
+    private var work: (token: UUID, request: AIL2Request, effect: IOSAIEffect)?
+    private var task: Task<Void, Never>?
+
+    public init(engine: any IOSRustAIEngine, configuration: IOSConfiguration, hostEpoch: UInt64,
+                clock: @escaping @MainActor @Sendable () -> UInt64,
+                liveContext: @escaping @MainActor @Sendable () -> IOSAIProviderContext,
+                runtime: IOSAIProviderRuntime? = nil) throws(IOSAICoordinatorError) {
+        guard hostEpoch != 0 else { throw .invalidLifecycle }
+        self.engine = engine
+        self.configuration = configuration
+        self.hostEpoch = hostEpoch
+        self.clock = clock
+        self.liveContext = liveContext
+        self.suppliedRuntime = runtime
+    }
+
+    public func activate(frame: IOSFrame) throws(IOSAICoordinatorError) {
+        guard !active else { throw .invalidLifecycle }
+        self.frame = frame
+        active = true
+        try protect {
+            // Activation may replace a closed owner on this same handle, not a fresh engine.
+            contextRevision = try engine.aiSnapshot().identity.contextRevision
+            let id = lifecycleIdentity(frame)
+            try send(kind: 9, id: id, payload: IOSAIKeyboardWire.v1(
+                IOSAIKeyboardWire.u64(hostEpoch) + IOSAIKeyboardWire.u64(hostEpoch) + IOSAIKeyboardWire.u64(hostEpoch)))
+            try refreshContext(id: id)
+            let availability = configuration.provider == .local ? runtime.availability.local : runtime.availability.cloud
+            try send(kind: 21, id: id, payload: IOSAIKeyboardWire.config(configuration, available: availability == .available))
+        }
+    }
+
+    /// Owner calls Track A FIRST, then updates its live facts, then observes the owned frame.
+    public func observe(_ event: IOSInputEvent, frame: IOSFrame) throws(IOSAICoordinatorError) {
+        guard active else { throw .invalidLifecycle }
+        clearWork()
+        replaceWakes([])
+        // Native view navigation rebinds an installed stable projection, never ordinal Swift targets.
+        switch event {
+        case .moveSelection, .movePage:
+            if publication != nil, let native = engine as? any IOSRustPromotionEngine,
+               let readiness = try? native.promotionReadiness(generation: frame.generation), readiness.isInstalled {
+                do {
+                    promotion = try native.promotionSnapshot(generation: frame.generation)
+                    promotionFrame = frame
+                    self.frame = frame
+                    publication = publication?.rebindingFrameGeneration(frame.generation)
+                    publicationDidChange?()
+                    return
+                } catch { fail(.bridge(error)); throw .bridge(error) }
+            }
+        default: break
+        }
+        clearPublication()
+        measurement = nil
+        self.frame = frame
+        lastError = nil
+        let id = lifecycleIdentity(frame)
+        try protect {
+            try refreshContext(id: id)
+            switch event {
+            case .char:
+                try send(kind: 1, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(1) + IOSAIKeyboardWire.u64(id.generation)))
+            case .backspace:
+                try send(kind: 2, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(1)))
+            case .space, .enter, .escape, .select, .moveSelection, .movePage, .reset:
+                // No keyboard-extension exact-range receipt exists; invalidate, never claim an L3 commit proof.
+                try send(kind: 19, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3)))
+            }
+        }
+    }
+
+    /// A scheme change closes this immutable configuration owner. Recreate with the new effective config.
+    public func invalidate(_ reason: IOSAIKeyboardInvalidation, frame: IOSFrame) throws(IOSAICoordinatorError) {
+        guard active else { throw .invalidLifecycle }
+        if case .scheme = reason { try deactivate(); return }
+        let hadProjection = promotion != nil
+        clearWork()
+        clearPublication()
+        replaceWakes([])
+        self.frame = frame
+        let id = lifecycleIdentity(frame)
+        try protect {
+            if case .context = reason {
+                contextRevision += 1
+                try send(kind: 6, id: lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(
+                    IOSAIKeyboardWire.u64(contextRevision) + IOSAIKeyboardWire.u32(0)))
+            } else {
+                try send(kind: 19, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3)))
+            }
+            if hadProjection, let native = engine as? any IOSRustPromotionEngine {
+                let restored = try native.restoreL1View(generation: frame.generation)
+                self.frame = restored
+                projectionDidChange?(restored)
+            }
+            try refreshContext(id: lifecycleIdentity(self.frame ?? frame))
+        }
+    }
+
+    public func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSAICoordinatorError) {
+        guard active, frame?.generation == generation else { throw .staleSelection }
+        try protect { try engine.setFirstRowCount(count, generation: generation) }
+        // Native installed projections do not depend on row count (host/l2.rs).
+        if promotion == nil && (measurement?.generation != generation || measurement?.count != count) {
+            clearWork()
+            clearPublication()
+        }
+        measurement = (generation, count)
+    }
+
+    /// Schedule nextDeadlineMs in the SAME monotonic domain as clock; re-read after every callback.
+    /// Early/repeated/obsolete timer callbacks do nothing. Rust, not Swift, chooses all deadlines.
+    public func advance(nowMs: UInt64) throws(IOSAICoordinatorError) {
+        guard active else { return }
+        if let deadline = requestDeadlineMs, nowMs >= deadline {
+            fail(.provider(.deadlineExceeded))
+            cancelNative()
+            return
+        }
+        let due = pendingWakes.filter { $0.deadlineMs <= nowMs }.sorted { $0.deadlineMs < $1.deadlineMs }
+        replaceWakes(pendingWakes.filter { $0.deadlineMs > nowMs })
+        try protect {
+            for wake in due {
+                if wake.eventKind == 28 { clearWork() }
+                try consume(engine.processAI(.init(identity: wake.identity, kind: wake.eventKind, nowMs: nowMs, payload: wake.payload)))
+            }
+        }
+    }
+
+    public func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: IOSSelectionIntent) throws(IOSAICoordinatorError) -> IOSFrame {
+        guard active, let publication, publication.frameGeneration == generation,
+              frame?.generation == generation, publication.tokenIDs.contains(tokenID), admitted() else { throw .staleSelection }
+        let selected: IOSFrame
+        do { selected = try engine.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent) }
+        catch { fail(.bridge(error)); throw .bridge(error) }
+        clearWork()
+        clearPublication()
+        replaceWakes([])
+        frame = selected
+        // A successful native commit must still reach receive(), even if AI cleanup fails afterwards.
+        do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
+        catch { fail(error) }
+        return selected
+    }
+
+    public func selectPromotionTarget(stableID: UInt64, displayRevision: UInt64, generation: UInt64,
+                                      selectionIntent: IOSSelectionIntent) throws(IOSAICoordinatorError) -> IOSFrame {
+        guard active, admitted(), let promotion, promotion.frameGeneration == generation,
+              promotion.displayRevision == displayRevision, promotion.slot(stableID: stableID) != nil,
+              let native = engine as? any IOSRustPromotionEngine else { throw .staleSelection }
+        let selected: IOSFrame
+        do { selected = try native.selectPromotionTarget(generation: generation, displayRevision: displayRevision,
+            stableID: stableID, selectionIntent: selectionIntent) }
+        catch { fail(.bridge(error)); throw .bridge(error) }
+        clearWork(); clearPublication(); replaceWakes([])
+        frame = selected
+        do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
+        catch { fail(error) }
+        return selected
+    }
+
+    /// Call BEFORE destroying the shared handle. This never persists or destroys it.
+    public func deactivate() throws(IOSAICoordinatorError) {
+        guard active else { return }
+        active = false
+        defer { identity = nil }
+        clearWork()
+        clearPublication()
+        replaceWakes([])
+        guard let frame else { return }
+        try protect {
+            try send(kind: 10, id: lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(
+                IOSAIKeyboardWire.u64(hostEpoch) + IOSAIKeyboardWire.u32(4)))
+        }
+    }
+
+    private func lifecycleIdentity(_ frame: IOSFrame) -> IOSAIIdentity {
+        IOSAIKeyboardWire.identity(frame: frame, epoch: hostEpoch, contextRevision: contextRevision)
+    }
+
+    private func admitted() -> Bool {
+        guard active, let frame else { return false }
+        let live = liveContext()
+        return live.active && live.hostEpoch == hostEpoch && live.sessionID == hostEpoch
+            && live.activationID == hostEpoch && live.generation == frame.generation
+            && !live.secureInput && (configuration.provider != .cloud || live.fullAccess) && configuration.aiMasterEnabled
+            && configuration.l2Enabled && !configuration.privacyMode
+    }
+
+    private func refreshContext(id: IOSAIIdentity) throws(IOSAICoordinatorError) {
+        runtime.update(configuration: configuration, context: providerContext)
+        let secure = !admitted()
+        if nativeSecure != secure {
+            try send(kind: 11, id: id, payload: IOSAIKeyboardWire.v1(Data([secure ? 1 : 0])))
+            nativeSecure = secure
+        }
+    }
+
+    private func send(kind: UInt32, id: IOSAIIdentity, payload: Data) throws(IOSAICoordinatorError) {
+        let batch: IOSAIBatch
+        do { batch = try engine.processAI(.init(identity: id, kind: kind, nowMs: clock(), payload: payload)) }
+        catch { throw .bridge(error) }
+        try consume(batch)
+    }
+
+    private func consume(_ batch: IOSAIBatch) throws(IOSAICoordinatorError) {
+        identity = batch.identity
+        for effect in batch.effects {
+            switch effect.kind {
+            case 1:
+                let wake = try IOSAIKeyboardWire.debounce(effect)
+                replaceWakes(pendingWakes.filter { $0.eventKind != 7 } + [wake])
+            case 29:
+                let decoded: AIL2Wake
+                do { decoded = try AIL2WireCodec.decodeL2Wake(effect.payload) } catch { throw .wire }
+                replaceWakes(pendingWakes.filter { $0.eventKind != 28 } + [.init(identity: effect.identity,
+                    deadlineMs: decoded.deadlineMs, eventKind: 28, payload: effect.payload)])
+            case 27:
+                try dispatch(effect)
+            case 28:
+                let overlay: AIL2ValidatedOverlay
+                do { overlay = try AIL2WireCodec.decodeOverlay(effect.payload) } catch { throw .wire }
+                guard admitted(), overlay.frameGeneration == frame?.generation else { clearPublication(); continue }
+                publication = overlay
+                if let native = engine as? any IOSRustPromotionEngine {
+                    do {
+                        let ready = try native.promotionReadiness(generation: overlay.frameGeneration)
+                        if ready.canApply {
+                            let applied = try native.applyPromotion(generation: ready.frameGeneration,
+                                displayRevision: ready.displayRevision, stableID: ready.stableID)
+                            let snapshot = try native.promotionSnapshot(generation: applied.generation)
+                            frame = applied
+                            promotion = snapshot
+                            promotionFrame = applied
+                            publication = overlay.rebindingFrameGeneration(applied.generation)
+                            projectionDidChange?(applied)
+                        }
+                    } catch { throw .bridge(error) }
+                }
+                publicationDidChange?()
+            default: break // Legacy rank/continuation/L3 effects never enter keyboard-extension v1.
+            }
+        }
+    }
+
+    private func dispatch(_ effect: IOSAIEffect) throws(IOSAICoordinatorError) {
+        let request: AIL2Request
+        do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch { throw .wire }
+        guard admitted() else { throw .provider(.admissionDenied) }
+        clearPublication()
+        let token = UUID()
+        task?.cancel()
+        work = (token, request, effect)
+        runtime.update(configuration: configuration, context: providerContext)
+        scheduleDidChange?()
+        let runtime = runtime
+        task = Task { [weak self] in
+            do throws(IOSAIProviderError) {
+                let raw = try await runtime.run(.init(hostEpoch: request.stamp.activation_id, envelope: request))
+                self?.complete(raw, token: token)
+            } catch {
+                self?.providerFailed(error, token: token)
+            }
+        }
+    }
+
+    private func complete(_ raw: AIL2ProviderRawResult, token: UUID) {
+        guard let work, work.token == token, admitted() else { return }
+        do {
+            let payload = IOSAIKeyboardWire.u32(4) + IOSAIKeyboardWire.u32(5) + (try AIL2WireResultEncoder.encodeRaw(raw))
+            let batch = try engine.deliverAI(.init(identity: work.effect.identity, status: 0, kind: 5,
+                errorCode: 0, payload: payload), nowMs: clock())
+            // DELIVER owns the staged overlay. aiSnapshot() would discard it.
+            try consume(batch)
+            self.work = nil
+            task = nil
+            replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
+            scheduleDidChange?()
+        } catch let error as IOSHostError { fail(.bridge(error)); cancelNative() }
+        catch let error as IOSAICoordinatorError { fail(error); cancelNative() }
+        catch { fail(.wire); cancelNative() }
+    }
+
+    private func providerFailed(_ error: IOSAIProviderError, token: UUID) {
+        guard work?.token == token else { return }
+        fail(.provider(error))
+        cancelNative()
+    }
+
+    private func cancelNative() {
+        guard active, let frame else { return }
+        do { try send(kind: 19, id: lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8))) }
+        catch { lastError = error }
+    }
+
+    private func clearWork() {
+        let hadWork = work != nil
+        work = nil
+        task?.cancel()
+        task = nil
+        runtime.invalidate()
+        if hadWork { scheduleDidChange?() }
+    }
+    private func clearPublication() {
+        promotion = nil
+        promotionFrame = nil
+        guard publication != nil else { return }
+        publication = nil
+        publicationDidChange?()
+    }
+    private func replaceWakes(_ wakes: [IOSAIPendingWake]) {
+        guard wakes != pendingWakes else { return }
+        pendingWakes = wakes
+        scheduleDidChange?()
+    }
+    private func fail(_ error: IOSAICoordinatorError) {
+        lastError = error
+        clearWork()
+        clearPublication()
+        replaceWakes([])
+    }
+    private func protect(_ operation: () throws -> Void) throws(IOSAICoordinatorError) {
+        let failure: IOSAICoordinatorError
+        do { try operation(); return }
+        catch let error as IOSAICoordinatorError { failure = error }
+        catch let error as IOSHostError { failure = .bridge(error) }
+        catch { failure = .wire }
+        fail(failure)
+        cancelNative()
+        throw failure
+    }
+}

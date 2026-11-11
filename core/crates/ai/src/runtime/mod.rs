@@ -113,7 +113,11 @@ impl AiRuntime {
         self.scheduler.discard_cloud_allowed_slots();
 
         let issued = self.registry.drain_where(|record| {
-            record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
+            record.issued
+                && (record.request.privacy() == RequestPrivacy::CloudAllowed
+                    || (context.secure_input
+                        && record.session_id.is_some()
+                        && record.request.source() == Source::Voice))
         });
         let mut cloud_effects = Vec::with_capacity(issued.len());
         for record in issued {
@@ -170,7 +174,7 @@ impl AiRuntime {
         let Some((intent, privacy, original_input)) = self.route_privacy(intent) else {
             return Vec::new();
         };
-        if privacy != RequestPrivacy::CloudAllowed {
+        if self.privacy_context.secure_input {
             return Vec::new();
         }
         let effects = self

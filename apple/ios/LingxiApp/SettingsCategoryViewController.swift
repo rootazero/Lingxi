@@ -1,0 +1,600 @@
+import LingxiIOSAI
+import LingxiIOSRustBridge
+import LingxiIOSShared
+import LingxiIOSVoice
+import UIKit
+
+@MainActor
+final class SettingsCategoryViewController: UIViewController {
+    let category: SettingsCategory
+    let itemIDs: [String]
+    private let model: SettingsModel
+    private let voiceCoordinator: MainAppVoiceCoordinator?
+    private let onVoiceEntry: (() -> Void)?
+    private(set) var unavailableItemIDs: Set<String> = []
+    var exportConfirmationPresenter: ((String, @escaping () -> Void) -> Void)?
+    var clearLearningConfirmationPresenter: ((String, @escaping (Bool) -> Void) -> Void)?
+    var sharePresenter: ((Data) -> Void)?
+    var noticePresenter: ((String, Bool) -> Void)?
+    var settingsURLOpener: MainAppSettingsRecovery.URLOpener = MainAppSettingsRecovery.openURL
+    var localModelAvailability: @MainActor () -> IOSAIAvailability = {
+        IOSSystemFoundationModelBackend().availability
+    }
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+    private let statusLabel = UILabel()
+
+    init(
+        category: SettingsCategory,
+        model: SettingsModel,
+        voiceCoordinator: MainAppVoiceCoordinator? = nil,
+        onVoiceEntry: (() -> Void)? = nil
+    ) {
+        self.category = category
+        itemIDs = category.itemIDs
+        self.model = model
+        self.voiceCoordinator = voiceCoordinator
+        self.onVoiceEntry = onVoiceEntry
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init(category:model:voiceCoordinator:onVoiceEntry:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = category.title
+        view.backgroundColor = .systemBackground
+        view.accessibilityIdentifier = "settings.category.\(category.rawValue)"
+        if category == .statistics { model.refreshStatistics() }
+        if category == .dictionary { model.refreshDictionary() }
+        configureContent()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if category == .statistics { model.refreshStatistics() }
+        if category == .dictionary { model.refreshDictionary() }
+        refresh()
+    }
+
+    private func configureContent() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+        renderRows()
+    }
+
+    private var localModelExplanation: String {
+        let status: String
+        switch localModelAvailability() {
+        case .available: status = "本机模型可用；能力可用不表示 AI 已启用或推理成功。"
+        case .unavailable("deviceNotEligible"): status = "此设备不支持本机 Apple Intelligence 模型。"
+        case .unavailable("appleIntelligenceNotEnabled"): status = "请在系统设置中启用 Apple Intelligence；本机模型当前不可用。"
+        case .unavailable("modelNotReady"): status = "本机模型尚未就绪；请检查系统 Apple Intelligence 状态，稍后重试。"
+        case .unavailable: status = "本机模型暂不可用；请检查系统 Apple Intelligence 状态。"
+        }
+        return status + " 本机不可用时保留本地 L1 输入，不会自动切换云端。"
+    }
+
+    private func renderRows() {
+        for arranged in stack.arrangedSubviews {
+            stack.removeArrangedSubview(arranged)
+            arranged.removeFromSuperview()
+        }
+        statusLabel.numberOfLines = 0
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.accessibilityIdentifier = "settings.category.status"
+        statusLabel.text = model.diagnostic
+        stack.addArrangedSubview(statusLabel)
+        for id in itemIDs {
+            guard let descriptor = SettingsItemDispositionRegistry.descriptor(for: id) else { continue }
+            let row = makeRow(for: descriptor)
+            row.accessibilityIdentifier = "settings.item.\(id)"
+            stack.addArrangedSubview(row)
+        }
+        if category == .cloud {
+            let consented = model.configuration.l2Consent?.granted == true
+            let consentButton = actionButton(
+                consented ? "撤销云端 L2 授权" : "确认云端 L2 授权",
+                id: "cloud.l2Consent", action: #selector(toggleL2Consent(_:))
+            )
+            consentButton.tag = consented ? 1 : 0
+            stack.addArrangedSubview(row(
+                title: "云端 L2 授权",
+                detail: cloudConsentExplanation(),
+                control: consentButton
+            ))
+        }
+    }
+
+    private func makeRow(for descriptor: SettingsItemDescriptor) -> UIView {
+        if case .unavailable = descriptor.disposition {
+            unavailableItemIDs.insert(descriptor.id)
+            return row(title: descriptor.title, detail: descriptor.disposition.explanation)
+        }
+
+        switch descriptor.id {
+        case "pageSize":
+            return row(title: descriptor.title, control: segmented(
+                id: descriptor.id, items: (5...8).map(String.init), selected: model.configuration.pageSize - 5
+            ))
+        case "privacyMode": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.privacyMode))
+        case "learningPaused": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.learningPaused))
+        case "learningStatisticsClear":
+            let button = actionButton("清除统计（保留用户词条）", id: descriptor.id, action: #selector(clearLearning))
+            button.isEnabled = model.hasStatisticsHost
+            return row(title: descriptor.title, detail: model.hasStatisticsHost ? "调用当前 Rust 统计宿主并在成功后持久化。" : "当前场景没有 Rust 统计宿主；未提供伪造清除按钮。", control: button)
+        case "showPinyinInCandidates":
+            return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.showPinyinInCandidates))
+        case "candidateWindowTheme":
+            return row(title: descriptor.title, detail: "当前画布跟随 iOS 系统浅色/深色外观；macOS 浮动窗口主题不在 iOS。")
+        case "candidateWindowLayout":
+            return row(title: descriptor.title, detail: "当前画布按 iPhone/iPad 尺寸自适应，并使用触控分页；没有 macOS 浮动窗口定位。")
+        case let id where id.hasPrefix("inputScheme."):
+            return schemeRow(id: id)
+        case "chinesePunctuationMode":
+            return row(title: descriptor.title, control: punctuationControl(id: descriptor.id, selected: model.configuration.chinesePunctuationMode))
+        case "englishPunctuationMode":
+            return row(title: descriptor.title, control: punctuationControl(id: descriptor.id, selected: model.configuration.englishPunctuationMode))
+        case "jianpinEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.jianpinEnabled))
+        case "smartPunctuationEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.smartPunctuationEnabled))
+        case "englishCandidatesEnabled":
+            return row(title: descriptor.title, detail: model.optionalCandidateResourceExplanation,
+                       control: toggle(descriptor.id, model.configuration.englishCandidatesEnabled))
+        case "emojiCandidatesEnabled":
+            return row(title: descriptor.title, detail: model.optionalCandidateResourceExplanation,
+                       control: toggle(descriptor.id, model.configuration.emojiCandidatesEnabled))
+        case "inputSettingsApply":
+            return row(title: descriptor.title, detail: "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。",
+                       control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
+        case "inputModeSwitchKey", "pageKeyMapping":
+            return row(title: descriptor.title, detail: descriptor.disposition.explanation)
+        case let id where id.hasPrefix("fuzzy."):
+            guard let rule = IOSFuzzyRule(rawValue: String(id.dropFirst("fuzzy.".count))) else {
+                return row(title: descriptor.title, detail: descriptor.disposition.explanation)
+            }
+            return row(title: descriptor.title, control: toggle(id, model.configuration.isFuzzyEnabled(rule)))
+        case "fuzzyRuntimeStatus":
+            return row(title: descriptor.title, detail: "已应用 mask=0x\(String(model.configuration.fuzzyMask, radix: 16)); 键盘下次启用时由 Rust 校验。")
+        case "aiEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.aiMasterEnabled))
+        case "cloudResponseSpeed":
+            return row(title: descriptor.title, control: segmented(id: descriptor.id,
+                items: IOSAIResponseSpeed.allCases.map { speedTitle($0) }, selected: IOSAIResponseSpeed.allCases.firstIndex(of: model.configuration.aiResponseSpeed) ?? 0))
+        case "l2Enabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.l2Enabled))
+        case "correctionTailSlots":
+            return row(title: descriptor.title, control: segmented(id: descriptor.id, items: ["1", "2"], selected: model.configuration.l2ReplacementSlots - 1))
+        case "provider":
+            return row(title: descriptor.title, detail: localModelExplanation,
+                       control: segmented(id: descriptor.id, items: ["本机", "云端"], selected: model.configuration.provider == .cloud ? 1 : 0))
+        case "l3AutoCorrectionStatus":
+            return row(title: descriptor.title, detail: "iOS 键盘扩展 v1 不执行 macOS 的 probe/readback 句界自动纠错；此限制不是已启用的持久化声明。")
+        case "cloudEndpoint": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudEndpoint, placeholder: "https://..."))
+        case "cloudModel": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudModel, placeholder: "模型名称"))
+        case "cloudAPIKey":
+            let field = textField(id: descriptor.id, text: "", placeholder: model.configuration.cloudApiKey == nil ? "输入 API key（明文写入 config.json）" : "已保存；输入新 key 替换")
+            field.isSecureTextEntry = true
+            let clear = actionButton("清除 key", id: "cloudAPIKey.clear", action: #selector(clearCloudKey))
+            return row(title: descriptor.title, detail: "API key 只保存到 config.json；不会使用系统凭据服务、不会记录或回显完整 key。", controls: [field, clear])
+        case "voiceEnabled", "voiceOverlayDismissDelay", "voiceLocale", "voiceRefinement", "voiceRoute", "voicePrivacy", "voiceCloudSettings":
+            return voiceProjectionRow(for: descriptor)
+        case "voiceModelStatus", "voiceModelDownload", "voicePermissions":
+            return voiceProjectionRow(for: descriptor)
+        case "voiceSystemSettings":
+            return row(title: descriptor.title, detail: "打开灵犀的系统设置以检查权限；不表示权限已获准。",
+                       control: actionButton("打开系统设置", id: descriptor.id, action: #selector(openSystemSettings)))
+        case "dictionaryCurrentPath":
+            return row(title: descriptor.title, detail: dictionaryDetails())
+        case "dictionarySourceStatus":
+            return row(title: descriptor.title, detail: dictionaryDetails())
+        case "StatisticsPage":
+            return row(title: descriptor.title, detail: statisticsSummary())
+        case "StatisticsPage.scrollView":
+            return row(title: descriptor.title, detail: "当前页面使用可滚动 UIKit 容器，支持手机、iPad 与动态字体。")
+        case "StatisticsPage.usageTable":
+            return row(title: descriptor.title, detail: usageSummary())
+        case "StatisticsPage.vocabularyTable":
+            return row(title: descriptor.title, detail: vocabularySummary())
+        case "StatisticsPage.cefrTable":
+            return row(title: descriptor.title, detail: cefrSummary())
+        case "openConfigurationFile":
+            return row(title: descriptor.title, control: actionButton("导出配置字节", id: descriptor.id, action: #selector(exportConfiguration)))
+        case "aboutVersion":
+            return row(title: descriptor.title, detail: versionText())
+        case "aboutLicense":
+            let button = actionButton("查看已打包 NOTICE", id: descriptor.id, action: #selector(showNotices))
+            button.isEnabled = model.noticeContent != nil
+            return row(title: descriptor.title, detail: model.noticeContent == nil ? model.noticeDiagnostic : model.noticeDiagnostic,
+                       control: button)
+        default:
+            return row(title: descriptor.title, detail: descriptor.disposition.explanation)
+        }
+    }
+
+    private func voiceProjectionRow(for descriptor: SettingsItemDescriptor) -> UIView {
+        guard let voiceCoordinator else {
+            return row(title: descriptor.title, detail: "需要主 App Voice coordinator；键盘扩展不录音、不请求麦克风。")
+        }
+        let config = voiceCoordinator.configuration
+        let detail: String
+        switch descriptor.id {
+        case "voiceEnabled": detail = config.voiceSettings.enabled ? "已启用主 App 语音" : "未启用"
+        case "voiceOverlayDismissDelay": detail = "\(config.voiceSettings.dismissDelaySeconds) 秒；只影响成功状态显示，不删除已插入文字。"
+        case "voiceLocale": detail = config.voiceSettings.localeIdentifier
+        case "voiceRefinement": detail = config.voiceSettings.refinementEnabled ? "已启用终稿精炼" : "未启用"
+        case "voiceRoute": detail = config.provider == .cloud ? "云端（仍需独立语音授权）" : "本机"
+        case "voicePrivacy": detail = voiceCoordinator.voiceCloudAdmissionText
+        case "voiceCloudSettings": detail = "主机 \(config.cloudEndpoint)；字段范围 cloud-voice-refine-v1:transcript；独立授权不由保存 key 推断。"
+        case "voiceModelStatus": detail = modelStatusText(voiceCoordinator.modelStatus)
+        case "voiceModelDownload": detail = "必须由用户主动点击下载；开始听写不会自动下载。"
+        case "voicePermissions": detail = permissionText(voiceCoordinator.microphoneStatus)
+        default: detail = descriptor.disposition.explanation
+        }
+        let button = actionButton("打开主 App 语音控制", id: "voice.open.\(descriptor.id)", action: #selector(openVoice))
+        button.isEnabled = onVoiceEntry != nil
+        return row(title: descriptor.title, detail: detail, control: button)
+    }
+
+    private func schemeRow(id: String) -> UIView {
+        guard let scheme = IOSInputScheme(protocolKey: String(id.dropFirst("inputScheme.".count))) else {
+            return row(title: id, detail: "方案不可识别。")
+        }
+        let button = actionButton(model.configuration.scheme == scheme ? "当前方案" : "选择", id: id, action: #selector(selectScheme(_:)))
+        button.tag = Int(scheme.rawValue)
+        return row(title: scheme.displayName, detail: "保存后键盘下次启用时使用。", control: button)
+    }
+
+    private func toggle(_ id: String, _ isOn: Bool) -> UISwitch {
+        let control = UISwitch()
+        control.isOn = isOn
+        control.accessibilityLabel = SettingsItemDispositionRegistry.descriptor(for: id)?.title ?? id
+        control.accessibilityIdentifier = id
+        control.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
+        return control
+    }
+
+    private func segmented(id: String, items: [String], selected: Int) -> UISegmentedControl {
+        let control = UISegmentedControl(items: items)
+        control.selectedSegmentIndex = max(0, min(selected, items.count - 1))
+        control.accessibilityIdentifier = id
+        control.accessibilityLabel = SettingsItemDispositionRegistry.descriptor(for: id)?.title ?? id
+        control.addTarget(self, action: #selector(segmentedChanged(_:)), for: .valueChanged)
+        return control
+    }
+
+    private func punctuationControl(id: String, selected: IOSPunctuationMode) -> UISegmentedControl {
+        segmented(id: id, items: ["全角", "半角"], selected: selected == .fullwidth ? 0 : 1)
+    }
+
+    private func textField(id: String, text: String, placeholder: String) -> UITextField {
+        let field = UITextField()
+        field.text = text
+        field.placeholder = placeholder
+        field.borderStyle = .roundedRect
+        field.accessibilityIdentifier = id
+        field.accessibilityLabel = SettingsItemDispositionRegistry.descriptor(for: id)?.title ?? id
+        field.adjustsFontForContentSizeCategory = true
+        field.addTarget(self, action: #selector(textFieldChanged(_:)), for: .editingDidEnd)
+        return field
+    }
+
+    private func actionButton(_ title: String, id: String, action: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.accessibilityLabel = title
+        button.accessibilityIdentifier = id
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.addTarget(self, action: action, for: .touchUpInside)
+        return button
+    }
+
+    private func row(title: String, detail: String? = nil, control: UIView? = nil, controls: [UIView] = []) -> UIView {
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 6
+        let heading = UILabel()
+        heading.text = title
+        heading.font = .preferredFont(forTextStyle: .body)
+        heading.adjustsFontForContentSizeCategory = true
+        heading.numberOfLines = 0
+        stack.addArrangedSubview(heading)
+        if let detail {
+            let label = UILabel()
+            label.text = detail
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.textColor = .secondaryLabel
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+            stack.addArrangedSubview(label)
+        }
+        if let control { stack.addArrangedSubview(control) }
+        for control in controls { stack.addArrangedSubview(control) }
+        return stack
+    }
+
+    @objc private func toggleChanged(_ sender: UISwitch) {
+        let id = sender.accessibilityIdentifier ?? ""
+        let saved: Bool
+        switch id {
+        case "privacyMode": saved = model.updatePrivacyMode(sender.isOn)
+        case "learningPaused": saved = model.updateLearningPaused(sender.isOn)
+        case "showPinyinInCandidates": saved = model.updateInputPreferences(showPinyin: sender.isOn)
+        case "jianpinEnabled": saved = model.updateInputPreferences(jianpin: sender.isOn)
+        case "smartPunctuationEnabled": saved = model.updateInputPreferences(smartPunctuation: sender.isOn)
+        case "englishCandidatesEnabled": saved = model.updateInputPreferences(englishCandidates: sender.isOn)
+        case "emojiCandidatesEnabled": saved = model.updateInputPreferences(emojiCandidates: sender.isOn)
+        case "aiEnabled": saved = model.updateAI(masterEnabled: sender.isOn)
+        case "l2Enabled": saved = model.updateAI(l2Enabled: sender.isOn)
+        default:
+            guard let rule = IOSFuzzyRule(rawValue: String(id.dropFirst("fuzzy.".count))), id.hasPrefix("fuzzy.") else {
+                refresh(); return
+            }
+            saved = model.updateFuzzy(rule, enabled: sender.isOn)
+        }
+        refreshAfterSave(saved)
+    }
+
+    @objc private func segmentedChanged(_ sender: UISegmentedControl) {
+        let id = sender.accessibilityIdentifier ?? ""
+        let saved: Bool
+        switch id {
+        case "pageSize": saved = model.updatePageSize(sender.selectedSegmentIndex + 5)
+        case "chinesePunctuationMode": saved = model.updateInputPreferences(chinesePunctuation: sender.selectedSegmentIndex == 0 ? .fullwidth : .halfwidth)
+        case "englishPunctuationMode": saved = model.updateInputPreferences(englishPunctuation: sender.selectedSegmentIndex == 0 ? .fullwidth : .halfwidth)
+        case "cloudResponseSpeed": saved = model.updateAI(responseSpeed: IOSAIResponseSpeed.allCases[sender.selectedSegmentIndex])
+        case "correctionTailSlots": saved = model.updateAI(replacementSlots: sender.selectedSegmentIndex + 1)
+        case "provider": saved = model.updateAI(provider: sender.selectedSegmentIndex == 1 ? .cloud : .local)
+        default: refresh(); return
+        }
+        refreshAfterSave(saved)
+    }
+
+    @objc private func selectScheme(_ sender: UIButton) {
+        guard let scheme = IOSInputScheme(rawValue: UInt32(sender.tag)) else { return }
+        refreshAfterSave(model.selectScheme(scheme))
+    }
+
+    @objc private func textFieldChanged(_ sender: UITextField) {
+        let saved: Bool
+        switch sender.accessibilityIdentifier {
+        case "cloudEndpoint": saved = model.updateCloudEndpoint(sender.text ?? "")
+        case "cloudModel": saved = model.updateCloudModel(sender.text ?? "")
+        case "cloudAPIKey":
+            guard let key = sender.text, !key.isEmpty else { return }
+            saved = model.updateCloudAPIKey(key)
+        default: return
+        }
+        refreshAfterSave(saved)
+    }
+
+    @objc private func clearCloudKey() {
+        refreshAfterSave(model.updateCloudAPIKey(nil))
+    }
+
+    @objc private func toggleL2Consent(_ sender: UIButton) {
+        refreshAfterSave(model.setL2Consent(granted: sender.tag == 0))
+    }
+
+    @objc private func clearLearning() {
+        let message = "将清除学习统计与上下文，保留用户词条。此操作无法撤销，确定清除吗？"
+        let decide: (Bool) -> Void = { [weak self] confirmed in
+            guard confirmed, let self else { return }
+            model.clearLearning()
+            refresh()
+        }
+        if let clearLearningConfirmationPresenter {
+            clearLearningConfirmationPresenter(message, decide)
+            return
+        }
+        let alert = UIAlertController(title: "清除学习统计与上下文", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in decide(false) })
+        alert.addAction(UIAlertAction(title: "确认清除", style: .destructive) { _ in decide(true) })
+        present(alert, animated: true)
+    }
+
+    @objc private func applyCurrentSettings() {
+        model.reload(successMessage: "当前设置已从共享配置刷新；无需重复写入。")
+        refresh()
+    }
+
+    @objc private func exportConfiguration() {
+        guard let data = model.exportedConfigurationData() else { refresh(); return }
+        if model.exportRequiresConfirmation {
+            let message = "导出的 config.json 可能包含 cloudApiKey。只有确认后才会打开 iOS 分享面板。"
+            if let exportConfirmationPresenter {
+                exportConfirmationPresenter(message) { [weak self] in
+                    self?.presentConfigurationData(data)
+                }
+                return
+            }
+            let alert = UIAlertController(
+                title: "配置包含明文 API key",
+                message: message,
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "确认导出", style: .destructive) { [weak self] _ in
+                self?.presentConfigurationData(data)
+            })
+            present(alert, animated: true)
+            return
+        }
+        presentConfigurationData(data)
+    }
+
+    private func presentConfigurationData(_ data: Data) {
+        if let sharePresenter {
+            sharePresenter(data)
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [data], applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = view.bounds
+        }
+        present(activity, animated: true)
+    }
+
+    @objc private func openSystemSettings() {
+        MainAppSettingsRecovery.open(using: settingsURLOpener) { [weak self] message in
+            self?.statusLabel.text = message
+        }
+    }
+
+    @objc private func openVoice() {
+        onVoiceEntry?()
+    }
+
+    private func value(for id: String) -> String? {
+        func find(_ view: UIView) -> String? {
+            if view.accessibilityIdentifier == id, let field = view as? UITextField { return field.text }
+            for child in view.subviews {
+                if let value = find(child) { return value }
+            }
+            return nil
+        }
+        return find(view)
+    }
+
+    private func refresh() {
+        renderRows()
+        view.setNeedsLayout()
+    }
+
+    private func refreshAfterSave(_ saved: Bool) {
+        if !saved { statusLabel.text = model.diagnostic }
+        refresh()
+    }
+
+    private func cloudConsentExplanation() -> String {
+        guard model.configuration.provider == .cloud else {
+            return "先选择云端提供方；保存 API key 不会自动产生授权。"
+        }
+        guard model.configuration.l2Consent?.granted == true else {
+            return "未授权。授权范围为 \(IOSL2Consent.requiredFieldScope)，实际发送还需安全输入、隐私、Full Access、generation 与 endpoint gate。"
+        }
+        return "已保存明确授权；若主机、范围或配置变化，准入会关闭并需重新确认。"
+    }
+
+    private func speedTitle(_ speed: IOSAIResponseSpeed) -> String {
+        switch speed {
+        case .fast: "快"
+        case .balanced: "均衡"
+        case .deep: "深度"
+        }
+    }
+
+    @objc private func showNotices() {
+        guard let content = model.noticeContent else {
+            if let noticePresenter {
+                noticePresenter(model.noticeDiagnostic, false)
+                return
+            }
+            let alert = UIAlertController(title: "NOTICE 不可用", message: model.noticeDiagnostic, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "确定", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        if let noticePresenter {
+            noticePresenter(content, true)
+            return
+        }
+        let alert = UIAlertController(title: "许可与 NOTICE", message: content, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "确定", style: .default))
+        present(alert, animated: true)
+    }
+
+    private func dictionaryDetails() -> String {
+        var details: [String] = []
+        if let resource = model.resourceDiagnostics {
+            details.append("基础=\(resource.dictionaryPath)")
+            details.append("领域=\(resource.domainPath ?? "未提供")")
+            details.append("学习=\(resource.learningStorageAvailable ? (resource.learningDirectoryPath ?? "可用") : "不可用")")
+        }
+        if let info = model.dictionaryInfoSnapshot {
+            details.append("Rust path=\(info.path)")
+            details.append("entries=\(info.entryCount), keys=\(info.keyCount), LM=\(info.hasLanguageModel ? "有" : "无"), learner=\(info.hasLearner ? "有" : "无")")
+        } else {
+            details.append("Rust dictionaryInfo 不可用；未显示伪造计数。")
+        }
+        return details.joined(separator: "；")
+    }
+
+    private func statisticsSummary() -> String {
+        guard let snapshot = model.statisticsSnapshot else { return "当前 Rust 统计宿主不可用；不显示伪造的零值。" }
+        return "今日提交 \(snapshot.usage.today.commits)，累计提交 \(snapshot.usage.total.commits)，活跃天数 \(snapshot.usage.activeDays)。"
+    }
+
+    private func usageSummary() -> String {
+        guard let usage = model.statisticsSnapshot?.usage else { return "暂无真实 Rust usage snapshot。" }
+        return "汉字 \(usage.total.hanzi)，中文词 \(usage.total.chineseWords)，英文词 \(usage.total.englishWords)。"
+    }
+
+    private func vocabularySummary() -> String {
+        guard let vocabulary = model.statisticsSnapshot?.vocabulary else { return "暂无真实 Rust vocabulary snapshot。" }
+        return "见过 \(vocabulary.seen)，熟悉 \(vocabulary.familiar)，提交 \(vocabulary.committed)，本周新增 \(vocabulary.newThisWeek)。"
+    }
+
+    private func cefrSummary() -> String {
+        guard let levels = model.statisticsSnapshot?.vocabulary.levels, !levels.isEmpty else {
+            return "当前词库未提供 CEFR 分层；不伪造分层数据。"
+        }
+        return levels.map { "\($0.level): \($0.committed)" }.joined(separator: "；")
+    }
+
+    private func versionText() -> String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "未知"
+        let build = info["CFBundleVersion"] as? String ?? "未知"
+        return "版本 \(version)（build \(build)）。"
+    }
+
+    private func modelStatusText(_ status: SpeechModelStatus) -> String {
+        switch status {
+        case .ready: "已就绪"
+        case .requiresDownload: "需要用户主动下载"
+        case let .unavailable(reason): "不可用：\(reason)"
+        }
+    }
+
+    private func permissionText(_ status: VoicePermissionStatus) -> String {
+        switch status {
+        case .authorized: "已允许"
+        case .notDetermined: "未询问；只在用户开始听写时请求"
+        case .denied: "已拒绝"
+        case .restricted: "受限制"
+        }
+    }
+}
+
+private extension MainAppVoiceCoordinator {
+    var voiceCloudAdmissionText: String {
+        switch voiceCloudAdmission {
+        case .notSelected: "未选择云端"
+        case .ready: "云端语音已满足当前授权与主机准入"
+        case .voiceDisabled: "语音未启用"
+        case .refinementDisabled: "终稿精炼未启用，原始听写保留"
+        case .aiMasterDisabled: "AI 总开关关闭，原始听写保留"
+        case .privacyModeEnabled: "隐私模式已启用，语音云端精炼已禁用，原始听写保留"
+        case .missingConsent: "缺少独立语音云端授权，原始听写保留"
+        case .staleOrigin: "授权主机已过期，原始听写保留"
+        case .invalidConfiguration: "云端主机无效，原始听写保留"
+        }
+    }
+}

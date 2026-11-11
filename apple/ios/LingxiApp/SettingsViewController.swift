@@ -4,23 +4,44 @@ import UIKit
 @MainActor
 final class SettingsViewController: UIViewController {
     private let model: SettingsModel
-    let schemeControl = UISegmentedControl(items: ["全拼", "小鹤双拼"])
+    private let voiceCoordinator: MainAppVoiceCoordinator?
+    let schemeControl = UISegmentedControl(items: IOSInputScheme.allCases.map(\.displayName))
+    let exportButton = UIButton(type: .system)
+    let voiceButton = UIButton(type: .system)
     let statusLabel = UILabel()
+    private(set) var categoryButtons: [UIButton] = []
+    var onVoiceEntry: (() -> Void)? {
+        didSet {
+            guard isViewLoaded else { return }
+            voiceButton.isEnabled = onVoiceEntry != nil
+        }
+    }
 
-    init(model: SettingsModel = SettingsModel()) {
-        self.model = model
+    init(model: SettingsModel? = nil, voiceCoordinator: MainAppVoiceCoordinator? = nil) {
+        self.model = model ?? SettingsModel()
+        self.voiceCoordinator = voiceCoordinator
         super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("Use init(model:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(model:voiceCoordinator:)") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "灵犀输入设置"
         view.backgroundColor = .systemBackground
         schemeControl.accessibilityLabel = "输入方案"
+        schemeControl.accessibilityIdentifier = "settings.scheme"
         schemeControl.addTarget(self, action: #selector(schemeChanged), for: .valueChanged)
+        exportButton.setTitle("导出共享设置", for: .normal)
+        exportButton.accessibilityLabel = "导出共享设置"
+        exportButton.accessibilityIdentifier = "settings.exportConfig"
+        exportButton.addTarget(self, action: #selector(exportConfiguration), for: .touchUpInside)
+        voiceButton.setTitle("主 App 语音控制", for: .normal)
+        voiceButton.accessibilityLabel = "主 App 语音控制"
+        voiceButton.accessibilityIdentifier = "settings.voice"
+        voiceButton.addTarget(self, action: #selector(openVoice), for: .touchUpInside)
+        voiceButton.isEnabled = onVoiceEntry != nil
         configureContent()
         refresh()
     }
@@ -35,17 +56,35 @@ final class SettingsViewController: UIViewController {
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
-        let stack = UIStackView(arrangedSubviews: [
-            label("输入方案", style: .headline), schemeControl,
-            label("启用与使用", style: .headline),
-            label("在系统「设置」→「通用」→「键盘」→「键盘」→「添加新键盘」中选择灵犀。输入时长按地球键切换到灵犀。", style: .body),
-            label("「允许完全访问」仅用于本机 App 与键盘共享设置，并非离线输入的前提。本阶段没有网络功能；关闭完全访问仍可使用离线 L1，并在键盘内切换全拼和小鹤双拼。", style: .body),
-            label("本地诊断", style: .headline), statusLabel
-        ])
+
+        let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 16
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
+
+        stack.addArrangedSubview(label("输入方案（快捷入口）", style: .headline))
+        stack.addArrangedSubview(schemeControl)
+        stack.addArrangedSubview(label(
+            "方案和输入设置使用不可变配置写入共享 config.json；键盘在下一次启用时读取。",
+            style: .subheadline
+        ))
+        stack.addArrangedSubview(label("设置分类", style: .headline))
+        for category in SettingsCategory.allCases {
+            let button = categoryButton(for: category)
+            categoryButtons.append(button)
+            stack.addArrangedSubview(button)
+        }
+        stack.addArrangedSubview(label("启用与使用", style: .headline))
+        stack.addArrangedSubview(label(
+            "请在系统设置中添加灵犀键盘。关闭完全访问仍可使用离线 L1；主 App 语音和云端精炼有各自的权限与授权边界。",
+            style: .body
+        ))
+        stack.addArrangedSubview(voiceButton)
+        stack.addArrangedSubview(label("本地诊断", style: .headline))
+        stack.addArrangedSubview(statusLabel)
+        stack.addArrangedSubview(exportButton)
+
         statusLabel.numberOfLines = 0
         statusLabel.font = .preferredFont(forTextStyle: .body)
         statusLabel.adjustsFontForContentSizeCategory = true
@@ -63,22 +102,82 @@ final class SettingsViewController: UIViewController {
         ])
     }
 
+    private func categoryButton(for category: SettingsCategory) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(category.title, for: .normal)
+        button.contentHorizontalAlignment = .leading
+        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.accessibilityLabel = category.title
+        button.accessibilityIdentifier = "settings.category.\(category.rawValue)"
+        button.tag = SettingsCategory.allCases.firstIndex(of: category) ?? 0
+        button.addTarget(self, action: #selector(openCategory(_:)), for: .touchUpInside)
+        return button
+    }
+
     private func label(_ text: String, style: UIFont.TextStyle) -> UILabel {
-        let label = UILabel()
-        label.text = text
-        label.numberOfLines = 0
-        label.font = .preferredFont(forTextStyle: style)
-        label.adjustsFontForContentSizeCategory = true
-        return label
+        let value = UILabel()
+        value.text = text
+        value.numberOfLines = 0
+        value.font = .preferredFont(forTextStyle: style)
+        value.adjustsFontForContentSizeCategory = true
+        return value
     }
 
     @objc private func schemeChanged() {
-        model.selectScheme(schemeControl.selectedSegmentIndex == 1 ? .xiaohe : .quanpin)
+        let index = max(0, min(schemeControl.selectedSegmentIndex, IOSInputScheme.allCases.count - 1))
+        let saved = model.selectScheme(IOSInputScheme.allCases[index])
+        if !saved { statusLabel.text = model.diagnostic }
+        refresh()
+    }
+
+    @objc private func openCategory(_ sender: UIButton) {
+        guard SettingsCategory.allCases.indices.contains(sender.tag) else { return }
+        let category = SettingsCategory.allCases[sender.tag]
+        let controller = SettingsCategoryViewController(
+            category: category, model: model, voiceCoordinator: voiceCoordinator, onVoiceEntry: onVoiceEntry
+        )
+        navigationController?.pushViewController(controller, animated: true)
+    }
+
+    @objc private func openVoice() {
+        guard let onVoiceEntry else { return }
+        onVoiceEntry()
+    }
+
+    @objc private func exportConfiguration() {
+        guard let data = model.exportedConfigurationData() else {
+            refresh()
+            return
+        }
+        if model.exportRequiresConfirmation {
+            let alert = UIAlertController(
+                title: "配置包含明文 API key",
+                message: "导出的 config.json 可能包含 cloudApiKey。只有确认后才会打开 iOS 分享面板。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "确认导出", style: .destructive) { [weak self] _ in
+                self?.presentConfigurationData(data)
+            })
+            present(alert, animated: true)
+            return
+        }
+        presentConfigurationData(data)
+    }
+
+    private func presentConfigurationData(_ data: Data) {
+        let activity = UIActivityViewController(activityItems: [data], applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = exportButton
+            popover.sourceRect = exportButton.bounds
+        }
+        present(activity, animated: true)
         refresh()
     }
 
     private func refresh() {
-        schemeControl.selectedSegmentIndex = model.configuration.scheme == .xiaohe ? 1 : 0
+        schemeControl.selectedSegmentIndex = IOSInputScheme.allCases.firstIndex(of: model.configuration.scheme) ?? 0
         statusLabel.text = model.diagnostic
     }
 }

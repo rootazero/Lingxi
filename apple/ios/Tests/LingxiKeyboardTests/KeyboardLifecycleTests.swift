@@ -18,6 +18,41 @@ private final class OfflineKeyboardController: LingxiKeyboardViewController {
 
 @MainActor
 struct KeyboardLifecycleTests {
+    @Test(arguments: ["enabled", "off", "missing", "malformed"])
+    func resourceWiringAppliesNativeCandidateLayersWithoutLosingChinese(_ mode: String) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let dictionary = root.appendingPathComponent("lingxi_dictionary.lx")
+        try files.copyItem(at: URL(fileURLWithPath: testConfiguration().dictionaryPath), to: dictionary)
+        if mode != "missing" {
+            let english = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napp\tApp\t9000\tmeasured\ttest\tenglish\n"
+            let emoji = "# lingxi-emoji-resource-v1 word emoji\n好\t👌\n"
+            try Data((mode == "malformed" ? "invalid" : english).utf8)
+                .write(to: root.appendingPathComponent("english-words.tsv"))
+            try Data((mode == "malformed" ? "invalid" : emoji).utf8)
+                .write(to: root.appendingPathComponent("emoji-annotations.tsv"))
+        }
+        let store = AppGroupStore(sharedDirectoryURL: nil, localDirectoryURL: root)
+        try store.save(IOSConfiguration().withInputPreferences(
+            englishCandidates: mode != "off", emojiCandidates: mode != "off"))
+        let controller = OfflineKeyboardController()
+        let paths = try IOSResourcePaths(dictionaryPath: dictionary.path)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = store
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        let session = try #require(controller.session)
+        for key in "app".utf8 { try session.handle(.char(key, nowMs: 1)) }
+        let english = session.frame?.candidates.filter { $0.flags & 1 != 0 } // LX_CAND_FLAG_ENGLISH
+        #expect(english?.map(\.text) == (mode == "enabled" ? ["app"] : []))
+        try session.handle(.reset(nowMs: 2))
+        for key in "hao".utf8 { try session.handle(.char(key, nowMs: 3)) }
+        #expect(session.frame?.candidates.contains { $0.text == "好" } == true)
+        #expect((session.frame?.candidates.contains { $0.text == "👌" } == true) == (mode == "enabled"))
+    }
+
     @Test(arguments: [UIKeyboardType.default, .asciiCapable, .webSearch, .URL])
     func textAndSearchFieldsKeepTheTypingCanvas(_ type: UIKeyboardType) {
         #expect(LingxiKeyboardViewController.inputContext(for: type) == .text)
@@ -162,6 +197,25 @@ struct KeyboardLifecycleTests {
             }
         }
     }
+    @Test func schemeReplacementAdvancesLogicalEpochOnSameNativeHandle() throws {
+        let host = UIKitProxyHost()
+        let engine = try RustFFIEngine(configuration: testConfiguration())
+        var creations = 0
+        let session = KeyboardSession(proxy: TextDocumentProxyAdapter { host }, makeEngine: { _ in
+            creations += 1
+            return engine
+        })
+        try session.activate(configuration: testConfiguration(), nowMs: 0)
+        defer { try? session.deactivate() }
+        let epoch = session.engineEpoch
+        try session.setScheme(.xiaohe, nowMs: 1)
+        #expect(session.engineEpoch == epoch + 1)
+        #expect(creations == 1)
+        try session.handle(.char(104, nowMs: 2))
+        try session.handle(.char(99, nowMs: 3))
+        #expect(session.frame?.displayPinyin == "hao")
+    }
+
     @Test func languageMenuAndAccessibleSchemeChoiceWorkWithoutSharedSettings() throws {
         let controller = OfflineKeyboardController()
         let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
@@ -172,7 +226,7 @@ struct KeyboardLifecycleTests {
         let root = try #require(controller.rootView)
         let key = try #require(root.keyboardLayout?.bottomActions.first { $0.action == .switchToLatin })
         #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
-        #expect(controller.schemeChoiceMenu?.actions.map(\.title) == ["全拼", "小鹤双拼", "取消"])
+        #expect(controller.schemeChoiceMenu?.actions.map(\.title) == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
         let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == key.accessibilityIdentifier })
         let xiaohe = try #require(language.accessibilityCustomActions?.first { $0.name == "小鹤双拼" })
         #expect(xiaohe.actionHandler?(xiaohe) == true)
@@ -187,6 +241,119 @@ struct KeyboardLifecycleTests {
         controller.viewWillDisappear(false)
         controller.viewWillAppear(false)
         #expect(controller.effectiveConfiguration.scheme == .quanpin)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func candidatePinyinVisibilityCannotChangeMarkedOrCommitText() {
+        let frame = IOSFrame(generation: 1, sessionID: 1,
+            preedit: [.init(text: "你", kind: .committed), .init(text: "hao", kind: .pending)],
+            candidates: [], displayPinyin: "hao", commit: "你", hasMore: false,
+            truncated: false, persistHint: 0, error: nil)
+        let hidden = CandidateStripView.presentationFrame(frame, showsPinyin: false)
+        #expect(hidden.panelEchoText == "你")
+        #expect(hidden.commit == frame.commit)
+        #expect(frame.markedText == "hao")
+    }
+
+    @Test func hiddenPinyinDoesNotLeakThroughEmptyCandidateFallback() throws {
+        let controller = OfflineKeyboardController()
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "hao", display: "hao")]
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        let session = try #require(controller.session)
+        try session.handle(.char(104, nowMs: 1))
+        controller.renderKeyboard(traits: keyboardTraits())
+        let root = try #require(controller.rootView)
+        #expect(root.keyboardLayout?.candidateStrip.cells.isEmpty == true)
+        #expect((root.accessibilityElements as? [UIAccessibilityElement])?.contains {
+            $0.accessibilityIdentifier == "panel-echo"
+        } == false)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func nonXiaoheSchemeUsesItsDisplayNameInActivationDiagnostic() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data(#"{"schemaVersion":2,"inputScheme":"ziranma"}"#.utf8)
+            .write(to: directory.appendingPathComponent("config.json"))
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: directory)
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.loadViewIfNeeded()
+        #expect(controller.activationDiagnostic.contains(IOSInputScheme.ziranma.displayName))
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func persistedL1SettingsReachTheNextActivationOnly() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configurationURL = directory.appendingPathComponent("config.json")
+        let first = """
+        {"schemaVersion":2,"inputScheme":"ziguang","page_size":3,"jianpinEnabled":false,
+        "fuzzy_z_zh":true,"learning_paused":true,"english_candidates_enabled":true,
+        "emoji_candidates_enabled":true,"showPinyinInCandidates":true,
+        "chinesePunctuationMode":"halfwidth","englishPunctuationMode":"fullwidth",
+        "smartPunctuationEnabled":false}
+        """
+        try Data(first.utf8).write(to: configurationURL)
+
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: directory)
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        var configurations: [IOSRustHostConfiguration] = []
+        controller.engineFactory = { configuration in
+            configurations.append(configuration)
+            return ScriptedEngine()
+        }
+        controller.loadViewIfNeeded()
+        let initial = try #require(configurations.first)
+        #expect(initial.scheme == .ziguang && initial.pageSize == 5)
+        #expect(!initial.jianpinEnabled && initial.fuzzyMask == IOSFuzzyRule.zZH.maskBit)
+        #expect(!initial.learningEnabled && !initial.englishCandidatesEnabled && !initial.emojiCandidatesEnabled)
+        #expect(initial.showPinyinInCandidates && initial.chinesePunctuationMode == .halfwidth)
+
+        try controller.session?.deactivate()
+        #expect(configurations.count == 1)
+        controller.viewWillAppear(false)
+        #expect(configurations.count == 2)
+        controller.viewWillDisappear(false)
+    }
+
+    @Test func keyboardSchemeMutationPreservesExternalPrivacyAndConsentRevocation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let consent = IOSL2Consent(
+            origin: "https://api.deepseek.com", policyRevision: 1,
+            fieldScope: IOSL2Consent.requiredFieldScope, granted: true
+        )
+        let configuration = IOSConfiguration()
+            .withAI(masterEnabled: true, l2Enabled: true, provider: .cloud,
+                    responseSpeed: .fast, consent: consent)
+        try store.save(configuration)
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = store
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.loadViewIfNeeded()
+        _ = try store.mutate { current in current.withPrivacyMode(true).withL2Consent(nil) }
+
+        #expect(controller.selectScheme(.xiaohe))
+        let final = try store.load()
+        #expect(final.scheme == .xiaohe)
+        #expect(final.privacyMode)
+        #expect(final.l2Consent == nil)
+        #expect(!controller.effectiveConfiguration.privacyMode)
+        #expect(controller.effectiveConfiguration.l2Consent?.granted == true)
         controller.viewWillDisappear(false)
     }
 
@@ -262,8 +429,13 @@ struct KeyboardLifecycleTests {
         controller.renderKeyboard(traits: keyboardTraits(width: 1032, height: 403, idiom: .pad))
         #expect(session.engineEpoch == epoch && session.frame == frame)
         #expect(root.keyboardLayout?.mode == .iPadFullPortrait)
-        router.activate(.key(.globe))
+        let writes = controller.host.writes
+        let inputState = router.inputState
+        #expect(router.activate(.key(.globe)))
         #expect(controller.advances == 1)
+        #expect(controller.host.writes == writes)
+        #expect(router.inputState == inputState)
+        #expect(session.engineEpoch == epoch && session.frame == frame)
         controller.viewWillDisappear(false)
         controller.viewWillAppear(false)
         #expect(!router.activate(.key(.delete)))

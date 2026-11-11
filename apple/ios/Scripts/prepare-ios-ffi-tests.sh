@@ -14,7 +14,7 @@ OUTPUT="$IOS_ROOT/.build/ffi-fixtures"
 }
 mkdir -p "$OUTPUT"
 run_builder() {
-    "$CARGO_WRAPPER" cargo run \
+    "$CARGO_WRAPPER" cargo run --locked --offline \
         --manifest-path "$REPOSITORY_ROOT/Cargo.toml" \
         --target-dir "$REPOSITORY_ROOT/core/target" \
         --package lx-build -- "$@"

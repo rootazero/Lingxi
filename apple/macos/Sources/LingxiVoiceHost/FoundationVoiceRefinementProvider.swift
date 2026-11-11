@@ -1,15 +1,10 @@
 import Foundation
 import FoundationModels
 
-public enum VoiceRefinementError: String, Error, Sendable {
-    case modelUnavailable = "model_unavailable"
-    case unsupportedLocale = "unsupported_locale"
-    case emptyResponse = "empty_response"
-    case sourceNotPreserved = "source_not_preserved"
-    case requestInvalidated = "request_invalidated"
-}
+@_exported import LingxiVoiceContracts
 
 public struct FoundationVoiceRefinementProvider: VoiceRefining {
+    public var isLocalOnly: Bool { true }
     public init() {}
 
     public func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {

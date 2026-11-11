@@ -1,3 +1,4 @@
+import LingxiIOSAI
 import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
@@ -18,14 +19,19 @@ enum KeyboardSessionError: Error, Equatable, Sendable {
     case engine(IOSHostError)
 }
 
-/// Sole owner of engine/proxy transactions. No provider, Full Access gate or per-key I/O.
+/// Sole engine/proxy owner. AI shares this handle, never the document writer.
 @MainActor
 final class KeyboardSession {
     typealias EngineFactory = @MainActor (IOSRustHostConfiguration) throws(IOSHostError) -> any IOSRustEngine
 
     private let proxy: any TextDocumentProxying
     private let makeEngine: EngineFactory
+    private let configurationRevisionReader: @MainActor @Sendable () -> UInt64?
     private var engine: (any IOSRustEngine)?
+    private(set) var ai: KeyboardAIContext?
+    private var aiRuntime: IOSAIProviderRuntime?
+    var aiCoordinator: IOSAIKeyboardCoordinator? { ai?.coordinator }
+    var onPresentationChange: () -> Void = {}
     private(set) var frame: IOSFrame?
     private(set) var engineEpoch: UInt64 = 0
     private var ownsMarkedText = false
@@ -38,21 +44,76 @@ final class KeyboardSession {
     var hasPendingPersistence: Bool { needsPersist }
 
     var isActive: Bool { engine != nil }
+    var learningAvailable: Bool { engine?.learningAvailable ?? false }
+    var learningDiagnostic: String? { engine?.learningDiagnostic }
     // Committed segments can still belong to an active Rust composition. Display is not state.
     var hasComposition: Bool { frame?.preedit.contains { !$0.text.isEmpty } ?? false }
     var candidateTokens: [KeyboardCandidateToken] {
-        frame?.candidates.map { KeyboardCandidateToken(engineEpoch: engineEpoch, identity: $0.identity) } ?? []
+        guard ai?.acceptsCandidates != false, aiCoordinator?.promotion == nil else { return [] }
+        return frame?.candidates.map { KeyboardCandidateToken(engineEpoch: engineEpoch, identity: $0.identity) } ?? []
     }
     var returnAction: KeyboardReturnAction {
         KeyboardActionResolver().resolveReturnAction(proxy: proxy, hasComposition: hasComposition)
     }
 
-    init(proxy: any TextDocumentProxying, makeEngine: @escaping EngineFactory = { try RustFFIEngine(configuration: $0) }) {
+    init(
+        proxy: any TextDocumentProxying,
+        makeEngine: @escaping EngineFactory = {
+            try RustFFIEngine(configuration: $0, statisticsDayProvider: { IOSStatisticsDay.current() })
+        },
+        configurationRevisionReader: @escaping @MainActor @Sendable () -> UInt64? = { nil }
+    ) {
         self.proxy = proxy
         self.makeEngine = makeEngine
+        self.configurationRevisionReader = configurationRevisionReader
     }
 
-    isolated deinit { engine?.destroy() }
+    isolated deinit { ai?.close(); engine?.destroy() }
+
+    func connectAI(configuration: IOSConfiguration, clock: @escaping KeyboardAIContext.Clock,
+                   platform: @escaping KeyboardAIContext.PlatformFacts,
+                   schedule: @escaping KeyboardAIContext.Scheduler,
+                   runtime: KeyboardAIContext.RuntimeFactory?) {
+        ai?.close()
+        guard let engine = engine as? any IOSRustAIEngine else { ai = nil; return }
+        // Logical owners change; an uncancellable Local operation retains its physical slot.
+        let reader: @MainActor @Sendable () -> IOSAIProviderContext = { [weak self] in self?.aiCoordinator?.providerContext ?? .init() }
+        let provider = aiRuntime ?? runtime?(clock, reader) ?? IOSAIProviderRuntime(clock: clock, liveContext: reader)
+        provider.setConfigurationRevisionReader(configurationRevisionReader)
+        aiRuntime = provider
+        ai = KeyboardAIContext(session: self, engine: engine, configuration: configuration,
+            clock: clock, platform: platform, schedule: schedule, runtime: provider,
+            configurationRevisionReader: configurationRevisionReader)
+        ai?.restart(configuration: configuration)
+    }
+
+    func selectAI(target: IOSCandidateTarget, epoch: UInt64, nowMs: UInt64) throws(KeyboardSessionError) {
+        guard epoch == engineEpoch else { throw .staleCandidate }
+        try contextDidChange(nowMs: nowMs)
+        try prepareAcceptance()
+        guard epoch == engineEpoch, let coordinator = aiCoordinator, let frame else { throw .staleCandidate }
+        ai?.isUpdating = true
+        defer { ai?.isUpdating = false }
+        let selected: IOSFrame
+        do {
+            switch target {
+            case .l2(let tokenID, let generation):
+                selected = try coordinator.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: .explicit)
+            case .promotion(let stableID, let revision, let generation):
+                selected = try coordinator.selectPromotionTarget(stableID: stableID, displayRevision: revision,
+                    generation: generation, selectionIntent: .explicit)
+            case .l1: throw IOSAICoordinatorError.staleSelection
+            }
+        } catch { throw .staleCandidate }
+        guard selected.generation > frame.generation else { throw .staleCandidate }
+        inputPolicy.clear(); selectionNavigated = false
+        do { try receive(selected) } catch { throw .engine(error) }
+    }
+
+    func receiveAIProjection(_ next: IOSFrame, restoringL1: Bool = false) {
+        do { try receive(next, writesText: false, allowsSameGeneration: restoringL1) }
+        catch { ai?.close() }
+    }
 
     func activate(configuration: IOSRustHostConfiguration, nowMs: UInt64) throws(KeyboardSessionError) {
         try deactivate()
@@ -101,7 +162,16 @@ final class KeyboardSession {
         if case .char(let byte, _) = event, hasComposition { inputPolicy.record(String(UnicodeScalar(byte))) }
     }
 
+    private func prepareAcceptance() throws(KeyboardSessionError) {
+        do { try ai?.prepareAcceptance() }
+        catch { throw .engine(error) }
+    }
+
     private func process(_ event: IOSInputEvent, engine: any IOSRustEngine) throws(KeyboardSessionError) {
+        switch event {
+        case .space, .enter: try prepareAcceptance()
+        default: break
+        }
         let previous = frame
         let intent: IOSSelectionIntent
         if case .space = event { intent = selectionNavigated ? .explicit : .passive }
@@ -116,15 +186,19 @@ final class KeyboardSession {
         default: selectionNavigated = false
         }
         if !hasComposition { selectionNavigated = false }
+        ai?.observe(event)
     }
 
     /// One context observation and at most one Rust settlement. Void proxy writes are not acknowledgements.
     /// Settle the old scheme exactly once before changing the engine's decoding scheme.
     func setScheme(_ scheme: IOSInputScheme, nowMs: UInt64) throws(KeyboardSessionError) {
+        ai?.close()
         try perform(.settleRaw, nowMs: nowMs)
         guard let engine else { throw .inactive }
+        engineEpoch &+= 1
         do throws(IOSHostError) { try receive(engine.setScheme(scheme)) }
         catch { throw .engine(error) }
+        ai?.changeScheme(scheme)
     }
 
     func perform(_ command: KeyboardHostCommand, nowMs: UInt64) throws(KeyboardSessionError) {
@@ -158,15 +232,29 @@ final class KeyboardSession {
         // Reject known stale clicks before even observing the proxy or touching Rust.
         guard isCurrent(candidate) else { throw .staleCandidate }
         try contextDidChange(nowMs: nowMs)
+        try prepareAcceptance()
         guard isCurrent(candidate), let engine else { throw .staleCandidate }
+        if let projection = aiCoordinator?.promotion {
+            guard let slot = projection.slots.first(where: { $0.target == .l1Base(index: candidate.identity.absoluteIndex) }) else {
+                throw .staleCandidate
+            }
+            try selectAI(target: .promotion(stableID: slot.stableID, displayRevision: projection.displayRevision,
+                generation: projection.frameGeneration), epoch: candidate.engineEpoch, nowMs: nowMs)
+            return
+        }
         inputPolicy.clear()
         selectionNavigated = false
         do { try receive(engine.process(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs), selectionIntent: .explicit)) }
         catch { throw .engine(error) }
+        ai?.observe(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs))
     }
 
     private func isCurrent(_ candidate: KeyboardCandidateToken) -> Bool {
-        guard engine != nil, let frame else { return false }
+        guard ai?.acceptsCandidates != false, engine != nil, let frame else { return false }
+        if aiCoordinator?.promotion != nil {
+            return candidate.engineEpoch == engineEpoch && candidate.identity.generation == frame.generation
+                && ai?.baselineFrame?.candidates.contains(where: { $0.identity == candidate.identity }) == true
+        }
         return candidate.engineEpoch == engineEpoch
             && candidate.identity.sessionID == frame.sessionID
             && candidate.identity.generation == frame.generation
@@ -185,13 +273,18 @@ final class KeyboardSession {
             self.observation = current.retainingKnownContext(from: observation)
             return
         }
+        ai?.close()
         self.observation = current
         ownsMarkedText = false // Never touch a marked range whose ownership is now uncertain.
         frame = nil
         inputPolicy.clear()
         engineEpoch &+= 1
         selectionNavigated = false
-        do { try receive(engine.process(.reset(nowMs: nowMs)), writesText: false) }
+        do {
+            try receive(engine.process(.reset(nowMs: nowMs)), writesText: false)
+            ai?.observe(.reset(nowMs: nowMs))
+            ai?.restart()
+        }
         catch {
             engine.destroy()
             self.engine = nil
@@ -215,6 +308,7 @@ final class KeyboardSession {
     /// Best-effort flush at actual deactivation. Destruction still occurs on failure; iOS does
     /// not promise this callback before jetsam, so this is not a lossless-save guarantee.
     func deactivate() throws(KeyboardSessionError) {
+        ai?.close(); ai = nil
         guard let engine else { return }
         if let observation, ContextObservation(proxy).provesChange(from: observation) { ownsMarkedText = false }
         write { removeOwnedMark() }
@@ -231,10 +325,11 @@ final class KeyboardSession {
         catch { throw .engine(error) }
     }
 
-    private func receive(_ next: IOSFrame, writesText: Bool = true) throws(IOSHostError) {
+    private func receive(_ next: IOSFrame, writesText: Bool = true, allowsSameGeneration: Bool = false) throws(IOSHostError) {
         if let error = next.error { throw .ffi(error) }
         if let frame {
-            guard next.sessionID == frame.sessionID, next.generation > frame.generation else { return }
+            guard next.sessionID == frame.sessionID,
+                  next.generation > frame.generation || (allowsSameGeneration && next.generation == frame.generation) else { return }
         }
         frame = next
         needsPersist = needsPersist || next.persistHint != 0

@@ -499,7 +499,7 @@ struct KeyboardAccessibilityTests {
         #expect(measured.width <= diagnostic.width - 12 && measured.height <= diagnostic.height)
         #expect(layout.rows == ordinary.rows && layout.bottomActions == ordinary.bottomActions)
         #expect(layout.candidateStrip.frame == ordinary.candidateStrip.frame)
-        #expect(layout.candidateStrip.cells.map(\.candidate) == frame.candidates)
+        #expect(layout.candidateStrip.cells.map(\.candidate) == frame.candidates.map(IOSCandidatePresentation.init))
         #expect(layout.candidateStrip.cells.contains { $0.visualFrame.width >= 64 && $0.visualFrame.height >= 44 })
         let candidateRects = layout.candidateStrip.cells.flatMap { [$0.visualFrame, $0.hitFrame, $0.accessibilityFrame] }
         let controls = layout.candidateStrip.pageControls + (layout.candidateStrip.toggle.map { [$0] } ?? [])

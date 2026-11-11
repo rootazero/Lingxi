@@ -93,7 +93,7 @@ with open(controls / 'fixture.lock', 'w') as lock:
         self.assertEqual([e[0] for e in events], ["wrapper", "guard", "cargo-start", "cargo-end"] * 2)
         for index, target in [(0, "aarch64-apple-ios"), (4, "aarch64-apple-ios-sim")]:
             args = ["build", "--manifest-path", str(self.repository / "Cargo.toml"),
-                    "--package", "ffi", "--release", "--target-dir", str(self.repository / "core/target"),
+                    "--package", "ffi", "--release", "--locked", "--offline", "--target-dir", str(self.repository / "core/target"),
                     "--target", target]
             self.assertEqual(events[index], ["wrapper", "cargo", *args])
             self.assertEqual(events[index + 2], ["cargo-start", *args])

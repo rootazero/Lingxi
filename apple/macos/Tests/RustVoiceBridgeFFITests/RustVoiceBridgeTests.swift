@@ -3,6 +3,7 @@ import Foundation
 import LingxiVoiceHost
 import Testing
 @testable import RustVoiceBridgeFFI
+@testable import LingxiVoiceContracts
 
 @Suite
 @MainActor
@@ -54,7 +55,7 @@ struct RustVoiceBridgeTests {
 
     @Test
     func testFrameEffectsCarryProviderIdentityAndDeliveryStatus() throws {
-        let effects = #"[{"type":"wake_at","generation":7,"deadline_ms":90},{"type":"provider_request","request_id":42,"generation":7,"target":"voice","locale":"en-US","text":"raw"},{"type":"cancel_request","request_id":42,"generation":7}]"#
+        let effects = #"[{"type":"wake_at","generation":7,"deadline_ms":90},{"type":"provider_request","request_id":42,"generation":7,"target":"voice","locale":"en-US","text":"raw","privacy":"local_only"},{"type":"cancel_request","request_id":42,"generation":7}]"#
         let fake = FakeVoiceFFI(responses: [
             Self.frame(),
             Self.frame(requestID: 42, state: "finalizing", raw: "raw", effects: effects),
@@ -76,6 +77,7 @@ struct RustVoiceBridgeTests {
             return
         }
         #expect(request.generation == 7)
+        #expect(request.privacy == .localOnly)
         #expect(request.localeIdentifier == "en-US")
         #expect(request.text == "raw")
         #expect(cancelled == request)

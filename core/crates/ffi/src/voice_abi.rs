@@ -7,10 +7,10 @@
 use std::slice;
 
 use ai::{
-    AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, ProviderOutput,
-    ProviderResult, ProviderStatus, ProviderUsage, RequestId, Sequence, SessionId, Track,
-    VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection,
-    VoiceResource, VoiceStage, VoiceState,
+    AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, PrivacyContext,
+    ProviderOutput, ProviderResult, ProviderStatus, ProviderUsage, RequestId, SchedulerEffect,
+    Sequence, SessionId, Track, VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome,
+    VoicePayload, VoiceRejection, VoiceResource, VoiceStage, VoiceState,
 };
 use serde_json::{Value, json};
 
@@ -121,13 +121,69 @@ unsafe fn process_impl(host: *mut LxVoiceHost, request: LxVoiceEnvelope) -> LxVo
     // SAFETY: voice_inner_ptr verified the magic discriminator for this live handle.
     let inner = unsafe { &mut *inner_ptr };
     inner.response.clear();
-    let input = match decode_envelope(request).and_then(decode_voice_input) {
+    let value = match decode_envelope(request) {
+        Ok(value) => value,
+        Err(error) => return write_error(inner, error),
+    };
+    if value.get("kind").and_then(Value::as_str) == Some("voice_privacy") {
+        return match process_privacy(inner, &value) {
+            Ok(response) => response,
+            Err(error) => write_error(inner, error),
+        };
+    }
+    let input = match decode_voice_input(value) {
         Ok(input) => input,
         Err(error) => return write_error(inner, error),
     };
     let frame = inner.runtime.apply_voice(input);
     let request_id = frame_request_id(&frame);
     write_frame(inner, &frame, request_id, None)
+}
+
+fn process_privacy(
+    inner: &mut LxVoiceHostInner,
+    value: &Value,
+) -> Result<LxVoiceEnvelope, &'static str> {
+    let context = PrivacyContext {
+        allow_cloud: value
+            .get("allow_cloud")
+            .and_then(Value::as_bool)
+            .ok_or("invalid_request")?,
+        secure_input: value
+            .get("secure_input")
+            .and_then(Value::as_bool)
+            .ok_or("invalid_request")?,
+        full_access: value
+            .get("full_access")
+            .and_then(Value::as_bool)
+            .ok_or("invalid_request")?,
+    };
+    let effects = inner
+        .runtime
+        .update_privacy(context)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            SchedulerEffect::Cancel {
+                request_id,
+                generation,
+            } => Some(effect_value(&VoiceEffect::CancelRequest {
+                request_id,
+                generation,
+            })),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    Ok(write_value(
+        inner,
+        json!({
+            "version": LX_VOICE_API_VERSION,
+            "flags": 0,
+            "status": "ok",
+            "target": "voice",
+            "generation": inner.runtime.current_generation().get(),
+            "effects": effects,
+        }),
+    ))
 }
 
 unsafe fn deliver_impl(host: *mut LxVoiceHost, request: LxVoiceEnvelope) -> LxVoiceEnvelope {
@@ -341,6 +397,10 @@ fn effect_value(effect: &VoiceEffect) -> Value {
             "request_id": request.request_id().get(),
             "generation": request.generation().get(),
             "target": "voice",
+            "privacy": match request.privacy() {
+                ai::RequestPrivacy::LocalOnly => "local_only",
+                ai::RequestPrivacy::CloudAllowed => "cloud_allowed",
+            },
             "locale": request.locale(),
             "text": request.input(),
         }),

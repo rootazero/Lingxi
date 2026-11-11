@@ -1,5 +1,4 @@
 import Foundation
-import HostSupport
 
 // Task 5 切片：L2 envelope wire reader + decoder（Rust
 // `core/crates/ffi/src/ai_wire/l2_codec.rs` 1:1）。
@@ -171,6 +170,19 @@ struct AIL2WireReader {
 
 /// L2 envelope wire codec（与 `AIWireCodec` 并列的独立解码器）。
 public enum AIL2WireCodec {
+    /// Decode an owned schema-4 L2 wake, rejecting malformed headers and trailing bytes.
+    public static func decodeL2Wake(_ data: Data) throws -> AIL2Wake {
+        var r: AIL2WireReader
+        do {
+            r = try AIL2WireReader(data, kind: AIL2WireTag.effectWake)
+        } catch let e as AIL2WireReader.InitError {
+            throw e.asAIL2WireError
+        }
+        let wake = AIL2Wake(generation: try r.u64(), deadlineMs: try r.u64())
+        try r.finish()
+        return wake
+    }
+
     /// 解码单条 `LxAiEffect{kind=27, payload}` 或 `LxAiEvent{kind=27, payload}`
     /// 携带的 `L2RequestEnvelope` body。
     ///

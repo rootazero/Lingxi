@@ -8,7 +8,7 @@ import XCTest
 /// 参照 `core/crates/ffi/src/ai_wire/l2_promotion_wire.rs` 的
 /// `readiness_round_trips_and_rejects_trailing_bytes` 与
 /// `snapshot_round_trips_slots_and_stamp_header` 两组 fixture：
-/// `[u32 schema=3][u32 kind]` 头、readiness 固定 64 字节、snapshot 前缀 116 字节、
+/// `[u32 schema=4][u32 kind]` 头、readiness 固定 64 字节、snapshot 前缀 116 字节、
 /// 每槽 24 字节、槽位数组按 `(4 - count % 4) % 4` 补零 pad。
 final class L2PromotionWireTests: XCTestCase {
     // MARK: - 字节构造辅助（不经被测解码器）
@@ -22,7 +22,7 @@ final class L2PromotionWireTests: XCTestCase {
     }
 
     private struct ReadinessFixture {
-        var schema: UInt32 = 3
+        var schema: UInt32 = 4
         var kind: UInt32 = 29
         var flags: UInt32 = 2
         var rejection: UInt32 = 17
@@ -58,7 +58,7 @@ final class L2PromotionWireTests: XCTestCase {
     private typealias SlotTuple = (id: UInt64, kind: UInt32, flags: UInt32, reference: UInt64)
 
     private struct SnapshotFixture {
-        var schema: UInt32 = 3
+        var schema: UInt32 = 4
         var kind: UInt32 = 30
         var frameGeneration: UInt64 = 6
         var displayRevision: UInt64 = 21
@@ -106,7 +106,7 @@ final class L2PromotionWireTests: XCTestCase {
         // 与 Rust `readiness()` fixture 逐字节一致：flags=PENDING, rejection=17,
         // dimension=3, generation=7, display_revision=11, stable_id=13, L2Token(21)。
         let golden: [UInt8] = [
-            0x03, 0x00, 0x00, 0x00, // schema
+            0x04, 0x00, 0x00, 0x00, // schema
             0x1D, 0x00, 0x00, 0x00, // kind 29
             0x02, 0x00, 0x00, 0x00, // flags = pending
             0x11, 0x00, 0x00, 0x00, // rejection = 17
@@ -248,9 +248,9 @@ final class L2PromotionWireTests: XCTestCase {
             L2PromotionWire.snapshotPrefixBytes + 2 * L2PromotionWire.slotBytes + 2
         )
         // 信封头 + count 位置逐字节钉住。
-        XCTAssertEqual(Array(bytes[0..<8]), u32le(3) + u32le(30))
+        XCTAssertEqual(Array(bytes[0..<8]), u32le(4) + u32le(30))
         XCTAssertEqual(Array(bytes[0..<24]), [
-            0x03, 0x00, 0x00, 0x00,
+            0x04, 0x00, 0x00, 0x00,
             0x1E, 0x00, 0x00, 0x00,
             0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // frame_generation 6
             0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00  // display_revision 21

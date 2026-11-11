@@ -1,5 +1,5 @@
 import XCTest
-@testable import AIHostBridge
+@testable import LingxiAIShared
 import CandidatePanelController
 @testable import InputController
 

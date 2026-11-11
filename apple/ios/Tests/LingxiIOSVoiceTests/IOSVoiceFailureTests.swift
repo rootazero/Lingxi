@@ -1,0 +1,88 @@
+import Foundation
+import Testing
+@testable import LingxiIOSVoice
+
+@MainActor struct IOSVoiceFailureTests {
+    @Test func cancelledFinishTaskCannotStopAReplacementSource() async {
+        let rig = VoiceRig()
+        rig.host.start(); await settle { rig.host.state == .listening }
+        rig.host.onStateChange = { if rig.host.state == .finalizing { rig.host.cancel() } }
+        rig.host.finish()
+        await settle { await rig.speech.cancels > 0 }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.capture.stops == 0 && rig.writes.isEmpty)
+    }
+    @Test func rejectedNativeBeginCannotStartCapture() async {
+        let rig = VoiceRig(); rig.engine.rejectStart = true
+        rig.host.start()
+        await settle { rig.host.currentTake == nil }
+        #expect(rig.capture.starts == 0 && rig.writes.isEmpty && rig.engine.privacy == .closed)
+    }
+    @Test func failedNativeCleanupDoesNotRetainBrokenHandle() async {
+        let rig = VoiceRig(); rig.engine.failDispose = true
+        rig.host.start(); await settle { rig.host.state == .listening }
+        rig.host.cancel()
+        #expect(rig.owner.engine == nil && rig.engine.closeCount == 1)
+        #expect(rig.capture.cancels > 0 && rig.writes.isEmpty)
+    }
+    @Test func outputRejectionRetainsNativeFinalWithoutRetryOrClipboard() async {
+        let rig = VoiceRig(); rig.outputResult = .failed(reason: "changed_target")
+        rig.host.start(); await settle { rig.host.state == .listening }; rig.host.finish()
+        await settle { rig.host.currentTake == nil }
+        #expect(rig.host.state == .failed("output_rejected"))
+        #expect(rig.host.finalText == "native:raw" && rig.host.finalSource == .recognized)
+        rig.host.finish(); #expect(rig.writes == ["native:raw"])
+    }
+    @Test(arguments: ["foreground", "secure", "no_target"])
+    func invalidLiveEnvironmentCannotBegin(reason: String) {
+        let rig = VoiceRig()
+        rig.environment = IOSVoiceEnvironment(foreground: reason != "foreground", secure: reason == "secure",
+            target: reason == "no_target" ? nil : VoiceTargetToken(), targetRevision: 1)
+        rig.host.start()
+        #expect(rig.capture.starts == 0 && rig.engine.inputs.isEmpty && rig.permission.requests == 0)
+    }
+    @Test func unsupportedStatusAndExplicitDownloadFailureRemainTruthful() async {
+        let rig = VoiceRig(); rig.inventory = TestInventory(value: .ready, supported: false)
+        await rig.host.refreshModelStatus()
+        #expect(rig.host.modelStatus == .unavailable(reason: "unsupported_locale") && rig.host.selectedLocale == nil)
+        await rig.host.downloadModelByUserAction()
+        #expect(rig.capture.starts == 0)
+        let failed = VoiceRig(); failed.inventory = DownloadFailureInventory()
+        await failed.host.downloadModelByUserAction()
+        #expect(failed.host.modelStatus == .unavailable(reason: "download_failed") && failed.capture.starts == 0)
+    }
+    @Test func localModelUnavailablePreservesNativeRawOnce() async {
+        let rig = VoiceRig(); rig.refiner = UnavailableLocalRefiner(); rig.configuration = refinedConfiguration()
+        rig.host.start(); await settle { rig.host.state == .listening }; rig.host.finish()
+        await settle { !rig.writes.isEmpty }
+        #expect(rig.writes == ["native:raw"] && rig.engine.deliveries.count == 1)
+        #expect(rig.owner.localOccupant == nil)
+    }
+    @Test func audioSessionCleanupErrorIsVisibleAndRetryable() throws {
+        let session = ControlledAudioSession(); let source = OwnedPCMSource()
+        let capture = IOSAudioCaptureDriver(session: session, makeSource: { (source, NoRouteMonitor()) })
+        _ = try capture.start(take: makeVoiceTake())
+        session.failDeactivation = true
+        capture.cancel()
+        #expect(capture.cleanupErrorCode != nil && source.stops == 1)
+        session.failDeactivation = false
+        capture.cancel()
+        #expect(session.deactivations == 2)
+    }
+    @Test func continuousClockIsMonotonicAndCancellationDoesNotBlockSleep() async {
+        let clock = ContinuousVoiceClock(); let before = clock.nowMilliseconds
+        await clock.sleep(milliseconds: 1)
+        #expect(clock.nowMilliseconds >= before)
+        let task = Task { await clock.sleep(milliseconds: 100_000) }
+        task.cancel(); await task.value
+    }
+}
+struct DownloadFailureInventory: SpeechAssetInventory {
+    func canonicalLocale(for locale: Locale) async -> Locale? { locale }
+    func status(for locale: Locale) async -> SpeechModelStatus { .requiresDownload }
+    func download(locale: Locale) async throws -> SpeechModelStatus { throw SpeechFailure.modelUnavailable }
+}
+struct UnavailableLocalRefiner: VoiceRefining {
+    var isLocalOnly: Bool { true }
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { throw VoiceRefinementError.modelUnavailable }
+}

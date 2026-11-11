@@ -1,5 +1,4 @@
 import Foundation
-import HostSupport
 
 // Task 5 切片：Swift owned DTOs for the cloud wire envelopes
 // (Rust `core/crates/ai/src/l2_contract.rs` and
@@ -132,6 +131,8 @@ public enum AIL2WireLimit {
     /// overlay（kind 28）内嵌候选数上限：Rust `L2OverlayView::validate` 的
     /// token 上限 = 2（publication 只有 2 个补充槽位），与 `maxCandidates` 不同。
     public static let overlayMaxCandidates: Int = 2
+    /// overlay 内的 L1 baseline 前缀上限。
+    public static let overlayL1PrefixMaxItems: Int = 512
     /// 关联条目数上限（result 才用）。
     public static let associationMaxItems: Int = 3
     /// 4 字节对齐常量。
@@ -357,6 +358,17 @@ public struct AIL2Request: Equatable, Sendable {
     }
 }
 
+/// Owned L2 wake payload; scheduling and session ownership remain with the host.
+public struct AIL2Wake: Equatable, Sendable {
+    public let generation: UInt64
+    public let deadlineMs: UInt64
+
+    public init(generation: UInt64, deadlineMs: UInt64) {
+        self.generation = generation
+        self.deadlineMs = deadlineMs
+    }
+}
+
 // MARK: - Wire tag 常量（与 Rust `core/crates/ffi/src/ai_wire/l2_codec.rs` 1:1）
 
 /// L2 envelope wire 标签。本 slice 仅消费 request；dispatch/result 标签
@@ -370,6 +382,10 @@ public enum AIL2WireTag {
     public static let eventDispatch: UInt32 = 27
     /// `LxAiResult.kind` = 5：physical provider → host 的 L2 result。
     public static let resultDelivery: UInt32 = 5
+    /// `LxAiEffect.kind` = 29：runtime → host 的 L2 wake。
+    public static let effectWake: UInt32 = 29
+    /// `LxAiEvent.kind` = 28：host → runtime 的 L2 timer。
+    public static let eventTimer: UInt32 = 28
     /// PRIVACY_LOCAL/CLOUD 数值。
     public static let privacyLocal: UInt32 = 0
     public static let privacyCloud: UInt32 = 1

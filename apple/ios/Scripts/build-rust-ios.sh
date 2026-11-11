@@ -18,6 +18,13 @@ if [[ ! -f "$CARGO_MANIFEST" ]]; then
     fail "Rust workspace manifest is unavailable: $CARGO_MANIFEST"
 fi
 
+# Explicit build-owned receipt route: builds all three targets in a fresh ignored directory.
+# Usage: build-rust-ios.sh --current-receipt /absolute/worktree/path/new-receipt.json
+if [[ ${1:-} == --current-receipt ]]; then
+    [[ $# -eq 2 ]] || fail "--current-receipt requires a new worktree receipt path"
+    exec python3 -I "$SCRIPT_DIR/ios_current_provenance.py" build "$2"
+fi
+
 if [[ $# -gt 1 ]]; then
     fail "usage: $0 [absolute-or-relative-dictionary.lx]"
 fi
@@ -42,7 +49,7 @@ build_target() {
     "$CARGO_WRAPPER" cargo build \
         --manifest-path "$CARGO_MANIFEST" \
         --package ffi \
-        --release \
+        --release --locked --offline \
         --target-dir "$RUST_TARGET_DIR" \
         --target "$target"
 }

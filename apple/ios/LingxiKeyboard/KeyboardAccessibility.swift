@@ -28,10 +28,12 @@ enum KeyboardAccessibility {
                              statusMessage: String? = nil, panelEchoText: String = "") -> [UIAccessibilityElement] {
         let candidates: [UIAccessibilityElement] = layout.candidateStrip.cells.compactMap { cell in
             guard cell.accessibilityFrame.width > 0 && cell.accessibilityFrame.height > 0,
-                  let token = tokens.first(where: { $0.identity == cell.candidate.identity }) else { return nil }
-            let element = KeyboardAccessibilityElement(container: canvas, label: cell.candidate.text,
-                identifier: "candidate-\(cell.candidate.absoluteIndex)", frame: cell.accessibilityFrame,
-                enabled: router.acceptsText, selected: cell.isHighlighted) { router.activate(.candidate(token)) }
+                  let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch) else { return nil }
+            let label = cell.candidate.text + (cell.candidate.isAI ? "，AI 建议" : "")
+            let identifier = cell.candidate.absoluteIndex.map { "candidate-\($0)" } ?? "candidate-ai-\(cell.candidate.target)"
+            let element = KeyboardAccessibilityElement(container: canvas, label: label,
+                identifier: identifier, frame: cell.accessibilityFrame,
+                enabled: router.acceptsText, selected: cell.isHighlighted) { router.activate(binding) }
             element.accessibilityValue = cell.isHighlighted ? "当前候选" : "候选"
             element.accessibilityCustomActions = pageActions(router: router)
             return element
@@ -40,7 +42,8 @@ enum KeyboardAccessibility {
             controlElement(control, canvas: canvas, router: router)
         } + layout.candidateStrip.pageControls.map { controlElement($0, canvas: canvas, router: router) }
         let keys: [UIAccessibilityElement] = layout.keys.map { key in
-            let binding = KeyboardActivation.bind(key.action, tokens: tokens)
+            let binding = KeyboardActivation.bind(key.action, tokens: tokens,
+                items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch)
             let element = KeyboardAccessibilityElement(container: canvas, label: key.accessibilityLabel,
                 identifier: key.accessibilityIdentifier, frame: key.accessibilityFrame,
                 enabled: key.isEnabled && binding != nil) {

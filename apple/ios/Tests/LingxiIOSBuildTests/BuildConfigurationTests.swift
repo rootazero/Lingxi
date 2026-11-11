@@ -111,6 +111,45 @@ struct BuildConfigurationTests {
         }
     }
 
+    @Test("main app declares microphone and speech usage copy")
+    func appDeclaresVoicePrivacyCopy() throws {
+        let info = try propertyList(at: "LingxiApp/Info.plist")
+        #expect((info["NSMicrophoneUsageDescription"] as? String)?.isEmpty == false)
+        #expect((info["NSSpeechRecognitionUsageDescription"] as? String)?.isEmpty == false)
+    }
+
+    @Test("voice SDK is linked only by the main app")
+    func voiceSDKDoesNotCrossIntoKeyboardExtension() throws {
+        let objects = try projectObjects()
+        let app = try target(named: "LingxiApp", in: objects)
+        let keyboard = try target(named: "LingxiKeyboard", in: objects)
+        func packageNames(_ target: [String: Any]) -> [String] {
+            (target["packageProductDependencies"] as? [String] ?? []).compactMap { id in
+                objects[id]?["productName"] as? String
+            }
+        }
+        #expect(packageNames(app.value).contains("LingxiIOSVoice"))
+        #expect(packageNames(app.value).contains("LingxiIOSAI"))
+        #expect(packageNames(app.value).contains("LingxiVoiceContracts"))
+        #expect(!packageNames(keyboard.value).contains("LingxiIOSVoice"))
+    }
+
+    @Test("Rust-dependent SwiftPM products are static for the final App archive link")
+    func rustDependentProductsAreStatic() throws {
+        let package = try read("Package.swift")
+        #expect(package.contains(".library(name: \"LingxiIOSRustBridge\", type: .static"))
+        #expect(package.contains(".library(name: \"LingxiIOSAI\", type: .static"))
+        #expect(package.contains(".library(name: \"LingxiIOSVoice\", type: .static"))
+    }
+
+    @Test("keyboard extension remains extension-safe and explains the voice boundary")
+    func keyboardVoiceBoundaryHasNoAudioDependency() throws {
+        let project = try readProjectFile()
+        #expect(project.contains("APPLICATION_EXTENSION_API_ONLY = YES;"))
+        #expect(!project.contains("LingxiKeyboard/VoiceSettingsViewController.swift"))
+        #expect(!project.contains("LingxiKeyboard/AVFAudio"))
+    }
+
     @Test("extension resource folders preserve the flat iOS bundle layout")
     func extensionResourceFoldersPreserveFlatBundleLayout() throws {
         let objects = try projectObjects()

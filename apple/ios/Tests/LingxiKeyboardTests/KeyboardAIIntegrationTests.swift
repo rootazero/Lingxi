@@ -1,0 +1,938 @@
+import Foundation
+import LingxiAIShared
+import LingxiIOSAI
+import LingxiIOSLayout
+import LingxiIOSRustBridge
+import LingxiIOSShared
+import Testing
+import Synchronization
+import UIKit
+
+private final class ConfigurationReads: Sendable {
+    private let reads = Mutex(0)
+    var count: Int { reads.withLock { $0 } }
+    func read(_ file: FileHandle) throws -> Data {
+        reads.withLock { $0 += 1 }
+        return try file.readToEnd() ?? Data()
+    }
+}
+
+@MainActor private final class OfflineLocal: IOSAILocalBackend {
+    var availability: IOSAIAvailability = .available
+    var response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}]}"#
+    var calls = 0
+    var suspended = false
+    var continuations: [CheckedContinuation<String, any Error>] = []
+    func respond(instructions: String, prompt: String, maximumResponseTokens: Int) async throws(IOSAIProviderError) -> String {
+        calls += 1
+        if suspended {
+            do { return try await withCheckedThrowingContinuation { continuations.append($0) } }
+            catch { throw .localFailure }
+        }
+        return response
+    }
+    func release() { let pending = continuations; continuations = []; for item in pending { item.resume(returning: response) } }
+}
+
+private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+
+@MainActor private final class OfflineCloudOperation: IOSAICloudOperation {
+    let response: Data
+    var starts = 0
+    var suspended = false
+    var pending: CheckedContinuation<Data, Never>?
+    private let cancellationCount = Mutex(0)
+    var cancellations: Int { cancellationCount.withLock { $0 } }
+    init(response: Data) { self.response = response }
+    func start(_ request: URLRequest, timeout: TimeInterval) throws(IOSAIProviderError) { starts += 1 }
+    func value() async throws(IOSAIProviderError) -> Data {
+        if suspended { return await withCheckedContinuation { pending = $0 } }
+        return response
+    }
+    func release() { let continuation = pending; pending = nil; continuation?.resume(returning: response) }
+    nonisolated func cancel() { cancellationCount.withLock { $0 += 1 } }
+}
+
+@MainActor private final class NeverCloud: IOSAICloudTransport {
+    var prepares = 0
+    var response: String?
+    var operations: [OfflineCloudOperation] = []
+    var suspendPreparation = false
+    var suspendResponse = false
+    var preparation: CheckedContinuation<Void, Never>?
+    var starts: Int { operations.reduce(0) { $0 + $1.starts } }
+    func releasePreparation() { let continuation = preparation; preparation = nil; continuation?.resume() }
+    func makeOperation() async throws(IOSAIProviderError) -> any IOSAICloudOperation {
+        prepares += 1
+        if suspendPreparation { await withCheckedContinuation { preparation = $0 } }
+        guard let response else { throw .transportFailure }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": response]]]])
+            let operation = OfflineCloudOperation(response: data)
+            operation.suspended = suspendResponse
+            operations.append(operation)
+            return operation
+        } catch { throw .invalidResponse }
+    }
+}
+
+/// Only restoration fails; every request, projection, frame and selection is real native work.
+@MainActor private final class RestorationFailureEngine: IOSRustPromotionEngine {
+    let native: RustFFIEngine
+    var events: [IOSInputEvent] = []
+    var restores = 0
+    init(_ native: RustFFIEngine) { self.native = native }
+    func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        events.append(event)
+        return try native.process(event, selectionIntent: selectionIntent)
+    }
+    func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { try native.setScheme(scheme) }
+    func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try native.maintain(nowMs: nowMs) }
+    func persist() throws(IOSHostError) { try native.persist() }
+    func destroy() { native.destroy() }
+    func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch { try native.processAI(event) }
+    func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch { try native.deliverAI(result, nowMs: nowMs) }
+    func aiSnapshot() throws(IOSHostError) -> IOSAIBatch { try native.aiSnapshot() }
+    func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSHostError) { try native.setFirstRowCount(count, generation: generation) }
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        try native.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent)
+    }
+    func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness { try native.promotionReadiness(generation: generation) }
+    func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot { try native.promotionSnapshot(generation: generation) }
+    func applyPromotion(generation: UInt64, displayRevision: UInt64, stableID: UInt64) throws(IOSHostError) -> IOSFrame {
+        try native.applyPromotion(generation: generation, displayRevision: displayRevision, stableID: stableID)
+    }
+    func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                               selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        try native.selectPromotionTarget(generation: generation, displayRevision: displayRevision, stableID: stableID, selectionIntent: selectionIntent)
+    }
+    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
+        restores += 1
+        throw .invalidFrame("injected restoration failure")
+    }
+}
+
+@MainActor private final class AIKeyboardController: LingxiKeyboardViewController {
+    let host = UIKitProxyHost()
+    var access = false
+    override var textDocumentProxy: any UITextDocumentProxy { host }
+    override var hasFullAccess: Bool { access }
+    var fixtureTraits = keyboardTraits()
+    // Hostless tests inject the same supported viewport on synchronous AND async refreshes.
+    override func renderKeyboard(traits: KeyboardTraits) { super.renderKeyboard(traits: fixtureTraits) }
+}
+
+@MainActor private final class AIRig {
+    let controller = AIKeyboardController()
+    let local = OfflineLocal()
+    let cloud = NeverCloud()
+    let timer = ManualRepeatScheduler()
+    var now: UInt64 = 100
+    var credentials = 0
+    var creations = 0
+    var native: RustFFIEngine?
+    var restorationEngine: RestorationFailureEngine?
+    let directory: URL
+    let configurationReads = ConfigurationReads()
+    init(changes: [String: Any] = [:], failRestoration: Bool = false, fallback: Bool = false) throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values: [String: Any] = ["schemaVersion": IOSConfiguration.currentSchemaVersion, "inputScheme": "quanpin",
+                                    "provider": "local", "ai_master_enabled": true, "l2_enabled": true,
+                                    "behavior_revision": 19, "page_size": 9]
+        values.merge(changes) { _, new in new }
+        let config = try JSONDecoder().decode(IOSConfiguration.self, from: JSONSerialization.data(withJSONObject: values))
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(config)
+        let reads = configurationReads
+        let shared = fallback ? directory.appendingPathComponent("blocked-shared") : directory
+        if fallback {
+            try FileManager.default.createDirectory(at: shared.appendingPathComponent("config.json"), withIntermediateDirectories: true)
+        }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: shared,
+            localDirectoryURL: fallback ? directory : nil, readConfigurationData: { try reads.read($0) })
+        let path = try testConfiguration().dictionaryPath
+        let paths = try IOSResourcePaths(dictionaryPath: path, learningDirectoryPath: directory.path)
+        controller.resourcePaths = { paths }
+        controller.engineFactory = { [unowned self] config throws(IOSHostError) in
+            self.creations += 1
+            let engine = try RustFFIEngine(configuration: config)
+            self.native = engine
+            if failRestoration {
+                let wrapped = RestorationFailureEngine(engine)
+                self.restorationEngine = wrapped
+                return wrapped
+            }
+            return engine
+        }
+        controller.monotonicMilliseconds = { [unowned self] in self.now }
+        controller.aiScheduler = { [unowned self] delay, action in self.timer.schedule(delay, action) }
+        controller.aiRuntimeFactory = { [unowned self] clock, live in
+            IOSAIProviderRuntime(clock: clock, transport: self.cloud, localBackend: self.local, liveContext: live,
+                credential: { [unowned self] config in self.credentials += 1; return config.cloudApiKey })
+        }
+        controller.loadViewIfNeeded()
+        #expect(controller.textDocumentProxy.isSecureTextEntry == false)
+        #expect(controller.textDocumentProxy.keyboardType == .default)
+    }
+    func close() {
+        local.release(); cloud.releasePreparation(); cloud.operations.forEach { $0.release() }
+        controller.viewWillDisappear(false)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    var session: KeyboardSession { controller.session! }
+    var router: KeyboardInteractionRouter { controller.interactionRouter! }
+    var root: KeyboardRootView { controller.rootView! }
+    func render() { controller.renderKeyboard(traits: keyboardTraits()) }
+    func type(_ keys: String = "haohaohaohao") {
+        for key in keys { now += 1; router.activate(.key(.input(String(key)))) }
+        render()
+    }
+    func wake() throws {
+        now = try #require(session.aiCoordinator?.nextDeadlineMs,
+            "owner=\(String(describing: session.aiCoordinator?.lastError)), host=\(String(describing: session.ai?.lastError)), live=\(String(describing: session.aiCoordinator?.providerContext))")
+        while timer.entries.first?.cancelled == true { timer.fire() }
+        timer.fire()
+    }
+    func publish() async throws {
+        for _ in 0..<4 {
+            if session.aiCoordinator?.publication != nil { break }
+            if session.aiCoordinator?.nextDeadlineMs != nil { try wake() }
+            for _ in 0..<100 { await Task.yield() }
+        }
+        #expect(session.aiCoordinator?.publication != nil,
+            "calls=\(local.calls), owner=\(String(describing: session.aiCoordinator?.lastError)), host=\(String(describing: session.ai?.lastError)), wakes=\(String(describing: session.aiCoordinator?.nextDeadlineMs)), provider=\(String(describing: session.aiCoordinator?.providerContext)), config=\(controller.effectiveConfiguration.aiMasterEnabled)/\(controller.effectiveConfiguration.l2Enabled)")
+        render()
+    }
+    func revokeCloudConfiguration(readFailure: Bool) throws {
+        if readFailure { try Data("invalid config".utf8).write(to: directory.appendingPathComponent("config.json")) }
+        else {
+            let current = try controller.configurationStore.load()
+            try controller.configurationStore.save(current.withBehaviorRevision(current.behaviorRevision + 1))
+        }
+    }
+    func changeConfigurationFile(_ change: String) throws {
+        let url = directory.appendingPathComponent("config.json")
+        switch change {
+        case "replaceSameRevision": try Data(contentsOf: url).write(to: url, options: .atomic)
+        case "sameSizeInplace":
+            let original = try Data(contentsOf: url)
+            let replacement = Data(String(decoding: original, as: UTF8.self)
+                .replacingOccurrences(of: "dummy-not-secret", with: "other-not-secret").utf8)
+            #expect(original.count == replacement.count && original != replacement)
+            let writer = try FileHandle(forWritingTo: url)
+            try writer.write(contentsOf: replacement); try writer.close()
+        case "missing": try FileManager.default.removeItem(at: url)
+        case "unreadable": try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        default: try revokeCloudConfiguration(readFailure: change == "readFailure")
+        }
+    }
+    func aiCell() throws -> CandidateStripLayout.Cell {
+        // Native order keeps every L1 entry. Scroll rather than hiding originals.
+        router.scroll(by: 10000); render()
+        return try #require(root.keyboardLayout?.candidateStrip.cells.first { $0.candidate.isAI })
+    }
+}
+
+@MainActor struct KeyboardAIIntegrationTests {
+    @Test(arguments: ["cloudAIoff", "cloudActive", "localNoFull"], ["space", "select"])
+    func ordinaryPipelineReadsConfigurationOnlyAtActivation(_ mode: String, _ acceptance: String) async throws {
+        var changes: [String: Any] = [:]
+        if mode != "localNoFull" {
+            changes = ["provider": "cloud", "ai_master_enabled": mode != "cloudAIoff",
+                "cloudApiKey": "dummy-not-secret",
+                "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                              "policyRevision": 7, "granted": true]]
+        }
+        let rig = try AIRig(changes: changes); defer { rig.close() }
+        let activation = rig.configurationReads.count
+        #expect(activation == 1)
+        rig.controller.access = mode != "localNoFull"
+        rig.cloud.response = reviewedPromotionResponse
+        rig.type()
+        let ordinary = rig.configurationReads.count
+        if mode != "cloudAIoff" { try await rig.publish() }
+        rig.render(); rig.controller.viewDidLayoutSubviews()
+        let rendered = rig.configurationReads.count
+        if acceptance == "space" { #expect(rig.router.activate(.key(.space))) }
+        else {
+            let item = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate)
+            let action = try #require(KeyboardActivation.bind(item, tokens: rig.session.candidateTokens, epoch: rig.session.engineEpoch))
+            #expect(rig.router.activate(action))
+        }
+        let accepted = rig.configurationReads.count
+        print("F10_READ_COUNTS mode=\(mode) action=\(acceptance) activation=\(activation) ordinary=\(ordinary) rendered=\(rendered) accepted=\(accepted)")
+        #expect(ordinary == activation)
+        #expect(rendered == activation)
+        #expect(accepted == activation)
+        #expect(rig.controller.host.writes.contains("insert"))
+        if mode == "localNoFull" || mode == "cloudAIoff" {
+            #expect(rig.credentials == 0 && rig.cloud.prepares == 0 && rig.cloud.starts == 0)
+        } else { #expect(rig.cloud.starts == 1) }
+    }
+
+    @Test(arguments: ["secure", "sensitive", "cloud", "localNoFull"],
+          ["space", "candidateLiteral", "rawLiteral", "enter", "aiTap", "l1Choice"])
+    func liveAdmissionPrecedesEveryAcceptanceWithoutRefresh(_ gate: String, _ action: String) async throws {
+        let changes: [String: Any] = gate == "cloud" ? ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]] : [:]
+        let rig = try AIRig(changes: changes); defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.cloud.response = reviewedPromotionResponse
+        rig.controller.access = true
+        rig.type()
+        let original = try #require(rig.session.candidateTokens.first)
+        let l1 = try #require(rig.session.frame?.candidates.first?.text)
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        #expect(owner.promotion != nil)
+        let target = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.target)
+        let counters = [rig.credentials, rig.cloud.prepares, rig.cloud.starts, rig.local.calls]
+        #expect(Array(counters.prefix(3)) == (gate == "cloud" ? [1, 1, 1] : [0, 0, 0]))
+        switch gate {
+        case "secure": rig.controller.host.isSecureTextEntry = true
+        case "sensitive": rig.controller.host.keyboardType = .emailAddress
+        default: rig.controller.access = false
+        }
+        #expect(owner.promotion != nil) // No textDidChange, layout or render between fact change and action.
+        let admitted = gate == "localNoFull"
+        switch action {
+        case "candidateLiteral": #expect(rig.router.activate(.key(.literal("，", raw: false))))
+        case "rawLiteral": #expect(rig.router.activate(.key(.literal("!", raw: true))))
+        case "enter": #expect(rig.router.activate(.key(.returnAction(.return))))
+        case "aiTap": #expect(rig.router.activate(.aiCandidate(target, epoch: rig.session.engineEpoch)) == admitted)
+        case "l1Choice": _ = rig.router.activate(.candidate(original))
+        default: #expect(rig.router.activate(.key(.space)))
+        }
+        let text = rig.controller.host.textView.text ?? ""
+        switch action {
+        case "rawLiteral": #expect(text == "haohaohaohao!")
+        case "enter": #expect(text == "haohaohaohao")
+        case "aiTap": #expect(text == (admitted ? "浩浩浩浩" : "haohaohaohao")) // A rejected tap leaves the marked raw composition.
+        case "l1Choice": #expect(text == l1 || (!admitted && text == "haohaohaohao"))
+        default: #expect(text == (admitted ? "浩浩浩浩" : l1) + (action == "candidateLiteral" ? "，" : ""))
+        }
+        #expect([rig.credentials, rig.cloud.prepares, rig.cloud.starts, rig.local.calls] == counters)
+        if !admitted {
+            #expect(!text.contains("浩浩浩浩"))
+            try rig.native?.persist()
+            let file = rig.directory.appendingPathComponent("counts.tsv")
+            if FileManager.default.fileExists(atPath: file.path) {
+                #expect(try !String(contentsOf: file, encoding: .utf8).contains("浩浩浩浩"))
+            }
+        }
+    }
+
+    @Test(arguments: ["queued", "preparing", "inflight", "returning"])
+    func metadataRevocationProtectsQueuedSendAndInflightResult(_ stage: String) async throws {
+        let rig = try AIRig(changes: ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]])
+        defer { rig.close() }
+        rig.controller.access = true; rig.cloud.response = reviewedPromotionResponse
+        rig.cloud.suspendPreparation = stage == "preparing"
+        rig.cloud.suspendResponse = stage == "inflight" || stage == "returning"
+        rig.type()
+        if stage == "queued" {
+            try rig.changeConfigurationFile("replaceSameRevision")
+            rig.render()
+            #expect(rig.session.aiCoordinator == nil)
+            #expect(rig.cloud.prepares == 0 && rig.cloud.starts == 0 && rig.credentials == 0)
+            #expect(rig.configurationReads.count == 1)
+            let frame = try #require(rig.session.frame)
+            let label = try #require(frame.candidates.first { $0.absoluteIndex == frame.highlight }?.text)
+            #expect(rig.router.activate(.key(.space)))
+            #expect(rig.controller.host.textView.text == label)
+            return
+        }
+        try rig.wake()
+        if stage != "queued" {
+            for _ in 0..<100 {
+                if rig.cloud.preparation != nil || rig.cloud.operations.first?.pending != nil { break }
+                await Task.yield()
+            }
+            if stage == "preparing" { #expect(rig.cloud.preparation != nil && rig.cloud.starts == 0) }
+            else { #expect(rig.cloud.operations.first?.pending != nil && rig.cloud.starts == 1) }
+        }
+        try rig.changeConfigurationFile("replaceSameRevision")
+        if stage == "inflight" {
+            rig.render() // A live presentation gate physically cancels before the held transport returns.
+            #expect((rig.cloud.operations.first?.cancellations ?? 0) > 0)
+        }
+        rig.cloud.releasePreparation()
+        rig.cloud.operations.forEach { $0.release() }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.session.aiCoordinator?.publication == nil)
+        #expect(rig.session.aiCoordinator?.promotion == nil)
+        #expect(rig.cloud.starts == ((stage == "inflight" || stage == "returning") ? 1 : 0))
+        #expect(rig.credentials == ((stage == "inflight" || stage == "returning") ? 1 : 0))
+        if stage == "queued" { #expect(rig.cloud.prepares == 0) }
+        else { #expect((rig.cloud.operations.first?.cancellations ?? 0) > 0) }
+        #expect(rig.configurationReads.count == 1)
+        rig.render()
+        let frame = try #require(rig.session.frame)
+        let label = try #require(frame.candidates.first { $0.absoluteIndex == frame.highlight }?.text)
+        #expect(rig.router.activate(.key(.space)))
+        #expect(rig.controller.host.textView.text == label)
+    }
+
+    @Test func fallbackCloudMonitorsItsEffectiveStoreAndReloadsOnNextActivation() async throws {
+        let rig = try AIRig(changes: ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]], fallback: true)
+        defer { rig.close() }
+        rig.controller.access = true; rig.cloud.response = reviewedPromotionResponse
+        rig.type(); try await rig.publish()
+        #expect(rig.configurationReads.count == 1 && rig.cloud.starts == 1)
+        try FileManager.default.removeItem(at: rig.directory.appendingPathComponent("blocked-shared"))
+        rig.render()
+        #expect(rig.session.aiCoordinator?.publication != nil)
+        try rig.changeConfigurationFile("replaceSameRevision")
+        rig.render()
+        #expect(rig.session.aiCoordinator == nil)
+        #expect(rig.configurationReads.count == 1)
+        rig.controller.viewWillDisappear(false)
+        // Restore a genuinely failing shared owner, so the next activation reads the local file again.
+        try FileManager.default.createDirectory(at: rig.directory.appendingPathComponent("blocked-shared/config.json"), withIntermediateDirectories: true)
+        rig.controller.viewWillAppear(false)
+        #expect(rig.configurationReads.count == 2)
+        #expect(rig.session.isActive && rig.session.aiCoordinator != nil)
+    }
+
+    @Test func sameRevisionConfigurationMutationWithdrawsOldCloudPromotion() async throws {
+        let rig = try AIRig(changes: ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]])
+        defer { rig.close() }
+        rig.controller.access = true; rig.cloud.response = reviewedPromotionResponse
+        rig.type()
+        let canonical = try #require(rig.session.frame)
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        #expect(owner.promotion != nil && rig.cloud.starts == 1)
+        let revision = rig.controller.effectiveConfiguration.behaviorRevision
+        try rig.changeConfigurationFile("sameSizeInplace")
+        #expect(try rig.controller.configurationStore.load().behaviorRevision == revision)
+        rig.controller.textDidChange(nil)
+        #expect(rig.session.aiCoordinator == nil)
+        #expect(rig.cloud.starts == 1)
+        #expect(rig.session.frame?.candidates.map(\.text) == canonical.candidates.map(\.text))
+        #expect(owner.publication == nil)
+    }
+
+    @Test func activeCloudContextInvalidatesAfterSharedRevisionChange() async throws {
+        let rig = try AIRig(changes: ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]])
+        defer { rig.close() }
+        rig.controller.access = true
+        rig.cloud.response = reviewedPromotionResponse
+        rig.type()
+        try await rig.publish()
+        #expect(rig.session.aiCoordinator?.publication != nil)
+        let beforeStarts = rig.cloud.starts
+        let current = try rig.controller.configurationStore.load()
+        try rig.controller.configurationStore.save(current.withBehaviorRevision(current.behaviorRevision + 1))
+        rig.controller.textDidChange(nil)
+        #expect(rig.session.aiCoordinator == nil)
+        #expect(rig.cloud.starts == beforeStarts)
+        #expect(!rig.session.candidateTokens.isEmpty)
+    }
+
+    @Test(arguments: ["revision", "readFailure", "replaceSameRevision", "sameSizeInplace", "missing", "unreadable", "close", "timer"], ["touch", "voiceOver", "space"])
+    func navigatedCloudRevocationRestoresLabelsAndNativeCommit(_ revocation: String, _ action: String) async throws {
+        let rig = try AIRig(changes: ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]])
+        defer { rig.close() }
+        rig.controller.access = true; rig.cloud.response = reviewedPromotionResponse
+        rig.type()
+        let canonical = try #require(rig.session.frame)
+        try await rig.publish()
+        let obsoleteWake = try #require(rig.timer.entries.last?.action)
+        #expect(rig.router.activate(.key(.tab)))
+        let projected = try #require(rig.session.frame)
+        #expect(projected.candidates.first?.text == "浩浩浩浩", "Navigation must install the actual native projected frame")
+        #expect(projected.candidates == rig.session.aiCoordinator?.promotionFrame?.candidates)
+        let oldCell = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
+        let oldElement = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityLabel == "浩浩浩浩，AI 建议"
+        })
+        let oldPoint = CGPoint(x: oldCell.hitFrame.x + 2, y: oldCell.hitFrame.y + 2)
+        rig.root.beginTouch(id: 84, at: oldPoint)
+        let starts = rig.cloud.starts
+        if revocation == "close" { rig.session.ai?.close() }
+        else { try rig.changeConfigurationFile(revocation) }
+        if revocation == "timer" { obsoleteWake() }
+        rig.controller.textDidChange(nil)
+        obsoleteWake()
+        #expect(rig.session.aiCoordinator == nil)
+        #expect(rig.session.frame?.preedit == canonical.preedit)
+        // Native withdrawal also releases the L2 reserved row slot; the restored row can be longer.
+        #expect(rig.session.frame?.candidates.prefix(canonical.candidates.count).map(\.text) == canonical.candidates.map(\.text))
+        #expect(try rig.native?.promotionReadiness(generation: rig.session.frame!.generation).isInstalled == false)
+        #expect(!oldElement.accessibilityActivate())
+        rig.root.endTouch(id: 84, at: oldPoint)
+        #expect(rig.router.lastError == .staleCandidate)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.isEmpty)
+        rig.router.scroll(by: -10000); rig.render()
+        let cell = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
+        #expect(cell.candidate.text == canonical.candidates.first?.text && !cell.candidate.isAI)
+        let expected: String
+        if action == "space" {
+            let frame = try #require(rig.session.frame)
+            expected = try #require(frame.candidates.first { $0.absoluteIndex == frame.highlight }?.text)
+            #expect(rig.root.keyboardLayout?.candidateStrip.cells.contains { $0.candidate.text == expected } == true)
+            #expect(rig.router.activate(.key(.space)))
+        } else {
+            expected = cell.candidate.text
+            if action == "voiceOver" {
+                let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
+                    $0.accessibilityLabel == expected
+                })
+                #expect(element.accessibilityActivate())
+            } else {
+                let point = CGPoint(x: cell.hitFrame.x + 2, y: cell.hitFrame.y + 2)
+                rig.root.beginTouch(id: 85, at: point); rig.root.endTouch(id: 85, at: point)
+            }
+        }
+        #expect(rig.controller.host.textView.text == expected, "The displayed native L1 label must equal the actual commit")
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        #expect(rig.cloud.starts == starts && rig.creations == 1)
+    }
+
+    @Test(arguments: [false, true], ["edit", "reset", "context"])
+    func externalRestorationFailureBlocksAllSettlementUntilFreshEdit(_ readFailure: Bool, _ recovery: String) async throws {
+        let rig = try AIRig(changes: ["provider": "cloud", "cloudApiKey": "dummy-not-secret",
+            "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                          "policyRevision": 7, "granted": true]], failRestoration: true)
+        defer { rig.close() }
+        rig.controller.access = true; rig.cloud.response = reviewedPromotionResponse
+        rig.type(); try await rig.publish()
+        #expect(rig.router.activate(.key(.tab)))
+        #expect(rig.session.frame?.candidates.first?.text == "浩浩浩浩")
+        let target = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.target)
+        let recorder = try #require(rig.restorationEngine)
+        let events = recorder.events.count
+        let before = try #require(rig.native).learningStatistics()
+        try rig.revokeCloudConfiguration(readFailure: readFailure)
+        // No render/text callback: the live acceptance boundary itself must discover revocation.
+        #expect(!rig.router.activate(.key(.space)))
+        #expect(!rig.router.activate(.key(.literal("，", raw: false))))
+        #expect(!rig.router.activate(.key(.literal("!", raw: true))))
+        #expect(!rig.router.activate(.key(.returnAction(.return))))
+        #expect(!rig.router.activate(.aiCandidate(target, epoch: rig.session.engineEpoch)))
+        #expect(recorder.restores == 1)
+        #expect(recorder.events.count == events)
+        #expect(rig.session.candidateTokens.isEmpty)
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.isEmpty == true)
+        #expect(rig.controller.host.textView.text == "haohaohaohao")
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.isEmpty)
+        #expect(try rig.native?.learningStatistics() == before)
+        rig.session.ai?.restart()
+        #expect(rig.session.aiCoordinator == nil && rig.session.candidateTokens.isEmpty)
+        let expected: String
+        switch recovery {
+        case "reset": try rig.session.handle(.reset(nowMs: rig.now)); expected = "n"
+        case "context":
+            rig.controller.host.replaceDocument("other"); rig.controller.textDidChange(nil); expected = "othern"
+        default: expected = "haohaohaohaon"
+        }
+        #expect(rig.router.activate(.key(.input("n"))))
+        #expect(rig.session.aiCoordinator == nil, "A still-mismatching revision cannot prevent native editing recovery")
+        #expect(!rig.session.candidateTokens.isEmpty)
+        #expect(rig.session.frame?.candidates.first?.text != "浩浩浩浩")
+        #expect(rig.router.activate(.key(.returnAction(.return))))
+        #expect(rig.controller.host.textView.text == expected)
+        #expect(rig.creations == 1)
+    }
+
+    @Test func failedPreAcceptanceRestorationStopsSettlementAndLiteralInsertion() async throws {
+        let rig = try AIRig(failRestoration: true); defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type(); try await rig.publish()
+        #expect(rig.session.aiCoordinator?.promotion != nil)
+        let recorder = try #require(rig.restorationEngine)
+        let eventCount = recorder.events.count
+        let before = try #require(rig.native).learningStatistics()
+        rig.controller.host.isSecureTextEntry = true
+        #expect(!rig.router.activate(.key(.literal("，", raw: false))))
+        #expect(!rig.router.activate(.key(.space)))
+        #expect(recorder.restores == 1)
+        #expect(recorder.events.count == eventCount, "A failed restoration cannot fall through to native acceptance")
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.isEmpty)
+        #expect(try rig.native?.learningStatistics() == before)
+        #expect(!rig.router.activate(.key(.returnAction(.return))))
+        #expect(rig.router.activate(.key(.input("n"))))
+        #expect(rig.router.activate(.key(.returnAction(.return))))
+        #expect(rig.controller.host.textView.text == "haohaohaohaon")
+    }
+
+    @Test(arguments: ["touch", "voiceOver"])
+    func promotedAndRemainingSupplementRenderAndSelectThroughNative(_ selection: String) async throws {
+        let rig = try AIRig(changes: ["l2_replacement_slots": 2]); defer { rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01},{"text":"耗耗耗耗","pinyin":"hao hao hao hao","type":"exact","confidence":0.99}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.type(); try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        let projection = try #require(owner.promotion)
+        let overlay = try #require(owner.publication)
+        let remainingIndex = try #require(overlay.candidates.firstIndex { $0.text == "耗耗耗耗" })
+        let token = overlay.tokenIDs[remainingIndex]
+        #expect(!projection.slots.contains { $0.target == .l2Token(id: token) })
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.text == "浩浩浩浩")
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.filter { $0.candidate.isAI }.count == 2)
+        #expect(rig.router.activate(.toggle))
+        let cells = try #require(rig.root.keyboardLayout?.candidateStrip.cells)
+        let promoted = try #require(cells.first { $0.candidate.text == "浩浩浩浩" })
+        let other = try #require(cells.first { $0.candidate.text == "耗耗耗耗" })
+        #expect(promoted.hitFrame.width > 0 && promoted.hitFrame.height > 0)
+        #expect(other.hitFrame.width > 0 && other.hitFrame.height > 0)
+        #expect(other.candidate.target == .l2(tokenID: token, generation: overlay.frameGeneration))
+        #expect(other.candidate.identity == nil && other.candidate.isAI)
+        let elements = try #require(rig.root.accessibilityElements as? [UIAccessibilityElement])
+        #expect(elements.contains { $0.accessibilityLabel == "浩浩浩浩，AI 建议" })
+        let element = try #require(elements.first { $0.accessibilityLabel == "耗耗耗耗，AI 建议" })
+        let before = try #require(rig.native).learningStatistics()
+        if selection == "voiceOver" { #expect(element.accessibilityActivate()) }
+        else {
+            let point = CGPoint(x: other.hitFrame.x + 2, y: other.hitFrame.y + 2)
+            rig.root.beginTouch(id: 88, at: point); rig.root.endTouch(id: 88, at: point)
+        }
+        #expect(rig.controller.host.textView.text == "耗耗耗耗")
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        let after = try #require(rig.native).learningStatistics()
+        #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1 && after.ngrams == before.ngrams + 1)
+        #expect(!element.accessibilityActivate())
+        #expect(rig.router.lastError == .staleCandidate)
+        #expect(try rig.native?.learningStatistics() == after)
+        try rig.native?.persist()
+        let rows = try String(contentsOf: rig.directory.appendingPathComponent("counts.tsv"), encoding: .utf8)
+        #expect(rows.split(separator: "\n").filter { $0.contains("耗耗耗耗") }.count == 1)
+        #expect(!rows.contains("浩浩浩浩"))
+    }
+
+    @Test(arguments: ["touch", "voiceOver", "digit"])
+    func nativeTimerRenderedSelectionAndLearning(_ selection: String) async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        if selection == "digit" { rig.controller.fixtureTraits = keyboardTraits(width: 1032, height: 403, idiom: .pad) }
+        rig.type()
+        #expect(rig.local.calls == 0)
+        let canonical = try #require(rig.session.frame)
+        let baseline = try #require(rig.root.keyboardLayout?.candidateStrip)
+        #expect(baseline.cells.filter { $0.hitFrame.width > 0 }.count > 0)
+        try await rig.publish()
+        #expect(rig.cloud.prepares == 0 && rig.credentials == 0)
+        let cell = try rig.aiCell()
+        #expect(cell.candidate.text == "浩浩浩浩")
+        #expect(cell.candidate.identity == nil, "L2 never borrows an L1 index")
+        #expect(rig.session.frame?.preedit == canonical.preedit)
+        let before = try #require(rig.native).learningStatistics()
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityLabel == "浩浩浩浩，AI 建议"
+        }, "cell=\(cell.hitFrame), scroll=\(rig.router.candidateScrollOffset), mode=\(String(describing: rig.root.keyboardLayout?.mode)), labels=\((rig.root.accessibilityElements as? [UIAccessibilityElement])?.compactMap(\.accessibilityLabel) ?? [])")
+        if selection == "voiceOver" { #expect(element.accessibilityActivate()) }
+        else {
+            let hit: KeyboardRect
+            if selection == "digit" {
+                let slot = try #require(rig.root.keyboardLayout?.candidateStrip.cells.firstIndex { $0.candidate.isAI })
+                let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .candidateSlot(slot) })
+                #expect(key.isEnabled)
+                hit = key.hitFrame
+            } else { hit = cell.hitFrame }
+            let point = CGPoint(x: hit.x + 2, y: hit.y + 2)
+            rig.root.beginTouch(id: 1, at: point); rig.root.endTouch(id: 1, at: point)
+        }
+        #expect(rig.controller.host.textView.text == "浩浩浩浩")
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        let after = try #require(rig.native).learningStatistics()
+        #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1 && after.ngrams == before.ngrams + 1)
+        try rig.native?.persist()
+        let counts = try String(contentsOf: rig.directory.appendingPathComponent("counts.tsv"), encoding: .utf8)
+        #expect(counts.split(separator: "\n").filter { $0.contains("浩浩浩浩") }.count == 1)
+        #expect(rig.controller.effectiveConfiguration.cloudApiKey == nil && rig.controller.effectiveConfiguration.l2Consent == nil)
+        #expect(!element.accessibilityActivate())
+        #expect(rig.router.lastError == .staleCandidate)
+        #expect(try rig.native?.learningStatistics() == after)
+        #expect(rig.creations == 1)
+    }
+
+    @Test(arguments: ["disabled", "private", "secure", "unknown", "cloud", "unavailable", "malformed"])
+    func rejectedPathsRetainL1(_ mode: String) async throws {
+        var changes: [String: Any] = [:]
+        if mode == "disabled" { changes["ai_master_enabled"] = false }
+        if mode == "private" { changes["privacy_mode"] = true }
+        if mode == "cloud" { changes["provider"] = "cloud" }
+        let rig = try AIRig(changes: changes); defer { rig.close() }
+        if mode == "secure" { rig.controller.host.textView.isSecureTextEntry = true }
+        if mode == "unknown" { rig.controller.host.textView.keyboardType = .emailAddress }
+        if mode == "unavailable" { rig.local.availability = .unavailable("offline") }
+        if mode == "malformed" { rig.local.response = "invalid" }
+        rig.type("hao")
+        for _ in 0..<3 {
+            if rig.session.aiCoordinator?.nextDeadlineMs != nil { try rig.wake() }
+            for _ in 0..<100 { await Task.yield() }
+        }
+        #expect(rig.session.aiCoordinator?.publication == nil)
+        #expect(rig.cloud.prepares == 0 && rig.credentials == 0)
+        #expect(!rig.session.candidateTokens.isEmpty)
+        #expect(rig.router.activate(.key(.returnAction(.return))))
+        #expect(rig.controller.host.textView.text == "hao")
+    }
+
+    @Test(arguments: ["scheme", "context", "page", "deactivate", "memory", "key", "space", "enter"])
+    func slowReturnCannotReviveOldOwner(_ action: String) async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.local.suspended = true
+        rig.type()
+        for _ in 0..<3 {
+            if rig.local.calls == 1 { break }
+            try rig.wake()
+            for _ in 0..<100 { await Task.yield() }
+        }
+        #expect(rig.local.calls == 1 && rig.local.continuations.count == 1)
+        let owner = try #require(rig.session.aiCoordinator)
+        let epoch = rig.session.engineEpoch
+        switch action {
+        case "scheme": #expect(rig.controller.selectScheme(.xiaohe)); #expect(rig.creations == 1)
+        case "context": rig.controller.host.replaceDocument("other"); rig.controller.textDidChange(nil)
+        case "page": rig.router.activate(.key(.page(1)))
+        case "key": rig.router.activate(.key(.input("n")))
+        case "space": rig.router.activate(.key(.space))
+        case "enter": rig.router.activate(.key(.returnAction(.return)))
+        case "memory": rig.controller.view.removeFromSuperview(); rig.controller.didReceiveMemoryWarning()
+        default: rig.controller.viewWillDisappear(false)
+        }
+        let text = rig.controller.host.textView.text
+        rig.local.release()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(owner.publication == nil)
+        #expect(rig.controller.host.textView.text == text)
+        if action == "scheme" || action == "context" {
+            #expect(rig.session.engineEpoch > epoch)
+            #expect(rig.session.aiCoordinator !== owner)
+        }
+    }
+
+    @Test(arguments: ["touch", "accessibility", "oldL1", "space", "enter", "tab"])
+    func nativePromotionUsesStableSlotsAndOriginalChoice(_ action: String) async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.type()
+        let canonical = rig.session.frame
+        let original = try #require(rig.session.candidateTokens.first)
+        let originalText = try #require(rig.session.frame?.candidates.first?.text)
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        let projection = try #require(owner.promotion)
+        #expect(rig.session.frame == canonical, "Same-generation native projection is presentation, not replacement of canonical L1")
+        #expect(projection.promotedSlot?.aiPromoted == true)
+        #expect(projection.promotedSlot?.target.isL2Token == true)
+        #expect(try rig.native?.promotionReadiness(generation: projection.frameGeneration).isInstalled == true)
+        #expect(projection.slots.contains { $0.target == .l1Base(index: original.identity.absoluteIndex) })
+        let cell = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
+        #expect(cell.candidate.text == "浩浩浩浩" && cell.candidate.isAI)
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityLabel == "浩浩浩浩，AI 建议"
+        })
+        switch action {
+        case "oldL1": #expect(rig.router.activate(.candidate(original)))
+        case "space": #expect(rig.router.activate(.key(.space)))
+        case "enter": #expect(rig.router.activate(.key(.returnAction(.return))))
+        case "tab":
+            #expect(rig.router.activate(.key(.tab)))
+            #expect(!element.accessibilityActivate())
+            #expect(owner.promotion != nil, "A changed native row measurement does not revoke an installed projection")
+            #expect(!rig.router.activate(.candidate(original)), "Navigation cannot keep a pre-navigation L1 contact current")
+            #expect(rig.router.activate(.key(.space)))
+        case "accessibility": #expect(element.accessibilityActivate())
+        default:
+            let point = CGPoint(x: cell.hitFrame.x + 2, y: cell.hitFrame.y + 2)
+            rig.root.beginTouch(id: 9, at: point); rig.root.endTouch(id: 9, at: point)
+        }
+        let expected = action == "oldL1" || action == "tab" ? originalText : action == "enter" ? "haohaohaohao" : "浩浩浩浩"
+        #expect(rig.controller.host.textView.text == expected)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        #expect(!element.accessibilityActivate())
+    }
+
+    @Test func followUpWithdrawalRevokesHeldTouchAndOldVoiceOverBeforeSecondBackend() async throws {
+        let rig = try AIRig(changes: ["showPinyinInCandidates": true]); defer { rig.close() }
+        rig.controller.fixtureTraits = keyboardTraits(width: 320)
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+        rig.type("hao"); try await rig.publish()
+        let old = try rig.aiCell()
+        let point = CGPoint(x: old.hitFrame.x + 2, y: old.hitFrame.y + 2)
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "浩，AI 建议" })
+        rig.root.beginTouch(id: 7, at: point)
+        let before = try #require(rig.native).learningStatistics()
+        rig.local.suspended = true
+        try rig.wake()
+        #expect(rig.local.calls == 1)
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.contains { $0.candidate.isAI } == false)
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.local.calls == 2)
+        rig.local.release()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.session.aiCoordinator?.publication != nil)
+        #expect(!element.accessibilityActivate())
+        rig.root.endTouch(id: 7, at: point)
+        #expect(rig.router.lastError == .staleCandidate)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.isEmpty)
+        #expect(try rig.native?.learningStatistics() == before)
+    }
+
+    @Test func currentSecureFlagAtSendStartAndSettingsNextActivation() async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.type()
+        rig.controller.host.isSecureTextEntry = true // no intervening text callback
+        try rig.wake()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.local.calls == 0 && rig.cloud.prepares == 0 && rig.credentials == 0)
+        rig.controller.host.isSecureTextEntry = false
+        let disabled = rig.controller.effectiveConfiguration.withPrivacyMode(true)
+        try rig.controller.configurationStore.save(disabled)
+        #expect(!rig.controller.effectiveConfiguration.privacyMode)
+        rig.controller.viewWillDisappear(false)
+        rig.controller.viewWillAppear(false)
+        #expect(rig.controller.effectiveConfiguration.privacyMode)
+        #expect(rig.creations == 2)
+        rig.type()
+        #expect(rig.session.aiCoordinator?.publication == nil)
+    }
+
+    @Test func timeoutAndNewKeyAfterPublicationKeepRawAndL1() async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.type(); try await rig.publish()
+        rig.type("h")
+        #expect(rig.session.ai?.lastError == nil, "Synchronous withdrawal must not re-enter measurement with the old generation")
+        rig.type("ao")
+        #expect(rig.session.aiCoordinator?.publication == nil)
+        #expect(rig.session.aiCoordinator?.lastError == nil)
+        rig.local.suspended = true
+        for _ in 0..<3 {
+            if rig.local.calls >= 2 { break }
+            try rig.wake()
+            for _ in 0..<100 { await Task.yield() }
+        }
+        let deadline = try #require(rig.session.aiCoordinator?.requestDeadlineMs)
+        rig.now = deadline
+        while rig.timer.entries.first?.cancelled == true { rig.timer.fire() }
+        rig.timer.fire()
+        #expect(rig.session.aiCoordinator?.lastError == .provider(.deadlineExceeded))
+        rig.local.release()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.session.aiCoordinator?.publication == nil)
+        #expect(rig.router.activate(.key(.returnAction(.return))))
+        #expect(rig.controller.host.textView.text == "haohaohaohaohao")
+    }
+
+    @Test(arguments: [1, 2])
+    func nativeSupplementLimitAndPromotionRejectionRemainAuthoritative(_ slots: Int) async throws {
+        let rig = try AIRig(changes: ["l2_replacement_slots": slots, "showPinyinInCandidates": true]); defer { rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01},{"text":"耗耗耗耗","pinyin":"hao hao hao hao","type":"exact","confidence":0.99}]}"#
+        rig.type()
+        let original = rig.session.frame?.candidates
+        try await rig.publish()
+        #expect(rig.session.aiCoordinator?.publication?.tokenIDs.count == slots)
+        #expect(rig.session.frame?.candidates == original)
+        #expect(rig.session.ai?.items.compactMap(\.identity) == original?.map(\.identity))
+
+        rig.router.activate(.key(.returnAction(.return)))
+        rig.controller.fixtureTraits = keyboardTraits(width: 320)
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩","pinyin":"hao","type":"exact","confidence":1}],"decision":{"action":"promote","target":"浩","pinyin":"hao","context_quote":"","model_confidence":1}}"#
+        rig.type("hao")
+        for _ in 0..<3 {
+            if rig.session.aiCoordinator?.nextDeadlineMs != nil { try rig.wake() }
+            for _ in 0..<100 { await Task.yield() }
+        }
+        let generation = try #require(rig.session.frame?.generation)
+        #expect(try rig.native?.promotionReadiness(generation: generation).canApply == false)
+        #expect(rig.session.aiCoordinator?.promotion == nil)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        #expect(rig.router.activate(.key(.returnAction(.return))))
+        #expect(rig.controller.host.textView.text.hasSuffix("hao"))
+    }
+
+    @Test(arguments: ["scheme", "context", "page", "reset", "deactivate", "memory"])
+    func publishedTargetsCannotWriteAfterOwnerOrGenerationChanges(_ action: String) async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type(); try await rig.publish()
+        #expect(rig.router.activate(.key(.tab)))
+        #expect(rig.session.frame?.candidates.first?.text == "浩浩浩浩")
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "浩浩浩浩，AI 建议" })
+        switch action {
+        case "scheme": #expect(rig.controller.selectScheme(.xiaohe))
+        case "context": rig.controller.host.replaceDocument("elsewhere"); rig.controller.textDidChange(nil)
+        case "page": rig.router.activate(.key(.page(1)))
+        case "reset": try rig.session.handle(.reset(nowMs: rig.now))
+        case "memory": rig.controller.didReceiveMemoryWarning()
+        default: rig.controller.viewWillDisappear(false)
+        }
+        let document = rig.controller.host.textView.text
+        #expect(!element.accessibilityActivate())
+        #expect(rig.controller.host.textView.text == document)
+        #expect((rig.session.aiCoordinator?.publication != nil) == (action == "page"))
+    }
+
+    @Test(arguments: [false, true])
+    func secureTransitionWithdrawsPublicationAndRestoresNativeL1AfterNavigation(_ promote: Bool) async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        if promote {
+            rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        }
+        rig.type(); try await rig.publish()
+        if promote { rig.router.activate(.key(.tab)) }
+        rig.controller.host.isSecureTextEntry = true
+        rig.controller.textDidChange(nil)
+        #expect(rig.session.aiCoordinator?.publication == nil)
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.contains { $0.candidate.isAI } == false)
+        #expect(rig.session.frame?.candidates.first?.text == "好好好好")
+        #expect(rig.router.activate(.candidate(try #require(rig.session.candidateTokens.first))))
+        #expect(rig.controller.host.textView.text == "好好好好")
+        #expect(rig.cloud.prepares == 0 && rig.credentials == 0)
+    }
+
+    @Test func replacementOwnerRetainsUncancellableLocalSlotUntilOldBackendReturns() async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.local.suspended = true
+        rig.type()
+        for _ in 0..<3 {
+            if rig.local.calls == 1 { break }
+            try rig.wake()
+            for _ in 0..<100 { await Task.yield() }
+        }
+        #expect(rig.local.calls == 1)
+        #expect(rig.controller.selectScheme(.quanpin))
+        rig.type()
+        for _ in 0..<3 {
+            if rig.session.aiCoordinator?.nextDeadlineMs != nil { try rig.wake() }
+            for _ in 0..<100 { await Task.yield() }
+        }
+        #expect(rig.local.calls == 1, "An uncancellable Local inference still owns the reviewed runtime's physical slot")
+        rig.local.release()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.session.aiCoordinator?.publication == nil)
+        rig.local.suspended = false
+        rig.router.activate(.key(.returnAction(.return)))
+        rig.type(); try await rig.publish()
+        #expect(rig.local.calls == 2)
+        #expect(rig.creations == 1)
+    }
+
+    @Test func measurementAtRestSurvivesScrollExpansionAndPublication() async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.type()
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        let token = owner.publication?.tokenIDs
+        _ = try rig.aiCell()
+        rig.router.activate(.toggle); rig.render()
+        rig.router.activate(.toggle); rig.render()
+        #expect(owner.publication?.tokenIDs == token)
+        #expect(rig.session.frame?.candidates.allSatisfy { candidate in
+            rig.root.keyboardLayout?.candidateStrip.cells.contains { $0.candidate.identity == candidate.identity } == true
+        } == true)
+    }
+}

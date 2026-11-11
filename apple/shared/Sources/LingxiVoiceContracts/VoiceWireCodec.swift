@@ -1,13 +1,12 @@
 import Foundation
-import LingxiVoiceHost
 
-let voiceWireAPIVersion = 1
-let voiceWireMaximumBytes = 1_048_576
+public let voiceWireAPIVersion = 1
+public let voiceWireMaximumBytes = 1_048_576
 
 /// Effects as Rust emits them, with numeric request identity. The bridge maps them to public `VoiceEffect`.
-enum VoiceWireEffect: Equatable, Sendable {
+public enum VoiceWireEffect: Equatable, Sendable {
     case wakeAt(generation: UInt64, deadlineMilliseconds: UInt64)
-    case providerRequest(requestID: UInt64, generation: UInt64, locale: String, text: String)
+    case providerRequest(requestID: UInt64, generation: UInt64, locale: String, text: String, privacy: VoiceRequestPrivacy = .cloudAllowed)
     case cancelRequest(requestID: UInt64, generation: UInt64)
 }
 
@@ -18,24 +17,24 @@ struct VoiceWireInput: Equatable, Sendable {
     let payload: VoicePayload
 }
 
-struct VoiceWireFrame: Equatable, Sendable {
-    let status: VoiceFrameStatus
-    let requestID: UInt64
-    let generation: UInt64
-    let sessionID: UInt64?
-    let terminal: Bool
-    let state: VoiceRuntimeState
-    let preview: String?
-    let raw: String?
-    let final: String?
-    let finalSource: VoiceFinalSource?
-    let outcome: VoiceOutcome
-    let failure: VoiceFailure?
-    let providerErrorCode: String?
-    let effects: [VoiceWireEffect]
+public struct VoiceWireFrame: Equatable, Sendable {
+    public let status: VoiceFrameStatus
+    public let requestID: UInt64
+    public let generation: UInt64
+    public let sessionID: UInt64?
+    public let terminal: Bool
+    public let state: VoiceRuntimeState
+    public let preview: String?
+    public let raw: String?
+    public let final: String?
+    public let finalSource: VoiceFinalSource?
+    public let outcome: VoiceOutcome
+    public let failure: VoiceFailure?
+    public let providerErrorCode: String?
+    public let effects: [VoiceWireEffect]
 }
 
-enum VoiceWireCodecError: Error, Equatable {
+public enum VoiceWireCodecError: Error, Equatable, Sendable {
     case invalidJSON
     case invalidEnvelope
     case invalidUTF8
@@ -45,8 +44,8 @@ enum VoiceWireCodecError: Error, Equatable {
     case malformedResponse
 }
 
-enum VoiceWireCodec {
-    static func encode(payload: VoicePayload, sessionID: UInt64, sequence: UInt64, nowMilliseconds: UInt64) throws -> Data {
+public enum VoiceWireCodec {
+    public static func encode(payload: VoicePayload, sessionID: UInt64, sequence: UInt64, nowMilliseconds: UInt64) throws -> Data {
         try encodeValue([
             "kind": AnyEncodable("voice_input"),
             "session_id": AnyEncodable(sessionID),
@@ -56,7 +55,7 @@ enum VoiceWireCodec {
         ])
     }
 
-    static func encodeDelivery(requestID: UInt64, generation: UInt64, status: VoiceProviderStatus) throws -> Data {
+    public static func encodeDelivery(requestID: UInt64, generation: UInt64, status: VoiceProviderStatus) throws -> Data {
         var value: [String: AnyEncodable] = [
             "kind": AnyEncodable("voice_delivery"),
             "request_id": AnyEncodable(requestID),
@@ -99,7 +98,7 @@ enum VoiceWireCodec {
 
     /// Strict response decoding: every required field must be present with its exact type and every
     /// present optional field must be `null` or well-typed. Anything else is a malformed response.
-    static func decodeFrame(_ data: Data) throws -> VoiceWireFrame {
+    public static func decodeFrame(_ data: Data) throws -> VoiceWireFrame {
         guard data.count <= voiceWireMaximumBytes else { throw VoiceWireCodecError.oversized }
         let value = try decodeObject(data)
         do {
@@ -135,6 +134,42 @@ enum VoiceWireCodec {
                 providerErrorCode: try optional(value, "provider_error_code") { try string(value, $0) },
                 effects: try effects.map(decodeEffect)
             )
+        } catch VoiceWireCodecError.invalidEnvelope {
+            throw VoiceWireCodecError.malformedResponse
+        }
+    }
+
+    public static func encodePrivacy(_ snapshot: VoicePrivacySnapshot) throws -> Data {
+        try encodeValue([
+            "kind": AnyEncodable("voice_privacy"),
+            "allow_cloud": AnyEncodable(snapshot.allowCloud),
+            "secure_input": AnyEncodable(snapshot.secureInput),
+            "full_access": AnyEncodable(snapshot.fullAccess)
+        ])
+    }
+
+    static func decodePrivacy(_ data: Data) throws -> VoicePrivacySnapshot {
+        guard data.count <= voiceWireMaximumBytes else { throw VoiceWireCodecError.oversized }
+        let value = try decodeObject(data)
+        guard try string(value, "kind") == "voice_privacy" else { throw VoiceWireCodecError.invalidEnvelope }
+        return VoicePrivacySnapshot(allowCloud: try bool(value, "allow_cloud"),
+                                    secureInput: try bool(value, "secure_input"), fullAccess: try bool(value, "full_access"))
+    }
+
+    public static func decodePrivacyUpdate(_ data: Data) throws -> VoiceWirePrivacyUpdate {
+        guard data.count <= voiceWireMaximumBytes else { throw VoiceWireCodecError.oversized }
+        let value = try decodeObject(data)
+        do {
+            guard try uint64(value, "version") == UInt64(voiceWireAPIVersion) else { throw VoiceWireCodecError.unsupportedVersion }
+            guard try uint64(value, "flags") == 0 else { throw VoiceWireCodecError.unsupportedFlags }
+            guard try string(value, "status") == "ok", try string(value, "target") == "voice",
+                  let effects = value["effects"] as? [[String: Any]] else { throw VoiceWireCodecError.malformedResponse }
+            let cancellations = try effects.map { value in
+                let effect = try decodeEffect(value)
+                guard case .cancelRequest = effect else { throw VoiceWireCodecError.malformedResponse }
+                return effect
+            }
+            return VoiceWirePrivacyUpdate(generation: try uint64(value, "generation"), effects: cancellations)
         } catch VoiceWireCodecError.invalidEnvelope {
             throw VoiceWireCodecError.malformedResponse
         }
@@ -181,8 +216,8 @@ enum VoiceWireCodec {
         switch effect {
         case let .wakeAt(generation, deadlineMilliseconds):
             return ["type": AnyEncodable("wake_at"), "generation": AnyEncodable(generation), "deadline_ms": AnyEncodable(deadlineMilliseconds)]
-        case let .providerRequest(requestID, generation, locale, text):
-            return ["type": AnyEncodable("provider_request"), "request_id": AnyEncodable(requestID), "generation": AnyEncodable(generation), "target": AnyEncodable("voice"), "locale": AnyEncodable(locale), "text": AnyEncodable(text)]
+        case let .providerRequest(requestID, generation, locale, text, privacy):
+            return ["type": AnyEncodable("provider_request"), "request_id": AnyEncodable(requestID), "generation": AnyEncodable(generation), "target": AnyEncodable("voice"), "locale": AnyEncodable(locale), "text": AnyEncodable(text), "privacy": AnyEncodable(privacy.rawValue)]
         case let .cancelRequest(requestID, generation):
             return ["type": AnyEncodable("cancel_request"), "request_id": AnyEncodable(requestID), "generation": AnyEncodable(generation)]
         }
@@ -195,7 +230,10 @@ enum VoiceWireCodec {
                 return .wakeAt(generation: try uint64(value, "generation"), deadlineMilliseconds: try uint64(value, "deadline_ms"))
             case "provider_request":
                 guard try string(value, "target") == "voice" else { throw VoiceWireCodecError.malformedResponse }
-                return .providerRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"), locale: try string(value, "locale"), text: try string(value, "text"))
+                // Legacy producers only issued CloudAllowed; absence must never grant Local permission.
+                let tag = value["privacy"] == nil ? "cloud_allowed" : try string(value, "privacy")
+                guard let privacy = VoiceRequestPrivacy(rawValue: tag) else { throw VoiceWireCodecError.malformedResponse }
+                return .providerRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"), locale: try string(value, "locale"), text: try string(value, "text"), privacy: privacy)
             case "cancel_request":
                 return .cancelRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"))
             default:

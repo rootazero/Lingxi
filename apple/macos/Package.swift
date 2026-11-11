@@ -87,16 +87,19 @@ let package = Package(
         // 合作 AppKit 宿主的进程内 SDK；不导出 InputController / IMK 目标。
         .library(name: "LingxiHostSupport", targets: ["HostSupport"])
     ],
+    dependencies: [
+        .package(path: "../shared")
+    ],
     targets: [
         // 独立语音宿主：只依赖系统框架，不依赖任何 Lingxi 键盘 target。
-        .target(name: "LingxiVoiceHost", dependencies: []),
+        .target(name: "LingxiVoiceHost", dependencies: [.product(name: "LingxiVoiceContracts", package: "shared")]),
         .target(
             name: "LingxiVoiceIMK",
             dependencies: ["LingxiVoiceHost"]
         ),
 
         // 平台无关的宿主基础设施：专用串行执行上下文、语义事件值类型、安全输入策略。
-        .target(name: "HostSupport"),
+        .target(name: "HostSupport", dependencies: [.product(name: "LingxiAIShared", package: "shared")]),
 
         // 键盘事件归一化：纯值决策核心 + AppKit 适配（§6.1/§6.2）。
         .target(name: "KeyEventNormalizer", dependencies: ["HostSupport"]),
@@ -105,7 +108,7 @@ let package = Package(
         .target(name: "ClientSession"),
 
         // Rust 引擎门面与帧值类型（纯 Swift：协议 + 值解码契约，不含 C 符号）。
-        .target(name: "RustHostBridge", dependencies: ["HostSupport"]),
+        .target(name: "RustHostBridge", dependencies: ["HostSupport", .product(name: "LingxiAIShared", package: "shared")]),
 
         // Rust staticlib 的 C ABI 模块（`core/crates/ffi/include/lingxi_track_a.h`，只读公开头）。
         // 该目标仅提供 module map，不编译任何实现（头文件即 ABI 契约）。
@@ -145,7 +148,7 @@ let package = Package(
         ),
         .target(
             name: "RustVoiceBridgeFFI",
-            dependencies: ["LingxiVoiceHost", "CLingxiVoice"],
+            dependencies: ["LingxiVoiceHost", "CLingxiVoice", .product(name: "LingxiVoiceContracts", package: "shared")],
             linkerSettings: [
                 .unsafeFlags(
                     ["-Xlinker", "-force_load", "-Xlinker", rustStaticLibrary]
@@ -173,7 +176,7 @@ let package = Package(
         ),
         .testTarget(
             name: "RustVoiceBridgeFFITests",
-            dependencies: ["RustVoiceBridgeFFI", "LingxiVoiceHost"]
+            dependencies: ["RustVoiceBridgeFFI", "LingxiVoiceHost", .product(name: "LingxiVoiceContracts", package: "shared")]
         ),
 
         .testTarget(
@@ -184,7 +187,10 @@ let package = Package(
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
         .target(
             name: "AIHostBridge",
-            dependencies: ["RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport"]
+            dependencies: [
+                "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport",
+                .product(name: "LingxiAIShared", package: "shared")
+            ]
         ),
 
         // 本地 Provider（Apple Foundation Models）与 mock 云端 Provider；只收 owned 请求。
@@ -230,7 +236,10 @@ let package = Package(
         // Track B/C（Task 5 一次性注册；后四个 target 在 Task 5 只含 bootstrap smoke）。
         .testTarget(
             name: "AIHostBridgeTests",
-            dependencies: ["AIHostBridge", "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport"]
+            dependencies: [
+                "AIHostBridge", "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport",
+                .product(name: "LingxiAIShared", package: "shared")
+            ]
         ),
         .testTarget(
             name: "AIProviderTests",
@@ -240,7 +249,8 @@ let package = Package(
         .testTarget(
             name: "TrackBTests",
             dependencies: ["InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
-                           "CandidatePanelController", "HostSupport", "CloudAI"]
+                           "CandidatePanelController", "HostSupport", "CloudAI",
+                           .product(name: "LingxiAIShared", package: "shared")]
         ),
         .testTarget(
             name: "FrameGateTests",

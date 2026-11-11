@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import AIHostBridge
+@testable import LingxiAIShared
 
 @Suite("Bounded L2 observation with a complete native L1 baseline")
 struct LargeL1OverlayTests {

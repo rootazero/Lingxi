@@ -1,0 +1,577 @@
+#if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
+import Foundation
+import LingxiAIShared
+import LingxiIOSLayout
+import LingxiIOSRustBridge
+import LingxiIOSShared
+import Testing
+@testable import LingxiIOSAI
+
+@MainActor private final class ControlledLocal: IOSAILocalBackend {
+    var availability: IOSAIAvailability = .available
+    var response = #"{"schema_version":1,"words":[{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+    var calls = 0
+    var prompt = ""
+    var suspended = true
+    var continuation: CheckedContinuation<String, Never>?
+    func respond(instructions: String, prompt: String, maximumResponseTokens: Int) async throws(IOSAIProviderError) -> String {
+        calls += 1
+        self.prompt = prompt
+        if suspended { return await withCheckedContinuation { continuation = $0 } }
+        return response
+    }
+    func release() { continuation?.resume(returning: response); continuation = nil }
+}
+
+/// Records owned ABI traffic, but forwards every operation to ONE real handle.
+@MainActor private final class RecordedAIEngine: IOSRustAIEngine {
+    let host: RustFFIEngine
+    var batches: [IOSAIBatch] = []
+    var deliveries: [IOSAIResult] = []
+    var events: [IOSAIEvent] = []
+    init(_ host: RustFFIEngine) { self.host = host }
+    func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        try host.process(event, selectionIntent: selectionIntent)
+    }
+    func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { try host.setScheme(scheme) }
+    func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try host.maintain(nowMs: nowMs) }
+    func persist() throws(IOSHostError) { try host.persist() }
+    func destroy() { host.destroy() }
+    func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
+        events.append(event)
+        let batch = try host.processAI(event)
+        batches.append(batch)
+        return batch
+    }
+    func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch {
+        deliveries.append(result)
+        let batch = try host.deliverAI(result, nowMs: nowMs)
+        batches.append(batch)
+        return batch
+    }
+    func aiSnapshot() throws(IOSHostError) -> IOSAIBatch { try host.aiSnapshot() }
+    func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSHostError) {
+        try host.setFirstRowCount(count, generation: generation)
+    }
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        try host.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent)
+    }
+    var requests: [IOSAIEffect] { batches.flatMap(\.effects).filter { $0.kind == 27 } }
+}
+
+@MainActor private final class CoordinatorReader {
+    weak var coordinator: IOSAIKeyboardCoordinator?
+    var credentialReads = 0
+}
+
+@MainActor private final class CoordinatorRig {
+    let facts = LiveFacts()
+    let local = ControlledLocal()
+    let reader = CoordinatorReader()
+    let fullAccess: Bool
+    let transport: OfflineTransport
+    let engine: RecordedAIEngine
+    let coordinator: IOSAIKeyboardCoordinator
+    var frame: IOSFrame
+    init(provider: String = "local", changes: [String: Any] = [:], learningPath: String? = nil,
+         initialReset: Bool = true, fullAccess: Bool = true) throws {
+        self.fullAccess = fullAccess
+        let path = try #require(ProcessInfo.processInfo.environment["LINGXI_IOS_TEST_DICTIONARY"])
+        let config = try configuration(changes.merging(["provider": provider, "behavior_revision": 19]) { old, _ in old })
+        engine = RecordedAIEngine(try RustFFIEngine(configuration: .init(
+            dictionaryPath: path, learningDirectoryPath: learningPath, configuration: config)))
+        frame = try engine.process(initialReset ? .reset(nowMs: facts.now) : .moveSelection(delta: 0, nowMs: facts.now))
+        transport = OfflineTransport(response: try wrapped(local.response))
+        let facts = facts
+        let reader = reader
+        let runtime = IOSAIProviderRuntime(clock: { facts.now }, transport: transport,
+            localBackend: local, liveContext: { reader.coordinator?.providerContext ?? .init() },
+            credential: { config in reader.credentialReads += 1; return config.cloudApiKey })
+        coordinator = try IOSAIKeyboardCoordinator(engine: engine, configuration: config, hostEpoch: 42,
+            clock: { facts.now }, liveContext: { facts.current }, runtime: runtime)
+        reader.coordinator = coordinator
+        facts.current = context(epoch: 42, session: 42, activation: 42, generation: frame.generation, fullAccess: fullAccess)
+        try coordinator.activate(frame: frame)
+    }
+    func typeHao() throws {
+        for key: UInt8 in [104, 97, 111] { try input(.char(key, nowMs: facts.now + 1)) }
+    }
+    func input(_ event: IOSInputEvent) throws {
+        facts.now += 1
+        frame = try engine.process(event)
+        facts.current = context(epoch: 42, session: 42, activation: 42, generation: frame.generation, fullAccess: fullAccess)
+        try coordinator.observe(event, frame: frame)
+    }
+    func measure() throws -> UInt32 {
+        // 260pt keyboard strip, 80pt candidate cells, 44pt expand control.
+        // Count actual clipped visible cells, including the partially visible third.
+        let widths = Dictionary(uniqueKeysWithValues: frame.candidates.map { ($0.absoluteIndex, 56.0) })
+        let layout = CandidateStripLayout.make(frame: frame, bounds: .init(x: 0, y: 0, width: 260, height: 44),
+            measuredTextWidths: widths)
+        let count = UInt32(layout.cells.filter { $0.visualFrame.width > 0 && $0.visualFrame.height > 0 }.count)
+        #expect(count == 3)
+        #expect(!frame.candidates.prefix(Int(count)).contains { $0.text == "浩" })
+        try coordinator.setFirstRowCount(count, generation: frame.generation)
+        return count
+    }
+    func wake() throws {
+        let deadline = try #require(coordinator.nextDeadlineMs)
+        facts.now = deadline
+        try coordinator.advance(nowMs: deadline)
+    }
+    func invalidate(_ action: String) throws {
+        switch action {
+        case "key": try input(.char(100, nowMs: facts.now + 1))
+        case "backspace": try input(.backspace(nowMs: facts.now + 1))
+        case "space": try input(.space(nowMs: facts.now + 1))
+        case "enter": try input(.enter(nowMs: facts.now + 1))
+        case "escape": try input(.escape(nowMs: facts.now + 1))
+        case "select": try input(.select(index: 0, nowMs: facts.now + 1))
+        case "page": try input(.movePage(delta: 1, nowMs: facts.now + 1))
+        case "move": try input(.moveSelection(delta: 1, nowMs: facts.now + 1))
+        case "reset": try input(.reset(nowMs: facts.now + 1))
+        case "scheme":
+            frame = try engine.setScheme(.xiaohe)
+            try coordinator.invalidate(.scheme, frame: frame)
+        case "context": try coordinator.invalidate(.context, frame: frame)
+        case "navigation": try coordinator.invalidate(.navigation, frame: frame)
+        case "deactivate": try coordinator.deactivate()
+        default: Issue.record("Unknown test action")
+        }
+    }
+    func assertL1Survives() throws {
+        _ = try engine.setScheme(.quanpin)
+        _ = try engine.process(.reset(nowMs: facts.now))
+        for key: UInt8 in [104, 97, 111] { _ = try engine.process(.char(key, nowMs: facts.now)) }
+        #expect(try engine.process(.enter(nowMs: facts.now)).commit == "hao")
+        for key: UInt8 in [104, 97, 111] { _ = try engine.process(.char(key, nowMs: facts.now)) }
+        #expect(try engine.process(.space(nowMs: facts.now)).commit == "好")
+    }
+    func close() throws { try coordinator.deactivate(); engine.destroy() }
+}
+
+@Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
+    @Test("Canonical empty generation-zero frame can activate and the first real key arms Rust")
+    func initialEmptyFrame() throws {
+        let rig = try CoordinatorRig(initialReset: false)
+        defer { try? rig.close() }
+        #expect(rig.frame.generation == 0 && rig.frame.sessionID == 0)
+        try rig.input(.char(104, nowMs: rig.facts.now + 1))
+        #expect(rig.frame.markedText == "h")
+        #expect(rig.coordinator.pendingWakes.count == 1 && rig.local.calls == 0)
+    }
+
+    @Test("A replacement immutable owner continues the native context revision on the same handle")
+    func replacementOwnerContextRevision() throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        try rig.coordinator.invalidate(.context, frame: rig.frame)
+        try rig.coordinator.deactivate()
+        let config = try configuration(["provider": "local", "behavior_revision": 20])
+        let facts = rig.facts
+        facts.current = context(epoch: 43, session: 43, activation: 43, generation: rig.frame.generation)
+        let reader = CoordinatorReader()
+        let runtime = IOSAIProviderRuntime(clock: { facts.now }, transport: rig.transport,
+            localBackend: rig.local, liveContext: { reader.coordinator?.providerContext ?? .init() })
+        let replacement = try IOSAIKeyboardCoordinator(engine: rig.engine, configuration: config, hostEpoch: 43,
+            clock: { facts.now }, liveContext: { facts.current }, runtime: runtime)
+        reader.coordinator = replacement
+        defer { try? replacement.deactivate() }
+        try replacement.activate(frame: rig.frame)
+        try replacement.invalidate(.context, frame: rig.frame)
+        #expect(replacement.identity?.contextRevision == 2)
+        #expect(try rig.engine.process(.enter(nowMs: facts.now)).commit == "hao")
+    }
+
+    @Test("Request deadline schedules a host callback even when Rust arms no short-input follow-up")
+    func requestDeadlineCallback() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        for key in "zhonghuarenmingongheguo".utf8 { try rig.input(.char(key, nowMs: rig.facts.now + 1)) }
+        var announced: [UInt64?] = []
+        rig.coordinator.scheduleDidChange = { announced.append(rig.coordinator.nextDeadlineMs) }
+        try rig.wake()
+        await settle { rig.local.continuation != nil }
+        let effect = try #require(rig.engine.requests.first)
+        let envelope = try AIL2WireCodec.decodeL2Request(effect.payload)
+        #expect(rig.coordinator.nextDeadlineMs == envelope.deadline_ms)
+        #expect(announced.last == envelope.deadline_ms)
+        rig.facts.now = envelope.deadline_ms
+        try rig.coordinator.advance(nowMs: envelope.deadline_ms)
+        #expect(rig.coordinator.lastError == .provider(.deadlineExceeded))
+        #expect(announced.last == .some(nil))
+        rig.local.release()
+        try rig.assertL1Survives()
+    }
+
+    @Test("Actual Rust debounce dispatches schema-4 Local only after coalesced keys, never per key")
+    func canonicalWake() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        let canonical = rig.frame
+        #expect(canonical.markedText == "hao" && canonical.candidates.first?.text == "好")
+        #expect(rig.engine.requests.isEmpty && rig.local.calls == 0)
+        #expect(rig.coordinator.pendingWakes.count == 1)
+        _ = try rig.measure()
+        let unchanged = try rig.engine.process(.moveSelection(delta: 0, nowMs: rig.facts.now))
+        #expect(unchanged == canonical)
+        try rig.wake()
+        await settle { rig.local.continuation != nil }
+        #expect(rig.local.calls == 1)
+        let effect = try #require(rig.engine.requests.first)
+        let request = try AIL2WireCodec.decodeL2Request(effect.payload)
+        #expect(request.privacy == .local && request.payload.normalized_pinyin == "hao")
+        #expect(request.generation == canonical.generation && request.stamp.config_revision == 19)
+        #expect(request.stamp.privacy_revision == 19 && request.stamp.activation_id == 42)
+        #expect(request.stamp.session_id == 42 && canonical.sessionID == 0) // Track A and AI sessions are separate contracts.
+        #expect(rig.transport.preparations == 0 && rig.coordinator.publication == nil)
+        #expect(try rig.engine.aiSnapshot().effects.isEmpty)
+        #expect(rig.engine.events.filter { $0.kind == 1 || $0.kind == 2 }.allSatisfy { $0.identity.candidateRevision == 0 })
+        rig.local.release()
+        await settle { rig.coordinator.publication != nil }
+        #expect(rig.coordinator.publication != nil)
+    }
+
+    @Test("Rust follow-up withdraws revoked publication before replacement work, without committing or learning stale tokens",
+          arguments: [true, false])
+    func followUpWithdrawsRevokedPublication(validReplacement: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rig = try CoordinatorRig(learningPath: directory.path)
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeHao()
+        let canonical = rig.frame
+        _ = try rig.measure()
+        var states: [Bool] = []
+        var callsAtWithdrawal: Int?
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator, local = rig.local] in
+            let published = coordinator?.publication != nil
+            states.append(published)
+            if !published { callsAtWithdrawal = local.calls }
+        }
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil }
+        let original = try #require(rig.coordinator.publication)
+        let oldToken = try #require(original.tokenIDs.first)
+        let before = try rig.engine.host.learningStatistics()
+        #expect(states == [true] && rig.local.calls == 1)
+
+        let followUp = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+        rig.local.suspended = true
+        if !validReplacement { rig.local.response = "malformed replacement" }
+        rig.facts.now = followUp.deadlineMs
+        try rig.coordinator.advance(nowMs: followUp.deadlineMs)
+        #expect(rig.engine.events.last?.identity == followUp.identity)
+        #expect(rig.engine.events.last?.payload == followUp.payload)
+        #expect(rig.coordinator.publication == nil)
+        #expect(states == [true, false] && callsAtWithdrawal == 1)
+        await settle { rig.local.continuation != nil }
+        #expect(rig.local.calls == 2 && rig.engine.requests.count == 2)
+        #expect(rig.coordinator.lastError == nil && rig.frame == canonical)
+        #expect(throws: IOSHostError.ffi(.init(stage: 5, code: 4, recoverable: true, userVisible: true, detail: ""))) {
+            try rig.engine.selectL2Candidate(tokenID: oldToken, generation: original.frameGeneration, selectionIntent: .explicit)
+        }
+        #expect(try rig.engine.host.learningStatistics() == before)
+
+        rig.local.release()
+        if validReplacement {
+            await settle { rig.coordinator.publication.map { $0.tokenIDs != original.tokenIDs } == true }
+            let replacement = try #require(rig.coordinator.publication)
+            #expect(states == [true, false, true] && rig.coordinator.lastError == nil)
+            #expect(replacement.stamp.request_id != original.stamp.request_id)
+            #expect(replacement.tokenIDs != original.tokenIDs && replacement.candidates.map(\.text) == ["浩"])
+            #expect(replacement.l1Prefix == canonical.candidates.map(\.absoluteIndex))
+            #expect(try rig.engine.host.learningStatistics() == before)
+            let token = try #require(replacement.tokenIDs.first)
+            let committed = try rig.coordinator.selectL2Candidate(tokenID: token, generation: replacement.frameGeneration, selectionIntent: .explicit)
+            #expect(committed.commit == "浩")
+            let after = try rig.engine.host.learningStatistics()
+            #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1)
+        } else {
+            await settle { rig.coordinator.lastError != nil }
+            #expect(rig.coordinator.publication == nil && states == [true, false])
+            #expect(try rig.engine.host.learningStatistics() == before)
+            #expect(try rig.engine.process(.moveSelection(delta: 0, nowMs: rig.facts.now)) == canonical)
+            try rig.assertL1Survives()
+        }
+    }
+
+    @Test("Real runtime raw delivery yields Rust tokens and one trusted commit/learning/persistence cycle", arguments: ["local", "cloud"])
+    func nativeSelection(provider: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rig = try CoordinatorRig(provider: provider, learningPath: directory.path)
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeHao()
+        let canonical = rig.frame
+        let count = try rig.measure()
+        var changes = 0
+        rig.coordinator.publicationDidChange = { changes += 1 }
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil || rig.coordinator.lastError != nil }
+        let requestEffect = try #require(rig.engine.requests.first)
+        let envelope = try AIL2WireCodec.decodeL2Request(requestEffect.payload)
+        #expect(envelope.stamp.generation != canonical.generation) // Learning initialization advances the engine, not its host frame.
+        #expect(envelope.stamp.config_revision == 19 && envelope.stamp.privacy_revision == (provider == "local" ? 19 : 7))
+        #expect(envelope.stamp.session_id == 42 && envelope.stamp.activation_id == 42)
+        #expect(rig.coordinator.lastError == nil)
+        let overlay = try #require(rig.coordinator.publication)
+        #expect(overlay.candidates.map(\.text) == ["浩"])
+        #expect(overlay.frameGeneration == canonical.generation)
+        #expect(overlay.l1Prefix == canonical.candidates.map(\.absoluteIndex))
+        #expect(overlay.l1Prefix.count >= Int(count) && overlay.displacedL1.isEmpty)
+        #expect(overlay.appendIndex == UInt32(canonical.candidates.count))
+        #expect(overlay.tokenIDs.count == 1 && overlay.tokenIDs[0] != 0)
+        #expect(changes == 1)
+        let delivery = try #require(rig.engine.deliveries.first)
+        #expect(delivery.kind == 5 && delivery.status == 0 && delivery.errorCode == 0)
+        #expect(delivery.identity == rig.engine.requests.first?.identity)
+        #expect(rig.engine.batches.last?.effects.contains { $0.kind == 28 } == true)
+        #expect(try rig.engine.aiSnapshot().effects.isEmpty)
+        #expect(rig.coordinator.publication == overlay) // DELIVER was copied before snapshot.
+        let token = try #require(overlay.tokenIDs.first)
+        let before = try rig.engine.host.learningStatistics()
+        let committed = try rig.coordinator.selectL2Candidate(tokenID: token, generation: canonical.generation, selectionIntent: .explicit)
+        #expect(committed.commit == "浩" && committed.preedit.isEmpty)
+        #expect(rig.coordinator.publication == nil && changes == 2)
+        #expect(throws: IOSAICoordinatorError.staleSelection) {
+            try rig.coordinator.selectL2Candidate(tokenID: token, generation: canonical.generation, selectionIntent: .explicit)
+        }
+        let after = try rig.engine.host.learningStatistics()
+        #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1)
+        #expect(after.ngrams == before.ngrams + 1 && committed.persistHint == 0)
+        #expect(try rig.engine.host.learningStatistics() == after)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0 != ".lingxi-learning.lock" }.isEmpty)
+        try rig.engine.persist()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty == false)
+        let persisted = try String(contentsOf: directory.appendingPathComponent("counts.tsv"), encoding: .utf8)
+        #expect(persisted.split(separator: "\n").filter { $0.contains("浩") }.count == 1)
+        #expect(overlay.candidates.first?.text == "浩" && canonical.candidates.first?.text == "好")
+    }
+
+    @Test("Production Local publishes/selects with no key or Full Access, independent of absent or unusable Cloud consent",
+          arguments: [false, true], ["absent", "stale", "revoked", "zero", "invalid"])
+    func localWithoutConsentPublishesAndSelects(fullAccess: Bool, consentState: String) async throws {
+        let consent: Any = consentState == "absent" ? NSNull() : [
+            "origin": consentState == "invalid" ? "invalid-origin" : "https://api.minimaxi.com",
+            "policyRevision": consentState == "zero" ? 0 : 999,
+            "fieldScope": consentState == "invalid" ? "wrong-scope" : IOSAIProviderRuntime.l2FieldScope,
+            "granted": consentState != "revoked"
+        ]
+        let rig = try CoordinatorRig(changes: ["l2Consent": consent, "cloudApiKey": NSNull()], fullAccess: fullAccess)
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeHao()
+        let canonical = rig.frame
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil || rig.coordinator.lastError != nil }
+        #expect(rig.coordinator.lastError == nil)
+        let overlay = try #require(rig.coordinator.publication)
+        let effect = try #require(rig.engine.requests.first)
+        let request = try AIL2WireCodec.decodeL2Request(effect.payload)
+        #expect(request.privacy == .local && request.stamp.privacy_revision == 19)
+        #expect(overlay.stamp == request.stamp && overlay.candidates.map(\.text) == ["浩"])
+        #expect(rig.engine.deliveries.first?.identity == effect.identity)
+        let token = try #require(overlay.tokenIDs.first)
+        let commit = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        #expect(commit.commit == "浩" && canonical.candidates.first?.text == "好")
+        #expect(throws: IOSAICoordinatorError.staleSelection) {
+            try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        }
+        #expect(rig.local.calls == 1 && rig.reader.credentialReads == 0)
+        #expect(rig.transport.preparations == 0 && rig.transport.operation.starts == 0)
+        try rig.assertL1Survives()
+    }
+
+    @Test("An AI measurement bridge error revokes native publication authority as well as the Swift view")
+    func measurementErrorRevokesTokens() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil }
+        let overlay = try #require(rig.coordinator.publication)
+        let token = try #require(overlay.tokenIDs.first)
+        #expect(throws: IOSAICoordinatorError.self) {
+            try rig.coordinator.setFirstRowCount(0, generation: overlay.frameGeneration)
+        }
+        #expect(rig.coordinator.publication == nil)
+        #expect(throws: IOSHostError.self) {
+            try rig.engine.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        }
+        try rig.assertL1Survives()
+    }
+
+    @Test("Measured first-row dedup and configured 1/2 supplement limits remain Rust-owned", arguments: [1, 2])
+    func nativeSupplementLimit(slots: Int) async throws {
+        let rig = try CoordinatorRig(changes: ["l2_replacement_slots": slots, "behavior_revision": 0])
+        defer { try? rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好","pinyin":"hao","type":"exact","confidence":0.9},{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9},{"text":"耗","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil || rig.coordinator.lastError != nil }
+        #expect(rig.coordinator.lastError == nil)
+        let overlay = try #require(rig.coordinator.publication)
+        #expect(overlay.candidates.count == slots)
+        #expect(!overlay.candidates.contains { $0.text == "好" })
+        #expect(overlay.stamp.config_revision == 1 && overlay.stamp.privacy_revision == 1)
+        #expect(rig.transport.preparations == 0)
+    }
+
+    @Test("Pending Rust wakes and intentionally late offline returns cannot survive user/lifecycle invalidation",
+          arguments: ["key", "backspace", "space", "enter", "escape", "select", "move", "page", "reset", "scheme", "context", "navigation", "deactivate"])
+    func invalidatedWork(action: String) async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        let initialWake = try #require(rig.coordinator.pendingWakes.first)
+        try rig.coordinator.advance(nowMs: initialWake.deadlineMs - 1)
+        #expect(rig.engine.requests.isEmpty)
+        try rig.wake()
+        await settle { rig.local.continuation != nil }
+        #expect(rig.local.calls == 1)
+        let calls = rig.engine.requests.count
+        try rig.invalidate(action)
+        #expect(rig.coordinator.publication == nil)
+        rig.local.release() // backend deliberately ignores Task cancellation
+        await settle { rig.local.continuation == nil }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.engine.deliveries.isEmpty)
+        #expect(rig.coordinator.publication == nil)
+        try rig.coordinator.advance(nowMs: initialWake.deadlineMs) // obsolete timer callback
+        #expect(rig.engine.requests.count == calls)
+        try rig.assertL1Survives()
+    }
+
+    @Test("LIVE coordinator provider reader rejects changed platform facts even before an owner notification",
+          arguments: ["secure", "fullAccess", "generation", "epoch", "inactive"])
+    func liveFactsRejectLateProvider(change: String) async throws {
+        let rig = try CoordinatorRig(provider: change == "fullAccess" ? "cloud" : "local")
+        defer { try? rig.close() }
+        rig.transport.operation.suspended = change == "fullAccess"
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.local.continuation != nil || rig.transport.operation.wait != nil }
+        rig.facts.current = context(active: change != "inactive", epoch: change == "epoch" ? 43 : 42,
+            session: 42, activation: 42, generation: rig.frame.generation + (change == "generation" ? 1 : 0),
+            secure: change == "secure", fullAccess: change != "fullAccess")
+        rig.local.release()
+        rig.transport.operation.release()
+        await settle { rig.coordinator.lastError != nil }
+        #expect(rig.coordinator.lastError == .provider(.staleRequest))
+        #expect(rig.engine.deliveries.isEmpty && rig.coordinator.publication == nil)
+        try rig.assertL1Survives()
+    }
+
+    @Test("Published real native tokens are revoked, cannot commit or learn, and owned bytes outlive the handle",
+          arguments: ["key", "backspace", "space", "enter", "escape", "select", "move", "page", "reset", "scheme", "context", "navigation", "deactivate"])
+    func invalidatedPublication(action: String) async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil }
+        let overlay = try #require(rig.coordinator.publication)
+        let delivery = try #require(rig.engine.deliveries.first)
+        let token = try #require(overlay.tokenIDs.first)
+        try rig.invalidate(action)
+        let afterMutation = try rig.engine.host.learningStatistics()
+        #expect(rig.coordinator.publication == nil)
+        #expect(throws: IOSAICoordinatorError.staleSelection) {
+            try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        }
+        #expect(throws: IOSHostError.self) {
+            try rig.engine.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        }
+        #expect(throws: IOSHostError.self) { try rig.engine.deliverAI(delivery, nowMs: rig.facts.now) }
+        #expect(try rig.engine.host.learningStatistics() == afterMutation)
+        try rig.assertL1Survives()
+        try rig.close()
+        #expect(overlay.candidates.first?.text == "浩" && delivery.payload.count > 8)
+        #expect(rig.engine.events.last?.kind == 10) // notify native before destroy
+    }
+
+    @Test("Missing/wrong measurements, closed privacy gates and provider failures retain canonical L1",
+          arguments: ["missing", "stale", "zero", "disabled", "masterOff", "unavailable", "malformed", "deadline", "secure", "noFull", "private", "defaultContext", "noConsent", "wrongOrigin", "wrongScope", "revokedConsent", "zeroConsent", "offline"])
+    func aiFailures(scenario: String) async throws {
+        var config: [String: Any] = [:]
+        if scenario == "disabled" { config["l2_enabled"] = false }
+        if scenario == "masterOff" { config["ai_master_enabled"] = false }
+        if scenario == "private" { config["privacy_mode"] = true }
+        if scenario == "noConsent" { config["l2Consent"] = NSNull() }
+        if ["wrongOrigin", "wrongScope", "revokedConsent", "zeroConsent"].contains(scenario) {
+            config["l2Consent"] = ["origin": scenario == "wrongOrigin" ? "https://api.openai.com" : "https://api.deepseek.com",
+                "policyRevision": scenario == "zeroConsent" ? 0 : 7,
+                "fieldScope": scenario == "wrongScope" ? "expanded" : IOSAIProviderRuntime.l2FieldScope,
+                "granted": scenario != "revokedConsent"]
+        }
+        let cloud = ["noFull", "noConsent", "wrongOrigin", "wrongScope", "revokedConsent", "zeroConsent", "offline"].contains(scenario)
+        let rig = try CoordinatorRig(provider: cloud ? "cloud" : "local", changes: config)
+        defer { try? rig.close() }
+        rig.local.suspended = scenario == "deadline"
+        if scenario == "malformed" { rig.local.response = "not JSON" }
+        if scenario == "unavailable" { rig.local.availability = .unavailable("offline-test") }
+        try rig.typeHao()
+        let canonical = rig.frame
+        if ["secure", "noFull", "defaultContext"].contains(scenario) {
+            rig.facts.current = scenario == "defaultContext" ? .init() : context(epoch: 42, session: 42,
+                activation: 42, generation: canonical.generation, secure: scenario == "secure", fullAccess: scenario != "noFull")
+            try rig.coordinator.invalidate(.context, frame: canonical)
+        }
+        if !["missing", "stale", "zero"].contains(scenario) { _ = try rig.measure() }
+        if scenario == "stale" {
+            #expect(throws: IOSAICoordinatorError.staleSelection) {
+                try rig.coordinator.setFirstRowCount(3, generation: canonical.generation - 1)
+            }
+        }
+        if scenario == "zero" {
+            #expect(throws: IOSAICoordinatorError.self) {
+                try rig.coordinator.setFirstRowCount(0, generation: canonical.generation)
+            }
+        }
+        if scenario == "offline" { rig.transport.operation.suspended = true }
+        if rig.coordinator.nextDeadlineMs != nil { try rig.wake() }
+        if scenario == "deadline" {
+            await settle { rig.local.continuation != nil }
+            let requestEffect = try #require(rig.engine.requests.first)
+            let request = try AIL2WireCodec.decodeL2Request(requestEffect.payload)
+            #expect(rig.coordinator.nextDeadlineMs.map { $0 <= request.deadline_ms } == true)
+            rig.facts.now = request.deadline_ms
+            try rig.coordinator.advance(nowMs: request.deadline_ms)
+            #expect(rig.coordinator.lastError == .provider(.deadlineExceeded))
+            #expect(rig.engine.events.last?.kind == 19)
+            rig.local.release()
+        }
+        if scenario == "offline" {
+            await settle { rig.transport.operation.wait != nil }
+            rig.transport.operation.wait?.resume(throwing: IOSAIProviderError.transportFailure)
+            rig.transport.operation.wait = nil
+        }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.coordinator.publication == nil)
+        let unchanged = try rig.engine.process(.moveSelection(delta: 0, nowMs: rig.facts.now))
+        #expect(unchanged == canonical)
+        if ["disabled", "masterOff", "secure", "noFull", "private", "defaultContext", "noConsent", "wrongOrigin", "wrongScope", "revokedConsent", "zeroConsent"].contains(scenario) {
+            #expect(rig.local.calls == 0 && rig.transport.operation.starts == 0 && rig.reader.credentialReads == 0)
+        }
+        if scenario == "unavailable" { #expect(rig.transport.preparations == 0 && rig.local.calls == 0) }
+        try rig.assertL1Survives()
+    }
+}
+#endif

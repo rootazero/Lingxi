@@ -7,9 +7,8 @@ func schemeCodes() throws {
     #expect(IOSInputScheme.quanpin.rawValue == 0)
     #expect(IOSInputScheme.xiaohe.rawValue == 1)
     #expect(try JSONDecoder().decode(IOSInputScheme.self, from: Data("1".utf8)) == .xiaohe)
-    #expect(throws: (any Error).self) {
-        try JSONDecoder().decode(IOSInputScheme.self, from: Data("2".utf8))
-    }
+    #expect(try JSONDecoder().decode(IOSInputScheme.self, from: Data("2".utf8)) == .ziranma)
+    #expect(try JSONDecoder().decode(IOSInputScheme.self, from: Data("7".utf8)) == .ziguang)
 }
 
 @Test("Input event identity includes injected time and absolute selection")

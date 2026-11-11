@@ -59,6 +59,25 @@ struct KeyboardLayerTests {
         #expect(latin.rows[0][2].action == .literal("@", raw: true))
     }
 
+    @Test func nativeDisplayTargetsEnableTheirOwnDigitSlotWithoutAnL1Index() throws {
+        let traits = layoutTraits(idiom: .pad, width: 1032, height: 403,
+            viewport: .init(width: 1032, height: 1376), safeArea: .init(bottom: 20))
+        let frame = layerFrame(count: 3)
+        let items = frame.candidates.map(IOSCandidatePresentation.init) + [
+            .init(text: "建议", target: .l2(tokenID: 88, generation: frame.generation), isAI: true)
+        ]
+        let layout = KeyboardLayout.make(traits: traits, frame: frame, candidateItems: items)
+        #expect(layout.keys.first { $0.action == .candidateSlot(3) }?.isEnabled == true)
+        #expect(layout.candidateStrip.cells.last?.candidate.absoluteIndex == nil)
+        let promoted = [IOSCandidatePresentation(text: "建议", target: .promotion(stableID: 44,
+            displayRevision: 7, generation: frame.generation), isAI: true)]
+        let projectedFrame = IOSFrame(generation: frame.generation, sessionID: frame.sessionID, preedit: frame.preedit,
+            candidates: frame.candidates, windowStart: 0, highlight: 0, commit: nil, hasMore: false,
+            truncated: false, persistHint: 0, error: nil)
+        let projection = KeyboardLayout.make(traits: traits, frame: projectedFrame, candidateItems: promoted)
+        #expect(projection.candidateStrip.cells.first?.isHighlighted == true)
+    }
+
     @Test func expandedPanelReallyWrapsAndHidesCoveredKeysWithoutLosingOrder() {
         let frame = layerFrame(count: 20)
         let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, candidatesExpanded: true)
@@ -106,7 +125,7 @@ struct KeyboardLayerTests {
         let highlighted = layout.candidateStrip.cells.first { $0.isHighlighted }!
         #expect(highlighted.candidate.absoluteIndex == 18)
         #expect(highlighted.visualFrame.width == 136)
-        #expect(layout.candidateStrip.cells.map(\.candidate) == source.candidates)
+        #expect(layout.candidateStrip.cells.map(\.candidate) == source.candidates.map(IOSCandidatePresentation.init))
         let returning = KeyboardLayout.make(traits: layoutTraits(), frame: source,
             candidateScrollOffset: 2000, revealHighlight: true)
         #expect(returning.candidateStrip.cells[0].visualFrame.width == 136)

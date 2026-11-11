@@ -1,7 +1,7 @@
 import Foundation
 import LingxiVoiceHost
 import Testing
-@testable import RustVoiceBridgeFFI
+@testable import LingxiVoiceContracts
 
 @Suite
 struct VoiceWireCodecTests {

@@ -24,6 +24,76 @@ fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
 
+fn validate_resources(paths: &[PathBuf; 4]) -> Output {
+    let [base, domain, english, emoji] = paths.each_ref().map(|path| path.to_str().unwrap());
+    lingxi(&[
+        "validate-resources",
+        "--base",
+        base,
+        "--domain",
+        domain,
+        "--english",
+        english,
+        "--emoji",
+        emoji,
+    ])
+}
+
+#[test]
+fn resource_validator_admits_native_inputs_and_rejects_semantic_corruption() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [
+        engine::testkit::write_sample_lx(dir.path()),
+        dir.path().join("domain.lx"),
+        dir.path().join("english-words.tsv"),
+        dir.path().join("emoji-annotations.tsv"),
+    ];
+    dict::Dictionary::parse_tsv("好\thao\t1\n")
+        .unwrap()
+        .save(&paths[1], 1)
+        .unwrap();
+    let english = format!(
+        "{}\napp\tApp\t9000\tmeasured\ttest\tenglish\n",
+        engine::ENGLISH_RESOURCE_HEADER
+    );
+    let emoji = format!("{}\nok\t👌\n", engine::EMOJI_RESOURCE_HEADER);
+    std::fs::write(&paths[2], &english).unwrap();
+    std::fs::write(&paths[3], &emoji).unwrap();
+    let admitted = validate_resources(&paths);
+    assert!(
+        admitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+
+    let mut corrupt = std::fs::read(&paths[0]).unwrap();
+    corrupt[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
+    let mut corrupt_domain = std::fs::read(&paths[1]).unwrap();
+    corrupt_domain[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
+    for (index, invalid) in [
+        (0, corrupt),
+        (1, corrupt_domain),
+        (2, english.replace("9000", "word").into_bytes()),
+        (3, emoji.replace("👌", "word").into_bytes()),
+        (
+            3,
+            format!("{}\n", engine::EMOJI_RESOURCE_HEADER).into_bytes(),
+        ),
+    ] {
+        let path = &paths[index];
+        let original = std::fs::read(path).unwrap();
+        std::fs::write(path, invalid).unwrap();
+        let rejected = validate_resources(&paths);
+        assert!(!rejected.status.success(), "accepted {}", path.display());
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            error.contains(path.file_name().unwrap().to_str().unwrap()),
+            "{error}"
+        );
+        std::fs::write(path, original).unwrap();
+    }
+}
+
 #[test]
 fn positive_penalty_tuning_fails_for_cli() {
     let dict = sample();

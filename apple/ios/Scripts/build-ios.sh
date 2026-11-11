@@ -18,14 +18,18 @@ Usage:
   build-ios.sh --simulator-signed [--destination UDID] [--full-dictionaries DIR]
   build-ios.sh --archive --signing-identity ID --team-id TEAM [options] -- [extra xcodebuild settings]
 
-All lanes stage the shared complete base.lx/domain.lx dictionary and build the
-Rust iOS archives before invoking the platform-only Xcode target.
+All lanes stage the shared complete base.lx/domain.lx dictionary and normally build
+Rust iOS archives. With --current-receipt RECEIPT, validate and consume the existing
+fixed-path archives owned by build-rust-ios.sh --current-receipt RECEIPT instead;
+no Cargo rebuild. The receipt is rechecked after Xcode/bundle auditing.
 
 The simulator lane is intentionally unsigned for offline CI. Use
 --simulator-signed for interactive keyboard-host testing so Xcode embeds the
 local simulated entitlements. Archive lane refuses to run without an explicit
 signing identity and team; provisioning/profile settings may be passed after
-`--` (for example PROVISIONING_PROFILE_SPECIFIER=...).
+`--` (for example PROVISIONING_PROFILE_SPECIFIER=...). With --current-receipt,
+only PROVISIONING_PROFILE_SPECIFIER and PROVISIONING_PROFILE assignments are accepted;
+link/compiler/xcconfig and duplicate overrides are rejected before building.
 USAGE
 }
 
@@ -37,11 +41,13 @@ SIGNING_IDENTITY=""
 TEAM_ID=""
 ARCHIVE_PATH="$IOS_ROOT/.build/archive/Lingxi.xcarchive"
 EXTRA_XCODEBUILD=()
+CURRENT_RECEIPT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --simulator) LANE=simulator; shift ;;
         --simulator-signed) LANE=simulator; SIGNED_SIMULATOR=1; shift ;;
         --archive) LANE=archive; shift ;;
+        --current-receipt) [[ $# -ge 2 && -n $2 ]] || fail "--current-receipt requires a path"; CURRENT_RECEIPT=$2; shift 2 ;;
         --destination) [[ $# -ge 2 ]] || fail "--destination requires a simulator UDID"; DESTINATION=$2; shift 2 ;;
         --full-dictionaries) [[ $# -ge 2 ]] || fail "--full-dictionaries requires a directory"; DICTIONARIES=$2; shift 2 ;;
         --signing-identity) [[ $# -ge 2 ]] || fail "--signing-identity requires an identity"; SIGNING_IDENTITY=$2; shift 2 ;;
@@ -64,8 +70,33 @@ if [[ "$LANE" == archive && ( -z "$SIGNING_IDENTITY" || -z "$TEAM_ID" ) ]]; then
     fail "archive lane requires --signing-identity and --team-id; unsigned archive is not supported"
 fi
 
+# Current receipts bind the native link input; only provisioning may vary.
+if [[ -n "$CURRENT_RECEIPT" ]]; then
+    SEEN_SIGNING_KEYS=" "
+    for setting in "${EXTRA_XCODEBUILD[@]}"; do
+        key=${setting%%=*}
+        [[ "$setting" == *=?* && "$setting" != *$'\n'* && "$setting" != *$'\r'* ]] \
+            || fail "current-receipt archive accepts only signing profile assignments"
+        case "$key" in
+            PROVISIONING_PROFILE_SPECIFIER|PROVISIONING_PROFILE) ;;
+            *) fail "current-receipt archive rejects non-signing override: $key" ;;
+        esac
+        [[ "$SEEN_SIGNING_KEYS" != *" $key "* ]] || fail "duplicate signing profile assignment: $key"
+        SEEN_SIGNING_KEYS+="$key "
+    done
+fi
+
+check_current_receipt() {
+    python3 -I "$SCRIPT_DIR/check-ios-inputs.py" prerequisites --current-receipt "$CURRENT_RECEIPT"
+}
+if [[ -n "$CURRENT_RECEIPT" ]]; then
+    check_current_receipt
+else
+    "$SCRIPT_DIR/cargo-guarded.sh" cargo build --release --locked --offline \
+        --manifest-path "$REPO_ROOT/Cargo.toml" --target-dir "$REPO_ROOT/core/target" -p cli
+fi
 "$SCRIPT_DIR/prepare-ios-resources.sh" --full-dictionaries "$DICTIONARIES"
-"$SCRIPT_DIR/build-rust-ios.sh"
+if [[ -z "$CURRENT_RECEIPT" ]]; then "$SCRIPT_DIR/build-rust-ios.sh"; fi
 
 if [[ "$LANE" == simulator ]]; then
     DERIVED="$IOS_ROOT/.build/ios-simulator-derived"
@@ -79,6 +110,7 @@ if [[ "$LANE" == simulator ]]; then
         -onlyUsePackageVersionsFromResolvedFile build "${XCODE_SETTINGS[@]}"
     python3 -I "$SCRIPT_DIR/check-ios-inputs.py" bundle \
         "$DERIVED/Build/Products/Release-iphonesimulator/Lingxi.app"
+    if [[ -n "$CURRENT_RECEIPT" ]]; then check_current_receipt; fi
     if [[ "$SIGNED_SIMULATOR" -eq 1 ]]; then
         printf 'iOS signed simulator build PASS: %s\n' "$DESTINATION"
     else
@@ -87,6 +119,9 @@ if [[ "$LANE" == simulator ]]; then
     exit 0
 fi
 
+if [[ -n "$CURRENT_RECEIPT" ]]; then
+    EXTRA_XCODEBUILD+=("LINGXI_IOS_FFI_ARCHIVE=$REPO_ROOT/core/target/aarch64-apple-ios/release/libffi.a")
+fi
 mkdir -p "$(dirname "$ARCHIVE_PATH")"
 xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$ARCHIVE_PATH" \
@@ -95,4 +130,5 @@ xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release 
     DEVELOPMENT_TEAM="$TEAM_ID" "${EXTRA_XCODEBUILD[@]}"
 python3 -I "$SCRIPT_DIR/check-ios-inputs.py" signed \
     "$ARCHIVE_PATH/Products/Applications/Lingxi.app"
+if [[ -n "$CURRENT_RECEIPT" ]]; then check_current_receipt; fi
 printf 'iOS signed archive build PASS: %s\n' "$ARCHIVE_PATH"

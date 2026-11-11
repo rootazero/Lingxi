@@ -25,7 +25,7 @@ class IOSGateTests(unittest.TestCase):
         for name in ["check-ios-inputs.py", "compare-ios-visuals.py"]:
             (self.ios / "Scripts" / name).write_text(
                 'import os,sys\nfrom pathlib import Path\n'
-                'with open(os.environ["TEST_EVENTS"], "a") as f: f.write(sys.argv[1]+"\\n")\n'
+                'with open(os.environ["TEST_EVENTS"], "a") as f: f.write(" ".join(sys.argv[1:])+"\\n")\n'
                 'sys.exit(int(os.environ.get("TEST_INPUT_EXIT", "0")))\n')
         for name in ["swift", "xcodebuild"]:
             path = self.tools / name
@@ -76,17 +76,36 @@ class IOSGateTests(unittest.TestCase):
         self.assertNotIn("compare", self.calls())
         self.assertIn("simulator FAIL exit=65", result.stdout)
 
+    def test_current_receipt_route_checks_before_and_after_full_suite(self) -> None:
+        receipt = self.root / "current receipt.json"
+        result = self.run_gate("--simulator", "--current-receipt", str(receipt),
+                               "--destination", "existing-simulator")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(calls[0], "prerequisites --current-receipt " + str(receipt))
+        self.assertEqual(calls.count(calls[0]), 2)
+        command = next(c for c in calls if c.startswith("xcodebuild "))
+        self.assertIn("existing-simulator", command)
+        self.assertNotIn("-only-testing", command)
+        self.assertIn("-enableCodeCoverage YES", command)
+        self.assertTrue(any(c.startswith("bundle ") for c in calls))
+
+    def test_current_receipt_failure_does_not_launch_builds(self) -> None:
+        result = self.run_gate("--simulator", "--current-receipt", "missing.json", TEST_INPUT_EXIT="29")
+        self.assertEqual(result.returncode, 29, result.stderr)
+        self.assertEqual(self.calls(), ["prerequisites --current-receipt missing.json"])
+
     def test_selected_simulator_checks_are_concrete_unsigned_and_offline(self) -> None:
         result = self.run_gate("--simulator")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(calls[0], "prerequisites")
-        command = next(c for c in calls if c.startswith("xcodebuild "))
+        self.assertEqual(self.calls()[0], "prerequisites")
+        command = next(c for c in self.calls() if c.startswith("xcodebuild "))
         for value in ["C43F405F-6C9F-4CFA-BEC9-5E479DC987CD", "CODE_SIGNING_ALLOWED=NO",
                       "KeyboardFlowIntegrationTests", "KeyboardVisualEvidenceTests", "-disableAutomaticPackageResolution"]:
             self.assertIn(value, command)
         self.assertIn("--enable-code-coverage", next(c for c in calls if c.startswith("swift ")))
-        self.assertEqual(calls[-3:], ["results", "bundle", "compare"])
+        self.assertEqual([call.split()[0] for call in calls[-3:]], ["results", "bundle", "compare"])
         self.assertIn("selected automated checks PASS", result.stdout)
         self.assertIn("NOT RUN", result.stdout)
         self.assertNotIn("READY_FOR_SHIP", result.stdout)

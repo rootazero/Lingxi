@@ -31,6 +31,20 @@
 # iOS SwiftPM/Xcode outputs and generated live-ABI fixtures
 /apple/ios/.build/
 
+# Optional payloads and legal text copied by iOS resource staging
+/apple/ios/LingxiKeyboard/Dictionaries/english-words.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/emoji-annotations.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/levels-en.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/NOTICE-emoji.txt
+/apple/ios/LingxiKeyboard/Dictionaries/NOTICE-levels-en.txt
+/apple/ios/LingxiKeyboard/Dictionaries/LICENSE-esdb.txt
+/apple/ios/LingxiKeyboard/Dictionaries/LICENSE-cspell-software-terms.txt
+/apple/ios/LingxiKeyboard/Dictionaries/LICENSE-typos.txt
+
+# Shared Apple SwiftPM outputs
+/apple/shared/.build/
+/apple/shared/.swiftpm/
+
 # Xcode 用户状态（SwiftPM 自动生成的 Xcode workspace）
 /apple/macos/.swiftpm/
 /apple/ios/.swiftpm/xcode/

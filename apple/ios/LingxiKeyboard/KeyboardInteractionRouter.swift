@@ -6,10 +6,23 @@ import UIKit
 enum KeyboardActivation: Equatable {
     case key(KeyboardKeyAction)
     case candidate(KeyboardCandidateToken)
+    case aiCandidate(IOSCandidateTarget, epoch: UInt64)
     case toggle
 
-    static func bind(_ action: KeyboardKeyAction, tokens: [KeyboardCandidateToken]) -> Self? {
+    static func bind(_ item: IOSCandidatePresentation, tokens: [KeyboardCandidateToken], epoch: UInt64) -> Self? {
+        if case .l1(let identity) = item.target {
+            return tokens.first(where: { $0.identity == identity }).map(Self.candidate)
+        }
+        return .aiCandidate(item.target, epoch: epoch)
+    }
+
+    static func bind(_ action: KeyboardKeyAction, tokens: [KeyboardCandidateToken],
+                     items: [IOSCandidatePresentation]? = nil, epoch: UInt64 = 0) -> Self? {
         if case .candidateSlot(let slot) = action {
+            if let items {
+                guard items.indices.contains(slot) else { return nil }
+                return bind(items[slot], tokens: tokens, epoch: epoch)
+            }
             guard tokens.indices.contains(slot) else { return nil }
             return .candidate(tokens[slot])
         }
@@ -74,6 +87,8 @@ final class KeyboardInteractionRouter {
         return activate(resolved)
     }
 
+    func rejectStaleCandidate() { lastError = .staleCandidate; onChange() }
+
     var diagnostic: String? { Self.diagnostic(for: lastError) }
 
     static func diagnostic(for error: KeyboardSessionError?) -> String? {
@@ -97,6 +112,10 @@ final class KeyboardInteractionRouter {
             case .candidate(let token):
                 lastShiftTap = nil
                 try session.select(candidate: token, nowMs: nowMs())
+                consumeUppercase()
+            case .aiCandidate(let target, let epoch):
+                lastShiftTap = nil
+                try session.selectAI(target: target, epoch: epoch, nowMs: nowMs())
                 consumeUppercase()
             case .toggle:
                 guard session.isActive else { throw KeyboardSessionError.inactive }

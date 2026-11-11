@@ -33,14 +33,67 @@ func hostConfigurationBoundary() throws {
     #expect(throws: IOSHostError.self) {
         try IOSRustHostConfiguration(dictionaryPath: dictionary.path, domainPath: root.appendingPathComponent("missing.lx").path)
     }
-    for size: UInt32 in [0, 65] {
-        #expect(throws: IOSHostError.self) {
-            try IOSRustHostConfiguration(dictionaryPath: dictionary.path, pageSize: size)
-        }
-    }
+    #expect(try IOSRustHostConfiguration(dictionaryPath: dictionary.path, pageSize: 0).pageSize == 5)
+    #expect(try IOSRustHostConfiguration(dictionaryPath: dictionary.path, pageSize: 65).pageSize == 8)
     #expect(throws: IOSHostError.self) {
         try IOSRustHostConfiguration(dictionaryPath: dictionary.path, learningDirectoryPath: "relative")
     }
+}
+
+@Test("Every frozen scheme code reaches the typed host boundary", arguments: IOSInputScheme.allCases)
+func hostConfigurationPreservesScheme(_ scheme: IOSInputScheme) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let dictionary = root.appendingPathComponent("sample.lx")
+    try Data([0]).write(to: dictionary)
+    let configuration = try IOSRustHostConfiguration(dictionaryPath: dictionary.path, scheme: scheme)
+    #expect(configuration.scheme == scheme && configuration.scheme.rawValue == scheme.rawValue)
+}
+
+@Test("Host configuration carries every L1 setting and normalizes the iOS page range")
+func hostConfigurationCarriesL1Settings() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let dictionary = root.appendingPathComponent("sample.lx")
+    try Data([0]).write(to: dictionary)
+
+    let configuration = try IOSRustHostConfiguration(
+        dictionaryPath: dictionary.path, scheme: .ziguang, pageSize: 0,
+        jianpinEnabled: false, fuzzyMask: IOSFuzzyRule.zZH.maskBit,
+        learningEnabled: false, englishCandidatesEnabled: true, emojiCandidatesEnabled: true,
+        chinesePunctuationMode: .halfwidth, englishPunctuationMode: .fullwidth,
+        smartPunctuationEnabled: false
+    )
+    #expect(configuration.scheme == .ziguang)
+    #expect(configuration.pageSize == 5)
+    #expect(!configuration.jianpinEnabled)
+    #expect(configuration.fuzzyMask == IOSFuzzyRule.zZH.maskBit)
+    #expect(!configuration.learningEnabled)
+    #expect(!configuration.englishCandidatesEnabled)
+    #expect(!configuration.emojiCandidatesEnabled)
+    #expect(configuration.chinesePunctuationMode == .halfwidth)
+    #expect(configuration.englishPunctuationMode == .fullwidth)
+    #expect(!configuration.smartPunctuationEnabled)
+    #expect(throws: IOSHostError.self) {
+        try IOSRustHostConfiguration(dictionaryPath: dictionary.path, fuzzyMask: 1 << 11)
+    }
+}
+
+@Test("Privacy and paused learning each disable the configuration's native learning permission",
+      arguments: [(false, false, true), (false, true, false), (true, false, false), (true, true, false)])
+func hostConfigurationLearningGates(privacyMode: Bool, learningPaused: Bool, expectedEnabled: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let dictionary = root.appendingPathComponent("sample.lx")
+    try Data([0]).write(to: dictionary)
+    let configuration = IOSConfiguration().withPrivacyMode(privacyMode).withLearningPaused(learningPaused)
+
+    let host = try IOSRustHostConfiguration(dictionaryPath: dictionary.path, configuration: configuration)
+
+    #expect(host.learningEnabled == expectedEnabled)
 }
 
 @Test("Stale and failed statuses cannot authorize consuming a previous ABI frame")
@@ -64,6 +117,30 @@ struct RustFFISmokeTests {
         return try #require(Bundle(for: FixtureBundleToken.self).url(
             forResource: "sample", withExtension: "lx", subdirectory: "ffi-fixtures"
         ), "Run Scripts/prepare-ios-ffi-tests.sh before the live FFI suite")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor
+    func levelsOnlyLocatorIsNotAnEnglishDictionary(_ hasLearning: Bool) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let levels = directory.appendingPathComponent("levels-en.tsv")
+        try Data("A1\tapp\nB2\talgorithm\n".utf8).write(to: levels)
+        let configuration = try IOSRustHostConfiguration(
+            dictionaryPath: dictionaryURL().path, learningDirectoryPath: hasLearning ? directory.path : nil,
+            englishPath: levels.path)
+        #expect(!configuration.englishCandidatesEnabled)
+        let engine = try RustFFIEngine(configuration: configuration)
+        defer { engine.destroy() }
+        let statistics = try engine.statistics()
+        #expect(statistics.levelsAvailable == hasLearning)
+        #expect(statistics.vocabulary.levels.map(\.level) == (hasLearning ? ["A1", "A2", "B1", "B2", "C1", "C2"] : []))
+        _ = try engine.process(.char(104, nowMs: 1))
+        _ = try engine.process(.char(97, nowMs: 2))
+        let frame = try engine.process(.char(111, nowMs: 3))
+        #expect(frame.candidates.contains { $0.text == "好" })
     }
 
     @Test("Real Rust create/process/scheme/maintain/persist/destroy preserves owned frames")
@@ -146,6 +223,123 @@ struct RustFFISmokeTests {
         }
         _ = try engine.process(.reset(nowMs: 4))
         #expect(try feed().candidates.first?.text == "号")
+    }
+
+    @Test("Real L1 commits persist learning and statistics only when neither private nor paused",
+          arguments: [(false, false, true, UInt64(2)), (false, true, false, UInt64(0)),
+                      (true, false, false, UInt64(0)), (true, true, false, UInt64(0))])
+    @MainActor
+    func privacyAndPausedLearningPersistence(privacyMode: Bool, learningPaused: Bool,
+                                            expectedEnabled: Bool, expectedCommits: UInt64) throws {
+        let learning = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: learning, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: learning) }
+        let settings = IOSConfiguration().withPrivacyMode(privacyMode).withLearningPaused(learningPaused)
+        let configuration = try IOSRustHostConfiguration(
+            dictionaryPath: dictionaryURL().path, learningDirectoryPath: learning.path,
+            configuration: settings, statisticsDay: 20270128
+        )
+        func expectRecords(_ engine: RustFFIEngine) throws {
+            let statistics = try engine.statistics()
+            #expect(statistics.usage.total.commits == expectedCommits)
+            #expect(statistics.usage.total.hanzi == expectedCommits)
+            #expect(statistics.usage.today.commits == expectedCommits)
+            let learned = try engine.learningStatistics()
+            #expect(learned.learningEnabled == expectedEnabled)
+            #expect((learned.counts > 0) == expectedEnabled)
+            #expect((learned.tick > 0) == expectedEnabled)
+            if !expectedEnabled {
+                #expect(learned.userWords == 0)
+                #expect(learned.ngrams == 0)
+                #expect(statistics.vocabulary.seen == 0)
+                #expect(statistics.vocabulary.committed == 0)
+            }
+        }
+        let engine = try RustFFIEngine(configuration: configuration)
+        defer { engine.destroy() }
+        #expect(try engine.statistics().usage.total.commits == 0)
+        #expect(try engine.learningStatistics().counts == 0)
+        for _ in 0..<2 {
+            var frame: IOSFrame?
+            for byte in "hao".utf8 { frame = try engine.process(.char(byte, nowMs: 1)) }
+            let composed = try #require(frame)
+            #expect(composed.markedText == "hao")
+            let choice = try #require(composed.candidates.first { $0.text == "号" })
+            let committed = try engine.process(.select(index: choice.identity.absoluteIndex, nowMs: 2),
+                                               selectionIntent: .explicit)
+            #expect(committed.commit == "号")
+        }
+        try expectRecords(engine)
+        try engine.persist()
+        engine.destroy()
+
+        let preferencesURL = learning.appendingPathComponent("selection-preferences-v1.tsv")
+        let preferences = FileManager.default.fileExists(atPath: preferencesURL.path)
+            ? try String(contentsOf: preferencesURL, encoding: .utf8) : ""
+        #expect(preferences.contains("号") == expectedEnabled)
+        let reopened = try RustFFIEngine(configuration: configuration)
+        defer { reopened.destroy() }
+        try expectRecords(reopened)
+    }
+
+    @Test("A live host attributes commits to the current injected day across midnight")
+    @MainActor
+    func sameHostStatisticsDayRollover() throws {
+        let learning = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: learning, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: learning) }
+        var day: UInt32 = 20270128
+        let configuration = try IOSRustHostConfiguration(
+            dictionaryPath: dictionaryURL().path, learningDirectoryPath: learning.path, statisticsDay: day)
+        let engine = try RustFFIEngine(configuration: configuration, statisticsDayProvider: { day })
+        defer { engine.destroy() }
+        func commit() throws {
+            for byte in "hao".utf8 { _ = try engine.process(.char(byte, nowMs: 1)) }
+            #expect(try engine.process(.space(nowMs: 2)).commit?.isEmpty == false)
+        }
+        try commit()
+        #expect(try engine.statistics().usage.today.commits == 1)
+        day = 20270129
+        #expect(try engine.statistics().usage.today.commits == 0)
+        try commit()
+        let snapshot = try engine.statistics()
+        #expect(snapshot.usage.today.commits == 1)
+        #expect(snapshot.usage.total.commits == 2)
+        #expect(snapshot.usage.activeDays == 2)
+        #expect(snapshot.usage.recent7Days.commits == 2)
+        #expect(try engine.statistics().usage == snapshot.usage)
+        try engine.persist()
+    }
+
+    @Test("Real host supplies statistics day, snapshots resources, and reports clear failures")
+    @MainActor
+    func statisticsLearningAndClearLifecycle() throws {
+        let learning = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: learning, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: learning) }
+        let configuration = try IOSRustHostConfiguration(
+            dictionaryPath: dictionaryURL().path, learningDirectoryPath: learning.path,
+            statisticsDay: 20270128
+        )
+        let engine = try RustFFIEngine(configuration: configuration)
+        defer { engine.destroy() }
+
+        try engine.setStatisticsDay(20270128)
+        let statistics = try engine.statistics()
+        #expect(statistics.usage.today.commits == 0)
+        let learningStatistics = try engine.learningStatistics()
+        #expect(learningStatistics.learningEnabled)
+        let dictionary = try engine.dictionaryInfo()
+        let expectedDictionaryPath = try dictionaryURL().path
+        #expect(dictionary.path == expectedDictionaryPath)
+        #expect(dictionary.hasLearner)
+
+        _ = try engine.process(.char(104, nowMs: 1))
+        #expect(throws: IOSHostError.self) { try engine.clearLearningStatistics() }
+        _ = try engine.process(.reset(nowMs: 2))
+        _ = try engine.clearLearningStatistics()
+        try engine.persist()
+        #expect(try engine.learningStatistics().userWords == learningStatistics.userWords)
     }
 
     @Test("Real L1 remains usable without a learner and bad dictionary bytes fail as typed FFI error")

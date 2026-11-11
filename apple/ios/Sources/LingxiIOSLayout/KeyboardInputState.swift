@@ -1,4 +1,6 @@
 /// Platform presentation only. No language engine, clock, document or ASCII classifier lives here.
+import LingxiIOSShared
+
 public struct KeyboardInputState: Equatable, Sendable {
     public enum Language: Equatable, Sendable { case chinese, latin }
     public enum Layer: Equatable, Sendable { case alphabet, numbers, symbols }
@@ -45,11 +47,13 @@ public struct KeyboardInputState: Equatable, Sendable {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
         }
         if alphanumeric { return .literal(glyph, raw: true) }
-        let structural = !forcedShift && width != .full && policy.rawKeys.contains(glyph)
+        let structural = !forcedShift && width != .full && policy.smartPunctuationEnabled &&
+            policy.rawKeys.contains(glyph)
+        let mode = language == .chinese ? policy.chinesePunctuationMode : policy.englishPunctuationMode
         let full = forcedShift ? language == .chinese :
-            width == .full || (width == .auto && language == .chinese && !structural)
-        return .literal(full ? Self.fullwidth[glyph] ?? glyph : glyph,
-                        raw: structural || language == .latin)
+            width == .full || (width == .auto && mode == .fullwidth && !structural)
+        let raw = structural || (language == .latin && !full)
+        return .literal(full ? Self.fullwidth[glyph] ?? glyph : glyph, raw: raw)
     }
 
     /// Exact project glyph tables, iOS spec §7.6; not a hardware-layout or Apple-constant claim.
@@ -70,9 +74,25 @@ public struct KeyboardInputState: Equatable, Sendable {
 public struct KeyboardLiteralPolicySnapshot: Equatable, Sendable {
     public let rawKeys: Set<String>
     public let asciiActive: Bool
+    public let chinesePunctuationMode: IOSPunctuationMode
+    public let englishPunctuationMode: IOSPunctuationMode
+    public let smartPunctuationEnabled: Bool
 
-    public init(rawKeys: Set<String> = [], asciiActive: Bool = false) {
+    public init(rawKeys: Set<String> = [], asciiActive: Bool = false,
+                chinesePunctuationMode: IOSPunctuationMode = .fullwidth,
+                englishPunctuationMode: IOSPunctuationMode = .halfwidth,
+                smartPunctuationEnabled: Bool = true) {
         self.rawKeys = rawKeys
         self.asciiActive = asciiActive
+        self.chinesePunctuationMode = chinesePunctuationMode
+        self.englishPunctuationMode = englishPunctuationMode
+        self.smartPunctuationEnabled = smartPunctuationEnabled
+    }
+
+    public func withConfiguration(_ configuration: IOSConfiguration) -> Self {
+        Self(rawKeys: rawKeys, asciiActive: asciiActive,
+            chinesePunctuationMode: configuration.chinesePunctuationMode,
+            englishPunctuationMode: configuration.englishPunctuationMode,
+            smartPunctuationEnabled: configuration.smartPunctuationEnabled)
     }
 }

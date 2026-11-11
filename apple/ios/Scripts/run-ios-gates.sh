@@ -13,11 +13,33 @@ usage() {
         'both use repository-local cargo-guarded.sh, dual shared locks, and actual >=4GiB vm_stat.' \
         'Stage shared resources with prepare-ios-resources.sh; update reviewed provenance if inputs change.' \
         'For a full simulator/archive build use build-ios.sh; archive signing requires explicit identity/team.' \
-        'No runtime download, device deployment, policy edits, or native-host archive fallback.'
+        'No runtime download, device deployment, policy edits, or native-host archive fallback.' \
+        'Current lane: --simulator --current-receipt RECEIPT --destination EXISTING_UDID' \
+        '  verifies the build-owned receipt before/after; runs full LingxiIOS scheme with coverage.' \
+        'Create RECEIPT with build-rust-ios.sh --current-receipt NEW_WORKTREE_RECEIPT first.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-if [[ $# != 1 || ( $1 != --tooling && $1 != --simulator ) ]]; then usage >&2; exit 2; fi
-selection=$1
+selection=${1:-}
+[[ $selection == --tooling || $selection == --simulator ]] || { usage >&2; exit 2; }
+shift
+CURRENT_RECEIPT=""
+DESTINATION=C43F405F-6C9F-4CFA-BEC9-5E479DC987CD
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --current-receipt) [[ $# -ge 2 && -n $2 ]] || exit 2; CURRENT_RECEIPT=$2; shift 2 ;;
+        --destination) [[ $# -ge 2 && -n $2 ]] || exit 2; DESTINATION=$2; shift 2 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+[[ $selection == --simulator || -z $CURRENT_RECEIPT ]] || exit 2
+PREREQUISITES=(prerequisites)
+SELECTORS=(-only-testing:LingxiKeyboardTests/KeyboardFlowIntegrationTests
+    -only-testing:LingxiKeyboardTests/KeyboardVisualEvidenceTests
+    -only-testing:LingxiIOSFFITests -only-testing:LingxiIOSBuildTests)
+if [[ -n $CURRENT_RECEIPT ]]; then
+    PREREQUISITES+=(--current-receipt "$CURRENT_RECEIPT")
+    SELECTORS=()
+fi
 mkdir -p "$IOS_ROOT/.build/final-fix"
 RUN=$(mktemp -d "$IOS_ROOT/.build/ios-gates-XXXXXX") || exit 1
 first_failure=0
@@ -41,7 +63,7 @@ pending() {
 }
 # Read-only prerequisite checks precede all real test/build launches.
 if [[ $selection == --simulator ]]; then
-    if ! run_check prerequisites python3 -I "$SCRIPT_DIR/check-ios-inputs.py" prerequisites; then
+    if ! run_check prerequisites python3 -I "$SCRIPT_DIR/check-ios-inputs.py" "${PREREQUISITES[@]}"; then
         pending; exit "$first_failure"
     fi
 fi
@@ -53,12 +75,10 @@ if [[ $selection == --simulator ]]; then
         pending; exit "$first_failure"
     fi
     if run_check simulator xcodebuild -project "$IOS_ROOT/LingxiIOS.xcodeproj" -scheme LingxiIOS \
-        -destination 'platform=iOS Simulator,id=C43F405F-6C9F-4CFA-BEC9-5E479DC987CD' \
+        -destination "platform=iOS Simulator,id=$DESTINATION" \
         -derivedDataPath "$RUN/derived" -resultBundlePath "$RUN/simulator.xcresult" \
         -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
-        -enableCodeCoverage YES -only-testing:LingxiKeyboardTests/KeyboardFlowIntegrationTests \
-        -only-testing:LingxiKeyboardTests/KeyboardVisualEvidenceTests \
-        -only-testing:LingxiIOSFFITests -only-testing:LingxiIOSBuildTests test CODE_SIGNING_ALLOWED=NO; then
+        -enableCodeCoverage YES "${SELECTORS[@]}" test CODE_SIGNING_ALLOWED=NO; then
         if run_check results python3 -I "$SCRIPT_DIR/check-ios-inputs.py" results "$RUN/simulator.xcresult"; then
             run_check bundle python3 -I "$SCRIPT_DIR/check-ios-inputs.py" bundle \
                 "$RUN/derived/Build/Products/Debug-iphonesimulator/Lingxi.app" || true
@@ -69,6 +89,9 @@ if [[ $selection == --simulator ]]; then
     else
         printf '%s\n' 'bundle/visual NOT RUN: selected simulator test failed (no stale capture success).'
     fi
+fi
+if [[ -n "$CURRENT_RECEIPT" ]]; then
+    run_check receipt-after python3 -I "$SCRIPT_DIR/check-ios-inputs.py" "${PREREQUISITES[@]}" || true
 fi
 pending
 if [[ $first_failure == 0 ]]; then printf '%s\n' 'selected automated checks PASS (not product acceptance)'; fi

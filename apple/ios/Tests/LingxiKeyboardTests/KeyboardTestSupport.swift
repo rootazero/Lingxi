@@ -10,6 +10,18 @@ final class UIKitProxyHost: NSObject, UITextDocumentProxy {
     let textView = UITextView()
     var documentIdentifier = UUID()
     var documentInputMode: UITextInputMode? { nil }
+    var keyboardType: UIKeyboardType {
+        get { textView.keyboardType }
+        set { textView.keyboardType = newValue }
+    }
+    var isSecureTextEntry: Bool {
+        get { textView.isSecureTextEntry }
+        set { textView.isSecureTextEntry = newValue }
+    }
+    var textContentType: UITextContentType! {
+        get { textView.textContentType }
+        set { textView.textContentType = newValue }
+    }
     var returnKeyType: UIReturnKeyType = .default
     var enablesReturnKeyAutomatically = false
     var hideContext = false

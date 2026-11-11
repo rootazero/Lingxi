@@ -125,7 +125,7 @@ extension AIL2WireCodec {
         }
         try result.finish()
         let ids = try r.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 8) { try $0.u64() }
-        let prefix = try r.list(cap: 512, minimum: 4) { try $0.u32() }
+        let prefix = try r.list(cap: AIL2WireLimit.overlayL1PrefixMaxItems, minimum: 4) { try $0.u32() }
         let displaced = try r.list(cap: 2, minimum: 4) { try $0.u32() }
         let append = try r.u32()
         let frame = try r.u64()
@@ -156,7 +156,7 @@ extension AIL2WireCodec {
         try r.finish()
         guard ids.count == candidates.count, !ids.contains(0), Set(ids).count == ids.count,
               associations.count == texts.count, displaced.isEmpty,
-              prefix.count == min(Int(append), AIWireLimit.candidates),
+              prefix.count == min(Int(append), AIL2WireLimit.overlayL1PrefixMaxItems),
               prefix.enumerated().allSatisfy({ $0.element == UInt32($0.offset) }) else {
             throw AIL2WireError.field
         }

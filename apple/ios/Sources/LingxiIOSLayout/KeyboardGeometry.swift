@@ -174,7 +174,8 @@ enum KeyboardGeometry {
     }
 
     static func decorate(_ key: KeyboardKeyLayout, state: KeyboardInputState,
-                         frame: IOSFrame, textEnabled: Bool, mode: KeyboardLayoutMode) -> KeyboardKeyLayout {
+                         frame: IOSFrame, textEnabled: Bool, mode: KeyboardLayoutMode,
+                         candidateCount: Int? = nil) -> KeyboardKeyLayout {
         let label: String
         let available: Bool
         switch key.action {
@@ -183,7 +184,7 @@ enum KeyboardGeometry {
         case .shift:
             label = state.letterCase == .caps ? "大写锁定" : (state.letterCase == .upper || state.shiftHeld ? "单次大写" : "大写")
             available = true
-        case .candidateSlot(let slot): label = key.label; available = slot < frame.candidates.count
+        case .candidateSlot(let slot): label = key.label; available = slot < (candidateCount ?? frame.candidates.count)
         case .tab:
             label = frame.preedit.isEmpty ? "制表" : (state.shiftHeld ? "上一个候选" : "下一个候选")
             available = frame.preedit.isEmpty || !frame.candidates.isEmpty

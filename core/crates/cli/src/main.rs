@@ -48,6 +48,17 @@ enum Command {
     SynthLearning(commands::synth::Options),
     /// 用真实引擎测学习层满容量建词和长期无维护运行
     BenchLearning(commands::bench_learning::Options),
+    /// 使用引擎加载器验证打包词库，不启动输入会话
+    ValidateResources {
+        #[arg(long)]
+        base: PathBuf,
+        #[arg(long)]
+        domain: PathBuf,
+        #[arg(long)]
+        english: PathBuf,
+        #[arg(long)]
+        emoji: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -73,6 +84,12 @@ fn main() -> ExitCode {
         Command::Eval(options) => commands::eval::run(&options),
         Command::SynthLearning(options) => commands::synth::run(&options),
         Command::BenchLearning(options) => commands::bench_learning::run(&options),
+        Command::ValidateResources {
+            base,
+            domain,
+            english,
+            emoji,
+        } => commands::base::validate_resources(&base, &domain, &english, &emoji),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

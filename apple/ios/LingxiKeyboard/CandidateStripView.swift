@@ -47,6 +47,18 @@ enum CandidateStripView {
         })
     }
 
+    static let markerWidth = 16.0
+
+    static func measuredWidths(items: [IOSCandidatePresentation], traits: UITraitCollection) -> [Double] {
+        let font = KeyboardKeyView.font(for: traits, candidates: true)
+        return items.map { Double(($0.text as NSString).size(withAttributes: [.font: font]).width) + ($0.isAI ? markerWidth : 0) }
+    }
+
+    /// Hide only presentation pinyin; the session retains the original frame for marked and commit text.
+    static func presentationFrame(_ frame: LingxiIOSShared.IOSFrame, showsPinyin: Bool) -> LingxiIOSShared.IOSFrame {
+        showsPinyin ? frame : frame.withDisplayPinyin("")
+    }
+
     static func draw(_ strip: CandidateStripLayout, traits: UITraitCollection, statusMessage: String? = nil,
                      panelEchoText: String = "") {
         guard let context = UIGraphicsGetCurrentContext(), strip.frame.width > 0 else { return }
@@ -57,7 +69,13 @@ enum CandidateStripView {
                 UIColor.tertiarySystemFill.setFill()
                 UIBezierPath(roundedRect: cell.visualFrame.cgRect.insetBy(dx: 2, dy: 3), cornerRadius: 5).fill()
             }
-            KeyboardKeyView.drawText(cell.candidate.text, in: cell.textFrame.cgRect,
+            var textFrame = cell.textFrame.cgRect
+            if cell.candidate.isAI {
+                textFrame.size.width -= markerWidth
+                KeyboardKeyView.drawSymbol("sparkle", in: CGRect(x: textFrame.maxX - 4, y: textFrame.midY - 6,
+                    width: 12, height: 12), pointSize: 10, color: .secondaryLabel)
+            }
+            KeyboardKeyView.drawText(cell.candidate.text, in: textFrame,
                 font: KeyboardKeyView.font(for: traits, candidates: true), color: .label)
         }
         context.restoreGState()

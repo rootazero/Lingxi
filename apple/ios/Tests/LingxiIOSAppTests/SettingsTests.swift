@@ -1,11 +1,198 @@
 import Foundation
+import LingxiIOSAI
+import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 import UIKit
 @testable import Lingxi
 
 @MainActor
+private final class SettingsStatisticsHost: IOSRustStatisticsHost {
+    var clearError: IOSHostError?
+    var persistError: IOSHostError?
+    var readError: IOSHostError?
+    var dictionaryInfoCalls = 0
+    var setDayCalls = 0
+    var statisticsCalls = 0
+    var learningCalls = 0
+    var clearCalls = 0
+    var persistCalls = 0
+    var destroyCalls = 0
+
+    func setStatisticsDay(_ day: UInt32) throws(IOSHostError) { setDayCalls += 1 }
+    func statistics() throws(IOSHostError) -> IOSStatisticsSnapshot {
+        statisticsCalls += 1
+        if let readError { throw readError }
+        let counts = IOSUsageCounts(hanzi: 3, chineseWords: 2, englishWords: 1, commits: 4)
+        let usage = IOSUsageSummary(today: counts, recent7Days: counts, total: counts, activeDays: 1, firstDay: 20260101)
+        let vocabulary = IOSVocabularySummary(seen: 5, familiar: 4, committed: 3, used: 2, newThisWeek: 1,
+            levels: [IOSVocabularyLevel(level: "A1", total: 5, seen: 5, familiar: 4, committed: 3)])
+        return IOSStatisticsSnapshot(available: true, levelsAvailable: true, usage: usage, vocabulary: vocabulary)
+    }
+    func learningStatistics() throws(IOSHostError) -> IOSLearningStatisticsSnapshot {
+        learningCalls += 1
+        if let readError { throw readError }
+        return IOSLearningStatisticsSnapshot(learningEnabled: true, statisticsClearPending: false,
+            userWords: 2, counts: 3, ngrams: 4, tick: 5, droppedEntries: 0, skippedLines: 0,
+            blockedFiles: 0, corruptFiles: 0)
+    }
+    func dictionaryInfo() throws(IOSHostError) -> IOSDictionaryInfoSnapshot {
+        dictionaryInfoCalls += 1
+        if let readError { throw readError }
+        return IOSDictionaryInfoSnapshot(entryCount: 9, keyCount: 7, hasLanguageModel: true,
+            hasLearner: true, path: "/rust/base.lx")
+    }
+    func clearLearningStatistics() throws(IOSHostError) -> IOSFrame {
+        clearCalls += 1
+        if let clearError { throw clearError }
+        return IOSFrame(generation: 1, sessionID: 1, preedit: [], candidates: [], commit: nil,
+                        hasMore: false, truncated: false, persistHint: 1, error: nil)
+    }
+    func persist() throws(IOSHostError) {
+        persistCalls += 1
+        if let persistError { throw persistError }
+    }
+
+    func destroy() { destroyCalls += 1 }
+}
+
+@MainActor
+private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
+    var configuration: IOSConfiguration
+    var diagnostic = ""
+    var saveCount = 0
+    var shouldSave = true
+
+    init(configuration: IOSConfiguration = IOSConfiguration()) {
+        self.configuration = configuration
+    }
+
+    func persist(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) -> Bool {
+        saveCount += 1
+        guard shouldSave else {
+            diagnostic = "owner rejected"
+            return false
+        }
+        do {
+            configuration = try mutation(configuration)
+            return true
+        } catch {
+            diagnostic = error.localizedDescription
+            return false
+        }
+    }
+}
+
+@MainActor
 struct SettingsTests {
+    @Test func settingsOpenedBeforeKeyboardPreservesLaterNativeUserWordsWhenClearing() throws {
+        let files = FileManager.default
+        let learning = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: learning, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: learning) }
+        let dictionary = try #require(Bundle(for: SettingsStatisticsHost.self).url(
+            forResource: "sample", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: learning),
+                                   statisticsHostFactory: { (configuration: IOSConfiguration) throws(IOSHostError) -> any IOSRustStatisticsHost in
+            let hostConfiguration = try IOSRustHostConfiguration(
+                dictionaryPath: dictionary.path, learningDirectoryPath: learning.path,
+                configuration: configuration)
+            let host = try RustFFIEngine(configuration: hostConfiguration)
+            guard host.learningAvailable else {
+                let detail = host.learningDiagnostic ?? "学习存储不可用"
+                host.destroy()
+                throw .invalidConfiguration(detail)
+            }
+            return host
+        })
+        let configuration = try IOSRustHostConfiguration(
+            dictionaryPath: dictionary.path, learningDirectoryPath: learning.path)
+        let keyboard = try RustFFIEngine(configuration: configuration)
+        defer { keyboard.destroy() }
+        for byte in "haode".utf8 { _ = try keyboard.process(.char(byte, nowMs: 1)) }
+        let first = try #require(try keyboard.maintain(nowMs: 2))
+        let firstChoice = try #require(first.candidates.first { $0.text == "豪" })
+        _ = try keyboard.process(.select(index: firstChoice.identity.absoluteIndex, nowMs: 3), selectionIntent: .explicit)
+        let second = try #require(try keyboard.maintain(nowMs: 4))
+        let secondChoice = try #require(second.candidates.first { $0.text == "的" })
+        _ = try keyboard.process(.select(index: secondChoice.identity.absoluteIndex, nowMs: 5), selectionIntent: .explicit)
+        #expect(try keyboard.learningStatistics().counts > 0)
+        let beforeClear = try files.contentsOfDirectory(atPath: learning.path)
+        model.clearLearning()
+        #expect(model.learningDiagnostic.contains("清除失败"))
+        #expect(try files.contentsOfDirectory(atPath: learning.path) == beforeClear)
+        try keyboard.persist()
+        keyboard.destroy()
+        let expressions = learning.appendingPathComponent("expressions-v1.tsv")
+        #expect(try String(contentsOf: expressions, encoding: .utf8).contains("hao de\t豪的\t"))
+        model.refreshStatistics()
+        #expect((model.learningStatisticsSnapshot?.counts ?? 0) > 0)
+        model.clearLearning()
+        #expect(model.learningDiagnostic.contains("已清除"))
+        let reopened = try RustFFIEngine(configuration: configuration)
+        defer { reopened.destroy() }
+        #expect(try reopened.learningStatistics().counts == 0)
+        #expect(try reopened.learningStatistics().ngrams == 0)
+        #expect(try String(contentsOf: expressions, encoding: .utf8).contains("hao de\t豪的\t"))
+        var frame: IOSFrame?
+        for byte in "haode".utf8 { frame = try reopened.process(.char(byte, nowMs: 6)) }
+        #expect(frame?.candidates.contains { $0.text == "豪的" } == true)
+    }
+
+    @Test func legacyWordsPersistedAfterSettingsCreationSurviveClearAndReopen() throws {
+        let files = FileManager.default
+        let learning = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: learning, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: learning) }
+        let dictionary = try #require(Bundle(for: SettingsStatisticsHost.self).url(
+            forResource: "sample", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: learning),
+                                   statisticsHostFactory: { (configuration: IOSConfiguration) throws(IOSHostError) -> any IOSRustStatisticsHost in
+            let hostConfiguration = try IOSRustHostConfiguration(
+                dictionaryPath: dictionary.path, learningDirectoryPath: learning.path,
+                configuration: configuration)
+            let host = try RustFFIEngine(configuration: hostConfiguration)
+            guard host.learningAvailable else {
+                let detail = host.learningDiagnostic ?? "学习存储不可用"
+                host.destroy()
+                throw .invalidConfiguration(detail)
+            }
+            return host
+        })
+        let words = learning.appendingPathComponent("words.tsv")
+        try Data("# learning v1 tick=1\nhao de\t豪的\t1\n".utf8).write(to: words)
+        let configuration = try IOSRustHostConfiguration(
+            dictionaryPath: dictionary.path, learningDirectoryPath: learning.path)
+        let keyboard = try RustFFIEngine(configuration: configuration)
+        try keyboard.persist()
+        keyboard.destroy()
+        #expect(try String(contentsOf: words, encoding: .utf8).contains("hao de\t豪的\t1"))
+        model.clearLearning()
+        #expect(model.learningDiagnostic.contains("已清除"))
+        let reopened = try RustFFIEngine(configuration: configuration)
+        defer { reopened.destroy() }
+        #expect(try String(contentsOf: words, encoding: .utf8).contains("hao de\t豪的\t"))
+        #expect(try reopened.learningStatistics().counts == 0)
+        #expect(try reopened.learningStatistics().ngrams == 0)
+    }
+
+    @Test func statisticsOperationsCreateAndDestroyFreshHostsWithoutPersistingReads() {
+        var hosts: [SettingsStatisticsHost] = []
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil),
+                                   statisticsHostFactory: { _ in
+            let host = SettingsStatisticsHost()
+            hosts.append(host)
+            return host
+        })
+        model.refreshStatistics()
+        model.refreshDictionary()
+        #expect(hosts.count == 2)
+        #expect(hosts.allSatisfy { $0.destroyCalls == 1 && $0.persistCalls == 0 })
+        model.clearLearning()
+        #expect(hosts.count == 3)
+        #expect(hosts[2].destroyCalls == 1 && hosts[2].persistCalls == 1)
+    }
+
     @Test func containingAppHasStandardLaunchAndIPadOrientationMetadata() throws {
         #expect(Bundle.main.object(forInfoDictionaryKey: "UILaunchScreen") as? [String: Any] != nil)
         // Bundle key lookup specializes for the running iPhone; inspect the actual built iPad metadata.
@@ -14,6 +201,21 @@ struct SettingsTests {
         let orientations = try #require(info["UISupportedInterfaceOrientations~ipad"] as? [String])
         #expect(Set(orientations) == Set(["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
                                         "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]))
+    }
+
+    @Test func settingsRendersResourceDiagnosticsAndExposesConfigExportControl() throws {
+        let diagnostics = IOSResourceDiagnostics(
+            dictionaryPath: "/bundle/Dictionaries/base.lx", domainPath: nil,
+            learningDirectoryPath: nil, learningStorageAvailable: false, dictionarySource: .bundled
+        )
+        let model = SettingsModel(
+            store: AppGroupStore(sharedDirectoryURL: nil), resourceDiagnostics: diagnostics
+        )
+        let controller = SettingsViewController(model: model)
+        controller.loadViewIfNeeded()
+        #expect(controller.exportButton.accessibilityIdentifier == "settings.exportConfig")
+        #expect(controller.statusLabel.text?.contains("/bundle/Dictionaries/base.lx") == true)
+        #expect(controller.statusLabel.text?.contains("学习存储=不可用") == true)
     }
 
     @Test func actualSchemeControlPersistsNewValueAndPreservesUnrelatedJSON() throws {
@@ -33,15 +235,53 @@ struct SettingsTests {
         #expect(original.scheme == .quanpin)
         #expect(model.configuration.scheme == .xiaohe)
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["scheme"] as? String == "xiaohe")
+        #expect(json["inputScheme"] as? String == "xiaohe")
+        #expect(json["schemaVersion"] as? Int == IOSConfiguration.currentSchemaVersion)
+        #expect(json["scheme"] == nil)
         #expect((json["futureSetting"] as? [String: Bool])?["keep"] == true)
         #expect(controller.statusLabel.text == model.diagnostic)
         #expect(model.diagnostic.contains("已保存"))
-        #expect(try files.contentsOfDirectory(atPath: directory.path) == ["config.json"])
+        #expect(try files.contentsOfDirectory(atPath: directory.path).sorted() == [".lingxi-config.lock", "config.json"])
         // A fresh controller must observe disk, not the first model's mutable state.
         let reopened = SettingsViewController(model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory)))
         reopened.loadViewIfNeeded()
         #expect(reopened.schemeControl.selectedSegmentIndex == 1)
+    }
+
+    @Test func configExportUsesDataAndReportsStorageFailure() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(model.exportedConfigurationData() != nil)
+        #expect(model.advancedDiagnostic.contains("分享面板"))
+
+        let offline = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        #expect(offline.exportedConfigurationData() == nil)
+        #expect(offline.advancedDiagnostic.contains("导出失败"))
+    }
+
+    @Test func clearLearningReportsSuccessAndPreservesTheAbiPromise() {
+        let host = SettingsStatisticsHost()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil),
+                                   statisticsHostFactory: { _ in host })
+        model.clearLearning()
+        #expect(model.learningDiagnostic.contains("清除学习统计与上下文"))
+        #expect(model.learningDiagnostic.contains("用户词条已保留"))
+
+        host.clearError = .ffi(IOSFrameError(stage: 4, code: 9, recoverable: false,
+                                             userVisible: true, detail: "learner"))
+        model.clearLearning()
+        #expect(model.learningDiagnostic.contains("清除失败"))
+        #expect(!model.learningDiagnostic.contains("已清除"))
+
+        host.clearError = nil
+        host.persistError = .ffi(IOSFrameError(stage: 7, code: 9, recoverable: false,
+                                               userVisible: true, detail: "persist"))
+        model.clearLearning()
+        #expect(model.learningDiagnostic.contains("清除失败"))
+        #expect(!model.learningDiagnostic.contains("已清除"))
     }
 
     @Test func failedControlSaveIsNotPresentedAsSharedSuccess() {
@@ -98,5 +338,777 @@ struct SettingsTests {
         #expect(try Data(contentsOf: url) == original)
         #expect(controller.schemeControl.selectedSegmentIndex == 0)
         #expect(!model.diagnostic.contains("已保存"))
+    }
+
+    @Test func task7RegistryMatchesMacOSOrderAndEveryStableIDHasDisposition() {
+        #expect(SettingsCategory.allCases.map(\.rawValue) == [
+            "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
+            "dictionary", "statistics", "advanced", "about"
+        ])
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 79)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 79)
+        #expect(SettingsCategoryRegistry.allItemIDs.allSatisfy {
+            SettingsItemDispositionRegistry.disposition(for: $0) != nil
+        })
+        #expect(SettingsCategoryRegistry.categories.allSatisfy { category in
+            category.itemIDs.allSatisfy { SettingsItemDispositionRegistry.disposition(for: $0) != nil }
+        })
+    }
+
+    @Test func task7RootKeepsHooksVisibleAndNavigatesAllCategories() {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let controller = SettingsViewController(model: model)
+        controller.loadViewIfNeeded()
+        #expect(controller.schemeControl.numberOfSegments == IOSInputScheme.allCases.count)
+        #expect(controller.schemeControl.superview != nil)
+        #expect(controller.statusLabel.superview != nil)
+        #expect(controller.exportButton.superview != nil)
+        #expect(controller.categoryButtons.count == SettingsCategory.allCases.count)
+        #expect(controller.categoryButtons.allSatisfy { $0.accessibilityIdentifier?.hasPrefix("settings.category.") == true })
+    }
+
+    @Test func task7ImmutableSettingsSaveAndNextActivationPreserveUnknownKeys() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        try Data("{\"schemaVersion\":2,\"inputScheme\":\"quanpin\",\"futureSetting\":{\"keep\":true}}".utf8)
+            .write(to: url)
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(model.updatePageSize(7))
+        #expect(model.selectScheme(.xiaohe))
+        #expect(model.updateFuzzy(.zZH, enabled: true))
+        #expect(model.configuration.pageSize == 7)
+        let reopened = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(reopened.configuration.pageSize == 7)
+        #expect(reopened.configuration.scheme == .xiaohe)
+        #expect(reopened.configuration.isFuzzyEnabled(.zZH))
+        #expect(reopened.configuration.behaviorRevision > 0)
+        #expect(files.fileExists(atPath: url.path))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect((json["futureSetting"] as? [String: Bool])?["keep"] == true)
+    }
+
+    @Test func task7CloudConsentRequiresExplicitGrantAndExactScope() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(model.updateAI(masterEnabled: true, l2Enabled: true, provider: .cloud, responseSpeed: .balanced,
+                               replacementSlots: 1))
+        #expect(model.configuration.l2Consent == nil)
+        #expect(model.grantL2Consent())
+        #expect(model.configuration.l2Consent?.fieldScope == IOSL2Consent.requiredFieldScope)
+        #expect(model.revokeL2Consent())
+        #expect(model.configuration.l2Consent == nil)
+    }
+
+    @Test func task7CategoryViewUsesDynamicTypeAndExplicitPlatformRows() {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let controller = SettingsCategoryViewController(category: .voice, model: model)
+        controller.loadViewIfNeeded()
+        #expect(controller.view.accessibilityIdentifier == "settings.category.voice")
+        #expect(controller.itemIDs == SettingsCategory.voice.itemIDs)
+        #expect(controller.unavailableItemIDs.contains("voiceHotkey"))
+        #expect(!controller.unavailableItemIDs.contains("voiceSystemSettings"))
+        #expect(controller.view.subviews.contains { $0 is UIScrollView })
+    }
+
+    @Test(arguments: [false, true])
+    func systemSettingsRecoveryWorksWithoutVoiceHostAndReportsOnlyOpenResult(_ opened: Bool) throws {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        var voiceEntries = 0
+        let controller = SettingsCategoryViewController(category: .voice, model: model,
+                                                        onVoiceEntry: { voiceEntries += 1 })
+        var urls: [URL] = []
+        var completion: (@MainActor (Bool) -> Void)?
+        controller.settingsURLOpener = { url, options, result in
+            urls.append(url)
+            #expect(options.isEmpty)
+            completion = result
+        }
+        controller.loadViewIfNeeded()
+        let button = allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "voiceSystemSettings" }
+        #expect(button?.isEnabled == true)
+        #expect(SettingsItemDispositionRegistry.disposition(for: "voiceSystemSettings")?.isInteractive == true)
+        button?.sendActions(for: .touchUpInside)
+        #expect(urls.map(\.absoluteString) == [UIApplication.openSettingsURLString])
+        #expect(voiceEntries == 0)
+        let complete = try #require(completion)
+        complete(opened)
+        let status = try #require(allSubviews(of: controller.view).compactMap { $0 as? UILabel }
+            .first { $0.accessibilityIdentifier == "settings.category.status" }?.text)
+        #expect(status.contains(opened ? "已打开系统设置" : "无法打开系统设置"))
+        #expect(!status.contains("已授权"))
+        #expect(!status.contains("已允许"))
+    }
+
+    @Test func task7EveryCategoryPageRendersEveryStableItemRow() {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        for category in SettingsCategory.allCases {
+            let controller = SettingsCategoryViewController(category: category, model: model)
+            controller.loadViewIfNeeded()
+            let identifiers = allSubviews(of: controller.view).compactMap(\.accessibilityIdentifier)
+            #expect(category.itemIDs.allSatisfy { identifiers.contains("settings.item.\($0)") })
+        }
+    }
+
+    @Test func task7FuzzyMaskPersistsEveryRuleAndOwnerBindingUsesRuntimeOwner() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        for rule in IOSFuzzyRule.allCases { #expect(model.updateFuzzy(rule, enabled: true)) }
+        let expectedMask = IOSFuzzyRule.allCases.reduce(0) { $0 | $1.maskBit }
+        #expect(model.configuration.fuzzyMask == expectedMask)
+        let reopened = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(reopened.configuration.fuzzyMask == expectedMask)
+
+        let owner = SettingsRuntimeOwner()
+        let ownerModel = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), runtimeOwner: owner)
+        #expect(ownerModel.updatePageSize(7))
+        #expect(owner.saveCount == 1)
+        owner.shouldSave = false
+        #expect(!ownerModel.updatePageSize(5))
+        #expect(ownerModel.configuration.pageSize == 7)
+        #expect(ownerModel.diagnostic.contains("owner rejected"))
+    }
+
+    @Test func task7CloudSaveFailureKeepsAdmissionAndConfigurationClosed() {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let original = model.configuration
+        #expect(!model.updateCloudSettings(endpoint: "https://api.deepseek.com/v1/chat/completions",
+                                            model: "deepseek-chat", apiKey: "not-saved"))
+        #expect(model.configuration == original)
+        #expect(model.diagnostic.contains("未保存"))
+        #expect(model.configuration.l2Consent == nil)
+    }
+
+    @Test func task7CloudSaveTruthfullyReportsNextActivationSemantics() {
+        let owner = SettingsRuntimeOwner()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), runtimeOwner: owner)
+        #expect(model.updateCloudSettings(endpoint: "https://api.deepseek.com/v1/chat/completions",
+                                          model: "deepseek-chat", apiKey: "not-saved"))
+        #expect(model.diagnostic.contains("下次启用"))
+        #expect(!model.diagnostic.contains("已有准入已关闭"))
+    }
+
+    @Test func clearLearningButtonWaitsForConfirmationAndCancelDoesNotTouchOwner() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let host = SettingsStatisticsHost()
+        var configurations: [IOSConfiguration] = []
+        let model = SettingsModel(store: store, statisticsHostFactory: { configuration in
+            configurations.append(configuration)
+            return host
+        })
+        let controller = SettingsCategoryViewController(category: .general, model: model)
+        var message = ""
+        var decide: ((Bool) -> Void)?
+        controller.clearLearningConfirmationPresenter = { text, completion in
+            message = text
+            decide = completion
+        }
+        controller.loadViewIfNeeded()
+        let clear = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "learningStatisticsClear" })
+        clear.sendActions(for: .touchUpInside)
+        #expect(message.contains("统计"))
+        #expect(message.contains("上下文"))
+        #expect(message.contains("保留用户词条"))
+        #expect(configurations.isEmpty)
+        #expect(host.clearCalls == 0 && host.persistCalls == 0)
+        #expect(!model.learningDiagnostic.contains("已清除"))
+        let cancel = try #require(decide)
+        cancel(false)
+        #expect(configurations.isEmpty)
+        #expect(host.clearCalls == 0 && host.persistCalls == 0)
+        #expect(!model.learningDiagnostic.contains("已清除"))
+
+        clear.sendActions(for: .touchUpInside)
+        _ = try store.mutate { $0.withPrivacyMode(true) }
+        let confirm = try #require(decide)
+        confirm(true)
+        #expect(configurations.count == 1)
+        #expect(configurations.first?.privacyMode == true)
+        #expect(host.clearCalls == 1 && host.persistCalls == 1 && host.destroyCalls == 1)
+        #expect(host.statisticsCalls == 1 && host.learningCalls == 1 && host.dictionaryInfoCalls == 1)
+        #expect(model.statisticsSnapshot?.usage.total.commits == 4)
+        #expect(model.learningDiagnostic.contains("用户词条已保留"))
+        #expect(allSubviews(of: controller.view).compactMap { $0 as? UILabel }
+            .first { $0.accessibilityIdentifier == "settings.category.status" }?.text == model.diagnostic)
+        #expect(model.learningDiagnostic.contains("已清除"))
+    }
+
+    @Test(arguments: ["clear", "persist", "read", "configuration"])
+    func clearLearningButtonConfirmationPreservesFailureDiagnostics(_ failure: String) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let host = SettingsStatisticsHost()
+        let error = IOSHostError.invalidConfiguration("controlled \(failure) failure")
+        if failure == "clear" { host.clearError = error }
+        if failure == "persist" { host.persistError = error }
+        if failure == "read" { host.readError = error }
+        var factoryCalls = 0
+        let model = SettingsModel(store: store, statisticsHostFactory: { _ in
+            factoryCalls += 1
+            return host
+        })
+        let controller = SettingsCategoryViewController(category: .general, model: model)
+        var decide: ((Bool) -> Void)?
+        controller.clearLearningConfirmationPresenter = { _, completion in decide = completion }
+        controller.loadViewIfNeeded()
+        let clear = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "learningStatisticsClear" })
+        clear.sendActions(for: .touchUpInside)
+        #expect(host.clearCalls == 0 && host.persistCalls == 0 && factoryCalls == 0)
+        if failure == "configuration" {
+            try Data("{not-json".utf8).write(to: directory.appendingPathComponent("config.json"))
+        }
+        let confirm = try #require(decide)
+        confirm(true)
+        #expect(factoryCalls == (failure == "configuration" ? 0 : 1))
+        #expect(host.clearCalls == (failure == "configuration" ? 0 : 1))
+        #expect(host.persistCalls == (["clear", "configuration"].contains(failure) ? 0 : 1))
+        #expect(host.destroyCalls == (failure == "configuration" ? 0 : 1))
+        #expect(model.statisticsSnapshot == nil)
+        #expect(model.learningStatisticsSnapshot == nil)
+        #expect(model.learningDiagnostic.contains("清除失败"))
+        #expect(!model.learningDiagnostic.contains("已清除"))
+        #expect(allSubviews(of: controller.view).compactMap { $0 as? UILabel }
+            .first { $0.accessibilityIdentifier == "settings.category.status" }?.text == model.diagnostic)
+    }
+
+    @Test func task7DirectClearRefreshesTheActualStatisticsOwner() {
+        let host = SettingsStatisticsHost()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil),
+                                   statisticsHostFactory: { _ in host })
+        model.clearLearning()
+        #expect(host.clearCalls == 1)
+        #expect(host.persistCalls == 1)
+        #expect(host.setDayCalls == 1)
+        #expect(host.statisticsCalls == 1)
+        #expect(host.learningCalls == 1)
+        #expect(host.dictionaryInfoCalls == 1)
+        #expect(model.statisticsSnapshot?.usage.total.commits == 4)
+        #expect(model.statisticsSnapshot != nil)
+        #expect(model.learningStatisticsSnapshot != nil)
+        #expect(model.dictionaryInfoSnapshot?.path == "/rust/base.lx")
+    }
+
+    @Test func task7SuccessfulCategoryActionsUpdateOwnerAndRefreshControls() {
+        let owner = SettingsRuntimeOwner()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), runtimeOwner: owner)
+        let general = SettingsCategoryViewController(category: .general, model: model)
+        general.loadViewIfNeeded()
+        let privacy = allSubviews(of: general.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "privacyMode" }
+        privacy?.isOn = true
+        privacy?.sendActions(for: .valueChanged)
+        #expect(owner.configuration.privacyMode)
+        #expect(allSubviews(of: general.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "privacyMode" }?.isOn == true)
+
+        let pageSize = allSubviews(of: general.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "pageSize" }
+        pageSize?.selectedSegmentIndex = 3
+        pageSize?.sendActions(for: .valueChanged)
+        #expect(owner.configuration.pageSize == 8)
+        #expect(allSubviews(of: general.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "pageSize" }?.selectedSegmentIndex == 3)
+
+        let cloud = SettingsCategoryViewController(category: .cloud, model: model)
+        cloud.loadViewIfNeeded()
+        let endpoint = allSubviews(of: cloud.view).compactMap { $0 as? UITextField }
+            .first { $0.accessibilityIdentifier == "cloudEndpoint" }
+        endpoint?.text = "https://api.deepseek.com/v1/chat/completions"
+        endpoint?.sendActions(for: .editingDidEnd)
+        #expect(owner.configuration.cloudEndpoint == "https://api.deepseek.com/v1/chat/completions")
+    }
+
+    @Test func task7FailedCategorySaveReconcilesEveryControlType() {
+        let owner = SettingsRuntimeOwner()
+        owner.shouldSave = false
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), runtimeOwner: owner)
+        let general = SettingsCategoryViewController(category: .general, model: model)
+        general.loadViewIfNeeded()
+        let pageSize = allSubviews(of: general.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "pageSize" }
+        pageSize?.selectedSegmentIndex = 3
+        pageSize?.sendActions(for: .valueChanged)
+        #expect(allSubviews(of: general.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "pageSize" }?.selectedSegmentIndex == model.configuration.pageSize - 5)
+
+        let chinese = SettingsCategoryViewController(category: .chineseInput, model: model)
+        chinese.loadViewIfNeeded()
+        let xiaohe = allSubviews(of: chinese.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" }
+        xiaohe?.sendActions(for: .touchUpInside)
+        let refreshedXiaohe = allSubviews(of: chinese.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" }
+        #expect(refreshedXiaohe?.title(for: .normal) == "选择")
+
+        let cloud = SettingsCategoryViewController(category: .cloud, model: model)
+        cloud.loadViewIfNeeded()
+        let endpoint = allSubviews(of: cloud.view).compactMap { $0 as? UITextField }
+            .first { $0.accessibilityIdentifier == "cloudEndpoint" }
+        let originalEndpoint = model.configuration.cloudEndpoint
+        endpoint?.text = "https://changed.invalid"
+        endpoint?.sendActions(for: .editingDidEnd)
+        #expect(allSubviews(of: cloud.view).compactMap { $0 as? UITextField }
+            .first { $0.accessibilityIdentifier == "cloudEndpoint" }?.text == originalEndpoint)
+    }
+
+    @Test func task7FailedCategorySaveReconcilesControlFromOwnerConfiguration() {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let controller = SettingsCategoryViewController(category: .general, model: model)
+        controller.loadViewIfNeeded()
+        let privacy = allSubviews(of: controller.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "privacyMode" }
+        #expect(privacy != nil)
+        privacy?.isOn = true
+        privacy?.sendActions(for: .valueChanged)
+        let reconciled = allSubviews(of: controller.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "privacyMode" }
+        #expect(reconciled?.isOn == false)
+        #expect(model.configuration.privacyMode == false)
+    }
+
+    @Test func task7ClearReadFailureDropsStatisticsAndDictionarySnapshots() {
+        let host = SettingsStatisticsHost()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
+        model.refreshStatistics()
+        #expect(model.statisticsSnapshot != nil)
+        #expect(model.dictionaryInfoSnapshot?.path == "/rust/base.lx")
+        host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
+        model.clearLearning()
+        #expect(model.statisticsSnapshot == nil)
+        #expect(model.learningStatisticsSnapshot == nil)
+        #expect(model.dictionaryInfoSnapshot == nil)
+        #expect(model.learningDiagnostic.contains("清除失败"))
+    }
+
+    @Test func settingsOperationDoesNotUseStaleConfigurationWhenCurrentConfigCannotBeRead() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        var factoryCalls = 0
+        let model = SettingsModel(store: store, statisticsHostFactory: { _ in
+            factoryCalls += 1
+            return SettingsStatisticsHost()
+        })
+        try Data("{not-json".utf8).write(to: directory.appendingPathComponent("config.json"))
+
+        model.clearLearning()
+
+        #expect(factoryCalls == 0)
+        #expect(model.learningDiagnostic.contains("清除失败"))
+        #expect(!model.learningDiagnostic.contains("已清除"))
+    }
+
+    @Test func task7DictionaryPageDisplaysTypedRustOwnerProjection() {
+        let host = SettingsStatisticsHost()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
+        let controller = SettingsCategoryViewController(category: .dictionary, model: model)
+        controller.loadViewIfNeeded()
+        let labels = allSubviews(of: controller.view).compactMap { ($0 as? UILabel)?.text }
+        #expect(labels.contains { $0.contains("entries=9") })
+        #expect(labels.contains { $0.contains("LM=有") })
+        #expect(labels.contains { $0.contains("Rust path=/rust/base.lx") })
+        #expect(host.dictionaryInfoCalls > 0)
+        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+    }
+
+    @Test func task7AboutNoticeActionReflectsPackagedResourceAvailability() {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let controller = SettingsCategoryViewController(category: .about, model: model)
+        controller.loadViewIfNeeded()
+        let notice = allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "aboutLicense" }
+        #expect(notice != nil)
+        #expect(notice?.isEnabled == (model.noticeContent != nil))
+        #expect(!model.noticeDiagnostic.isEmpty)
+        var presentedContent = ""
+        var presentedAvailable = false
+        controller.noticePresenter = { content, available in
+            presentedContent = content
+            presentedAvailable = available
+        }
+        if model.noticeContent != nil {
+            notice?.sendActions(for: .touchUpInside)
+            #expect(presentedAvailable)
+            #expect(presentedContent == model.noticeContent)
+        } else {
+            #expect(allSubviews(of: controller.view).compactMap { ($0 as? UILabel)?.text }
+                .contains { $0.contains(model.noticeDiagnostic) })
+        }
+    }
+
+    @Test func task7MalformedExportWithCloudKeyFailsClosed() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        try Data("{ malformed, \\\"cloudApiKey\\\": \\\"plain-key\\\"".utf8)
+            .write(to: directory.appendingPathComponent("config.json"))
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(model.exportedConfigurationData() == nil)
+        #expect(!model.exportRequiresConfirmation)
+        #expect(model.advancedDiagnostic.contains("格式无效"))
+    }
+
+    @Test(arguments: [true, false])
+    func statisticsFactoryLoadsEmbeddedLevelsWithoutEnglishCandidates(_ hasEnglish: Bool) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let shared = root.appendingPathComponent("shared")
+        let app = root.appendingPathComponent("Fixture.app")
+        let keyboard = app.appendingPathComponent("PlugIns/LingxiKeyboard.appex")
+        let dictionaries = keyboard.appendingPathComponent("Dictionaries")
+        try files.createDirectory(at: dictionaries, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: shared.appendingPathComponent("KeyboardLearning"), withIntermediateDirectories: true)
+        for (bundle, type) in [(app, "APPL"), (keyboard, "XPC!")] {
+            let plist = try PropertyListSerialization.data(fromPropertyList: [
+                "CFBundleIdentifier": "test.resources.\(bundle.pathExtension)", "CFBundlePackageType": type
+            ], format: .xml, options: 0)
+            try plist.write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        let sample = try #require(Bundle(for: SettingsStatisticsHost.self).url(
+            forResource: "sample", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        try files.copyItem(at: sample, to: dictionaries.appendingPathComponent("lingxi_dictionary.lx"))
+        try Data("A1\tapp\nB2\talgorithm\n".utf8).write(to: dictionaries.appendingPathComponent("levels-en.tsv"))
+        if hasEnglish {
+            let english = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napp\tApp\t9000\tmeasured\ttest\tenglish\n"
+            try Data(english.utf8).write(to: dictionaries.appendingPathComponent("english-words.tsv"))
+        }
+        let appBundle = try #require(Bundle(url: app))
+        // Missing English must not block CEFR even when the candidate preference is on.
+        let configuration = IOSConfiguration().withInputPreferences(englishCandidates: !hasEnglish)
+        let host = try SettingsSceneDelegate.makeStatisticsHost(
+            configuration: configuration, appBundle: appBundle, sharedDirectoryURL: shared)
+        defer { host.destroy() }
+        let statistics = try host.statistics()
+        #expect(statistics.levelsAvailable)
+        #expect(statistics.vocabulary.levels.map(\.level) == ["A1", "A2", "B1", "B2", "C1", "C2"])
+        #expect(throws: IOSHostError.self) {
+            try SettingsSceneDelegate.makeStatisticsHost(
+                configuration: configuration, appBundle: appBundle, sharedDirectoryURL: nil)
+        }
+    }
+
+    @Test func task7PartialNoticeReportsMissingPackagedName() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dictionaries = root.appendingPathComponent("Dictionaries")
+        try files.createDirectory(at: dictionaries, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let info: [String: Any] = ["CFBundleIdentifier": "test.notice", "CFBundlePackageType": "BNDL"]
+        let infoData = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try infoData.write(to: root.appendingPathComponent("Info.plist"))
+        for (name, content) in ["NOTICE-base.txt": "base notice", "NOTICE-emoji.txt": "emoji attribution",
+                                "NOTICE-levels-en.txt": "level attribution", "LICENSE-esdb.txt": "English license"] {
+            try Data(content.utf8).write(to: dictionaries.appendingPathComponent(name))
+        }
+        let bundle = try #require(Bundle(url: root))
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), noticeBundle: bundle)
+        for text in ["base notice", "emoji attribution", "level attribution", "English license"] {
+            #expect(model.noticeContent?.contains(text) == true)
+        }
+        #expect(model.noticeDiagnostic.contains("NOTICE-domain.txt"))
+    }
+
+    @Test func task7DictionaryDiagnosticRefreshesWithStatisticsOwner() {
+        let host = SettingsStatisticsHost()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
+        host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
+        model.refreshDictionary()
+        #expect(model.dictionaryDiagnostic.contains("读取失败"))
+        host.readError = nil
+        model.refreshStatistics()
+        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+    }
+
+    @Test func task7SuccessfulClearReplacesStaleDictionaryFailureDiagnostic() {
+        let host = SettingsStatisticsHost()
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
+        host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
+        model.refreshDictionary()
+        #expect(model.dictionaryDiagnostic.contains("读取失败"))
+        host.readError = nil
+        model.clearLearning()
+        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+        #expect(!model.dictionaryDiagnostic.contains("读取失败"))
+    }
+
+    @Test func task7CloudKeyExportWarningResetsAfterClearingKey() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        let endpoint = "https://api.deepseek.com/v1/chat/completions"
+        #expect(model.updateCloudSettings(endpoint: endpoint, model: "deepseek-chat", apiKey: "plain-key"))
+        #expect(model.exportedConfigurationData() != nil)
+        #expect(model.exportRequiresConfirmation)
+        #expect(model.updateCloudSettings(endpoint: endpoint, model: "deepseek-chat", apiKey: nil))
+        #expect(!model.exportRequiresConfirmation)
+        #expect(!model.advancedDiagnostic.contains("明文"))
+        #expect(model.exportedConfigurationData() != nil)
+        #expect(!model.exportRequiresConfirmation)
+    }
+
+    @Test func task7ExportActionRequiresConfirmationAndOnlySharesAfterConfirm() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(model.updateCloudSettings(endpoint: "https://api.deepseek.com/v1/chat/completions",
+                                          model: "deepseek-chat", apiKey: "plain-key"))
+        let controller = SettingsCategoryViewController(category: .advanced, model: model)
+        controller.loadViewIfNeeded()
+        var confirmationMessage = ""
+        var confirm: (() -> Void)?
+        var shares = 0
+        controller.exportConfirmationPresenter = { message, action in
+            confirmationMessage = message
+            confirm = action
+        }
+        controller.sharePresenter = { _ in shares += 1 }
+        let export = allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "openConfigurationFile" }
+        export?.sendActions(for: .touchUpInside)
+        #expect(confirmationMessage.contains("cloudApiKey"))
+        #expect(shares == 0)
+        confirm?()
+        #expect(shares == 1)
+    }
+
+    @Test func task7ExportWarnsBeforeSharingPlaintextCloudKeyAndLoadsNoticeStatus() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory))
+        #expect(model.updateCloudSettings(endpoint: "https://api.deepseek.com/v1/chat/completions",
+                                          model: "deepseek-chat", apiKey: "plain-key"))
+        #expect(model.exportedConfigurationData() != nil)
+        #expect(model.exportRequiresConfirmation)
+        #expect(model.advancedDiagnostic.contains("明文"))
+        #expect(!model.noticeDiagnostic.isEmpty)
+    }
+
+    @Test func staleSettingsMutationPreservesExternalPrivacyAndRevokesExternalConsent() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let seed = try IOSConfiguration()
+            .withCloudSettings(endpoint: IOSCloudSettings.defaultEndpoint, model: IOSCloudSettings.defaultModel,
+                               apiKey: "dummy-not-secret")
+            .withAI(masterEnabled: true, l2Enabled: true, provider: .cloud, responseSpeed: .fast, consent: nil)
+        try store.save(seed)
+        let model = SettingsModel(store: store)
+        let external = AppGroupStore(sharedDirectoryURL: directory)
+        _ = try external.mutate { current in
+            current.withPrivacyMode(true).withL2Consent(IOSL2Consent(
+                origin: "https://api.deepseek.com", policyRevision: 1,
+                fieldScope: IOSL2Consent.requiredFieldScope, granted: true
+            ))
+        }
+
+        #expect(model.revokeL2Consent())
+        #expect(model.updatePageSize(7))
+        let final = try store.load()
+        #expect(final.privacyMode)
+        #expect(final.pageSize == 7)
+        #expect(final.l2Consent == nil)
+    }
+
+    @Test(arguments: ["aiEnabled", "l2Enabled", "provider", "cloudResponseSpeed", "correctionTailSlots"])
+    func staleAIControlChangesOnlyItsOwnField(_ id: String) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withAI(masterEnabled: true, l2Enabled: true,
+            provider: .cloud, responseSpeed: .fast, consent: nil, replacementSlots: 2))
+        let model = SettingsModel(store: store)
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.loadViewIfNeeded()
+        let external = try store.mutate { $0.withAI(masterEnabled: false, l2Enabled: false,
+            provider: .local, responseSpeed: .balanced, consent: nil, replacementSlots: 1) }
+
+        let control = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIControl }
+            .first { $0.accessibilityIdentifier == id })
+        if let toggle = control as? UISwitch { toggle.isOn = true }
+        if let segmented = control as? UISegmentedControl {
+            segmented.selectedSegmentIndex = id == "cloudResponseSpeed" ? 2 : 1
+        }
+        control.sendActions(for: .valueChanged)
+
+        let final = try store.load()
+        #expect(final.aiMasterEnabled == (id == "aiEnabled"))
+        #expect(final.l2Enabled == (id == "l2Enabled"))
+        #expect(final.provider == (id == "provider" ? .cloud : .local))
+        #expect(final.aiResponseSpeed == (id == "cloudResponseSpeed" ? .deep : .balanced))
+        #expect(final.l2ReplacementSlots == (id == "correctionTailSlots" ? 2 : 1))
+        #expect(final.behaviorRevision > external.behaviorRevision)
+    }
+
+    @Test func cloudGrantUsesCurrentOriginAndSavingKeyDoesNotGrant() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let seed = try IOSConfiguration()
+            .withCloudSettings(endpoint: IOSCloudSettings.defaultEndpoint, model: IOSCloudSettings.defaultModel,
+                               apiKey: nil)
+            .withAI(masterEnabled: true, l2Enabled: true, provider: .cloud, responseSpeed: .fast, consent: nil)
+        try store.save(seed)
+        let model = SettingsModel(store: store)
+        _ = try AppGroupStore(sharedDirectoryURL: directory).mutate { current in
+            try current.withCloudSettings(endpoint: "https://api.minimaxi.com/v1/chat/completions",
+                                          model: "MiniMax-Text-01", apiKey: nil)
+        }
+        #expect(model.grantL2Consent())
+        #expect(try store.load().l2Consent?.origin == "https://api.minimaxi.com")
+
+        let noGrantDirectory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: noGrantDirectory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: noGrantDirectory) }
+        let noGrantStore = AppGroupStore(sharedDirectoryURL: noGrantDirectory)
+        try noGrantStore.save(seed)
+        let noGrantModel = SettingsModel(store: noGrantStore)
+        #expect(noGrantModel.updateCloudSettings(
+            endpoint: IOSCloudSettings.defaultEndpoint, model: IOSCloudSettings.defaultModel,
+            apiKey: "dummy-not-secret"
+        ))
+        #expect(try noGrantStore.load().l2Consent == nil)
+    }
+
+    @Test func inputModeRowDescribesLingxiTouchSwitchAndUnverifiedHardwarePreference() throws {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let row = try #require(allSubviews(of: controller.view)
+            .first { $0.accessibilityIdentifier == "settings.item.inputModeSwitchKey" })
+        let labels = allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }
+        #expect(labels == [
+            "中/英切换",
+            "iOS 等价呈现：键盘“中/英”键切换灵犀的中文/英文输入，先结清当前原始输入；地球键仅切换系统键盘。macOS 硬件切换键设置会保留，iOS 尚未应用，硬件事件交付尚未验证。"
+        ])
+        #expect(!allSubviews(of: row).contains { $0 is UIControl })
+        #expect(!controller.unavailableItemIDs.contains("inputModeSwitchKey"))
+    }
+
+    @Test func unrelatedUIKitSavesPreserveLatestMacOSModeSwitchPreference() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withInputPreferences(inputModeSwitchKey: "shift"))
+        let model = SettingsModel(store: store)
+        let external = AppGroupStore(sharedDirectoryURL: directory)
+        _ = try external.mutate { $0.withInputPreferences(inputModeSwitchKey: "control") }
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let jianpin = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISwitch }
+            .first { $0.accessibilityIdentifier == "jianpinEnabled" })
+        jianpin.isOn = !jianpin.isOn
+        jianpin.sendActions(for: .valueChanged)
+        let xiaohe = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" })
+        xiaohe.sendActions(for: .touchUpInside)
+        let reopened = try store.load()
+        #expect(reopened.scheme == .xiaohe)
+        #expect(reopened.jianpinEnabled == jianpin.isOn)
+        #expect(reopened.inputModeSwitchKey == "control")
+        let json = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: directory.appendingPathComponent("config.json"))) as? [String: Any])
+        #expect(json["inputModeSwitchKey"] as? String == "control")
+    }
+
+    @Test func localProviderCapabilityExplainsFailureAndRefreshesWithoutChangingSelection() throws {
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        var availability: IOSAIAvailability = .unavailable("deviceNotEligible")
+        controller.localModelAvailability = { availability }
+        controller.loadViewIfNeeded()
+        func details() throws -> String {
+            let row = try #require(allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "settings.item.provider" })
+            return allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }.joined(separator: " ")
+        }
+        #expect(try details().contains("此设备不支持"))
+        for (reason, expected) in [("appleIntelligenceNotEnabled", "启用 Apple Intelligence"),
+                                   ("modelNotReady", "模型尚未就绪"), ("unknownModelAvailability", "暂不可用")] {
+            availability = .unavailable(reason)
+            controller.viewWillAppear(false)
+            #expect(try details().contains(expected))
+        }
+        availability = .available
+        controller.viewWillAppear(false)
+        #expect(try details().contains("本机模型可用"))
+        #expect(try details().contains("不会自动切换云端"))
+        #expect(model.configuration.provider == .local)
+        #expect(!model.configuration.aiMasterEnabled)
+    }
+
+    @Test func inputSettingsApplyRefreshesCurrentConfigWithoutWritingSnapshot() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let model = SettingsModel(store: store)
+        let external = AppGroupStore(sharedDirectoryURL: directory)
+        let changed = try external.mutate { $0.withPageSize(7) }
+        let url = directory.appendingPathComponent("config.json")
+        let beforeReload = try Data(contentsOf: url)
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let row = try #require(allSubviews(of: controller.view)
+            .first { $0.accessibilityIdentifier == "settings.item.inputSettingsApply" })
+        #expect(allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }.prefix(2) == [
+            "重新读取设置",
+            "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。"
+        ])
+        let apply = try #require(allSubviews(of: row).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "inputSettingsApply" })
+        #expect(apply.title(for: .normal) == "重新读取设置")
+        #expect(apply.accessibilityLabel == "重新读取设置")
+        #expect(SettingsItemDispositionRegistry.disposition(for: "inputSettingsApply")
+            == .runtimeControl(owner: "SettingsModel.reload / 只读 config.json"))
+        apply.sendActions(for: .touchUpInside)
+        #expect(model.configuration.pageSize == 7)
+        #expect(model.configuration.behaviorRevision == changed.behaviorRevision)
+        #expect(try store.load().behaviorRevision == changed.behaviorRevision)
+        #expect(try Data(contentsOf: url) == beforeReload)
+        #expect(model.diagnostic.contains("无需重复写入"))
+    }
+
+    private func allSubviews(of view: UIView) -> [UIView] {
+        view.subviews + view.subviews.flatMap(allSubviews)
     }
 }

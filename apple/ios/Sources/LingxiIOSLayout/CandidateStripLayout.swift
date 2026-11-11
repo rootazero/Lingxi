@@ -3,7 +3,7 @@ import LingxiIOSShared
 /// One shared clipping model for drawing, touch and VoiceOver. Expanded offset is vertical.
 public struct CandidateStripLayout: Equatable, Sendable {
     public struct Cell: Equatable, Sendable {
-        public let candidate: IOSCandidate
+        public let candidate: IOSCandidatePresentation
         public let textFrame: KeyboardRect
         public let visualFrame: KeyboardRect
         public let hitFrame: KeyboardRect
@@ -31,7 +31,8 @@ public struct CandidateStripLayout: Equatable, Sendable {
     public static func make(
         frame: IOSFrame, bounds: KeyboardRect, contentSize: KeyboardTraits.ContentSize = .large,
         expanded: Bool = false, measuredTextWidths: [UInt32: Double] = [:], scrollOffset: Double = 0,
-        showsDiagnostic: Bool = false, showsPanelEcho: Bool = false, wideDiagnostic: Bool = false
+        showsDiagnostic: Bool = false, showsPanelEcho: Bool = false, wideDiagnostic: Bool = false,
+        items: [IOSCandidatePresentation]? = nil, itemTextWidths: [Double]? = nil
     ) -> CandidateStripLayout {
         guard [bounds.x, bounds.y, bounds.width, bounds.height].allSatisfy(\.isFinite),
               bounds.width >= 44, bounds.height > 0, scrollOffset.isFinite,
@@ -40,7 +41,12 @@ public struct CandidateStripLayout: Equatable, Sendable {
                 contentHeight: 0, scrollOffset: 0, cells: [], toggle: nil, pageControls: [])
         }
         let fallback: Double = switch contentSize { case .small: 120; case .large: 136; case .accessibility: 184 }
-        let widths = frame.candidates.map { measuredTextWidths[$0.absoluteIndex].map { max(64, $0 + 24) } ?? fallback }
+        let candidates = items ?? frame.candidates.map(IOSCandidatePresentation.init)
+        let widths = candidates.enumerated().map { index, item in
+            let measured = itemTextWidths.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                ?? item.absoluteIndex.flatMap { measuredTextWidths[$0] }
+            return measured.map { max(64, $0 + 24) } ?? fallback
+        }
         let total = widths.reduce(0, +)
         // Up to two lines of bounded host summaries. Combined states use eight 18pt
         // glyphs per line; retain the echo and at least 64pt of candidate viewport.
@@ -48,7 +54,7 @@ public struct CandidateStripLayout: Equatable, Sendable {
         let requestedStatusWidth = wideDiagnostic ? 172.0 : 120.0
         let both = showsDiagnostic && showsPanelEcho
         let requestedMetadataWidth = both ? 216 : (showsDiagnostic ? requestedStatusWidth : 120)
-        let showsToggle = !frame.candidates.isEmpty && (expanded || frame.hasMore || total + (metadata ? requestedMetadataWidth : 0) > bounds.width)
+        let showsToggle = !candidates.isEmpty && (expanded || frame.hasMore || total + (metadata ? requestedMetadataWidth : 0) > bounds.width)
         let viewportWidth = bounds.width - (showsToggle ? 44 : 0)
         let metadataWidth = expanded ? viewportWidth : min(requestedMetadataWidth, viewportWidth - 64)
         let diagnosticWidth = both ? min(requestedStatusWidth, metadataWidth - 44) : metadataWidth
@@ -72,13 +78,16 @@ public struct CandidateStripLayout: Equatable, Sendable {
         let contentHeight = positions.last.map { $0.maxY } ?? 0
         let limit = expanded ? contentHeight - content.height : total - content.width
         let offset = min(max(0, scrollOffset), max(0, limit))
-        let cells = frame.candidates.enumerated().map { index, candidate in
+        let cells = candidates.enumerated().map { index, candidate in
             let rect = positions[index]
             let text = KeyboardRect(x: content.x + rect.x - (expanded ? 0 : offset),
                 y: content.y + rect.y - (expanded ? offset : 0), width: rect.width, height: rect.height)
             let clipped = intersection(text, content)
+            let highlighted: Bool
+            if case .promotion = candidate.target { highlighted = UInt64(frame.windowStart) + UInt64(index) == UInt64(frame.highlight) }
+            else { highlighted = candidate.absoluteIndex == frame.highlight }
             return Cell(candidate: candidate, textFrame: text, visualFrame: clipped,
-                hitFrame: clipped, accessibilityFrame: clipped, isHighlighted: candidate.absoluteIndex == frame.highlight)
+                hitFrame: clipped, accessibilityFrame: clipped, isHighlighted: highlighted)
         }
         let control = KeyboardRect(x: content.maxX, y: bounds.y, width: 44, height: min(54, bounds.height))
         let toggle = showsToggle ? Toggle(action: expanded ? .collapse : .expand, visualFrame: control,

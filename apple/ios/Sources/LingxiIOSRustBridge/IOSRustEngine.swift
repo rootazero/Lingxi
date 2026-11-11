@@ -1,4 +1,5 @@
 import Foundation
+import LingxiAIShared
 import LingxiIOSShared
 
 public enum IOSSelectionIntent: UInt32, Sendable { case passive = 0, explicit = 1 }
@@ -10,9 +11,45 @@ public protocol IOSRustEngine: AnyObject {
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame?
     func persist() throws(IOSHostError)
     func destroy()
+    var learningAvailable: Bool { get }
+    var learningDiagnostic: String? { get }
+}
+
+/// AI operations share the Track A handle; L1-only adapters need not implement them.
+@MainActor
+public protocol IOSRustAIEngine: IOSRustEngine {
+    func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch
+    func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch
+    func aiSnapshot() throws(IOSHostError) -> IOSAIBatch
+    func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSHostError)
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame
+}
+
+@MainActor
+public protocol IOSRustPromotionEngine: IOSRustAIEngine {
+    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame
+    func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness
+    func applyPromotion(generation: UInt64, displayRevision: UInt64, stableID: UInt64) throws(IOSHostError) -> IOSFrame
+    func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot
+    func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                               selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame
+}
+
+@MainActor
+public protocol IOSRustStatisticsHost: AnyObject {
+    func setStatisticsDay(_ day: UInt32) throws(IOSHostError)
+    func statistics() throws(IOSHostError) -> IOSStatisticsSnapshot
+    func learningStatistics() throws(IOSHostError) -> IOSLearningStatisticsSnapshot
+    func dictionaryInfo() throws(IOSHostError) -> IOSDictionaryInfoSnapshot
+    func clearLearningStatistics() throws(IOSHostError) -> IOSFrame
+    func persist() throws(IOSHostError)
+    func destroy()
 }
 
 public extension IOSRustEngine {
+    var learningAvailable: Bool { true }
+    var learningDiagnostic: String? { nil }
+
     func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame {
         try process(event, selectionIntent: .passive)
     }
@@ -28,15 +65,34 @@ public struct IOSRustHostConfiguration: Sendable {
     public let learningDirectoryUnavailable: Bool
     public let scheme: IOSInputScheme
     public let pageSize: UInt32
-    public let englishCandidatesEnabled = false
-    public let emojiCandidatesEnabled = false
+    public let jianpinEnabled: Bool
+    public let fuzzyMask: UInt32
+    public let learningEnabled: Bool
+    public let englishCandidatesEnabled: Bool
+    public let emojiCandidatesEnabled: Bool
+    public let showPinyinInCandidates: Bool
+    public let chinesePunctuationMode: IOSPunctuationMode
+    public let englishPunctuationMode: IOSPunctuationMode
+    public let smartPunctuationEnabled: Bool
+    /// v5 also uses this path's directory to find CEFR levels.
+    public let englishPath: String?
+    public let emojiPath: String?
+    /// Calendar day is supplied by the Swift host; Rust never reads a clock.
+    public let statisticsDay: UInt32
 
     public init(
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
-        scheme: IOSInputScheme = .quanpin, pageSize: UInt32 = 9
+        scheme: IOSInputScheme = .quanpin, pageSize: UInt32 = UInt32(IOSConfiguration.defaultPageSize),
+        jianpinEnabled: Bool = true, fuzzyMask: UInt32 = 0, learningEnabled: Bool = true,
+        englishCandidatesEnabled: Bool = true, emojiCandidatesEnabled: Bool = true,
+        showPinyinInCandidates: Bool = false,
+        chinesePunctuationMode: IOSPunctuationMode = .fullwidth,
+        englishPunctuationMode: IOSPunctuationMode = .halfwidth,
+        smartPunctuationEnabled: Bool = true, englishPath: String? = nil, emojiPath: String? = nil,
+        statisticsDay: UInt32 = IOSStatisticsDay.current()
     ) throws(IOSHostError) {
-        guard Self.isAbsolutePath(dictionaryPath), (1...64).contains(pageSize) else {
-            throw .invalidConfiguration("absolute dictionary path and page size 1...64 required")
+        guard Self.isAbsolutePath(dictionaryPath) else {
+            throw .invalidConfiguration("absolute dictionary path required")
         }
         let files = FileManager.default
         guard Self.isReadableRegularFile(dictionaryPath, files: files) else {
@@ -57,18 +113,98 @@ public struct IOSRustHostConfiguration: Sendable {
         } else {
             learningAvailable = false
         }
+        let knownFuzzyMask = IOSFuzzyRule.allCases.reduce(UInt32(0)) { $0 | $1.maskBit }
+        guard fuzzyMask & ~knownFuzzyMask == 0 else {
+            throw .invalidConfiguration("unknown fuzzy rule bit")
+        }
+        let validEnglishPath = Self.optionalResourcePath(englishPath, files: files)
+        let validEmojiPath = Self.optionalResourcePath(emojiPath, files: files)
         self.dictionaryPath = dictionaryPath
         self.domainPath = domainPath
         self.learningDirectoryPath = learningAvailable ? learningDirectoryPath : nil
         self.learningDirectoryUnavailable = learningDirectoryPath != nil && !learningAvailable
         self.scheme = scheme
-        self.pageSize = pageSize
+        self.pageSize = min(max(pageSize, UInt32(IOSConfiguration.pageSizeRange.lowerBound)),
+            UInt32(IOSConfiguration.pageSizeRange.upperBound))
+        self.jianpinEnabled = jianpinEnabled
+        self.fuzzyMask = fuzzyMask
+        self.learningEnabled = learningEnabled
+        self.englishPath = validEnglishPath
+        self.emojiPath = validEmojiPath
+        self.englishCandidatesEnabled = englishCandidatesEnabled && validEnglishPath.map {
+            URL(fileURLWithPath: $0).lastPathComponent != IOSResourcePaths.levelsFileName
+        } == true
+        self.emojiCandidatesEnabled = emojiCandidatesEnabled && validEmojiPath != nil
+        self.showPinyinInCandidates = showPinyinInCandidates
+        self.chinesePunctuationMode = chinesePunctuationMode
+        self.englishPunctuationMode = englishPunctuationMode
+        self.smartPunctuationEnabled = smartPunctuationEnabled
+        self.statisticsDay = statisticsDay
+    }
+
+    func withoutLearningDirectory() -> Self {
+        Self(copying: self, learningDirectoryPath: nil, learningDirectoryUnavailable: true)
+    }
+
+    private init(copying source: Self, learningDirectoryPath: String?, learningDirectoryUnavailable: Bool) {
+        dictionaryPath = source.dictionaryPath
+        domainPath = source.domainPath
+        self.learningDirectoryPath = learningDirectoryPath
+        self.learningDirectoryUnavailable = learningDirectoryUnavailable
+        scheme = source.scheme
+        pageSize = source.pageSize
+        jianpinEnabled = source.jianpinEnabled
+        fuzzyMask = source.fuzzyMask
+        learningEnabled = false
+        englishCandidatesEnabled = source.englishCandidatesEnabled
+        emojiCandidatesEnabled = source.emojiCandidatesEnabled
+        showPinyinInCandidates = source.showPinyinInCandidates
+        chinesePunctuationMode = source.chinesePunctuationMode
+        englishPunctuationMode = source.englishPunctuationMode
+        smartPunctuationEnabled = source.smartPunctuationEnabled
+        englishPath = source.englishPath
+        emojiPath = source.emojiPath
+        statisticsDay = source.statisticsDay
+    }
+
+    public init(
+        dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
+        configuration: IOSConfiguration, englishPath: String? = nil, emojiPath: String? = nil,
+        statisticsDay: UInt32 = IOSStatisticsDay.current()
+    ) throws(IOSHostError) {
+        try self.init(dictionaryPath: dictionaryPath, domainPath: domainPath,
+            learningDirectoryPath: learningDirectoryPath, scheme: configuration.inputScheme,
+            pageSize: UInt32(configuration.pageSize), jianpinEnabled: configuration.jianpinEnabled,
+            fuzzyMask: configuration.fuzzyMask,
+            learningEnabled: !configuration.privacyMode && !configuration.learningPaused,
+            englishCandidatesEnabled: configuration.englishCandidatesEnabled,
+            emojiCandidatesEnabled: configuration.emojiCandidatesEnabled,
+            showPinyinInCandidates: configuration.showPinyinInCandidates,
+            chinesePunctuationMode: configuration.chinesePunctuationMode,
+            englishPunctuationMode: configuration.englishPunctuationMode,
+            smartPunctuationEnabled: configuration.smartPunctuationEnabled,
+            englishPath: englishPath, emojiPath: emojiPath, statisticsDay: statisticsDay)
+    }
+
+    public init(
+        resources: IOSResourcePaths, configuration: IOSConfiguration,
+        statisticsDay: UInt32 = IOSStatisticsDay.current()
+    ) throws(IOSHostError) {
+        try self.init(dictionaryPath: resources.dictionaryPath, domainPath: resources.domainPath,
+            learningDirectoryPath: resources.learningDirectoryPath, configuration: configuration,
+            englishPath: resources.englishPath ?? resources.levelsPath, emojiPath: resources.emojiPath,
+            statisticsDay: statisticsDay)
     }
 
     private static func isReadableRegularFile(_ path: String, files: FileManager) -> Bool {
         guard isAbsolutePath(path), files.isReadableFile(atPath: path) else { return false }
         var isDirectory: ObjCBool = false
         return files.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
+
+    private static func optionalResourcePath(_ path: String?, files: FileManager) -> String? {
+        guard let path, isReadableRegularFile(path, files: files) else { return nil }
+        return path
     }
 
     private static func isAbsolutePath(_ path: String) -> Bool {

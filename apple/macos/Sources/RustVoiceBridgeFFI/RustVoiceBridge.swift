@@ -1,6 +1,7 @@
 import CLingxiVoice
 import Foundation
 import LingxiVoiceHost
+@_exported import LingxiVoiceContracts
 
 protocol VoiceFFI: Sendable {
     func create() -> OpaquePointer?
@@ -173,12 +174,12 @@ public final class RustVoiceBridge: VoiceHostBridge {
         switch effect {
         case let .wakeAt(generation, deadlineMilliseconds):
             return .wakeAt(generation: generation, deadlineMilliseconds: deadlineMilliseconds)
-        case let .providerRequest(wireID, generation, locale, text):
+        case let .providerRequest(wireID, generation, locale, text, privacy):
             if let existing = requestsByWire[wireID] { return .providerRequest(existing.request) }
             let route = RequestRoute(
                 wireID: wireID,
                 take: take,
-                request: VoiceProviderRequest(requestID: UUID(), generation: generation, localeIdentifier: locale, text: text)
+                request: VoiceProviderRequest(requestID: UUID(), generation: generation, localeIdentifier: locale, text: text, privacy: privacy)
             )
             requestsByWire.insert(route, for: wireID)
             requestsByID.insert(route, for: route.request.requestID)

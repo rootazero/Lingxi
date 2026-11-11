@@ -371,9 +371,14 @@ def source_audit(root: Path | None = None) -> dict:
         raise ValueError("unexpected Full Access declaration")
     if {"NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"} & keyboard_info.keys():
         raise ValueError("forbidden keyboard recording declaration")
+    # Raw corpora, Cargo outputs and the corpus-tool interpreter are not launch sources.
+    non_sources = [root / relative for relative in
+                   ["core/data/raw", "core/target", "core/tools/corpus/.venv"]]
     for directory in ["apple/ios/Sources", "apple/ios/LingxiKeyboard", "apple/ios/LingxiApp",
                       "apple/shared/Sources", "core"]:
         for path in (root / directory).rglob("*"):
+            if any(path.is_relative_to(directory) for directory in non_sources):
+                continue
             if path.is_symlink():
                 raise ValueError("uninspected launch chain: symlinked source")
             suffix = path.suffix.lower()

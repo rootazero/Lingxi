@@ -430,6 +430,31 @@ class IOSInputsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unresolved"):
                 self.module.verify_binary(main, app, network=True)
 
+    def test_raw_corpora_build_outputs_and_corpus_environment_are_not_product_sources(self) -> None:
+        root = self.fixture()
+        for relative in ["core/data/raw", "core/target", "core/tools/corpus/.venv"]:
+            directory = root / relative
+            directory.mkdir(parents=True)
+            (directory / "upstream.cpp").write_text("std::net::TcpStream")
+            (directory / "python").symlink_to("missing-developer-interpreter")
+        try:
+            self.module.source_audit(root)
+        except ValueError as error:
+            self.fail(f"non-product corpus/cache/environment rejected: {error}")
+
+    def test_core_product_sources_still_reject_symlinks_and_network_capabilities(self) -> None:
+        root = self.fixture()
+        directory = root / "core/crates/engine/src"
+        directory.mkdir(parents=True)
+        source = directory / "hidden.rs"
+        source.symlink_to("missing-source.rs")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.module.source_audit(root)
+        source.unlink()
+        source.write_text("std::net::TcpStream")
+        with self.assertRaisesRegex(ValueError, "forbidden"):
+            self.module.source_audit(root)
+
     def test_source_and_shared_package_symlinks_do_not_hide_foreign_inputs(self) -> None:
         root = self.fixture()
         foreign = self.root / "foreign"

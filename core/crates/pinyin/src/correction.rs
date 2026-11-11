@@ -8,12 +8,21 @@ pub const MAX_CORRECTION_SPANS: usize = 32;
 const MAX_READING_BYTES: usize = MAX_SYLLABLE_LEN * 2;
 const MAX_INPUT_BYTES: usize = MAX_READING_BYTES + 1;
 
+/// Selects edit operations without replenishing the shared endpoint budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorrectionPass {
+    All,
+    PreserveLength,
+    ChangeLength,
+}
+
 /// Shared across all roots considered for one lattice endpoint.
 #[derive(Clone, Debug)]
 pub struct CorrectionBudget {
     probes_remaining: usize,
     spans_remaining: usize,
     max_syllables: usize,
+    pass: CorrectionPass,
     cache: Vec<CachedSpans>,
 }
 
@@ -23,6 +32,7 @@ struct CachedSpans {
     end: usize,
     raw: Vec<u8>,
     max_syllables: usize,
+    pass: CorrectionPass,
     spans: Vec<CorrectionSpan>,
 }
 
@@ -32,12 +42,17 @@ impl Default for CorrectionBudget {
             probes_remaining: MAX_CORRECTION_PROBES,
             spans_remaining: MAX_CORRECTION_SPANS,
             max_syllables: 2,
+            pass: CorrectionPass::All,
             cache: Vec::new(),
         }
     }
 }
 
 impl CorrectionBudget {
+    pub fn set_pass(&mut self, pass: CorrectionPass) -> CorrectionPass {
+        std::mem::replace(&mut self.pass, pass)
+    }
+
     pub fn is_exhausted(&self) -> bool {
         self.probes_remaining == 0 || self.spans_remaining == 0
     }
@@ -81,6 +96,7 @@ pub fn correction_spans(
             && cached.end == end
             && cached.raw == input
             && cached.max_syllables == budget.max_syllables
+            && cached.pass == budget.pass
     }) {
         return cached.spans.clone();
     }
@@ -95,6 +111,7 @@ pub fn correction_spans(
             end,
             raw: input.to_vec(),
             max_syllables: budget.max_syllables,
+            pass: budget.pass,
             spans: spans.clone(),
         });
     }
@@ -111,29 +128,13 @@ fn collect_spans(
     let mut buf = [0; MAX_INPUT_BYTES];
     buf[..raw.len()].copy_from_slice(raw);
 
-    // Swaps first: these have the fewest variants and preserve every original key.
-    for at in 0..raw.len().saturating_sub(1) {
-        if raw[at] == raw[at + 1] {
-            continue;
-        }
-        buf.swap(at, at + 1);
-        let keep_going = record(
-            &mut out,
-            &buf[..raw.len()],
-            start,
-            end,
-            raw.len(),
-            Edit::Same,
-            budget,
-        );
-        buf.swap(at, at + 1);
-        if !keep_going {
-            return out;
-        }
-    }
-    for (at, &key) in raw.iter().enumerate() {
-        for &neighbor in physical_neighbors(key) {
-            buf[at] = neighbor;
+    if budget.pass != CorrectionPass::ChangeLength {
+        // Swaps first: these have the fewest variants and preserve every original key.
+        for at in 0..raw.len().saturating_sub(1) {
+            if raw[at] == raw[at + 1] {
+                continue;
+            }
+            buf.swap(at, at + 1);
             let keep_going = record(
                 &mut out,
                 &buf[..raw.len()],
@@ -143,11 +144,32 @@ fn collect_spans(
                 Edit::Same,
                 budget,
             );
-            buf[at] = key;
+            buf.swap(at, at + 1);
             if !keep_going {
                 return out;
             }
         }
+        for (at, &key) in raw.iter().enumerate() {
+            for &neighbor in physical_neighbors(key) {
+                buf[at] = neighbor;
+                let keep_going = record(
+                    &mut out,
+                    &buf[..raw.len()],
+                    start,
+                    end,
+                    raw.len(),
+                    Edit::Same,
+                    budget,
+                );
+                buf[at] = key;
+                if !keep_going {
+                    return out;
+                }
+            }
+        }
+    }
+    if budget.pass == CorrectionPass::PreserveLength {
+        return out;
     }
     // The user typed one extra key: delete it in the normative reading only.
     for at in 0..raw.len() {
@@ -352,6 +374,28 @@ mod tests {
         assert_eq!(spans.probes_remaining, probes);
         assert_eq!(spans.spans_remaining, 0);
         assert!(correction_spans(b"ano", 0, 3, &mut spans).is_empty());
+    }
+
+    #[test]
+    fn edit_passes_share_counters_and_keep_separate_cache_entries() {
+        let mut budget = CorrectionBudget::default();
+        assert_eq!(
+            budget.set_pass(CorrectionPass::PreserveLength),
+            CorrectionPass::All
+        );
+        let spans = correction_spans(b"zhogn", 0, 5, &mut budget);
+        assert!(spans.iter().any(|span| span.syllables() == ids(&["zhong"])));
+        let remaining = budget.probes_remaining;
+        assert_eq!(correction_spans(b"zhogn", 0, 5, &mut budget), spans);
+        assert_eq!(budget.probes_remaining, remaining);
+        budget.set_pass(CorrectionPass::ChangeLength);
+        assert_eq!(budget.probes_remaining, remaining);
+        assert!(
+            correction_spans(b"zhogn", 0, 5, &mut budget)
+                .iter()
+                .all(|span| span.syllables() != ids(&["zhong"]))
+        );
+        assert!(budget.probes_remaining < remaining);
     }
 
     #[test]

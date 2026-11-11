@@ -1,5 +1,5 @@
 //! 转移分（spec §7.2）：一处定义，束搜索、前缀候选、补全与 explain 共用。
-//! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 回退惩罚；无模型：一元。用户词的
+//! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 可配置回退项（默认中性）；无模型：一元。用户词的
 //! 一元是 `user_unigram_floor + weight(text)`（lm 查不到用户词 id，自然走回退）。挂了 learner
 //! 时，前词已知或句首（前文 `<s>`）都再与个人 n-gram 在概率域插值（spec §8.2）。最后加拼写惩罚：
 //! 路径上各类非精确边的条数 × 各自惩罚（占位弧不参与）。
@@ -47,6 +47,7 @@ pub struct Scorer<'a> {
     lm: Option<&'a LanguageModel>,
     learner: Option<&'a dyn Learner>,
     backoff_penalty: f32,
+    character_backoff_penalty: f32,
     user_unigram_floor: f32,
     penalties: Penalties,
 }
@@ -63,6 +64,7 @@ impl<'a> Scorer<'a> {
             lm,
             learner,
             backoff_penalty: config.backoff_penalty,
+            character_backoff_penalty: config.character_backoff_penalty,
             user_unigram_floor: config.user_unigram_floor,
             penalties: Penalties {
                 abbrev: config.abbrev_penalty,
@@ -203,7 +205,7 @@ impl<'a> Scorer<'a> {
             Context::Start => lm.character_start(next),
             Context::Word(prev) if !is_user(prev) => {
                 let previous = self.lexicon.text(prev)?.chars().next_back()?;
-                lm.character_transition(previous, next, second, self.backoff_penalty)
+                lm.character_transition(previous, next, second, self.character_backoff_penalty)
             }
             Context::Word(_) => None,
         }
@@ -332,9 +334,25 @@ mod tests {
     }
 
     #[test]
-    fn bigram_hit_start_row_and_backoff() {
+    fn unseen_transitions_are_neutral_by_default() {
         let base = sample_base_with_lm();
         let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let next = id(&base, "先");
+        let miss = scorer.breakdown(Context::Word(id(&base, "你")), next, &exact());
+        assert!(!miss.bigram_hit);
+        assert_eq!(miss.score, scorer.unigram(next));
+    }
+
+    #[test]
+    fn bigram_hit_start_row_and_backoff() {
+        let base = sample_base_with_lm();
+        let scorer = Scorer::for_base(
+            &base,
+            &EngineConfig {
+                backoff_penalty: -4.0,
+                ..EngineConfig::default()
+            },
+        );
         let (wo, xian, xian2) = (id(&base, "我"), id(&base, "线"), id(&base, "先"));
         assert!(scorer.has_model());
         let start = scorer.transition(Context::Start, &word_arc(wo, exact()));
@@ -450,7 +468,13 @@ mod tests {
     #[test]
     fn character_backoff_applies_only_to_static_word_model_misses() {
         let base = character_fixture();
-        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let scorer = Scorer::for_base(
+            &base,
+            &EngineConfig {
+                backoff_penalty: -4.0,
+                ..EngineConfig::default()
+            },
+        );
         let (wo, ni, xian, xian2) = (
             id(&base, "我"),
             id(&base, "你"),
@@ -470,7 +494,13 @@ mod tests {
     #[test]
     fn trigram_residual_requires_v2_and_a_two_character_next_word() {
         let base = character_v2_fixture();
-        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let scorer = Scorer::for_base(
+            &base,
+            &EngineConfig {
+                backoff_penalty: -4.0,
+                ..EngineConfig::default()
+            },
+        );
         let (wo, ni, beijing) = (id(&base, "我"), id(&base, "你"), id(&base, "北京"));
         let observed = scorer.breakdown(Context::Word(wo), beijing, &exact());
         assert!((observed.score - (scorer.unigram(beijing) - 1.25)).abs() < 0.001);
@@ -497,7 +527,10 @@ mod tests {
             Lexicon::new(&base.dict, Some(&user)),
             base.lm.as_ref(),
             None,
-            &EngineConfig::default(),
+            &EngineConfig {
+                backoff_penalty: -4.0,
+                ..EngineConfig::default()
+            },
         );
         let word = user_id(0);
         let start = scorer.breakdown(Context::Start, word, &exact());

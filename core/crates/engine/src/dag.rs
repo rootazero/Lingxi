@@ -1,6 +1,8 @@
 //! 从某个按键偏移出发枚举音节路径，也就是词图的格子。全拼靠 DAG 边表达切分歧义，
 //! 双拼退化成一条链。计划 3 的整句转换从所有偏移调用它。
-use pinyin::correction::{CorrectionBudget, correction_spans, single_syllable_spans};
+use pinyin::correction::{
+    CorrectionBudget, CorrectionPass, correction_spans, single_syllable_spans,
+};
 use pinyin::{Edge, EdgeOptions, InputScheme, SpellingKind, SyllableSpec};
 
 /// 一条音节路径的拼写统计（spec §7.1）：各类非精确边的条数与 `Exact` 边消耗的键数。
@@ -138,6 +140,7 @@ struct Walker<'a> {
     specs: Vec<SyllableSpec>,
     bounds: Vec<usize>,
     spelling: SpellingStats,
+    exact_continuation: bool,
     out: Vec<SpanPath>,
 }
 
@@ -163,6 +166,7 @@ impl<'a> Walker<'a> {
             specs: Vec::new(),
             bounds: Vec::new(),
             spelling: SpellingStats::default(),
+            exact_continuation: false,
             out: Vec::new(),
         }
     }
@@ -190,31 +194,54 @@ impl<'a> Walker<'a> {
                 .sort_by_key(|root| (!root.spelling.is_exact(), std::cmp::Reverse(root.key_end())));
         }
         let passes: &[bool] = if full_pinyin { &[true, false] } else { &[true] };
-        for &single in passes {
-            for root in &roots {
-                let used = self.out.len();
-                if used >= total {
-                    break;
+        let edits: &[CorrectionPass] = if full_pinyin {
+            &[CorrectionPass::PreserveLength, CorrectionPass::ChangeLength]
+        } else {
+            &[CorrectionPass::All]
+        };
+        let previous = budget.set_pass(CorrectionPass::All);
+        // A large insertion alphabet at one root must not starve cheaper edits
+        // at another root. Both passes charge the same endpoint counters.
+        let continuations: &[bool] = if full_pinyin {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &exact in continuations {
+            self.exact_continuation = exact;
+            for &single in passes {
+                for &edit in edits {
+                    budget.set_pass(edit);
+                    for root in &roots {
+                        let used = self.out.len();
+                        if used >= total {
+                            break;
+                        }
+                        if root.specs.len() >= self.max_syllables
+                            || (exact && !root.spelling.is_exact())
+                        {
+                            continue;
+                        }
+                        self.cap = if full_pinyin {
+                            total
+                        } else {
+                            used + quota.min(total - used)
+                        };
+                        let at = if root.specs.is_empty() {
+                            start
+                        } else {
+                            root.key_end()
+                        };
+                        self.specs.clone_from(&root.specs);
+                        self.bounds.clone_from(&root.bounds);
+                        self.spelling = root.spelling;
+                        self.correct(at, options, budget, single);
+                    }
                 }
-                if root.specs.len() >= self.max_syllables {
-                    continue;
-                }
-                self.cap = if full_pinyin {
-                    total
-                } else {
-                    used + quota.min(total - used)
-                };
-                let at = if root.specs.is_empty() {
-                    start
-                } else {
-                    root.key_end()
-                };
-                self.specs.clone_from(&root.specs);
-                self.bounds.clone_from(&root.bounds);
-                self.spelling = root.spelling;
-                self.correct(at, options, budget, single);
             }
         }
+        self.exact_continuation = false;
+        budget.set_pass(previous);
         std::mem::take(&mut self.out)
     }
 
@@ -233,6 +260,12 @@ impl<'a> Walker<'a> {
             return;
         }
         for edge in self.edges_at(at, &self.options) {
+            if self.exact_continuation
+                && self.spelling.correction > 0
+                && edge.kind != SpellingKind::Exact
+            {
+                continue;
+            }
             if edge.spec.is_separator() {
                 self.walk(at + usize::from(edge.len), false);
             } else {

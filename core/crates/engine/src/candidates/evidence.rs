@@ -323,8 +323,11 @@ pub(crate) fn sort_and_place_resources(
     }
 
     let mut output = sort_and_dedupe(core);
+    let converted = output
+        .iter()
+        .any(|entry| entry.coverage.full && entry.coverage.complete);
     for entry in raw.into_iter().rev() {
-        if entry.coverage.full {
+        if entry.coverage.full && !converted {
             output.insert(0, entry);
         } else {
             output.push(entry);

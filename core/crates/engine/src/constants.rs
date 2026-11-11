@@ -19,7 +19,11 @@ pub(crate) const CORRECTION_LOOKUPS: usize = 32;
 pub const SPAN_CANDIDATES: usize = 6;
 pub const ABBREV_SPAN_CANDIDATES: usize = 20;
 /// bigram 未命中时：一元对数概率 + 此惩罚（奈特）。
-pub const BACKOFF_PENALTY: f32 = -4.0;
+// Absence from the retained n-gram rows is not negative evidence. Observed
+// transitions still supply their measured score; callers can opt into a penalty.
+pub const BACKOFF_PENALTY: f32 = 0.0;
+// Character-model interpolation keeps its existing missing-character penalty.
+pub const CHARACTER_BACKOFF_PENALTY: f32 = -4.0;
 /// 占位弧（无法解释的一个按键）的分。
 pub const PLACEHOLDER_SCORE: f32 = -30.0;
 /// 终点保留的整句备选条数 K：按文本去重后全部进候选，也是 `SentenceScorer` 的输入集合（接缝签名归 ai spec 定，不在按键同步路径上调用）。

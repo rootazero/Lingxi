@@ -323,6 +323,42 @@ fn endpoint_budget_survives_multiple_root_calls() {
 }
 
 #[test]
+fn correction_retains_the_following_exact_syllable() {
+    assert!(paths(b"qeiyu", true).iter().any(|path| {
+        path.specs == specs(&["wei", "yu"]) && path.key_end() == 5 && path.spelling.correction == 1
+    }));
+    for (raw, reading) in [
+        (b"ahiqiao".as_slice(), ["shi", "qiao"]),
+        (b"zinfan".as_slice(), ["xin", "fan"]),
+    ] {
+        assert!(
+            paths(raw, true).iter().any(|path| {
+                path.specs == specs(&reading)
+                    && path.key_end() == raw.len()
+                    && path.spelling.correction == 1
+            }),
+            "{raw:?}"
+        );
+    }
+    let base = Base::from_tsv("微雨\twei yu\t100\n").unwrap();
+    let config = EngineConfig::default();
+    let mut engine = Engine::new(base, config);
+    for key in b"qeiyu" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    assert_eq!(engine.resolve(&engine.frame().candidates[0].text), "微雨");
+    assert_eq!(
+        engine
+            .explain()
+            .chosen
+            .iter()
+            .map(|arc| arc.text.as_str())
+            .collect::<String>(),
+        "微雨"
+    );
+}
+
+#[test]
 fn apostrophe_blocks_cross_boundary_edits() {
     let paths = paths(b"ao'n", true);
     assert!(!paths.iter().any(|path| {

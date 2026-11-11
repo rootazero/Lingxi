@@ -253,7 +253,10 @@ mod tests {
     }
 
     fn sentences_of(base: &Base, keys: &[u8]) -> Vec<Sentence> {
-        let config = EngineConfig::default();
+        let config = EngineConfig {
+            correction_enabled: false,
+            ..EngineConfig::default()
+        };
         let scorer = Scorer::for_base(base, &config);
         let mut lattice = Lattice::new(Context::Start);
         lattice.rebuild(&scorer, &config, keys, Context::Start);

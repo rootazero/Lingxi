@@ -65,8 +65,17 @@ pub fn sentences(
     limit: usize,
 ) -> Vec<Sentence> {
     let mut out: Vec<Sentence> = Vec::new();
-    for trace in lattice.best_traces(usize::MAX) {
+    let traces = lattice.best_traces(usize::MAX);
+    let converted = traces
+        .iter()
+        .any(|trace| trace.arcs.iter().all(|arc| arc.word.is_some()));
+    for trace in traces {
         let sentence = from_trace(&trace, lexicon, keys);
+        // Preserve mixed raw traces for literal fallback commits, but do not let
+        // them consume display slots when a fully converted path exists.
+        if converted && !sentence.all_raw && sentence.word_count < sentence.parts.len() {
+            continue;
+        }
         if let Some(existing) = out.iter_mut().find(|s| s.text == sentence.text) {
             if sentence_source(&sentence, lexicon, keys.len(), 0).is_some_and(|new| {
                 sentence_source(existing, lexicon, keys.len(), 0)
@@ -92,8 +101,9 @@ pub fn sentences(
     }
     // 这 K 条也是（ai 的）SentenceScorer 的输入集合：重打分的接缝在此。
     out.sort_by(|a, b| {
-        a.correction
-            .cmp(&b.correction)
+        a.all_raw
+            .cmp(&b.all_raw)
+            .then(a.correction.cmp(&b.correction))
             .then(a.loose().cmp(&b.loose()))
             .then(b.score.total_cmp(&a.score))
     });

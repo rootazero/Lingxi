@@ -130,7 +130,13 @@ mod tests {
     use pinyin::InputScheme;
 
     fn typed(keys: &str) -> Engine {
-        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::default());
+        let mut engine = Engine::new(
+            sample_base_with_lm(),
+            EngineConfig {
+                correction_enabled: false,
+                ..EngineConfig::default()
+            },
+        );
         for &k in keys.as_bytes() {
             engine.handle(KeyEvent::Char(k));
         }

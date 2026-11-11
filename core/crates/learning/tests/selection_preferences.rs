@@ -157,7 +157,7 @@ fn calendar_expiry_keeps_evidence_and_expires_at_day_thirty() {
 }
 
 #[test]
-fn passive_refresh_revives_same_canonical_preference_without_creating_evidence() {
+fn passive_refresh_does_not_revive_expired_preference() {
     let choice = target("豪", "hao");
     let choices = [choice.clone()];
     let mut prefs = SelectionPreferences::default();
@@ -166,7 +166,7 @@ fn passive_refresh_revives_same_canonical_preference_without_creating_evidence()
     prefs.set_day(30);
     assert_eq!(winner(&prefs, &choices), None);
     prefs.refresh_passive(&choice.syllables, &choice.text, 31);
-    assert_eq!(winner(&prefs, &choices).as_deref(), Some("豪"));
+    assert_eq!(winner(&prefs, &choices), None);
     assert_eq!(prefs.rows().len(), 1);
 }
 

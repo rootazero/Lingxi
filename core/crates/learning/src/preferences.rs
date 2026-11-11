@@ -100,10 +100,15 @@ impl SelectionPreferences {
         let Some(bucket) = self.buckets.get_mut(syllables) else {
             return;
         };
-        if bucket
-            .preferred
-            .as_ref()
-            .is_some_and(|preferred| preferred.target.text == text)
+        let active = match (self.day, bucket.last_day) {
+            (Some(day), Some(last_day)) => day.saturating_sub(last_day) < PREFERENCE_EXPIRY_DAYS,
+            _ => true,
+        };
+        if active
+            && bucket
+                .preferred
+                .as_ref()
+                .is_some_and(|preferred| preferred.target.text == text)
         {
             bucket.last_tick = tick;
             bucket.last_day = self.day;
@@ -128,7 +133,6 @@ impl SelectionPreferences {
         }
         let bucket = self.buckets.entry(key.clone()).or_default();
         bucket.last_tick = tick;
-        bucket.last_day = self.day;
         bucket
             .pending
             .retain(|_, vote| vote.round_tick == selection.context.round_tick);

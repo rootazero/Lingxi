@@ -1,8 +1,8 @@
 use super::*;
 use crate::tsv::{CountRow, Rows, WORDS_FILE};
 use engine::{
-    ActiveSelection, CommittedSegment, JoinedWord, SegmentSource, SelectionContext,
-    SelectionTarget, SelectionThreshold, syllable_id,
+    ActiveSelection, CommittedSegment, ConfirmedExpression, JoinedWord, SegmentSource,
+    SelectionContext, SelectionPreference, SelectionTarget, SelectionThreshold, syllable_id,
 };
 
 fn haode() -> Commit {
@@ -43,7 +43,7 @@ fn single_commit(text: &str, selected: bool) -> Commit {
 }
 
 #[test]
-fn passive_same_canonical_commit_refreshes_expired_preference() {
+fn passive_same_canonical_commit_does_not_revive_expired_preference() {
     let root = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
     let reading = vec![syllable_id("hao").unwrap()];
@@ -64,7 +64,7 @@ fn passive_same_canonical_commit_refreshes_expired_preference() {
     };
     learner.on_commit(&commit);
     learner.on_active_selections(&[ActiveSelection {
-        target: target.clone(),
+        target,
         context: SelectionContext {
             readings: vec![reading.clone()],
             winner: None,
@@ -81,10 +81,130 @@ fn passive_same_canonical_commit_refreshes_expired_preference() {
     );
 
     learner.on_commit(&commit);
-    let preferences = learner.selection_preferences(&[reading]);
-    assert_eq!(preferences.len(), 1);
-    assert_eq!(preferences[0].target.text, "豪");
+    assert!(learner.selection_preferences(&[reading]).is_empty());
 }
+
+#[test]
+fn passive_same_canonical_commit_refreshes_active_preference() {
+    let root = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
+    let reading = vec![syllable_id("hao").unwrap()];
+    let commit = Commit {
+        segments: vec![CommittedSegment {
+            text: "豪".into(),
+            syllables: reading.clone(),
+            source: SegmentSource::Sentence,
+            selected: false,
+        }],
+        context: None,
+        confirmed: None,
+        joined: None,
+    };
+    learner.on_commit(&commit);
+    learner.on_active_selections(&[ActiveSelection {
+        target: SelectionTarget {
+            syllables: reading.clone(),
+            text: "豪".into(),
+        },
+        context: SelectionContext {
+            readings: vec![reading.clone()],
+            winner: None,
+            round_tick: 0,
+        },
+        threshold: SelectionThreshold::try_from(1).unwrap(),
+    }]);
+    engine::Learner::set_day(&mut learner, 0);
+    engine::Learner::set_day(&mut learner, 29);
+    learner.on_commit(&commit);
+    engine::Learner::set_day(&mut learner, 58);
+    assert_eq!(
+        learner
+            .selection_preferences(std::slice::from_ref(&reading))
+            .len(),
+        1
+    );
+    engine::Learner::set_day(&mut learner, 59);
+    assert!(learner.selection_preferences(&[reading]).is_empty());
+}
+
+#[test]
+fn confirmed_aggregate_refreshes_active_canonical_preference() {
+    let root = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
+    let reading = [syllable_id("hao").unwrap(), syllable_id("de").unwrap()];
+    let target = SelectionTarget {
+        syllables: reading.to_vec(),
+        text: "豪的".into(),
+    };
+    learner.on_active_selections(&[ActiveSelection {
+        target,
+        context: SelectionContext {
+            readings: vec![reading.to_vec()],
+            winner: None,
+            round_tick: 0,
+        },
+        threshold: SelectionThreshold::try_from(1).unwrap(),
+    }]);
+    engine::Learner::set_day(&mut learner, 0);
+    engine::Learner::set_day(&mut learner, 29);
+    learner.on_commit(&Commit {
+        segments: Vec::new(),
+        context: None,
+        confirmed: Some(ConfirmedExpression {
+            text: "豪的".into(),
+            syllables: reading.to_vec(),
+            sources: Vec::new(),
+        }),
+        joined: None,
+    });
+    engine::Learner::set_day(&mut learner, 58);
+    assert_eq!(learner.selection_preferences(&[reading.to_vec()]).len(), 1);
+    engine::Learner::set_day(&mut learner, 59);
+    assert!(
+        learner
+            .selection_preferences(&[reading.to_vec()])
+            .is_empty()
+    );
+}
+#[test]
+fn challenger_vote_does_not_refresh_incumbent_last_use() {
+    let root = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
+    let reading = vec![syllable_id("hao").unwrap()];
+    let incumbent = SelectionTarget {
+        syllables: reading.clone(),
+        text: "豪".into(),
+    };
+    learner.on_active_selections(&[ActiveSelection {
+        target: incumbent.clone(),
+        context: SelectionContext {
+            readings: vec![reading.clone()],
+            winner: None,
+            round_tick: 0,
+        },
+        threshold: SelectionThreshold::try_from(1).unwrap(),
+    }]);
+    engine::Learner::set_day(&mut learner, 0);
+    engine::Learner::set_day(&mut learner, 29);
+    learner.on_active_selections(&[ActiveSelection {
+        target: SelectionTarget {
+            syllables: reading.clone(),
+            text: "好".into(),
+        },
+        context: SelectionContext {
+            readings: vec![reading.clone()],
+            winner: Some(SelectionPreference {
+                target: incumbent,
+                established_tick: 1,
+            }),
+            round_tick: 1,
+        },
+        threshold: SelectionThreshold::try_from(2).unwrap(),
+    }]);
+    engine::Learner::set_day(&mut learner, 30);
+    assert!(learner.selection_preferences(&[reading]).is_empty());
+}
+
 #[test]
 fn file_learner_uses_injected_days_and_preserves_tick() {
     let root = tempfile::tempdir().unwrap();

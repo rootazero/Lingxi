@@ -148,6 +148,27 @@ fn xian_preferences_can_be_reclaimed_after_n_votes() {
 }
 
 #[test]
+fn one_different_target_vote_does_not_extend_incumbent_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), false);
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    for _ in 0..2 {
+        type_keys(&mut e, "haohao");
+        choose(&mut e, "豪豪");
+        e.reset();
+    }
+    e.set_learning_day(0);
+    e.set_learning_day(29);
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "好好");
+    e.reset();
+    e.set_learning_day(30);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    assert_eq!(e.current_selection_preference(), None);
+}
+
+#[test]
 fn explicit_separator_excludes_other_reading() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

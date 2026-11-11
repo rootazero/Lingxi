@@ -194,6 +194,8 @@ impl Tables {
                 .refresh_passive(&segment.syllables, &segment.text, self.tick);
         }
         if let Some(expression) = &commit.confirmed {
+            self.preferences
+                .refresh_passive(&expression.syllables, &expression.text, self.tick);
             self.expressions
                 .confirm(&expression.text, &expression.syllables, self.tick, self.day);
         }

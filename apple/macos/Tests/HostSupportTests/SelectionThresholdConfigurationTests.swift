@@ -28,7 +28,7 @@ struct SelectionThresholdConfigurationTests {
         "{\"selection_threshold\":0}", "{\"selection_threshold\":5}", "{\"selection_threshold\":-1}"])
     func invalidOrMissingThresholdDefaultsWithoutRewriting(input: String) throws {
         let value = try JSONDecoder().decode(LingxiConfiguration.self, from: Data(input.utf8))
-        #expect(value.selectionThreshold == 2)
-        #expect(LingxiConfiguration.default.selectionThreshold == 2)
+        #expect(value.selectionThreshold == 1)
+        #expect(LingxiConfiguration.default.selectionThreshold == 1)
     }
 }

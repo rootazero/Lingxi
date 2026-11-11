@@ -1,3 +1,4 @@
+import LearningTestSupport
 import AppKit
 import Foundation
 import HostSupport
@@ -36,7 +37,7 @@ struct L1CandidateStabilityTests {
         h.type(" ")
         #expect(h.client.insertions == ["倪"])
         try h.host.persist()
-        let rows = try String(contentsOf: h.learningDirectory.appendingPathComponent("selection-preferences-v1.tsv"), encoding: .utf8)
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("#") }
         #expect(rows.count == 1)
         #expect(rows.first?.hasPrefix("ni\t倪\tV\t1\t") == true)
@@ -83,7 +84,7 @@ struct L1CandidateStabilityTests {
         #expect(h.controller.selectCandidate(payload: payload))
         #expect(h.client.insertions.isEmpty)
         try h.host.persist()
-        let rows = try String(contentsOf: h.learningDirectory.appendingPathComponent("selection-preferences-v1.tsv"), encoding: .utf8)
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("#") }
         #expect(rows.isEmpty)
     }
@@ -95,7 +96,7 @@ struct L1CandidateStabilityTests {
         ]]])
         let h = try CloudL2HostHarness(settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
             provider: .cloud, l2AssociationEnabled: false, l2ReplacementSlots: 1),
-            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false)
+            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false, selectionThreshold: 2)
         h.type("ni"); h.wake()
         await h.settle { h.panel.l2Supplements.count == 1 }
         #expect(h.panel.l2Supplements.count == 1)

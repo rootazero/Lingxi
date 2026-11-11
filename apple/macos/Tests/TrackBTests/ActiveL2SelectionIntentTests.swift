@@ -1,3 +1,4 @@
+import LearningTestSupport
 import AppKit
 import Foundation
 import HostSupport
@@ -15,7 +16,7 @@ struct ActiveL2SelectionIntentTests {
         ]]])
         let h = try CloudL2HostHarness(settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
             provider: .cloud, l2AssociationEnabled: false, l2ReplacementSlots: 1),
-            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false)
+            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false, selectionThreshold: 2)
         defer {
             h.panel.hide()
             try? FileManager.default.removeItem(at: h.learningDirectory.deletingLastPathComponent())
@@ -44,7 +45,7 @@ struct ActiveL2SelectionIntentTests {
         #expect(h.controller.selectCandidate(payload: payload))
         #expect(h.client.insertions == ["倪"])
         try h.host.persist()
-        let rows = try String(contentsOf: h.learningDirectory.appendingPathComponent("selection-preferences-v1.tsv"), encoding: .utf8)
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("#") }
         #expect(rows.count == (action == "direct-space" ? 0 : 1))
         if let row = rows.first { #expect(row.hasPrefix("ni\t倪\tV\t1\t")) }

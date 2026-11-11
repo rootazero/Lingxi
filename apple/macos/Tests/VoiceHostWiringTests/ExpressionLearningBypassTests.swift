@@ -1,3 +1,4 @@
+import LearningTestSupport
 import Foundation
 import LingxiVoiceHost
 import RustHostBridge
@@ -48,8 +49,7 @@ struct ExpressionLearningBypassTests {
             englishPath: directory.appendingPathComponent("none-en").path, emojiPath: directory.appendingPathComponent("none-emoji").path)
         defer { keyboard.destroy() }
         try keyboard.persist()
-        let before = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .reduce(into: [String: Data]()) { result, url in result[url.lastPathComponent] = try Data(contentsOf: url) }
+        let before = try publishedLearningSnapshot(in: directory)
         let output = ExpressionVoiceOutput()
         // Real VoiceHost and real Rust voice state machine; synthetic microphone/provider/target only.
         let voice = VoiceHost(bridge: try RustVoiceBridge(), capture: WiringCapture(), provider: FinalExpressionProvider(),
@@ -60,8 +60,7 @@ struct ExpressionLearningBypassTests {
         #expect(output.texts == ["砾林"])
         voice.cancel()
         try keyboard.persist()
-        let after = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .reduce(into: [String: Data]()) { result, url in result[url.lastPathComponent] = try Data(contentsOf: url) }
+        let after = try publishedLearningSnapshot(in: directory)
         #expect(after == before)
         // Keyboard remains operational, using ordinary production selection.
         let frame = try #require(try "lilin".utf8.reduce(nil as FrameSnapshot?) { _, byte in

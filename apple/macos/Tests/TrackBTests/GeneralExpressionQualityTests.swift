@@ -1,3 +1,4 @@
+import LearningTestSupport
 import AIHostBridge
 import AppKit
 @testable import CloudAI
@@ -488,7 +489,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.insertions.last, "好好")
         try h.host.persist()
-        XCTAssertTrue(try String(contentsOf: h.learningDirectory.appendingPathComponent("expressions-v1.tsv"), encoding: .utf8)
+        XCTAssertTrue(try String(contentsOf: currentLearningTable("expressions-v1.tsv", in: h.learningDirectory), encoding: .utf8)
             .contains("hao hao\t好好\t2\t2"))
     }
 

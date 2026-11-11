@@ -1,3 +1,4 @@
+import LearningTestSupport
 import Foundation
 import HostSupport
 import RustHostBridge
@@ -17,6 +18,7 @@ struct SelectionIntentFFITests {
             englishPath: dir.appendingPathComponent("missing-english.tsv").path,
             emojiPath: dir.appendingPathComponent("missing-emoji.tsv").path)
         defer { backend.destroy() }
+        try backend.setSelectionThreshold(2)
         var firstFrame: FrameSnapshot?
         for _ in 0..<2 {
             var frame: FrameSnapshot?
@@ -32,7 +34,7 @@ struct SelectionIntentFFITests {
             }
         }
         try backend.persist()
-        let rows = try String(contentsOf: dir.appendingPathComponent("selection-preferences-v1.tsv"), encoding: .utf8)
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: dir), encoding: .utf8)
         #expect(rows.contains("hao\t豪\tP\t0\t0\t2\t2") == (intent == .explicit))
         #expect(rows.split(separator: "\n").filter { !$0.hasPrefix("#") }.count == (intent == .explicit ? 1 : 0))
         // The first owned frame survives later Rust calls and failed token selections.

@@ -1,3 +1,4 @@
+import LearningTestSupport
 import AppKit
 import CandidatePanelController
 import Dispatch
@@ -69,7 +70,7 @@ struct ActiveSelectionIntentTests {
         default: try press(" ", 49)
         }
         try bridge.persist()
-        let rows = try String(contentsOf: dir.appendingPathComponent("selection-preferences-v1.tsv"), encoding: .utf8)
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: dir), encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("#") }
         let active = ["1", "2", "click", "navigate", "return-first"].contains(action)
         #expect(rows.count == (active ? 1 : 0), "action=\(action), rows=\(rows)")

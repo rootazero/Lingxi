@@ -1,3 +1,4 @@
+import LearningTestSupport
 import CLingxiTrackA
 import Foundation
 import RustHostBridge
@@ -44,7 +45,8 @@ final class PersonalExpressionCandidateTests: XCTestCase {
             XCTAssertEqual(committed.commit, text)
             XCTAssertThrowsError(try backend.querySlice(expectedGeneration: viewed.generation, start: 0, limit: 45))
             try backend.persist()
-            XCTAssertTrue(try String(contentsOf: expressions, encoding: .utf8).contains("\(reading)\t\(text)\t2\t2\n"))
+            let rows = try String(contentsOf: currentLearningTable("expressions-v1.tsv", in: directory), encoding: .utf8)
+            XCTAssertTrue(rows.split(separator: "\n").contains { $0.hasPrefix("\(reading)\t\(text)\t2\t2\t") })
         }
     }
 }

@@ -1,4 +1,5 @@
 import AIHostBridge
+import LearningTestSupport
 import AppKit
 @testable import CandidatePanelController
 import HostSupport
@@ -508,7 +509,12 @@ struct ActiveV2SelectionIntentTests {
     @Test(arguments: ["click", "number", "keyboard-payload", "navigation-space"])
     func realTrustedSelectionPersistsOnlyActiveIntent(action: String) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-v2-intent-\(UUID())")
-        let h = try RealUIHarness(configStore: LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json")))
+        let store = LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json"))
+        var configuration = LingxiConfiguration.default
+        configuration.selectionThreshold = 2
+        try store.save(configuration)
+        let h = try RealUIHarness(configStore: store)
+        try h.host.setSelectionThreshold(2)
         defer {
             h.panel.hide()
             try? FileManager.default.removeItem(atPath: h.host.config.learnDir)
@@ -534,7 +540,7 @@ struct ActiveV2SelectionIntentTests {
         #expect(h.controller.selectCandidate(payload: payload))
         #expect(h.client.insertions == ["你好"], "A reused stale target must not commit twice")
         try h.host.persist()
-        let rows = try String(contentsOfFile: h.host.config.learnDir + "/selection-preferences-v1.tsv", encoding: .utf8)
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: URL(fileURLWithPath: h.host.config.learnDir)), encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("#") }
         #expect(rows.count == (action == "keyboard-payload" ? 0 : 1))
         if let row = rows.first { #expect(row.hasPrefix("ni hao\t你好\tV\t1\t")) }

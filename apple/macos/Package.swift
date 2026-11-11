@@ -189,7 +189,7 @@ let package = Package(
 
         .testTarget(
             name: "VoiceHostWiringTests",
-            dependencies: ["InputController", "LingxiVoiceHost", "LingxiVoiceIMK", "RustVoiceBridgeFFI", "RustHostBridge", "RustHostBridgeFFI"]
+            dependencies: ["LearningTestSupport", "InputController", "LingxiVoiceHost", "LingxiVoiceIMK", "RustVoiceBridgeFFI", "RustHostBridge", "RustHostBridgeFFI"]
         ),
 
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
@@ -240,6 +240,7 @@ let package = Package(
             exclude: ["Info.plist", "Localization", "Resources"]
         ),
 
+        .target(name: "LearningTestSupport", path: "Tests/LearningTestSupport"),
         .testTarget(name: "CloudAITests", dependencies: ["CloudAI", "HostSupport"]),
 
         // Track B/C（Task 5 一次性注册；后四个 target 在 Task 5 只含 bootstrap smoke）。
@@ -257,7 +258,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TrackBTests",
-            dependencies: ["InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
+            dependencies: ["LearningTestSupport", "InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
                            "CandidatePanelController", "HostSupport", "CloudAI",
                            .product(name: "LingxiAIShared", package: "shared")]
         ),
@@ -282,7 +283,7 @@ let package = Package(
 
         // Task 4：桥接解码/深拷贝/错误/时序（注入 fake backend，不需要 C 符号）。
         .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport"]),
-        .testTarget(name: "FFIBridgeTests", dependencies: ["RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport"]),
+        .testTarget(name: "FFIBridgeTests", dependencies: ["LearningTestSupport", "RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport"]),
 
         // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。
         .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "AIHostBridge", "HostSupport"]),
@@ -292,6 +293,7 @@ let package = Package(
         .testTarget(
             name: "NavigationTests",
             dependencies: [
+                "LearningTestSupport",
                 "HostSupport",
                 "RustHostBridge",
                 "CandidatePanelController",

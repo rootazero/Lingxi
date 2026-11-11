@@ -1,3 +1,4 @@
+import LearningTestSupport
 import AppKit
 import CandidatePanelController
 import Foundation
@@ -181,7 +182,7 @@ private struct ThresholdFixture {
     }
     func cleanup() { try? FileManager.default.removeItem(at: dir) }
     func rows() throws -> [String] {
-        try String(contentsOf: dir.appendingPathComponent("selection-preferences-v1.tsv"), encoding: .utf8)
+        try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: dir), encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("#") }.map(String.init)
     }
     func choose(_ backend: any HostBackend, text: String) throws -> FrameSnapshot {

@@ -327,7 +327,8 @@ final class CloudL2HostHarness {
     init(test: XCTestCase? = nil, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
          seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
-         personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil) throws {
+         personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
+         selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold) throws {
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -346,7 +347,11 @@ final class CloudL2HostHarness {
                                 englishPath: temp.appendingPathComponent("none-en").path,
                                 emojiPath: temp.appendingPathComponent("none-emoji").path))
         let configStore = ConfigTestSupport.makeStore(in: temp)
-        try configStore.save(.default)
+        var configuration = LingxiConfiguration.default
+        configuration.selectionThreshold = selectionThreshold
+        try configStore.save(configuration)
+        // The harness types directly through the host, bypassing controller key admission.
+        try host.setSelectionThreshold(UInt32(selectionThreshold))
         controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore)
         let epoch = controller.navigation!.handleIdentity
         let clock = self.clock

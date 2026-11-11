@@ -135,3 +135,63 @@ fn full_capacity_churn_records_index_and_resident_high_water() {
     );
     println!("full-capacity-high-water seed={seed} commits=40000 high={high:?}");
 }
+
+#[test]
+#[ignore = "requires synthetic LINGXI_CAPACITY_INPUT; run release with --ignored --nocapture"]
+fn dated_full_capacity_records_migration_and_warm_path_percentiles() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let config = config();
+    let mut tables = load_full_input(&config);
+    let mut migrations = Vec::new();
+    for trial in 0..7 {
+        if trial > 0 {
+            tables = load_full_input(&config);
+        }
+        let start = Instant::now();
+        tables.set_day(0, config.heat_half_life);
+        migrations.push(start.elapsed().as_nanos());
+    }
+    let id = tables.counts.iter().map(|(id, _)| id).min().unwrap();
+    let text = tables.interner.text(id).unwrap().to_owned();
+    let commit = Commit {
+        segments: vec![seg(&text, false)],
+        context: None,
+        confirmed: None,
+        joined: None,
+    };
+    let mut queries = Vec::new();
+    let mut commits = Vec::new();
+    let mut dates = Vec::new();
+    for sample in 0..2200 {
+        let start = Instant::now();
+        black_box(tables.weight(&text, &config));
+        let query = start.elapsed().as_nanos();
+        let start = Instant::now();
+        tables.apply(&commit, &config);
+        let apply = start.elapsed().as_nanos();
+        let start = Instant::now();
+        tables.set_day(0, config.heat_half_life);
+        let date = start.elapsed().as_nanos();
+        if sample >= 200 {
+            queries.push(query);
+            commits.push(apply);
+            dates.push(date);
+        }
+    }
+    println!(
+        "dated-full-capacity nanos p50/p95/p99 migration_samples=7 warm_samples=2000 migration={:?} query={:?} commit={:?} same_day={:?}",
+        percentiles(migrations),
+        percentiles(queries),
+        percentiles(commits),
+        percentiles(dates)
+    );
+    assert!(tables.sizes().counts <= config.max_counts);
+    assert!(tables.ngram.len() <= config.max_transitions);
+}
+
+fn percentiles(mut observations: Vec<u128>) -> [u128; 3] {
+    observations.sort_unstable();
+    [50, 95, 99].map(|percent| observations[(observations.len() * percent).div_ceil(100) - 1])
+}

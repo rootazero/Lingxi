@@ -269,6 +269,51 @@ fn preference_reserves_a_recall_slot_but_does_not_recreate_deleted_expression() 
 }
 
 #[test]
+fn active_composition_keeps_preference_and_candidate_identities_across_day_thirty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = calendar_engine(dir.path(), false);
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    e.set_learning_day(0);
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "豪豪");
+    e.reset();
+    e.set_learning_day(29);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+    let before = e.frame();
+    e.set_learning_day(30);
+    assert_eq!(e.frame(), before);
+    e.handle(KeyEvent::Escape);
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    assert_eq!(e.current_selection_preference(), None);
+}
+
+#[test]
+fn learning_disabled_does_not_lose_the_latest_host_date() {
+    for date_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = calendar_engine(dir.path(), false);
+        e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+        e.set_learning_day(0);
+        type_keys(&mut e, "haohao");
+        choose(&mut e, "豪豪");
+        e.reset();
+        if date_first {
+            e.set_learning_day(30);
+        }
+        e.set_learning(false);
+        if !date_first {
+            e.set_learning_day(30);
+        }
+        e.set_learning(true);
+        type_keys(&mut e, "haohao");
+        assert_eq!(head(&e), "好好");
+        assert_eq!(e.current_selection_preference(), None);
+    }
+}
+
+#[test]
 fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = calendar_engine(dir.path(), false);

@@ -75,6 +75,18 @@ mod tests {
     }
 
     #[test]
+    fn maximum_day_gap_underflows_without_nan_and_same_day_updates_stay_stable() {
+        let mut mass = DatedMass::new(1.0, Some(0)).unwrap();
+        assert_eq!(mass.value(Some(u32::MAX)), 0.0);
+        assert!(mass.add(1.0, Some(u32::MAX)));
+        for _ in 0..10 {
+            assert_eq!(mass.value(Some(u32::MAX)), 1.0);
+        }
+        assert!(mass.subtract(0.5, Some(u32::MAX)));
+        assert_eq!(mass.value(Some(u32::MAX)), 0.5);
+    }
+
+    #[test]
     fn invalid_mass_and_updates_are_rejected() {
         for mass in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
             assert!(DatedMass::new(mass, Some(0)).is_none(), "{mass:?}");

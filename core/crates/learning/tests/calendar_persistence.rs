@@ -103,12 +103,17 @@ fn failed_manifest_publish_preserves_the_previous_generation_and_retry_skips_orp
 
 #[test]
 fn broken_published_tables_block_loading_without_reviving_legacy_files() {
-    for damage in ["missing", "truncated", "mixed-generation"] {
+    for (table, damage) in ["counts.tsv", "selection-preferences-v1.tsv"]
+        .into_iter()
+        .flat_map(|table| {
+            ["missing", "truncated", "mixed-generation"].map(|damage| (table, damage))
+        })
+    {
         let dir = tempfile::tempdir().unwrap();
         committed(dir.path(), Some(0));
         let legacy = "# learning v1 tick=0\n旧\t100\t0\n";
         std::fs::write(dir.path().join("counts.tsv"), legacy).unwrap();
-        let current = current_table(dir.path(), "counts.tsv");
+        let current = current_table(dir.path(), table);
         if damage == "missing" {
             std::fs::remove_file(&current).unwrap();
         } else if damage == "truncated" {

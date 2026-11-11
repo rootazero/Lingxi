@@ -10,6 +10,10 @@ pub const MAX_WORD_SYLLABLES: usize = 8;
 pub const BEAM_WIDTH: usize = 8;
 /// 每个相同末词与上下文状态保留的不同输出历史数；仅供束搜索内部使用。
 pub(crate) const STATE_PATHS_PER_WORD: usize = 3;
+/// Additional states per beam reserved for paths with one edit.
+pub(crate) const CORRECTION_BEAM_WIDTH: usize = 4;
+/// Unique correction-only dictionary queries per endpoint.
+pub(crate) const CORRECTION_LOOKUPS: usize = 32;
 /// 每格取词数（`lattice::arcs::span_limit`，spec §7.2）：全精确或只含模糊音 / 纠错边的格子取前几个词 /
 /// 含简拼或半音节（区间音节）的格子取前几个词。
 pub const SPAN_CANDIDATES: usize = 6;

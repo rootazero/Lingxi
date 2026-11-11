@@ -401,7 +401,8 @@ fn ranked_source(
                 r.key_span < full_span,
                 r.complete,
             )
-            .with_added_syllables(r.added_syllables),
+            .with_added_syllables(r.added_syllables)
+            .with_correction(r.correction),
             SourceEvidence::new(kind, word_tier(r.word_id), r.exact && is_user(r.word_id)),
             ScoreEvidence::new(r.score, 0.0, 0.0, 0),
             StableEvidence::new(Some(r.word_id), text, generation),
@@ -496,6 +497,7 @@ mod tests {
     fn full_span_ranked(base: &Base, count: usize, key_span: usize) -> Vec<Ranked> {
         (0..count)
             .map(|index| Ranked {
+                correction: 0,
                 word_id: index as u32 % base.dict.len() as u32,
                 key_span,
                 syllables: 1,

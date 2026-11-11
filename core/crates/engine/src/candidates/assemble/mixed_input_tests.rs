@@ -38,6 +38,7 @@ fn emoji(rows: &[(&str, &str)]) -> EmojiIndex {
 fn sentence(text: &str, parts: Vec<Part>, key_span: usize, all_exact: bool) -> Sentence {
     let word_count = parts.iter().filter(|p| matches!(p, Part::Word(_))).count();
     Sentence {
+        correction: 0,
         text: text.into(),
         score: 0.0,
         abbrev: 0,
@@ -61,6 +62,7 @@ fn sentence(text: &str, parts: Vec<Part>, key_span: usize, all_exact: bool) -> S
 
 fn ranked(word_id: u32, key_span: usize, exact: bool, complete: bool) -> Ranked {
     Ranked {
+        correction: 0,
         word_id,
         key_span,
         syllables: 2,

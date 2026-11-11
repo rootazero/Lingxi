@@ -5,13 +5,16 @@ use std::collections::HashSet;
 use dict::WordId;
 
 use crate::config::EngineConfig;
+use crate::constants::CORRECTION_LOOKUPS;
 use crate::dag::{SpanPath, paths_from, shuangpin_fallback_paths_from};
+use crate::lattice::Lattice;
 use crate::lexicon::{Lexicon, is_user};
 use crate::scorer::{Context, Scorer};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ranked {
     pub word_id: WordId,
+    pub correction: u8,
     pub key_span: usize,
     pub syllables: usize,
     pub added_syllables: usize,
@@ -42,7 +45,47 @@ pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Contex
             config.max_paths_per_start,
         ),
         ctx,
+        config,
     )
+}
+
+/// Reuse correction words already admitted by the endpoint's shared search budget.
+pub(crate) fn rank_with_lattice(
+    scorer: &Scorer<'_>,
+    config: &EngineConfig,
+    keys: &[u8],
+    ctx: Context,
+    lattice: &Lattice,
+) -> Vec<Ranked> {
+    let mut options = config.edge_options();
+    options.correction = false;
+    let mut ranked = rank_paths(
+        scorer,
+        paths_from(
+            config.scheme.clone(),
+            &options,
+            keys,
+            0,
+            config.max_word_syllables,
+            config.max_paths_per_start,
+        ),
+        ctx,
+        config,
+    );
+    ranked.extend(lattice.corrected_prefixes().filter_map(|arc| {
+        let word_id = arc.word?;
+        Some(Ranked {
+            word_id,
+            correction: arc.spelling.correction,
+            key_span: arc.end,
+            syllables: arc.bounds.len(),
+            added_syllables: 0,
+            exact: false,
+            complete: true,
+            score: scorer.prefix_score(ctx, word_id, &arc.spelling),
+        })
+    }));
+    merge(ranked, &scorer.lexicon())
 }
 
 /// 双拼零中文候选后的单键简拼查询；复用正常前缀候选的查词、评分和归并。
@@ -62,16 +105,33 @@ pub fn shuangpin_fallback_rank(
             config.max_paths_per_start,
         ),
         ctx,
+        config,
     )
 }
 
-fn rank_paths(scorer: &Scorer<'_>, paths: Vec<SpanPath>, ctx: Context) -> Vec<Ranked> {
+fn rank_paths(
+    scorer: &Scorer<'_>,
+    paths: Vec<SpanPath>,
+    ctx: Context,
+    config: &EngineConfig,
+) -> Vec<Ranked> {
     let lexicon = scorer.lexicon();
     let mut ranked = Vec::new();
+    let mut correction_lookups = 0;
     for path in paths {
         let exact = path.spelling.is_exact();
-        for word_id in lexicon.lookup(&path.specs, usize::MAX) {
+        let limit = if path.spelling.correction != 0 {
+            if correction_lookups >= CORRECTION_LOOKUPS {
+                continue;
+            }
+            correction_lookups += 1;
+            crate::lattice::arcs::span_limit(&path.spelling, config)
+        } else {
+            usize::MAX
+        };
+        for word_id in lexicon.lookup(&path.specs, limit) {
             ranked.push(Ranked {
+                correction: path.spelling.correction,
                 word_id,
                 key_span: path.key_end(),
                 syllables: path.specs.len(),
@@ -92,6 +152,7 @@ pub fn merge(mut ranked: Vec<Ranked>, lexicon: &Lexicon<'_>) -> Vec<Ranked> {
             .cmp(&a.key_span)
             .then(b.complete.cmp(&a.complete))
             .then(b.exact.cmp(&a.exact))
+            .then(a.correction.cmp(&b.correction))
             .then(b.user_first().cmp(&a.user_first()))
             .then(b.score.total_cmp(&a.score))
             .then(a.word_id.cmp(&b.word_id))
@@ -110,6 +171,7 @@ fn dedupe_evidence(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
                     r.key_span,
                     r.syllables,
                     r.exact,
+                    r.correction,
                     r.complete,
                     r.score.to_bits(),
                 ))
@@ -276,6 +338,7 @@ mod tests {
         let lexicon = Lexicon::new(&base.dict, None);
         let id = |t: &str| base.dict.entries().find(|e| e.text == t).unwrap().id;
         let item = |t: &str, key_span, complete, score| Ranked {
+            correction: 0,
             word_id: id(t),
             key_span,
             syllables: 2,
@@ -293,6 +356,7 @@ mod tests {
                 item("中华", 8, false, 5.0),
                 // 完整匹配但非全 Exact：仍先于全 Exact 的补全（完整匹配先于全 Exact）
                 Ranked {
+                    correction: 0,
                     exact: false,
                     ..item("人民", 8, true, 10.0)
                 },

@@ -30,6 +30,7 @@ pub(crate) struct CoverageEvidence {
     pub(crate) key_span: u16,
     pub(crate) full: bool,
     pub(crate) exact_reading: bool,
+    pub(crate) correction: u8,
     pub(crate) prefix: bool,
     pub(crate) partial: bool,
     pub(crate) complete: bool,
@@ -53,12 +54,19 @@ impl CoverageEvidence {
             key_span,
             full,
             exact_reading,
+            correction: 0,
             prefix,
             partial,
             complete,
             standard_reading: true,
             added_syllables: 0,
         }
+    }
+
+    pub(crate) fn with_correction(mut self, correction: u8) -> Self {
+        self.correction = correction;
+        self.exact_reading &= correction == 0;
+        self
     }
 
     pub(crate) fn with_added_syllables(mut self, added: usize) -> Self {
@@ -257,6 +265,7 @@ fn compare_identity(a: &CandidateEvidence, b: &CandidateEvidence) -> Ordering {
         .then_with(|| a.coverage.key_span.cmp(&b.coverage.key_span))
         .then_with(|| a.coverage.full.cmp(&b.coverage.full))
         .then_with(|| a.coverage.exact_reading.cmp(&b.coverage.exact_reading))
+        .then_with(|| a.coverage.correction.cmp(&b.coverage.correction))
         .then_with(|| a.coverage.prefix.cmp(&b.coverage.prefix))
         .then_with(|| a.coverage.partial.cmp(&b.coverage.partial))
         .then_with(|| a.coverage.complete.cmp(&b.coverage.complete))
@@ -347,6 +356,7 @@ fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {
         .cmp(&state_rank(a.state()))
         .then_with(|| b.full.cmp(&a.full))
         .then_with(|| b.exact_reading.cmp(&a.exact_reading))
+        .then_with(|| a.correction.cmp(&b.correction))
         .then_with(|| b.key_span.cmp(&a.key_span))
         .then_with(|| b.complete.cmp(&a.complete))
         .then_with(|| a.partial.cmp(&b.partial))

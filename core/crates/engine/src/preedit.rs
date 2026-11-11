@@ -50,6 +50,7 @@ mod tests {
 
     fn sentence(bounds: Vec<Bound>) -> Sentence {
         Sentence {
+            correction: 0,
             text: String::new(),
             score: 0.0,
             abbrev: 0,

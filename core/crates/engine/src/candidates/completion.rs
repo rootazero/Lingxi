@@ -39,6 +39,7 @@ pub fn completions(lattice: &Lattice, scorer: &Scorer<'_>, config: &EngineConfig
         .map(|word_id| {
             let syllables = lexicon.key_of(word_id).map_or(0, |key| key.len());
             Ranked {
+                correction: 0,
                 word_id,
                 key_span,
                 syllables,

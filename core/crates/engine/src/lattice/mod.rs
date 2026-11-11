@@ -2,7 +2,8 @@
 //!
 //! 节点是按键偏移 0..=n，节点 j 只由 `keys[..j]` 与首词上下文决定，所以追加键只算新节点、
 //! 退格只弹末节点；上下文变化（部分上屏、`reset`）整体重放。每个节点有两束：可延伸路径
-//! `paths`（每状态保留最佳路径，并按内部上限保留可观察输出不同的历史，最终 ≤ width）与末尾半音节路径 `tail`（只在该节点是末节点时参与输出）。
+//! `paths` 与末尾半音节路径 `tail` 分开保留正常路径（每束 ≤ width）；纠错路径在整个节点
+//! 共享独立额度，附在正常路径之后。`tail` 只在该节点是末节点时参与输出。
 //! 占位弧只在「落在 j 的可延伸弧为空」时加，从 j-1 的 `paths` 出发；因此每个节点的 `paths`
 //! 非空（归纳自虚根），路径总能走通。
 pub mod arcs;
@@ -19,12 +20,14 @@ use beam::{Node, PartialPath};
 pub struct Lattice {
     nodes: Vec<Node>,
     ctx: Context,
+    corrected_prefixes: Vec<Vec<Arc>>,
 }
 
 /// 从终点回溯出的一条全覆盖路径，弧按从前到后排列。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace<'a> {
     pub score: f32,
+    pub correction: u8,
     /// 整条路径 `Exact` 边覆盖的键数（束内同分时的次序键）。
     pub exact_keys: u16,
     /// 整条路径上简拼音节边与末尾半音节边的计数：整句候选按「二者之和是否为 0」分层（spec §7.3 R1）。
@@ -38,7 +41,12 @@ impl Lattice {
         Lattice {
             nodes: vec![Node::root(ctx)],
             ctx,
+            corrected_prefixes: vec![Vec::new()],
         }
+    }
+
+    pub(crate) fn corrected_prefixes(&self) -> impl Iterator<Item = &Arc> {
+        self.corrected_prefixes.iter().flatten()
     }
 
     pub fn context(&self) -> Context {
@@ -76,16 +84,30 @@ impl Lattice {
     fn extend(&mut self, scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8]) {
         let end = keys.len();
         let mut arcs = arcs_into(&scorer.lexicon(), config, keys, end);
-        if !arcs.iter().any(|arc| !arc.tail) {
+        if !arcs
+            .iter()
+            .any(|arc| !arc.tail && arc.spelling.correction == 0)
+        {
             arcs.push(placeholder(end, config.placeholder_score));
         }
+        self.corrected_prefixes.push(
+            arcs.iter()
+                .filter(|arc| arc.start == 0 && arc.spelling.correction != 0)
+                .cloned()
+                .collect(),
+        );
         let mut candidates = Vec::new();
         for arc in arcs {
             let Some(from) = self.nodes.get(arc.start) else {
                 continue;
             };
             for (index, prev) in from.paths.iter().enumerate() {
+                let correction = prev.correction.saturating_add(arc.spelling.correction);
+                if correction > 1 {
+                    continue;
+                }
                 candidates.push(PartialPath {
+                    correction,
                     score: prev.score + scorer.transition(prev.ctx, &arc),
                     exact_keys: prev
                         .exact_keys
@@ -112,6 +134,7 @@ impl Lattice {
     pub fn pop_key(&mut self) {
         if self.nodes.len() > 1 {
             self.nodes.pop();
+            self.corrected_prefixes.pop();
         }
     }
 
@@ -145,6 +168,7 @@ impl Lattice {
             )
         });
         Trace {
+            correction: path.correction,
             score: path.score,
             exact_keys: path.exact_keys,
             abbrev,

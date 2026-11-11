@@ -19,7 +19,7 @@ use crate::base::Base;
 use crate::candidates::assemble::{CandidatePolicy, assemble_with_resources_evidence};
 use crate::candidates::completion::completions;
 use crate::candidates::evidence::{ResourcePolicy, sort_and_place_resources};
-use crate::candidates::prefix::{merge, rank, shuangpin_fallback_rank};
+use crate::candidates::prefix::{merge, rank_with_lattice, shuangpin_fallback_rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
 use crate::composition::{Composition, Push, Segment, is_composition_key};
@@ -658,7 +658,8 @@ impl Engine {
         let keys = &self.composition.keys;
         let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
         // R2：前缀词与补全合池，按统一归并键一次排序
-        let mut pool = rank(&scorer, &self.config, keys, self.context());
+        let mut pool =
+            rank_with_lattice(&scorer, &self.config, keys, self.context(), &self.lattice);
         let additions = completions(&self.lattice, &scorer, &self.config);
         // rank already sorts and deduplicates its evidence. Only a nonempty union needs merging.
         if !additions.is_empty() {

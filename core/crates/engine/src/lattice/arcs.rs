@@ -4,11 +4,13 @@
 //! `tail`：末音节是「只在末尾合法」的半音节（全拼非声母的区间边、双拼单键边）。这类弧只能
 //! 出现在当前末节点的输出里，不能被后续弧延伸——见 lattice/mod.rs 顶部说明。
 use dict::WordId;
+use pinyin::correction::CorrectionBudget;
 use pinyin::quanpin::SEPARATOR_KEY;
-use pinyin::{InputScheme, is_initial};
+use pinyin::{InputScheme, SyllableSpec, is_initial};
 
 use crate::config::EngineConfig;
-use crate::dag::{SpanPath, SpellingStats, paths_from};
+use crate::constants::CORRECTION_LOOKUPS;
+use crate::dag::{SpanPath, SpellingStats, paths_from_with_budget};
 use crate::lexicon::Lexicon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,34 +49,63 @@ pub fn arcs_into(
     let keys = keys.get(..end.min(keys.len())).unwrap_or(&[]);
     let end = keys.len();
     let mut arcs = Vec::new();
-    for start in 0..end {
-        // 撇号归前一个音节（quanpin.rs 把紧跟的撇号折进边长），所以不从撇号位置起弧；
-        // 折了撇号的同一条弧会从更早的起点、以 end 为终点再出现一次。
-        if keys.get(start) == Some(&SEPARATOR_KEY) {
-            continue;
-        }
-        let paths = paths_from(
-            config.scheme.clone(),
-            &config.edge_options(),
-            keys,
-            start,
-            config.max_word_syllables,
-            config.max_paths_per_start,
-        );
-        for path in paths.into_iter().filter(|p| p.key_end() == end) {
-            let tail = is_tail_half(&config.scheme, keys, &path, start);
-            let limit = span_limit(&path.spelling, config);
-            for word in lexicon.lookup(&path.specs, limit) {
-                arcs.push(Arc {
-                    start,
-                    end,
-                    word: Some(word),
-                    spelling: path.spelling,
-                    tail,
-                    bounds: path.bounds.clone(),
-                    logp: lexicon.logp(word).unwrap_or(0.0),
-                });
-            }
+    let mut budget = CorrectionBudget::default();
+    let mut correction_rows: Vec<(Vec<SyllableSpec>, usize, Vec<WordId>)> = Vec::new();
+    let paths = (0..end)
+        .filter(|&start| keys.get(start) != Some(&SEPARATOR_KEY))
+        .flat_map(|start| {
+            paths_from_with_budget(
+                config.scheme.clone(),
+                &config.edge_options(),
+                keys,
+                start,
+                config.max_word_syllables,
+                config.max_paths_per_start,
+                &mut budget,
+            )
+            .into_iter()
+            .filter(move |path| path.key_end() == end)
+            .map(move |path| (start, path))
+        });
+    let (mut corrected, normal): (Vec<_>, Vec<_>) =
+        paths.partition(|(_, path)| path.spelling.correction != 0);
+    // Keep normal order intact. Short complete correction readings must get a
+    // chance before long sentence-prefix misses consume the shared lookup cap.
+    corrected.sort_by_key(|(start, path)| {
+        (
+            path.spelling.abbrev + path.spelling.partial + path.spelling.fuzzy,
+            path.specs.len(),
+            std::cmp::Reverse(*start),
+        )
+    });
+    for (start, path) in normal.into_iter().chain(corrected) {
+        let tail = is_tail_half(&config.scheme, keys, &path, start);
+        let limit = span_limit(&path.spelling, config);
+        let words = match path.spelling.correction {
+            0 => lexicon.lookup(&path.specs, limit),
+            _ => match correction_rows
+                .iter()
+                .find(|(specs, cap, _)| specs == &path.specs && *cap == limit)
+            {
+                Some((_, _, words)) => words.clone(),
+                None if correction_rows.len() < CORRECTION_LOOKUPS => {
+                    let words = lexicon.lookup(&path.specs, limit);
+                    correction_rows.push((path.specs.clone(), limit, words.clone()));
+                    words
+                }
+                None => continue,
+            },
+        };
+        for word in words {
+            arcs.push(Arc {
+                start,
+                end,
+                word: Some(word),
+                spelling: path.spelling,
+                tail,
+                bounds: path.bounds.clone(),
+                logp: lexicon.logp(word).unwrap_or(0.0),
+            });
         }
     }
     arcs

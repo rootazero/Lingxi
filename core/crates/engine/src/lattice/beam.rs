@@ -1,7 +1,9 @@
 //! 一个节点上的束。可延伸路径 `paths` 与末尾半音节路径 `tail` 分开保留；每个状态先保留
-//! 一个最佳代表，再按内部的有界上限保留可观察输出不同的历史，最后取前 `width`；输出时两束合并。
+//! 一个最佳代表，再按内部上限保留不同输出历史。正常路径每束最多 `width` 条；纠错路径在整个
+//! 节点共享独立额度，排在正常路径之后，保持正常路径的回溯下标与筛选结果。
 use dict::WordId;
 
+use crate::constants::CORRECTION_BEAM_WIDTH;
 use crate::lattice::arcs::Arc;
 use crate::lattice::history::same_output;
 use crate::lexicon::Lexicon;
@@ -10,6 +12,8 @@ use crate::scorer::Context;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialPath {
     pub score: f32,
+    /// Total edits across the complete predecessor chain.
+    pub correction: u8,
     /// 路径上 `Exact` 边覆盖的键数（librime 的 quality_len），只在分数相等时参与排序。
     pub exact_keys: u16,
     /// 前驱 (节点, 该节点 `paths` 里的下标)；虚根为 `None`。
@@ -28,9 +32,9 @@ impl PartialPath {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
-    /// 可延伸路径，≤ width，按分数降序。
+    /// 可延伸路径：正常部分 ≤ width，后接共享纠错额度内的路径。
     pub paths: Vec<PartialPath>,
-    /// 末弧是 tail 的路径，≤ width；只在本节点是末节点时参与输出。
+    /// 末弧是 tail 的路径：正常部分 ≤ width，后接纠错部分；只在末节点参与输出。
     pub tail: Vec<PartialPath>,
 }
 
@@ -38,6 +42,7 @@ impl Node {
     pub fn root(ctx: Context) -> Node {
         Node {
             paths: vec![PartialPath {
+                correction: 0,
                 score: 0.0,
                 exact_keys: 0,
                 back: None,
@@ -56,13 +61,27 @@ impl Node {
         lexicon: &Lexicon<'_>,
         keys: &[u8],
     ) -> Node {
-        let (tail, paths): (Vec<PartialPath>, Vec<PartialPath>) = candidates
+        let (corrected, normal): (Vec<PartialPath>, Vec<PartialPath>) = candidates
             .into_iter()
-            .partition(|p| p.arc.as_ref().is_some_and(|a| a.tail));
-        Node {
-            paths: prune(paths, width, per_state_limit, nodes, lexicon, keys),
-            tail: prune(tail, width, per_state_limit, nodes, lexicon, keys),
-        }
+            .partition(|path| path.correction != 0);
+        let (normal_tail, normal_paths): (Vec<PartialPath>, Vec<PartialPath>) = normal
+            .into_iter()
+            .partition(|path| path.arc.as_ref().is_some_and(|arc| arc.tail));
+        let mut paths = prune(normal_paths, width, per_state_limit, nodes, lexicon, keys);
+        let mut tail = prune(normal_tail, width, per_state_limit, nodes, lexicon, keys);
+        let (corrected_tail, corrected_paths): (Vec<PartialPath>, Vec<PartialPath>) = prune(
+            corrected,
+            CORRECTION_BEAM_WIDTH,
+            per_state_limit,
+            nodes,
+            lexicon,
+            keys,
+        )
+        .into_iter()
+        .partition(|path| path.arc.as_ref().is_some_and(|arc| arc.tail));
+        paths.extend(corrected_paths);
+        tail.extend(corrected_tail);
+        Node { paths, tail }
     }
 
     /// 输出用：两束合并后按分数降序取前 `limit`（不再按末词合并——两束里同词的路径覆盖不同）。
@@ -76,8 +95,9 @@ impl Node {
 
 /// (分数降序, 精确键数降序, 末词 id 升序, 前驱升序)：全确定，`exact_keys` 只在同分时起作用。
 fn order(a: &PartialPath, b: &PartialPath) -> std::cmp::Ordering {
-    b.score
-        .total_cmp(&a.score)
+    a.correction
+        .cmp(&b.correction)
+        .then_with(|| b.score.total_cmp(&a.score))
         .then(b.exact_keys.cmp(&a.exact_keys))
         .then(a.last_word().cmp(&b.last_word()))
         .then(a.back.cmp(&b.back))
@@ -103,8 +123,12 @@ fn prune(
         if kept.len() >= width {
             break;
         }
-        let same_state =
-            |other: &PartialPath| other.last_word() == path.last_word() && other.ctx == path.ctx;
+        let same_state = |other: &PartialPath| {
+            other.last_word() == path.last_word()
+                && other.ctx == path.ctx
+                && other.arc.as_ref().is_some_and(|arc| arc.tail)
+                    == path.arc.as_ref().is_some_and(|arc| arc.tail)
+        };
         let state_count = kept.iter().filter(|other| same_state(other)).count();
         if state_count >= per_state_limit {
             continue;
@@ -154,6 +178,7 @@ mod tests {
 
     fn path(score: f32, back: (usize, usize), a: Arc) -> PartialPath {
         PartialPath {
+            correction: 0,
             score,
             exact_keys: 0,
             back: Some(back),
@@ -195,6 +220,7 @@ mod tests {
     fn keeps_distinct_histories_with_same_state() {
         let prefixes = vec![
             PartialPath {
+                correction: 0,
                 score: 0.0,
                 exact_keys: 0,
                 back: None,
@@ -202,6 +228,7 @@ mod tests {
                 ctx: Context::Word(1),
             },
             PartialPath {
+                correction: 0,
                 score: 0.0,
                 exact_keys: 0,
                 back: None,
@@ -216,6 +243,7 @@ mod tests {
         let dict = sample_dictionary();
         let lexicon = Lexicon::new(&dict, None);
         let current = |score: f32, index: usize| PartialPath {
+            correction: 0,
             score,
             exact_keys: 0,
             back: Some((0, index)),
@@ -243,6 +271,7 @@ mod tests {
             paths: ids[..3]
                 .iter()
                 .map(|&word| PartialPath {
+                    correction: 0,
                     score: 0.0,
                     exact_keys: 0,
                     back: None,
@@ -254,6 +283,7 @@ mod tests {
         }];
         let lexicon = Lexicon::new(&dict, None);
         let current = |score: f32, index: usize| PartialPath {
+            correction: 0,
             score,
             exact_keys: 0,
             back: Some((0, index)),
@@ -276,6 +306,7 @@ mod tests {
         let prefixes = [1, 2]
             .into_iter()
             .map(|word| PartialPath {
+                correction: 0,
                 score: 0.0,
                 exact_keys: 0,
                 back: None,
@@ -290,6 +321,7 @@ mod tests {
         let dict = sample_dictionary();
         let lexicon = Lexicon::new(&dict, None);
         let candidate = |score, index, word| PartialPath {
+            correction: 0,
             score,
             exact_keys: 0,
             back: Some((0, index)),
@@ -357,6 +389,7 @@ mod tests {
             paths: duplicate_ids
                 .iter()
                 .map(|&word| PartialPath {
+                    correction: 0,
                     score: 0.0,
                     exact_keys: 0,
                     back: None,
@@ -371,6 +404,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, _)| PartialPath {
+                correction: 0,
                 score: 10.0 - index as f32,
                 exact_keys: 0,
                 back: Some((0, index)),
@@ -410,6 +444,7 @@ mod tests {
         let nodes = vec![
             Node {
                 paths: vec![PartialPath {
+                    correction: 0,
                     score: 0.0,
                     exact_keys: 0,
                     back: None,
@@ -424,6 +459,7 @@ mod tests {
             },
             Node {
                 paths: vec![PartialPath {
+                    correction: 0,
                     score: 0.0,
                     exact_keys: 0,
                     back: None,
@@ -469,6 +505,7 @@ mod tests {
         let nodes = vec![
             Node {
                 paths: vec![PartialPath {
+                    correction: 0,
                     score: 0.0,
                     exact_keys: 0,
                     back: None,
@@ -479,6 +516,7 @@ mod tests {
             },
             Node {
                 paths: vec![PartialPath {
+                    correction: 0,
                     score: 0.0,
                     exact_keys: 0,
                     back: None,
@@ -490,6 +528,7 @@ mod tests {
             Node {
                 paths: vec![
                     PartialPath {
+                        correction: 0,
                         score: 0.0,
                         exact_keys: 0,
                         back: Some((0, 0)),
@@ -497,6 +536,7 @@ mod tests {
                         ctx: Context::Word(word),
                     },
                     PartialPath {
+                        correction: 0,
                         score: 0.0,
                         exact_keys: 0,
                         back: Some((1, 0)),
@@ -509,6 +549,7 @@ mod tests {
         ];
         let candidates = vec![
             PartialPath {
+                correction: 0,
                 score: 10.0,
                 exact_keys: 0,
                 back: Some((2, 0)),
@@ -516,6 +557,7 @@ mod tests {
                 ctx: Context::Word(word),
             },
             PartialPath {
+                correction: 0,
                 score: 9.0,
                 exact_keys: 0,
                 back: Some((2, 1)),

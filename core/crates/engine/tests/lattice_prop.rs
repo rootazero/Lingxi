@@ -59,7 +59,10 @@ proptest! {
             prop_assert_eq!(best[0].arcs.first().unwrap().start, 0);
 
             let traces = incremental.best_traces(usize::MAX);
-            prop_assert!(traces.len() <= config.beam_width.saturating_mul(2));
+            let corrected = traces.iter().filter(|trace| trace.correction != 0).count();
+            prop_assert!(traces.len() - corrected <= config.beam_width.saturating_mul(2));
+            prop_assert!(corrected <= 4);
+            prop_assert!(traces.iter().all(|trace| trace.correction <= 1));
         }
     }
 }

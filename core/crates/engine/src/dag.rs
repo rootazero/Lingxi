@@ -320,9 +320,8 @@ impl<'a> Walker<'a> {
                 self.bounds.truncate(len);
                 self.spelling = spelling;
             }
-            if budget.is_exhausted() {
-                return;
-            }
+            // Exhaustion blocks new probes in the generator, but later spans
+            // may already have cached proofs from another normal prefix.
         }
     }
 

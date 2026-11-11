@@ -1,6 +1,11 @@
 //! One-edit recall uses original key coordinates and preserves the normal DAG.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use engine::dag::{SpanPath, paths_from, paths_from_with_budget};
+use engine::lattice::Lattice;
+use engine::learner::Learner;
+use engine::scorer::{Context, Scorer};
+use engine::testkit::{FakeLearner, user_dictionary};
+use engine::{Base, Engine, EngineConfig, KeyEvent};
 use pinyin::correction::CorrectionBudget;
 use pinyin::{EdgeOptions, InputScheme, SyllableSpec, syllable_id};
 
@@ -75,6 +80,150 @@ fn enabling_correction_keeps_normal_paths_and_bounds() {
         );
         assert!(enabled.len() <= 128);
     }
+}
+
+fn ranking_base() -> Base {
+    Base::from_dictionary(user_dictionary(&[
+        ("你", "ni"),
+        ("高", "gao"),
+        ("楼", "lou"),
+    ]))
+}
+
+fn learned_alternative() -> FakeLearner {
+    FakeLearner {
+        user: Some(user_dictionary(&[("好", "hao")])),
+        weights: [("好".to_owned(), 32.0)].into_iter().collect(),
+        ..FakeLearner::default()
+    }
+}
+
+#[test]
+fn shared_endpoint_budget_keeps_a_later_corrected_word() {
+    let base = engine::testkit::sample_base_with_lm();
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = true;
+    let keys = b"woaiveijing";
+    let scorer = Scorer::for_engine(&base, None, &config);
+    let lexicon = scorer.lexicon();
+    let expected = specs(&["bei", "jing"]);
+    let words = lexicon.lookup(&expected, config.span_candidates);
+    let arcs = engine::lattice::arcs::arcs_into(&lexicon, &config, keys, keys.len());
+    assert!(arcs.iter().any(|arc| {
+        arc.start == 4
+            && arc.spelling.correction == 1
+            && arc.word.is_some_and(|word| words.contains(&word))
+    }));
+}
+
+fn built(
+    base: &Base,
+    config: &EngineConfig,
+    keys: &[u8],
+    learner: Option<&dyn Learner>,
+) -> Lattice {
+    let mut lattice = Lattice::new(Context::Start);
+    lattice.rebuild(
+        &Scorer::for_engine(base, learner, config),
+        config,
+        keys,
+        Context::Start,
+    );
+    lattice
+}
+
+#[test]
+fn correction_cannot_evict_clean_beam() {
+    let base = ranking_base();
+    let learner = learned_alternative();
+    for width in [1, 2, 8] {
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.beam_width = width;
+        config.correction_enabled = false;
+        let clean = built(&base, &config, b"nigaolou", Some(&learner));
+        config.correction_enabled = true;
+        let enabled = built(&base, &config, b"nigaolou", Some(&learner));
+        let normal = enabled
+            .best_traces(usize::MAX)
+            .into_iter()
+            .filter(|trace| trace.arcs.iter().all(|arc| arc.spelling.correction == 0))
+            .collect::<Vec<_>>();
+        assert_eq!(normal, clean.best_traces(usize::MAX), "beam width {width}");
+    }
+}
+
+#[test]
+fn correct_input_first_is_stable() {
+    for keys in ["gao", "nigao", "nigaolou"] {
+        let candidates = |correction| {
+            let mut config = EngineConfig::new(InputScheme::QuanPin);
+            config.beam_width = 1;
+            config.correction_enabled = correction;
+            let mut engine =
+                Engine::new(ranking_base(), config).with_learner(Box::new(learned_alternative()));
+            for key in keys.bytes() {
+                engine.handle(KeyEvent::Char(key));
+            }
+            let frame = engine.frame();
+            frame
+                .candidates
+                .iter()
+                .map(|candidate| engine.resolve(&candidate.text).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let clean = candidates(false);
+        let enabled = candidates(true);
+        assert_eq!(enabled.first(), clean.first(), "{keys}: {enabled:?}");
+        assert_eq!(
+            enabled
+                .into_iter()
+                .filter(|text| clean.contains(text))
+                .collect::<Vec<_>>(),
+            clean,
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn two_corrected_words_do_not_form_sentence() {
+    let base = Base::from_dictionary(user_dictionary(&[("好", "hao"), ("的", "de")]));
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = true;
+    let single = built(&base, &config, b"gaode", None);
+    assert!(single.best_traces(usize::MAX).iter().any(|trace| {
+        trace
+            .arcs
+            .iter()
+            .map(|arc| arc.word.and_then(|id| base.dict.text(id)).unwrap_or(""))
+            .collect::<String>()
+            == "好的"
+    }));
+    let twice = built(&base, &config, b"gaofe", None);
+    assert!(twice.best_traces(usize::MAX).iter().all(|trace| {
+        trace
+            .arcs
+            .iter()
+            .map(|arc| u16::from(arc.spelling.correction))
+            .sum::<u16>()
+            <= 1
+    }));
+}
+
+#[test]
+fn corrected_user_word_does_not_become_exact() {
+    let base = ranking_base();
+    let learner = learned_alternative();
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = true;
+    let scorer = Scorer::for_engine(&base, Some(&learner), &config);
+    let ranked = engine::candidates::prefix::rank(&scorer, &config, b"gao", Context::Start);
+    let corrected = ranked
+        .iter()
+        .find(|ranked| scorer.lexicon().text(ranked.word_id) == Some("好"))
+        .unwrap();
+    assert!(!corrected.exact && !corrected.user_first());
+    assert_eq!(corrected.key_span, 3);
 }
 
 #[test]

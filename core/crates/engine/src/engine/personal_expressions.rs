@@ -532,6 +532,7 @@ mod tests {
             score: -7.0,
         };
         let owner = Ranked {
+            correction: 0,
             word_id: 7,
             key_span: 4,
             syllables: 2,

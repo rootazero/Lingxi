@@ -7,6 +7,7 @@ use crate::candidates::evidence::{
     CandidateEvidence, CoverageEvidence, ScoreEvidence, SourceEvidence, SourceTier, StableEvidence,
     compare_evidence,
 };
+use crate::constants::CORRECTION_BEAM_WIDTH;
 use crate::lattice::{Lattice, Trace};
 use crate::lexicon::{Lexicon, is_domain, is_user};
 use crate::types::{Candidate, CandidateKind, TextRef};
@@ -28,6 +29,7 @@ pub enum Part {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sentence {
     pub text: String,
+    pub correction: u8,
     pub score: f32,
     /// 路径上简拼音节边与末尾半音节边的计数：整句候选先按「二者之和为 0」分层（R1），层内按分数降序。
     pub abbrev: u16,
@@ -74,12 +76,27 @@ pub fn sentences(
             }
             continue;
         }
-        if out.len() < limit {
+        let class_limit = if sentence.correction == 0 {
+            limit
+        } else {
+            limit.min(CORRECTION_BEAM_WIDTH)
+        };
+        if out
+            .iter()
+            .filter(|existing| existing.correction == sentence.correction)
+            .count()
+            < class_limit
+        {
             out.push(sentence);
         }
     }
     // 这 K 条也是（ai 的）SentenceScorer 的输入集合：重打分的接缝在此。
-    out.sort_by(|a, b| a.loose().cmp(&b.loose()).then(b.score.total_cmp(&a.score)));
+    out.sort_by(|a, b| {
+        a.correction
+            .cmp(&b.correction)
+            .then(a.loose().cmp(&b.loose()))
+            .then(b.score.total_cmp(&a.score))
+    });
     out
 }
 
@@ -107,7 +124,8 @@ pub(super) fn sentence_source(
         sentence.partial > 0,
         sentence.key_span < full_span,
         !sentence.all_raw && sentence.partial == 0,
-    );
+    )
+    .with_correction(sentence.correction);
     let source = SourceEvidence::new(
         candidate.kind,
         tier,
@@ -240,6 +258,7 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
         _ => None,
     };
     Sentence {
+        correction: trace.correction,
         text,
         score: trace.score,
         abbrev: trace.abbrev,

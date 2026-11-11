@@ -69,12 +69,14 @@ pub fn arcs_into(
         });
     let (mut corrected, normal): (Vec<_>, Vec<_>) =
         paths.partition(|(_, path)| path.spelling.correction != 0);
-    // Keep normal order intact. Short complete correction readings must get a
-    // chance before long sentence-prefix misses consume the shared lookup cap.
+    // Keep normal order intact. Reserve short-word lookup opportunities for
+    // correction readings anchored by unchanged syllables, before standalone
+    // guesses or long sentence-prefix misses spend the shared cap.
     corrected.sort_by_key(|(start, path)| {
         (
             path.spelling.abbrev + path.spelling.partial + path.spelling.fuzzy,
-            path.specs.len(),
+            path.specs.len().max(2),
+            std::cmp::Reverse(path.spelling.exact_keys),
             std::cmp::Reverse(*start),
         )
     });

@@ -105,6 +105,69 @@ fn raw_enter_never_inserts_corrected_spelling_or_learns_it() {
 }
 
 #[test]
+fn each_edit_family_commits_and_learns_the_canonical_word() {
+    for raw in [
+        b"zhobgguo".as_slice(),
+        b"zhognguo",
+        b"zhongguoo",
+        b"zhonggguo",
+        b"zhonguo",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = engine_on(dir.path());
+        type_keys(&mut engine, raw);
+        assert_eq!(
+            select_text(&mut engine, "中国").commit.as_deref(),
+            Some("中国")
+        );
+        assert!(engine.keys().is_empty());
+        engine.persist().unwrap();
+        let learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        assert_eq!(learner.tick(), 1);
+        assert!(
+            learner.weight("中国") > 0.0,
+            "raw={:?}, sizes={:?}",
+            std::str::from_utf8(raw),
+            learner.table_sizes()
+        );
+        let reading = ["zhong", "guo"].map(|s| syllable_id(s).unwrap());
+        assert!(
+            learner
+                .user_words()
+                .unwrap()
+                .find(&reading, "中国")
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn corrected_prefixes_consume_their_original_variable_lengths() {
+    for raw in [
+        b"zhobgguo".as_slice(),
+        b"zhognguo",
+        b"zhonggguo",
+        b"zhonguo",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = engine_on(dir.path());
+        type_keys(&mut engine, raw);
+        type_keys(&mut engine, b"ma");
+        assert!(select_text(&mut engine, "中国").commit.is_none());
+        assert_eq!(engine.keys(), b"ma", "raw={:?}", std::str::from_utf8(raw));
+        assert_eq!(
+            select_text(&mut engine, "吗").commit.as_deref(),
+            Some("中国吗")
+        );
+        engine.persist().unwrap();
+        assert_eq!(
+            FileLearner::open(dir.path(), LearnerConfig::default()).tick(),
+            1
+        );
+    }
+}
+
+#[test]
 fn cancel_invalid_and_stale_selection_do_not_learn() {
     let dir = tempfile::tempdir().unwrap();
     let mut engine = engine_on(dir.path());

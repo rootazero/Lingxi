@@ -116,6 +116,39 @@ fn shared_endpoint_budget_keeps_a_later_corrected_word() {
     }));
 }
 
+#[test]
+fn missing_key_word_prefix_keeps_its_whole_raw_span() {
+    let base = Base::from_dictionary(user_dictionary(&[
+        ("中国", "zhong guo"),
+        ("中", "zhong"),
+        ("国", "guo"),
+        ("吗", "ma"),
+    ]));
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = true;
+    let scorer = Scorer::for_engine(&base, None, &config);
+    let lexicon = scorer.lexicon();
+    let words = lexicon.lookup(&specs(&["zhong", "guo"]), config.span_candidates);
+    let keys = b"zhonguo";
+    let arcs = engine::lattice::arcs::arcs_into(&lexicon, &config, keys, keys.len());
+    assert!(arcs.iter().any(|arc| {
+        arc.start == 0
+            && arc.end == keys.len()
+            && arc.spelling.correction == 1
+            && arc.word.is_some_and(|word| words.contains(&word))
+    }));
+    let mut engine = Engine::new(base, config);
+    for &key in b"zhonguoma" {
+        engine.handle(KeyEvent::Char(key));
+    }
+    let frame = engine.frame();
+    let candidate = frame
+        .candidates
+        .iter()
+        .find(|candidate| engine.resolve(&candidate.text) == "中国")
+        .unwrap();
+    assert_eq!(usize::from(candidate.key_span), keys.len());
+}
 fn built(
     base: &Base,
     config: &EngineConfig,

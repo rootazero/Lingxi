@@ -66,9 +66,17 @@ fn formal_resource_engine_key_latency() {
     }
     let learner = FileLearner::open(directory.path(), LearnerConfig::default());
     assert!(learner.load_report().blocked_files.is_empty());
+    let correction_enabled = match std::env::var("LINGXI_ENGINE_PERF_CORRECTION").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("1") => true,
+        Ok("0") => false,
+        _ => panic!("LINGXI_ENGINE_PERF_CORRECTION must be 0 or 1"),
+    };
     let mut engine = Engine::new(
         Base::open_with_domain(Path::new(&base), Some(Path::new(&domain))).unwrap(),
-        EngineConfig::default(),
+        EngineConfig {
+            correction_enabled,
+            ..EngineConfig::default()
+        },
     )
     .with_learner(Box::new(learner));
     let keys = match scenario.as_str() {
@@ -120,7 +128,8 @@ fn formal_resource_engine_key_latency() {
     let record = serde_json::json!({
         "scope": "Direct Engine::handle_with_all_candidates, including candidate generation; excludes FFI, Swift, panel and AI",
         "scenario": scenario, "warmups": warmups, "samples": samples, "key_samples": durations.len(),
-        "scheme": "quanpin", "p50_ms": percentile(0.50), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99),
+        "scheme": "quanpin", "correction_enabled": correction_enabled,
+        "p50_ms": percentile(0.50), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99),
         "base_path": base, "domain_path": domain,
         "diagnostic_samples_iteration_key_nanos_candidates": observations,
     });

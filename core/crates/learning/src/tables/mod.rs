@@ -32,6 +32,7 @@ pub struct Tables {
     preferences: crate::preferences::SelectionPreferences,
     interner: Interner,
     tick: u32,
+    day: Option<u32>,
     counts: Counts,
     words: UserWords,
     ngram: Ngram,
@@ -81,6 +82,11 @@ impl Tables {
 
     pub fn tick(&self) -> u32 {
         self.tick
+    }
+
+    pub fn set_day(&mut self, day: u32) {
+        self.day = Some(self.day.map_or(day, |old| old.max(day)));
+        self.counts.set_day(day);
     }
 
     /// 清除全部学习统计：计数表与个人 n-gram。用户词源表（文本、读音、建词 tick）、墓碑与逻辑 tick
@@ -143,7 +149,11 @@ impl Tables {
         let Some(id) = self.interner.get(text) else {
             return 0.0;
         };
-        let heat = self.counts.heat_now(id, self.tick, config.heat_half_life);
+        let heat = if self.day.is_some() {
+            self.counts.heat_now_dated(id, config.heat_half_life)
+        } else {
+            self.counts.heat_now(id, self.tick, config.heat_half_life)
+        };
         (1.0 + heat).ln().min(config.weight_cap)
     }
 
@@ -162,6 +172,9 @@ impl Tables {
     /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、应用待可见性变更。
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
         self.tick = self.tick.saturating_add(1);
+        if let Some(day) = self.day {
+            self.counts.set_day(day);
+        }
         let mut chain: Vec<u32> = Vec::new();
         // `None` = 句首：链以 `<s>` 起头（spec §8.2，2026-09-24 修订（分期 4，句首上下文））。`<s>` 只驻留、
         // 只作前文，不计数；不合规的前文仍是空链，不当句首。
@@ -210,7 +223,11 @@ impl Tables {
         if self.counts.get(id).is_none() {
             self.interner.retain(id);
         }
-        self.counts.add(id, share, self.tick, config.heat_half_life);
+        if self.day.is_some() {
+            self.counts.add_dated(id, share, config.heat_half_life);
+        } else {
+            self.counts.add(id, share, self.tick, config.heat_half_life);
+        }
         if text.contains(' ') {
             chain.clear();
             return;
@@ -247,12 +264,17 @@ impl Tables {
         if self.counts.get(id).is_none() {
             self.interner.retain(id);
         }
-        self.counts.add(
-            id,
-            config.explicit_selection_weight,
-            self.tick,
-            config.heat_half_life,
-        );
+        if self.day.is_some() {
+            self.counts
+                .add_dated(id, config.explicit_selection_weight, config.heat_half_life);
+        } else {
+            self.counts.add(
+                id,
+                config.explicit_selection_weight,
+                self.tick,
+                config.heat_half_life,
+            );
+        }
         if joined.exists || !valid_word(&joined.syllables, &joined.text) {
             return;
         }

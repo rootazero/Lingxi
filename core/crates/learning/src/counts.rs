@@ -34,10 +34,35 @@ pub fn lowest_first<K: Ord>(ranked: &mut [(f32, K)], n: usize) {
 
 #[derive(Debug, Default)]
 pub struct Counts {
+    day: Option<u32>,
     map: HashMap<u32, Heat>,
 }
 
 impl Counts {
+    pub fn set_day(&mut self, day: u32) {
+        self.day = Some(self.day.map_or(day, |old| old.max(day)));
+    }
+
+    pub fn heat_now_dated(&self, id: u32, half_life: f32) -> f32 {
+        let Some(h) = self.map.get(&id) else {
+            return 0.0;
+        };
+        let Some(day) = self.day else { return h.heat };
+        let age = day.saturating_sub(h.last_tick) as f32;
+        h.heat * (-age / half_life.max(1.0)).exp2()
+    }
+
+    pub fn add_dated(&mut self, id: u32, amount: f32, half_life: f32) {
+        let now = self.heat_now_dated(id, half_life);
+        self.map.insert(
+            id,
+            Heat {
+                heat: now + amount,
+                last_tick: self.day.unwrap_or(0),
+            },
+        );
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }

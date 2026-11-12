@@ -1,3 +1,5 @@
+import { colorScheme } from "nsh";
+
 export const semanticTokenNames = [
   "panelBackground",
   "panelBorder",
@@ -38,6 +40,16 @@ export const darkTheme: SemanticCandidateTheme = {
   pageControlText: "#D0D0D0",
   errorText: "#FF6961",
 };
+
+export function themeForScheme(
+  scheme: string | null | undefined,
+): SemanticCandidateTheme {
+  return scheme === "dark" ? darkTheme : lightTheme;
+}
+
+export function activeTheme(): SemanticCandidateTheme {
+  return themeForScheme(colorScheme());
+}
 
 export const candidateMetrics = {
   candidateFontSize: 16,

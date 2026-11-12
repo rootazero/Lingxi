@@ -1,4 +1,5 @@
 import Foundation
+import TranslationContracts
 
 /// Swift-owned copy of the payload returned by `lx_host_utilities_v1`.
 /// The Rust pointer is borrowed only until the next host call; callers must decode
@@ -14,7 +15,8 @@ public struct UtilityFrameSnapshot: Codable, Equatable, Sendable {
     public let notice: String?
     public let requestedItemIDs: [String]
     public let commitPlan: CommitPlan?
-    public let translation: String?
+    public let translation: TranslationSnapshot?
+    public let translationEffects: [TranslationEffect]?
     public let formatted: FormattedCommit?
 
     public struct FormattedCommit: Codable, Equatable, Sendable {
@@ -81,6 +83,7 @@ public struct UtilityFrameSnapshot: Codable, Equatable, Sendable {
         case requestedItemIDs = "requested_item_ids"
         case commitPlan = "commit_plan"
         case translation, formatted
+        case translationEffects = "translation_effects"
     }
 
     public static func decode(payload: Data) throws -> Self {

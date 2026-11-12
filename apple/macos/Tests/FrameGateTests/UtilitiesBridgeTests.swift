@@ -3,6 +3,7 @@ import XCTest
 @testable import RustHostBridge
 import RustHostBridgeFFI
 import HostSupport
+import TranslationContracts
 
 final class UtilitiesBridgeTests: XCTestCase {
     func testTypedCommandsUseRealFFIAndReturnOwnedSnapshots() throws {
@@ -14,6 +15,11 @@ final class UtilitiesBridgeTests: XCTestCase {
         let config = HostConfig(dictPath: dictionary.path, learnDir: "", pageSize: 6, scheme: HostConfig.schemeQuanpin)
         let bridge = RustHostBridge(config: config, queue: DispatchQueue(label: "utility-test"), backend: try RustFFIBackend(config: config))
         _ = try bridge.utilities(.configure(datesEnabled: true, vShortcutsEnabled: true), context: .init(targetToken: 7))
+        _ = try bridge.utilities(.loadEmojiSearch("# lingxi-emoji-search-resource-v1 id category zh en aliases text\n0001\temoji\t\thappy\t\t😀\n0002\temoji\t笑\tlaugh\txiao\t😂\n"), context: .init(targetToken: 7))
+        _ = try bridge.utilities(.open(.emoji), context: .init(targetToken: 7))
+        let search = try bridge.utilities(.search("happy"), context: .init(targetToken: 7))
+        XCTAssertEqual(search.utility.items.first?.text, "😀")
+        XCTAssertNil(search.utility.notice)
         _ = try bridge.utilities(.open(.dateTime), context: .init(targetToken: 7))
         _ = try bridge.utilities(.dateTime(.init(year: 2026, month: 11, day: 10, weekday: 2, hour: 15, minute: 52, second: 9, timezone: "Asia/Shanghai")), context: .init(targetToken: 7))
         let first = try bridge.utilities(.search("riqi"), context: .init(targetToken: 7))
@@ -30,6 +36,39 @@ final class UtilitiesBridgeTests: XCTestCase {
         _ = try bridge.utilities(.close, context: .init(targetToken: 7))
         XCTAssertEqual(first.utility.items.first?.text, "2026年11月10日")
         XCTAssertEqual(selected.utility.commitPlan?.text, "2026年11月10日")
+    }
+
+    func testTranslationRoundTripUsesOneRustRequestAndOneCommitPlan() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dictionary = directory.appendingPathComponent("test.tsv")
+        try "你\tni\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
+        let config = HostConfig(dictPath: dictionary.path, learnDir: "", pageSize: 6, scheme: HostConfig.schemeQuanpin)
+        let bridge = RustHostBridge(config: config, queue: DispatchQueue(label: "translation-test"), backend: try RustFFIBackend(config: config))
+        let context = UtilityContext(targetToken: 7)
+        _ = try bridge.utilities(.translationEnter, context: context)
+        _ = try bridge.utilities(.translationConfigure(enabled: true, configured: true, providerKind: .local, providerRevision: 2), context: context)
+        let initial = try bridge.utilities(.translationChangeSource(.directForeign), context: context)
+        let revision = try XCTUnwrap(initial.utility.translation?.sourceRevision)
+        let edited = try bridge.utilities(.translationEdit(revision: revision, start: 0, end: 0, replacement: "can"), context: context)
+        XCTAssertNil(edited.frame.commit)
+        let wake = try XCTUnwrap(edited.utility.translationEffects?.compactMap { effect -> UInt64? in
+            if case .wake(let generation, _) = effect { return generation }; return nil
+        }.first)
+        let issued = try bridge.utilities(.translationWake(wake), context: .init(nowMs: 500, targetToken: 7))
+        let request = try XCTUnwrap(issued.utility.translationEffects?.compactMap { effect -> TranslationRequest? in
+            if case .request(let request) = effect { return request }; return nil
+        }.first)
+        XCTAssertEqual(request.source, "can")
+        XCTAssertEqual(request.targetLanguage, .zh)
+        let ready = try bridge.utilities(.translationResult(.init(request: request, text: "可以")), context: .init(nowMs: 600, targetToken: 7))
+        XCTAssertEqual(ready.utility.translation?.status, "ready")
+        let commit = try bridge.utilities(.translationCommit, context: .init(nowMs: 601, targetToken: 7))
+        XCTAssertEqual(commit.utility.commitPlan?.text, "可以")
+        XCTAssertFalse(commit.utility.commitPlan?.registersProducedSentence ?? true)
+        let duplicate = try bridge.utilities(.translationCommit, context: .init(nowMs: 602, targetToken: 7))
+        XCTAssertNil(duplicate.utility.commitPlan)
     }
 
     func testDecodesVersionedUtilityFrameAndCommitPlan() throws {

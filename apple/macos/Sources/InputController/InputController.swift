@@ -11,6 +11,7 @@ import os.log
 import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
+import TranslationContracts
 import LingxiVoiceHost
 import LingxiVoiceIMK
 
@@ -106,6 +107,20 @@ public final class InputController: IMKInputController {
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
     let bridge: RustHostBridge?
+    var utilityFrameSnapshot: UtilityFrameSnapshot?
+    var appliedUtilitySettings: (Bool, Bool)?
+    @MainActor var utilityPanelController: UtilityPanelController?
+    @MainActor var utilityPanelTarget: UInt64?
+    @MainActor var utilityPanelItems: [UtilityCatalogItem] = []
+    @MainActor var utilitySearchID: UInt64 = 0
+    @MainActor var utilityCatalogIdentity: (searchID: UInt64, revision: UInt64)?
+    @MainActor var utilityRefreshTimer: Timer?
+    @MainActor var translationPanel: TranslationPanelController?
+    @MainActor var translationExecutor: TranslationExecutor?
+    @MainActor var translationTarget: UInt64?
+    @MainActor var translationProviderRevision: UInt64 = 0
+    @MainActor var translationLastEffects: [TranslationEffect] = []
+    @MainActor var translationNormalFrame: FrameSnapshot?
     private let bridgeError: BridgeError?
     internal var statisticsExposureTracker = StatisticsExposureTracker()
     internal var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
@@ -225,9 +240,12 @@ public final class InputController: IMKInputController {
     
     /// 切换输入模式（中文 ↔ 英文）
     private func toggleInputMode() {
-        inputMode.toggle()
-        // TODO: 更新菜单栏图标
-        os_log(.info, log: .default, "[InputMode] Toggled to %{public}@", inputMode == .chinese ? "Chinese" : "English")
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            var next = controller.inputMode
+            next.toggle(translation: controller.config.inputModeSwitchBehavior == "chinese_translation")
+            controller.setUtilityInputMode(next)
+        }
     }
     
     /// 切换当前模式的标点模式（全角 ↔ 半角），并落盘为持久设置。
@@ -244,6 +262,8 @@ public final class InputController: IMKInputController {
             os_log(.info, log: .default, "[InputMode] Chinese punctuation mode: %{public}@",
                    chinesePunctuationMode == .fullwidth ? "Fullwidth" : "Halfwidth")
             persistPunctuationMode(chinesePunctuationMode)
+        case .translation:
+            return
         case .english:
             englishPunctuationMode.toggle()
             os_log(.info, log: .default, "[InputMode] English punctuation mode: %{public}@",
@@ -284,6 +304,8 @@ public final class InputController: IMKInputController {
         switch inputMode {
         case .chinese:
             updated.chinesePunctuationMode = mode.rawValue
+        case .translation:
+            break
         case .english:
             updated.englishPunctuationMode = mode.rawValue
         }
@@ -456,6 +478,12 @@ public final class InputController: IMKInputController {
         }
         clearExpressionChain()
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            if controller.inputMode == .translation, let client = controller.hostContext.sync({ controller.session?.client }) {
+                controller.configureTranslation(client: client)
+            }
+        }
     }
     
     /// Called after the setting has been saved; failure must remain visible to Preferences.
@@ -772,6 +800,13 @@ public final class InputController: IMKInputController {
     /// IMK 在主线程请求菜单；NSMenu/NSMenuItem 不跨隔离域传递。
     public override func menu() -> NSMenu! {
         let menu = NSMenu()
+        for (title, action) in [("中文模式", #selector(selectChineseMode(_:))), ("英文模式", #selector(selectEnglishMode(_:))),
+                                ("翻译模式…", #selector(selectTranslationMode(_:))), ("翻译设置…", #selector(openTranslationSettings(_:)))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
         let aiAdjustment = NSMenuItem(
             title: "AI 改写所选文本…",
             action: #selector(adjustSelectedText(_:)),
@@ -802,6 +837,21 @@ public final class InputController: IMKInputController {
         return menu
     }
 
+    @objc private func selectChineseMode(_ sender: Any?) {
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated { controller.setUtilityInputMode(.chinese) }
+    }
+    @objc private func selectEnglishMode(_ sender: Any?) {
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated { controller.setUtilityInputMode(.english) }
+    }
+    @objc private func selectTranslationMode(_ sender: Any?) {
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated { controller.setUtilityInputMode(.translation) }
+    }
+    @objc private func openTranslationSettings(_ sender: Any?) {
+        MainActor.assumeIsolated { TranslationSettingsController.shared.show() }
+    }
     @objc private func startVoice(_ sender: Any?) {
         let pipeline = voicePipeline
         MainActor.assumeIsolated { pipeline?.start() }
@@ -1123,7 +1173,7 @@ public final class InputController: IMKInputController {
             // 后续只能在 owned publication 的 stamp 校验后调用 selectDisplayCandidate。
             guard !visible.isAIActive, payload.displayRevision == 0, payload.stableID == nil else { return nil }
             // --- 唯一 L1 bridge.process 调用点 ---
-            guard let frame = bridge?.process(.select(index: payload.absoluteIndex, nowMs: nowMs), selectionIntent: selectionIntent) else {
+            guard let frame = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs), selectionIntent: selectionIntent, client: session?.client) else {
                 return nil
             }
             // 错误帧：复位引擎，消费但不写客户端。
@@ -1141,6 +1191,7 @@ public final class InputController: IMKInputController {
         // bridge != nil 已在入口确认 → 始终消费；有有效帧时才写客户端。
         if let (frame, client) = applyArgs {
             let receipt = apply(frame: frame, client: client)
+            applyUtilityState(client: client)
             observeL2Correction(.select(index: payload.absoluteIndex, nowMs: nowMs), receipt: receipt, client: client)
             l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
@@ -1748,6 +1799,17 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated {
             InputUtilityServices.clipboardHistory.privacyChanged(secure: nil)
             utilityController.adjacentTextTracker?.invalidate()
+            utilityController.translationExecutor?.cancelAll()
+            utilityController.translationPanel?.close()
+            utilityController.translationTarget = nil
+            utilityController.inputMode = .chinese
+            if let client = utilityController.hostContext.sync({ utilityController.session?.client }) {
+                _ = try? utilityController.bridge?.utilities(.targetChanged(0), context: .init(nowMs: Self.monotonicMilliseconds(), targetToken: 0))
+                utilityController.runUtilityCommand(.close, client: client)
+            }
+            utilityController.dismissUtilityPanel()
+            utilityController.utilityRefreshTimer?.invalidate()
+            utilityController.utilityRefreshTimer = nil
         }
         let pipeline = voicePipeline
         MainActor.assumeIsolated { pipeline?.deactivate() }
@@ -1919,6 +1981,13 @@ public final class InputController: IMKInputController {
         }
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
+        nonisolated(unsafe) let utilityController = self
+        if let handled = MainActor.assumeIsolated({ utilityController.handleTranslationKey(event, client: senderClient) }) {
+            return handled
+        }
+        if let handled = MainActor.assumeIsolated({ utilityController.handleUtilityKey(event, client: senderClient) }) {
+            return handled
+        }
         // Voice is independent of L1, so Esc reaches it before the dictionary guard. An active take
         // owns Esc; a finished capsule yields Esc to an L1 composition.
         if event.keyCode == 53 {
@@ -2785,7 +2854,7 @@ public final class InputController: IMKInputController {
         updateStatisticsDayIfNeeded()
         updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            guard let frame = bridge?.process(semantic, selectionIntent: selectionIntent) else { return nil }
+            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else { return nil }
             if frame.error != nil {
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
                 resetEngineOnHostQueue(nowMs: nowMs)
@@ -2829,6 +2898,7 @@ public final class InputController: IMKInputController {
         let isEnter: Bool
         if case .enter = semantic { isEnter = true } else { isEnter = false }
         let receipt = apply(frame: frame, client: client, enterConfirmed: isEnter)
+        applyUtilityState(client: client)
         l2FeedbackAcknowledge(keyboardFeedbackTicket, frame: frame, receipt: receipt, client: client)
         notifyTrackB(semantic, frame: frame, navigation: .keyboard, receipt: receipt)
         return true
@@ -3280,7 +3350,7 @@ public final class InputController: IMKInputController {
     /// 2. AI gate：判定收紧时刷新 Cloud 镜像（未知 bundle / 安全输入 / 隐私模式 /
     ///    禁用列表），并取消在途请求、清当前 L2 投影；L1 输入不受影响；
     /// 3. 记住判定结果，供 `currentCloudPolicy()` 直接投影到 facts。
-    private func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
+    func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
         let secure = SecureInputState.isSecure()
         let effectiveContext = context ?? privacyLocalContext()
         // 热路径（key / selection / apply）只读内存镜像，**不**读盘：
@@ -3341,7 +3411,7 @@ public final class InputController: IMKInputController {
     }
 
     /// 记录本输入法自产的已提交文本（`commit` 与直写上屏两条通道）。
-    private func recordOwnCommittedText(_ text: String) {
+    func recordOwnCommittedText(_ text: String) {
         guard !text.isEmpty else { return }
         privacyOwnCommittedContext = String(
             (privacyOwnCommittedContext + text).suffix(Self.privacyContextCharacterLimit)
@@ -3451,7 +3521,7 @@ public final class InputController: IMKInputController {
         if !verified { clearExpressionChain() }
     }
 
-    private func invalidateL3ProducedSpans(reason: UInt32) {
+    func invalidateL3ProducedSpans(reason: UInt32) {
         clearExpressionChain()
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
@@ -3462,10 +3532,10 @@ public final class InputController: IMKInputController {
     private var adjacentTextTracker: AdjacentTextTracker?
 
     /// Formats after candidate learning and inserts once. Receipt failure never retries IMK.
-    private func insertCommittedText(_ text: String, client: any IMKTextInput, secure: Bool,
+    func insertCommittedText(_ text: String, client: any IMKTextInput, secure: Bool,
                                      origin: String, format: UtilityFormatPolicy = .eligible)
         -> (text: String, receipt: OwnCommitReceipt?)? {
-        let target = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
+        let target = utilityTargetToken(client)
         nonisolated(unsafe) let inputClient = client
         nonisolated(unsafe) let controller = self
         let adjacent = MainActor.assumeIsolated {
@@ -3528,7 +3598,7 @@ public final class InputController: IMKInputController {
     /// 组成文本（§7.3）。
     /// 返回上屏回执：仅当本帧确有 commit 且插入后回读核实一致（见 `OwnCommitReceipt`）。
     @discardableResult
-    private func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
+    func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
         l2VerifiedFeedbackReceipt = nil
         let secure = SecureInputState.isSecure()
@@ -3844,7 +3914,7 @@ public final class InputController: IMKInputController {
     }
 
     /// 单调时钟毫秒（Rust 层不取时钟，时间由宿主注入）。
-    private static func monotonicMilliseconds() -> UInt64 {
+    static func monotonicMilliseconds() -> UInt64 {
         DispatchTime.now().uptimeNanoseconds / 1_000_000
     }
 

@@ -491,3 +491,43 @@ def test_repeated_generation_is_byte_stable(tmp_path, monkeypatch):
 
     assert first.read_bytes() == second.read_bytes()
     assert (tmp_path / "first-notice.txt").read_bytes() == (tmp_path / "second-notice.txt").read_bytes()
+
+
+def test_cli_generates_both_resources_and_removes_stale_search_on_failure(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    fixture_sources(raw, monkeypatch)
+    overrides = tmp_path / "overrides.tsv"
+    overrides.write_text(OVERRIDES, encoding="utf-8")
+    aliases = tmp_path / "aliases.tsv"
+    aliases.write_text("xiao\t😂\n", encoding="utf-8")
+    symbols = tmp_path / "symbols.tsv"
+    symbols.write_text("2192\tarrow\t右箭头\tright arrow\tyoujiantou\t→\n", encoding="utf-8")
+    out, search, notice = (tmp_path / name for name in ("emoji.tsv", "search.tsv", "NOTICE.txt"))
+    args = ["lexicon", "emoji", "--raw", str(raw), "--overrides", str(overrides),
+            "--search-aliases", str(aliases), "--symbols", str(symbols), "--search-out", str(search),
+            "--out", str(out), "--notice", str(notice)]
+    assert cli.main(args) == 0
+    assert out.read_text().startswith(emoji.RESOURCE_HEADER + "\n")
+    assert search.read_text().startswith(emoji.SEARCH_RESOURCE_HEADER + "\n")
+    rows = search.read_text().splitlines()[1:]
+    assert [row.split("\t")[0] for row in rows] == sorted(row.split("\t")[0] for row in rows)
+    symbols.write_text("broken\n", encoding="utf-8")
+    assert cli.main(args) == 1
+    assert not out.exists()
+    assert not search.exists()
+    assert not notice.exists()
+
+
+def test_product_recommendations_include_requested_chinese_phrases(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    sequences = raw / "unicode/emoji-test.txt"
+    sequences.write_text(EMOJI_TEST + "1F44D ; fully-qualified # 👍 thumbs up\n1F382 ; fully-qualified # 🎂 birthday cake\n", encoding="utf-8")
+    fixture_sources(raw, monkeypatch)
+    overrides = Path(__file__).resolve().parents[3] / "assets/emoji/emoji-overrides.tsv"
+    rows, _ = emoji.build_rows(raw / "unicode", overrides)
+    by_word = dict(row.split("\t", 1) for row in rows)
+    assert by_word["开心"] == "😊"
+    assert by_word["点赞"] == "👍"
+    assert by_word["生日快乐"] == "🎂"

@@ -107,7 +107,8 @@ let package = Package(
         ),
 
         // 平台无关的宿主基础设施：专用串行执行上下文、语义事件值类型、安全输入策略。
-        .target(name: "HostSupport", dependencies: [.product(name: "LingxiAIShared", package: "shared")]),
+        .target(name: "TranslationContracts"),
+        .target(name: "HostSupport", dependencies: ["TranslationContracts", .product(name: "LingxiAIShared", package: "shared")]),
 
         // 键盘事件归一化：纯值决策核心 + AppKit 适配（§6.1/§6.2）。
         .target(name: "KeyEventNormalizer", dependencies: ["HostSupport"]),
@@ -116,7 +117,7 @@ let package = Package(
         .target(name: "ClientSession"),
 
         // Rust 引擎门面与帧值类型（纯 Swift：协议 + 值解码契约，不含 C 符号）。
-        .target(name: "RustHostBridge", dependencies: ["HostSupport", .product(name: "LingxiAIShared", package: "shared")]),
+        .target(name: "RustHostBridge", dependencies: ["TranslationContracts", "HostSupport", .product(name: "LingxiAIShared", package: "shared")]),
 
         // Rust staticlib 的 C ABI 模块（`core/crates/ffi/include/lingxi_track_a.h`，只读公开头）。
         // 该目标仅提供 module map，不编译任何实现（头文件即 ABI 契约）。
@@ -171,7 +172,7 @@ let package = Package(
         // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
         // Task 7：依赖 AIHostBridge 以复用 AIRequestStamp / L2ModelIdentity / CloudL2WireLimit
         // 等 Track B/C typed 契约值类型。
-        .target(name: "CloudAI", dependencies: ["AIHostBridge", "HostSupport"]),
+        .target(name: "CloudAI", dependencies: ["TranslationContracts", "AIHostBridge", "HostSupport"]),
 
         .testTarget(
             name: "LingxiVoiceHostTests",
@@ -196,7 +197,7 @@ let package = Package(
         .target(
             name: "AIHostBridge",
             dependencies: [
-                "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport",
+                "TranslationContracts", "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport",
                 .product(name: "LingxiAIShared", package: "shared")
             ]
         ),
@@ -204,13 +205,14 @@ let package = Package(
         // 本地 Provider（Apple Foundation Models）与 mock 云端 Provider；只收 owned 请求。
         // Task 8：`L2ProviderMode` 由 `HostSupport` 提供，作为字典 key 用的 AIRequestStamp
         // 由 `AIHostBridge` 暴露；故 AIProvider 直接依赖两者。
-        .target(name: "AIProvider", dependencies: ["AIHostBridge", "CloudAI", "HostSupport"]),
+        .target(name: "AIProvider", dependencies: ["TranslationContracts", "AIHostBridge", "CloudAI", "HostSupport"]),
 
         // IMK 输入控制器：归一化 → 消费判定 → 状态机（§5/§6.3）。
         .target(
             name: "InputController",
             dependencies: [
                 "HostSupport",
+                "TranslationContracts",
                 "KeyEventNormalizer",
                 "ClientSession",
                 "RustHostBridge",
@@ -241,7 +243,7 @@ let package = Package(
         ),
 
         .target(name: "LearningTestSupport", path: "Tests/LearningTestSupport"),
-        .testTarget(name: "CloudAITests", dependencies: ["CloudAI", "HostSupport"]),
+        .testTarget(name: "CloudAITests", dependencies: ["TranslationContracts", "CloudAI", "HostSupport"]),
 
         // Track B/C（Task 5 一次性注册；后四个 target 在 Task 5 只含 bootstrap smoke）。
         .testTarget(

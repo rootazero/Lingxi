@@ -1,4 +1,5 @@
 import Foundation
+import TranslationContracts
 import os
 
 public enum AIResponseSpeed: String, Codable, CaseIterable, Sendable {
@@ -122,6 +123,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var inputModeSwitchBehavior: String = "chinese_english"
     public var translationTargetLanguage: String = "en"
     public var translationSourceMode: String = "chinese_pinyin"
+    public var translationEndpointApproval: TranslationEndpointApproval?
 
     public var aiEnabled: Bool = false
     public var aiResponseSpeed: AIResponseSpeed = .fast
@@ -173,7 +175,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case english_candidates_enabled, emoji_candidates_enabled
         case spacingHanLatin, spacingHanDigit, clipboardHistoryEnabled
         case dateTimeCandidatesEnabled, vShortcutsEnabled, inputModeSwitchBehavior
-        case translationTargetLanguage, translationSourceMode
+        case translationTargetLanguage, translationSourceMode, translationEndpointApproval
         case page_size, selection_threshold
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
@@ -220,6 +222,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         inputModeSwitchBehavior = try c.decodeIfPresent(String.self, forKey: .inputModeSwitchBehavior) ?? "chinese_english"
         translationTargetLanguage = try c.decodeIfPresent(String.self, forKey: .translationTargetLanguage) ?? "en"
         translationSourceMode = try c.decodeIfPresent(String.self, forKey: .translationSourceMode) ?? "chinese_pinyin"
+        translationEndpointApproval = try c.decodeIfPresent(TranslationEndpointApproval.self, forKey: .translationEndpointApproval)
         // 旧配置的 page_size 在读取时钳制到 5...8，不改写磁盘，避免旧值让
         // L2 补充候选没有 9 / 0 数字键槽位。
         let rawPageSize = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize
@@ -317,6 +320,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(inputModeSwitchBehavior, forKey: .inputModeSwitchBehavior)
         try c.encode(translationTargetLanguage, forKey: .translationTargetLanguage)
         try c.encode(translationSourceMode, forKey: .translationSourceMode)
+        try c.encodeIfPresent(translationEndpointApproval, forKey: .translationEndpointApproval)
         try c.encode(Self.normalizedPageSize(pageSize), forKey: .page_size)
         try c.encode(selectionThreshold, forKey: .selection_threshold)
         try c.encode(fuzzyZZH, forKey: .fuzzy_z_zh)
@@ -489,6 +493,7 @@ public struct L2ConsentRecord: Codable, Equatable, Sendable {
 public final class LingxiConfigurationStore: @unchecked Sendable {
     public static let shared = LingxiConfigurationStore()
     private let fileURL: URL
+    public var directoryURL: URL { fileURL.deletingLastPathComponent() }
     private let lock = NSLock()
 
     public init(fileURL: URL? = nil) {

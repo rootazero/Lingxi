@@ -111,16 +111,50 @@ def validate(resource: Path, repo_root: Path, limits: dict[str, int]) -> None:
         previous_key = word_bytes
 
 
+def validate_search(resource: Path, repo_root: Path) -> None:
+    try:
+        if resource.stat().st_size > MAX_EMOJI_FILE_BYTES:
+            raise ValueError("search resource exceeds 8 MiB")
+        lines = resource.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"cannot read UTF-8 search resource: {exc}") from exc
+    if not lines or lines[0] != "# lingxi-emoji-search-resource-v1 id category zh en aliases text":
+        raise ValueError("search resource header is invalid")
+    rows = [row for row in lines[1:] if row and not row.startswith("#")]
+    if not rows or len(rows) > MAX_EMOJI_ENTRIES:
+        raise ValueError("search resource must have 1..200000 rows")
+    official = load_official_sequences(repo_root)
+    previous = None
+    for number, row in enumerate(rows, 2):
+        fields = row.split("\t")
+        if len(fields) != 6:
+            raise ValueError(f"line {number}: expected six tab-separated fields")
+        item_id, category, zh, en, aliases, text = fields
+        if not item_id or not category or not text:
+            raise ValueError(f"line {number}: id, category and text are required")
+        if any(len(field.encode("utf-8")) > 512 for field in fields):
+            raise ValueError(f"line {number}: search field exceeds 512 bytes")
+        if previous is not None and item_id <= previous:
+            raise ValueError(f"line {number}: search IDs must be sorted uniquely")
+        if category == "emoji" and text not in official:
+            raise ValueError(f"line {number}: emoji is not an official fully-qualified sequence")
+        previous = item_id
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--resource", type=Path, required=True)
     parser.add_argument("--repo-root", type=Path, required=True)
+    parser.add_argument("--search", action="store_true")
     parser.add_argument("--max-file-bytes", type=int, default=MAX_EMOJI_FILE_BYTES)
     parser.add_argument("--max-rows", type=int, default=MAX_EMOJI_ENTRIES)
     parser.add_argument("--max-word-bytes", type=int, default=MAX_EMOJI_WORD_BYTES)
     parser.add_argument("--max-emoji-bytes", type=int, default=MAX_EMOJI_BYTES)
     args = parser.parse_args()
     try:
+        if args.search:
+            validate_search(args.resource, args.repo_root)
+            return 0
         validate(
             args.resource,
             args.repo_root,

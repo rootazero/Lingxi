@@ -223,6 +223,13 @@ check_receipt() {
       || fail_check "archive sha256 与 manifest 不一致: manifest '${m_archive}'，实际 ${actual_archive}"
     assert_ar_archive "${ARCHIVE}" "libffi.a"
   fi
+  local m_emoji_search actual_emoji_search
+  m_emoji_search="$(jget generated.emojiSearchSha256 || true)"
+  [[ -n "${m_emoji_search}" ]] || fail_check "manifest 缺少 generated.emojiSearchSha256"
+  [[ -f "${REPO_ROOT}/core/data/out/emoji-search.tsv" ]] || fail_check "receipt emoji-search.tsv 不存在"
+  actual_emoji_search="$(sha256_of "${REPO_ROOT}/core/data/out/emoji-search.tsv")"
+  [[ "${m_emoji_search}" == "${actual_emoji_search}" ]] \
+    || fail_check "emoji-search sha256 与 receipt 不一致"
   local m_emoji m_emoji_notice actual_emoji actual_emoji_notice
   m_emoji="$(jget generated.emojiAnnotationsSha256 || true)"
   m_emoji_notice="$(jget generated.emojiNoticeSha256 || true)"
@@ -310,9 +317,12 @@ if [[ "${MODE}" == "emit" ]]; then
   contents="${BUNDLE}/Contents"
   exe="${contents}/MacOS/${EXECUTABLE_NAME}"
   res="${contents}/Resources"
-  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/emoji-annotations.tsv" "${res}/NOTICE-emoji.txt" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
+  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/emoji-annotations.tsv" "${res}/emoji-search.tsv" "${res}/NOTICE-emoji.txt" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
     [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
   done
+  [[ -s "${res}/emoji-search.tsv" ]] || blocked "emoji-search.tsv is empty"
+  python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${res}/emoji-search.tsv" \
+    || blocked "emoji-search.tsv 未通过运行时语义验证"
   [[ -s "${res}/emoji-annotations.tsv" ]] || blocked "emoji-annotations.tsv 为空"
   [[ "$(head -n 1 "${res}/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
     || blocked "emoji-annotations.tsv 版本无效"
@@ -363,6 +373,7 @@ if [[ "${MODE}" == "emit" ]]; then
   [[ ! -f "${res}/NOTICE-base.txt" ]] || put_string generated.baseNoticeSha256 "$(sha256_of "${res}/NOTICE-base.txt")"
   [[ ! -f "${res}/NOTICE-domain.txt" ]] || put_string generated.domainNoticeSha256 "$(sha256_of "${res}/NOTICE-domain.txt")"
   put_string generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
+  put_string generated.emojiSearchSha256 "$(sha256_of "${res}/emoji-search.tsv")"
   put_string generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
   put_string generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
   put_string generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
@@ -421,7 +432,7 @@ fi
 
 # 1) 布局与非代码资源。
 for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt" \
-           "Resources/english-words.tsv" "Resources/emoji-annotations.tsv" "Resources/NOTICE-emoji.txt" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
+           "Resources/english-words.tsv" "Resources/emoji-annotations.tsv" "Resources/emoji-search.tsv" "Resources/NOTICE-emoji.txt" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
   [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
 done
 [[ -f "${res}/levels-en.tsv" ]] || fail_check "bundle 缺少 Contents/Resources/levels-en.tsv"
@@ -429,7 +440,7 @@ done
 if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     case "${file#"${res}"/}" in
-      seed.lx|base.lx|domain.lx|NOTICE-seed.txt|NOTICE-base.txt|NOTICE-domain.txt|english-words.tsv|emoji-annotations.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      seed.lx|base.lx|domain.lx|NOTICE-seed.txt|NOTICE-base.txt|NOTICE-domain.txt|english-words.tsv|emoji-annotations.tsv|emoji-search.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
       LocalContextModel/lm_step.ort|LocalContextModel/model.json|LocalContextModel/vocab.json|LocalContextModel/manifest.json|LocalContextModel/NOTICE|LocalContextModel/LICENSE-Apache-2.0.txt|LocalContextModel/LICENSE-ORT-MIT.txt|LocalContextModel/ORT-ThirdPartyNotices.txt) ;;
       *) fail_check "Resources 里有不在白名单内的文件 ${file#"${res}"/}（baseline.json / 性能报告 / 截图不是代码资源，不得入包）" ;;
@@ -463,6 +474,13 @@ fi
 [[ -f "${res}/english-words.tsv" ]] && compare_hash "english-words" generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
 [[ -f "${res}/emoji-annotations.tsv" ]] && compare_hash "emoji-annotations" generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
 [[ -f "${res}/NOTICE-emoji.txt" ]] && compare_hash "NOTICE-emoji" generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
+[[ -f "${res}/emoji-search.tsv" ]] && compare_hash "emoji-search" generated.emojiSearchSha256 "$(sha256_of "${res}/emoji-search.tsv")"
+if [[ -f "${res}/emoji-search.tsv" ]]; then
+  [[ -s "${res}/emoji-search.tsv" ]] || fail_check "emoji-search.tsv is empty"
+  if ! search_validation="$(python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${res}/emoji-search.tsv" 2>&1)"; then
+    fail_check "${search_validation}"
+  fi
+fi
 if [[ -f "${res}/emoji-annotations.tsv" ]]; then
   local_emoji_validation=""
   if ! local_emoji_validation="$(python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${res}/emoji-annotations.tsv" 2>&1)"; then

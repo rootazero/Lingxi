@@ -35,6 +35,8 @@ public struct CandidateItem: Equatable, Sendable {
         case emoji = 5
         /// Confirmed local expression; selected through the ordinary L1 generation/index route.
         case personalExpression = 6
+        /// Host-snapshotted date/calculator candidate, never dictionary learning evidence.
+        case utility = 7
     }
 
     public enum Source: UInt32, Sendable {

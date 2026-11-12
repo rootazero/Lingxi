@@ -1,16 +1,13 @@
 import Foundation
 
-/// 输入模式：中文/英文。
-///
-/// - 中文模式：拼音输入，输出中文 + 全角标点（默认）
-/// - 英文模式：直接输出英文字母 + 半角标点
-public enum InputMode {
+/// 普通中文、直接英文和独立翻译草稿模式。
+public enum InputMode: Equatable, Sendable {
     case chinese
     case english
-    
-    /// 切换到另一种模式
-    mutating func toggle() {
-        self = (self == .chinese) ? .english : .chinese
+    case translation
+
+    mutating func toggle(translation: Bool = false) {
+        self = self == .chinese ? (translation ? .translation : .english) : .chinese
     }
 }
 

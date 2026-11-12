@@ -14,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
+RESOURCE_HEADER = "# lingxi-emoji-resource-v1 word emoji"
 SEARCH_RESOURCE_HEADER = "# lingxi-emoji-search-resource-v1 id category zh en aliases text"
 MAX_SEARCH_FIELD_BYTES = 512
 MAX_SEARCH_FILE_BYTES = 8 * 1024 * 1024
@@ -85,7 +86,7 @@ def build_search_rows(unicode_dir: Path, aliases_path: Path, symbols_path: Path)
         if any(len(field.encode("utf-8")) > MAX_SEARCH_FIELD_BYTES for field in row.split("\t")):
             raise EmojiResourceError(f"search field exceeds {MAX_SEARCH_FIELD_BYTES} bytes")
         rows.append(row)
-    rows.sort(key=lambda row: (int(row.split("\t", 1)[0], 16), row))
+    rows.sort(key=lambda row: row.split("\t", 1)[0])
     if len(set(row.split("\t", 1)[0] for row in rows)) != len(rows):
         raise EmojiResourceError("search resource contains duplicate IDs")
     resource = SEARCH_RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n"
@@ -365,18 +366,28 @@ def convert(
 ) -> int:
     """Generate a resource pair, or remove any unusable stale pair on failure."""
     try:
+        if any(value is not None for value in (search_aliases, symbols, search_out)) and not all(
+            value is not None for value in (search_aliases, symbols, search_out)
+        ):
+            raise EmojiResourceError("search aliases, symbols and output must be supplied together")
         rows, source_hashes = build_rows(raw / UNICODE_DIR, overrides_path)
         resource_text = RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n"
-        notice_text = render_notice(source_hashes, overrides_path)
-        _commit_pair(out, notice, resource_text, notice_text)
+        search_text = None
         if search_aliases is not None and symbols is not None and search_out is not None:
-            search_out.write_text(
-                render_search_resource(build_search_rows(raw / UNICODE_DIR, search_aliases, symbols)),
-                encoding="utf-8",
-            )
+            search_text = render_search_resource(build_search_rows(raw / UNICODE_DIR, search_aliases, symbols))
+            source_hashes = {**source_hashes, "search-aliases.tsv": sha256(search_aliases), "symbols.tsv": sha256(symbols)}
+        notice_text = render_notice(source_hashes, overrides_path)
+        if search_text is not None and search_out is not None:
+            _write_temp(_temporary_path(search_out), search_text)
+        _commit_pair(out, notice, resource_text, notice_text)
+        if search_text is not None and search_out is not None:
+            os.replace(_temporary_path(search_out), search_out)
         return 0
     except (EmojiResourceError, OSError, UnicodeError) as error:
         _remove_pair(out, notice)
+        if search_out is not None:
+            search_out.unlink(missing_ok=True)
+            _temporary_path(search_out).unlink(missing_ok=True)
         normalized = error if isinstance(error, EmojiResourceError) else EmojiResourceError(
             f"emoji resource generation failed: {error}"
         )

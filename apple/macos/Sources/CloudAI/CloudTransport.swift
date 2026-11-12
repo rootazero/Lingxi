@@ -23,11 +23,13 @@ public final class CloudL2Transport: Sendable {
     ///   - configuration: URLSession 配置（会被 copy，不被修改）。
     ///   - health: 路径健康状态机（默认新建；测试可注入可控时钟）。
     public init(configuration: URLSessionConfiguration = .ephemeral,
-                health: CloudNetworkHealth = CloudNetworkHealth()) {
+                health: CloudNetworkHealth = CloudNetworkHealth(),
+                timeoutInterval: TimeInterval = 10) {
+        precondition(timeoutInterval.isFinite && timeoutInterval > 0)
         // copy：避免修改调用方传入的配置对象；系统代理/PAC 相关字段原样保留。
         let config = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = timeoutInterval
+        config.timeoutIntervalForResource = timeoutInterval
         // 显式关闭「等待连通性」：不可用时尽快失败并进入分类/退避，而不是挂起。
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
@@ -68,7 +70,7 @@ public final class CloudL2Transport: Sendable {
         }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
         request.httpBody = body
 
         do {

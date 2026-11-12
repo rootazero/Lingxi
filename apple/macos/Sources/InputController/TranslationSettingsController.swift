@@ -1,0 +1,101 @@
+import AppKit
+import CloudAI
+import HostSupport
+import SwiftUI
+import TranslationContracts
+
+@MainActor
+final class TranslationSettingsController: ObservableObject {
+    static let shared = TranslationSettingsController()
+    @Published var configuration = LingxiConfiguration.default
+    @Published var key = ""
+    @Published var approved = false
+    @Published var showKey = false
+    @Published var status = ""
+    private let store = LingxiConfigurationStore()
+    private var window: NSWindow?
+
+    func show() {
+        do {
+            configuration = try store.load()
+            key = configuration.cloudApiKey ?? ""
+            approved = configuration.translationEndpointApproval?.endpoint == configuration.cloudEndpoint
+            status = ""
+        } catch { status = "无法读取设置：\(error.localizedDescription)" }
+        if window == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 500),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "翻译设置"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: TranslationSettings(controller: self))
+            window.center()
+            self.window = window
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func save() {
+        do {
+            let endpoint = configuration.cloudEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            let approval = approved ? TranslationEndpointApproval(endpoint: endpoint) : nil
+            if approved { _ = try TranslationEndpointPolicy.validate(endpoint: endpoint, approval: approval) }
+            var fresh = try store.load()
+            fresh.aiEnabled = configuration.aiEnabled
+            fresh.provider = configuration.provider
+            fresh.inputModeSwitchBehavior = configuration.inputModeSwitchBehavior
+            fresh.translationSourceMode = configuration.translationSourceMode
+            fresh.translationTargetLanguage = configuration.translationTargetLanguage
+            fresh.cloudEndpoint = endpoint
+            fresh.cloudModel = configuration.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            fresh.cloudApiKey = key.isEmpty ? nil : key
+            fresh.translationEndpointApproval = approval
+            try store.save(fresh)
+            InputController.active?.reloadConfigurationMirrorFromStore()
+            status = "已保存。切回目标应用后，从输入法菜单打开翻译模式。"
+        } catch { status = "保存失败：请检查端点地址和配置文件。" }
+    }
+}
+
+private struct TranslationSettings: View {
+    @ObservedObject var controller: TranslationSettingsController
+    var body: some View {
+        Form {
+            Toggle("开启 AI", isOn: $controller.configuration.aiEnabled)
+            Picker("切换键行为", selection: $controller.configuration.inputModeSwitchBehavior) {
+                Text("中文 / 英文（默认）").tag("chinese_english")
+                Text("中文 / 翻译").tag("chinese_translation")
+            }
+            Picker("原文输入", selection: $controller.configuration.translationSourceMode) {
+                Text("中文拼音").tag("chinese_pinyin")
+                Text("直接外文 → 中文").tag("direct_foreign")
+            }
+            Picker("中文译为", selection: $controller.configuration.translationTargetLanguage) {
+                ForEach(TranslationLanguage.allCases.filter { $0 != .zh }, id: \.rawValue) {
+                    Text($0.displayName).tag($0.rawValue)
+                }
+            }
+            Picker("模型服务", selection: $controller.configuration.provider) {
+                Text("本地 HY-MT").tag(ProviderPolicy.local)
+                Text("OpenAI 兼容 API").tag(ProviderPolicy.cloud)
+            }
+            if controller.configuration.provider == .cloud {
+                TextField("完整请求地址", text: $controller.configuration.cloudEndpoint)
+                TextField("模型名称", text: $controller.configuration.cloudModel)
+                if controller.showKey { TextField("API key", text: $controller.key) }
+                else { SecureField("API key（本地 Ollama 可留空）", text: $controller.key) }
+                Toggle("显示密钥", isOn: $controller.showKey)
+                Toggle("允许将翻译原文发送到此地址", isOn: $controller.approved)
+                Text("DeepSeek、Qwen 等远程地址需要 HTTPS；本机 Ollama 可用 http://127.0.0.1:11434/v1/chat/completions。修改地址后须重新确认授权。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("端点、模型与密钥和其他 AI 功能共用；自定义地址的授权只用于翻译。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("HY-MT 模型在本机运行，翻译原文不上传。")
+            }
+            HStack { Button("保存") { controller.save() }; Text(controller.status).font(.caption).foregroundStyle(.secondary) }
+        }
+        .onChange(of: controller.configuration.cloudEndpoint) { _, _ in controller.approved = false }
+        .padding(20).frame(width: 580)
+    }
+}

@@ -1,5 +1,6 @@
 import Foundation
 import HostSupport
+import TranslationContracts
 
 public struct UtilityContext: Equatable, Sendable {
     public var nowMs: UInt64
@@ -39,12 +40,15 @@ public struct UtilityDateTime: Codable, Equatable, Sendable {
 public struct UtilityCatalogItem: Codable, Equatable, Sendable {
     public let id, label, text: String
     public let kind: UtilityKind
+    public let abbreviation, name: String?
 
-    public init(id: String, label: String, text: String, kind: UtilityKind) {
+    public init(id: String, label: String, text: String, kind: UtilityKind, abbreviation: String? = nil, name: String? = nil) {
         self.id = id
         self.label = label
         self.text = text
         self.kind = kind
+        self.abbreviation = abbreviation
+        self.name = name
     }
 }
 
@@ -57,10 +61,19 @@ public enum UtilityFormatPolicy: String, Codable, Sendable {
 }
 
 public enum UtilityCommand: Equatable, Sendable {
+    case translationEnter, translationDismiss, translationResume, translationDiscard, translationCommit, translationCommitSource
+    case translationConfigure(enabled: Bool, configured: Bool, providerKind: TranslationProviderKind, providerRevision: UInt64, fullAccess: Bool = false)
+    case translationChangeSource(TranslationSourceMode), translationLanguage(TranslationLanguage)
+    case translationEdit(revision: UInt64, start: Int, end: Int, replacement: String)
+    case translationWake(UInt64), translationPhase(TranslationProviderPhase), translationResult(TranslationResult)
+    case translationCancel(requestID: UInt64, generation: UInt64)
     case configure(datesEnabled: Bool, vShortcutsEnabled: Bool)
     case input(UtilityInput, selectionIntent: SelectionIntent = .passive)
     case open(UtilityKind), close, search(String), move(Int32), page(Int32), freeze, refresh
     case dateTime(UtilityDateTime), loadEmojiSearch(String), replaceItems([UtilityCatalogItem]), select(UInt64)
+    case replaceCatalogItems([UtilityCatalogItem], searchID: UInt64, catalogRevision: UInt64)
+    case beginCatalogSearch(searchID: UInt64, catalogRevision: UInt64, query: String)
+    case searchCatalogBatch(searchID: UInt64, items: [UtilityCatalogItem], complete: Bool)
     case commitApplied(planID: UInt64, applied: Bool), targetChanged(UInt64), privacyChanged(Bool)
     case formatCommit(text: String, hanLatin: Bool, hanDigit: Bool, left: String?, right: String?, policy: UtilityFormatPolicy)
 
@@ -109,12 +122,41 @@ public enum UtilityCommand: Equatable, Sendable {
         var token, plan_id, target_token: UInt64?
         var applied, secure: Bool?
         var text, left, right, resource: String?
+        var search_id, catalog_revision: UInt64?
+        var complete: Bool?
         var han_latin, han_digit: Bool?
         var policy: UtilityFormatPolicy?
+        var enabled, configured: Bool?
+        var provider_kind: TranslationProviderKind?
+        var full_access: Bool?
+        var provider_revision, expected_source_revision, generation, request_id: UInt64?
+        var source_mode: TranslationSourceMode?
+        var target_language: TranslationLanguage?
+        var start_scalar, end_scalar: Int?
+        var replacement: String?
+        var phase: TranslationProviderPhase.Phase?
+        var request: TranslationRequest?
     }
 
     private var wire: (String, Payload) {
         switch self {
+        case .translationEnter: return ("translation_enter", Payload())
+        case .translationDismiss: return ("translation_dismiss", Payload())
+        case .translationResume: return ("translation_resume", Payload())
+        case .translationDiscard: return ("translation_discard", Payload())
+        case .translationCommit: return ("translation_commit", Payload())
+        case .translationCommitSource: return ("translation_commit_source", Payload())
+        case .translationConfigure(let enabled, let configured, let kind, let revision, let fullAccess):
+            return ("translation_configure", Payload(enabled: enabled, configured: configured, provider_kind: kind, full_access: fullAccess, provider_revision: revision))
+        case .translationChangeSource(let mode): return ("translation_change_source", Payload(source_mode: mode))
+        case .translationLanguage(let language): return ("translation_language", Payload(target_language: language))
+        case .translationEdit(let revision, let start, let end, let replacement):
+            return ("translation_edit", Payload(expected_source_revision: revision, start_scalar: start, end_scalar: end, replacement: replacement))
+        case .translationWake(let generation): return ("translation_wake", Payload(generation: generation))
+        case .translationCancel(let id, let generation): return ("translation_cancel", Payload(generation: generation, request_id: id))
+        case .translationPhase(let phase):
+            return ("translation_phase", Payload(generation: phase.generation, request_id: phase.requestID, phase: phase.phase))
+        case .translationResult(let result): return ("translation_result", Payload(text: result.text, request: result.request))
         case .configure(let dates, let shortcuts):
             return ("configure", Payload(dates_enabled: dates, v_shortcuts_enabled: shortcuts))
         case .input(let input, let intent):
@@ -138,6 +180,12 @@ public enum UtilityCommand: Equatable, Sendable {
         case .dateTime(let date):
             return ("datetime", Payload(year: date.year, month: date.month, day: date.day, weekday: date.weekday,
                                         hour: date.hour, minute: date.minute, second: date.second, timezone: date.timezone))
+        case .replaceCatalogItems(let items, let id, let revision):
+            return ("replace_items", Payload(items: items, search_id: id, catalog_revision: revision))
+        case .beginCatalogSearch(let id, let revision, let query):
+            return ("begin_catalog_search", Payload(query: query, search_id: id, catalog_revision: revision))
+        case .searchCatalogBatch(let id, let items, let complete):
+            return ("search_catalog_batch", Payload(items: items, search_id: id, complete: complete))
         case .loadEmojiSearch(let resource): return ("load_emoji_search", Payload(resource: resource))
         case .replaceItems(let items): return ("replace_items", Payload(items: items))
         case .select(let token): return ("select", Payload(token: token))

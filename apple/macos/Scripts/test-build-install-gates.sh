@@ -61,6 +61,7 @@ class ReleaseGates(unittest.TestCase):
             'application\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\n'
         )
         (out / 'emoji-annotations.tsv').write_text('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n')
+        (out / 'emoji-search.tsv').write_text('# lingxi-emoji-search-resource-v1 id category zh en aliases text\n1f604\temoji\t笑\tgrinning\txiao\t😄\n')
         (out / 'NOTICE-emoji.txt').write_text('UNICODE LICENSE V3\nUnicode CLDR release-47\n')
         levels = self.repo / 'core/data/levels'
         levels.mkdir(parents=True)
@@ -84,7 +85,9 @@ class ReleaseGates(unittest.TestCase):
         target_official = self.repo / 'core/crates/engine/src/emoji/official.rs'
         target_official.parent.mkdir(parents=True)
         shutil.copy2(official, target_official)
-        for args in [['init', '-q'], ['config', 'user.name', 'release-test'], ['config', 'user.email', 'release@example.invalid'], ['add', '.'], ['commit', '-qm', 'fixture']]:
+        # Disable detached Git maintenance so fixture metadata stays synchronous at cleanup.
+        # Production build/signing commands remain real.
+        for args in [['init', '-q'], ['config', 'maintenance.auto', 'false'], ['config', 'gc.auto', '0'], ['config', 'user.name', 'release-test'], ['config', 'user.email', 'release@example.invalid'], ['add', '.'], ['commit', '-qm', 'fixture']]:
             self.git(*args)
         self.tools = self.root / 'tools'
         self.tools.mkdir()
@@ -419,6 +422,9 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             ('emoji-annotations.tsv', 'missing', 'emoji-annotations.tsv'),
             ('emoji-annotations.tsv', 'empty', 'emoji-annotations.tsv is empty'),
             ('emoji-annotations.tsv', 'tampered', 'emoji-annotations sha256'),
+            ('emoji-search.tsv', 'missing', 'emoji-search.tsv'),
+            ('emoji-search.tsv', 'empty', 'emoji-search.tsv is empty'),
+            ('emoji-search.tsv', 'tampered', 'emoji-search sha256'),
             ('NOTICE-emoji.txt', 'missing', 'NOTICE-emoji.txt'),
             ('NOTICE-emoji.txt', 'empty', 'NOTICE-emoji.txt'),
             ('NOTICE-emoji.txt', 'tampered', 'NOTICE-emoji sha256'),
@@ -442,8 +448,20 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                 finally:
                     path.write_bytes(original)
 
+    def test_search_resource_validator_accepts_optional_metadata_and_rejects_bad_ids(self):
+        resource = self.repo / 'core/data/out/emoji-search.tsv'
+        resource.write_text('# lingxi-emoji-search-resource-v1 id category zh en aliases text\n1f604\temoji\t\tgrinning\t\t😄\n')
+        command = ['python3', str(self.scripts / 'validate-emoji-resource.py'), '--search',
+                   '--repo-root', str(self.repo), '--resource', str(resource)]
+        result = subprocess.run(command, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        resource.write_text('# lingxi-emoji-search-resource-v1 id category zh en aliases text\n1f604\temoji\t笑\tlaugh\t\t😄\n1f604\temoji\t笑\tlaugh\t\t😄\n')
+        result = subprocess.run(command, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('sorted uniquely', result.stderr)
+
     def test_build_rejects_missing_emoji_source_before_compilation(self):
-        for name in ['emoji-annotations.tsv', 'NOTICE-emoji.txt']:
+        for name in ['emoji-annotations.tsv', 'emoji-search.tsv', 'NOTICE-emoji.txt']:
             with self.subTest(name=name):
                 path = self.repo / 'core/data/out' / name
                 original = path.read_bytes()

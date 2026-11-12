@@ -85,6 +85,7 @@ SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
 # 进程从 bundle 读文件，不联网、不写用户目录，也**不**进任何 .lx。
 ENGLISH_WORDS="${REPO_ROOT}/core/data/out/english-words.tsv"
 EMOJI_ANNOTATIONS="${REPO_ROOT}/core/data/out/emoji-annotations.tsv"
+EMOJI_SEARCH="${REPO_ROOT}/core/data/out/emoji-search.tsv"
 EMOJI_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-emoji.txt"
 EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
 LEVELS_EN="${REPO_ROOT}/core/data/levels/levels-en.tsv"
@@ -229,6 +230,10 @@ fi
 [[ -s "${EMOJI_ANNOTATIONS}" ]] || fail "emoji-annotations.tsv 为空: ${EMOJI_ANNOTATIONS}"
 [[ "$(head -n 1 "${EMOJI_ANNOTATIONS}")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
   || fail "emoji-annotations.tsv 不是 lingxi-emoji-resource-v1"
+[[ -f "${EMOJI_SEARCH}" ]] || fail "缺少 emoji-search.tsv: ${EMOJI_SEARCH}。请先在 core/ 运行 make emoji-pack"
+[[ -s "${EMOJI_SEARCH}" ]] || fail "emoji-search.tsv 为空: ${EMOJI_SEARCH}"
+python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${EMOJI_SEARCH}" \
+  || fail "emoji-search.tsv 未通过运行时语义验证"
 [[ -f "${EMOJI_NOTICE}" ]] || fail "缺少 NOTICE-emoji.txt: ${EMOJI_NOTICE}。请先在 core/ 运行 make emoji-pack"
 [[ -s "${EMOJI_NOTICE}" ]] || fail "NOTICE-emoji.txt 为空: ${EMOJI_NOTICE}"
 grep -qi 'UNICODE LICENSE V3' "${EMOJI_NOTICE}" || fail "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
@@ -367,6 +372,7 @@ if [[ -n "${FULL_DICT_DIR}" ]]; then
 fi
 cp "${ENGLISH_WORDS}" "${APP_DIR}/Contents/Resources/english-words.tsv"
 cp "${EMOJI_ANNOTATIONS}" "${APP_DIR}/Contents/Resources/emoji-annotations.tsv"
+cp "${EMOJI_SEARCH}" "${APP_DIR}/Contents/Resources/emoji-search.tsv"
 cp "${EMOJI_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt"
 cp "${LEVELS_EN}" "${APP_DIR}/Contents/Resources/levels-en.tsv"
 cp "${LEVELS_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt"
@@ -404,6 +410,10 @@ fi
 [[ -s "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" ]] || fail "bundle 内 emoji-annotations.tsv 为空"
 [[ "$(head -n 1 "${APP_DIR}/Contents/Resources/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
   || fail "bundle emoji-annotations.tsv 版本无效"
+[[ -s "${APP_DIR}/Contents/Resources/emoji-search.tsv" ]] || fail "bundle 内 emoji-search.tsv 缺失或为空"
+python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" \
+  --resource "${APP_DIR}/Contents/Resources/emoji-search.tsv" \
+  || fail "bundle emoji-search.tsv 未通过运行时语义验证"
 [[ -f "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" ]] || fail "bundle 缺少 Resources/NOTICE-emoji.txt"
 [[ -s "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" ]] || fail "bundle 内 NOTICE-emoji.txt 为空"
 grep -qi 'UNICODE LICENSE V3' "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" \

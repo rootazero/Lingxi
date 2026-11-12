@@ -45,7 +45,13 @@ final class CustomPhraseStoreTests: XCTestCase {
         try Data("{broken".utf8).write(to: fileURL)
         let corrupt = try Data(contentsOf: fileURL)
         XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.save(phrases))
         XCTAssertEqual(try Data(contentsOf: fileURL), corrupt)
+
+        try Data("{\"version\":1,\"phrases\":\"invalid\"}".utf8).write(to: fileURL)
+        let malformed = try Data(contentsOf: fileURL)
+        XCTAssertThrowsError(try store.save(phrases))
+        XCTAssertEqual(try Data(contentsOf: fileURL), malformed)
 
         try Data("{\"version\":2,\"phrases\":[]}".utf8).write(to: fileURL)
         let future = try Data(contentsOf: fileURL)

@@ -5,6 +5,7 @@
 pub mod base;
 pub mod candidates;
 pub mod commit;
+pub mod commit_format;
 pub mod commit_preview;
 pub mod composition;
 pub mod config;

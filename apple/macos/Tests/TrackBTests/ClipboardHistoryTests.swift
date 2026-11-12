@@ -19,9 +19,28 @@ private final class HistoryReader: ClipboardReader {
 
 @MainActor
 final class ClipboardHistoryTests: XCTestCase {
+    func test_os_secure_input_is_checked_on_every_poll() {
+        let reader = HistoryReader()
+        var secureEventInput = false
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { secureEventInput })
+        service.privacyChanged(secure: false)
+        service.setEnabled(true)
+        secureEventInput = true
+        reader.copy("secret")
+        service.poll()
+        XCTAssertEqual(reader.plainTextReadCount, 0)
+        secureEventInput = false
+        service.poll()
+        XCTAssertTrue(service.items.isEmpty)
+        reader.copy("normal")
+        service.poll()
+        XCTAssertEqual(service.items.map(\.text), ["normal"])
+        service.setEnabled(false)
+    }
+
     func test_default_off_never_reads() {
         let reader = HistoryReader()
-        let service = ClipboardHistoryService(reader: reader)
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { false })
         service.privacyChanged(secure: false)
         reader.copy("new")
         service.poll()
@@ -32,7 +51,7 @@ final class ClipboardHistoryTests: XCTestCase {
 
     func test_enable_does_not_import_current_clipboard() {
         let reader = HistoryReader()
-        let service = ClipboardHistoryService(reader: reader)
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { false })
         service.privacyChanged(secure: false)
         service.setEnabled(true)
         service.setEnabled(true)
@@ -71,7 +90,7 @@ final class ClipboardHistoryTests: XCTestCase {
 
     func test_secure_resume_skips_backfill() {
         let reader = HistoryReader()
-        let service = ClipboardHistoryService(reader: reader)
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { false })
         service.setEnabled(true)
         reader.copy("unknown")
         service.poll()
@@ -101,7 +120,7 @@ final class ClipboardHistoryTests: XCTestCase {
 
     func test_disable_clears_and_stops_reads() {
         let reader = HistoryReader()
-        let service = ClipboardHistoryService(reader: reader)
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { false })
         service.privacyChanged(secure: false)
         service.setEnabled(true)
         service.captureCurrentClipboard()
@@ -120,7 +139,7 @@ final class ClipboardHistoryTests: XCTestCase {
 
     func test_explicit_capture_and_notices_obey_same_gates() {
         let reader = HistoryReader()
-        let service = ClipboardHistoryService(reader: reader)
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { false })
         service.privacyChanged(secure: false)
         service.setEnabled(true)
         reader.result = .sensitive
@@ -146,7 +165,7 @@ final class ClipboardHistoryTests: XCTestCase {
 
     func test_polling_timer_does_not_retain_service() {
         let reader = HistoryReader()
-        var service: ClipboardHistoryService? = ClipboardHistoryService(reader: reader)
+        var service: ClipboardHistoryService? = ClipboardHistoryService(reader: reader, secureEventInput: { false })
         weak var released = service
         service?.privacyChanged(secure: false)
         service?.setEnabled(true)

@@ -43,6 +43,16 @@ public struct UtilityFrameSnapshot: Codable, Equatable, Sendable {
         public let origin: String
         public let format: String
 
+        public init(id: UInt64, targetToken: UInt64, text: String, origin: String, format: String) {
+            self.id = id
+            self.targetToken = targetToken
+            self.text = text
+            self.origin = origin
+            self.format = format
+        }
+
+        public var registersProducedSentence: Bool { origin == "l1" || origin == "l2" }
+
         enum CodingKeys: String, CodingKey {
             case id, text, origin, format
             case targetToken = "target_token"

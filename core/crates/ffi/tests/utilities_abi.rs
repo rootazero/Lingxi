@@ -160,21 +160,46 @@ fn utilities_input_uses_normal_selection_and_validates_action_intent() {
     let (_dir, dict) = fixture();
     let host = create_host(&dict);
     for byte in b"ni" {
-        assert_eq!(command(host, json!({"version":1,"command":"input","payload":{"event":"char","value":byte}})).0, LxStatus::Ok);
+        assert_eq!(
+            command(
+                host,
+                json!({"version":1,"command":"input","payload":{"event":"char","value":byte}})
+            )
+            .0,
+            LxStatus::Ok
+        );
     }
     for payload in [
         json!({"event":"char","value":1}),
         json!({"event":"space","selection_intent":true}),
         json!({"event":"char","value":97,"selection_intent":"explicit"}),
     ] {
-        assert_eq!(command(host, json!({"version":1,"command":"input","payload":payload})).0, LxStatus::InvalidArgument);
+        assert_eq!(
+            command(
+                host,
+                json!({"version":1,"command":"input","payload":payload})
+            )
+            .0,
+            LxStatus::InvalidArgument
+        );
     }
-    assert_eq!(command(host, json!({"version":1,"command":"input","payload":{"event":"select","index":u32::MAX}})).0, LxStatus::InvalidArgument);
-    let (status, frame) = command(host, json!({"version":1,"command":"input","payload":{"event":"select","index":0,"selection_intent":"explicit"}}));
+    assert_eq!(
+        command(
+            host,
+            json!({"version":1,"command":"input","payload":{"event":"select","index":u32::MAX}})
+        )
+        .0,
+        LxStatus::InvalidArgument
+    );
+    let (status, frame) = command(
+        host,
+        json!({"version":1,"command":"input","payload":{"event":"select","index":0,"selection_intent":"explicit"}}),
+    );
     assert_eq!(status, LxStatus::Ok);
     let frame = unsafe { &*(*frame).frame };
     assert_eq!(frame.candidate_count, 0);
-    let commit = unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+    let commit =
+        unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
     assert_eq!(commit, "你".as_bytes());
     unsafe { lx_host_destroy(host) };
 }

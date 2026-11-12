@@ -278,7 +278,11 @@ impl Parser {
 // Divide the product without materializing a potentially 56-digit intermediate.
 // Each binary step maintains quotient and remainder; only the final scaled value
 // needs to fit i128. This also gives an exact remainder for half-away rounding.
-fn multiply_divide(left: i128, right: i128, divisor: i128) -> Result<(i128, bool), CalculatorError> {
+fn multiply_divide(
+    left: i128,
+    right: i128,
+    divisor: i128,
+) -> Result<(i128, bool), CalculatorError> {
     if divisor == 0 {
         return Err(CalculatorError::DivisionByZero);
     }
@@ -299,7 +303,9 @@ fn multiply_divide(left: i128, right: i128, divisor: i128) -> Result<(i128, bool
             remainder *= 2;
         }
         if (right >> bit) & 1 != 0 {
-            quotient = quotient.checked_add(whole).ok_or(CalculatorError::Overflow)?;
+            quotient = quotient
+                .checked_add(whole)
+                .ok_or(CalculatorError::Overflow)?;
             if remainder >= divisor - part {
                 remainder -= divisor - part;
                 quotient = quotient.checked_add(1).ok_or(CalculatorError::Overflow)?;

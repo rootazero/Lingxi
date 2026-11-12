@@ -1,0 +1,67 @@
+import Foundation
+import RustHostBridge
+@testable import InputController
+import XCTest
+
+@MainActor
+final class CommitPipelineTests: XCTestCase {
+    private func plan(_ text: String, origin: String = "translation", target: UInt64 = 7) -> UtilityFrameSnapshot.CommitPlan {
+        .init(id: 1, targetToken: target, text: text, origin: origin, format: "eligible")
+    }
+
+    func testFormattedReceiptUsesActualUTF16AndSingleInsertion() throws {
+        let client = cloudClient()
+        let context = CommitContext(client: client, targetToken: 7, adjacent: .unknown(targetToken: 7, selection: client.selectedRange()), secure: false)
+        let outcome = CommitPipeline().insert(plan("你好 Linux"), context: context)
+        guard case .inserted(let receipt) = outcome else { return XCTFail("expected insertion") }
+        XCTAssertEqual(client.insertions, ["你好 Linux"])
+        XCTAssertEqual(receipt?.text, "你好 Linux")
+        XCTAssertEqual(receipt?.range.length, 8)
+    }
+
+    func testUnavailableReadbackDoesNotRetryInsertionOrInventProof() {
+        let client = cloudClient()
+        client.reportsSelection = false
+        let context = CommitContext(client: client, targetToken: 7, adjacent: .unknown(targetToken: 7, selection: client.selectedRange()), secure: false)
+        guard case .inserted(let receipt) = CommitPipeline().insert(plan("文字"), context: context) else { return XCTFail("expected insertion attempt") }
+        XCTAssertNil(receipt)
+        XCTAssertEqual(client.insertions, ["文字"])
+    }
+
+    func testTargetAndPrivacyRejectBeforeInsertion() {
+        let client = cloudClient()
+        let adjacent = AdjacentTextSnapshot.unknown(targetToken: 7, selection: client.selectedRange())
+        XCTAssertEqual(CommitPipeline().insert(plan("文字", target: 8), context: .init(client: client, targetToken: 7, adjacent: adjacent, secure: false)), .rejected)
+        XCTAssertEqual(CommitPipeline().insert(plan("文字"), context: .init(client: client, targetToken: 7, adjacent: adjacent, secure: true)), .rejected)
+        XCTAssertTrue(client.insertions.isEmpty)
+    }
+
+    func testCrossCommitSnapshotRequiresExactCaretTargetAndReadback() throws {
+        let client = cloudClient()
+        client.insertText("前文你好", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let receipt = try XCTUnwrap(OwnCommitReceipt.capture(text: "前文你好", client: client, secure: false))
+        let tracker = AdjacentTextTracker()
+        tracker.record(receipt, targetToken: 7)
+        XCTAssertEqual(tracker.snapshot(client: client, targetToken: 7, secure: false).left, "好")
+        XCTAssertNil(tracker.snapshot(client: client, targetToken: 8, secure: false).left)
+        client.deleteDocumentRange(NSRange(location: 3, length: 1))
+        XCTAssertNil(tracker.snapshot(client: client, targetToken: 7, secure: false).left)
+        tracker.invalidate()
+        XCTAssertNil(tracker.snapshot(client: client, targetToken: 7, secure: false).left)
+    }
+
+    func testExternalSourcesNeverRegisterProducedSentence() {
+        for origin in ["translation", "clipboard", "phrase", "emoji", "symbol", "date_time", "calculator", "number", "raw", "english_direct"] {
+            XCTAssertFalse(plan("内容", origin: origin).registersProducedSentence)
+        }
+        XCTAssertTrue(plan("内容", origin: "l1").registersProducedSentence)
+        XCTAssertTrue(plan("内容", origin: "l2").registersProducedSentence)
+    }
+
+    func testReceiptCannotMatchEarlierIdenticalTextAtDifferentCaret() {
+        let document = "你好.." as NSString
+        XCTAssertNil(OwnCommitReceipt.verify(text: "你好", postInsertSelection: NSRange(location: 4, length: 0)) { range in
+            NSMaxRange(range) <= document.length ? document.substring(with: range) : nil
+        })
+    }
+}

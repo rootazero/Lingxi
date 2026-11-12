@@ -438,6 +438,8 @@ public final class InputController: IMKInputController {
             // 禁止 AI 与学习，L1 输入不受影响；下次成功的边界会重新置真。
             configMirrorLoaded = false
         }
+        let historyEnabled = config.clipboardHistoryEnabled
+        MainActor.assumeIsolated { InputUtilityServices.clipboardHistory.setEnabled(historyEnabled) }
     }
 
     /// 设置边界（偏好窗口保存成功 / 外部写入 `config.json` 后）刷新内存镜像。
@@ -1620,6 +1622,12 @@ public final class InputController: IMKInputController {
         dictionaryUnavailableNotified = false
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
+        let historyEnabled = config.clipboardHistoryEnabled
+        let secureInput = SecureInputState.isSecure()
+        MainActor.assumeIsolated {
+            InputUtilityServices.clipboardHistory.setEnabled(historyEnabled)
+            InputUtilityServices.clipboardHistory.privacyChanged(secure: secureInput)
+        }
         // Inject learning day before first engine process
         updateLearningDayIfNeeded()
         // 先同步持久化方案/简拼：必须在 `resetEngineOnHostQueue` 之前，让新引擎以新设置建状态。
@@ -1734,6 +1742,7 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        MainActor.assumeIsolated { InputUtilityServices.clipboardHistory.privacyChanged(secure: nil) }
         let pipeline = voicePipeline
         MainActor.assumeIsolated { pipeline?.deactivate() }
         resetModifierTap()

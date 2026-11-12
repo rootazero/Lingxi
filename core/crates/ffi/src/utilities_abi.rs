@@ -76,7 +76,10 @@ fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
             {
                 return Err(());
             }
-            Ok(UtilityEvent::Input { event, selection_intent })
+            Ok(UtilityEvent::Input {
+                event,
+                selection_intent,
+            })
         }
         "open" => {
             let kind = string_field(object, "kind")?;
@@ -152,10 +155,14 @@ fn key_event(object: Option<&Map<String, Value>>) -> Result<engine::KeyEvent, ()
         "escape" => Ok(engine::KeyEvent::Escape),
         "char" => {
             let value = u8_field(object, "value")?;
-            if !(0x20..=0x7e).contains(&value) { return Err(()); }
+            if !(0x20..=0x7e).contains(&value) {
+                return Err(());
+            }
             Ok(engine::KeyEvent::Char(value))
         }
-        "select" => Ok(engine::KeyEvent::Select(u64_field(object, "index")?.try_into().map_err(|_| ())?)),
+        "select" => Ok(engine::KeyEvent::Select(
+            u64_field(object, "index")?.try_into().map_err(|_| ())?,
+        )),
         _ => Err(()),
     }
 }

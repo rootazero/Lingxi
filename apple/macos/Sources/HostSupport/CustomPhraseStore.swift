@@ -55,13 +55,9 @@ public struct CustomPhraseStore: Sendable {
 
     public func save(_ phrases: [CustomPhrase]) throws {
         try Self.validate(phrases)
-        // A future-version file must remain untouched until an explicit migration exists.
+        // Preserve corrupt and future-version documents until an explicit recovery exists.
         if FileManager.default.fileExists(atPath: url.path) {
-            let existing = try Data(contentsOf: url)
-            if let version = try? JSONDecoder().decode(DocumentVersion.self, from: existing).version,
-               version != Self.currentVersion {
-                throw CustomPhraseStoreError.unsupportedVersion(version)
-            }
+            _ = try load()
         }
         let data = try JSONEncoder.prettyStable.encode(Document(version: Self.currentVersion, phrases: phrases))
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -81,7 +77,6 @@ public struct CustomPhraseStore: Sendable {
         let version: Int
         let phrases: [CustomPhrase]
     }
-    private struct DocumentVersion: Decodable { let version: Int }
 }
 
 private extension JSONEncoder {

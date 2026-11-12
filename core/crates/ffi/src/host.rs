@@ -2895,8 +2895,10 @@ unsafe fn utilities_process_impl(
     command_len: u32,
     out_frame: *mut *const crate::utilities_abi::LxUtilitiesFrameV1,
 ) -> Result<(), LxStatus> {
-    if host.is_null() || out_frame.is_null()
-        || command_len == 0 || command_len as usize > crate::utilities_abi::MAX_COMMAND_BYTES
+    if host.is_null()
+        || out_frame.is_null()
+        || command_len == 0
+        || command_len as usize > crate::utilities_abi::MAX_COMMAND_BYTES
     {
         return Err(LxStatus::InvalidArgument);
     }
@@ -2913,26 +2915,31 @@ unsafe fn utilities_process_impl(
         secure: decoded.secure,
     };
     let normal_input = match &decoded.event {
-        engine::utilities::UtilityEvent::Input { event, selection_intent }
-            if decoded.secure || !inner.utilities.is_toolbar_shortcut(&inner.engine, *event) => {
-                let now_ms = decoded.now_ms;
-                let event = match *event {
-                    KeyEvent::Char(ch) => DecodedEvent::Char { ch, now_ms },
-                    KeyEvent::Backspace => DecodedEvent::Backspace { now_ms },
-                    KeyEvent::Space => DecodedEvent::Space { now_ms },
-                    KeyEvent::Enter => DecodedEvent::Enter { now_ms },
-                    KeyEvent::Select(index) => DecodedEvent::Select { index, now_ms },
-                    KeyEvent::Escape => DecodedEvent::Escape { now_ms },
-                };
-                Some((event, *selection_intent))
-            }
+        engine::utilities::UtilityEvent::Input {
+            event,
+            selection_intent,
+        } if decoded.secure || !inner.utilities.is_toolbar_shortcut(&inner.engine, *event) => {
+            let now_ms = decoded.now_ms;
+            let event = match *event {
+                KeyEvent::Char(ch) => DecodedEvent::Char { ch, now_ms },
+                KeyEvent::Backspace => DecodedEvent::Backspace { now_ms },
+                KeyEvent::Space => DecodedEvent::Space { now_ms },
+                KeyEvent::Enter => DecodedEvent::Enter { now_ms },
+                KeyEvent::Select(index) => DecodedEvent::Select { index, now_ms },
+                KeyEvent::Escape => DecodedEvent::Escape { now_ms },
+            };
+            Some((event, *selection_intent))
+        }
         _ => None,
     };
     let (utility, commit, frame_ptr) = if let Some((event, intent)) = normal_input {
         let frame = process_decoded(inner, event, intent)?;
         (inner.utilities.input_processed(context), None, frame)
     } else {
-        let is_input = matches!(&decoded.event, engine::utilities::UtilityEvent::Input { .. });
+        let is_input = matches!(
+            &decoded.event,
+            engine::utilities::UtilityEvent::Input { .. }
+        );
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
         if is_input {
@@ -2942,9 +2949,13 @@ unsafe fn utilities_process_impl(
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
         }
-        let update = inner.utilities.process(&mut inner.engine, decoded.event, context);
+        let update = inner
+            .utilities
+            .process(&mut inner.engine, decoded.event, context);
         let frame = if is_input {
-            inner.finish_key_transaction(update.frame, &keys_before, segments_before, false)?.0
+            inner
+                .finish_key_transaction(update.frame, &keys_before, segments_before, false)?
+                .0
         } else {
             inner.store.current()
         };

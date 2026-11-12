@@ -1,4 +1,5 @@
 import AppKit
+import HostSupport
 
 enum ClipboardReadResult: Equatable, Sendable {
     case text(String), empty, unsupported, sensitive
@@ -41,6 +42,7 @@ final class PasteboardClipboardReader: ClipboardReader {
 @MainActor
 final class ClipboardHistoryService {
     private let reader: any ClipboardReader
+    private let secureEventInput: @MainActor () -> Bool
     private var store = ClipboardHistoryStore()
     private var enabled = false
     private var secure: Bool?
@@ -50,8 +52,10 @@ final class ClipboardHistoryService {
     var items: [ClipboardHistoryItem] { store.items }
     private(set) var notice: String?
 
-    init(reader: any ClipboardReader = PasteboardClipboardReader()) {
+    init(reader: any ClipboardReader = PasteboardClipboardReader(),
+         secureEventInput: @escaping @MainActor () -> Bool = { SecureInputState.isSecure() }) {
         self.reader = reader
+        self.secureEventInput = secureEventInput
     }
 
     isolated deinit {
@@ -79,13 +83,14 @@ final class ClipboardHistoryService {
         guard enabled else { return }
         let current = reader.changeCount
         defer { baseline = current }
-        guard secure == false, current != baseline else { return }
+        guard secure == false, !secureEventInput(), current != baseline else { return }
         capture()
     }
 
     func captureCurrentClipboard() {
         guard enabled, secure == false else { return }
         baseline = reader.changeCount
+        guard !secureEventInput() else { return }
         capture()
     }
 

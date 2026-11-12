@@ -186,6 +186,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
     private let englishCandidatesCheckbox = NSButton(checkboxWithTitle: "英文候选", target: nil, action: nil)
     private let emojiCandidatesCheckbox = NSButton(checkboxWithTitle: "Emoji 候选", target: nil, action: nil)
+    private let utilityToggleDefinitions: [(String, String, WritableKeyPath<LingxiConfiguration, Bool>)] = [
+        ("spacingHanLatin", "汉字与拉丁字母之间自动加空格", \.spacingHanLatin),
+        ("spacingHanDigit", "汉字与数字之间自动加空格", \.spacingHanDigit),
+        ("clipboardHistoryEnabled", "记录之后复制的纯文本（最多 20 条，仅内存）", \.clipboardHistoryEnabled),
+        ("dateTimeCandidatesEnabled", "日期与时间候选", \.dateTimeCandidatesEnabled),
+        ("vShortcutsEnabled", "全拼 v 计算与工具快捷入口", \.vShortcutsEnabled)
+    ]
+    private var utilityToggleControls: [String: NSButton] = [:]
     /// v2 智能结构标点：URL / email / IP / 日期 / 数字 / 路径保持半角直通。
     private let smartPunctuationCheckbox = NSButton(
         checkboxWithTitle: "智能结构标点（URL / 邮箱 / 数字保持半角直通）", target: nil, action: nil)
@@ -1558,7 +1566,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             inputSettingsStatusLabel
         ])
 
-        let stack = NSStackView(views: [schemeSection, candidateSection, punctuationSection, applySection])
+        let utilityRows: [NSView] = utilityToggleDefinitions.map { identifier, title, _ in
+            let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(utilityToggleChanged(_:)))
+            button.identifier = NSUserInterfaceItemIdentifier(identifier)
+            button.setAccessibilityIdentifier("Preferences.\(identifier)")
+            utilityToggleControls[identifier] = button
+            return button
+        }
+        let utilitySection = PreferencesRowFactory.section(title: "输入工具与空格", rows: utilityRows + [
+            PreferencesRowFactory.hint("剪贴板历史默认关闭；关闭会立即清空记录。自动空格的两个选项独立生效。")
+        ])
+        let stack = NSStackView(views: [schemeSection, candidateSection, utilitySection, punctuationSection, applySection])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = PreferencesLayout.sectionSpacing
@@ -1574,7 +1592,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 从 `config.json` 回填输入方案 / 简拼 / 切换键 / 标点控件。
     /// 全部值来自同一份 `PreferencesFieldSnapshot`，未知历史值在快照层回落，但不改写配置。
     private func refreshInputSettingsControls() {
-        let fieldValues = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
+        let stored = (try? configStore.load()) ?? .default
+        let fieldValues = PreferencesFieldSnapshot(configuration: stored)
+        for (identifier, _, keyPath) in utilityToggleDefinitions {
+            utilityToggleControls[identifier]?.state = stored[keyPath: keyPath] ? .on : .off
+        }
         let items = Self.schemePopupItems()
         // 全部项都可选；未知历史值回落到全拼显示。
         let index = items.firstIndex { $0.isSelectable && $0.id == fieldValues.inputScheme.id } ?? 0
@@ -1640,6 +1662,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } catch {
             refreshInputSettingsControls()
             showInputSettingsStatus("保存失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    @objc private func utilityToggleChanged(_ sender: NSButton) {
+        guard let keyPath = utilityToggleDefinitions.first(where: { $0.0 == sender.identifier?.rawValue })?.2 else { return }
+        do {
+            _ = try updateConfiguration { $0[keyPath: keyPath] = sender.state == .on }
+        } catch {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("保存失败：\(error.localizedDescription)。设置未改变。", isError: true)
         }
     }
 

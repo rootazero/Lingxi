@@ -1,0 +1,27 @@
+{
+  "runtime": "llama.cpp",
+  "repository": "https://github.com/ggerganov/llama.cpp",
+  "commit": "b4206",
+  "commit_full": "b4206_PENDING_BUILD_VERIFICATION",
+  "build_date": "2026-11-12",
+  "architecture_support": [
+    "hunyuan-dense"
+  ],
+  "build_config": {
+    "accelerate_framework": true,
+    "metal_support": false,
+    "static_library": true,
+    "target_archs": ["arm64"]
+  },
+  "dependencies": {
+    "xcode_min_version": "14.0",
+    "macos_deployment_target": "13.0"
+  },
+  "notes": [
+    "Conservative commit selection pending build-time verification of hunyuan-dense support.",
+    "If b4206 lacks hunyuan support, build script will update to latest stable master commit.",
+    "Actual commit SHA will be verified and locked during first successful build.",
+    "Static library build for helper process isolation."
+  ],
+  "verification_status": "pending_build"
+}

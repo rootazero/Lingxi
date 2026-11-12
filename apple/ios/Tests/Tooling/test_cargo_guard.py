@@ -1,12 +1,14 @@
 """Preserves Task1 gate tests; fixture tools/locks exist ONLY in isolated copies."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "Scripts"
+SCRIPTS = Path(__file__).resolve().parents[3] / "Scripts"
 HIGH = ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\n'
         'Pages free: 1.\nPages inactive: 262142.\nPages speculative: 1.')
 LOW = HIGH.replace('262142.', '1.')
@@ -44,6 +46,24 @@ class CargoGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 37, result.stderr)
         self.assertFalse(self.events.exists())
 
+    def test_legacy_entries_forward_to_shared_gate(self) -> None:
+        shared = self.root / 'apple/Scripts'
+        legacy = self.root / 'apple/ios/Scripts'
+        shared.mkdir(parents=True)
+        legacy.mkdir(parents=True)
+        for name in ['cargo-guarded.sh', 'cargo-memory-guard.sh']:
+            (shared / name).write_text((self.root / name).read_text())
+            (legacy / name).write_text((SCRIPTS.parent / 'ios/Scripts' / name).read_text())
+        for name in ['cargo-guarded.sh', 'cargo-memory-guard.sh']:
+            for fixture, expected in [(HIGH, 37), (LOW, 1)]:
+                with self.subTest(entry=name, memory=fixture):
+                    env = {**os.environ, 'PATH': f"{self.tools}:{os.environ['PATH']}",
+                           'LINGXI_VM_FIXTURE': fixture, 'TEST_EVENTS': str(self.events)}
+                    result = subprocess.run(['bash', str(legacy / name), '/bin/sh', '-c', 'exit 37'],
+                                            env=env, text=True, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+        self.assertFalse(self.events.exists())
+
     def test_malformed_memory_fails_closed(self) -> None:
         for fixture in ['bad vm_stat output', HIGH.replace('Pages inactive:', 'Pages active:')]:
             result = self.run_gate(fixture, '/bin/sh', '-c', 'exit 37')
@@ -51,18 +71,21 @@ class CargoGateTests(unittest.TestCase):
             self.assertIn('memory', result.stderr.lower())
         self.assertFalse(self.events.exists())
 
-    def test_low_memory_only_tries_noninteractive_purge_then_refuses(self) -> None:
-        result = self.run_gate(LOW, '/bin/sh', '-c', 'exit 37')
+    def test_low_memory_never_purges_or_runs_command(self) -> None:
+        result = self.run_gate(LOW, '/bin/sh', '-c', 'echo COMMAND_RAN; exit 37')
         self.assertNotIn(result.returncode, [0, 37])
         self.assertIn('4 GiB', result.stderr)
-        self.assertEqual(self.events.read_text().splitlines(), ['purge', 'sudo -n purge'])
+        self.assertNotIn('COMMAND_RAN', result.stdout)
+        self.assertFalse(self.events.exists())
 
-    def test_recheck_after_purge_can_admit_command(self) -> None:
+    def test_low_memory_does_not_reclaim_before_admission(self) -> None:
         (self.tools / 'vm_stat').write_text('#!/bin/sh\nif [ -f "$TEST_EVENTS" ]; then\n'
                                            'printf "%s\\n" "' + HIGH + '"\nelse\n'
                                            'printf "%s\\n" "$LINGXI_VM_FIXTURE"\nfi\n')
-        result = self.run_gate(LOW, '/bin/sh', '-c', 'exit 37')
-        self.assertEqual(result.returncode, 37, result.stderr)
+        result = self.run_gate(LOW, '/bin/sh', '-c', 'echo COMMAND_RAN; exit 37')
+        self.assertNotIn(result.returncode, [0, 37])
+        self.assertNotIn('COMMAND_RAN', result.stdout)
+        self.assertFalse(self.events.exists())
 
     def test_both_locks_held_in_command_and_memory_check(self) -> None:
         paths = [str(self.root / ("lingxi-cargo" + suffix)) for suffix in ['.lock', '-build.lock']]
@@ -82,8 +105,33 @@ class CargoGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 37, result.stderr)
 
     def test_lock_order_matches_existing_macos_tooling(self) -> None:
-        text = (SCRIPTS / 'cargo-guarded.sh').read_text()
-        self.assertLess(text.index("'/tmp/lingxi-cargo.lock'"), text.index("'/tmp/lingxi-cargo-build.lock'"))
+        # Holding the second lock must not stop the wrapper taking the first.
+        with open(self.root / 'lingxi-cargo-build.lock', 'a') as second:
+            fcntl.flock(second, fcntl.LOCK_EX)
+            env = {**os.environ, 'PATH': f"{self.tools}:{os.environ['PATH']}",
+                   'LINGXI_VM_FIXTURE': HIGH, 'TEST_EVENTS': str(self.events)}
+            process = subprocess.Popen(['bash', str(self.root / 'cargo-guarded.sh'),
+                                        '/bin/sh', '-c', 'exit 37'], env=env,
+                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                deadline = time.monotonic() + 5
+                with open(self.root / 'lingxi-cargo.lock', 'a') as first:
+                    while True:
+                        try:
+                            fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            break
+                        fcntl.flock(first, fcntl.LOCK_UN)
+                        self.assertIsNone(process.poll(), 'wrapper exited before taking first lock')
+                        self.assertLess(time.monotonic(), deadline, 'wrapper did not take first lock')
+                        time.sleep(0.01)
+                fcntl.flock(second, fcntl.LOCK_UN)
+                _, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 37, stderr)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
 
 
 if __name__ == '__main__':

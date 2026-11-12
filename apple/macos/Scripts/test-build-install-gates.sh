@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 隔离的 shell 集成测试：真实 git / Mach-O / ar / codesign，只替换昂贵的 Cargo/Swift 编译。
-# wrapper、双锁和 guard 仍走 /tmp 固定入口；vm_stat 仅在测试子进程 PATH 中替换。
+# wrapper/guard 从共享 Apple 入口复制到隔离仓库；vm_stat 仅在测试子进程 PATH 中替换。
 set -euo pipefail
 export LINGXI_TEST_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec python3 - "$@" <<'PY'
@@ -36,6 +36,7 @@ class ReleaseGates(unittest.TestCase):
         shutil.copy2(SCRIPTS / 'verify-voice-metadata.py', self.scripts / 'verify-voice-metadata.py')
         shutil.copy2(SCRIPTS / 'prepare-local-context-model.py', self.scripts / 'prepare-local-context-model.py')
         shutil.copytree(SCRIPTS.parent / 'Resources', self.repo / 'apple/macos/Resources')
+        shutil.copytree(SCRIPTS.parents[1] / 'Scripts', self.repo / 'apple/Scripts')
         self.script = self.scripts / 'build-input-method.sh'
         self.verifier = self.scripts / 'verify-navigation-bundle.sh'
         app = self.repo / 'apple/macos/Sources/MacInputMethodApp'
@@ -87,16 +88,6 @@ class ReleaseGates(unittest.TestCase):
             self.git(*args)
         self.tools = self.root / 'tools'
         self.tools.mkdir()
-        for name, body in {
-            'lingxi-cargo-dual-wrap.sh': '#!/bin/bash\nexec "$@"\n',
-            'lingxi-cargo-guard.sh': '#!/bin/bash\nexit 0\n',
-        }.items():
-            fixed_tool = Path('/tmp') / name
-            if fixed_tool.exists():
-                continue
-            fixed_tool.write_text(body)
-            fixed_tool.chmod(0o755)
-            self.addCleanup(fixed_tool.unlink, missing_ok=True)
         self.env = os.environ.copy()
         self.env.update(PATH=str(self.tools) + ':' + os.environ['PATH'], LINGXI_INSTALL_ROOT=str(self.install),
                         TEST_REPO=str(self.repo), TEST_EXE=str(self.exe), TEST_ARCHIVE=str(self.template),
@@ -179,6 +170,8 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertEqual(gate['rustProfile'], 'release')
         self.assertEqual(gate['cargoCommand'], 'cargo build -p ffi --release --locked --offline --target-dir core/target')
         self.assertEqual(gate['archiveSha256'], hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        for field, name in [('wrapperSha256', 'cargo-guarded.sh'), ('guardSha256', 'cargo-memory-guard.sh')]:
+            self.assertEqual(gate[field], hashlib.sha256((self.repo / 'apple/Scripts' / name).read_bytes()).hexdigest())
         self.assertEqual(gate['commit'], self.git('rev-parse', 'HEAD').strip())
         self.assertTrue(gate['rustToolchain'])
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。

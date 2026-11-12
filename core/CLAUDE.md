@@ -72,7 +72,7 @@ format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（O
 - **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`../docs/eval/2026-09-20-pruning.md`）。
 
 ## 常用命令
-每条本地 Cargo 命令（包括 fmt）均经共同排他锁 `/tmp/lingxi-cargo.lock` 和 guard `/tmp/lingxi-cargo-guard.sh` 串行执行。macOS 在锁内逐条以 `(free + inactive + speculative) × page_size` 估算内存，≥ 4 GiB 才运行；这不是 Linux MemAvailable 或立即可回收保证。不足时只清系统页缓存（`purge`，必要时非交互 `sudo -n purge`）再复查，失败则记录并停止；不删除项目 / 词库 / 构建文件，不关闭应用，不收密码。
+每条本地 Cargo 命令（包括 fmt）均经 `apple/Scripts/cargo-guarded.sh` 串行执行，按顺序取得共同排他锁 `/tmp/lingxi-cargo.lock` 与 `/tmp/lingxi-cargo-build.lock`，再运行相邻 `cargo-memory-guard.sh`。macOS 在锁内逐条以 `(free + inactive + speculative) × page_size` 估算内存，≥ 4 GiB 才运行；这不是 Linux MemAvailable 或立即可回收保证。内存不足或无法读取时记录并停止／等待，禁止 `purge`、`sudo`、删除项目 / 词库 / 构建文件或关闭应用；不收密码。
 
 ```bash
 # Cargo workspace manifest 位于单仓库根；以下带 core-relative 数据路径的命令从 core 执行

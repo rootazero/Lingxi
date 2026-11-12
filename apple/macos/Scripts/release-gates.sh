@@ -3,8 +3,9 @@
 # receipt 是本机流水线记录，不是防御同一用户改写 .git 的密码学信任根。
 RELEASE_GATE_VERSION="lingxi.release-gate/1"
 RELEASE_CARGO_COMMAND="cargo build -p ffi --release --locked --offline --target-dir core/target"
-RELEASE_WRAPPER="/tmp/lingxi-cargo-dual-wrap.sh"
-RELEASE_GUARD="/tmp/lingxi-cargo-guard.sh"
+RELEASE_APPLE_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../Scripts" && pwd)"
+RELEASE_WRAPPER="${RELEASE_APPLE_SCRIPTS}/cargo-guarded.sh"
+RELEASE_GUARD="${RELEASE_APPLE_SCRIPTS}/cargo-memory-guard.sh"
 
 release_sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 release_dirty_status() { git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none; }

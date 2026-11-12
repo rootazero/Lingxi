@@ -67,7 +67,7 @@ usage() {
   -h, --help     显示本帮助
 
 始终以 release 归档 core/target/release/libffi.a 链接（Package.swift 内固定路径）；
-正常构建必须经 /tmp/lingxi-cargo-dual-wrap.sh（双锁与 4 GiB guard），无旁路。
+正常构建必须经 apple/Scripts/cargo-guarded.sh（双锁与 4 GiB guard），无旁路。
 --install 不接受 --no-sign；--allow-dirty 只允许非安装调试。
 USAGE
 }
@@ -263,7 +263,7 @@ command -v python3 >/dev/null 2>&1 || fail "缺少必需工具: python3（emoji 
 
 # 来源门禁：不能把已有归档的 hash/符号当作当前源码构建证据。
 if [[ "${DO_BUILD}" -eq 1 ]]; then
-  [[ -x "${RELEASE_WRAPPER}" && -x "${RELEASE_GUARD}" ]] || fail "缺少固定 dual-wrap/guard，禁止绕过 Rust 构建门禁"
+  [[ -x "${RELEASE_WRAPPER}" && -x "${RELEASE_GUARD}" ]] || fail "缺少共享 Apple wrapper/guard，禁止绕过 Rust 构建门禁"
   step "${RELEASE_WRAPPER} ${RELEASE_CARGO_COMMAND}（cwd=core）"
   # 删除单个忽略产物，确保 target/config/env 指向别处时不会误用旧归档。
   # Cargo 发现最终输出缺失会重新产出；不清理 target 或任何用户数据。

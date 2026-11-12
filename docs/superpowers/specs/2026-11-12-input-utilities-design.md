@@ -261,7 +261,7 @@ Swift Translation Provider 管理独立的 macOS 辅助进程，加载模型和�
 6. 空格：整段与跨提交两种输入、左右边界、两个开关组合、已有空白、光标跳转／上下文不明、ASCII 结构、Unicode、实际范围账本和不重复学习。
 7. ABI：旧布局／旧 iOS 客户端可用，新字段缺省、越界／无效 UTF-8、版本拒绝；生成头文件一致。
 
-按匹配的现有测试框架和仓库技能编写。所有 Cargo 命令均经 `/tmp/lingxi-cargo-guard.sh` 和 `/tmp/lingxi-cargo.lock`；每次实际调用前确认 macOS 可用内存 ≥4GiB（free+inactive+speculative），不满足则等待／报告，不靠删文件或 purge 腾内存。并行写入只在隔离目录，最多两线，主 agent 并行做实际验证和集成。
+按匹配的现有测试框架和仓库技能编写。所有 Cargo 命令均经 `apple/Scripts/cargo-guarded.sh`，按顺序取得 `/tmp/lingxi-cargo.lock` 和 `/tmp/lingxi-cargo-build.lock` 后运行相邻 memory guard；每次实际调用前确认 macOS 可用内存 ≥4GiB（free+inactive+speculative），不满足则等待／报告，不靠删文件或 purge 腾内存。并行写入只在隔离目录，最多两线，主 agent 并行做实际验证和集成。
 
 实施计划必须列出真实仓库对应的 Rust、Swift、资源生成、macOS build 和 iOS 兼容检查命令；不使用另一个 opencode 仓库的 bun／generate 命令。性能若测，按 P50／P95／P99 分别报告，未经实测不声称满足 v2 P95 基线。
 

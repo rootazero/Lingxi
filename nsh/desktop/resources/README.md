@@ -16,3 +16,7 @@ destination directories. The manifest has `base` and `domain` entries, each cont
 
 Generated dictionaries and the manifest are intentionally ignored. Run the script again
 whenever the official core outputs change; no hashes are hardcoded in the script.
+
+For complete Rust/NSH validation followed by Windows packaging, run
+`nsh/desktop/scripts/build-windows.ps1` instead. It invokes this staging script first and then
+prints the verified package executable path.

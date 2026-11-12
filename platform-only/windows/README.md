@@ -1,24 +1,112 @@
-# Windows NSH spike
+# Windows NSH desktop
 
-2026-11-12 使用 NSH 0.5.0 (`f4d68f7`) mixed 临时应用验证设计前提；探针代码位于系统临时目录，不作为产品实现提交。
+This is the production NSH desktop shell. It uses the shared Lingxi engine through `platform-only/windows`; it is not the earlier temporary spike and does not install a system-wide IME.
 
-## 已验证
+## Prerequisites
 
-- `nsh/keymap` 能取得 `q`、`7`、`shift+enter`、`enter` 原始按键；不依赖 TextInput 过滤后的文本。每个按键/组合必须显式绑定，不能假设存在 catch-all 回调。
-- TSX 与 Rust typed native class/module 可双向传递嵌套 `JsObject`。
-- `core/crates/ffi` 可在 Windows 创建 host，处理 `nihao` 并返回真实候选；未引入平台专用 engine。
-- `nsh package --target windows` 成功。目录包的 `nsh/assets/resources/base.lx` 和 `domain.lx` 可由 exe 相对路径定位，SHA256 与源文件一致，打包进程可创建 FFI host 并得到真实候选。
-- 实际打包路径：
-  `.nsh/out/lingxi-nsh-windows-spike/lingxi-nsh-windows-spike.exe`。
-- base SHA256：`0042bfc8e7b6ece502117bfd6174d74d72f8164a659ac5e49f35b9fd9c1d3e83`。
-- domain SHA256：`ef165fa013bb1560121ffa74e5cee6726574b36bb867a238b27f0cff095445b8`。
+- Windows and PowerShell 5.1 or later.
+- Rust and Cargo on `PATH`.
+- NSH 0.5.0. Install with `irm https://nsh.dev/install.ps1 | iex`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
+- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent. The Windows scripts only stage these files; they never generate or download another dictionary set.
 
-## 约束与未验证项
+## Reproducible validation and package
 
-- 资源定位使用 exe 同级的 `nsh/assets` 布局；开发运行与打包运行必须分别测试，统一转换为绝对路径，不能依赖当前工作目录。
-- Input 的 focus/blur 可用；不要依赖普通 View 的 focus 回调。开发运行只观察到 Window 失焦，目录包运行同时观察到失焦和重新获焦；完整焦点策略仍需集成测试。
-- 本次未运行 headless `nsh test`；开始编写 TSX 测试前必须先验证该能力。
-- 本次验证目录包，不代表安装器、ZIP 解压后运行、带空格或受限权限路径均已验证。
-- 原始按键仍须在完整 Workbench 中逐项验证 Tab、Backspace、Esc、标点及修饰键。
+From the repository root, run:
 
-详细证据保存在本地 SDD `task-1a-report.md` 与 `task-1b-report.md`；它们不是运行时依赖。
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\nsh\desktop\scripts\build-windows.ps1
+```
+
+The script resolves the repository from its own location, so invoking it by absolute path works from any caller working directory. It fails on script errors and every nonzero external exit code, and runs these steps in order:
+
+1. Stage the official dictionaries and their SHA256 manifest.
+2. Run `cargo test --manifest-path platform-only/windows/Cargo.toml`.
+3. Run `nsh check` from `nsh/desktop`.
+4. Run `nsh test` from `nsh/desktop`.
+5. Run `nsh package --target windows` from `nsh/desktop`.
+
+It prints the resulting package directory and executable, and fails if `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is absent. Packaging also follows NSH's normal Windows output behavior; this script does not create or sign an installer.
+
+## Development run
+
+From the repository root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\nsh\desktop\scripts\stage-resources.ps1
+Set-Location nsh\desktop
+nsh run
+```
+
+If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly; packaged executables resolve staged resources beside the exe under `nsh/assets/resources`, with `resources` as the secondary packaged layout.
+
+## Isolated APPDATA testing
+
+Use a disposable PowerShell window so the override cannot leak into later commands. From `nsh/desktop`:
+
+```powershell
+$env:APPDATA = Join-Path $env:TEMP 'lingxi-nsh-isolated-appdata'
+New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
+nsh run
+```
+
+To test the directory package instead, replace `nsh run` with:
+
+```powershell
+& .\.nsh\out\lingxi-desktop\lingxi-desktop.exe
+```
+
+The child app inherits the isolated `APPDATA`; close that PowerShell window to discard the override.
+
+## Configuration
+
+The user configuration is `%APPDATA%\Lingxi\config.json`; learning data is stored beside it in `%APPDATA%\Lingxi\learning`. Prefer the Preferences UI for edits. The on-disk JSON uses the following fields and defaults (all fuzzy flags default to `false`):
+
+```json
+{
+  "version": 1,
+  "inputScheme": "quanpin",
+  "jianpinEnabled": true,
+  "page_size": 8,
+  "learning_paused": false,
+  "showPinyinInCandidates": false,
+  "candidateOrientation": "horizontal",
+  "candidateHorizontalWidth": 398,
+  "fuzzy_z_zh": false,
+  "fuzzy_c_ch": false,
+  "fuzzy_s_sh": false,
+  "fuzzy_n_l": false,
+  "fuzzy_f_h": false,
+  "fuzzy_r_l": false,
+  "fuzzy_an_ang": false,
+  "fuzzy_en_eng": false,
+  "fuzzy_in_ing": false,
+  "fuzzy_ian_iang": false,
+  "fuzzy_uan_uang": false
+}
+```
+
+A missing file uses defaults. Invalid JSON is reported in the UI rather than silently replaced. Page size is clamped to 5–8 and horizontal candidate width to 280–800 when loaded.
+
+## Official resource staging
+
+`nsh/desktop/scripts/stage-resources.ps1` copies only `core/data/out/base.lx` and `domain.lx` into `nsh/desktop/resources/dictionaries/` and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. Generated dictionaries and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun the staging script alone whenever official core outputs change. See `nsh/desktop/resources/README.md` for the staging-only command.
+
+## Last reported evidence
+
+These are previously recorded results, not measurements from a new build run for this document:
+
+- Rust tests: **1 + 9 + 15 + 6 passed** (library, config, host L1, resources); NSH tests: **48/48 passed**. `nsh check` passed in the final Task 8 controller verification.
+- A real native Windows Workbench smoke test typed `nihao`, produced real candidates, paged with `=`/`-`, and committed `你好` with digit `1`.
+- Package/resource evidence is still from the earlier temporary NSH spike, which verified exe-adjacent resources, matching SHA256 values, FFI host creation, and real candidates. The production controller has not yet rerun and launched the production package.
+
+### Acceptance still to perform
+
+- [ ] Native Preferences mouse interaction and settings persistence across an app restart.
+- [ ] Vertical candidate layout in the real native visual runtime, including narrow/wide widths.
+- [ ] Performance measurements reported separately as P50/P95/P99; no performance values are claimed here.
+- [ ] Packaged-runtime behavior with malformed configuration and with missing resources.
+- [ ] Production package launch as a clean user, including its real resource/configuration path behavior.
+
+## Non-goals
+
+No TSF or other system-wide IME integration, AI features, Linux fcitx5, Android, installer signing, or independent design-builder review is included in this foundation.

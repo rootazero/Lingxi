@@ -28,7 +28,9 @@ while let line = readLine() {
     let requestGeneration = generation.uint64Value
     let expected = hymt_cancel()
     worker.async {
-        let identity: [String: Any] = ["request_id": requestID, "generation": requestGeneration]
+        // Request IDs are local to a Rust controller; preserve the whole identity
+        // so a buffered reply cannot be adopted by another controller's request.
+        let identity: [String: Any] = ["request_id": requestID, "generation": requestGeneration, "request": request]
         guard hymt_epoch() == expected else { return }
         send(identity.merging(["type": "phase", "phase": "loading"]) { _, new in new })
         guard hymt_load(path, expected) == 0 else {

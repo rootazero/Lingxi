@@ -82,6 +82,60 @@ final class LocalTranslationTests: XCTestCase {
         await service.shutdown()
     }
 
+    func testActualQueuedReplyCannotMatchAnotherControllersReusedIDs() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let model = environment["LINGXI_TEST_TRANSLATION_MODEL"], let helper = environment["LINGXI_TEST_TRANSLATION_HELPER"] else {
+            throw XCTSkip("Explicit verified model/helper paths are required")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let replies = directory.appendingPathComponent("replies.jsonl")
+        let wrapper = directory.appendingPathComponent("helper")
+        let quotedHelper = "'" + helper.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        // Observe the real helper's output while deliberately parking its consumer.
+        try "#!/bin/sh\n\(quotedHelper) | /usr/bin/tee '\(replies.path)'\n"
+            .write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
+        let service = LocalTranslationService(helperURL: wrapper, modelURL: URL(fileURLWithPath: model))
+        let ready = NativeReadySignal()
+        let release = NativeReadySignal()
+        let firstRequest = request(1, "Hello", .zh)
+        let secondRequest = request(1, "你好", .en)
+        let first = Task {
+            try await service.translate(firstRequest) { phase in
+                if phase.phase == .ready {
+                    await ready.signal()
+                    await release.wait()
+                }
+            }
+        }
+        await ready.wait()
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !(try String(contentsOf: replies, encoding: .utf8)).contains("\"type\":\"result\"") {
+            guard ContinuousClock.now < deadline else {
+                await release.signal()
+                await service.shutdown()
+                XCTFail("Real helper did not produce its first result")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Each Rust controller owns its own ID sequence. Reuse the same ID and
+        // generation for a distinct source/language while the old reply is queued.
+        let second = Task { try await service.translate(secondRequest) { _ in } }
+        do { _ = try await first.value; XCTFail("Replaced request returned a result") }
+        catch is CancellationError {}
+        await release.signal()
+        do {
+            let result = try await second.value
+            XCTAssertTrue(result.text.lowercased().contains("hello"), result.text)
+        } catch {
+            await service.shutdown()
+            throw error
+        }
+        await service.shutdown()
+    }
     private func request(_ id: UInt64, _ source: String, _ language: TranslationLanguage) -> TranslationRequest {
         .init(requestID: id, generation: id, source: source, sourceRevision: id, targetToken: 1,
               targetLanguage: language, providerRevision: 1, providerKind: .local)

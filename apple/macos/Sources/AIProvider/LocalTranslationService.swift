@@ -22,9 +22,10 @@ public actor LocalTranslationService {
         let type: String
         let requestID: UInt64
         let generation: UInt64
+        let request: TranslationRequest
         let phase: String?
         let text: String?
-        enum CodingKeys: String, CodingKey { case type, phase, text; case requestID = "request_id"; case generation }
+        enum CodingKeys: String, CodingKey { case type, request, phase, text; case requestID = "request_id"; case generation }
     }
 
     public init(helperURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LingxiTranslationHelper"),
@@ -65,12 +66,12 @@ public actor LocalTranslationService {
                 }
             }
         } onCancel: {
-            Task { await self.cancel(requestID: request.requestID, generation: request.generation) }
+            Task { await self.cancel(request) }
         }
     }
 
-    public func cancel(requestID: UInt64, generation: UInt64) {
-        guard let current = pending, current.request.requestID == requestID, current.request.generation == generation else { return }
+    private func cancel(_ request: TranslationRequest) {
+        guard let current = pending, current.request == request else { return }
         pending = nil
         try? send(["command": "cancel"])
         current.continuation.resume(throwing: CancellationError())
@@ -126,6 +127,7 @@ public actor LocalTranslationService {
     private func receive(_ line: String) async {
         guard line.utf8.count <= 131072, let data = line.data(using: .utf8),
               let reply = try? JSONDecoder().decode(Reply.self, from: data), let current = pending,
+              current.request == reply.request,
               current.request.requestID == reply.requestID, current.request.generation == reply.generation else { return }
         if reply.type == "phase", let raw = reply.phase, let phase = TranslationProviderPhase.Phase(rawValue: raw) {
             await current.phase(.init(requestID: reply.requestID, generation: reply.generation, phase: phase))

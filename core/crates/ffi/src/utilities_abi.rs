@@ -76,7 +76,10 @@ fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
             {
                 return Err(());
             }
-            Ok(UtilityEvent::Input { event, selection_intent })
+            Ok(UtilityEvent::Input {
+                event,
+                selection_intent,
+            })
         }
         "open" => {
             let kind = string_field(object, "kind")?;
@@ -98,6 +101,33 @@ fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
             second: u8_field(object, "second")?,
             timezone: string_field(object, "timezone")?,
         })),
+        "format_commit" => {
+            let text = string_field(object, "text")?;
+            if text.len() > 16 * 1024 || text.chars().count() > 16 * 1024 {
+                return Err(());
+            }
+            let policy = match string_field(object, "policy")?.as_str() {
+                "eligible" => engine::utilities::FormatPolicy::Eligible,
+                "raw" => engine::utilities::FormatPolicy::PreserveRaw,
+                "preserve" => engine::utilities::FormatPolicy::PreserveAsciiStructure,
+                _ => return Err(()),
+            };
+            let optional = |key: &str| -> Result<Option<String>, ()> {
+                match object.and_then(|o| o.get(key)) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(v)) if v.len() <= 64 => Ok(Some(v.clone())),
+                    _ => Err(()),
+                }
+            };
+            Ok(UtilityEvent::FormatCommit {
+                text,
+                han_latin: bool_field(object, "han_latin")?,
+                han_digit: bool_field(object, "han_digit")?,
+                left: optional("left")?,
+                right: optional("right")?,
+                policy,
+            })
+        }
         "replace_items" => {
             let items = object
                 .and_then(|object| object.get("items"))
@@ -152,10 +182,14 @@ fn key_event(object: Option<&Map<String, Value>>) -> Result<engine::KeyEvent, ()
         "escape" => Ok(engine::KeyEvent::Escape),
         "char" => {
             let value = u8_field(object, "value")?;
-            if !(0x20..=0x7e).contains(&value) { return Err(()); }
+            if !(0x20..=0x7e).contains(&value) {
+                return Err(());
+            }
             Ok(engine::KeyEvent::Char(value))
         }
-        "select" => Ok(engine::KeyEvent::Select(u64_field(object, "index")?.try_into().map_err(|_| ())?)),
+        "select" => Ok(engine::KeyEvent::Select(
+            u64_field(object, "index")?.try_into().map_err(|_| ())?,
+        )),
         _ => Err(()),
     }
 }
@@ -203,6 +237,15 @@ struct FramePayload<'a> {
     requested_item_ids: &'a [String],
     commit_plan: Option<CommitPayload<'a>>,
     translation: Option<&'a str>,
+    formatted: Option<FormattedPayload<'a>>,
+}
+
+#[derive(Serialize)]
+struct FormattedPayload<'a> {
+    text: &'a str,
+    utf16_len: usize,
+    inserted_prefix: bool,
+    inserted_suffix: bool,
 }
 
 #[derive(Serialize)]
@@ -287,6 +330,12 @@ pub(crate) fn encode_frame(
             },
         }),
         translation: utility.translation.as_deref(),
+        formatted: utility.formatted.as_ref().map(|value| FormattedPayload {
+            text: &value.text,
+            utf16_len: value.utf16_len,
+            inserted_prefix: value.inserted_prefix,
+            inserted_suffix: value.inserted_suffix,
+        }),
     };
     serde_json::to_vec(&payload).map_err(|_| crate::abi::LxStatus::Internal)
 }

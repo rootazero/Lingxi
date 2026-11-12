@@ -3930,3 +3930,111 @@ fn expression_completion_target_is_never_a_pending_promotion() {
         "no slot is promoted"
     );
 }
+
+#[test]
+fn mixed_l1_tool_l2_selection_matches_visible_frame() {
+    use engine::utilities::*;
+    for choose in ["l1", "tool", "l2"] {
+        let host = Host::new();
+        let source = committed_source(&host);
+        let inner = host.inner();
+        inner.engine.handle(engine::KeyEvent::Escape);
+        let context = UtilityContext {
+            target_token: 7,
+            ..UtilityContext::default()
+        };
+        for event in [
+            UtilityEvent::Configure(UtilityConfig {
+                dates_enabled: true,
+                v_shortcuts_enabled: true,
+            }),
+            UtilityEvent::Open(ToolKind::DateTime),
+            UtilityEvent::DateTime(DateTimeSnapshot {
+                year: 2026,
+                month: 11,
+                day: 10,
+                weekday: 2,
+                hour: 23,
+                minute: 59,
+                second: 59,
+                timezone: "UTC".into(),
+            }),
+            UtilityEvent::Search("riqi".into()),
+        ] {
+            inner.utilities.process(&mut inner.engine, event, context);
+        }
+        let item = inner.utilities.frame_snapshot().items[0].clone();
+        for ch in b"hao" {
+            inner.engine.handle(engine::KeyEvent::Char(*ch));
+        }
+        inner.engine.set_utility_candidates(
+            vec![engine::Candidate {
+                text: engine::TextRef::Owned(item.item.text.clone()),
+                key_span: 3,
+                kind: engine::CandidateKind::Utility {
+                    token: item.token.get(),
+                },
+            }],
+            None,
+        );
+        let baseline = inner
+            .engine
+            .candidates(0, usize::MAX)
+            .into_iter()
+            .filter(|c| inner.engine.resolve(&c.text) != L2_ONLY_WORD)
+            .collect();
+        inner.override_candidates_for_test(baseline);
+        inner.ensure_candidates().unwrap();
+        let stamp = host.prepare();
+        let claim = promote_claim(&stamp, L2_ONLY_WORD, "hao", &source);
+        let result = host.result_with(&stamp, L2_ONLY_WORD, Some(claim));
+        let anchor = Box::leak(source.into_boxed_str());
+        host.inner().set_l2_promotion_calibration_measured(
+            calibrated_profile(),
+            ai::PromotionBudget::new(100, 0.05).unwrap(),
+            vec![test_rule(anchor, L2_ONLY_WORD)],
+        );
+        assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+        apply_pending(&host);
+        let inner = host.inner();
+        let total = inner.display_total().unwrap();
+        let all = inner.display_window(0, total).unwrap();
+        let index = match choose {
+            "tool" => all
+                .iter()
+                .position(|c| matches!(c.kind, engine::CandidateKind::Utility { .. }))
+                .unwrap(),
+            "l2" => all
+                .iter()
+                .position(|c| inner.engine.resolve(&c.text) == L2_ONLY_WORD)
+                .unwrap(),
+            _ => all
+                .iter()
+                .enumerate()
+                .find(|(i, c)| {
+                    !matches!(c.kind, engine::CandidateKind::Utility { .. })
+                        && !inner.selection_target(*i as u32).unwrap().is_token_slot()
+                })
+                .map(|(i, _)| i)
+                .unwrap(),
+        };
+        let expected = inner.engine.resolve(&all[index].text).to_owned();
+        let target = inner.selection_target(index as u32).unwrap();
+        assert_eq!(target.is_token_slot(), choose == "l2");
+        inner
+            .commit_target_with_intent(target, engine::SelectionIntent::Explicit)
+            .unwrap();
+        if choose == "tool" {
+            let plan = inner.utilities.pending_plan().unwrap();
+            assert_eq!(plan.text, expected);
+            assert_eq!(plan.origin, CommitOrigin::DateTime);
+            assert_ne!(
+                inner.engine.last_commit().map(|c| c.text.as_str()),
+                Some(expected.as_str())
+            );
+        } else {
+            assert_eq!(inner.engine.last_commit().unwrap().text, expected);
+        }
+        assert!(inner.l2_projection.is_none());
+    }
+}

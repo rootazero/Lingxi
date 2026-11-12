@@ -31,6 +31,7 @@ const EMPTY_ITEMS: *const LxCandidate = ptr::null();
 /// 引擎 `CandidateKind` → `LX_CAND_KIND_*`。
 const fn candidate_kind(kind: CandidateKind) -> u32 {
     match kind {
+        CandidateKind::Utility { .. } => crate::abi::LX_CAND_KIND_UTILITY,
         CandidateKind::Sentence => LX_CAND_KIND_SENTENCE,
         CandidateKind::Word => LX_CAND_KIND_WORD,
         CandidateKind::Char => LX_CAND_KIND_CHAR,

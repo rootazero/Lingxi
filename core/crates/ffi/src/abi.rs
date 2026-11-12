@@ -217,6 +217,8 @@ pub const LX_CAND_KIND_COMPLETION: u32 = 4;
 pub const LX_CAND_KIND_EMOJI: u32 = 5;
 /// Engine-owned confirmed local expression; opaque token remains inside Rust.
 pub const LX_CAND_KIND_PERSONAL_EXPRESSION: u32 = 6;
+/// Engine-owned utility suggestion; selection emits an external CommitPlan.
+pub const LX_CAND_KIND_UTILITY: u32 = 7;
 
 // === candidate source（`lx_candidate.source`）===
 /// 候选来源（`lx_candidate.source`）。

@@ -244,7 +244,7 @@ fn candidate_kind(kind: CandidateKind) -> AiKind {
         CandidateKind::English => AiKind::Word,
         // AI has no Emoji wire kind. Raw keeps the baseline index without making emoji a
         // Chinese word or English learning anchor.
-        CandidateKind::Emoji => AiKind::Raw,
+        CandidateKind::Emoji | CandidateKind::Utility { .. } => AiKind::Raw,
         CandidateKind::Completion => AiKind::Completion,
     }
 }

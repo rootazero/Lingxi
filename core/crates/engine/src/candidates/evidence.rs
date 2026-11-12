@@ -423,6 +423,7 @@ fn kind_rank(kind: CandidateKind) -> u8 {
         CandidateKind::Word => 4,
         CandidateKind::English => 5,
         CandidateKind::Emoji => 6,
+        CandidateKind::Utility { .. } => 8,
         CandidateKind::PersonalExpression { .. } => 7,
     }
 }

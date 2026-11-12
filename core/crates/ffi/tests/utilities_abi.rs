@@ -74,6 +74,49 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[test]
+fn format_commit_is_owned_and_does_not_change_candidates() {
+    let (_dir, dict) = fixture();
+    let host = create_host(&dict);
+    let (status, _) = command(
+        host,
+        json!({"version":1,"command":"configure","payload":{"dates_enabled":true,"v_shortcuts_enabled":true}}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let (status, initial) = command(
+        host,
+        json!({"version":1,"command":"input","payload":{"event":"char","value":110}}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let original_generation = unsafe { (*(*initial).frame).generation };
+    let original_candidates = visible(initial);
+    let (status, formatted) = command(
+        host,
+        json!({"version":1,"command":"format_commit","payload":{"text":"你好Linux","han_latin":true,"han_digit":true,"left":null,"right":null,"policy":"eligible"}}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(payload(formatted)["formatted"]["text"], "你好 Linux");
+    assert_eq!(payload(formatted)["formatted"]["utf16_len"], 8);
+    assert_eq!(
+        unsafe { (*(*formatted).frame).generation },
+        original_generation
+    );
+    assert_eq!(visible(formatted), original_candidates);
+    let (status, raw) = command(
+        host,
+        json!({"version":1,"command":"format_commit","payload":{"text":"你好Linux","han_latin":true,"han_digit":true,"left":null,"right":null,"policy":"raw"}}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(payload(raw)["formatted"]["text"], "你好Linux");
+    let (status, unchanged) = command(
+        host,
+        json!({"version":1,"command":"format_commit","payload":{"text":"你好Linux","han_latin":true,"han_digit":true,"left":null,"right":null,"policy":"eligible"}}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(payload(unchanged)["formatted"]["text"], "你好 Linux");
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn utilities_reject_bad_envelopes_without_overwriting_output() {
     let (_dir, dict) = fixture();
     let host = create_host(&dict);
@@ -160,21 +203,170 @@ fn utilities_input_uses_normal_selection_and_validates_action_intent() {
     let (_dir, dict) = fixture();
     let host = create_host(&dict);
     for byte in b"ni" {
-        assert_eq!(command(host, json!({"version":1,"command":"input","payload":{"event":"char","value":byte}})).0, LxStatus::Ok);
+        assert_eq!(
+            command(
+                host,
+                json!({"version":1,"command":"input","payload":{"event":"char","value":byte}})
+            )
+            .0,
+            LxStatus::Ok
+        );
     }
     for payload in [
         json!({"event":"char","value":1}),
         json!({"event":"space","selection_intent":true}),
         json!({"event":"char","value":97,"selection_intent":"explicit"}),
     ] {
-        assert_eq!(command(host, json!({"version":1,"command":"input","payload":payload})).0, LxStatus::InvalidArgument);
+        assert_eq!(
+            command(
+                host,
+                json!({"version":1,"command":"input","payload":payload})
+            )
+            .0,
+            LxStatus::InvalidArgument
+        );
     }
-    assert_eq!(command(host, json!({"version":1,"command":"input","payload":{"event":"select","index":u32::MAX}})).0, LxStatus::InvalidArgument);
-    let (status, frame) = command(host, json!({"version":1,"command":"input","payload":{"event":"select","index":0,"selection_intent":"explicit"}}));
+    assert_eq!(
+        command(
+            host,
+            json!({"version":1,"command":"input","payload":{"event":"select","index":u32::MAX}})
+        )
+        .0,
+        LxStatus::InvalidArgument
+    );
+    let (status, frame) = command(
+        host,
+        json!({"version":1,"command":"input","payload":{"event":"select","index":0,"selection_intent":"explicit"}}),
+    );
     assert_eq!(status, LxStatus::Ok);
     let frame = unsafe { &*(*frame).frame };
     assert_eq!(frame.candidate_count, 0);
-    let commit = unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+    let commit =
+        unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
     assert_eq!(commit, "你".as_bytes());
+    unsafe { lx_host_destroy(host) };
+}
+
+fn utility(host: *mut LxHost, name: &str, data: Value) -> UtilityFramePtr {
+    let (status, frame) = command(
+        host,
+        json!({"version":1,"command":name,"target_token":7,"payload":data}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    frame
+}
+
+fn visible(frame: UtilityFramePtr) -> Vec<String> {
+    let frame = unsafe { &*(*frame).frame };
+    if frame.candidate_count == 0 {
+        return Vec::new();
+    }
+    unsafe { core::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize) }
+        .iter()
+        .map(|candidate| {
+            let text = unsafe {
+                core::slice::from_raw_parts(candidate.text.ptr, candidate.text.len as usize)
+            };
+            String::from_utf8(text.to_vec()).unwrap()
+        })
+        .collect()
+}
+
+fn setup_inline_date() -> (tempfile::TempDir, *mut LxHost) {
+    let (dir, path) = fixture();
+    std::fs::write(
+        &path,
+        format!("{SAMPLE_TSV}\n日期\tri qi\t100\n日企\tri qi\t50\n"),
+    )
+    .unwrap();
+    let host = create_host(&path);
+    utility(
+        host,
+        "configure",
+        json!({"dates_enabled":true,"v_shortcuts_enabled":true}),
+    );
+    utility(
+        host,
+        "datetime",
+        json!({"year":2026,"month":11,"day":10,"weekday":2,"hour":23,"minute":59,"second":59,"timezone":"Asia/Shanghai"}),
+    );
+    (dir, host)
+}
+
+#[test]
+fn typed_date_ffi_visible_index_and_space_emit_external_plan() {
+    for use_space in [false, true] {
+        let (_dir, host) = setup_inline_date();
+        let mut frame = ptr::null();
+        for ch in b"riqi" {
+            frame = utility(host, "input", json!({"event":"char","value":ch}));
+        }
+        let texts = visible(frame);
+        assert_eq!(&texts[..3], &["日期", "2026年11月10日", "2026-11-10"]);
+        frame = if use_space {
+            utility(host, "move", json!({"delta":1}));
+            utility(host, "input", json!({"event":"space"}))
+        } else {
+            utility(
+                host,
+                "input",
+                json!({"event":"select","index":1,"selection_intent":"explicit"}),
+            )
+        };
+        let data = payload(frame);
+        assert_eq!(data["commit_plan"]["text"], "2026年11月10日");
+        assert_eq!(data["commit_plan"]["origin"], "datetime");
+        assert_eq!(unsafe { (*(*frame).frame).commit.len }, 0);
+        let plan_id = data["commit_plan"]["id"].as_u64().unwrap();
+        let ack = utility(
+            host,
+            "commit_applied",
+            json!({"plan_id":plan_id,"applied":true}),
+        );
+        assert!(payload(ack)["commit_plan"].is_null());
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[test]
+fn typed_calculator_ffi_produces_result_and_raw_enter_plans() {
+    for enter in [false, true] {
+        let (_dir, host) = setup_inline_date();
+        let mut frame = ptr::null();
+        for ch in b"v1+2*3" {
+            frame = utility(host, "input", json!({"event":"char","value":ch}));
+        }
+        assert_eq!(visible(frame)[0], "7");
+        frame = utility(
+            host,
+            "input",
+            json!({"event":if enter { "enter" } else { "space" }}),
+        );
+        assert_eq!(
+            payload(frame)["commit_plan"]["text"],
+            if enter { "v1+2*3" } else { "7" }
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[test]
+fn automatic_date_freeze_on_navigation_preserves_text_and_token() {
+    let (_dir, host) = setup_inline_date();
+    for ch in b"riqi" {
+        utility(host, "input", json!({"event":"char","value":ch}));
+    }
+    let before = utility(host, "move", json!({"delta":1}));
+    let items = payload(before)["items"].clone();
+    let changed = utility(
+        host,
+        "datetime",
+        json!({"year":2026,"month":11,"day":11,"weekday":3,"hour":0,"minute":0,"second":0,"timezone":"UTC"}),
+    );
+    assert_eq!(payload(changed)["items"], items);
+    assert_eq!(visible(changed)[1], "2026年11月10日");
+    let refreshed = utility(host, "refresh", json!({}));
+    assert_eq!(visible(refreshed)[1], "2026年11月11日");
+    assert_ne!(payload(refreshed)["items"], items);
     unsafe { lx_host_destroy(host) };
 }

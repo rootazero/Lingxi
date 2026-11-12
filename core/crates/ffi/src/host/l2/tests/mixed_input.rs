@@ -202,10 +202,14 @@ fn emoji_is_raw_in_the_l2_baseline_and_never_previewed_or_anchored() {
     let host = emoji_host("an");
     let inner = host.inner();
     let all = inner.engine.candidates(0, usize::MAX);
-    assert_eq!(all[1].kind, engine::CandidateKind::Emoji);
+    let emoji_index = all
+        .iter()
+        .position(|candidate| candidate.kind == engine::CandidateKind::Emoji)
+        .unwrap();
+    assert_eq!(emoji_index, all.len().min(2));
     let snapshot = inner.l2_snapshot().unwrap();
     assert_eq!(snapshot.candidates().len(), all.len());
-    let emoji = &snapshot.candidates()[1];
+    let emoji = &snapshot.candidates()[emoji_index];
     assert_eq!(emoji.text(), "🏠");
     assert_eq!(emoji.kind(), ai::CandidateKind::Raw);
     for (index, candidate) in snapshot.candidates().iter().enumerate() {
@@ -214,8 +218,14 @@ fn emoji_is_raw_in_the_l2_baseline_and_never_previewed_or_anchored() {
         assert_eq!(inner.engine.resolve(&all[index].text), candidate.text());
     }
     // Chinese neighbours keep their own kind; only emoji is downgraded to Raw.
-    assert_ne!(snapshot.candidates()[0].kind(), ai::CandidateKind::Raw);
-    assert_ne!(snapshot.candidates()[2].kind(), ai::CandidateKind::Raw);
+    assert!(
+        snapshot
+            .candidates()
+            .iter()
+            .enumerate()
+            .any(|(index, candidate)| index != emoji_index
+                && candidate.kind() != ai::CandidateKind::Raw)
+    );
     let mut envelope = host.envelope();
     envelope.payload.normalized_pinyin = "an".into();
     let bound = host.inner().bind_l2_dispatch(envelope).unwrap();

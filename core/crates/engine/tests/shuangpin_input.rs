@@ -387,7 +387,7 @@ fn fallback_chinese_precedes_english_and_quanpin_stays_unchanged() {
 }
 
 #[test]
-fn fallback_full_span_chinese_precedes_exact_english_and_its_emoji() {
+fn fallback_full_span_chinese_precedes_english_and_places_its_emoji_third() {
     let english = EnglishIndex::from_bytes(
         format!("{ENGLISH_RESOURCE_HEADER}\nin\tin\t5000\tfixture\tfixture\tfixture\n").as_bytes(),
     )
@@ -406,9 +406,9 @@ fn fallback_full_span_chinese_precedes_exact_english_and_its_emoji() {
     let english = candidates.iter().position(|text| text == "in").unwrap();
     assert_eq!(candidates[0], "常年");
     assert_eq!(frame.candidates[0].kind, CandidateKind::Word);
-    assert_eq!(candidates[1], "🕰️");
-    assert_eq!(frame.candidates[1].kind, CandidateKind::Emoji);
-    assert!(english > 1, "{candidates:?}");
+    assert_eq!(candidates[2], "🕰️");
+    assert_eq!(frame.candidates[2].kind, CandidateKind::Emoji);
+    assert!(english > 0, "{candidates:?}");
 }
 
 #[test]

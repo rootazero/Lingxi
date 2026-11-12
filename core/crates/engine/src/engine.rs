@@ -39,6 +39,9 @@ use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
 
 pub struct Engine {
     base: Base,
+    utility_candidates: Vec<Candidate>,
+    utility_raw: Option<String>,
+    selected_utility: Option<u64>,
     config: EngineConfig,
     composition: Composition,
     lattice: Lattice,
@@ -117,6 +120,9 @@ impl Engine {
     pub fn new(base: Base, config: EngineConfig) -> Engine {
         Engine {
             base,
+            utility_candidates: Vec::new(),
+            utility_raw: None,
+            selected_utility: None,
             config,
             composition: Composition::default(),
             lattice: Lattice::new(Context::Start),
@@ -522,7 +528,19 @@ impl Engine {
         frame
     }
 
+    pub fn set_utility_candidates(&mut self, candidates: Vec<Candidate>, raw: Option<String>) {
+        self.utility_candidates = candidates;
+        self.utility_raw = raw;
+    }
+
+    pub fn take_selected_utility(&mut self) -> Option<u64> {
+        self.selected_utility.take()
+    }
+
     pub fn reset(&mut self) {
+        self.utility_candidates.clear();
+        self.utility_raw = None;
+        self.selected_utility = None;
         self.clear_expression_memory();
         self.advance_revision();
         self.ai_commits.entries.clear();
@@ -568,12 +586,18 @@ impl Engine {
                 }
                 _ => None,
             });
-        let preedit = build_preedit(
+        let mut preedit = build_preedit(
             &self.composition,
             personal_bounds
                 .as_deref()
                 .unwrap_or_else(|| sentence.map_or(&[], |s| s.bounds.as_slice())),
         );
+        if let Some(raw) = &self.utility_raw {
+            preedit = vec![crate::PreeditSegment {
+                text: raw.clone(),
+                kind: crate::PreeditKind::Raw,
+            }];
+        }
         let has_more = candidates.len() > limit;
         Frame {
             preedit,
@@ -714,7 +738,12 @@ impl Engine {
 
     fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
         let (sentences, evidence) = self.candidate_evidence();
-        let candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
+        let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
+        if self.utility_raw.is_some() {
+            return (Vec::new(), self.utility_candidates.clone());
+        }
+        let at = candidates.len().min(1);
+        candidates.splice(at..at, self.utility_candidates.clone());
         let scorer = self.scorer();
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
@@ -870,6 +899,15 @@ impl Engine {
         sentences: &[Sentence],
         intent: crate::SelectionIntent,
     ) -> Option<String> {
+        if let CandidateKind::Utility { token } = candidate.kind {
+            self.composition.clear();
+            self.utility_candidates.clear();
+            self.utility_raw = None;
+            self.advance_revision();
+            self.settle();
+            self.selected_utility = Some(token);
+            return None;
+        }
         if let CandidateKind::PersonalExpression { token_id } = candidate.kind {
             return self.select_personal_expression(token_id, intent);
         }
@@ -1228,18 +1266,27 @@ mod tests {
     #[test]
     fn production_frame_applies_max_candidates_with_emoji() {
         let mut config = EngineConfig::new(InputScheme::QuanPin);
-        config.max_candidates = 2;
+        config.max_candidates = 3;
         let mut engine = Engine::new(
-            Base::from_dictionary(sample_dictionary())
-                .with_english(english_index(&[("app", "App")]))
-                .with_emoji(emoji_index(&[("app", "👌")])),
+            Base::from_dictionary(crate::testkit::user_dictionary(&[
+                ("你", "ni"),
+                ("尼", "ni"),
+                ("泥", "ni"),
+                ("拟", "ni"),
+            ]))
+            .with_emoji(emoji_index(&[
+                ("你", "👤"),
+                ("尼", "👤"),
+                ("拟", "👤"),
+                ("泥", "👤"),
+            ])),
             config,
         );
-        for &key in b"app" {
+        for &key in b"ni" {
             engine.handle(KeyEvent::Char(key));
         }
         let frame = engine.frame();
-        assert_eq!(frame.candidates.len(), 2);
+        assert_eq!(frame.candidates.len(), 3);
         assert!(
             frame
                 .candidates

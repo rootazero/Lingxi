@@ -73,10 +73,10 @@ fn old_english_selection_is_rejected_after_input_or_scheme_change() {
 fn emoji_host() -> (*mut LxHost, LearnLog) {
     let (host, _) = setup();
     let english = format!(
-        "{}\napp\tapp\t9000\tmeasured\ttest\tenglish",
+        "{}\nwo\two\t9000\tmeasured\ttest\tenglish",
         engine::ENGLISH_RESOURCE_HEADER
     );
-    let emoji = format!("{}\napp\t📱", engine::EMOJI_RESOURCE_HEADER);
+    let emoji = format!("{}\n我\t📱", engine::EMOJI_RESOURCE_HEADER);
     let base = engine::Base::from_tsv(engine::testkit::SAMPLE_TSV)
         .unwrap()
         .with_english(engine::EnglishIndex::from_bytes(english.as_bytes()).unwrap())
@@ -84,17 +84,21 @@ fn emoji_host() -> (*mut LxHost, LearnLog) {
     let learner = FakeLearner::default();
     let log = learner.log.clone();
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    inner.engine =
-        engine::Engine::new(base, engine::EngineConfig::default()).with_learner(Box::new(learner));
+    let mut config = engine::EngineConfig::default();
+    config.max_candidates = 3;
+    inner.engine = engine::Engine::new(base, config).with_learner(Box::new(learner));
     inner.invalidate_candidates();
-    for key in b"app" {
+    for key in b"wo" {
         inner
             .handle_key(engine::KeyEvent::Char(*key), false)
             .unwrap();
     }
-    let all = inner.engine.candidates(0, 2);
-    assert_eq!(all[0].kind, engine::CandidateKind::English);
-    assert_eq!(all[1].kind, engine::CandidateKind::Emoji);
+    let all = inner.engine.candidates(0, usize::MAX);
+    assert_eq!(all[0].kind, engine::CandidateKind::Char);
+    let emoji_index = all
+        .iter()
+        .position(|candidate| candidate.kind == engine::CandidateKind::Emoji);
+    assert_eq!(emoji_index, Some(all.len().min(2)));
     (host, log)
 }
 
@@ -111,7 +115,7 @@ fn install_l1(host: *mut LxHost, base: u32) -> (LxAiIdentity, Vec<u8>) {
 #[test]
 fn trusted_emoji_selection_commits_emoji_without_learning_words() {
     let (host, log) = emoji_host();
-    let (id, payload) = install_l1(host, 1);
+    let (id, payload) = install_l1(host, 2);
     let mut frame = core::mem::MaybeUninit::<LxFrame>::uninit();
     assert_eq!(
         unsafe { lx_host_select_candidate_v2(host, &event(id, &payload), frame.as_mut_ptr()) },
@@ -135,7 +139,7 @@ fn trusted_emoji_selection_commits_emoji_without_learning_words() {
 #[test]
 fn old_emoji_selection_is_rejected_after_input_change() {
     let (host, _) = emoji_host();
-    let (id, payload) = install_l1(host, 1);
+    let (id, payload) = install_l1(host, 2);
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     inner
         .handle_key(engine::KeyEvent::Char(b'l'), false)

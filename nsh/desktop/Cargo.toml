@@ -7,5 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
+lingxi-windows = { path = "../../platform-only/windows" }
 nsh-core = "0.5.0"
 nsh-base = "0.5.0"

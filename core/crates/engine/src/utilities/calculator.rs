@@ -47,6 +47,9 @@ pub fn evaluate(raw: &str) -> Result<Calculation, CalculatorError> {
     if parser.index != parser.tokens.len() {
         return Err(CalculatorError::Invalid);
     }
+    if value.scaled.unsigned_abs() >= 10_000_000_000_000_000 * SCALE as u128 {
+        return Err(CalculatorError::TooManyDigits);
+    }
     let text = format_scaled(value.scaled);
     let numeral_forms = numeral_candidates(raw).ok();
     Ok(Calculation {

@@ -23,7 +23,7 @@
     },
     "NOTICE-emoji.txt": {
       "bytes": 2478,
-      "sha256": "0c98bc59645fe376a654c242d7b63ff677a4e4be2fec9c9c7fbe3ab3c970ade3"
+      "sha256": "cacbec6cee05dc5cb75879f7623b81e945f2dd9fdd20432f7cef9ce91dc616a1"
     },
     "NOTICE-levels-en.txt": {
       "bytes": 741,
@@ -38,8 +38,8 @@
       "sha256": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0"
     },
     "emoji-annotations.tsv": {
-      "bytes": 125031,
-      "sha256": "a0981f980cbcbc4693017f15553c3f8802b779e17c69cdda86bf7ebc8d7313d4"
+      "bytes": 125043,
+      "sha256": "4393dd389a52188c9b417d912867c0e15d13c0cf2c7e781cc89fd476d3ea9fd7"
     },
     "english-words.tsv": {
       "bytes": 10464985,

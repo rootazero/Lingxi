@@ -461,7 +461,21 @@ public final class InputController: IMKInputController {
             configMirrorLoaded = false
         }
         let historyEnabled = config.clipboardHistoryEnabled
-        MainActor.assumeIsolated { InputUtilityServices.clipboardHistory.setEnabled(historyEnabled) }
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            InputUtilityServices.clipboardHistory.setEnabled(historyEnabled)
+            if !historyEnabled {
+                controller.utilityPanelItems.removeAll()
+                if controller.utilityPanelController?.kind == .clipboard,
+                   controller.utilityPanelController?.snapshot != nil {
+                    if let client = controller.hostContext.sync({ controller.session?.client }) {
+                        controller.runUtilityCommand(.close, client: client)
+                    } else {
+                        controller.dismissUtilityPanel()
+                    }
+                }
+            }
+        }
     }
 
     /// 设置边界（偏好窗口保存成功 / 外部写入 `config.json` 后）刷新内存镜像。

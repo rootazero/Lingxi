@@ -223,14 +223,15 @@ fn emoji_count(list: &[(String, u32, u32)]) -> usize {
     list.iter().filter(|c| c.1 == LX_CAND_KIND_EMOJI).count()
 }
 
-/// Asserts `emoji` is the only emoji on the page and directly follows `source`.
-fn assert_adjacent(list: &[(String, u32, u32)], source: &str, emoji: &str, context: &str) {
+/// Asserts `emoji` comes from the first L1 source and occupies the third slot without padding.
+fn assert_third(list: &[(String, u32, u32)], source: &str, emoji: &str, context: &str) {
     let source_at = position(list, source).unwrap_or_else(|| panic!("{context}: {list:?}"));
-    let next = list
-        .get(source_at + 1)
+    assert_eq!(source_at, 0, "{context}: {list:?}");
+    let item = list
+        .get(usize::min(2, list.len() - 1))
         .unwrap_or_else(|| panic!("{context}: {list:?}"));
     assert_eq!(
-        (next.0.as_str(), next.1, next.2),
+        (item.0.as_str(), item.1, item.2),
         (emoji, LX_CAND_KIND_EMOJI, 0),
         "{context}: {list:?}"
     );
@@ -238,7 +239,7 @@ fn assert_adjacent(list: &[(String, u32, u32)], source: &str, emoji: &str, conte
 }
 
 #[test]
-fn chinese_sources_put_approved_emoji_right_after_source_in_both_schemes() {
+fn chinese_sources_put_approved_emoji_third_in_both_schemes() {
     let Some(res) = resources() else { return };
     for (code, scheme) in SCHEMES {
         for (word, syllables, emoji) in CHINESE_EMOJI {
@@ -247,8 +248,12 @@ fn chinese_sources_put_approved_emoji_right_after_source_in_both_schemes() {
             let list = host.type_keys(&input);
             let context = format!("{scheme} `{input}` for {word}");
             assert_eq!(list[0].0, *word, "{context}: {list:?}");
-            assert_adjacent(&list, word, emoji, &context);
-            assert_eq!(host.select(1), *emoji, "{context}");
+            assert_third(&list, word, emoji, &context);
+            assert_eq!(
+                host.select(position(&list, emoji).unwrap()),
+                *emoji,
+                "{context}"
+            );
             let host = Host::new(&res, code, true, true, None);
             host.type_keys(&input);
             assert_eq!(host.select(0), *word, "{context}");
@@ -269,7 +274,7 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
             .map(|candidate| candidate.0.as_str())
             .collect();
         assert_eq!(english, ["ok"], "{context}: {list:?}");
-        assert_adjacent(&list, "ok", "👌", &context);
+        assert_third(&list, "ok", "👌", &context);
         // Full pinyin has its usual Chinese candidates; xiaohe gets the approved
         // zero-Chinese double-pinyin fallback for this invalid pair.
         assert!(list.iter().any(is_chinese), "{context}: {list:?}");
@@ -475,8 +480,8 @@ fn confirmed_chinese_commit_keeps_the_twin_and_its_emoji_on_the_first_page() {
         assert_eq!(at, 0, "{scheme}: the committed word stays first: {again:?}");
         let emoji_at = position(&again, "😄").unwrap_or_else(|| panic!("{scheme} 😄: {again:?}"));
         assert_eq!(
-            emoji_at, 1,
-            "{scheme}: the emoji follows its source: {again:?}"
+            emoji_at, 2,
+            "{scheme}: the emoji occupies the third slot: {again:?}"
         );
         assert_eq!(host.select(emoji_at), "😄");
     }

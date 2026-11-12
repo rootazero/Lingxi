@@ -6,6 +6,16 @@ use engine::utilities::{
 };
 use engine::{Base, Engine, EngineConfig, InputScheme};
 
+#[test]
+fn calculation_result_respects_integer_digit_limit() {
+    assert!(evaluate("v9999999999999999+1").is_err());
+    assert!(evaluate("v-9999999999999999*2").is_err());
+    assert_eq!(
+        evaluate("v9999999999999999+0").unwrap().text,
+        "9999999999999999"
+    );
+}
+
 fn engine() -> Engine {
     Engine::new(
         Base::from_dictionary(engine::testkit::user_dictionary(&[("你", "ni")])),

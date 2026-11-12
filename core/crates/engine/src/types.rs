@@ -44,7 +44,7 @@ pub enum CandidateKind {
     Raw,
     /// Exact candidate loaded from the optional EnglishIndex resource.
     English,
-    /// Emoji annotation inserted after the first mapped L1 Chinese or English source.
+    /// Emoji from the first complete L1 source, inserted in the third available slot.
     Emoji,
     /// 词补全（spec §7.3）：以当前输入为前缀的更长词，覆盖全部剩余键，只作候选。
     Completion,

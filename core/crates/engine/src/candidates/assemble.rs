@@ -241,29 +241,32 @@ fn insert_emoji(
     let Some(emoji) = emoji else {
         return;
     };
-    let Some((key_span, value, anchor)) = out.iter().find_map(|entry| {
-        let candidate = &entry.candidate;
-        if usize::from(candidate.key_span) != full_span {
-            return None;
-        }
-        let text = entry.stable.text.as_str();
-        if !matches!(
-            candidate.kind,
-            CandidateKind::Sentence
-                | CandidateKind::Word
-                | CandidateKind::Char
-                | CandidateKind::Completion
-                | CandidateKind::PersonalExpression { .. }
-        ) || !text.chars().any(format::ai_contract::is_han)
-        {
-            return None;
-        }
-        emoji
-            .lookup(text)
-            .map(|value| (candidate.key_span, value, text.to_owned()))
-    }) else {
+    let Some(entry) = out.first() else {
         return;
     };
+    let candidate = &entry.candidate;
+    if usize::from(candidate.key_span) != full_span {
+        return;
+    }
+    let text = entry.stable.text.as_str();
+    let value = match candidate.kind {
+        CandidateKind::English => emoji.lookup(&text.to_ascii_lowercase()),
+        CandidateKind::Sentence
+        | CandidateKind::Word
+        | CandidateKind::Char
+        | CandidateKind::Completion
+        | CandidateKind::PersonalExpression { .. }
+            if text.chars().any(format::ai_contract::is_han) =>
+        {
+            emoji.lookup(text)
+        }
+        _ => None,
+    };
+    let Some(value) = value else {
+        return;
+    };
+    let key_span = candidate.key_span;
+    let anchor = text.to_owned();
     if out.iter().any(|entry| entry.stable.text == value) {
         return;
     }

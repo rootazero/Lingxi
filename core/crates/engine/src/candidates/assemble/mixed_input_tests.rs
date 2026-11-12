@@ -490,6 +490,53 @@ fn emoji_uses_first_full_span_source_and_third_slot() {
 }
 
 #[test]
+fn emoji_does_not_search_later_l1_sources() {
+    let base = Base::from_dictionary(user_dictionary(&[("开心", "kai xin"), ("开新", "kai xin")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let first = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "开心")
+        .unwrap()
+        .id;
+    let second = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "开新")
+        .unwrap()
+        .id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(first, 6, true, true), ranked(second, 6, true, true)],
+        &lexicon,
+        None,
+        Some(&emoji(&[("开新", "😊")])),
+        b"kaixin",
+        true,
+        true,
+    );
+    assert_eq!(texts(&out, &lexicon), ["开心", "开新"]);
+}
+
+#[test]
+fn emoji_preserves_mapping_for_a_complete_english_first_candidate() {
+    let base = Base::from_dictionary(user_dictionary(&[("哦", "o")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let id = base.dict.entries().next().unwrap().id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(id, 1, false, true)],
+        &lexicon,
+        Some(&english_rows(&[("ok", "ok")])),
+        Some(&emoji(&[("ok", "👌")])),
+        b"ok",
+        true,
+        true,
+    );
+    assert_eq!(texts(&out, &lexicon), ["ok", "哦", "👌"]);
+}
+
+#[test]
 fn emoji_short_list_has_no_padding() {
     let base = Base::from_dictionary(user_dictionary(&[("开心", "kai xin")]));
     let lexicon = Lexicon::new(&base.dict, None);
@@ -524,7 +571,7 @@ fn emoji_is_one_fixed_slot_with_independent_toggles() {
         .unwrap()
         .id;
     let english = english_rows(&[("haha", "haha")]);
-    let emoji = emoji(&[("哈哈", "😄"), ("哦", "😮")]);
+    let emoji = emoji(&[("haha", "😄"), ("哈哈", "😄"), ("哦", "😮")]);
     let out = assemble_with_resources(
         &[],
         &[ranked(oh, 1, false, true), ranked(haha, 4, false, true)],

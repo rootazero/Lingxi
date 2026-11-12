@@ -40,7 +40,7 @@
 - Produces: 不新增公共 API；别名的 Exact 边引用现有 `lve/nve` 编号，并保持原始 `len`。
 
 - [ ] **Step 1: 验证基线。** 运行 `cargo test -p pinyin`，确认现有测试通过。检查引擎固定件与 L2 claim 结构后写测试。
-- [ ] **Step 2: 添加失败测试。** 解析器测试断言两组别名与标准拼写的完整 Exact 边相同；验证非零偏移、连续输入、撇号折叠、独立保留 `lu/nu` 路径、不跨强制边界；公共查表仍拒绝 `lue/nue`。引擎以标准读音固定件「略 lve」「虐 nve」「虐略 nve lve」「略好 lve hao」验证候选、原始显示、回车、L2 标准读音与 strict proof；修改 claim 为非标准读音应拒绝。通过重新设置方案触发重算与逐键结果比较，并覆盖删除追加。
+- [ ] **Step 2: 添加失败测试。** 解析器测试断言两组别名与标准拼写的完整 Exact 边相同；验证非零偏移、连续输入、撇号折叠、独立保留 `lu/nu` 路径、不跨强制边界；公共查表仍拒绝 `lue/nue`。引擎以标准读音固定件「略 lve」「虐 nve」「虐略 nve lve」「略好 lve hao」验证候选、原始显示、回车、L2 标准读音与 strict proof；修改 claim 为非标准读音应拒绝。用 `Lattice::push_key` 与 `Lattice::rebuild` 比较词图，并覆盖删除追加。
 - [ ] **Step 3: 运行失败测试。** `cargo test -p pinyin quanpin::tests::umlaut_alias` 与 `cargo test -p engine --test quanpin_alias` 应因缺少别名 Exact 路径/目标候选失败，不能因编译错误失败。
 - [ ] **Step 4: 最小实现。** 在 `fn push_edges(edges: &mut Vec<Edge>, text: &str, len: u8, at_end: bool, options: &EdgeOptions)` 中只对完整查找参数执行 `lue → lve`、`nue → nve`；前缀查找继续用原 text。注释解释基础拼写兼容不属于模糊音/纠错。
 - [ ] **Step 5: 运行完整验证。** `cargo test --workspace`；`cargo fmt --all --check`；`cargo clippy -p pinyin -p engine --all-targets --all-features -- -D warnings`。预期全部通过；记录测试跳过资源的限制，不声称实机或延迟达标。

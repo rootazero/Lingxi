@@ -76,7 +76,13 @@ fn push_corrections(edges: &mut Vec<Edge>, keys: &[u8], at: usize) {
 /// 或「末尾半音节」（`Partial`，只在末尾）时成边。`options.abbrev` 为假时全拼不生成 `Abbrev`
 /// （简拼开关），`Partial` 与其他边不受影响。
 fn push_edges(edges: &mut Vec<Edge>, text: &str, len: u8, at_end: bool, options: &EdgeOptions) {
-    let exact = syllable_id(text);
+    // Full-pinyin spelling aliases are exact readings, independent of fuzzy/correction options.
+    // Keep the original text for prefix matching and the original length for key coordinates.
+    let exact = syllable_id(match text {
+        "lue" => "lve",
+        "nue" => "nve",
+        _ => text,
+    });
     if let Some(id) = exact {
         edges.push(Edge {
             len,
@@ -145,6 +151,66 @@ mod tests {
         ranged(prefix, len, SpellingKind::Partial)
     }
 
+    #[test]
+    fn umlaut_alias_is_exact_without_fuzzy_or_correction() {
+        for (raw, canonical) in [("lue", "lve"), ("nue", "nve")] {
+            let edges = edges_at(raw.as_bytes(), 0, &PLAIN);
+            assert!(edges.contains(&exact(canonical, 3)), "{raw}: {edges:?}");
+            assert!(edges.iter().all(|edge| {
+                !matches!(edge.kind, SpellingKind::Fuzzy | SpellingKind::Correction)
+            }));
+            assert!(edges_at(canonical.as_bytes(), 0, &PLAIN).contains(&exact(canonical, 3)));
+            assert_eq!(syllable_id(raw), None, "public encodings stay canonical");
+        }
+    }
+    #[test]
+    fn umlaut_alias_preserves_offsets_and_apostrophe_consumption() {
+        for (keys, at, canonical, len) in [
+            ("nuelue", 0, "nve", 3),
+            ("nuelue", 3, "lve", 3),
+            ("lue'hao", 0, "lve", 4),
+            ("hao'nue", 4, "nve", 3),
+        ] {
+            assert!(
+                edges_at(keys.as_bytes(), at, &PLAIN).contains(&exact(canonical, len)),
+                "{keys} at {at}"
+            );
+        }
+        for (raw, canonical, prefix) in [("lue", "lve", "lu"), ("nue", "nve", "nu")] {
+            assert!(edges_at(raw.as_bytes(), 0, &PLAIN).contains(&exact(prefix, 2)));
+            let separated = format!("{prefix}'e");
+            let edges = edges_at(separated.as_bytes(), 0, &PLAIN);
+            assert!(edges.contains(&exact(prefix, 3)));
+            assert!(!edges.iter().any(|edge| {
+                edge.spec == exact(canonical, 3).spec && edge.kind == SpellingKind::Exact
+            }));
+        }
+    }
+    #[test]
+    fn umlaut_alias_does_not_expand_other_u_syllables_or_double_pinyin() {
+        for text in [
+            "lu", "nu", "lun", "luan", "nuan", "luo", "nuo", "jue", "que", "xue", "yue",
+        ] {
+            assert!(edges_at(text.as_bytes(), 0, &PLAIN).contains(&exact(text, text.len() as u8)));
+        }
+        for which in crate::scheme::BuiltinDoublePinyin::ALL {
+            let scheme = crate::scheme::InputScheme::by_name(which.canonical_name()).unwrap();
+            for raw in [b"lue", b"nue"] {
+                assert!(
+                    scheme
+                        .edges_at(raw, 0, &PLAIN)
+                        .iter()
+                        .all(|edge| edge.len < 3)
+                );
+                assert!(
+                    scheme
+                        .shuangpin_fallback_edges_at(raw, 0)
+                        .iter()
+                        .all(|edge| edge.len == 1)
+                );
+            }
+        }
+    }
     #[test]
     fn full_syllables_in_the_middle_have_no_partial_edge() {
         assert_eq!(

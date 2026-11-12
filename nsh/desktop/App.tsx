@@ -1,13 +1,12 @@
-import { mount, Text, View } from "nsh";
-import { contractVersion } from "./native";
+import { mount } from "nsh";
+import { Workbench } from "./Workbench";
+import { createUserHost } from "./native";
 
-function App() {
-  return (
-    <View>
-      <Text>灵犀 Windows L1</Text>
-      <Text>contractVersion: {contractVersion()}</Text>
-    </View>
-  );
-}
+const host = createUserHost();
+const initialSettings = host.settings();
+const settings = {
+  ...initialSettings.settings,
+  candidateOrientation: initialSettings.settings.candidateOrientation === "vertical" ? "vertical" as const : "horizontal" as const,
+};
 
-mount(App);
+mount(() => <Workbench host={host} settings={settings} />);

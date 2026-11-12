@@ -186,6 +186,27 @@ test("persistence errors stay in controller state", () => {
   expect(value.state.persistenceError).toBe("disk full");
 });
 
+test("clearing committed output does not clear the engine or allow duplicate commits", () => {
+  const { host, value } = controller();
+  host.repeatedGeneration = true;
+  value.select(0);
+  value.clearCommitted();
+  expect(value.state.committedText).toBe("");
+  expect(value.state.snapshot.rawInput).toBe("nihao");
+  value.select(0);
+  expect(value.state.committedText).toBe("");
+});
+
+test("resource errors disable key and selection input", () => {
+  const { host, value } = controller();
+  host.frame.status = "resourceError";
+  host.frame.error = "missing dictionary";
+  value.state.snapshot = host.snapshot();
+  expect(value.key("n")).toBe(false);
+  expect(value.select(0)).toBe(false);
+  expect(host.keys.length).toBe(0);
+});
+
 test("paging punctuation is literal without candidates", () => {
   expect(mapKeystroke("minus", false)?.key).toBe("char");
   expect(mapKeystroke("minus", true)?.key).toBe("-");

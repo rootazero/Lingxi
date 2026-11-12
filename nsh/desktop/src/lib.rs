@@ -5,6 +5,10 @@ use lingxi_windows::{
 use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
 
+thread_local! {
+    static CANDIDATE_TEXT_MEASURER: std::cell::RefCell<Option<Box<dyn Fn(&str, &str) -> nsh_core::Points>>> = const { std::cell::RefCell::new(None) };
+}
+
 #[module]
 struct Native;
 
@@ -15,9 +19,15 @@ impl Native {
         "1".to_owned()
     }
 
-    /// Measures candidate text with NSH's platform text engine.
+    /// Measures candidate text with the measurer captured by the component.
     pub fn measure_candidate_text(text: String) -> f64 {
-        nsh_core::element::measure_text("16px sans-serif", &text).0 as f64
+        CANDIDATE_TEXT_MEASURER.with(|measurer| {
+            measurer
+                .borrow()
+                .as_ref()
+                .expect("candidate text measurement requires component preparation")("16px sans-serif", &text)
+                .0 as f64
+        })
     }
 
     /// Creates the user host from native configuration and runtime resources.
@@ -209,6 +219,11 @@ impl DesktopHost {
     /// Processes one normalized desktop key.
     pub fn process_key(&mut self, key: DesktopKeyObject) -> DesktopSnapshotObject {
         self.host.process_key(key.into()).into()
+    }
+
+    /// Selects an absolute candidate index.
+    pub fn select(&mut self, index: u32) -> DesktopSnapshotObject {
+        self.host.select(index).into()
     }
 
     /// Returns an owned snapshot of the last valid frame.
@@ -431,7 +446,19 @@ fn empty_info() -> DesktopInfoObject {
     }
 }
 
+/// Captures the platform text measurer inside the Rust component runtime.
+#[component]
+pub fn CandidateTextMeasurement() -> impl IntoElement {
+    CANDIDATE_TEXT_MEASURER.with(|measurer| {
+        *measurer.borrow_mut() = Some(Box::new(nsh_core::element::text_measurer()));
+    });
+    view()
+}
+
 #[native_module("lingxi-desktop/native")]
 fn native(registry: &mut Registry) {
-    registry.module::<Native>().class::<DesktopHost>();
+    registry
+        .module::<Native>()
+        .class::<DesktopHost>()
+        .register::<CandidateTextMeasurement>();
 }

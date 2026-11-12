@@ -46,7 +46,7 @@ export class WorkbenchController {
 
   key(keystroke: string): boolean {
     const mapped = mapKeystroke(keystroke, this.state.snapshot.candidates.length > 0);
-    if (!mapped || this.disposed) return false;
+    if (!mapped || this.disposed || this.state.snapshot.status === "resourceError") return false;
     this.apply(this.host.processKey(mapped));
     return true;
   }
@@ -54,6 +54,7 @@ export class WorkbenchController {
   select(index: number): boolean {
     if (
       this.disposed ||
+      this.state.snapshot.status === "resourceError" ||
       !Number.isInteger(index) ||
       index < 0 ||
       index >= this.state.snapshot.candidates.length
@@ -62,6 +63,10 @@ export class WorkbenchController {
     }
     this.apply(this.host.select(index));
     return true;
+  }
+
+  clearCommitted(): void {
+    this.state.committedText = "";
   }
 
   blur(): void {

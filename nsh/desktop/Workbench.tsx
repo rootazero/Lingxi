@@ -1,0 +1,130 @@
+import { keymap, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { currentWindow } from "nsh/desktop";
+import { CandidateView } from "./CandidateView";
+import { CandidateTextMeasurement } from "./native";
+import { activeTheme } from "./theme";
+import { WorkbenchController } from "./workbenchController";
+import type { WorkbenchHost } from "./workbenchController";
+import type { DesktopSettings } from "./native";
+
+const keys = [
+  ..."abcdefghijklmnopqrstuvwxyz".split(""),
+  ..."0123456789".split(""),
+  "minus", "plus", "[", "]", "\\", ";", "'", ",", ".", "/", "`",
+  "backspace", "enter", "escape", "tab", "space",
+  "up", "down", "left", "right", "pageup", "pagedown",
+  "shift+tab", "shift+enter", "shift+space",
+  "ctrl+a", "alt+a",
+];
+
+export function Workbench(props: { host: WorkbenchHost; settings: DesktopSettings }) {
+  const host = props.host;
+  const settings = props.settings;
+  const snapshot = signal(host.snapshot());
+  const committedText = signal("");
+  const persistenceError = signal("");
+  const preferencesOpen = signal(false);
+  const controller = new WorkbenchController(host, (callback, delayMs) => {
+    const timer = setTimeout(() => {
+      callback();
+      persistenceError.set(controller.state.persistenceError);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  });
+  const windowRef = currentWindow();
+  let focusInput: (() => void) | null = null;
+
+  function synchronize() {
+    snapshot.set(controller.state.snapshot);
+    committedText.set(controller.state.committedText);
+    persistenceError.set(controller.state.persistenceError);
+  }
+
+  for (const keystroke of keys) {
+    keymap.bind(keystroke, (event) => {
+      if (preferencesOpen()) return;
+      controller.key(event.keystroke);
+      synchronize();
+    }, { when: "always" });
+  }
+
+  windowRef.on("focusChange", (event) => {
+    if (!event.focused) {
+      controller.blur();
+      synchronize();
+    }
+  });
+  windowRef.on("close", () => {
+    controller.flushPersistence();
+    controller.dispose();
+  });
+
+  const theme = activeTheme();
+  return (
+    <View
+      focusable
+      ref={(node) => {
+        focusInput = () => node?.focus();
+        setTimeout(() => node?.focus(), 250);
+      }}
+      style={{ flex: 1, flexDirection: "column", padding: 12, backgroundColor: theme.panelBackground }}
+    >
+      <CandidateTextMeasurement />
+      <If when={preferencesOpen()}>
+        <View style={{ flexDirection: "column", gap: 12 }}>
+          <Text style={{ fontSize: 24, color: theme.candidateText }}>设置</Text>
+          <Text style={{ color: theme.candidateText }}>输入方案：{settings.inputScheme}</Text>
+          <Text style={{ color: theme.candidateText }}>每页候选：{settings.pageSize}</Text>
+          <Button onPress={() => preferencesOpen.set(false)}><Text>返回工作台</Text></Button>
+        </View>
+      </If>
+      <If when={!preferencesOpen()}>
+        <View style={{ flexDirection: "column", gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Text style={{ minHeight: 32, fontSize: 18, color: theme.candidateText }}>灵犀 Windows L1 工作台</Text>
+            <Button onPress={() => preferencesOpen.set(true)}><Text>设置</Text></Button>
+          </View>
+          <Button onPress={() => focusInput?.()}><Text>点击此处输入</Text></Button>
+          <View style={{ height: 28 }}>
+            <Text style={{ color: theme.candidateText }}>编码：{snapshot().rawInput || "—"}</Text>
+          </View>
+          <If when={settings.showPinyinInCandidates && (snapshot().displayPinyin || snapshot().rawInput)}>
+            <Text style={{ color: theme.candidateSecondaryText }}>
+              拼音：{snapshot().displayPinyin || snapshot().rawInput}
+            </Text>
+          </If>
+          <CandidateView
+            snapshot={snapshot()}
+            settings={settings}
+            onSelect={(index) => {
+              controller.select(index);
+              synchronize();
+            }}
+            onPage={(delta) => {
+              controller.key(delta < 0 ? "minus" : "plus");
+              synchronize();
+            }}
+          />
+          <View style={{ minHeight: 32, flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Text style={{ color: theme.candidateText }}>已提交：{committedText() || "—"}</Text>
+            <Button onPress={() => {
+              controller.clearCommitted();
+              synchronize();
+            }}><Text>清空输出</Text></Button>
+          </View>
+          <If when={snapshot().error || controller.state.startupError || persistenceError()}>
+            <Text style={{ color: theme.candidateSecondaryText }}>
+              {snapshot().error || controller.state.startupError || persistenceError()}
+            </Text>
+          </If>
+          <Text style={{ minHeight: 24, color: theme.candidateSecondaryText }}>
+            {controller.state.dictionary
+              ? `${controller.state.dictionary.scheme} · ${controller.state.dictionary.entryCount} 词条`
+              : "词库信息不可用"}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}

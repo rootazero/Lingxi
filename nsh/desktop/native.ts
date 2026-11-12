@@ -1,4 +1,5 @@
 export {
+  CandidateTextMeasurement,
   contractVersion,
   createUserHost,
   DesktopHost,
@@ -6,7 +7,7 @@ export {
   measureCandidateText,
 } from "lingxi-desktop/native";
 
-export type DesktopStatus = "ready" | "resourceError" | "configError" | "engineError";
+export type DesktopStatus = string;
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {
   key: string;

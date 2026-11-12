@@ -370,3 +370,46 @@ fn automatic_date_freeze_on_navigation_preserves_text_and_token() {
     assert_ne!(payload(refreshed)["items"], items);
     unsafe { lx_host_destroy(host) };
 }
+
+#[test]
+fn streamed_catalog_commands_rank_request_fill_and_commit_without_learning() {
+    let (_dir, dict) = fixture();
+    let host = create_host(&dict);
+    let send = |cmd: &str, body: Value| {
+        let (status, frame) = command(
+            host,
+            json!({"version":1,"target_token":7,"command":cmd,"payload":body}),
+        );
+        assert_eq!(status, LxStatus::Ok);
+        payload(frame)
+    };
+    send("open", json!({"kind":"phrase"}));
+    send(
+        "begin_catalog_search",
+        json!({"search_id":1,"catalog_revision":4,"query":"key"}),
+    );
+    let body = json!({"id":"stable","label":"Display","text":"body","category":"phrase","abbreviation":"key","name":"Name"});
+    let result = send(
+        "search_catalog_batch",
+        json!({"search_id":1,"items":[body.clone()],"complete":true}),
+    );
+    assert_eq!(result["requested_item_ids"], json!(["stable"]));
+    assert_eq!(result["items"], json!([]));
+    let absent = send("replace_items", json!({"items":[body.clone()]}));
+    assert_eq!(absent["items"], json!([]));
+    let stale = send(
+        "replace_items",
+        json!({"search_id":1,"catalog_revision":3,"items":[body.clone()]}),
+    );
+    assert_eq!(stale["items"], json!([]));
+    let filled = send(
+        "replace_items",
+        json!({"search_id":1,"catalog_revision":4,"items":[body]}),
+    );
+    assert_eq!(filled["items"][0]["id"], "stable");
+    let token = filled["items"][0]["token"].clone();
+    let commit = send("select", json!({"token":token}));
+    assert_eq!(commit["commit_plan"]["text"], "body");
+    assert!(send("select", json!({"token":token}))["commit_plan"].is_null());
+    unsafe { lx_host_destroy(host) };
+}

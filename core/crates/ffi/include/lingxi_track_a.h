@@ -325,6 +325,11 @@
 #define LX_CAND_KIND_PERSONAL_EXPRESSION 6
 
 /**
+ * Engine-owned utility suggestion; selection emits an external CommitPlan.
+ */
+#define LX_CAND_KIND_UTILITY 7
+
+/**
  * 候选来源（`lx_candidate.source`）。
  *
  * 候选身份由 `flags` 承载，`source` 仍然是所有权 / 生命周期分类。

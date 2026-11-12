@@ -65,7 +65,9 @@
 | Release 原生测试编译 | `swift test -c release -Xswiftc -enable-testing --filter SelectionPreferencePerformanceTests` 通过；未启用测量时按条件跳过 |
 | 学习满容量 Release 验收 | 20K 用户词、50K 计数、100K 转移、40K trigram；两个显式容量测试通过 |
 
-完整日志位于本工作树 `.superpowers/sdd/2026-11-11-l1-edit-dag/`；学习容量日志在 `lingxi-calendar-learning/.superpowers/sdd/2026-11-11-l1-calendar-learning/`。普通全量测试的 opt-in 跳过不代替正式资源和容量测量；这些已另行显式运行。
+原始日志在合并清理时迁入主仓库忽略目录 `.superpowers/sdd/2026-11-12-l1-merge-cleanup/worktrees/`：原开发工作树的证据位于各分支名下的 `evidence/.superpowers/`，学习容量证据位于 `calendar-learning` 对应目录。开发分支原始提交另存 `session-branches.bundle`，临时修改另存二进制补丁；不必保留旧工作树即可追溯。普通全量测试的 opt-in 跳过不代替正式资源和容量测量；这些已另行显式运行。
+
+2026-11-12 合并后补验：主目录具有独立工作树未复制的英文/emoji 正式资源，因此额外触发 `ffi/tests/real_resources.rs` 的实际资源检查。串行复现发现四项旧夹具失败：两项读取旧根 TSV、一项仅在首屏检查候选类型、一项假定小鹤启用纠错后仍无中文候选。修正为读取真实已发布表、在完整配置窗口检查类型、承认合法邻键中文候选，同时保留英文上屏及学习隔离断言。显式启用 `LINGXI_REQUIRE_REAL_RESOURCES=1` 后该目标 10/10 通过，FFI 严格 Clippy 和格式检查通过；生产代码及已测运行时代码未改变。相关日志另存合并清理目录。
 
 ## 正式资源与性能
 
@@ -128,7 +130,7 @@ Pi 原生只读 reviewer 对 `d661fb04` 到完整分支及工作区变更进行�
 
 ## 未执行的部分与适用边界
 
-- 未 merge main、push、安装、替换系统输入法或发布；所有修改保留在独立分支。
+- 原独立分支验收时未合并、推送或安装。随后按用户指令将已验收提交快进合并到本地 `main` 并归档清理本次开发工作树；仍未 push、安装、替换系统输入法或发布。
 - 原生计时覆盖 Rust FFI、Swift owned copy 与直接调用的离屏生产渲染器，不经过真实 InputController / IMK / 屏幕事件链。未注册或切换新的系统输入法执行物理按键验收，不能据桥接结果断言安装版完整按键处理器或屏幕候选可见延迟已经达标。
 - 未执行 Windows/iOS 原生构建、真实外部 AI 服务或跨硬件性能认证。L1 实现不依赖 AI 服务。
 - 编辑召回是有界的一次编辑，不是任意多错的穷举；跨音节编辑证明不能在内部部分提交。双拼新编辑族不在本次范围。

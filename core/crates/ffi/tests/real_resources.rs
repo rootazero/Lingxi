@@ -15,6 +15,7 @@ use ffi::abi::{
     LxStatus,
 };
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_persist, lx_host_process};
+use learning::testkit::read_table;
 use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, syllable};
 
 /// Approved screenshot table (spec §6.2): Chinese source, its syllables, expected emoji.
@@ -80,6 +81,17 @@ struct Host(*mut LxHost);
 
 impl Host {
     fn new(res: &Resources, scheme: u32, english: bool, emoji: bool, learn: Option<&Path>) -> Self {
+        Self::with_page_size(res, scheme, english, emoji, learn, 9)
+    }
+
+    fn with_page_size(
+        res: &Resources,
+        scheme: u32,
+        english: bool,
+        emoji: bool,
+        learn: Option<&Path>,
+        page_size: u32,
+    ) -> Self {
         let dict = res.dict.to_str().unwrap();
         let english_path = res.english.to_str().unwrap();
         let emoji_path = res.emoji.to_str().unwrap();
@@ -89,7 +101,7 @@ impl Host {
             version: LX_HOST_CONFIG_VERSION,
             dict_path: bytes(dict),
             learn_dir: bytes(learn_dir),
-            page_size: 9,
+            page_size,
             scheme,
             jianpin_enabled: 1,
             max_candidates: LX_MAX_CANDIDATES_LIMIT,
@@ -295,10 +307,10 @@ fn applic_completions_coexist_with_chinese_and_commit_full_word() {
             "{context}: {list:?}"
         );
         assert_eq!(list[0].0, "application", "{context}: {list:?}");
-        // Full pinyin also reads `a-p-p-l-i-c` as Chinese; xiaohe has no such syllables.
-        assert_eq!(
+        // Full pinyin reads the prefix as Chinese; default-on neighbor correction
+        // also gives xiaohe a valid Chinese prefix (for example ap -> ao).
+        assert!(
             list.iter().any(is_chinese),
-            scheme == "quanpin",
             "{context}: Chinese coexists: {list:?}"
         );
         assert_english_block_precedes_chinese(&list, &context);
@@ -330,7 +342,9 @@ fn applic_ranks_application_first_per_spec_example() {
 #[test]
 fn real_resource_unified_ranking_preserves_public_candidate_kinds() {
     let Some(res) = resources() else { return };
-    let host = Host::new(&res, 0, false, false, None);
+    // Candidate-kind coverage inspects the full configured window, independently
+    // of whether new correction proofs move a partial word off the first page.
+    let host = Host::with_page_size(&res, 0, false, false, None, 45);
 
     let shiyi = host.type_keys("shiyi");
     // 2026-11-05: the approved joint-score contract removes the old hard source/type
@@ -342,7 +356,7 @@ fn real_resource_unified_ranking_preserves_public_candidate_kinds() {
         );
     }
 
-    let zuheci = Host::new(&res, 0, false, false, None).type_keys("zuheci");
+    let zuheci = Host::with_page_size(&res, 0, false, false, None, 45).type_keys("zuheci");
     for (text, kind) in [
         ("组合此", LX_CAND_KIND_SENTENCE),
         ("组合次", LX_CAND_KIND_SENTENCE),
@@ -422,7 +436,7 @@ fn learning_store_gains_no_english_or_emoji_words_or_ngrams() {
 
         let stored: String = ["words.tsv", "counts.tsv", "ngram.tsv"]
             .iter()
-            .filter_map(|name| std::fs::read_to_string(learn.path().join(name)).ok())
+            .map(|name| read_table(learn.path(), name))
             .collect();
         assert!(
             stored.contains("哈哈"),
@@ -488,8 +502,7 @@ fn adjacent_chinese_commits_do_form_the_bigram() {
 }
 
 fn has_bigram(learn: &tempfile::TempDir, left: &str, right: &str) -> bool {
-    std::fs::read_to_string(learn.path().join("ngram.tsv"))
-        .unwrap_or_default()
+    read_table(learn.path(), "ngram.tsv")
         .lines()
         .any(|line| line.split('\t').take(2).eq([left, right]))
 }

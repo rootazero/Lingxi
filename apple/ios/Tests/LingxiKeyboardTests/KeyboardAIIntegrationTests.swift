@@ -180,6 +180,14 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         controller.viewWillDisappear(false)
         try? FileManager.default.removeItem(at: directory)
     }
+    func persistedLearningCounts() throws -> String? {
+        let manifest = directory.appendingPathComponent("learning-current")
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return nil }
+        let lines = try String(contentsOf: manifest, encoding: .utf8).split(separator: "\n")
+        let generation = try #require(lines.first { $0.hasPrefix("generation=") }
+            .flatMap { UInt64($0.dropFirst("generation=".count)) })
+        return try String(contentsOf: directory.appendingPathComponent("learning-generation-\(generation)/counts.tsv"), encoding: .utf8)
+    }
     var session: KeyboardSession { controller.session! }
     var router: KeyboardInteractionRouter { controller.interactionRouter! }
     var root: KeyboardRootView { controller.rootView! }
@@ -317,9 +325,8 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         if !admitted {
             #expect(!text.contains("浩浩浩浩"))
             try rig.native?.persist()
-            let file = rig.directory.appendingPathComponent("counts.tsv")
-            if FileManager.default.fileExists(atPath: file.path) {
-                #expect(try !String(contentsOf: file, encoding: .utf8).contains("浩浩浩浩"))
+            if let rows = try rig.persistedLearningCounts() {
+                #expect(!rows.contains("浩浩浩浩"))
             }
         }
     }
@@ -607,7 +614,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(rig.router.lastError == .staleCandidate)
         #expect(try rig.native?.learningStatistics() == after)
         try rig.native?.persist()
-        let rows = try String(contentsOf: rig.directory.appendingPathComponent("counts.tsv"), encoding: .utf8)
+        let rows = try #require(rig.persistedLearningCounts())
         #expect(rows.split(separator: "\n").filter { $0.contains("耗耗耗耗") }.count == 1)
         #expect(!rows.contains("浩浩浩浩"))
     }
@@ -648,7 +655,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         let after = try #require(rig.native).learningStatistics()
         #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1 && after.ngrams == before.ngrams + 1)
         try rig.native?.persist()
-        let counts = try String(contentsOf: rig.directory.appendingPathComponent("counts.tsv"), encoding: .utf8)
+        let counts = try #require(rig.persistedLearningCounts())
         #expect(counts.split(separator: "\n").filter { $0.contains("浩浩浩浩") }.count == 1)
         #expect(rig.controller.effectiveConfiguration.cloudApiKey == nil && rig.controller.effectiveConfiguration.l2Consent == nil)
         #expect(!element.accessibilityActivate())

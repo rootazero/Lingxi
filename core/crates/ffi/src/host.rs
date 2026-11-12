@@ -234,6 +234,10 @@ pub(crate) struct LxHostInner {
     promotion_risk_runner_up: ai::RiskSignal,
     promotion_risk_habit: ai::RiskSignal,
     promotion_risk_sensitive: ai::RiskSignal,
+    /// Unified utility session state; it is additive to the legacy keyboard frame state.
+    pub(crate) utilities: engine::utilities::UtilitySession,
+    pub(crate) utilities_frame: crate::utilities_abi::LxUtilitiesFrameV1,
+    pub(crate) utilities_payload: Vec<u8>,
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
     #[cfg(test)]
@@ -351,7 +355,17 @@ impl LxHostInner {
         let segments_before = self.engine.segment_count();
         self.invalidate_candidates();
         self.generation = self.generation.wrapping_add(1);
-        let mut engine_frame = self.engine.handle_with_all_candidates(key, intent);
+        let engine_frame = self.engine.handle_with_all_candidates(key, intent);
+        self.finish_key_transaction(engine_frame, &keys_before, segments_before, is_escape)
+    }
+
+    fn finish_key_transaction(
+        &mut self,
+        mut engine_frame: Frame,
+        keys_before: &[u8],
+        segments_before: usize,
+        is_escape: bool,
+    ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
         let candidates = std::mem::take(&mut engine_frame.candidates);
         #[cfg(test)]
         let candidates = self.candidate_override.take().unwrap_or(candidates);
@@ -1164,6 +1178,17 @@ unsafe fn create_impl_with_domain(
         promotion_risk_runner_up: ai::RiskSignal::UNMEASURED,
         promotion_risk_habit: ai::RiskSignal::UNMEASURED,
         promotion_risk_sensitive: ai::RiskSignal::UNMEASURED,
+        utilities: engine::utilities::UtilitySession::new(),
+        utilities_frame: crate::utilities_abi::LxUtilitiesFrameV1 {
+            version: crate::utilities_abi::LX_UTILITIES_VERSION,
+            struct_size: core::mem::size_of::<crate::utilities_abi::LxUtilitiesFrameV1>() as u32,
+            revision: 0,
+            frame: core::ptr::null(),
+            payload: core::ptr::null(),
+            payload_len: 0,
+            reserved: 0,
+        },
+        utilities_payload: Vec::new(),
         #[cfg(test)]
         maintain_override: None,
         #[cfg(test)]
@@ -1335,6 +1360,15 @@ unsafe fn process_impl(
         return Err(LxStatus::InvalidArgument);
     }
     let decoded = unsafe { decode_event(event) }.map_err(|error| error.status())?;
+    // SAFETY: the handle was checked above and is exclusively owned for this call.
+    process_decoded(unsafe { &mut *host.cast::<LxHostInner>() }, decoded, intent)
+}
+
+fn process_decoded(
+    inner: &mut LxHostInner,
+    decoded: DecodedEvent,
+    intent: engine::SelectionIntent,
+) -> Result<*const LxFrame, LxStatus> {
     if intent == engine::SelectionIntent::Explicit
         && !matches!(
             decoded,
@@ -1343,7 +1377,6 @@ unsafe fn process_impl(
     {
         return Err(LxStatus::InvalidArgument);
     }
-    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
     inner.last_event_ms = event_now_ms(&decoded);
     inner.engine.advance_expression_time(inner.last_event_ms);
@@ -2852,6 +2885,115 @@ pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
 /// 2. `out_frame` / `out_host` 在 panic 路径**不被写入**，调用者保留的上一有效帧不被破坏；
 /// 3. `destroy` 的 panic 被食掉，不 abort；
 /// 4. 正常输入错误仍如实返回（不吞正常错误）。
+/// Process one versioned utility command and publish an owned utility payload.
+///
+/// The JSON bytes are decoded once at the ABI boundary. Utility selections return a
+/// commit plan only; this entry never inserts text into the target application.
+unsafe fn utilities_process_impl(
+    host: *mut LxHost,
+    command: *const u8,
+    command_len: u32,
+    out_frame: *mut *const crate::utilities_abi::LxUtilitiesFrameV1,
+) -> Result<(), LxStatus> {
+    if host.is_null() || out_frame.is_null()
+        || command_len == 0 || command_len as usize > crate::utilities_abi::MAX_COMMAND_BYTES
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
+    if command.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    // SAFETY: the caller supplies a readable command buffer for command_len bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(command, command_len as usize) };
+    let decoded = crate::utilities_abi::decode_command(bytes)?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let context = engine::utilities::UtilityContext {
+        now_ms: decoded.now_ms,
+        target_token: decoded.target_token,
+        secure: decoded.secure,
+    };
+    let normal_input = match &decoded.event {
+        engine::utilities::UtilityEvent::Input { event, selection_intent }
+            if decoded.secure || !inner.utilities.is_toolbar_shortcut(&inner.engine, *event) => {
+                let now_ms = decoded.now_ms;
+                let event = match *event {
+                    KeyEvent::Char(ch) => DecodedEvent::Char { ch, now_ms },
+                    KeyEvent::Backspace => DecodedEvent::Backspace { now_ms },
+                    KeyEvent::Space => DecodedEvent::Space { now_ms },
+                    KeyEvent::Enter => DecodedEvent::Enter { now_ms },
+                    KeyEvent::Select(index) => DecodedEvent::Select { index, now_ms },
+                    KeyEvent::Escape => DecodedEvent::Escape { now_ms },
+                };
+                Some((event, *selection_intent))
+            }
+        _ => None,
+    };
+    let (utility, commit, frame_ptr) = if let Some((event, intent)) = normal_input {
+        let frame = process_decoded(inner, event, intent)?;
+        (inner.utilities.input_processed(context), None, frame)
+    } else {
+        let is_input = matches!(&decoded.event, engine::utilities::UtilityEvent::Input { .. });
+        let keys_before = inner.engine.keys().to_vec();
+        let segments_before = inner.engine.segment_count();
+        if is_input {
+            inner.last_event_ms = decoded.now_ms;
+            inner.engine.advance_expression_time(decoded.now_ms);
+            inner.expression_output_generation = None;
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+        }
+        let update = inner.utilities.process(&mut inner.engine, decoded.event, context);
+        let frame = if is_input {
+            inner.finish_key_transaction(update.frame, &keys_before, segments_before, false)?.0
+        } else {
+            inner.store.current()
+        };
+        (update.utility, update.commit, frame)
+    };
+    inner.utilities_payload = crate::utilities_abi::encode_frame(&utility, commit.as_ref())?;
+    inner.utilities_frame = crate::utilities_abi::LxUtilitiesFrameV1 {
+        version: crate::utilities_abi::LX_UTILITIES_VERSION,
+        struct_size: core::mem::size_of::<crate::utilities_abi::LxUtilitiesFrameV1>() as u32,
+        revision: utility.revision,
+        frame: frame_ptr,
+        payload: inner.utilities_payload.as_ptr(),
+        payload_len: u32::try_from(inner.utilities_payload.len())
+            .map_err(|_| LxStatus::Internal)?,
+        reserved: 0,
+    };
+    unsafe { *out_frame = core::ptr::addr_of!(inner.utilities_frame) };
+    Ok(())
+}
+
+/// Versioned deterministic utility command entry point.
+///
+/// # Safety
+/// `host` and `out_frame` are live writable pointers owned by the caller. When
+/// `command_len > 0`, `command` points to `command_len` readable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_utilities_v1(
+    host: *mut LxHost,
+    command: *const u8,
+    command_len: u32,
+    out_frame: *mut *const crate::utilities_abi::LxUtilitiesFrameV1,
+) -> LxStatus {
+    // SAFETY: Same borrowed-view invalidation contract as the legacy host entries.
+    unsafe {
+        clear_slice_borrow(host);
+        clear_ai_borrow(host);
+    }
+    if host.is_null() || out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            unsafe { utilities_process_impl(host, command, command_len, out_frame) }
+                .map_or_else(|status| status, |_| LxStatus::Ok)
+        },
+        LxStatus::Internal,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     mod candidate_materialization;

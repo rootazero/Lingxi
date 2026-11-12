@@ -64,7 +64,7 @@ exclude = [
     "DISPLAY_PREVIEW_V2", "DISPLAY_FINALIZE_V2", "DISPLAY_PREVIEW_READY_V2",
 ]
 include = [
-    "LX_ABI_VERSION", "LX_SELECTION_INTENT_PASSIVE", "LX_SELECTION_INTENT_EXPLICIT",
+    "LX_ABI_VERSION", "LX_UTILITIES_VERSION", "LX_SELECTION_INTENT_PASSIVE", "LX_SELECTION_INTENT_EXPLICIT",
     "LX_HOST_CONFIG_VERSION_V2",
     "LX_HOST_CONFIG_VERSION_V3",
     "LX_HOST_CONFIG_VERSION_V4",
@@ -151,6 +151,7 @@ include = [
     "LxDictionaryInfo",
     "LxSchemeInfo",
     "LxHost",
+    "LxUtilitiesFrameV1",
     "lx_host_create",
     "lx_host_create_with_domain",
     "lx_host_reload_catalog",
@@ -171,7 +172,7 @@ include = [
     "lx_host_learning_statistics",
     "lx_host_dictionary_info",
     "lx_host_scheme_info",
-]
+    "lx_host_utilities_v1",]
 
 # Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。
 [export.rename]

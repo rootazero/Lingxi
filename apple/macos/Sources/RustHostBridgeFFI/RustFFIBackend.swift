@@ -198,6 +198,28 @@ public final class RustFFIBackend: HostBackend {
         return try Self.snapshot(handle, frame)
     }
 
+    public func utilities(_ command: UtilityCommand, context: UtilityContext) throws -> UtilityUpdateSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        let bytes = try command.encoded(context: context)
+        var output: UnsafePointer<LxUtilitiesFrameV1>?
+        let status = bytes.withUnsafeBytes { buffer in
+            UInt32(lx_host_utilities_v1(handle, buffer.bindMemory(to: UInt8.self).baseAddress,
+                                       UInt32(buffer.count), &output))
+        }
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.event)
+        }
+        guard let raw = output?.pointee, raw.version == 1,
+              raw.struct_size == MemoryLayout<LxUtilitiesFrameV1>.size, raw.reserved == 0,
+              raw.payload_len > 0, raw.payload_len <= 8 * 1024 * 1024,
+              let payload = raw.payload, let frame = raw.frame else {
+            throw UtilityBridgeError.malformedFrame
+        }
+        // Decode utilities before snapshot() invokes any host getter and ends the borrow.
+        let utility = try UtilityFrameSnapshot.decode(payload: Data(bytes: payload, count: Int(raw.payload_len)))
+        return try UtilityUpdateSnapshot(frame: Self.snapshot(handle, frame), utility: utility)
+    }
+
     public func setStatisticsDay(_ day: UInt32) throws {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_statistics_day(handle, day))

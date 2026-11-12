@@ -1,0 +1,62 @@
+import Foundation
+import XCTest
+@testable import RustHostBridge
+import RustHostBridgeFFI
+import HostSupport
+
+final class UtilitiesBridgeTests: XCTestCase {
+    func testTypedCommandsUseRealFFIAndReturnOwnedSnapshots() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dictionary = directory.appendingPathComponent("test.tsv")
+        try "你\tni\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
+        let config = HostConfig(dictPath: dictionary.path, learnDir: "", pageSize: 6, scheme: HostConfig.schemeQuanpin)
+        let bridge = RustHostBridge(config: config, queue: DispatchQueue(label: "utility-test"), backend: try RustFFIBackend(config: config))
+        _ = try bridge.utilities(.configure(datesEnabled: true, vShortcutsEnabled: true), context: .init(targetToken: 7))
+        _ = try bridge.utilities(.open(.dateTime), context: .init(targetToken: 7))
+        _ = try bridge.utilities(.dateTime(.init(year: 2026, month: 11, day: 10, weekday: 2, hour: 15, minute: 52, second: 9, timezone: "Asia/Shanghai")), context: .init(targetToken: 7))
+        let first = try bridge.utilities(.search("riqi"), context: .init(targetToken: 7))
+        XCTAssertEqual(first.utility.items.first?.text, "2026年11月10日")
+        let token = try XCTUnwrap(first.utility.items.first?.token)
+        let selected = try bridge.utilities(.select(token), context: .init(targetToken: 7))
+        XCTAssertEqual(selected.utility.commitPlan?.text, "2026年11月10日")
+        _ = try bridge.utilities(.close, context: .init(targetToken: 7))
+        XCTAssertEqual(first.utility.items.first?.text, "2026年11月10日")
+        XCTAssertEqual(selected.utility.commitPlan?.text, "2026年11月10日")
+    }
+
+    func testDecodesVersionedUtilityFrameAndCommitPlan() throws {
+        let payload = Data(#"""
+        {
+          "version": 1,
+          "revision": 4,
+          "mode": "tool",
+          "query": "riqi",
+          "items": [{"id":"date-0","label":"2026年11月10日","text":"2026年11月10日","kind":"datetime","token":9,"snapshot_revision":4}],
+          "selected_index": 0,
+          "has_more": false,
+          "notice": null,
+          "requested_item_ids": ["date-0"],
+          "commit_plan": {"id": 2,"target_token": 7,"text":"2026年11月10日","origin":"datetime","format":"eligible"},
+          "translation": null
+        }
+        """#.utf8)
+
+        let frame = try UtilityFrameSnapshot.decode(payload: payload)
+        XCTAssertEqual(frame.version, 1)
+        XCTAssertEqual(frame.items.first?.text, "2026年11月10日")
+        XCTAssertEqual(frame.commitPlan?.targetToken, 7)
+    }
+
+    func testRejectsUnknownUtilityVersion() {
+        let payload = Data(#"{"version":2,"revision":0,"mode":"closed","query":"","items":[],"selected_index":null,"has_more":false,"notice":null,"requested_item_ids":[],"commit_plan":null,"translation":null}"#.utf8)
+        XCTAssertThrowsError(try UtilityFrameSnapshot.decode(payload: payload)) { error in
+            guard let bridgeError = error as? UtilityBridgeError else {
+                XCTFail("unexpected error: \(error)")
+                return
+            }
+            XCTAssertEqual(bridgeError, .unsupportedVersion(2))
+        }
+    }
+}

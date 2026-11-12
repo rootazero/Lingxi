@@ -499,6 +499,8 @@
 
 #define LX_SELECTION_INTENT_EXPLICIT 1
 
+#define LX_UTILITIES_VERSION 1
+
 /**
  * `lx_host_create` / 各入口的统一返回码。
  *
@@ -1234,6 +1236,16 @@ typedef struct LxStatisticsSummary {
     struct LxVocabularySummary vocabulary;
 } LxStatisticsSummary;
 
+typedef struct LxUtilitiesFrameV1 {
+    uint32_t version;
+    uint32_t struct_size;
+    uint64_t revision;
+    const struct LxFrame *frame;
+    const uint8_t *payload;
+    uint32_t payload_len;
+    uint32_t reserved;
+} LxUtilitiesFrameV1;
+
 /**
  * 旧版候选记录（v1，32 字节），仅由旧 frame / slice 结果携带。
  *
@@ -1834,6 +1846,18 @@ LxStatus lx_host_maintain(struct lx_host *host,
  * `host` 必须是 [`lx_host_create`] 返回的指针，且此前未被销毁。
  */
 void lx_host_destroy(struct lx_host *host);
+
+/**
+ * Versioned deterministic utility command entry point.
+ *
+ * # Safety
+ * `host` and `out_frame` are live writable pointers owned by the caller. When
+ * `command_len > 0`, `command` points to `command_len` readable bytes for this call.
+ */
+LxStatus lx_host_utilities_v1(struct lx_host *host,
+                              const uint8_t *command,
+                              uint32_t command_len,
+                              const struct LxUtilitiesFrameV1 **out_frame);
 
 /**
  * Process a selection with action intent. Explicit is valid only for Select/Space.

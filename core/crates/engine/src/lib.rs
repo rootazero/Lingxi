@@ -26,6 +26,7 @@ pub mod preedit;
 pub mod scorer;
 pub mod selection;
 pub mod types;
+pub mod utilities;
 
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;

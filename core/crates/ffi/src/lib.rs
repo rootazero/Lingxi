@@ -19,6 +19,7 @@ pub mod decode;
 pub mod frame;
 pub mod host;
 pub mod slice;
+pub mod utilities_abi;
 pub mod voice_abi;
 
 pub use abi::{
@@ -57,9 +58,10 @@ pub use host::{
     lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
     lx_host_set_max_candidates, lx_host_set_page_size, lx_host_set_scheme,
     lx_host_set_selection_threshold, lx_host_set_statistics_day, lx_host_set_view,
-    lx_host_settings, lx_host_statistics,
+    lx_host_settings, lx_host_statistics, lx_host_utilities_v1,
 };
 pub use slice::SliceStore;
+pub use utilities_abi::{LX_UTILITIES_VERSION, LxUtilitiesFrameV1};
 pub use voice_abi::{
     LX_VOICE_API_VERSION, LX_VOICE_MAX_PAYLOAD_BYTES, LX_VOICE_MAX_RESPONSE_BYTES, LxVoiceEnvelope,
     LxVoiceHost, lx_voice_create, lx_voice_deliver, lx_voice_destroy, lx_voice_process,

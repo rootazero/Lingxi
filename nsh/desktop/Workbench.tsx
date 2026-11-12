@@ -57,7 +57,7 @@ export function Workbench(props: {
     settings.set(result.settings);
     controller.adoptSnapshot(result.snapshot);
     synchronize();
-    settingsError.set(result.persistenceError ? `已生效但未保存：${result.persistenceError}` : "");
+    settingsError.set(result.persistenceError);
   }
 
   function reloadConfig() {
@@ -87,6 +87,15 @@ export function Workbench(props: {
     controller.dispose();
   });
 
+  function dictionaryInfo() {
+    if (!controller.state.dictionary) return null;
+    return {
+      ...controller.state.dictionary,
+      scheme: settings().inputScheme,
+      schemeCode: ["quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"].indexOf(settings().inputScheme),
+    };
+  }
+
   const theme = activeTheme();
   return (
     <View
@@ -106,7 +115,7 @@ export function Workbench(props: {
       <If when={preferencesOpen()}>
         <Preferences
           settings={settings()}
-          dictionary={controller.state.dictionary}
+          dictionary={dictionaryInfo()}
           onApply={applySettings}
           onReload={reloadConfig}
           onClose={() => preferencesOpen.set(false)}
@@ -147,8 +156,8 @@ export function Workbench(props: {
             }}><Text>清空输出</Text></Button>
           </View>
           <Text style={{ minHeight: 24, color: theme.candidateSecondaryText }}>
-            {controller.state.dictionary
-              ? `${controller.state.dictionary.scheme} · ${controller.state.dictionary.entryCount} 词条`
+            {dictionaryInfo()
+              ? `${dictionaryInfo()?.scheme} · ${dictionaryInfo()?.entryCount} 词条`
               : "词库信息不可用"}
           </Text>
         </View>

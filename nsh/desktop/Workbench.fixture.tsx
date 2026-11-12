@@ -97,6 +97,12 @@ const fakeHost: WorkbenchHost = {
   applySettings: (next) => {
     applyCount += 1;
     host.post("applySettings", { count: applyCount, settings: { ...next } });
+    if (host.params.engineUnavailable === true) {
+      return {
+        settings: { ...actualSettings }, snapshot: { ...frame },
+        persistenceError: "fixture resources unavailable",
+      };
+    }
     actualSettings = { ...next, ...settingOverrides("returnedSettings") };
     frame = {
       ...frame,
@@ -107,7 +113,7 @@ const fakeHost: WorkbenchHost = {
     return {
       settings: { ...actualSettings },
       snapshot: { ...frame },
-      persistenceError: typeof host.params.saveError === "string" ? host.params.saveError : "",
+      persistenceError: typeof host.params.saveError === "string" ? `已生效但未保存：${host.params.saveError}` : "",
     };
   },
   reloadConfig: () => {

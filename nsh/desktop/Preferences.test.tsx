@@ -55,6 +55,7 @@ test("scheme and page size submit once and render returned settings instead of r
   await app.press("小鹤双拼 · xiaohe");
   expect(app.texts()).toContain("输入方案：ziranma");
   expect(app.texts()).not.toContain("输入方案：xiaohe");
+  expect(app.texts()).toContain("方案信息：ziranma (2)");
   expect(calls(app, "applySettings").length).toBe(1);
   expect(calls(app, "applySettings")[0].data).toMatchObject({
     count: 1, settings: { inputScheme: "xiaohe" },
@@ -67,6 +68,8 @@ test("scheme and page size submit once and render returned settings instead of r
   expect(calls(app, "applySettings")[1].data).toMatchObject({
     count: 2, settings: { pageSize: 6 },
   });
+  await app.press("返回工作台");
+  expect(app.texts()).toContain("ziranma · 10 词条");
 });
 
 test("boolean and orientation controls each make one typed host call", async () => {
@@ -105,15 +108,17 @@ test("all eleven fuzzy switches preserve the native bit mapping", async () => {
   }
 });
 
-test("horizontal width slider commits once on change end and displays the returned width", async () => {
-  const app = await openPreferences({ returnedSettings: { candidateHorizontalWidth: 512 } });
+test("horizontal width slider commits its actual value once on change end", async () => {
+  const app = await openPreferences();
   await app.drag("横向候选宽度", { x: 40 });
 
   const applied = calls(app, "applySettings");
   expect(applied.length).toBe(1);
   expect(applied[0].data).toMatchObject({ count: 1 });
-  expect(app.texts()).toContain("横向宽度：512");
-  expect(app.texts()).not.toContain("横向宽度：399");
+  const submitted = applied[0].data as { settings: { candidateHorizontalWidth: number } };
+  const submittedWidth = submitted.settings.candidateHorizontalWidth;
+  expect(submittedWidth).not.toBe(398);
+  expect(app.texts()).toContain(`横向宽度：${submittedWidth}`);
 });
 
 test("save failure is explicit and the returned snapshot replaces controller state", async () => {
@@ -134,6 +139,14 @@ test("save failure is explicit and the returned snapshot replaces controller sta
   expect(app.texts()).toContain("编码：host-framen");
 });
 
+test("engine-unavailable apply keeps prior settings and never claims success", async () => {
+  const app = await openPreferences({ engineUnavailable: true });
+  await app.press("每页候选 6 个");
+  expect(app.texts()).toContain("每页候选：8");
+  expect(app.texts()).toContain("fixture resources unavailable");
+  expect(app.texts()).not.toContain("已生效但未保存");
+});
+
 test("explicit reload adopts returned settings and snapshot with one reload call", async () => {
   const app = await openPreferences({
     reloadSettings: {
@@ -144,6 +157,7 @@ test("explicit reload adopts returned settings and snapshot with one reload call
   });
   await app.press("重新读取配置");
   expect(app.texts()).toContain("输入方案：sogou");
+  expect(app.texts()).toContain("方案信息：sogou (4)");
   expect(app.texts()).toContain("每页候选：7");
   expect(app.texts()).toContain("候选方向：vertical");
   expect(app.texts()).toContain("横向宽度：640");

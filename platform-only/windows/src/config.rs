@@ -80,7 +80,11 @@ impl ConfigStore {
     }
 
     pub fn save(&self, next: &DesktopConfig) -> Result<(), ConfigError> {
+        let existing = self.load()?;
         let mut next = next.clone();
+        for (key, value) in existing.extra {
+            next.extra.entry(key).or_insert(value);
+        }
         next.clamp_limits();
         let mut bytes = serde_json::to_vec_pretty(&next)?;
         bytes.push(b'\n');

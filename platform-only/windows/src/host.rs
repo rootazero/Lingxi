@@ -142,6 +142,11 @@ impl WindowsHost {
 
     pub fn apply_settings(&mut self, mut next: DesktopSettings) -> SettingsResult {
         next.clamp_limits();
+        for (key, value) in &self.config.extra {
+            next.extra
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
         self.apply_settings_inner(next, true)
     }
 

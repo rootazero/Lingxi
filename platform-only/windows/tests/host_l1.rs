@@ -4,6 +4,7 @@ use lingxi_windows::{
     ConfigStore, DesktopConfig, DesktopKey, DesktopSettings, DesktopSnapshot, FuzzyConfig,
     HostPaths, ResourcePaths, WindowsHost,
 };
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -475,23 +476,53 @@ fn invalid_scheme_preserves_retained_config_and_disk() {
 }
 
 #[test]
-fn save_failure_retains_runtime_settings_and_later_save_clears_guard() {
+fn settings_apply_retains_unknown_fields_and_preserves_them_on_disk() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-unknown-fields");
+    let config_path = dir.config_path();
+    fs::write(&config_path, r#"{"futureField":{"enabled":true}}"#).unwrap();
+    let initial = ConfigStore::at(config_path.clone()).load().unwrap();
+    let mut host = host(&dir, initial);
+    let mut next = host.settings();
+    next.extra.clear();
+    next.page_size = 6;
+
+    let applied = host.apply_settings(next);
+
+    assert_eq!(applied.persistence_error, "");
+    assert_eq!(
+        applied.settings.extra["futureField"],
+        json!({"enabled": true})
+    );
+    assert_eq!(
+        ConfigStore::at(config_path).load().unwrap().extra["futureField"],
+        json!({"enabled": true})
+    );
+}
+
+#[test]
+fn learning_enabled_save_failure_suppresses_persist_and_drop_until_successful_save() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let failing_host = |dir: &TestDir| {
+        let config_path = dir.config_path();
+        ConfigStore::at(config_path.clone())
+            .save(&DesktopConfig::default())
+            .unwrap();
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+        host_at(dir, DesktopConfig::default(), config_path)
+    };
+
     let dir = TestDir::new("settings-save-failure");
     let original_config = dir.config_path();
-    ConfigStore::at(original_config.clone())
-        .save(&DesktopConfig::default())
-        .unwrap();
-    fs::remove_file(&original_config).unwrap();
-    fs::create_dir(&original_config).unwrap();
-    let mut host = host_at(&dir, DesktopConfig::default(), original_config.clone());
+    let mut host = failing_host(&dir);
     let learning_dir = dir.learning_dir();
     type_text(&mut host, "nihao");
     host.process_key(key(" ", " "));
     let before_learning = learning_files(&learning_dir);
     let mut next = host.settings();
     next.input_scheme = "xiaohe".to_owned();
-    next.learning_paused = true;
+    assert!(!next.learning_paused);
 
     let failed = host.apply_settings(next.clone());
     assert!(failed.persistence_error.starts_with("已生效但未保存"));
@@ -504,8 +535,7 @@ fn save_failure_retains_runtime_settings_and_later_save_clears_guard() {
     // Restoring the original path lets this same host save again and re-enable
     // learning writes without changing the core learning semantics.
     fs::remove_dir(&original_config).unwrap();
-    let mut learning = host.settings();
-    learning.learning_paused = false;
+    let learning = host.settings();
     let saved = host.apply_settings(learning.clone());
     assert_eq!(saved.persistence_error, "");
     assert_eq!(ConfigStore::at(original_config).load().unwrap(), learning);
@@ -513,6 +543,24 @@ fn save_failure_retains_runtime_settings_and_later_save_clears_guard() {
     host.process_key(key(" ", " "));
     host.persist().unwrap();
     assert_ne!(learning_files(&learning_dir), before_learning);
+
+    let drop_dir = TestDir::new("settings-save-failure-drop");
+    let drop_learning_dir = drop_dir.learning_dir();
+    let mut dropped = failing_host(&drop_dir);
+    type_text(&mut dropped, "nihao");
+    dropped.process_key(key(" ", " "));
+    let before_drop = learning_files(&drop_learning_dir);
+    let mut drop_settings = dropped.settings();
+    drop_settings.input_scheme = "xiaohe".to_owned();
+    assert!(!drop_settings.learning_paused);
+    assert!(dropped
+        .apply_settings(drop_settings)
+        .persistence_error
+        .starts_with("已生效但未保存"));
+    dropped.persist().unwrap();
+    assert_eq!(learning_files(&drop_learning_dir), before_drop);
+    drop(dropped);
+    assert_eq!(learning_files(&drop_learning_dir), before_drop);
 }
 
 #[test]

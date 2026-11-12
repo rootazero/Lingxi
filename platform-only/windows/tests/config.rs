@@ -226,6 +226,8 @@ fn invalid_json_and_invalid_field_types_return_errors_without_rewriting() {
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
         assert!(store.reload().is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        assert!(store.save(&DesktopConfig::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
     }
 }
 
@@ -260,6 +262,23 @@ fn save_and_reload_preserve_unknown_fields_unicode_and_lf() {
     let reloaded = store.reload().unwrap();
     assert_eq!(reloaded.extra, config.extra);
     assert!(reloaded.learning_paused);
+}
+
+#[test]
+fn save_merges_existing_unknown_fields_not_explicitly_present_in_next() {
+    let dir = TestDir::new("merge-unknown");
+    let (store, _) = store_with_json(
+        &dir,
+        r#"{"futureField":{"enabled":true},"explicitField":"old"}"#,
+    );
+    let mut next = DesktopConfig::default();
+    next.extra.insert("explicitField".to_owned(), json!("next"));
+
+    store.save(&next).unwrap();
+
+    let saved = store.load().unwrap();
+    assert_eq!(saved.extra["futureField"], json!({"enabled": true}));
+    assert_eq!(saved.extra["explicitField"], json!("next"));
 }
 
 #[test]

@@ -6,6 +6,7 @@
 /// delivery is never represented as a [`VoiceOutcome`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryOutcome {
+    Translation(crate::TranslationDeliveryOutcome),
     /// A result applied on the voice channel.
     Voice(crate::voice::VoiceOutcome),
     /// A result applied on the candidate channel.

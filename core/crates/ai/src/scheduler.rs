@@ -16,6 +16,7 @@ use crate::{
 
 #[path = "scheduler/l3_auto.rs"]
 mod l3_auto;
+mod translation;
 use l3_auto::L3AutoSlot;
 pub use l3_auto::{L3AutoEffect, L3AutoProviderMode};
 
@@ -82,6 +83,12 @@ impl SchedulerConfig {
 /// 宿主执行或展示的调度效果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchedulerEffect {
+    TranslationReady(crate::TranslationResult),
+    TranslationLoading(crate::TranslationRequest),
+    TranslationFailed {
+        request: crate::TranslationRequest,
+        outcome: crate::TranslationDeliveryOutcome,
+    },
     WakeAt {
         generation: Generation,
         deadline_ms: u64,
@@ -144,6 +151,7 @@ pub(crate) struct Scheduler {
     /// L2 (Task 2) 单一槽位：一次 debounce + 一次 provider 往返；deadline 从 enqueue 绝对计算。
     l2: Option<ScheduledL2>,
     l3_auto: Option<L3AutoSlot>,
+    translation: Option<translation::TranslationSlot>,
 }
 
 impl Scheduler {
@@ -159,6 +167,7 @@ impl Scheduler {
             correction: None,
             l2: None,
             l3_auto: None,
+            translation: None,
         }
     }
 
@@ -512,7 +521,8 @@ impl Scheduler {
     }
 
     fn cancel_all(&mut self) -> Vec<SchedulerEffect> {
-        let mut effects = self.cancel_track_b();
+        let mut effects = self.clear_translation();
+        effects.extend(self.cancel_track_b());
         if let Some(scheduled) = self.track_c.take()
             && let Some(cancel) = scheduled.cancel_effect()
         {
@@ -570,6 +580,13 @@ impl Scheduler {
 
     /// 回收与已发请求 identity 匹配的调度槽位；未匹配时幂等无操作。
     pub(crate) fn reclaim_request(&mut self, request_id: RequestId) {
+        if self
+            .translation
+            .as_ref()
+            .is_some_and(|s| s.request.request_id == request_id)
+        {
+            self.translation = None;
+        }
         if let Some(ref req) = self.track_b
             && req.request_id == request_id
         {
@@ -835,6 +852,7 @@ fn intent_parts(intent: &Intent) -> (Source, &str) {
     match intent {
         Intent::TextEntry { source, text } | Intent::Rewrite { source, text } => (*source, text),
         Intent::Action { source, command } => (*source, command),
+        Intent::Translation(input) => (Source::Keyboard, &input.source),
     }
 }
 
@@ -843,5 +861,6 @@ const fn intent_kind(intent: &Intent) -> IntentKind {
         Intent::TextEntry { .. } => IntentKind::TextEntry,
         Intent::Rewrite { .. } => IntentKind::Rewrite,
         Intent::Action { .. } => IntentKind::Action,
+        Intent::Translation(_) => IntentKind::Translation,
     }
 }

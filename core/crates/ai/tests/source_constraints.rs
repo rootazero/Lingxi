@@ -52,6 +52,27 @@ fn numeric_constants_live_only_in_constants_rs() {
     }
 }
 
+fn contains_legacy_name(text: &str, name: &str) -> bool {
+    if name == "ProviderKind" {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|identifier| identifier == name)
+    } else {
+        text.contains(name)
+    }
+}
+
+#[test]
+fn legacy_provider_kind_matches_identifiers_only() {
+    assert!(contains_legacy_name(
+        "let kind: ProviderKind;",
+        "ProviderKind"
+    ));
+    assert!(!contains_legacy_name(
+        "TranslationProviderKind::Local",
+        "ProviderKind"
+    ));
+}
+
 #[test]
 fn legacy_voice_and_speech_names_are_gone() {
     let banned = [
@@ -70,7 +91,7 @@ fn legacy_voice_and_speech_names_are_gone() {
     for (path, text) in crate_sources() {
         for name in banned {
             assert!(
-                !text.contains(name),
+                !contains_legacy_name(&text, name),
                 "{} still mentions {name}",
                 path.display()
             );

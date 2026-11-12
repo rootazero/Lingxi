@@ -5,6 +5,7 @@ mod l3_auto;
 mod stats;
 mod track_bc;
 mod track_bc_deliver;
+mod translation;
 mod voice;
 
 use crate::privacy::{PrivacyPolicy, RouteDecision};
@@ -89,12 +90,24 @@ impl AiRuntime {
     }
 
     fn update_privacy_inner(&mut self, context: PrivacyContext) -> (Vec<SchedulerEffect>, bool) {
-        let l3_cancel = if context != self.privacy_context {
+        let translation_privacy_changed =
+            context != self.privacy_context && self.scheduler.has_translation();
+        let mut translation_cancel = if context != self.privacy_context {
+            self.scheduler.clear_translation()
+        } else {
+            vec![]
+        };
+        translation_cancel = self.record_effects(&translation_cancel, None, None);
+        let mut l3_cancel = if context != self.privacy_context {
             self.invalidate_l3_auto()
         } else {
             vec![]
         };
+        l3_cancel.extend(translation_cancel);
         if !is_stricter(&self.privacy_context, &context) {
+            if translation_privacy_changed {
+                self.generation = Generation::new(self.generation.get().saturating_add(1));
+            }
             self.privacy_context = context;
             return (l3_cancel, false);
         }
@@ -483,6 +496,13 @@ impl AiRuntime {
         generation: Generation,
         now_ms: u64,
     ) -> Vec<SchedulerEffect> {
+        // Translation has its own typed slot and never enters Rewrite/voice fallback.
+        let intent = match intent {
+            Intent::Translation(input) => {
+                return self.schedule_translation(input, generation, now_ms);
+            }
+            other => other,
+        };
         // 在 match 之前捕获 original_text，确保 Rejected 路径也能传给 record_effects
         let original_text_precheck = intent_text(&intent).map(str::to_owned);
         let previous = self.scheduler.current_generation();
@@ -513,10 +533,19 @@ impl AiRuntime {
     }
 
     pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
+        self.last_now_ms = self.last_now_ms.max(now_ms);
+        let now_ms = self.last_now_ms;
         let cloud_allowed = self.cloud_requests_allowed();
-        let effects = self
-            .scheduler
-            .timer_fired(generation, now_ms, cloud_allowed);
+        let mut effects = self.scheduler.fire_translation(
+            generation,
+            now_ms,
+            cloud_allowed,
+            self.privacy_context.secure_input,
+        );
+        effects.extend(
+            self.scheduler
+                .timer_fired(generation, now_ms, cloud_allowed),
+        );
         self.record_effects(&effects, None, None)
     }
 
@@ -548,6 +577,10 @@ impl AiRuntime {
                 let target = input.target();
                 let digest = input.original_digest();
                 return Ok(self.deliver_correction(record, result, target, digest));
+            }
+            ProviderOperation::Translation(request) => {
+                let request = request.clone();
+                return Ok(self.deliver_translation(record, result, request));
             }
             ProviderOperation::Text { .. } => None,
         };
@@ -617,7 +650,9 @@ impl AiRuntime {
         let delivery = self.deliver(result)?;
         let outcome = match delivery.outcome {
             DeliveryOutcome::Voice(outcome) => outcome,
-            DeliveryOutcome::Candidate(_) | DeliveryOutcome::Correction(_) => {
+            DeliveryOutcome::Candidate(_)
+            | DeliveryOutcome::Correction(_)
+            | DeliveryOutcome::Translation(_) => {
                 return Err(AiError::ProviderResultStale { request_id: 0 });
             }
         };
@@ -792,6 +827,8 @@ impl AiRuntime {
         let current = self.scheduler.current_generation();
         if current != previous {
             self.generation = self.generation.max(current);
+            let canceled = self.scheduler.clear_translation();
+            effects.extend(self.record_effects(&canceled, None, None));
             self.hide_continuation(&mut effects);
         }
         effects
@@ -820,8 +857,21 @@ impl AiRuntime {
                         .insert(request.clone(), session_id, original_input, true)
                     {
                         self.registry.snapshot_peak();
-                        stats::record_provider_request(&mut self.stats, request.source());
-                        stats::update_peak_requests(&mut self.stats, self.registry.active_count());
+                        if !matches!(request.operation(), ProviderOperation::Translation(_)) {
+                            stats::record_provider_request(&mut self.stats, request.source());
+                        }
+                        stats::update_peak_requests(
+                            &mut self.stats,
+                            self.registry
+                                .iter()
+                                .filter(|record| {
+                                    !matches!(
+                                        record.request.operation(),
+                                        ProviderOperation::Translation(_)
+                                    )
+                                })
+                                .count(),
+                        );
                         recorded.push(effect.clone());
                     } else {
                         self.scheduler.reclaim_request(request.request_id());
@@ -914,6 +964,7 @@ fn intent_text(intent: &Intent) -> Option<&str> {
         Intent::TextEntry { text, .. }
         | Intent::Rewrite { text, .. }
         | Intent::Action { command: text, .. } => Some(text),
+        Intent::Translation(input) => Some(&input.source),
     }
 }
 

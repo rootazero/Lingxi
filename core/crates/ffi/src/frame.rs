@@ -58,6 +58,7 @@ const fn candidate_kind(kind: CandidateKind) -> u32 {
         CandidateKind::English => LX_CAND_KIND_WORD,
         CandidateKind::Raw => LX_CAND_KIND_RAW,
         CandidateKind::Completion => LX_CAND_KIND_COMPLETION,
+        CandidateKind::Utility { .. } => crate::abi::LX_CAND_KIND_UTILITY,
         CandidateKind::Emoji => LX_CAND_KIND_EMOJI,
         CandidateKind::PersonalExpression { .. } => crate::abi::LX_CAND_KIND_PERSONAL_EXPRESSION,
     }

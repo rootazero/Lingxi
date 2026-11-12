@@ -309,7 +309,7 @@ fn reload_catalog_preserves_english_and_emoji_resources() {
     std::fs::write(
         &english_path,
         format!(
-            "{}\nok\tok\t1\tmeasured\ttest\ttest\n",
+            "{}\nhao\thao\t1\tmeasured\ttest\ttest\n",
             engine::english::ENGLISH_RESOURCE_HEADER
         ),
     )
@@ -317,7 +317,7 @@ fn reload_catalog_preserves_english_and_emoji_resources() {
     let emoji_path = resources.path().join("emoji.tsv");
     std::fs::write(
         &emoji_path,
-        format!("{}\nok\t👌\n", engine::emoji::EMOJI_RESOURCE_HEADER),
+        format!("{}\n好\t👌\n", engine::emoji::EMOJI_RESOURCE_HEADER),
     )
     .unwrap();
     let mut cfg = config(&legacy_dict, None, 9, 0);
@@ -338,9 +338,9 @@ fn reload_catalog_preserves_english_and_emoji_resources() {
         unsafe { lx_host_reload_catalog(host, lx_bytes(catalog_dir.path().to_str().unwrap())) },
         LxStatus::Ok
     );
-    let frame = feed_chars(host, "ok");
+    let frame = feed_chars(host, "hao");
     let texts = unsafe { candidate_texts(frame) };
-    assert!(texts.iter().any(|text| text == "ok"));
+    assert!(texts.iter().any(|text| text == "hao"));
     assert!(texts.iter().any(|text| text == "👌"));
 
     unsafe { lx_host_destroy(host) };

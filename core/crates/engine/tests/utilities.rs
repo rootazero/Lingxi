@@ -271,3 +271,118 @@ fn invalid_or_overlong_calculations_are_errors_without_old_result_fallback() {
     ));
     assert!(matches!(evaluate("1+"), Err(CalculatorError::Incomplete)));
 }
+
+#[test]
+fn typed_date_is_in_normal_visible_candidates_after_l1() {
+    let learner = engine::testkit::FakeLearner::default();
+    let log = learner.log.clone();
+    let mut engine = engine::Engine::new(
+        engine::Base::from_dictionary(engine::testkit::user_dictionary(&[("日期", "ri qi")])),
+        engine::EngineConfig::new(engine::InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(learner));
+    let mut session = UtilitySession::new();
+    let context = UtilityContext {
+        target_token: 7,
+        ..UtilityContext::default()
+    };
+    session.process(
+        &mut engine,
+        UtilityEvent::Configure(UtilityConfig {
+            dates_enabled: true,
+            v_shortcuts_enabled: true,
+        }),
+        context,
+    );
+    session.process(&mut engine, UtilityEvent::DateTime(snapshot()), context);
+    let mut update = Default::default();
+    for ch in b"riqi" {
+        update = session.process(
+            &mut engine,
+            UtilityEvent::Input {
+                event: engine::KeyEvent::Char(*ch),
+                selection_intent: engine::SelectionIntent::Passive,
+            },
+            context,
+        );
+    }
+    let visible: Vec<_> = update
+        .frame
+        .candidates
+        .iter()
+        .map(|c| engine.resolve(&c.text).to_owned())
+        .collect();
+    assert_eq!(&visible[..3], &["日期", "2026年11月10日", "2026-11-10"]);
+    let selected = session.process(
+        &mut engine,
+        UtilityEvent::Input {
+            event: engine::KeyEvent::Select(1),
+            selection_intent: engine::SelectionIntent::Explicit,
+        },
+        context,
+    );
+    assert_eq!(
+        selected.commit.as_ref().map(|p| p.text.as_str()),
+        Some("2026年11月10日")
+    );
+    assert!(selected.frame.commit.is_none());
+    assert!(engine.keys().is_empty());
+    assert!(!engine.persist_hint());
+    assert!(
+        log.commits().is_empty(),
+        "utility selection must never call Learner::on_commit"
+    );
+}
+
+#[test]
+fn typed_v_expression_selects_plan_and_enter_preserves_raw() {
+    for enter in [false, true] {
+        let mut engine = engine::Engine::new(
+            engine::Base::from_dictionary(engine::testkit::user_dictionary(&[("你", "ni")])),
+            engine::EngineConfig::new(engine::InputScheme::QuanPin),
+        );
+        let mut session = UtilitySession::new();
+        let context = UtilityContext {
+            target_token: 7,
+            ..UtilityContext::default()
+        };
+        session.process(
+            &mut engine,
+            UtilityEvent::Configure(UtilityConfig {
+                dates_enabled: true,
+                v_shortcuts_enabled: true,
+            }),
+            context,
+        );
+        let mut update = Default::default();
+        for ch in b"v1+2*3" {
+            update = session.process(
+                &mut engine,
+                UtilityEvent::Input {
+                    event: engine::KeyEvent::Char(*ch),
+                    selection_intent: engine::SelectionIntent::Passive,
+                },
+                context,
+            );
+        }
+        assert_eq!(engine.resolve(&update.frame.candidates[0].text), "7");
+        let selected = session.process(
+            &mut engine,
+            UtilityEvent::Input {
+                event: if enter {
+                    engine::KeyEvent::Enter
+                } else {
+                    engine::KeyEvent::Space
+                },
+                selection_intent: engine::SelectionIntent::Passive,
+            },
+            context,
+        );
+        assert_eq!(
+            selected.commit.as_ref().map(|p| p.text.as_str()),
+            Some(if enter { "v1+2*3" } else { "7" })
+        );
+        assert!(selected.frame.commit.is_none());
+        assert!(!engine.persist_hint());
+    }
+}

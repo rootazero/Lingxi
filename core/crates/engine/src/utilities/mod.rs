@@ -106,6 +106,7 @@ pub struct UtilityFrame {
     pub notice: Option<String>,
     pub requested_item_ids: Vec<String>,
     pub translation: Option<String>,
+    pub formatted: Option<crate::commit_format::FormattedCommit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +124,16 @@ pub enum UtilityEvent {
     Freeze,
     Refresh,
     DateTime(DateTimeSnapshot),
+    FormatCommit {
+        text: String,
+        han_latin: bool,
+        han_digit: bool,
+        left: Option<String>,
+        right: Option<String>,
+        policy: FormatPolicy,
+    },
     ReplaceItems(Vec<ToolItem>),
+
     Select(ToolToken),
     CommitApplied {
         plan_id: u64,
@@ -168,6 +178,7 @@ pub struct UtilitySession {
     has_more: bool,
     notice: Option<String>,
     requested_item_ids: Vec<String>,
+    formatted: Option<crate::commit_format::FormattedCommit>,
     tokens: HashMap<ToolToken, TokenRecord>,
     next_token: u64,
     next_plan: u64,
@@ -175,6 +186,10 @@ pub struct UtilitySession {
     pending_plan: Option<CommitPlan>,
     frozen: bool,
     snapshot: Option<DateTimeSnapshot>,
+    inline: bool,
+    calculator_raw: Option<String>,
+    deferred_snapshot: Option<DateTimeSnapshot>,
+    secure: bool,
 }
 
 impl UtilitySession {
@@ -192,6 +207,36 @@ impl UtilitySession {
         event: UtilityEvent,
         context: UtilityContext,
     ) -> UtilityUpdate {
+        // Formatting observes neither focus nor input state: the host uses it after
+        // a candidate has already committed and may have a different utility target.
+        if let UtilityEvent::FormatCommit {
+            text,
+            han_latin,
+            han_digit,
+            left,
+            right,
+            policy,
+        } = &event
+        {
+            let mut utility = self.frame();
+            utility.formatted = Some(crate::commit_format::format_commit(
+                text,
+                crate::commit_format::SpacingOptions {
+                    han_latin: *han_latin,
+                    han_digit: *han_digit,
+                },
+                &crate::commit_format::AdjacentText {
+                    left: left.clone(),
+                    right: right.clone(),
+                },
+                *policy,
+            ));
+            return UtilityUpdate {
+                utility,
+                ..UtilityUpdate::default()
+            };
+        }
+        self.formatted = None;
         if self.target_token != context.target_token {
             self.close();
             self.target_token = context.target_token;
@@ -207,22 +252,29 @@ impl UtilitySession {
         let mut frame = Frame::default();
         let mut commit = None;
         match event {
-            UtilityEvent::Configure(config) => self.config = config,
+            UtilityEvent::Configure(config) => {
+                self.config = config;
+                if self.inline {
+                    self.refresh_items();
+                }
+            }
             UtilityEvent::Input {
                 event,
                 selection_intent,
             } => {
                 if self.is_toolbar_shortcut(engine, event) {
                     frame = engine.handle(KeyEvent::Escape);
+                    self.close();
                     self.mode = UtilityMode::Tool;
-                    self.tool_kind = None;
-                    self.query.clear();
-                    self.notice = None;
-                    self.revision = self.revision.wrapping_add(1);
-                    self.invalidate_items();
+                } else if self.handles_calculator_input(engine, event) {
+                    commit = self.calculator_input(engine, event);
+                    frame = engine.frame();
                 } else {
                     frame = engine.handle_with_all_candidates(event, selection_intent);
-                    self.invalidate_items();
+                    commit = self.finish_input(engine, context);
+                    if commit.is_none() {
+                        frame.candidates = engine.candidates(0, usize::MAX);
+                    }
                 }
             }
             UtilityEvent::Open(kind) => {
@@ -258,18 +310,48 @@ impl UtilitySession {
             UtilityEvent::Freeze => self.frozen = true,
             UtilityEvent::Refresh => {
                 self.frozen = false;
+                if let Some(snapshot) = self.deferred_snapshot.take() {
+                    self.snapshot = Some(snapshot);
+                }
                 self.revision = self.revision.wrapping_add(1);
                 self.refresh_items();
             }
             UtilityEvent::DateTime(snapshot) => {
+                if self.frozen {
+                    self.deferred_snapshot = Some(snapshot.clone());
+                }
                 if !self.frozen && self.snapshot.as_ref() != Some(&snapshot) {
                     self.snapshot = Some(snapshot);
                     self.revision = self.revision.wrapping_add(1);
                     self.refresh_items();
                 }
             }
+            UtilityEvent::FormatCommit {
+                text,
+                han_latin,
+                han_digit,
+                left,
+                right,
+                policy,
+            } => {
+                self.formatted = Some(crate::commit_format::format_commit(
+                    &text,
+                    crate::commit_format::SpacingOptions {
+                        han_latin,
+                        han_digit,
+                    },
+                    &crate::commit_format::AdjacentText { left, right },
+                    policy,
+                ));
+            }
             UtilityEvent::ReplaceItems(items) => self.replace_items(items),
-            UtilityEvent::Select(token) => commit = self.select(token),
+
+            UtilityEvent::Select(token) => {
+                commit = self.select(token);
+                if commit.is_some() && self.inline {
+                    engine.handle(KeyEvent::Escape);
+                }
+            }
             UtilityEvent::CommitApplied {
                 plan_id,
                 applied: _,
@@ -283,8 +365,8 @@ impl UtilitySession {
                 }
             }
             UtilityEvent::TargetChanged(target_token) => {
+                self.close();
                 self.target_token = target_token;
-                self.invalidate_items();
             }
             UtilityEvent::PrivacyChanged(secure) => {
                 if secure {
@@ -292,6 +374,10 @@ impl UtilitySession {
                     self.notice = Some("tools are unavailable in secure input".to_owned());
                 }
             }
+        }
+        self.publish_inline(engine);
+        if self.inline {
+            frame = engine.frame();
         }
         UtilityUpdate {
             frame,
@@ -301,18 +387,188 @@ impl UtilitySession {
     }
 
     pub fn is_toolbar_shortcut(&self, engine: &Engine, event: KeyEvent) -> bool {
-        self.config.v_shortcuts_enabled
+        self.calculator_raw.is_none()
+            && self.config.v_shortcuts_enabled
             && matches!(event, KeyEvent::Space)
             && engine.config().scheme == InputScheme::QuanPin
             && engine.keys() == b"v"
     }
 
-    /// Synchronize utilities after the FFI host has performed its normal input
-    /// transaction (including L2 target mapping). The engine must not run twice.
-    pub fn input_processed(&mut self, context: UtilityContext) -> UtilityFrame {
-        self.close();
+    /// Finish the same engine transaction; never process the key twice.
+    pub fn finish_input(
+        &mut self,
+        engine: &mut Engine,
+        context: UtilityContext,
+    ) -> Option<CommitPlan> {
         self.target_token = context.target_token;
+        if let Some(token) = engine.take_selected_utility() {
+            let plan = self.select(ToolToken(token));
+            self.inline = false;
+            engine.set_utility_candidates(Vec::new(), None);
+            return plan;
+        }
+        self.frozen = false;
+        if let Some(snapshot) = self.deferred_snapshot.take() {
+            self.snapshot = Some(snapshot);
+        }
+        self.calculator_raw = None;
+        if self.secure {
+            self.close();
+            engine.set_utility_candidates(Vec::new(), None);
+            return None;
+        }
+        self.inline = true;
+        self.mode = UtilityMode::Closed;
+        self.tool_kind = Some(ToolKind::DateTime);
+        self.query = String::from_utf8_lossy(engine.keys()).into_owned();
+        self.refresh_items();
+        self.publish_inline(engine);
+        None
+    }
+
+    pub fn freeze_inline(&mut self) {
+        if self.inline {
+            self.frozen = true;
+        }
+    }
+
+    pub fn handles_calculator_input(&self, engine: &Engine, event: KeyEvent) -> bool {
+        self.calculator_raw.is_some()
+            || self.config.v_shortcuts_enabled
+                && engine.config().scheme == InputScheme::QuanPin
+                && engine.keys() == b"v"
+                && matches!(event, KeyEvent::Char(ch) if ch.is_ascii_digit() || matches!(ch, b'(' | b'+' | b'-' | b'.'))
+    }
+
+    fn calculator_input(&mut self, engine: &mut Engine, event: KeyEvent) -> Option<CommitPlan> {
+        let mut raw = self.calculator_raw.take().unwrap_or_else(|| "v".to_owned());
+        match event {
+            KeyEvent::Char(ch) => {
+                if raw.len() < 258 {
+                    raw.push(char::from(ch));
+                }
+            }
+            KeyEvent::Backspace => {
+                raw.pop();
+            }
+            KeyEvent::Enter => {
+                engine.handle(KeyEvent::Escape);
+                self.close();
+                let plan = CommitPlan {
+                    id: self.next_plan,
+                    target_token: self.target_token,
+                    text: raw,
+                    origin: CommitOrigin::Raw,
+                    format: FormatPolicy::PreserveRaw,
+                };
+                self.next_plan = self.next_plan.wrapping_add(1);
+                self.pending_plan = Some(plan.clone());
+                return Some(plan);
+            }
+            KeyEvent::Space | KeyEvent::Select(_) => {
+                let index = match event {
+                    KeyEvent::Select(index) => index as usize,
+                    _ => 0,
+                };
+                let plan = self
+                    .items
+                    .get(index)
+                    .map(|item| item.token)
+                    .and_then(|token| self.select(token));
+                self.calculator_raw = Some(raw);
+                if plan.is_some() {
+                    self.calculator_raw = None;
+                    self.inline = false;
+                    engine.set_utility_candidates(Vec::new(), None);
+                    engine.handle(KeyEvent::Escape);
+                }
+                return plan;
+            }
+            KeyEvent::Escape => {
+                engine.handle(KeyEvent::Escape);
+                self.close();
+                return None;
+            }
+        }
+        if raw == "v" || raw.is_empty() {
+            self.close();
+            engine.set_utility_candidates(Vec::new(), None);
+            if raw.is_empty() {
+                engine.handle(KeyEvent::Escape);
+            }
+            return None;
+        }
+        self.inline = true;
+        self.tool_kind = Some(ToolKind::Calculator);
+        self.query = raw[1..].to_owned();
+        self.calculator_raw = Some(raw);
+        self.frozen = false;
+        self.refresh_items();
+        self.publish_inline(engine);
+        None
+    }
+
+    pub fn apply_inline_candidates(&self, frame: &mut Frame) {
+        frame
+            .candidates
+            .retain(|candidate| !matches!(candidate.kind, crate::CandidateKind::Utility { .. }));
+        if self.inline {
+            let span = self.query.len() as u16;
+            let at = frame.candidates.len().min(1);
+            frame.candidates.splice(
+                at..at,
+                self.items.iter().map(|item| crate::Candidate {
+                    text: crate::TextRef::Owned(item.item.text.clone()),
+                    key_span: span,
+                    kind: crate::CandidateKind::Utility {
+                        token: item.token.get(),
+                    },
+                }),
+            );
+        }
+    }
+
+    fn publish_inline(&self, engine: &mut Engine) {
+        use crate::{Candidate, CandidateKind, TextRef};
+        let candidates = if self.inline {
+            self.items
+                .iter()
+                .map(|item| Candidate {
+                    text: TextRef::Owned(item.item.text.clone()),
+                    key_span: engine.keys().len() as u16,
+                    kind: CandidateKind::Utility {
+                        token: item.token.get(),
+                    },
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        engine.set_utility_candidates(candidates, self.calculator_raw.clone());
+    }
+
+    pub fn frame_snapshot(&self) -> UtilityFrame {
         self.frame()
+    }
+
+    pub fn pending_plan(&self) -> Option<&CommitPlan> {
+        self.pending_plan.as_ref()
+    }
+
+    pub fn is_inline(&self) -> bool {
+        self.inline
+    }
+
+    pub fn target_token(&self) -> u64 {
+        self.target_token
+    }
+
+    pub fn set_context(&mut self, context: UtilityContext) {
+        if self.target_token != context.target_token || context.secure {
+            self.close();
+        }
+        self.target_token = context.target_token;
+        self.secure = context.secure;
     }
 
     pub fn config(&self) -> UtilityConfig {
@@ -320,6 +576,8 @@ impl UtilitySession {
     }
 
     fn close(&mut self) {
+        self.inline = false;
+        self.calculator_raw = None;
         self.mode = UtilityMode::Closed;
         self.tool_kind = None;
         self.frozen = false;
@@ -463,6 +721,7 @@ impl UtilitySession {
             notice: self.notice.clone(),
             requested_item_ids: self.requested_item_ids.clone(),
             translation: None,
+            formatted: self.formatted.clone(),
         }
     }
 }

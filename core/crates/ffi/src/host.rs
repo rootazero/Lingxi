@@ -355,7 +355,20 @@ impl LxHostInner {
         let segments_before = self.engine.segment_count();
         self.invalidate_candidates();
         self.generation = self.generation.wrapping_add(1);
-        let engine_frame = self.engine.handle_with_all_candidates(key, intent);
+        if matches!(
+            key,
+            KeyEvent::Char(_) | KeyEvent::Backspace | KeyEvent::Escape | KeyEvent::Enter
+        ) {
+            self.engine.set_utility_candidates(Vec::new(), None);
+        }
+        let mut engine_frame = self.engine.handle_with_all_candidates(key, intent);
+        let context = engine::utilities::UtilityContext {
+            now_ms: self.last_event_ms,
+            target_token: self.utilities.target_token(),
+            secure: false,
+        };
+        self.utilities.finish_input(&mut self.engine, context);
+        self.utilities.apply_inline_candidates(&mut engine_frame);
         self.finish_key_transaction(engine_frame, &keys_before, segments_before, is_escape)
     }
 
@@ -1398,6 +1411,7 @@ fn process_decoded(
         }
         DecodedEvent::MoveSelection { delta, .. } => {
             // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。
+            inner.utilities.freeze_inline();
             inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
             inner.freeze_pending_l2();
             if delta == 0 {
@@ -1412,6 +1426,7 @@ fn process_decoded(
             inner.publish()
         }
         DecodedEvent::MovePage { delta, .. } => {
+            inner.utilities.freeze_inline();
             inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
             inner.freeze_pending_l2();
             if inner.move_page(delta)? {
@@ -2918,7 +2933,12 @@ unsafe fn utilities_process_impl(
         engine::utilities::UtilityEvent::Input {
             event,
             selection_intent,
-        } if decoded.secure || !inner.utilities.is_toolbar_shortcut(&inner.engine, *event) => {
+        } if decoded.secure
+            || (!inner.utilities.is_toolbar_shortcut(&inner.engine, *event)
+                && !inner
+                    .utilities
+                    .handles_calculator_input(&inner.engine, *event)) =>
+        {
             let now_ms = decoded.now_ms;
             let event = match *event {
                 KeyEvent::Char(ch) => DecodedEvent::Char { ch, now_ms },
@@ -2930,11 +2950,32 @@ unsafe fn utilities_process_impl(
             };
             Some((event, *selection_intent))
         }
+        engine::utilities::UtilityEvent::Move(delta) if inner.utilities.is_inline() => Some((
+            DecodedEvent::MoveSelection {
+                delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
+                now_ms: decoded.now_ms,
+            },
+            engine::SelectionIntent::Passive,
+        )),
+        engine::utilities::UtilityEvent::Page(delta) if inner.utilities.is_inline() => Some((
+            DecodedEvent::MovePage {
+                delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
+                now_ms: decoded.now_ms,
+            },
+            engine::SelectionIntent::Passive,
+        )),
         _ => None,
     };
     let (utility, commit, frame_ptr) = if let Some((event, intent)) = normal_input {
+        inner.utilities.set_context(context);
+        let previous_plan = inner.utilities.pending_plan().map(|plan| plan.id);
         let frame = process_decoded(inner, event, intent)?;
-        (inner.utilities.input_processed(context), None, frame)
+        let commit = inner
+            .utilities
+            .pending_plan()
+            .filter(|plan| Some(plan.id) != previous_plan)
+            .cloned();
+        (inner.utilities.frame_snapshot(), commit, frame)
     } else {
         let is_input = matches!(
             &decoded.event,
@@ -2949,12 +2990,19 @@ unsafe fn utilities_process_impl(
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
         }
+        let candidates_before = inner.engine.candidates(0, usize::MAX);
         let update = inner
             .utilities
             .process(&mut inner.engine, decoded.event, context);
         let frame = if is_input {
             inner
                 .finish_key_transaction(update.frame, &keys_before, segments_before, false)?
+                .0
+        } else if candidates_before != inner.engine.candidates(0, usize::MAX) {
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+            inner
+                .finish_key_transaction(inner.engine.frame(), &keys_before, segments_before, false)?
                 .0
         } else {
             inner.store.current()

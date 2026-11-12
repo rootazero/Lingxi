@@ -48,6 +48,10 @@ pub enum CandidateKind {
     Emoji,
     /// 词补全（spec §7.3）：以当前输入为前缀的更长词，覆盖全部剩余键，只作候选。
     Completion,
+    /// Opaque single-use utility identity; never enters the Chinese learner.
+    Utility {
+        token: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -540,7 +540,9 @@ impl LxHostInner {
             // Preserve the full L1 baseline so ranks, page boundaries and promotion indexes stay aligned.
             engine::CandidateKind::English => CandidateKind::Raw,
             // Emoji is never Chinese reading evidence; Raw keeps the baseline index.
-            engine::CandidateKind::Emoji => CandidateKind::Raw,
+            engine::CandidateKind::Emoji | engine::CandidateKind::Utility { .. } => {
+                CandidateKind::Raw
+            }
             engine::CandidateKind::Completion => CandidateKind::Completion,
         }
     }

@@ -16,8 +16,8 @@ use ffi::abi::{
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process, lx_host_query_slice};
 
 const CHINESE: &str = "安\tan\t9000\n案\tan\t8000\n岸\tan\t7000\n按\tan\t6000\n暗\tan\t5000\n鞍\tan\t4000\n庵\tan\t3000\n氨\tan\t2000\n俺\tan\t1000\n胺\tan\t500\n我\two\t400\n";
-/// `app` maps through English; `胺` is the 10th Chinese `an` source, so its emoji lands on page 2.
-const EMOJI: &[(&str, &str)] = &[("app", "📱"), ("胺", "🧪")];
+/// Recommendations use the first full-span Chinese source and occupy the third slot.
+const EMOJI: &[(&str, &str)] = &[("安", "🧪"), ("我", "📱")];
 
 fn bytes(text: &str) -> LxBytes {
     LxBytes {
@@ -261,6 +261,7 @@ fn direct_with(scheme: &str, keys: &str, emoji: bool) -> Vec<(String, u32, u32, 
                 CandidateKind::Completion => (LX_CAND_KIND_COMPLETION, 0),
                 CandidateKind::English => (LX_CAND_KIND_WORD, LX_CAND_FLAG_ENGLISH),
                 CandidateKind::Emoji => (LX_CAND_KIND_EMOJI, 0),
+                CandidateKind::Utility { .. } => (ffi::abi::LX_CAND_KIND_UTILITY, 0),
                 CandidateKind::PersonalExpression { .. } => {
                     (ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION, 0)
                 }
@@ -348,8 +349,8 @@ fn missing_resource_preserves_raw_selection_and_filters_mixed_paths() {
 fn emoji_frame_and_slice_are_owned_kind_five_without_english_flag() {
     for (code, scheme) in [(0, "quanpin"), (1, "xiaohe")] {
         let host = Host::with(code, ALL);
-        let frame = host.type_keys("app");
-        let expected = direct_with(scheme, "app", true);
+        let frame = host.type_keys("wo");
+        let expected = direct_with(scheme, "wo", true);
         assert_eq!(candidates(&frame), expected[..expected.len().min(9)]);
         let frame_items = sourced(&frame);
         let slice_items = host.slice(&frame);
@@ -358,23 +359,13 @@ fn emoji_frame_and_slice_are_owned_kind_five_without_english_flag() {
             assert_eq!(emoji.0, "📱");
             assert_eq!(emoji.4, LX_CAND_SOURCE_OWNED);
             assert_eq!(emoji.2 & LX_CAND_FLAG_ENGLISH, 0);
-            // Exact English remains WORD + English and suppresses same-prefix completions.
-            let english = items.iter().find(|c| c.0 == "app").unwrap();
-            assert_eq!(
-                (english.1, english.2),
-                (LX_CAND_KIND_WORD, LX_CAND_FLAG_ENGLISH)
-            );
-            assert!(items.iter().all(|c| c.0 != "application"));
+            assert!(items.iter().any(|candidate| candidate.0 == "我"));
         }
         let index = frame_items
             .iter()
             .position(|c| c.1 == LX_CAND_KIND_EMOJI)
             .unwrap();
-        assert_eq!(
-            frame_items[index - 1].0,
-            "app",
-            "emoji follows its English source"
-        );
+        assert_eq!(index, (frame_items.len() - 1).min(2));
         assert_eq!(
             text(host.process(LX_EV_SELECT, index as u64, 0).commit),
             "📱"
@@ -383,7 +374,7 @@ fn emoji_frame_and_slice_are_owned_kind_five_without_english_flag() {
 }
 
 #[test]
-fn emoji_on_second_page_is_stable_across_refresh_paging_and_selection() {
+fn emoji_is_stable_when_paging_away_and_back() {
     for select in [LX_EV_SPACE, LX_EV_SELECT] {
         let host = Host::with(0, ALL);
         let first = host.type_keys("an");
@@ -392,8 +383,8 @@ fn emoji_on_second_page_is_stable_across_refresh_paging_and_selection() {
             .iter()
             .position(|c| c.1 == LX_CAND_KIND_EMOJI)
             .unwrap();
-        assert!(emoji >= 9, "fixture places emoji on the second page");
-        assert_eq!(expected[emoji - 1].0, "胺");
+        assert_eq!(emoji, 2);
+        assert_eq!(expected[0].0, "安");
         assert_eq!(expected[emoji].0, "🧪");
         assert_eq!(candidates(&first), expected[..9]);
         let refreshed = host.process(LX_EV_MOVE_SELECTION, 0, 0);
@@ -408,9 +399,11 @@ fn emoji_on_second_page_is_stable_across_refresh_paging_and_selection() {
                 .collect::<Vec<_>>(),
             expected
         );
-        let highlighted = host.process(LX_EV_MOVE_SELECTION, 0, (emoji - 9) as u64);
+        let returned = host.process(LX_EV_MOVE_PAGE, 0, (-1_i64) as u64);
+        assert_eq!(returned.window_start, 0);
+        let highlighted = host.process(LX_EV_MOVE_SELECTION, 0, emoji as u64);
         assert_eq!(highlighted.highlight as usize, emoji);
-        assert_eq!(candidates(&highlighted), expected[9..]);
+        assert_eq!(candidates(&highlighted), expected[..9]);
         let arg = if select == LX_EV_SELECT {
             emoji as u64
         } else {

@@ -14,7 +14,88 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
-RESOURCE_HEADER = "# lingxi-emoji-resource-v1 word emoji"
+SEARCH_RESOURCE_HEADER = "# lingxi-emoji-search-resource-v1 id category zh en aliases text"
+MAX_SEARCH_FIELD_BYTES = 512
+MAX_SEARCH_FILE_BYTES = 8 * 1024 * 1024
+
+
+def _search_id(text: str) -> str:
+    return "".join(f"{ord(character):04x}" for character in text)
+
+
+def _read_search_aliases(path: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 2 or not all(fields):
+            raise EmojiResourceError(f"invalid search alias row at line {number}")
+        alias, text = (field.strip() for field in fields)
+        if alias in result and result[alias] != text:
+            raise EmojiResourceError(f"duplicate search alias at line {number}: {alias}")
+        result[alias] = text
+    return result
+
+
+def _read_symbols(path: Path) -> list[tuple[str, str, str, str, str, str]]:
+    rows = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if fields[:1] == ["id"]:
+            continue
+        if len(fields) != 6:
+            raise EmojiResourceError(f"invalid symbol row at line {number}")
+        rows.append(tuple(field.strip() for field in fields))
+    return rows
+
+
+def build_search_rows(unicode_dir: Path, aliases_path: Path, symbols_path: Path) -> list[str]:
+    """Build the six-column searchable resource from CLDR and local curated inputs."""
+    paths = {name: unicode_dir / name for name in SOURCE_FILES}
+    missing = [str(path) for path in paths.values() if not path.exists()]
+    if missing:
+        raise FileNotFoundError(", ".join(missing))
+    official = parse_emoji_test(paths["emoji-test.txt"].read_text(encoding="utf-8"))
+    records: dict[str, dict[str, object]] = {}
+    for language, name in (("zh", "cldr-zh.xml"), ("en", "cldr-en.xml")):
+        for text, _short, word in parse_cldr_annotations(paths[name].read_text(encoding="utf-8")):
+            if text not in official:
+                continue
+            item = records.setdefault(text, {"zh": [], "en": [], "aliases": []})
+            item[language].append(word.casefold() if language == "en" else word)
+    for item_id, category, zh, en, aliases, text in _read_symbols(symbols_path):
+        item = records.setdefault(text, {"zh": [], "en": [], "aliases": []})
+        item["category"] = category
+        item["zh"].extend(filter(None, [zh]))
+        item["en"].extend(filter(None, [en]))
+        item["aliases"].extend(filter(None, aliases.split("|")))
+    for alias, text in _read_search_aliases(aliases_path).items():
+        item = records.setdefault(text, {"zh": [], "en": [], "aliases": []})
+        item["aliases"].append(alias)
+    rows = []
+    for text, item in records.items():
+        zh = "|".join(dict.fromkeys(item.get("zh", [])))
+        en = "|".join(dict.fromkeys(item.get("en", [])))
+        aliases = "|".join(dict.fromkeys(item.get("aliases", [])))
+        category = item.get("category", "emoji")
+        row = "\t".join((_search_id(text), str(category), zh, en, aliases, text))
+        if any(len(field.encode("utf-8")) > MAX_SEARCH_FIELD_BYTES for field in row.split("\t")):
+            raise EmojiResourceError(f"search field exceeds {MAX_SEARCH_FIELD_BYTES} bytes")
+        rows.append(row)
+    rows.sort(key=lambda row: (int(row.split("\t", 1)[0], 16), row))
+    if len(set(row.split("\t", 1)[0] for row in rows)) != len(rows):
+        raise EmojiResourceError("search resource contains duplicate IDs")
+    resource = SEARCH_RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n"
+    if len(resource.encode("utf-8")) > MAX_SEARCH_FILE_BYTES:
+        raise EmojiResourceError("search resource exceeds 8 MiB")
+    return rows
+
+
+def render_search_resource(rows: Iterable[str]) -> str:
+    return SEARCH_RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n"
 UNICODE_DIR = "unicode"
 DOWNLOAD_TIMEOUT_SECONDS = 30
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
@@ -273,13 +354,26 @@ def _commit_pair(out: Path, notice: Path, resource_text: str, notice_text: str) 
         raise EmojiResourceError(f"failed to write emoji resource pair: {error}") from error
 
 
-def convert(raw: Path, overrides_path: Path, out: Path, notice: Path) -> int:
+def convert(
+    raw: Path,
+    overrides_path: Path,
+    out: Path,
+    notice: Path,
+    search_aliases: Path | None = None,
+    symbols: Path | None = None,
+    search_out: Path | None = None,
+) -> int:
     """Generate a resource pair, or remove any unusable stale pair on failure."""
     try:
         rows, source_hashes = build_rows(raw / UNICODE_DIR, overrides_path)
         resource_text = RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n"
         notice_text = render_notice(source_hashes, overrides_path)
         _commit_pair(out, notice, resource_text, notice_text)
+        if search_aliases is not None and symbols is not None and search_out is not None:
+            search_out.write_text(
+                render_search_resource(build_search_rows(raw / UNICODE_DIR, search_aliases, symbols)),
+                encoding="utf-8",
+            )
         return 0
     except (EmojiResourceError, OSError, UnicodeError) as error:
         _remove_pair(out, notice)
@@ -338,12 +432,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overrides", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--notice", type=Path, required=True)
+    parser.add_argument("--search-aliases", type=Path)
+    parser.add_argument("--symbols", type=Path)
+    parser.add_argument("--search-out", type=Path)
     parser.add_argument("--download", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.download:
             download_sources(args.raw)
-        return convert(args.raw, args.overrides, args.out, args.notice)
+        return convert(
+            args.raw, args.overrides, args.out, args.notice,
+            args.search_aliases, args.symbols, args.search_out,
+        )
     except EmojiResourceError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

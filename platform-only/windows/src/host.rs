@@ -32,7 +32,7 @@ impl Error for HostError {}
 
 pub struct WindowsHost {
     engine: Option<FfiHost>,
-    config_store: ConfigStore,
+    config_store: Option<ConfigStore>,
     config: DesktopConfig,
     learning_enabled: bool,
     learning_write_disabled: bool,
@@ -48,7 +48,7 @@ impl WindowsHost {
         match FfiHost::create(&config, &paths.resources, &paths.learning_dir) {
             Ok((engine, frame)) => Self {
                 engine: Some(engine),
-                config_store: paths.config,
+                config_store: Some(paths.config),
                 config,
                 learning_enabled,
                 learning_write_disabled: false,
@@ -59,7 +59,7 @@ impl WindowsHost {
             },
             Err(error) => Self {
                 engine: None,
-                config_store: paths.config,
+                config_store: Some(paths.config),
                 config,
                 learning_enabled,
                 learning_write_disabled: false,
@@ -68,6 +68,25 @@ impl WindowsHost {
                 error: Some(error.message),
                 error_status: error.status,
             },
+        }
+    }
+
+    pub fn failed(
+        config: DesktopConfig,
+        config_store: Option<ConfigStore>,
+        status: &'static str,
+        message: String,
+    ) -> Self {
+        Self {
+            engine: None,
+            config_store,
+            learning_enabled: !config.learning_paused,
+            learning_write_disabled: true,
+            config,
+            frame: DesktopSnapshot::default(),
+            pending_commit: String::new(),
+            error: Some(message),
+            error_status: status,
         }
     }
 
@@ -164,7 +183,11 @@ impl WindowsHost {
     }
 
     pub fn reload_config(&mut self) -> SettingsResult {
-        match self.config_store.reload() {
+        let result = match self.config_store.as_ref() {
+            Some(store) => store.reload().map_err(|error| error.to_string()),
+            None => Err("configuration path is unavailable".to_owned()),
+        };
+        match result {
             Ok(config) => self.apply_settings_inner(config, false),
             Err(error) => SettingsResult {
                 settings: self.settings(),
@@ -224,7 +247,11 @@ impl WindowsHost {
         }
         let mut persistence_error = String::new();
         if save {
-            match self.config_store.save(&self.config) {
+            let result = match self.config_store.as_ref() {
+                Some(store) => store.save(&self.config).map_err(|error| error.to_string()),
+                None => Err("configuration path is unavailable".to_owned()),
+            };
+            match result {
                 Ok(()) => {
                     self.learning_write_disabled = false;
                     if let Some(engine) = self.engine.as_mut() {

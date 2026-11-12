@@ -1,4 +1,9 @@
-export { contractVersion, DesktopHost, developmentDictionaryPaths } from "lingxi-desktop/native";
+export {
+  contractVersion,
+  createUserHost,
+  DesktopHost,
+  developmentDictionaryPaths,
+} from "lingxi-desktop/native";
 
 export type DesktopStatus = "ready" | "resourceError" | "configError" | "engineError";
 export type CandidateOrientation = "horizontal" | "vertical";

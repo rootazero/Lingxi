@@ -587,6 +587,31 @@ fn reload_config_applies_disk_without_saving_and_preserves_old_on_failure() {
     assert_eq!(fs::read_to_string(config_path).unwrap(), "{");
 }
 
+#[test]
+fn failed_host_owns_bootstrap_error_without_engine_or_config_writes() {
+    let mut host = WindowsHost::failed(
+        DesktopConfig::default(),
+        None,
+        "configError",
+        "APPDATA is unavailable".to_owned(),
+    );
+
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot.status, "configError");
+    assert_eq!(snapshot.error, "APPDATA is unavailable");
+    assert!(snapshot.candidates.is_empty());
+    assert!(host.info().is_err());
+    assert_eq!(host.process_key(key("a", "a")), snapshot);
+    host.persist().unwrap();
+
+    let settings = host.settings();
+    let applied = host.apply_settings(settings);
+    assert!(applied.persistence_error.starts_with("已生效但未保存"));
+    let reloaded = host.reload_config();
+    assert!(reloaded.persistence_error.starts_with("配置加载失败"));
+    assert_eq!(reloaded.snapshot.status, "configError");
+}
+
 fn _desktop_settings_alias_is_public(settings: DesktopSettings) -> DesktopSettings {
     settings
 }

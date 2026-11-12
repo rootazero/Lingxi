@@ -108,6 +108,58 @@ fn packaged_resolves_only_dictionaries_below_the_supplied_resource_root() {
 }
 
 #[test]
+fn runtime_prefers_packaged_executable_layouts_then_falls_back_to_development() {
+    let dir = TestDir::new("runtime");
+    let executable = dir.join("bin/lingxi.exe");
+    let development = dir.join("checkout");
+    let primary = dir.join("bin/nsh/assets/resources");
+    let secondary = dir.join("bin/resources");
+    write_dictionary(
+        &development_dictionary(&development, "base.lx"),
+        b"dev base",
+    );
+    write_dictionary(
+        &development_dictionary(&development, "domain.lx"),
+        b"dev domain",
+    );
+
+    let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
+    assert_eq!(
+        paths.base,
+        fs::canonicalize(development_dictionary(&development, "base.lx")).unwrap()
+    );
+
+    write_dictionary(
+        &packaged_dictionary(&secondary, "base.lx"),
+        b"secondary base",
+    );
+    write_dictionary(
+        &packaged_dictionary(&secondary, "domain.lx"),
+        b"secondary domain",
+    );
+    let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
+    assert_eq!(
+        paths.base,
+        fs::canonicalize(packaged_dictionary(&secondary, "base.lx")).unwrap()
+    );
+
+    write_dictionary(&packaged_dictionary(&primary, "base.lx"), b"primary base");
+    write_dictionary(
+        &packaged_dictionary(&primary, "domain.lx"),
+        b"primary domain",
+    );
+    let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
+    assert_eq!(
+        paths.base,
+        fs::canonicalize(packaged_dictionary(&primary, "base.lx")).unwrap()
+    );
+    assert_eq!(
+        paths.domain,
+        fs::canonicalize(packaged_dictionary(&primary, "domain.lx")).unwrap()
+    );
+}
+
+#[test]
 fn resolution_rejects_missing_and_empty_dictionaries_clearly() {
     let missing = TestDir::new("missing");
     let error = ResourcePaths::resolve_development(&missing.0).unwrap_err();

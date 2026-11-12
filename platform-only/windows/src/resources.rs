@@ -93,6 +93,26 @@ impl std::error::Error for ResourceError {
 }
 
 impl ResourcePaths {
+    pub fn resolve_runtime(
+        executable_path: &Path,
+        development_root: &Path,
+    ) -> Result<Self, ResourceError> {
+        if let Some(executable_dir) = executable_path.parent() {
+            for resource_root in [
+                executable_dir.join("nsh").join("assets").join("resources"),
+                executable_dir.join("resources"),
+            ] {
+                let dictionary_root = resource_root.join("dictionaries");
+                if dictionary_root.join("base.lx").is_file()
+                    && dictionary_root.join("domain.lx").is_file()
+                {
+                    return Self::resolve_packaged(&resource_root);
+                }
+            }
+        }
+        Self::resolve_development(development_root)
+    }
+
     pub fn resolve_development(repository_root: &Path) -> Result<Self, ResourceError> {
         Self::resolve(&repository_root.join("core").join("data").join("out"))
     }

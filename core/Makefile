@@ -151,7 +151,9 @@ ENGLISH_RESOURCE_FORMAT ?= v2
 
 EMOJI_OVERRIDES := assets/emoji/emoji-overrides.tsv
 EMOJI_OUT       := $(OUT)/emoji-annotations.tsv
-EMOJI_NOTICE    := $(OUT)/NOTICE-emoji.txt
+EMOJI_SEARCH_ALIASES := assets/emoji/search-aliases.tsv
+EMOJI_SYMBOLS  := assets/emoji/symbols.tsv
+EMOJI_SEARCH_OUT := $(OUT)/emoji-search.tsv
 
 lexicon-english: dirs download
 	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md --format $(ENGLISH_RESOURCE_FORMAT)
@@ -187,7 +189,7 @@ english-pack: dirs lexicon-english
 	echo "english-pack: $$dst ($$(wc -c < "$$dst") bytes)"
 
 emoji-pack: dirs
-	$(PY) lexicon emoji --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --out ../../$(EMOJI_OUT) --notice ../../$(EMOJI_NOTICE)
+	$(PY) lexicon emoji --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --search-aliases ../../$(EMOJI_SEARCH_ALIASES) --symbols ../../$(EMOJI_SYMBOLS) --out ../../$(EMOJI_OUT) --search-out ../../$(EMOJI_SEARCH_OUT) --notice ../../$(EMOJI_NOTICE)
 
 emoji-download: dirs
 	$(PY) lexicon emoji --download --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --out ../../$(EMOJI_OUT) --notice ../../$(EMOJI_NOTICE)

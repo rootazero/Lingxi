@@ -154,6 +154,30 @@ def test_cli_requires_explicit_unicode_inputs_without_network(tmp_path, capsys, 
     assert "unicode" in capsys.readouterr().err
 
 
+
+
+def test_search_resource_contract_and_curated_aliases(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    fixture_sources(raw, monkeypatch)
+    aliases = tmp_path / "search-aliases.tsv"
+    aliases.write_text("xiao\t😂\npizza\t🍕\nyoujiantou\t→\n", encoding="utf-8")
+    symbols = tmp_path / "symbols.tsv"
+    symbols.write_text(
+        "id\tcategory\tzh\ten\taliases\ttext\n"
+        "2192\tarrow\t右箭头\tright arrow\tyoujiantou|arrow\t→\n",
+        encoding="utf-8",
+    )
+    rows = emoji.build_search_rows(raw / "unicode", aliases, symbols)
+    assert rows == sorted(rows, key=lambda row: row.split("\t", 1)[0])
+    assert all(len(row.split("\t")) == 6 for row in rows)
+    assert all(len(field.encode("utf-8")) <= 512 for row in rows for field in row.split("\t"))
+    by_alias = {row.split("\t")[4].split("|")[0]: row for row in rows}
+    assert by_alias["xiao"].split("\t")[-1] == "😂"
+    assert by_alias["pizza"].split("\t")[-1] == "🍕"
+    assert by_alias["youjiantou"].split("\t")[-1] == "→"
+
+
 def test_normal_conversion_does_not_download_missing_or_stale_sources(tmp_path, monkeypatch):
     raw = tmp_path / "raw"
     directory = raw / "unicode"

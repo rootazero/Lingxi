@@ -1,0 +1,55 @@
+export { contractVersion } from "lingxi-desktop/native";
+
+export type DesktopStatus = "ready" | "resourceError" | "configError" | "engineError";
+export type CandidateOrientation = "horizontal" | "vertical";
+export type DesktopKey = {
+  key: string;
+  text: string;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+};
+export type CandidateItem = {
+  text: string;
+  keySpan: number;
+  kind: number;
+  source: number;
+  flags: number;
+};
+export type PreeditItem = { text: string; kind: number };
+export type DesktopSnapshot = {
+  status: DesktopStatus;
+  preedit: PreeditItem[];
+  displayPinyin: string;
+  rawInput: string;
+  candidates: CandidateItem[];
+  windowStart: number;
+  highlight: number;
+  hasMore: boolean;
+  commit: string;
+  error: string;
+};
+export type DesktopSettings = {
+  inputScheme: string;
+  jianpinEnabled: boolean;
+  fuzzyMask: number;
+  pageSize: number;
+  learningPaused: boolean;
+  candidateOrientation: CandidateOrientation;
+  candidateHorizontalWidth: number;
+  showPinyinInCandidates: boolean;
+};
+export type SettingsResult = {
+  settings: DesktopSettings;
+  snapshot: DesktopSnapshot;
+  persistenceError: string;
+};
+export type DesktopInfo = {
+  dictionaryPath: string;
+  entryCount: number;
+  keyCount: number;
+  hasLanguageModel: boolean;
+  hasLearner: boolean;
+  scheme: string;
+  schemeCode: number;
+};

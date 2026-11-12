@@ -5,6 +5,31 @@ use crate::{
     TranslationProviderPhase, TranslationRequest,
 };
 impl AiRuntime {
+    /// Trusted host readiness for the exact saved translation endpoint and purpose.
+    /// Full access is translation-specific; neither flag grants ordinary cloud permission.
+    /// Revocation clears pending and issued translation work through the existing registry.
+    pub fn configure_translation_cloud(
+        &mut self,
+        approved: bool,
+        full_access: bool,
+    ) -> Vec<SchedulerEffect> {
+        let changed = self.translation_cloud_approved != approved
+            || self.translation_full_access != full_access;
+        self.translation_cloud_approved = approved;
+        self.translation_full_access = full_access;
+        if changed {
+            let effects = self.scheduler.clear_translation();
+            return self.record_effects(&effects, None, None);
+        }
+        vec![]
+    }
+
+    pub(super) const fn translation_cloud_allowed(&self) -> bool {
+        self.translation_cloud_approved
+            && self.translation_full_access
+            && !self.privacy_context.secure_input
+    }
+
     /// Replaces the translation slot atomically, cancels its issued identity, and arms a 500ms wake.
     /// The host owns generation changes and provides monotonic millisecond snapshots. Stale
     /// generations are ignored. Empty/over-4096-scalar inputs clear the slot without dispatch.
@@ -22,7 +47,7 @@ impl AiRuntime {
         self.generation = generation;
         if self.privacy_context.secure_input
             || (input.provider_kind == TranslationProviderKind::Cloud
-                && !self.cloud_requests_allowed())
+                && !self.translation_cloud_allowed())
         {
             let effects = self.scheduler.clear_translation();
             return self.record_effects(&effects, None, None);

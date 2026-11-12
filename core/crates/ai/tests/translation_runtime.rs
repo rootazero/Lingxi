@@ -16,11 +16,13 @@ fn input(provider_kind: TranslationProviderKind) -> TranslationInput {
     }
 }
 fn runtime() -> AiRuntime {
-    AiRuntime::default().with_privacy_context(ai::PrivacyContext {
+    let mut rt = AiRuntime::default().with_privacy_context(ai::PrivacyContext {
         allow_cloud: true,
         full_access: true,
         secure_input: false,
-    })
+    });
+    rt.configure_translation_cloud(true, true);
+    rt
 }
 fn requests(effects: Vec<SchedulerEffect>) -> Vec<ai::ProviderRequest> {
     effects
@@ -414,4 +416,74 @@ fn translation_privacy_change_advances_generation_even_when_permission_expands()
     });
     assert!(rt.current_generation() > old);
     assert!(requests(rt.timer_fired(old, 500)).is_empty());
+}
+
+#[test]
+fn translation_cloud_requires_purpose_approval_even_with_ordinary_cloud_permission() {
+    let mut rt = AiRuntime::default().with_privacy_context(ai::PrivacyContext {
+        allow_cloud: true,
+        full_access: true,
+        secure_input: false,
+    });
+    rt.schedule_translation(input(TranslationProviderKind::Cloud), Generation::new(1), 0);
+    assert!(requests(rt.timer_fired(Generation::new(1), 500)).is_empty());
+}
+
+#[test]
+fn translation_approval_is_independent_and_revocation_cancels() {
+    let mut rt = AiRuntime::default();
+    let ordinary = rt.privacy_context();
+    assert!(!ordinary.allow_cloud && !ordinary.full_access);
+    rt.configure_translation_cloud(true, true);
+    assert_eq!(rt.privacy_context(), ordinary);
+    let r = issue(&mut rt, TranslationProviderKind::Cloud);
+    let canceled = rt.configure_translation_cloud(false, true);
+    assert!(canceled.iter().any(
+        |e| matches!(e, SchedulerEffect::Cancel {request_id, ..} if *request_id == r.request_id())
+    ));
+    assert!(rt.deliver(result(&r)).is_err());
+    rt.schedule_translation(
+        input(TranslationProviderKind::Cloud),
+        Generation::new(2),
+        600,
+    );
+    assert!(requests(rt.timer_fired(Generation::new(2), 1100)).is_empty());
+    assert_eq!(rt.privacy_context(), ordinary);
+}
+
+#[test]
+fn translation_approval_cannot_override_secure_or_missing_full_access() {
+    for (approved, full_access, secure) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let mut rt = AiRuntime::default().with_privacy_context(ai::PrivacyContext {
+            allow_cloud: true,
+            full_access: true,
+            secure_input: secure,
+        });
+        rt.configure_translation_cloud(approved, full_access);
+        rt.schedule_translation(input(TranslationProviderKind::Cloud), Generation::new(1), 0);
+        assert!(requests(rt.timer_fired(Generation::new(1), 500)).is_empty());
+    }
+}
+
+#[test]
+fn translation_full_access_revocation_clears_pending_and_issued_work() {
+    for issued in [false, true] {
+        let mut rt = runtime();
+        rt.schedule_translation(input(TranslationProviderKind::Cloud), Generation::new(1), 0);
+        let dispatched = if issued {
+            requests(rt.timer_fired(Generation::new(1), 500))
+        } else {
+            vec![]
+        };
+        let effects = rt.configure_translation_cloud(true, false);
+        if issued {
+            assert!(effects.iter().any(|e| matches!(e, SchedulerEffect::Cancel {request_id, ..} if *request_id == dispatched[0].request_id())));
+            assert!(rt.deliver(result(&dispatched[0])).is_err());
+        }
+        assert!(requests(rt.timer_fired(Generation::new(1), 1000)).is_empty());
+    }
 }

@@ -10,6 +10,7 @@ pub(crate) struct State {
     configured: bool,
     provider_revision: u64,
     cloud: bool,
+    full_access: bool,
     request: Option<ai::TranslationRequest>,
 }
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, ()> {
@@ -78,6 +79,9 @@ pub(crate) fn decode(command: &str, v: &Value) -> Result<UtilityEvent, ()> {
             v.get("enabled").and_then(Value::as_bool).ok_or(())?;
             v.get("configured").and_then(Value::as_bool).ok_or(())?;
             number(v, "provider_revision")?;
+            if let Some(full_access) = v.get("full_access") {
+                full_access.as_bool().ok_or(())?;
+            }
             match string(v, "provider_kind")? {
                 "local" | "cloud" => {}
                 _ => return Err(()),
@@ -233,7 +237,13 @@ pub(crate) fn run(
         state.configured = decoded.payload["configured"].as_bool().unwrap_or(false);
         state.provider_revision = decoded.payload["provider_revision"].as_u64().unwrap_or(0);
         state.cloud = decoded.payload["provider_kind"].as_str() == Some("cloud");
+        state.full_access = decoded.payload["full_access"].as_bool().unwrap_or(false);
     }
+    let state = &inner.ai.translation;
+    effects.extend(inner.ai.runtime.configure_translation_cloud(
+        state.enabled && state.configured && state.cloud && !decoded.secure,
+        state.full_access,
+    ));
     let after = inner.utilities.translation_snapshot().cloned();
     let changed = before != after || decoded.command == "translation_configure";
     if changed
@@ -274,7 +284,10 @@ pub(crate) fn run(
             Generation::new(inner.generation),
             decoded.now_ms,
         ));
-        if let Some(s) = after.as_ref().filter(|s| !s.draft.suspended) {
+        if let Some(s) = after
+            .as_ref()
+            .filter(|s| !s.draft.suspended && !decoded.secure)
+        {
             if !inner.ai.translation.enabled || !inner.ai.translation.configured {
                 inner
                     .utilities

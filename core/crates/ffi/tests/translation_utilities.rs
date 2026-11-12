@@ -300,3 +300,114 @@ fn newer_result_survives_stale_cancel_and_local_timeout_has_no_fallback() {
     );
     unsafe { lx_host_destroy(host) };
 }
+
+#[test]
+fn cloud_translation_requires_trusted_full_access_and_revokes_on_configuration_change() {
+    for full_access in [None, Some(false), Some(true)] {
+        let (_dir, dict) = fixture();
+        let host = create_host(&dict);
+        send(host, "translation_enter", 0, 7, json!({}));
+        let mut config =
+            json!({"enabled":true,"configured":true,"provider_kind":"cloud","provider_revision":2});
+        if let Some(value) = full_access {
+            config["full_access"] = json!(value);
+        }
+        send(host, "translation_configure", 0, 7, config.clone());
+        send(
+            host,
+            "translation_change_source",
+            0,
+            7,
+            json!({"source_mode":"direct_foreign"}),
+        );
+        let edited = send(
+            host,
+            "translation_edit",
+            0,
+            7,
+            json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"hello"}),
+        );
+        let wake = edited["translation_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "wake_at");
+        if full_access != Some(true) {
+            assert!(wake.is_none());
+        } else {
+            let generation = wake.unwrap()["generation"].clone();
+            let issued = send(
+                host,
+                "translation_wake",
+                500,
+                7,
+                json!({"generation":generation}),
+            );
+            let request = issued["translation_effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["type"] == "translation_request")
+                .unwrap()["request"]
+                .clone();
+            config["enabled"] = json!(false);
+            let revoked = send(host, "translation_configure", 501, 7, config);
+            assert!(
+                revoked["translation_effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["type"] == "cancel" && e["request_id"] == request["request_id"])
+            );
+        }
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[test]
+fn secure_translation_configuration_cannot_schedule_cloud() {
+    let (_dir, dict) = fixture();
+    let host = create_host(&dict);
+    send(host, "translation_enter", 0, 7, json!({}));
+    send(
+        host,
+        "translation_configure",
+        0,
+        7,
+        json!({"enabled":true,"configured":true,"provider_kind":"cloud","provider_revision":2,"full_access":true}),
+    );
+    send(
+        host,
+        "translation_change_source",
+        0,
+        7,
+        json!({"source_mode":"direct_foreign"}),
+    );
+    let edited = send(
+        host,
+        "translation_edit",
+        0,
+        7,
+        json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"hello"}),
+    );
+    let generation = edited["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "wake_at")
+        .unwrap()["generation"]
+        .clone();
+    let (status, frame) = command(
+        host,
+        json!({"version":1,"command":"translation_wake","now_ms":500,"target_token":7,"secure":true,"payload":{"generation":generation}}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert!(
+        !payload(frame)["translation_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "translation_request")
+    );
+    unsafe { lx_host_destroy(host) };
+}

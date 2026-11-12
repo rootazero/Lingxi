@@ -23,12 +23,23 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
   expect(app.texts()).toContain("编码：—");
 });
 
-test("preedit is rendered and supplies the pinyin fallback", async () => {
+test("Pending preedit is rendered and supplies the pinyin fallback instead of rawInput", async () => {
   const app = await open("./Workbench.fixture.tsx", {
-    platform: "windows", width: 700, host: { params: { noPinyin: true } },
+    platform: "windows", width: 700, host: { params: { noPinyin: true, distinctPreedit: true } },
   });
-  expect(app.texts()).toContain("编码：nihao");
-  expect(app.texts()).toContain("拼音：nihao");
+  expect(app.texts()).toContain("编码：pending-segments");
+  expect(app.texts()).toContain("拼音：pending-segments");
+  expect(app.texts()).not.toContain("编码：raw-fallback");
+});
+
+test("Raw preedit is rendered instead of rawInput", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { noPinyin: true, distinctPreedit: true, rawPreedit: true } },
+  });
+  expect(app.texts()).toContain("编码：raw-segments");
+  expect(app.texts()).toContain("拼音：raw-segments");
+  expect(app.texts()).not.toContain("编码：raw-fallback");
 });
 
 test("real keymap honors shift commit and ignores Ctrl and Alt", async () => {

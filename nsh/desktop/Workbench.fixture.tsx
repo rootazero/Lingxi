@@ -7,12 +7,14 @@ import type { DesktopSettings, DesktopSnapshot } from "./native";
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
 }));
+const distinctPreedit = host.params.distinctPreedit === true;
+const rawPreedit = host.params.rawPreedit === true;
 let frame: DesktopSnapshot = {
   status: host.params.resourceError === true ? "resourceError" : "ready",
   generation: 0,
-  preedit: [{ text: "nihao", kind: 1 }],
+  preedit: [{ text: distinctPreedit ? rawPreedit ? "raw-segments" : "pending-segments" : "nihao", kind: rawPreedit ? 2 : 1 }],
   displayPinyin: host.params.noPinyin === true ? "" : "ni hao",
-  rawInput: "nihao",
+  rawInput: distinctPreedit ? "raw-fallback" : "nihao",
   candidates,
   windowStart: 0,
   highlight: 0,

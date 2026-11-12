@@ -73,15 +73,121 @@ fn texts(engine: &Engine, frame: &Frame) -> Vec<String> {
         .collect()
 }
 
-/// 逐键记录当时的候选文本，用于「出现后不无理由消失」的探针。
-fn type_each_key(engine: &mut Engine, keys: &str) -> Vec<Vec<String>> {
+/// 逐键探针记录一条候选：解析后的文本、覆盖按键数与来源类型。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProbeCandidate {
+    text: String,
+    key_span: u16,
+    kind: CandidateKind,
+}
+
+/// 逐键记录每个按键状态下的候选快照；只读 `Engine::handle` 的公共结果。
+fn probe_states(engine: &mut Engine, keys: &str) -> Vec<Vec<ProbeCandidate>> {
     keys.bytes()
         .map(|key| {
             let frame = engine.handle(KeyEvent::Char(key));
-            texts(engine, &frame)
+            frame
+                .candidates
+                .iter()
+                .map(|candidate| ProbeCandidate {
+                    text: engine.resolve(&candidate.text).to_string(),
+                    key_span: candidate.key_span,
+                    kind: candidate.kind,
+                })
+                .collect()
         })
         .collect()
 }
+
+/// 逐键记录当时的候选文本，用于「出现后不无理由消失」的探针。
+fn type_each_key(engine: &mut Engine, keys: &str) -> Vec<Vec<String>> {
+    probe_states(engine, keys)
+        .into_iter()
+        .map(|state| state.into_iter().map(|candidate| candidate.text).collect())
+        .collect()
+}
+
+/// 一次逐键稳定性窗口。
+///
+/// `stable_from` 是目标读法首次被完整覆盖的按键数（全拼，或最后一两个音节用简拼），
+/// 从该状态到序列末尾，目标候选必须一直可见，覆盖按键数只能增长不能回退，来源类型不变。
+/// 窗口之前允许临时出现后消失：末尾停在半个音节或无法切分成词弧时，词补全路径本来就不成立
+/// （`core/crates/engine/src/candidates/completion.rs:8-12`）。
+struct StabilityWindow {
+    keys: &'static str,
+    target: &'static str,
+    stable_from: usize,
+    kind: CandidateKind,
+}
+
+const STABILITY_WINDOWS: &[StabilityWindow] = &[
+    // zhongg = zhong + g（g 是 guo 的简拼）；后续 uo 只是同一读法的合法延续。
+    StabilityWindow {
+        keys: "zhongguo",
+        target: "中国",
+        stable_from: 6,
+        kind: CandidateKind::Word,
+    },
+    StabilityWindow {
+        keys: "zhongguo",
+        target: "中共",
+        stable_from: 6,
+        kind: CandidateKind::Word,
+    },
+    StabilityWindow {
+        keys: "zhongguo",
+        target: "忠告",
+        stable_from: 6,
+        kind: CandidateKind::Word,
+    },
+    StabilityWindow {
+        keys: "zhongguo",
+        target: "中高",
+        stable_from: 6,
+        kind: CandidateKind::Word,
+    },
+    StabilityWindow {
+        keys: "zhongguo",
+        target: "重工",
+        stable_from: 6,
+        kind: CandidateKind::Word,
+    },
+    // xiangqu = 想去 已完整；整句输入中它作为最短前缀一直保留。
+    StabilityWindow {
+        keys: "xiangquzijieshangban",
+        target: "想去",
+        stable_from: 7,
+        kind: CandidateKind::Word,
+    },
+    // xiangquzijie = 想去字节 全拼完整；之后追加 shangban 不得丢掉该前缀。
+    StabilityWindow {
+        keys: "xiangquzijieshangban",
+        target: "想去字节",
+        stable_from: 12,
+        kind: CandidateKind::Word,
+    },
+    // xiangquzijieshangb：shang 全拼 + b 简拼 ban，整句读法已完整；a/n 只是延长同一读法。
+    StabilityWindow {
+        keys: "xiangquzijieshangban",
+        target: "想去字节上班",
+        stable_from: 18,
+        kind: CandidateKind::Word,
+    },
+    // hengxiang = 横向 全拼完整；houxuanci 追加后短词仍作前缀候选。
+    StabilityWindow {
+        keys: "hengxianghouxuanci",
+        target: "横向",
+        stable_from: 9,
+        kind: CandidateKind::Word,
+    },
+    // 单字候选与词候选一样不得随追加键回退。
+    StabilityWindow {
+        keys: "hengxianghouxuanci",
+        target: "横",
+        stable_from: 4,
+        kind: CandidateKind::Char,
+    },
+];
 
 fn find(engine: &Engine, frame: &Frame, text: &str) -> Option<usize> {
     frame
@@ -182,6 +288,61 @@ fn zhongg_completion_remains_visible_as_keys_are_added() {
                 .all(|state| state.contains(&target.to_string())),
             "{target} 在第 {first} 键后消失：{states:?}"
         );
+    }
+}
+
+#[test]
+fn candidate_probe_keeps_targets_visible_across_appended_keys() {
+    for window in STABILITY_WINDOWS {
+        let mut subject = engine(false);
+        let states = probe_states(&mut subject, window.keys);
+        assert_eq!(
+            states.len(),
+            window.keys.len(),
+            "{}：每个按键应记录一个状态",
+            window.target
+        );
+        for (typed, state) in states
+            .iter()
+            .enumerate()
+            .map(|(index, state)| (index + 1, state))
+            .skip(window.stable_from - 1)
+        {
+            let keys = &window.keys[..typed];
+            let Some(candidate) = state
+                .iter()
+                .find(|candidate| candidate.text == window.target)
+            else {
+                panic!("{} 在 {typed} 键（{keys}）后消失：{state:?}", window.target);
+            };
+            assert_eq!(
+                candidate.kind, window.kind,
+                "{} 在 {typed} 键（{keys}）后来源类型改变",
+                window.target,
+            );
+            assert!(
+                usize::from(candidate.key_span) <= typed,
+                "{} 在 {typed} 键（{keys}）后覆盖 {} 个按键",
+                window.target,
+                candidate.key_span,
+            );
+            if typed == window.stable_from {
+                continue;
+            }
+            let Some(previous) = states[typed - 2]
+                .iter()
+                .find(|previous| previous.text == window.target)
+            else {
+                panic!("{} 在 {} 键后消失", window.target, typed - 1);
+            };
+            assert!(
+                candidate.key_span >= previous.key_span,
+                "{} 在 {typed} 键（{keys}）后覆盖从 {} 回退到 {}",
+                window.target,
+                previous.key_span,
+                candidate.key_span,
+            );
+        }
     }
 }
 

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -87,4 +89,59 @@ pub struct FuzzyConfig {
     pub fuzzy_in_ing: bool,
     pub fuzzy_ian_iang: bool,
     pub fuzzy_uan_uang: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopKey {
+    pub key: String,
+    pub text: String,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreeditItem {
+    pub text: String,
+    pub kind: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateItem {
+    pub text: String,
+    pub key_span: u32,
+    pub kind: u32,
+    pub source: u32,
+    pub flags: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopSnapshot {
+    pub status: String,
+    pub preedit: Vec<PreeditItem>,
+    pub display_pinyin: String,
+    pub raw_input: String,
+    pub candidates: Vec<CandidateItem>,
+    pub window_start: u32,
+    pub highlight: u32,
+    pub has_more: bool,
+    pub commit: String,
+    pub error: String,
+}
+
+impl Default for DesktopSnapshot {
+    fn default() -> Self {
+        Self {
+            status: "ready".to_owned(),
+            preedit: Vec::new(),
+            display_pinyin: String::new(),
+            raw_input: String::new(),
+            candidates: Vec::new(),
+            window_start: 0,
+            highlight: 0,
+            has_more: false,
+            commit: String::new(),
+            error: String::new(),
+        }
+    }
 }

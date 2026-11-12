@@ -475,3 +475,16 @@ fn malformed_input_returns_no_effect() {
         );
     }
 }
+
+#[test]
+fn translation_endpoint_approval_never_authorizes_ordinary_cloud_l2() {
+    let mut runtime = AiRuntime::default();
+    for approved in [false, true, false] {
+        runtime.configure_translation_cloud(approved, true);
+        assert!(
+            runtime
+                .dispatch_l2(Generation::new(1), 0, input(), L2Privacy::Cloud)
+                .is_empty()
+        );
+    }
+}

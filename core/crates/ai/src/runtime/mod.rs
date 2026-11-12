@@ -38,6 +38,8 @@ pub struct AiRuntime {
     voice_raw_final: Option<(SessionId, String)>,
     suggestion: Option<CorrectionSuggestion>,
     privacy_context: PrivacyContext,
+    translation_cloud_approved: bool,
+    translation_full_access: bool,
     stats: VoiceStats,
     track_bc: track_bc::TrackBCState,
     produced_spans: crate::produced_span_ledger::ProducedSpanLedger,
@@ -65,6 +67,8 @@ impl AiRuntime {
             voice_raw_final: None,
             suggestion: None,
             privacy_context: PrivacyContext::local_only(),
+            translation_cloud_approved: false,
+            translation_full_access: false,
             stats: VoiceStats::default(),
             track_bc: track_bc::TrackBCState::default(),
             produced_spans: crate::produced_span_ledger::ProducedSpanLedger::default(),
@@ -539,7 +543,7 @@ impl AiRuntime {
         let mut effects = self.scheduler.fire_translation(
             generation,
             now_ms,
-            cloud_allowed,
+            self.translation_cloud_allowed(),
             self.privacy_context.secure_input,
         );
         effects.extend(

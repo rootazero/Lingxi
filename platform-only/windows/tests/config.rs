@@ -1,5 +1,7 @@
-use lingxi_windows::{ConfigStore, DesktopConfig};
+use lingxi_windows::{ConfigError, ConfigStore, DesktopConfig, FuzzyConfig};
 use serde_json::json;
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +42,57 @@ fn store_with_json(dir: &TestDir, json: &str) -> (ConfigStore, PathBuf) {
     (ConfigStore::at(path.clone()), path)
 }
 
+struct AppDataGuard(Option<OsString>);
+
+impl AppDataGuard {
+    fn new() -> Self {
+        Self(env::var_os("APPDATA"))
+    }
+
+    fn set(&self, value: &OsStr) {
+        update_app_data(Some(value));
+    }
+
+    fn remove(&self) {
+        update_app_data(None);
+    }
+}
+
+impl Drop for AppDataGuard {
+    fn drop(&mut self) {
+        update_app_data(self.0.as_deref());
+    }
+}
+
+fn update_app_data(value: Option<&OsStr>) {
+    // SAFETY: No other test accesses APPDATA; this guard restores its original value on every exit.
+    unsafe {
+        match value {
+            Some(value) => env::set_var("APPDATA", value),
+            None => env::remove_var("APPDATA"),
+        }
+    }
+}
+
+#[test]
+fn user_default_uses_app_data_and_reports_missing_app_data() {
+    let dir = TestDir::new("user-default");
+    let app_data = AppDataGuard::new();
+    app_data.set(dir.0.as_os_str());
+    let config_path = dir.0.join("Lingxi").join("config.json");
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    fs::write(&config_path, r#"{"page_size":6}"#).unwrap();
+
+    let config = ConfigStore::user_default().unwrap().load().unwrap();
+    assert_eq!(config.page_size, 6);
+
+    app_data.remove();
+    assert!(matches!(
+        ConfigStore::user_default(),
+        Err(ConfigError::MissingAppData)
+    ));
+}
+
 #[test]
 fn missing_file_and_fields_use_documented_defaults_without_creating_a_file() {
     let dir = TestDir::new("defaults");
@@ -69,27 +122,78 @@ fn missing_file_and_fields_use_documented_defaults_without_creating_a_file() {
 }
 
 #[test]
-fn every_fuzzy_option_defaults_to_false_and_uses_its_explicit_json_name() {
+fn every_fuzzy_option_defaults_to_false_and_roundtrips_in_explicit_json_order() {
+    const FUZZY_KEYS: [&str; 11] = [
+        "fuzzy_z_zh",
+        "fuzzy_c_ch",
+        "fuzzy_s_sh",
+        "fuzzy_n_l",
+        "fuzzy_f_h",
+        "fuzzy_r_l",
+        "fuzzy_an_ang",
+        "fuzzy_en_eng",
+        "fuzzy_in_ing",
+        "fuzzy_ian_iang",
+        "fuzzy_uan_uang",
+    ];
+    const FUZZY_GETTERS: [fn(&FuzzyConfig) -> bool; 11] = [
+        |fuzzy| fuzzy.fuzzy_z_zh,
+        |fuzzy| fuzzy.fuzzy_c_ch,
+        |fuzzy| fuzzy.fuzzy_s_sh,
+        |fuzzy| fuzzy.fuzzy_n_l,
+        |fuzzy| fuzzy.fuzzy_f_h,
+        |fuzzy| fuzzy.fuzzy_r_l,
+        |fuzzy| fuzzy.fuzzy_an_ang,
+        |fuzzy| fuzzy.fuzzy_en_eng,
+        |fuzzy| fuzzy.fuzzy_in_ing,
+        |fuzzy| fuzzy.fuzzy_ian_iang,
+        |fuzzy| fuzzy.fuzzy_uan_uang,
+    ];
+
     let dir = TestDir::new("fuzzy");
     let store = ConfigStore::at(dir.config_path());
     let config = store.load().unwrap();
+    for (key, is_enabled) in FUZZY_KEYS.iter().zip(FUZZY_GETTERS) {
+        assert!(!is_enabled(&config.fuzzy), "{key} should default to false");
+    }
 
-    assert!(!config.fuzzy.fuzzy_z_zh);
-    assert!(!config.fuzzy.fuzzy_c_ch);
-    assert!(!config.fuzzy.fuzzy_s_sh);
-    assert!(!config.fuzzy.fuzzy_n_l);
-    assert!(!config.fuzzy.fuzzy_f_h);
-    assert!(!config.fuzzy.fuzzy_r_l);
-    assert!(!config.fuzzy.fuzzy_an_ang);
-    assert!(!config.fuzzy.fuzzy_en_eng);
-    assert!(!config.fuzzy.fuzzy_in_ing);
-    assert!(!config.fuzzy.fuzzy_ian_iang);
-    assert!(!config.fuzzy.fuzzy_uan_uang);
+    for (key, is_enabled) in FUZZY_KEYS.iter().zip(FUZZY_GETTERS) {
+        let (store, _) = store_with_json(&dir, &format!(r#"{{"{key}":true}}"#));
+        let config = store.load().unwrap();
+        assert!(is_enabled(&config.fuzzy), "{key} should load as true");
+        store.save(&config).unwrap();
+        assert!(
+            is_enabled(&store.reload().unwrap().fuzzy),
+            "{key} should roundtrip as true"
+        );
+    }
 
-    let (store, _) = store_with_json(&dir, r#"{"fuzzy_r_l":true}"#);
-    let config = store.load().unwrap();
-    assert!(config.fuzzy.fuzzy_r_l);
-    assert!(!config.fuzzy.fuzzy_z_zh);
+    let config = DesktopConfig {
+        fuzzy: FuzzyConfig {
+            fuzzy_z_zh: true,
+            fuzzy_c_ch: true,
+            fuzzy_s_sh: true,
+            fuzzy_n_l: true,
+            fuzzy_f_h: true,
+            fuzzy_r_l: true,
+            fuzzy_an_ang: true,
+            fuzzy_en_eng: true,
+            fuzzy_in_ing: true,
+            fuzzy_ian_iang: true,
+            fuzzy_uan_uang: true,
+        },
+        ..DesktopConfig::default()
+    };
+    store.save(&config).unwrap();
+    let saved = fs::read_to_string(dir.config_path()).unwrap();
+    let serialized_fuzzy_keys: Vec<_> = saved
+        .lines()
+        .filter_map(|line| {
+            let key = line.trim().strip_prefix('"')?.split_once('"')?.0;
+            FUZZY_KEYS.contains(&key).then_some(key)
+        })
+        .collect();
+    assert_eq!(serialized_fuzzy_keys, FUZZY_KEYS);
 }
 
 #[test]

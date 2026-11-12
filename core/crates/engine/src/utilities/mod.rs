@@ -132,6 +132,7 @@ pub enum UtilityEvent {
         right: Option<String>,
         policy: FormatPolicy,
     },
+    LoadEmojiSearch(String),
     ReplaceItems(Vec<ToolItem>),
 
     Select(ToolToken),
@@ -190,6 +191,10 @@ pub struct UtilitySession {
     calculator_raw: Option<String>,
     deferred_snapshot: Option<DateTimeSnapshot>,
     secure: bool,
+    emoji_search: Option<crate::EmojiSearchIndex>,
+    search_offset: usize,
+    search_total: usize,
+    search_words: Vec<String>,
 }
 
 impl UtilitySession {
@@ -286,15 +291,18 @@ impl UtilitySession {
                     self.mode = UtilityMode::Tool;
                     self.tool_kind = Some(kind);
                     self.query.clear();
+                    self.search_offset = 0;
+                    self.search_words.clear();
                     self.notice = None;
-                    self.revision = self.revision.wrapping_add(1);
-                    self.invalidate_items();
+                    self.refresh_items();
                 }
             }
             UtilityEvent::Close => self.close(),
             UtilityEvent::Search(query) => {
                 if self.query != query {
+                    self.search_words = engine.search_pinyin_words(&query, 8);
                     self.query = query;
+                    self.search_offset = 0;
                     self.frozen = false;
                     self.refresh_items();
                 }
@@ -305,7 +313,31 @@ impl UtilitySession {
             }
             UtilityEvent::Page(delta) => {
                 self.frozen = true;
-                self.move_selection(delta.saturating_mul(50));
+                if matches!(self.tool_kind, Some(ToolKind::Emoji | ToolKind::Symbol)) {
+                    let last = self.search_total.saturating_sub(1) / 50 * 50;
+                    self.search_offset = self
+                        .search_offset
+                        .saturating_add_signed((delta as isize).saturating_mul(50))
+                        .min(last);
+                    self.refresh_items();
+                } else {
+                    self.move_selection(delta.saturating_mul(50));
+                }
+            }
+            UtilityEvent::LoadEmojiSearch(resource) => {
+                match crate::EmojiSearchIndex::parse(&resource) {
+                    Ok(index) => {
+                        self.emoji_search = Some(index);
+                        self.search_offset = 0;
+                        self.notice = None;
+                        self.refresh_items();
+                    }
+                    Err(_) => {
+                        self.emoji_search = None;
+                        self.invalidate_items();
+                        self.notice = Some("Emoji resource is unavailable".into());
+                    }
+                }
             }
             UtilityEvent::Freeze => self.frozen = true,
             UtilityEvent::Refresh => {
@@ -599,6 +631,33 @@ impl UtilitySession {
     fn refresh_items(&mut self) {
         self.invalidate_items();
         let Some(kind) = self.tool_kind else { return };
+        if matches!(kind, ToolKind::Emoji | ToolKind::Symbol) {
+            let Some(index) = &self.emoji_search else {
+                self.notice = Some("Emoji resource is unavailable".into());
+                return;
+            };
+            let page = index.search_category(
+                &self.query,
+                &self.search_words,
+                self.search_offset,
+                50,
+                Some(kind == ToolKind::Symbol),
+            );
+            self.search_total = page.total;
+            self.has_more = page.has_more;
+            self.replace_items(
+                page.items
+                    .into_iter()
+                    .map(|item| ToolItem {
+                        id: item.id,
+                        label: item.label,
+                        text: item.text,
+                        kind,
+                    })
+                    .collect(),
+            );
+            return;
+        }
         let texts = match kind {
             ToolKind::DateTime if self.config.dates_enabled => self
                 .snapshot

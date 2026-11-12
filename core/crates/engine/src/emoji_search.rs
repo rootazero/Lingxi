@@ -136,6 +136,17 @@ impl EmojiSearchIndex {
         offset: usize,
         limit: usize,
     ) -> EmojiSearchPage {
+        self.search_category(query, pinyin_words, offset, limit, None)
+    }
+
+    pub fn search_category(
+        &self,
+        query: &str,
+        pinyin_words: &[String],
+        offset: usize,
+        limit: usize,
+        symbols: Option<bool>,
+    ) -> EmojiSearchPage {
         let query = query.trim().to_ascii_lowercase();
         let pinyin_words: HashSet<_> = pinyin_words
             .iter()
@@ -147,6 +158,9 @@ impl EmojiSearchIndex {
             .iter()
             .enumerate()
             .filter_map(|(position, item)| {
+                if symbols.is_some_and(|symbols| symbols != (item.category != "emoji")) {
+                    return None;
+                }
                 let score = match_score(item, &query, &pinyin_words)?;
                 Some((score, item, position))
             })

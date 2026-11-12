@@ -60,7 +60,7 @@ public enum UtilityCommand: Equatable, Sendable {
     case configure(datesEnabled: Bool, vShortcutsEnabled: Bool)
     case input(UtilityInput, selectionIntent: SelectionIntent = .passive)
     case open(UtilityKind), close, search(String), move(Int32), page(Int32), freeze, refresh
-    case dateTime(UtilityDateTime), replaceItems([UtilityCatalogItem]), select(UInt64)
+    case dateTime(UtilityDateTime), loadEmojiSearch(String), replaceItems([UtilityCatalogItem]), select(UInt64)
     case commitApplied(planID: UInt64, applied: Bool), targetChanged(UInt64), privacyChanged(Bool)
     case formatCommit(text: String, hanLatin: Bool, hanDigit: Bool, left: String?, right: String?, policy: UtilityFormatPolicy)
 
@@ -108,7 +108,7 @@ public enum UtilityCommand: Equatable, Sendable {
         var items: [UtilityCatalogItem]?
         var token, plan_id, target_token: UInt64?
         var applied, secure: Bool?
-        var text, left, right: String?
+        var text, left, right, resource: String?
         var han_latin, han_digit: Bool?
         var policy: UtilityFormatPolicy?
     }
@@ -138,6 +138,7 @@ public enum UtilityCommand: Equatable, Sendable {
         case .dateTime(let date):
             return ("datetime", Payload(year: date.year, month: date.month, day: date.day, weekday: date.weekday,
                                         hour: date.hour, minute: date.minute, second: date.second, timezone: date.timezone))
+        case .loadEmojiSearch(let resource): return ("load_emoji_search", Payload(resource: resource))
         case .replaceItems(let items): return ("replace_items", Payload(items: items))
         case .select(let token): return ("select", Payload(token: token))
         case .commitApplied(let id, let applied): return ("commit_applied", Payload(plan_id: id, applied: applied))

@@ -128,6 +128,9 @@ fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
                 policy,
             })
         }
+        "load_emoji_search" => Ok(UtilityEvent::LoadEmojiSearch(string_field(
+            object, "resource",
+        )?)),
         "replace_items" => {
             let items = object
                 .and_then(|object| object.get("items"))

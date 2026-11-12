@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopKey, DesktopSnapshot } from "./native";
+import type { DesktopKey, DesktopSettings, DesktopSnapshot } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -29,8 +29,25 @@ class FakeHost implements WorkbenchHost {
   persists = 0;
   persistResult = "";
   repeatedGeneration = false;
+  settings: DesktopSettings = {
+    inputScheme: "quanpin",
+    jianpinEnabled: true,
+    fuzzyMask: 0,
+    pageSize: 8,
+    learningPaused: true,
+    candidateOrientation: "horizontal",
+    candidateHorizontalWidth: 398,
+    showPinyinInCandidates: true,
+  };
 
   snapshot(): DesktopSnapshot { return { ...this.frame }; }
+  applySettings(next: DesktopSettings) {
+    this.settings = { ...next };
+    return { settings: { ...this.settings }, snapshot: this.snapshot(), persistenceError: "" };
+  }
+  reloadConfig() {
+    return { settings: { ...this.settings }, snapshot: this.snapshot(), persistenceError: "" };
+  }
   info() {
     return {
       info: { dictionaryPath: "base.lx", entryCount: 1, keyCount: 1, hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0 },

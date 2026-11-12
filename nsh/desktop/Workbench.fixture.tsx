@@ -10,7 +10,9 @@ const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", 
 const distinctPreedit = host.params.distinctPreedit === true;
 const rawPreedit = host.params.rawPreedit === true;
 let frame: DesktopSnapshot = {
-  status: host.params.resourceError === true ? "resourceError" : "ready",
+  status: host.params.resourceError === true
+    ? "resourceError"
+    : host.params.configError === true ? "configError" : "ready",
   generation: 0,
   preedit: [{ text: distinctPreedit ? rawPreedit ? "raw-segments" : "pending-segments" : "nihao", kind: rawPreedit ? 2 : 1 }],
   displayPinyin: host.params.noPinyin === true ? "" : "ni hao",
@@ -20,9 +22,23 @@ let frame: DesktopSnapshot = {
   highlight: 0,
   hasMore: true,
   commit: "",
-  error: host.params.resourceError === true ? "fixture resources unavailable" : "",
+  error: host.params.resourceError === true
+    ? "fixture resources unavailable"
+    : host.params.configError === true ? "fixture config invalid" : "",
 };
 let persistCount = 0;
+let applyCount = 0;
+let reloadCount = 0;
+
+function settingOverrides(name: string): Partial<DesktopSettings> {
+  const value = host.params[name];
+  return typeof value === "object" && value !== null ? value as Partial<DesktopSettings> : {};
+}
+
+function snapshotOverrides(name: string): Partial<DesktopSnapshot> {
+  const value = host.params[name];
+  return typeof value === "object" && value !== null ? value as Partial<DesktopSnapshot> : {};
+}
 
 function commitFrame(text: string): DesktopSnapshot {
   frame = {
@@ -71,16 +87,51 @@ const fakeHost: WorkbenchHost = {
       dictionaryPath: "fixture.lx", entryCount: 10, keyCount: 2,
       hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0,
     },
-    error: "",
+    error: typeof host.params.infoError === "string" ? host.params.infoError : "",
   }),
   persist: () => {
     persistCount += 1;
     if (host.params.observePersistence === true) host.post("persist", { count: persistCount });
     return "";
   },
+  applySettings: (next) => {
+    applyCount += 1;
+    host.post("applySettings", { count: applyCount, settings: { ...next } });
+    actualSettings = { ...next, ...settingOverrides("returnedSettings") };
+    frame = {
+      ...frame,
+      generation: frame.generation + 1,
+      ...snapshotOverrides("returnedSnapshot"),
+      commit: "",
+    };
+    return {
+      settings: { ...actualSettings },
+      snapshot: { ...frame },
+      persistenceError: typeof host.params.saveError === "string" ? host.params.saveError : "",
+    };
+  },
+  reloadConfig: () => {
+    reloadCount += 1;
+    host.post("reloadConfig", { count: reloadCount });
+    if (typeof host.params.reloadError === "string") {
+      return {
+        settings: { ...actualSettings },
+        snapshot: { ...frame },
+        persistenceError: `配置加载失败：${host.params.reloadError}`,
+      };
+    }
+    actualSettings = { ...actualSettings, ...settingOverrides("reloadSettings") };
+    frame = {
+      ...frame,
+      generation: frame.generation + 1,
+      ...snapshotOverrides("reloadSnapshot"),
+      commit: "",
+    };
+    return { settings: { ...actualSettings }, snapshot: { ...frame }, persistenceError: "" };
+  },
 };
 
-const settings: DesktopSettings = {
+let actualSettings: DesktopSettings = {
   inputScheme: "quanpin",
   jianpinEnabled: true,
   fuzzyMask: 0,
@@ -95,7 +146,7 @@ const ready = signal(false);
 mount(() => (
   <View>
     <CandidateTextMeasurement />
-    <If when={ready()}><Workbench host={fakeHost} settings={settings} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

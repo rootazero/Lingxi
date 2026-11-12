@@ -17,7 +17,7 @@ export function CandidateView(props: {
     const pageStart = props.snapshot.windowStart;
     const visible = props.snapshot.candidates.slice(pageStart, pageStart + props.settings.pageSize);
     return layoutCandidates({
-      orientation: props.settings.candidateOrientation,
+      orientation: props.settings.candidateOrientation === "vertical" ? "vertical" : "horizontal",
       expanded: expanded(),
       panelWidth: props.settings.candidateHorizontalWidth,
       items: visible.map((candidate, offset) => ({

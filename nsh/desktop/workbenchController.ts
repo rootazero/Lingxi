@@ -1,8 +1,10 @@
 import type {
   DesktopInfo,
   DesktopKey,
+  DesktopSettings,
   DesktopSnapshot,
   InfoResult,
+  SettingsResult,
 } from "./native";
 
 export type WorkbenchHost = {
@@ -11,6 +13,8 @@ export type WorkbenchHost = {
   select(index: number): DesktopSnapshot;
   info(): InfoResult;
   persist(): string;
+  applySettings(settings: DesktopSettings): SettingsResult;
+  reloadConfig(): SettingsResult;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
@@ -67,6 +71,10 @@ export class WorkbenchController {
 
   clearCommitted(): void {
     this.state.committedText = "";
+  }
+
+  adoptSnapshot(snapshot: DesktopSnapshot): void {
+    this.apply(snapshot);
   }
 
   blur(): void {

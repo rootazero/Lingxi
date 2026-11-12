@@ -45,7 +45,7 @@ export type DesktopSettings = {
   fuzzyMask: number;
   pageSize: number;
   learningPaused: boolean;
-  candidateOrientation: CandidateOrientation;
+  candidateOrientation: string;
   candidateHorizontalWidth: number;
   showPinyinInCandidates: boolean;
 };

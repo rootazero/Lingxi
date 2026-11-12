@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
 import { CandidateTextMeasurement } from "./native";
+import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
@@ -23,12 +24,17 @@ const keys = [
   "ctrl+a", "alt+a",
 ];
 
-export function Workbench(props: { host: WorkbenchHost; settings: DesktopSettings }) {
+export function Workbench(props: {
+  host: WorkbenchHost;
+  settings: DesktopSettings;
+  initialPersistenceError?: string;
+}) {
   const host = props.host;
-  const settings = props.settings;
+  const settings = signal(props.settings);
   const snapshot = signal(host.snapshot());
   const committedText = signal("");
   const persistenceError = signal("");
+  const settingsError = signal(props.initialPersistenceError ?? "");
   const preferencesOpen = signal(false);
   const controller = new WorkbenchController(host, (callback, delayMs) => {
     const timer = setTimeout(() => {
@@ -44,6 +50,22 @@ export function Workbench(props: { host: WorkbenchHost; settings: DesktopSetting
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
+  }
+
+  function applySettings(next: DesktopSettings) {
+    const result = host.applySettings(next);
+    settings.set(result.settings);
+    controller.adoptSnapshot(result.snapshot);
+    synchronize();
+    settingsError.set(result.persistenceError ? `已生效但未保存：${result.persistenceError}` : "");
+  }
+
+  function reloadConfig() {
+    const result = host.reloadConfig();
+    settings.set(result.settings);
+    controller.adoptSnapshot(result.snapshot);
+    synchronize();
+    settingsError.set(result.persistenceError);
   }
 
   for (const keystroke of keys) {
@@ -76,13 +98,19 @@ export function Workbench(props: { host: WorkbenchHost; settings: DesktopSetting
       style={{ flex: 1, flexDirection: "column", padding: 12, backgroundColor: theme.panelBackground }}
     >
       <CandidateTextMeasurement />
+      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError()}>
+        <Text style={{ color: theme.errorText }}>
+          {[snapshot().error, controller.state.startupError, persistenceError(), settingsError()].filter((error) => error).join(" · ")}
+        </Text>
+      </If>
       <If when={preferencesOpen()}>
-        <View style={{ flexDirection: "column", gap: 12 }}>
-          <Text style={{ fontSize: 24, color: theme.candidateText }}>设置</Text>
-          <Text style={{ color: theme.candidateText }}>输入方案：{settings.inputScheme}</Text>
-          <Text style={{ color: theme.candidateText }}>每页候选：{settings.pageSize}</Text>
-          <Button onPress={() => preferencesOpen.set(false)}><Text>返回工作台</Text></Button>
-        </View>
+        <Preferences
+          settings={settings()}
+          dictionary={controller.state.dictionary}
+          onApply={applySettings}
+          onReload={reloadConfig}
+          onClose={() => preferencesOpen.set(false)}
+        />
       </If>
       <If when={!preferencesOpen()}>
         <View style={{ flexDirection: "column", gap: 8 }}>
@@ -94,14 +122,14 @@ export function Workbench(props: { host: WorkbenchHost; settings: DesktopSetting
           <View style={{ height: 28 }}>
             <Text style={{ color: theme.candidateText }}>编码：{editingText(snapshot()) || "—"}</Text>
           </View>
-          <If when={settings.showPinyinInCandidates && (snapshot().displayPinyin || editingText(snapshot()))}>
+          <If when={settings().showPinyinInCandidates && (snapshot().displayPinyin || editingText(snapshot()))}>
             <Text style={{ color: theme.candidateSecondaryText }}>
               拼音：{snapshot().displayPinyin || editingText(snapshot())}
             </Text>
           </If>
           <CandidateView
             snapshot={snapshot()}
-            settings={settings}
+            settings={settings()}
             onSelect={(index) => {
               controller.select(index);
               synchronize();
@@ -118,11 +146,6 @@ export function Workbench(props: { host: WorkbenchHost; settings: DesktopSetting
               synchronize();
             }}><Text>清空输出</Text></Button>
           </View>
-          <If when={snapshot().error || controller.state.startupError || persistenceError()}>
-            <Text style={{ color: theme.candidateSecondaryText }}>
-              {snapshot().error || controller.state.startupError || persistenceError()}
-            </Text>
-          </If>
           <Text style={{ minHeight: 24, color: theme.candidateSecondaryText }}>
             {controller.state.dictionary
               ? `${controller.state.dictionary.scheme} · ${controller.state.dictionary.entryCount} 词条`

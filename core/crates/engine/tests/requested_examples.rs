@@ -97,7 +97,13 @@ fn xiangquzijieshangban_keeps_sentence_and_prefix_candidates() {
     let all = texts(&subject, &frame);
     assert_eq!(
         &all[..5],
-        ["想去字节上班", "想去字节", "想去字节商办", "想去自解上班", "想去"],
+        [
+            "想去字节上班",
+            "想去字节",
+            "想去字节商办",
+            "想去自解上班",
+            "想去"
+        ],
         "{all:?}"
     );
 
@@ -131,10 +137,7 @@ fn selecting_xiangquzijieshangban_prefix_preserves_raw_suffix() {
     let suffix = {
         let mut probe = engine(false);
         let frame = type_keys(&mut probe, "shangban");
-        texts(&probe, &frame)
-            .first()
-            .cloned()
-            .expect("后缀有候选")
+        texts(&probe, &frame).first().cloned().expect("后缀有候选")
     };
     assert_eq!(
         subject.handle(KeyEvent::Space).commit.as_deref(),
@@ -160,7 +163,10 @@ fn zhongg_completion_remains_visible_as_keys_are_added() {
     let states = type_each_key(&mut subject, "zhongg");
     let all = states.last().expect("至少一个按键状态");
     for target in ["中国", "中共", "忠告", "中高", "重工"] {
-        assert!(all.contains(&target.to_string()), "{target} 在 zhongg 缺失：{all:?}");
+        assert!(
+            all.contains(&target.to_string()),
+            "{target} 在 zhongg 缺失：{all:?}"
+        );
     }
 
     // 一旦出现，后续合法键状态不得无理由消失。
@@ -176,6 +182,33 @@ fn zhongg_completion_remains_visible_as_keys_are_added() {
             "{target} 在第 {first} 键后消失：{states:?}"
         );
     }
+}
+
+#[test]
+fn english_display_spelling_is_used_for_exact_and_prefix_candidates() {
+    let mut exact = engine(false);
+    let frame = type_keys(&mut exact, "wechat");
+    let at = find(&exact, &frame, "WeChat")
+        .unwrap_or_else(|| panic!("wechat 未召回 WeChat：{:?}", texts(&exact, &frame)));
+    assert_eq!(frame.candidates[at].kind, CandidateKind::English);
+    assert_eq!(usize::from(frame.candidates[at].key_span), "wechat".len());
+    assert_eq!(exact.keys(), b"wechat", "原始按键保持小写");
+    assert_eq!(
+        exact.handle(KeyEvent::Select(at as u32)).commit.as_deref(),
+        Some("WeChat")
+    );
+
+    let mut prefix = engine(false);
+    let frame = type_keys(&mut prefix, "githu");
+    let at = find(&prefix, &frame, "GitHub")
+        .unwrap_or_else(|| panic!("githu 未召回 GitHub：{:?}", texts(&prefix, &frame)));
+    assert_eq!(frame.candidates[at].kind, CandidateKind::English);
+    assert_eq!(usize::from(frame.candidates[at].key_span), "githu".len());
+    assert_eq!(prefix.keys(), b"githu", "原始按键保持小写");
+    assert_eq!(
+        prefix.handle(KeyEvent::Select(at as u32)).commit.as_deref(),
+        Some("GitHub")
+    );
 }
 
 #[test]

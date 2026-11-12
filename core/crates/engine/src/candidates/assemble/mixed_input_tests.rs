@@ -288,7 +288,7 @@ fn domain_full_span_word_competes_by_score_not_source_tier() {
     assert_eq!(result[0].source.tier, SourceTier::Domain);
     let index = english("shiyi", "ShiYi");
     let result = unified(&[exact], &[weak], &lexicon, Some(&index), b"shiyi", 8);
-    assert_eq!(texts(&result, &lexicon), ["是以", "shiyi", "是一"]);
+    assert_eq!(texts(&result, &lexicon), ["是以", "ShiYi", "是一"]);
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn unified_assembly_orders_english_completions_and_chinese() {
     );
     assert_eq!(
         texts(&out, &lexicon),
-        ["applicant", "application", "applicative", "啊", "阿"]
+        ["Applicant", "Application", "Applicative", "啊", "阿"]
     );
     assert!(
         out.iter()
@@ -407,7 +407,7 @@ fn completed_full_span_abbreviation_does_not_outrank_english() {
         false,
     );
 
-    assert_eq!(texts(&out, &lexicon), ["zhang", "zho", "这", "啊"]);
+    assert_eq!(texts(&out, &lexicon), ["Zhang", "Zho", "这", "啊"]);
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn exact_english_suppresses_prefix_completions() {
         false,
     );
 
-    assert_eq!(texts(&out, &lexicon), ["ok", "哦"]);
+    assert_eq!(texts(&out, &lexicon), ["OK", "哦"]);
 }
 #[test]
 fn exact_chinese_stays_before_english_completions() {
@@ -466,7 +466,7 @@ fn exact_chinese_stays_before_english_completions() {
         true,
         true,
     );
-    assert_eq!(texts(&out, &lexicon), ["应用", "applic", "啊"]);
+    assert_eq!(texts(&out, &lexicon), ["应用", "Applic", "啊"]);
 }
 
 #[test]
@@ -689,7 +689,7 @@ fn prefix_completion_limits_and_input_rules_are_unified() {
     let exact = unified(&[], &[], &lexicon, Some(&english), b"appl", 8);
     assert_eq!(
         texts(&exact, &lexicon),
-        ["apple", "application", "applicative"]
+        ["Apple", "Application", "Applicative"]
     );
     let apostrophe = unified(&[], &[], &lexicon, Some(&english), b"app'", 8);
     assert!(
@@ -819,7 +819,7 @@ fn resources_are_placed_after_the_final_core_sort() {
         .iter()
         .map(|entry| entry.stable.text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(texts, ["个人", "乙", "甲", "aaa"]);
+    assert_eq!(texts, ["个人", "乙", "甲", "Aaa"]);
 }
 #[test]
 fn all_exact_words_precede_english_across_page_sizes() {

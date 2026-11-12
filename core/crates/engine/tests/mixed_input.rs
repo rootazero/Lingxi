@@ -16,11 +16,13 @@ fn base() -> Base {
         ("aw", "aw"),
         ("bung", "bung"),
         ("can", "can"),
+        ("github", "GitHub"),
         ("hove", "hove"),
         ("in", "IN"),
         ("l", "L"),
         ("net", "net"),
         ("wall", "wall"),
+        ("wechat", "WeChat"),
         ("women", "women"),
     ] {
         resource.push_str(&format!(
@@ -115,12 +117,44 @@ fn single_letter_english_does_not_participate_in_normal_candidates() {
 }
 
 #[test]
-fn exact_english_candidate_uses_lowercase_spelling() {
+fn exact_english_candidate_uses_resource_display_spelling() {
     let mut engine = engine("quanpin");
     let frame = type_keys(&mut engine, "in");
     assert_eq!(frame.candidates[0].kind, CandidateKind::English);
-    assert_eq!(engine.resolve(&frame.candidates[0].text), "in");
-    assert_eq!(engine.handle(KeyEvent::Space).commit.as_deref(), Some("in"));
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "IN");
+    assert_eq!(engine.handle(KeyEvent::Space).commit.as_deref(), Some("IN"));
+}
+
+#[test]
+fn exact_english_commits_display_spelling_while_raw_stays_lowercase() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "wechat");
+    assert_eq!(frame.candidates[0].kind, CandidateKind::English);
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "WeChat");
+    assert_eq!(frame.candidates[0].key_span as usize, "wechat".len());
+    assert_eq!(engine.keys(), b"wechat");
+    assert_eq!(
+        engine.handle(KeyEvent::Space).commit.as_deref(),
+        Some("WeChat")
+    );
+}
+
+#[test]
+fn prefix_english_commits_display_spelling() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "githu");
+    let at = frame
+        .candidates
+        .iter()
+        .position(|candidate| engine.resolve(&candidate.text) == "GitHub")
+        .expect("prefix English candidate");
+    assert_eq!(frame.candidates[at].kind, CandidateKind::English);
+    assert_eq!(frame.candidates[at].key_span as usize, "githu".len());
+    assert_eq!(engine.keys(), b"githu");
+    assert_eq!(
+        engine.handle(KeyEvent::Select(at as u32)).commit.as_deref(),
+        Some("GitHub")
+    );
 }
 
 #[test]

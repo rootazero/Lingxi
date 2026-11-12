@@ -178,9 +178,9 @@ pub enum EnglishFrequency {
 /// A borrowed view of one canonical English resource entry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnglishEntry<'a> {
-    /// The canonical lower-case ASCII lookup key.
+    /// The folded, lower-case ASCII lookup identity used for exact/prefix lookup and coverage.
     pub key: &'a str,
-    /// The display spelling from the resource; normal candidates use the lowercase `key`.
+    /// The canonical resource spelling shown and committed by normal candidates.
     pub display: &'a str,
     /// Measured frequency, or the explicit rank-fallback marker.
     pub frequency: EnglishFrequency,

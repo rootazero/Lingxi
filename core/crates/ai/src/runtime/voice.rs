@@ -654,7 +654,10 @@ pub(super) fn append_scheduler_effects(frame: &mut VoiceFrame, effects: Vec<Sche
                 request_id,
                 generation,
             },
-            SchedulerEffect::Noop { .. }
+            SchedulerEffect::TranslationReady(_)
+            | SchedulerEffect::TranslationLoading(_)
+            | SchedulerEffect::TranslationFailed { .. }
+            | SchedulerEffect::Noop { .. }
             | SchedulerEffect::Continuation(_)
             | SchedulerEffect::FinalReady { .. }
             | SchedulerEffect::CandidateReordered { .. }

@@ -75,6 +75,9 @@ impl PrivacyPolicy {
     #[must_use]
     pub fn route(context: &PrivacyContext, intent: &Intent) -> RouteDecision {
         match intent {
+            Intent::Translation(_) => RouteDecision::Rejected {
+                reason: RejectReason::SecureInputForbidsCloud,
+            },
             Intent::TextEntry { text, .. } => RouteDecision::LocalEntry {
                 sanitized_text: text.clone(),
             },

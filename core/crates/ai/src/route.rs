@@ -13,6 +13,7 @@ pub(crate) enum Route {
 
 pub(crate) const fn route(intent: &Intent, config: SchedulerConfig) -> Option<Route> {
     match intent {
+        Intent::Translation(_) => None,
         Intent::TextEntry {
             source: Source::Keyboard,
             ..

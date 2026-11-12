@@ -120,3 +120,11 @@ pub const DECISION_ACTION_SUPPLEMENT: u32 = 1;
 pub const DECISION_ACTION_PROMOTE: u32 = 2;
 /// 单个决策文本字段（target / pinyin / quote）的 UTF-8 字节上限。
 pub const DECISION_CLAIM_TEXT_BYTES: usize = 96;
+
+// Translation budgets are independent of ranking/voice tracks.
+pub(crate) const TRANSLATION_DEBOUNCE_MS: u64 = 500;
+pub(crate) const TRANSLATION_CLOUD_TIMEOUT_MS: u64 = 20_000;
+pub(crate) const TRANSLATION_LOCAL_LOAD_TIMEOUT_MS: u64 = 120_000;
+pub(crate) const TRANSLATION_LOCAL_INFERENCE_TIMEOUT_MS: u64 = 60_000;
+pub(crate) const TRANSLATION_MAX_SOURCE_SCALARS: usize = 4096;
+pub(crate) const TRANSLATION_MAX_OUTPUT_SCALARS: usize = 16384;

@@ -51,15 +51,36 @@ impl RequestRegistry {
         original_input: String,
         issued: bool,
     ) -> bool {
+        let translation = matches!(
+            request.operation(),
+            crate::ProviderOperation::Translation(_)
+        );
         let track = request.track();
         let count = self
             .records
             .iter()
-            .filter(|r| r.request.track() == track)
+            .filter(|r| {
+                if translation {
+                    matches!(
+                        r.request.operation(),
+                        crate::ProviderOperation::Translation(_)
+                    )
+                } else {
+                    r.request.track() == track
+                        && !matches!(
+                            r.request.operation(),
+                            crate::ProviderOperation::Translation(_)
+                        )
+                }
+            })
             .count();
-        let limit = match track {
-            Track::B => MAX_TRACK_B_PENDING,
-            Track::C => MAX_TRACK_C_PENDING,
+        let limit = if translation {
+            1
+        } else {
+            match track {
+                Track::B => MAX_TRACK_B_PENDING,
+                Track::C => MAX_TRACK_C_PENDING,
+            }
         };
         if count >= limit {
             return false;

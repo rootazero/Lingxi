@@ -60,6 +60,7 @@ pub enum Source {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
+    Translation(crate::TranslationInput),
     TextEntry { source: Source, text: String },
     Rewrite { source: Source, text: String },
     Action { source: Source, command: String },
@@ -73,6 +74,7 @@ pub enum Track {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntentKind {
+    Translation,
     TextEntry,
     Rewrite,
     Action,
@@ -136,6 +138,7 @@ impl CandidateRankingInput {
 /// 不把候选重排伪装成文本 `Intent`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderOperation {
+    Translation(crate::TranslationRequest),
     Text { intent: IntentKind, input: String },
     CandidateRanking(CandidateRankingInput),
     Correction(CorrectionInput),
@@ -144,6 +147,7 @@ pub enum ProviderOperation {
 /// Provider 成功时返回的结构化内容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderOutput {
+    Translation(crate::TranslationResult),
     Text(String),
     CandidateReorder(CandidateReorder),
     Suggestion(CorrectionSuggestion),
@@ -258,7 +262,9 @@ impl ProviderRequest {
     pub const fn intent(&self) -> Option<IntentKind> {
         match &self.operation {
             ProviderOperation::Text { intent, .. } => Some(*intent),
-            ProviderOperation::CandidateRanking(_) | ProviderOperation::Correction(_) => None,
+            ProviderOperation::CandidateRanking(_)
+            | ProviderOperation::Correction(_)
+            | ProviderOperation::Translation(_) => None,
         }
     }
 
@@ -267,7 +273,9 @@ impl ProviderRequest {
     pub fn input(&self) -> Option<&str> {
         match &self.operation {
             ProviderOperation::Text { input, .. } => Some(input.as_str()),
-            ProviderOperation::CandidateRanking(_) | ProviderOperation::Correction(_) => None,
+            ProviderOperation::CandidateRanking(_)
+            | ProviderOperation::Correction(_)
+            | ProviderOperation::Translation(_) => None,
         }
     }
 

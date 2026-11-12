@@ -71,6 +71,9 @@ impl MockProvider {
 
     fn result(&self, request: &ProviderRequest) -> ProviderResult {
         let input_units = match request.operation() {
+            crate::ProviderOperation::Translation(request) => {
+                u32::try_from(request.input.source.len()).unwrap_or(u32::MAX)
+            }
             crate::ProviderOperation::Text { input, .. } => {
                 u32::try_from(input.len()).unwrap_or(u32::MAX)
             }

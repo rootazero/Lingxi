@@ -138,6 +138,7 @@ pub struct CandidateItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopSnapshot {
     pub status: String,
+    pub generation: u64,
     pub preedit: Vec<PreeditItem>,
     pub display_pinyin: String,
     pub raw_input: String,
@@ -153,6 +154,7 @@ impl Default for DesktopSnapshot {
     fn default() -> Self {
         Self {
             status: "ready".to_owned(),
+            generation: 0,
             preedit: Vec::new(),
             display_pinyin: String::new(),
             raw_input: String::new(),

@@ -38,6 +38,7 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
   }
   expect(typed.status).toBe("ready");
   expect(typed.rawInput).toBe("nihao");
+  expect(typed.generation).toBeGreaterThan(0);
   expect(typed.candidates.length).toBeGreaterThan(0);
   expect(typed.candidates[0].text.length).toBeGreaterThan(0);
 
@@ -50,6 +51,7 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
     alt: false,
   });
   expect(selected.commit).toBe(expected);
+  expect(selected.generation).toBeGreaterThan(typed.generation);
   expect(host.consumeCommit()).toBe(expected);
   expect(host.consumeCommit()).toBe("");
   expect(host.snapshot().commit).toBe("");

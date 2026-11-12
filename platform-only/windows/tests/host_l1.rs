@@ -636,7 +636,9 @@ fn failed_host_with_config_store_never_applies_or_saves_settings() {
     assert_eq!(applied.settings, original);
     assert_eq!(host.settings(), original);
     assert_eq!(fs::read_to_string(config_path).unwrap(), sentinel);
-    assert!(applied.persistence_error.contains("owned bootstrap failure"));
+    assert!(applied
+        .persistence_error
+        .contains("owned bootstrap failure"));
     assert_eq!(applied.snapshot.status, "resourceError");
     assert_eq!(applied.snapshot.error, "owned bootstrap failure");
 }

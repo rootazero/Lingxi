@@ -24,6 +24,7 @@ export type CandidateItem = {
 export type PreeditItem = { text: string; kind: number };
 export type DesktopSnapshot = {
   status: DesktopStatus;
+  generation: number;
   preedit: PreeditItem[];
   displayPinyin: string;
   rawInput: string;

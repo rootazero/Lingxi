@@ -136,6 +136,7 @@ pub struct CandidateObject {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopSnapshotObject {
     pub status: String,
+    pub generation: u64,
     pub preedit: Vec<PreeditObject>,
     pub display_pinyin: String,
     pub raw_input: String,
@@ -358,6 +359,7 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
     fn from(snapshot: DesktopSnapshot) -> Self {
         Self {
             status: snapshot.status,
+            generation: snapshot.generation,
             preedit: snapshot
                 .preedit
                 .into_iter()

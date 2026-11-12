@@ -496,6 +496,7 @@ fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopS
         .map(|item| item.text.as_str())
         .collect();
     let mut snapshot = DesktopSnapshot {
+        generation,
         preedit,
         raw_input,
         candidates,

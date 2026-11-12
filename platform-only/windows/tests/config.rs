@@ -84,10 +84,7 @@ fn user_default_uses_app_data_and_reports_missing_app_data() {
     fs::write(&config_path, r#"{"page_size":6}"#).unwrap();
 
     let store = ConfigStore::user_default().unwrap();
-    assert_eq!(
-        store.learning_dir(),
-        dir.0.join("Lingxi").join("learning")
-    );
+    assert_eq!(store.learning_dir(), dir.0.join("Lingxi").join("learning"));
     assert_eq!(store.load().unwrap().page_size, 6);
 
     app_data.remove();

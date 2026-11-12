@@ -347,14 +347,14 @@ pub(crate) fn sort_and_place_resources(
         let Some(anchor) = entry.resource_anchor.as_deref() else {
             continue;
         };
-        let Some(index) = output.iter().rposition(|candidate| {
+        let Some(_) = output.iter().find(|candidate| {
             candidate.stable.text == anchor
                 || (candidate.candidate.kind == CandidateKind::English
                     && candidate.stable.text.eq_ignore_ascii_case(anchor))
         }) else {
             continue;
         };
-        output.insert(index + 1, entry);
+        output.insert(usize::min(2, output.len()), entry);
     }
     output
 }

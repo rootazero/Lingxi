@@ -597,6 +597,33 @@ impl Engine {
             .collect()
     }
 
+    /// Read-only full-pinyin lookup for utility catalogs. This never touches composition,
+    /// learner state, or the current frame.
+    pub fn search_pinyin_words(&self, query: &str, limit: usize) -> Vec<String> {
+        let limit = limit.min(8);
+        if limit == 0 || query.is_empty() {
+            return Vec::new();
+        }
+        let syllables = query
+            .split([' ', '\''])
+            .filter(|part| !part.is_empty())
+            .map(pinyin::syllable_id)
+            .collect::<Option<Vec<_>>>();
+        let Some(syllables) = syllables else {
+            return Vec::new();
+        };
+        let specs = syllables
+            .into_iter()
+            .map(pinyin::SyllableSpec::exact)
+            .collect::<Vec<_>>();
+        self.lexicon()
+            .lookup(&specs, limit)
+            .into_iter()
+            .filter_map(|id| self.lexicon().text(id).map(str::to_owned))
+            .take(limit)
+            .collect()
+    }
+
     /// 当前上下文词的有界静态 bigram 后继；无语言模型或无上下文词为空。
     ///
     /// 这是 L1 core 的纯查询边界：结果只来自基础语言模型的 successors，不经过

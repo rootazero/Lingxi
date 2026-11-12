@@ -470,7 +470,45 @@ fn exact_chinese_stays_before_english_completions() {
 }
 
 #[test]
-fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
+fn emoji_uses_first_full_span_source_and_third_slot() {
+    let base = Base::from_dictionary(user_dictionary(&[("开心", "kai xin"), ("开新", "kai xin")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let mut ids = base.dict.entries().map(|entry| (entry.text, entry.id));
+    let first = ids.find(|(text, _)| *text == "开心").unwrap().1;
+    let second = ids.find(|(text, _)| *text == "开新").unwrap().1;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(first, 6, true, true), ranked(second, 6, true, true)],
+        &lexicon,
+        None,
+        Some(&emoji(&[("开心", "😊")])),
+        b"kaixin",
+        true,
+        true,
+    );
+    assert_eq!(texts(&out, &lexicon), ["开心", "开新", "😊"]);
+}
+
+#[test]
+fn emoji_short_list_has_no_padding() {
+    let base = Base::from_dictionary(user_dictionary(&[("开心", "kai xin")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let id = base.dict.entries().next().unwrap().id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(id, 6, true, true)],
+        &lexicon,
+        None,
+        Some(&emoji(&[("开心", "😊")])),
+        b"kaixin",
+        true,
+        true,
+    );
+    assert_eq!(texts(&out, &lexicon), ["开心", "😊"]);
+}
+
+#[test]
+fn emoji_is_one_fixed_slot_with_independent_toggles() {
     let base = Base::from_dictionary(user_dictionary(&[("哦", "o"), ("哈哈", "ha ha")]));
     let lexicon = Lexicon::new(&base.dict, None);
     let oh = base
@@ -485,19 +523,19 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         .find(|entry| entry.text == "哈哈")
         .unwrap()
         .id;
-    let english = english_rows(&[("ok", "OK")]);
-    let emoji = emoji(&[("ok", "👌"), ("哈哈", "😄"), ("哦", "😮")]);
+    let english = english_rows(&[("haha", "haha")]);
+    let emoji = emoji(&[("哈哈", "😄"), ("哦", "😮")]);
     let out = assemble_with_resources(
         &[],
         &[ranked(oh, 1, false, true), ranked(haha, 4, false, true)],
         &lexicon,
         Some(&english),
         Some(&emoji),
-        b"ok",
+        b"haha",
         true,
         true,
     );
-    assert_eq!(texts(&out, &lexicon), ["ok", "👌", "哈哈", "哦"]);
+    assert_eq!(texts(&out, &lexicon), ["haha", "哈哈", "😄", "哦"]);
     assert_eq!(
         out.iter()
             .filter(|candidate| candidate.kind == CandidateKind::Emoji)
@@ -511,7 +549,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         &lexicon,
         Some(&english),
         Some(&emoji),
-        b"ok",
+        b"haha",
         false,
         true,
     );
@@ -520,7 +558,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
             .iter()
             .all(|candidate| candidate.kind != CandidateKind::English)
     );
-    assert_eq!(texts(&no_english, &lexicon), ["哦", "😮"]);
+    assert_eq!(texts(&no_english, &lexicon), ["haha", "哦"]);
 
     let no_emoji = assemble_with_resources(
         &[],
@@ -528,7 +566,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         &lexicon,
         Some(&english),
         Some(&emoji),
-        b"ok",
+        b"haha",
         true,
         false,
     );
@@ -540,7 +578,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
 }
 
 #[test]
-fn emoji_skips_raw_and_is_adjacent_to_mapped_source() {
+fn emoji_is_fixed_slot_and_skips_raw_candidates() {
     let base = Base::from_dictionary(user_dictionary(&[("哈哈", "ha ha")]));
     let lexicon = Lexicon::new(&base.dict, None);
     let id = base.dict.entries().next().unwrap().id;
@@ -564,8 +602,9 @@ fn emoji_skips_raw_and_is_adjacent_to_mapped_source() {
         .iter()
         .position(|candidate| candidate.kind == CandidateKind::Word)
         .unwrap();
-    assert_eq!(out[mapped + 1].kind, CandidateKind::Emoji);
-    assert_eq!(texts(&out, &lexicon), ["哈哈", "😄", "raw"]);
+    assert_eq!(out[mapped + 1].kind, CandidateKind::Raw);
+    assert_eq!(out[mapped + 2].kind, CandidateKind::Emoji);
+    assert_eq!(texts(&out, &lexicon), ["哈哈", "raw", "😄"]);
 }
 
 #[test]

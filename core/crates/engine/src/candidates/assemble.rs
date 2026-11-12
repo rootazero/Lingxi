@@ -241,37 +241,35 @@ fn insert_emoji(
     let Some(emoji) = emoji else {
         return;
     };
-    let Some((index, key_span, value, anchor)) =
-        out.iter().enumerate().find_map(|(index, entry)| {
-            let candidate = &entry.candidate;
-            if usize::from(candidate.key_span) != full_span {
-                return None;
-            }
-            let text = entry.stable.text.as_str();
-            let key = if candidate.kind == CandidateKind::English {
-                text.to_ascii_lowercase()
-            } else if matches!(
-                candidate.kind,
-                CandidateKind::Sentence
-                    | CandidateKind::Word
-                    | CandidateKind::Char
-                    | CandidateKind::Completion
-                    | CandidateKind::PersonalExpression { .. }
-            ) && text.chars().any(format::ai_contract::is_han)
-            {
-                text.to_owned()
-            } else {
-                return None;
-            };
-            emoji
-                .lookup(&key)
-                .map(|value| (index, candidate.key_span, value, key))
-        })
-    else {
+    let Some((key_span, value, anchor)) = out.iter().find_map(|entry| {
+        let candidate = &entry.candidate;
+        if usize::from(candidate.key_span) != full_span {
+            return None;
+        }
+        let text = entry.stable.text.as_str();
+        if !matches!(
+            candidate.kind,
+            CandidateKind::Sentence
+                | CandidateKind::Word
+                | CandidateKind::Char
+                | CandidateKind::Completion
+                | CandidateKind::PersonalExpression { .. }
+        ) || !text.chars().any(format::ai_contract::is_han)
+        {
+            return None;
+        }
+        emoji
+            .lookup(text)
+            .map(|value| (candidate.key_span, value, text.to_owned()))
+    }) else {
         return;
     };
+    if out.iter().any(|entry| entry.stable.text == value) {
+        return;
+    }
+    let index = usize::min(2, out.len());
     out.insert(
-        index + 1,
+        index,
         CandidateEvidence::new(
             Candidate {
                 text: TextRef::Owned(value.to_owned()),
@@ -281,7 +279,7 @@ fn insert_emoji(
             CoverageEvidence::new(key_span, true, exact_reading, false, false, true),
             SourceEvidence::new(CandidateKind::Emoji, SourceTier::Secondary, false),
             ScoreEvidence::new(0.0, 0.0, 0.0, 0),
-            StableEvidence::new(None, value, index + 1),
+            StableEvidence::new(None, value, index),
         )
         .with_resource_anchor(anchor),
     );

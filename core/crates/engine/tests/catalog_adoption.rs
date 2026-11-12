@@ -380,14 +380,14 @@ fn snapshot_reload_preserves_host_english_and_emoji_resources() {
     );
     let english = engine::english::EnglishIndex::from_bytes(
         format!(
-            "{}\nok\tok\t1\tmeasured\ttest\ttest\n",
+            "{}\nhao\thao\t1\tmeasured\ttest\ttest\n",
             engine::english::ENGLISH_RESOURCE_HEADER
         )
         .as_bytes(),
     )
     .unwrap();
     let emoji = engine::emoji::EmojiIndex::parse(&format!(
-        "{}\nok\t👌\n",
+        "{}\n好\t👌\n",
         engine::emoji::EMOJI_RESOURCE_HEADER
     ))
     .unwrap();
@@ -398,8 +398,7 @@ fn snapshot_reload_preserves_host_english_and_emoji_resources() {
             .with_emoji(emoji),
         EngineConfig::new(InputScheme::QuanPin),
     );
-
-    type_keys(&mut engine, b"ok");
+    type_keys(&mut engine, b"hao");
     assert!(
         engine
             .frame()
@@ -416,7 +415,7 @@ fn snapshot_reload_preserves_host_english_and_emoji_resources() {
     );
 
     engine.reload_snapshot(temp.path(), &snapshot).unwrap();
-    type_keys(&mut engine, b"ok");
+    type_keys(&mut engine, b"hao");
     assert!(
         engine
             .frame()

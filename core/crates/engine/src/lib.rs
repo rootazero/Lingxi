@@ -12,6 +12,7 @@ pub mod constants;
 pub mod correction;
 pub mod dag;
 pub mod emoji;
+pub mod emoji_search;
 pub mod engine;
 pub mod english;
 pub mod error;
@@ -39,6 +40,9 @@ pub use config::EngineConfig;
 pub use emoji::{
     EMOJI_RESOURCE_HEADER, EmojiIndex, EmojiResourceError, MAX_EMOJI_BYTES, MAX_EMOJI_ENTRIES,
     MAX_EMOJI_FILE_BYTES, MAX_EMOJI_WORD_BYTES,
+};
+pub use emoji_search::{
+    EMOJI_SEARCH_RESOURCE_HEADER, EmojiSearchIndex, EmojiSearchItem, EmojiSearchPage,
 };
 pub use engine::Engine;
 pub use english::{

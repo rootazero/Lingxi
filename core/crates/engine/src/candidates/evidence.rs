@@ -304,12 +304,13 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
     sort_evidence(&mut entries);
     // An exact whole-word leader exposes the longest exact word prefix for partial selection.
     // Sentence leaders keep their N-best paths first; shorter prefixes/chars keep their order.
-    let exact_word_leader = entries.first().is_some_and(|entry| {
-        entry.candidate.kind == CandidateKind::Word
-            && entry.coverage.full
-            && entry.coverage.complete
-            && entry.coverage.exact_reading
-    });
+    let Some(leader) = entries.first() else {
+        return entries;
+    };
+    let exact_word_leader = leader.candidate.kind == CandidateKind::Word
+        && leader.coverage.full
+        && leader.coverage.complete
+        && leader.coverage.exact_reading;
     if !exact_word_leader {
         return entries;
     }
@@ -320,10 +321,19 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
             && entry.coverage.exact_reading
             && entry.coverage.partial
             && entry.coverage.complete
+            && is_leading_prefix(entry, leader)
     }) {
         entries[1..=index].rotate_right(1);
     }
     entries
+}
+
+/// A promoted partial word must cover a strictly shorter span whose text is a leading prefix of
+/// the full-span leader. This prevents an unrelated partial word (e.g. a suffix sharing the same
+/// input keys) from jumping ahead of full-span alternatives.
+fn is_leading_prefix(prefix: &CandidateEvidence, leader: &CandidateEvidence) -> bool {
+    prefix.coverage.key_span < leader.coverage.key_span
+        && leader.stable.text.starts_with(prefix.stable.text.as_str())
 }
 
 pub(crate) fn sort_and_place_resources(
@@ -732,6 +742,88 @@ mod tests {
                 .map(|entry| entry.stable.text.as_str())
                 .collect::<Vec<_>>(),
             ["想去字节上班", "想去字节", "想去字节商办"]
+        );
+    }
+
+    #[test]
+    fn unrelated_partial_word_stays_behind_full_span_alternatives() {
+        let leader = entry(
+            "横向候选词",
+            CandidateKind::Word,
+            complete(17),
+            SourceTier::Primary,
+            100.0,
+            Some(0),
+            0,
+        );
+        let alternate = entry(
+            "横向后选词",
+            CandidateKind::Word,
+            complete(17),
+            SourceTier::Primary,
+            50.0,
+            Some(1),
+            1,
+        );
+        let suffix = entry(
+            "候选词",
+            CandidateKind::Word,
+            CoverageEvidence::new(10, false, true, false, true, true),
+            SourceTier::Primary,
+            -100.0,
+            Some(2),
+            2,
+        )
+        .with_reading(vec![1, 2, 3]);
+        let entries = sort_and_dedupe(vec![suffix, alternate, leader]);
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.stable.text.as_str())
+                .collect::<Vec<_>>(),
+            ["横向候选词", "横向后选词", "候选词"]
+        );
+    }
+
+    #[test]
+    fn sentence_leader_keeps_its_nbest_paths_first() {
+        let leader = entry(
+            "想去字节上班",
+            CandidateKind::Sentence,
+            complete(20),
+            SourceTier::Primary,
+            100.0,
+            None,
+            0,
+        );
+        let alternate = entry(
+            "想去字节商办",
+            CandidateKind::Word,
+            complete(20),
+            SourceTier::Primary,
+            50.0,
+            Some(1),
+            1,
+        );
+        let prefix = entry(
+            "想去字节",
+            CandidateKind::Word,
+            CoverageEvidence::new(12, false, true, false, true, true),
+            SourceTier::Primary,
+            -100.0,
+            Some(2),
+            2,
+        )
+        .with_reading(vec![1, 2, 3, 4]);
+        let entries = sort_and_dedupe(vec![prefix, alternate, leader]);
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.stable.text.as_str())
+                .collect::<Vec<_>>(),
+            ["想去字节上班", "想去字节商办", "想去字节"]
         );
     }
 

@@ -3,6 +3,7 @@ export {
   createUserHost,
   DesktopHost,
   developmentDictionaryPaths,
+  measureCandidateText,
 } from "lingxi-desktop/native";
 
 export type DesktopStatus = "ready" | "resourceError" | "configError" | "engineError";

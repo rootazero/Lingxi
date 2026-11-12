@@ -15,6 +15,11 @@ impl Native {
         "1".to_owned()
     }
 
+    /// Measures candidate text with NSH's platform text engine.
+    pub fn measure_candidate_text(text: String) -> f64 {
+        nsh_core::element::measure_text("16px sans-serif", &text).0 as f64
+    }
+
     /// Creates the user host from native configuration and runtime resources.
     pub fn create_user_host() -> DesktopHost {
         let config_store = match ConfigStore::user_default() {

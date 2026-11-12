@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use crate::{Engine, Frame, KeyEvent, SelectionIntent};
 
 mod calculator;
+mod catalog;
+pub use catalog::CatalogItem;
 mod date_time;
 mod numerals;
 pub mod translation;
@@ -138,6 +140,21 @@ pub enum UtilityEvent {
     },
     LoadEmojiSearch(String),
     ReplaceItems(Vec<ToolItem>),
+    BeginCatalogSearch {
+        search_id: u64,
+        catalog_revision: u64,
+        query: String,
+    },
+    SearchCatalogBatch {
+        search_id: u64,
+        items: Vec<CatalogItem>,
+        complete: bool,
+    },
+    ReplaceCatalogItems {
+        search_id: u64,
+        catalog_revision: u64,
+        items: Vec<ToolItem>,
+    },
 
     Select(ToolToken),
     CommitApplied {
@@ -202,6 +219,11 @@ pub struct UtilitySession {
     search_offset: usize,
     search_total: usize,
     search_words: Vec<String>,
+    catalog: Option<catalog::CatalogSearch>,
+    catalog_mode: bool,
+    last_catalog_search: Option<u64>,
+    phrase_revision: Option<u64>,
+    clipboard_revision: Option<u64>,
 }
 
 impl UtilitySession {
@@ -316,6 +338,8 @@ impl UtilitySession {
                 } else if context.secure {
                     self.notice = Some("tools are unavailable in secure input".to_owned());
                 } else {
+                    self.catalog = None;
+                    self.catalog_mode = false;
                     self.mode = UtilityMode::Tool;
                     self.tool_kind = Some(kind);
                     self.query.clear();
@@ -328,6 +352,7 @@ impl UtilitySession {
             UtilityEvent::Close => self.close(),
             UtilityEvent::Search(query) => {
                 if self.query != query {
+                    self.catalog = None;
                     self.search_words = engine.search_pinyin_words(&query, 8);
                     self.query = query;
                     self.search_offset = 0;
@@ -341,7 +366,10 @@ impl UtilitySession {
             }
             UtilityEvent::Page(delta) => {
                 self.frozen = true;
-                if matches!(self.tool_kind, Some(ToolKind::Emoji | ToolKind::Symbol)) {
+                if let Some(catalog) = &mut self.catalog {
+                    catalog.page(delta);
+                    self.refresh_items();
+                } else if matches!(self.tool_kind, Some(ToolKind::Emoji | ToolKind::Symbol)) {
                     let last = self.search_total.saturating_sub(1) / 50 * 50;
                     self.search_offset = self
                         .search_offset
@@ -404,7 +432,74 @@ impl UtilitySession {
                     policy,
                 ));
             }
-            UtilityEvent::ReplaceItems(items) => self.replace_items(items),
+            UtilityEvent::BeginCatalogSearch {
+                search_id,
+                catalog_revision,
+                query,
+            } => {
+                if let Some(kind @ (ToolKind::Clipboard | ToolKind::Phrase)) =
+                    self.tool_kind.filter(|_| self.mode == UtilityMode::Tool)
+                {
+                    let revision = if self.tool_kind == Some(ToolKind::Phrase) {
+                        &mut self.phrase_revision
+                    } else {
+                        &mut self.clipboard_revision
+                    };
+                    if self.last_catalog_search.is_none_or(|id| search_id > id)
+                        && revision.is_none_or(|old| catalog_revision >= old)
+                    {
+                        *revision = Some(catalog_revision);
+                        self.last_catalog_search = Some(search_id);
+                        self.query = query;
+                        self.catalog_mode = true;
+                        self.catalog = Some(catalog::CatalogSearch::new(
+                            search_id,
+                            catalog_revision,
+                            kind,
+                            &self.query,
+                        ));
+                        self.notice = None;
+                        self.refresh_items();
+                    }
+                }
+            }
+            UtilityEvent::SearchCatalogBatch {
+                search_id,
+                items,
+                complete,
+            } => {
+                if let Some(catalog) = &mut self.catalog
+                    && catalog.search_id == search_id
+                    && !catalog.complete
+                {
+                    if catalog.append(items, complete).is_ok() {
+                        self.refresh_items();
+                    } else {
+                        self.catalog = None;
+                        self.invalidate_items();
+                        self.notice = Some("invalid catalog batch".into());
+                    }
+                }
+            }
+            UtilityEvent::ReplaceCatalogItems {
+                search_id,
+                catalog_revision,
+                items,
+            } => {
+                if self.catalog.as_ref().is_some_and(|c| {
+                    c.complete && c.search_id == search_id && c.revision == catalog_revision
+                }) {
+                    self.fill_catalog_items(items);
+                }
+            }
+            UtilityEvent::ReplaceItems(items) => {
+                if !self.catalog_mode
+                    && self.mode == UtilityMode::Tool
+                    && items.iter().all(|item| Some(item.kind) == self.tool_kind)
+                {
+                    self.replace_items(items);
+                }
+            }
 
             UtilityEvent::Select(token) => {
                 commit = self.select(token);
@@ -636,6 +731,8 @@ impl UtilitySession {
     }
 
     fn close(&mut self) {
+        self.catalog = None;
+        self.catalog_mode = false;
         self.inline = false;
         self.calculator_raw = None;
         self.mode = UtilityMode::Closed;
@@ -658,6 +755,11 @@ impl UtilitySession {
 
     fn refresh_items(&mut self) {
         self.invalidate_items();
+        if let Some(catalog) = &self.catalog {
+            self.requested_item_ids = catalog.requested();
+            self.has_more = catalog.has_more();
+            return;
+        }
         let Some(kind) = self.tool_kind else { return };
         if matches!(kind, ToolKind::Emoji | ToolKind::Symbol) {
             let Some(index) = &self.emoji_search else {
@@ -725,7 +827,11 @@ impl UtilitySession {
         self.tokens.clear();
         self.items = items
             .into_iter()
-            .take(50)
+            .take(if self.tool_kind == Some(ToolKind::Clipboard) {
+                20
+            } else {
+                50
+            })
             .map(|item| {
                 let token = ToolToken(self.next_token);
                 self.next_token = self.next_token.wrapping_add(1);
@@ -748,6 +854,36 @@ impl UtilitySession {
             .collect();
         self.selected_index = self.items.first().map(|_| 0);
         self.requested_item_ids = self.items.iter().map(|item| item.item.id.clone()).collect();
+    }
+
+    fn fill_catalog_items(&mut self, items: Vec<ToolItem>) {
+        if !self.items.is_empty()
+            || items.len() != self.requested_item_ids.len()
+            || items.len() > 50
+        {
+            return;
+        }
+        let mut by_id = HashMap::new();
+        for item in items {
+            if Some(item.kind) != self.tool_kind
+                || item.id.len() > 1024
+                || item.label.chars().count() > 16 * 1024
+                || !self.requested_item_ids.contains(&item.id)
+                || (item.kind == ToolKind::Phrase && item.text.chars().count() > 16 * 1024)
+                || (item.kind == ToolKind::Clipboard && item.text.len() > 64 * 1024)
+                || by_id.insert(item.id.clone(), item).is_some()
+            {
+                return;
+            }
+        }
+        let ordered = self
+            .requested_item_ids
+            .iter()
+            .filter_map(|id| by_id.remove(id))
+            .collect();
+        self.revision = self.revision.wrapping_add(1);
+        self.pending_plan = None;
+        self.replace_items(ordered);
     }
 
     fn move_selection(&mut self, delta: i32) {

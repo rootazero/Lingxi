@@ -138,6 +138,37 @@ fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
         "load_emoji_search" => Ok(UtilityEvent::LoadEmojiSearch(string_field(
             object, "resource",
         )?)),
+        "begin_catalog_search" => Ok(UtilityEvent::BeginCatalogSearch {
+            search_id: u64_field(object, "search_id")?,
+            catalog_revision: u64_field(object, "catalog_revision")?,
+            query: string_field(object, "query")?,
+        }),
+        "search_catalog_batch" => {
+            let values = value_field(object, "items")?.as_array().ok_or(())?;
+            if values.len() > 50 {
+                return Err(());
+            }
+            let items = values
+                .iter()
+                .map(|value| {
+                    let optional = |key: &str| match value.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(Value::String(s)) => Ok(Some(s.clone())),
+                        _ => Err(()),
+                    };
+                    Ok(engine::utilities::CatalogItem {
+                        item: item_from_payload(value)?,
+                        abbreviation: optional("abbreviation")?,
+                        name: optional("name")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ()>>()?;
+            Ok(UtilityEvent::SearchCatalogBatch {
+                search_id: u64_field(object, "search_id")?,
+                items,
+                complete: bool_field(object, "complete")?,
+            })
+        }
         "replace_items" => {
             let items = object
                 .and_then(|object| object.get("items"))
@@ -146,7 +177,18 @@ fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
                 .iter()
                 .map(item_from_payload)
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(UtilityEvent::ReplaceItems(items))
+            match (
+                object.and_then(|o| o.get("search_id")),
+                object.and_then(|o| o.get("catalog_revision")),
+            ) {
+                (None, None) => Ok(UtilityEvent::ReplaceItems(items)),
+                (Some(_), Some(_)) => Ok(UtilityEvent::ReplaceCatalogItems {
+                    search_id: u64_field(object, "search_id")?,
+                    catalog_revision: u64_field(object, "catalog_revision")?,
+                    items,
+                }),
+                _ => Err(()),
+            }
         }
         "select" => Ok(UtilityEvent::Select(
             engine::utilities::ToolToken::from_raw(u64_field(object, "token")?),
@@ -355,11 +397,14 @@ pub(crate) fn encode_frame(
 
 pub(crate) fn item_from_payload(value: &Value) -> Result<ToolItem, ()> {
     let object = value.as_object();
-    let kind = string_field(object, "kind")?;
+    let kind = object
+        .and_then(|o| o.get("category").or_else(|| o.get("kind")))
+        .and_then(Value::as_str)
+        .ok_or(())?;
     Ok(ToolItem {
         id: string_field(object, "id")?,
         label: string_field(object, "label")?,
         text: string_field(object, "text")?,
-        kind: tool_kind(&kind)?,
+        kind: tool_kind(kind)?,
     })
 }

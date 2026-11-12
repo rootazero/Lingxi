@@ -100,6 +100,13 @@ test("digit one and two select zero-based visible candidates", () => {
   expect(value.state.committedText).toBe("泥");
 });
 
+test("an unavailable digit does not commit or report an engine error", () => {
+  const { value } = controller();
+  expect(value.key("9")).toBe(true);
+  expect(value.state.committedText).toBe("");
+  expect(value.state.snapshot.status).toBe("ready");
+});
+
 test("space selects the current candidate", () => {
   const { value } = controller();
   value.key("space");

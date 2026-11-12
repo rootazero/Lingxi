@@ -112,8 +112,7 @@ impl WindowsHost {
                     && (b'1'..=b'9').contains(&value.as_bytes()[0])
                     && !self.frame.candidates.is_empty() =>
             {
-                let index = self.frame.window_start + u32::from(value.as_bytes()[0] - b'1');
-                Some(HostEvent::Select(index))
+                digit_event(value, self.frame.window_start, self.frame.candidates.len())
             }
             value if value.len() == 1 && value.as_bytes()[0].is_ascii_digit() => {
                 if self.frame.candidates.is_empty() {
@@ -330,6 +329,23 @@ impl WindowsHost {
             snapshot.error = message.clone();
         }
         snapshot
+    }
+}
+
+fn digit_event(value: &str, window_start: u32, candidate_count: usize) -> Option<HostEvent> {
+    let index = window_start + u32::from(value.as_bytes()[0] - b'1');
+    (usize::try_from(index).ok()? < candidate_count).then_some(HostEvent::Select(index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::digit_event;
+
+    #[test]
+    fn unavailable_digit_is_not_an_engine_event() {
+        assert!(digit_event("9", 0, 2).is_none());
+        assert!(digit_event("2", 0, 2).is_some());
+        assert!(digit_event("2", 8, 9).is_none());
     }
 }
 

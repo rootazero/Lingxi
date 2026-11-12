@@ -110,7 +110,13 @@ struct SettingsTests {
         let keyboard = try RustFFIEngine(configuration: configuration)
         defer { keyboard.destroy() }
         for byte in "haode".utf8 { _ = try keyboard.process(.char(byte, nowMs: 1)) }
-        let first = try #require(try keyboard.maintain(nowMs: 2))
+        var first = try #require(try keyboard.maintain(nowMs: 2))
+        // This test deliberately selects a partial word; it need not rank on page one.
+        while !first.candidates.contains(where: { $0.text == "豪" }) && first.hasMore {
+            let next = try #require(try keyboard.process(.movePage(delta: 1, nowMs: 2)))
+            guard next.windowStart > first.windowStart else { break }
+            first = next
+        }
         let firstChoice = try #require(first.candidates.first { $0.text == "豪" })
         _ = try keyboard.process(.select(index: firstChoice.identity.absoluteIndex, nowMs: 3), selectionIntent: .explicit)
         let second = try #require(try keyboard.maintain(nowMs: 4))
@@ -123,8 +129,13 @@ struct SettingsTests {
         #expect(try files.contentsOfDirectory(atPath: learning.path) == beforeClear)
         try keyboard.persist()
         keyboard.destroy()
-        let expressions = learning.appendingPathComponent("expressions-v1.tsv")
-        #expect(try String(contentsOf: expressions, encoding: .utf8).contains("hao de\t豪的\t"))
+        func expressions() throws -> String {
+            let manifest = try String(contentsOf: learning.appendingPathComponent("learning-current"), encoding: .utf8)
+            let generation = try #require(manifest.split(separator: "\n").first { $0.hasPrefix("generation=") }
+                .flatMap { UInt64($0.dropFirst("generation=".count)) })
+            return try String(contentsOf: learning.appendingPathComponent("learning-generation-\(generation)/expressions-v1.tsv"), encoding: .utf8)
+        }
+        #expect(try expressions().contains("hao de\t豪的\t"))
         model.refreshStatistics()
         #expect((model.learningStatisticsSnapshot?.counts ?? 0) > 0)
         model.clearLearning()
@@ -133,7 +144,7 @@ struct SettingsTests {
         defer { reopened.destroy() }
         #expect(try reopened.learningStatistics().counts == 0)
         #expect(try reopened.learningStatistics().ngrams == 0)
-        #expect(try String(contentsOf: expressions, encoding: .utf8).contains("hao de\t豪的\t"))
+        #expect(try expressions().contains("hao de\t豪的\t"))
         var frame: IOSFrame?
         for byte in "haode".utf8 { frame = try reopened.process(.char(byte, nowMs: 6)) }
         #expect(frame?.candidates.contains { $0.text == "豪的" } == true)

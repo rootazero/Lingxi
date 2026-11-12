@@ -21,6 +21,7 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
     dictionaries.basePath,
     dictionaries.domainPath,
     dictionaries.appPath,
+    `${dictionaries.appPath}/.nsh/native-test-config.json`,
   );
 
   expect(host.snapshot().error).toBe("");
@@ -53,5 +54,16 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
   expect(host.consumeCommit()).toBe("");
   expect(host.snapshot().commit).toBe("");
   expect(host.persist()).toBe("");
+  const settings = host.settings();
+  expect(settings.persistenceError).toBe("");
+  expect(settings.settings.inputScheme).toBe("quanpin");
+  expect(settings.settings.pageSize).toBe(8);
+  const info = host.info();
+  expect(info.error).toBe("");
+  expect(info.info.scheme).toBe("quanpin");
+  expect(info.info.schemeCode).toBe(0);
+  expect(info.info.dictionaryPath).toBe(dictionaries.basePath);
+  expect(info.info.entryCount).toBeGreaterThan(0);
+  expect(info.info.keyCount).toBeGreaterThan(0);
   host.dispose();
 });

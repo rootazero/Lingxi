@@ -1,15 +1,18 @@
 use crate::resources::ResourcePaths;
-use crate::types::{CandidateItem, DesktopConfig, DesktopSnapshot, PreeditItem};
+use crate::types::{CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, PreeditItem};
 use ffi::abi::LX_CANDIDATE_ABI_VERSION;
 use ffi::ai_abi::lx_host_display_pinyin;
 use ffi::{
-    lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_persist,
-    lx_host_process, lx_host_set_learning_enabled, LxBytes, LxEvent, LxFrame, LxHost, LxHostConfig,
-    LxStatus, LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE,
-    LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SELECT, LX_EV_SPACE, LX_FUZZY_AN_ANG,
-    LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H, LX_FUZZY_IAN_IANG, LX_FUZZY_IN_ING, LX_FUZZY_N_L,
-    LX_FUZZY_R_L, LX_FUZZY_S_SH, LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH, LX_HOST_CONFIG_VERSION,
-    LX_MAX_CANDIDATES_LIMIT, LX_PREEDIT_KIND_RAW,
+    lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
+    lx_host_persist, lx_host_process, lx_host_scheme_info, lx_host_set_fuzzy_mask,
+    lx_host_set_jianpin, lx_host_set_learning_enabled, lx_host_set_page_size, lx_host_set_scheme,
+    lx_host_settings, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig,
+    LxHostSettings, LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION,
+    LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION,
+    LX_EV_SELECT, LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H,
+    LX_FUZZY_IAN_IANG, LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH,
+    LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT,
+    LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION, LX_SETTINGS_VERSION,
 };
 use std::mem::size_of;
 use std::path::Path;
@@ -31,6 +34,7 @@ pub(crate) struct FfiHost {
     handle: NonNull<LxHost>,
     started: Instant,
     learning_enabled: bool,
+    learning_write_disabled: bool,
 }
 
 pub(crate) struct FfiHostError {
@@ -129,6 +133,7 @@ impl FfiHost {
             handle,
             started: Instant::now(),
             learning_enabled,
+            learning_write_disabled: false,
         };
         let snapshot = host
             .current_frame()
@@ -185,6 +190,222 @@ impl FfiHost {
             Err(format!("lx_host_persist returned {status:?}"))
         }
     }
+
+    pub(crate) fn validate_settings(config: &DesktopConfig) -> Result<u32, FfiHostError> {
+        if !(1..=64).contains(&config.page_size) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!("page_size must be in 1..=64, got {}", config.page_size),
+            ));
+        }
+        scheme_code(&config.input_scheme)
+            .map_err(|message| FfiHostError::new("configError", message))
+    }
+
+    pub(crate) fn apply_settings(
+        &mut self,
+        next: &DesktopConfig,
+    ) -> Result<Option<DesktopSnapshot>, FfiHostError> {
+        let scheme = Self::validate_settings(next)?;
+        let old = self.raw_settings().map_err(engine_error)?;
+        let fuzzy_mask = fuzzy_mask(next);
+        let learning_enabled = !next.learning_paused;
+        let result = self.apply_changed_settings(
+            &old,
+            scheme,
+            next.jianpin_enabled,
+            u32::from(next.page_size),
+            fuzzy_mask,
+            learning_enabled,
+        );
+        match result {
+            Ok(frame) => {
+                self.learning_enabled = learning_enabled;
+                Ok(frame)
+            }
+            Err(error) => {
+                self.restore_settings(&old);
+                self.learning_enabled = old.learning_enabled != 0;
+                Err(error)
+            }
+        }
+    }
+
+    fn apply_changed_settings(
+        &mut self,
+        old: &LxHostSettings,
+        scheme: u32,
+        jianpin: bool,
+        page_size: u32,
+        fuzzy: u32,
+        learning: bool,
+    ) -> Result<Option<DesktopSnapshot>, FfiHostError> {
+        let mut frame = None;
+        if old.scheme != scheme {
+            frame = Some(self.set_scheme(scheme)?);
+        }
+        if old.jianpin_enabled != u32::from(jianpin) {
+            frame = Some(self.set_jianpin(jianpin)?);
+        }
+        if old.page_size != page_size {
+            frame = Some(self.set_page_size(page_size)?);
+        }
+        if old.fuzzy_mask != fuzzy {
+            frame = Some(self.set_fuzzy_mask(fuzzy)?);
+        }
+        if (old.learning_enabled != 0) != learning {
+            self.set_learning(learning)?;
+        }
+        Ok(frame)
+    }
+
+    fn restore_settings(&mut self, old: &LxHostSettings) {
+        let _ = self.set_scheme(old.scheme);
+        let _ = self.set_jianpin(old.jianpin_enabled != 0);
+        let _ = self.set_page_size(old.page_size);
+        let _ = self.set_fuzzy_mask(old.fuzzy_mask);
+        let _ = self.set_learning(old.learning_enabled != 0);
+    }
+
+    fn set_scheme(&mut self, scheme: u32) -> Result<DesktopSnapshot, FfiHostError> {
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status = unsafe { lx_host_set_scheme(self.handle.as_ptr(), scheme) };
+        self.frame_after_setter("lx_host_set_scheme", status)
+    }
+
+    fn set_jianpin(&mut self, enabled: bool) -> Result<DesktopSnapshot, FfiHostError> {
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status = unsafe { lx_host_set_jianpin(self.handle.as_ptr(), u32::from(enabled)) };
+        self.frame_after_setter("lx_host_set_jianpin", status)
+    }
+
+    fn set_page_size(&mut self, page_size: u32) -> Result<DesktopSnapshot, FfiHostError> {
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status = unsafe { lx_host_set_page_size(self.handle.as_ptr(), page_size) };
+        self.frame_after_setter("lx_host_set_page_size", status)
+    }
+
+    fn set_fuzzy_mask(&mut self, mask: u32) -> Result<DesktopSnapshot, FfiHostError> {
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status = unsafe { lx_host_set_fuzzy_mask(self.handle.as_ptr(), mask) };
+        self.frame_after_setter("lx_host_set_fuzzy_mask", status)
+    }
+
+    fn frame_after_setter(
+        &self,
+        setter: &str,
+        status: LxStatus,
+    ) -> Result<DesktopSnapshot, FfiHostError> {
+        if status != LxStatus::Ok {
+            return Err(FfiHostError::new(
+                "engineError",
+                format!("{setter} returned {status:?}"),
+            ));
+        }
+        // This deep copy must immediately follow each successful non-learning setter.
+        self.current_frame().map_err(engine_error)
+    }
+
+    fn set_learning(&mut self, enabled: bool) -> Result<(), FfiHostError> {
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status =
+            unsafe { lx_host_set_learning_enabled(self.handle.as_ptr(), u32::from(enabled)) };
+        if status == LxStatus::Ok {
+            self.learning_enabled = enabled;
+            Ok(())
+        } else {
+            Err(FfiHostError::new(
+                "engineError",
+                format!("lx_host_set_learning_enabled returned {status:?}"),
+            ))
+        }
+    }
+
+    fn raw_settings(&self) -> Result<LxHostSettings, String> {
+        let mut settings = LxHostSettings {
+            size: size_of::<LxHostSettings>() as u32,
+            version: LX_SETTINGS_VERSION,
+            scheme: 0,
+            jianpin_enabled: 0,
+            page_size: 0,
+            max_candidates: 0,
+            fuzzy_mask: 0,
+            learning_enabled: 0,
+            runtime_mutable_mask: 0,
+            restart_required_mask: 0,
+            reserved0: 0,
+            reserved1: 0,
+        };
+        // SAFETY: the handle is live and settings points to writable storage.
+        let status = unsafe { lx_host_settings(self.handle.as_ptr(), &mut settings) };
+        if status == LxStatus::Ok {
+            Ok(settings)
+        } else {
+            Err(format!("lx_host_settings returned {status:?}"))
+        }
+    }
+
+    pub(crate) fn reconcile_settings(
+        &self,
+        retained: &DesktopConfig,
+    ) -> Result<DesktopConfig, String> {
+        let settings = self.raw_settings()?;
+        let mut reconciled = retained.clone();
+        reconciled.input_scheme = scheme_name(settings.scheme)?.to_owned();
+        reconciled.jianpin_enabled = settings.jianpin_enabled != 0;
+        reconciled.page_size = u8::try_from(settings.page_size)
+            .map_err(|_| "lx_host_settings returned an invalid page size".to_owned())?;
+        reconciled.fuzzy = config_fuzzy(settings.fuzzy_mask);
+        reconciled.learning_paused = settings.learning_enabled == 0;
+        Ok(reconciled)
+    }
+
+    pub(crate) fn info(&self) -> Result<DesktopInfo, String> {
+        let mut dictionary = LxDictionaryInfo {
+            size: size_of::<LxDictionaryInfo>() as u32,
+            version: LX_DICTIONARY_INFO_VERSION,
+            entry_count: 0,
+            key_count: 0,
+            has_language_model: 0,
+            has_learner: 0,
+            dict_path: empty_bytes(),
+        };
+        // SAFETY: the handle is live and dictionary points to writable storage.
+        let status = unsafe { lx_host_dictionary_info(self.handle.as_ptr(), &mut dictionary) };
+        if status != LxStatus::Ok {
+            return Err(format!("lx_host_dictionary_info returned {status:?}"));
+        }
+        // The path is borrowed only until the next call on this handle; copy it now.
+        let dictionary_path = copy_bytes(dictionary.dict_path)?;
+        let settings = self.raw_settings()?;
+        let mut scheme = LxSchemeInfo {
+            size: size_of::<LxSchemeInfo>() as u32,
+            version: LX_SCHEME_INFO_VERSION,
+            code: 0,
+            reserved0: 0,
+            protocol_key: empty_bytes(),
+        };
+        // SAFETY: the handle is live and scheme points to writable storage.
+        let status =
+            unsafe { lx_host_scheme_info(self.handle.as_ptr(), settings.scheme, &mut scheme) };
+        if status != LxStatus::Ok {
+            return Err(format!("lx_host_scheme_info returned {status:?}"));
+        }
+        let scheme_name = copy_bytes(scheme.protocol_key)?;
+        Ok(DesktopInfo {
+            dictionary_path,
+            entry_count: dictionary.entry_count,
+            key_count: dictionary.key_count,
+            has_language_model: dictionary.has_language_model != 0,
+            has_learner: dictionary.has_learner != 0,
+            scheme: scheme_name,
+            scheme_code: scheme.code,
+        })
+    }
+
+    pub(crate) fn set_learning_write_disabled(&mut self, disabled: bool) {
+        self.learning_write_disabled = disabled;
+    }
 }
 
 impl Drop for FfiHost {
@@ -193,7 +414,7 @@ impl Drop for FfiHost {
         if std::thread::panicking() {
             return;
         }
-        if self.learning_enabled {
+        if self.learning_enabled && !self.learning_write_disabled {
             let _ = self.persist();
         }
         // SAFETY: this is the unique owning adapter and Drop runs exactly once.
@@ -328,6 +549,42 @@ fn empty_bytes() -> LxBytes {
         ptr: ptr::null(),
         len: 0,
         _pad: 0,
+    }
+}
+
+fn engine_error(message: String) -> FfiHostError {
+    FfiHostError::new("engineError", message)
+}
+
+fn scheme_name(code: u32) -> Result<&'static str, String> {
+    match code {
+        0 => Ok("quanpin"),
+        1 => Ok("xiaohe"),
+        2 => Ok("ziranma"),
+        3 => Ok("microsoft"),
+        4 => Ok("sogou"),
+        5 => Ok("abc"),
+        6 => Ok("jiajia"),
+        7 => Ok("ziguang"),
+        _ => Err(format!(
+            "lx_host_settings returned unsupported scheme: {code}"
+        )),
+    }
+}
+
+fn config_fuzzy(mask: u32) -> crate::types::FuzzyConfig {
+    crate::types::FuzzyConfig {
+        fuzzy_z_zh: mask & LX_FUZZY_Z_ZH != 0,
+        fuzzy_c_ch: mask & LX_FUZZY_C_CH != 0,
+        fuzzy_s_sh: mask & LX_FUZZY_S_SH != 0,
+        fuzzy_n_l: mask & LX_FUZZY_N_L != 0,
+        fuzzy_f_h: mask & LX_FUZZY_F_H != 0,
+        fuzzy_r_l: mask & LX_FUZZY_R_L != 0,
+        fuzzy_an_ang: mask & LX_FUZZY_AN_ANG != 0,
+        fuzzy_en_eng: mask & LX_FUZZY_EN_ENG != 0,
+        fuzzy_in_ing: mask & LX_FUZZY_IN_ING != 0,
+        fuzzy_ian_iang: mask & LX_FUZZY_IAN_IANG != 0,
+        fuzzy_uan_uang: mask & LX_FUZZY_UAN_UANG != 0,
     }
 }
 

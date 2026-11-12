@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 use lingxi_windows::{
-    DesktopConfig, DesktopKey, DesktopSnapshot, HostPaths, ResourcePaths, WindowsHost,
+    ConfigStore, DesktopConfig, DesktopKey, DesktopSettings, DesktopSnapshot, FuzzyConfig,
+    HostPaths, ResourcePaths, WindowsHost,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,6 +34,10 @@ impl TestDir {
         fs::create_dir_all(&path).unwrap();
         path
     }
+
+    fn config_path(&self) -> PathBuf {
+        self.0.join("config.json")
+    }
 }
 
 impl Drop for TestDir {
@@ -41,16 +46,25 @@ impl Drop for TestDir {
     }
 }
 
-fn host(dir: &TestDir, config: DesktopConfig) -> WindowsHost {
+fn paths(dir: &TestDir, resources: ResourcePaths, config_path: PathBuf) -> HostPaths {
+    HostPaths {
+        resources,
+        learning_dir: dir.learning_dir(),
+        config: ConfigStore::at(config_path),
+    }
+}
+
+fn development_resources() -> ResourcePaths {
     let repository_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resources = ResourcePaths::resolve_development(&repository_root).unwrap();
-    WindowsHost::create(
-        config,
-        HostPaths {
-            resources,
-            learning_dir: dir.learning_dir(),
-        },
-    )
+    ResourcePaths::resolve_development(&repository_root).unwrap()
+}
+
+fn host(dir: &TestDir, config: DesktopConfig) -> WindowsHost {
+    host_at(dir, config, dir.config_path())
+}
+
+fn host_at(dir: &TestDir, config: DesktopConfig, config_path: PathBuf) -> WindowsHost {
+    WindowsHost::create(config, paths(dir, development_resources(), config_path))
 }
 
 fn key(key: &str, text: &str) -> DesktopKey {
@@ -109,13 +123,14 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
     assert_eq!(invalid_page.snapshot().status, "configError");
     let mut missing = WindowsHost::create(
         DesktopConfig::default(),
-        HostPaths {
-            resources: ResourcePaths {
+        paths(
+            &dir,
+            ResourcePaths {
                 base: dir.0.join("missing-base.lx"),
                 domain: dir.0.join("missing-domain.lx"),
             },
-            learning_dir: dir.learning_dir(),
-        },
+            dir.config_path(),
+        ),
     );
     assert_eq!(missing.snapshot().status, "resourceError");
     let invalid_base = dir.0.join("invalid-base.lx");
@@ -124,13 +139,14 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
     fs::write(&invalid_domain, b"not a dictionary").unwrap();
     let mut engine_failure = WindowsHost::create(
         DesktopConfig::default(),
-        HostPaths {
-            resources: ResourcePaths {
+        paths(
+            &dir,
+            ResourcePaths {
                 base: invalid_base,
                 domain: invalid_domain,
             },
-            learning_dir: dir.learning_dir(),
-        },
+            dir.config_path(),
+        ),
     );
     assert_eq!(engine_failure.snapshot().status, "engineError");
 
@@ -357,4 +373,172 @@ fn paused_learning_preserves_files_and_enabled_learning_persists_and_drops() {
     let after = learning_files(&drop_learning);
     assert_ne!(after, before);
     assert!(after.values().any(|bytes| !bytes.is_empty()));
+}
+
+#[test]
+fn settings_roundtrip_real_core_values_and_info() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-roundtrip");
+    let config_path = dir.config_path();
+    let mut host = host(&dir, DesktopConfig::default());
+    type_text(&mut host, "nihao");
+    let mut next = host.settings();
+    next.input_scheme = "xiaohe".to_owned();
+    next.jianpin_enabled = false;
+    next.page_size = 5;
+    next.learning_paused = true;
+    next.fuzzy = FuzzyConfig {
+        fuzzy_z_zh: true,
+        fuzzy_c_ch: true,
+        fuzzy_s_sh: true,
+        fuzzy_n_l: true,
+        fuzzy_f_h: true,
+        fuzzy_r_l: true,
+        fuzzy_an_ang: true,
+        fuzzy_en_eng: true,
+        fuzzy_in_ing: true,
+        fuzzy_ian_iang: true,
+        fuzzy_uan_uang: true,
+    };
+
+    let applied = host.apply_settings(next.clone());
+    assert_eq!(applied.persistence_error, "");
+    assert_eq!(applied.settings, next);
+    assert_eq!(applied.snapshot.status, "ready");
+    assert_eq!(host.settings(), next);
+
+    let reloaded = ConfigStore::at(config_path.clone()).load().unwrap();
+    assert_eq!(reloaded, next);
+    drop(host);
+    let mut restarted =
+        WindowsHost::create(reloaded, paths(&dir, development_resources(), config_path));
+    assert_eq!(restarted.settings(), next);
+
+    let info = restarted.info().unwrap();
+    assert_eq!(info.scheme, "xiaohe");
+    assert_eq!(info.scheme_code, 1);
+    assert!(info.entry_count > 0);
+    assert!(info.key_count > 0);
+    assert!(info.has_learner);
+    assert_eq!(
+        PathBuf::from(&info.dictionary_path),
+        development_resources().base
+    );
+
+    let mut learning = restarted.settings();
+    learning.learning_paused = false;
+    assert_eq!(restarted.apply_settings(learning).persistence_error, "");
+    assert!(!restarted.settings().learning_paused);
+}
+
+#[test]
+fn ui_only_settings_do_not_disturb_core_or_snapshot() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-ui-only");
+    let mut host = host(&dir, DesktopConfig::default());
+    let before = type_text(&mut host, "nihao");
+    let core_before = host.settings();
+    let mut next = core_before.clone();
+    next.candidate_orientation = "vertical".to_owned();
+    next.candidate_horizontal_width = 800;
+    next.show_pinyin_in_candidates = true;
+
+    let result = host.apply_settings(next.clone());
+    assert_eq!(result.persistence_error, "");
+    assert_eq!(result.snapshot, before);
+    assert_eq!(result.settings, next);
+    let after = host.settings();
+    assert_eq!(after.input_scheme, core_before.input_scheme);
+    assert_eq!(after.jianpin_enabled, core_before.jianpin_enabled);
+    assert_eq!(after.page_size, core_before.page_size);
+    assert_eq!(after.learning_paused, core_before.learning_paused);
+    assert_eq!(after.fuzzy, core_before.fuzzy);
+}
+
+#[test]
+fn invalid_scheme_preserves_retained_config_and_disk() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-invalid");
+    let mut host = host(&dir, DesktopConfig::default());
+    let old = host.settings();
+    ConfigStore::at(dir.config_path()).save(&old).unwrap();
+    let disk_before = fs::read(dir.config_path()).unwrap();
+    let mut invalid = old.clone();
+    invalid.input_scheme = "not-a-scheme".to_owned();
+
+    let result = host.apply_settings(invalid);
+    assert_eq!(result.settings, old);
+    assert_eq!(host.settings(), old);
+    assert_eq!(result.snapshot.status, "configError");
+    assert!(!result.snapshot.error.is_empty());
+    assert_eq!(fs::read(dir.config_path()).unwrap(), disk_before);
+}
+
+#[test]
+fn save_failure_retains_runtime_settings_and_later_save_clears_guard() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-save-failure");
+    let original_config = dir.config_path();
+    ConfigStore::at(original_config.clone())
+        .save(&DesktopConfig::default())
+        .unwrap();
+    fs::remove_file(&original_config).unwrap();
+    fs::create_dir(&original_config).unwrap();
+    let mut host = host_at(&dir, DesktopConfig::default(), original_config.clone());
+    let learning_dir = dir.learning_dir();
+    type_text(&mut host, "nihao");
+    host.process_key(key(" ", " "));
+    let before_learning = learning_files(&learning_dir);
+    let mut next = host.settings();
+    next.input_scheme = "xiaohe".to_owned();
+    next.learning_paused = true;
+
+    let failed = host.apply_settings(next.clone());
+    assert!(failed.persistence_error.starts_with("已生效但未保存"));
+    assert_eq!(failed.settings, next);
+    assert_eq!(failed.snapshot.status, "ready");
+    assert_eq!(host.settings(), next);
+    host.persist().unwrap();
+    assert_eq!(learning_files(&learning_dir), before_learning);
+
+    // Restoring the original path lets this same host save again and re-enable
+    // learning writes without changing the core learning semantics.
+    fs::remove_dir(&original_config).unwrap();
+    let mut learning = host.settings();
+    learning.learning_paused = false;
+    let saved = host.apply_settings(learning.clone());
+    assert_eq!(saved.persistence_error, "");
+    assert_eq!(ConfigStore::at(original_config).load().unwrap(), learning);
+    type_text(&mut host, "nihao");
+    host.process_key(key(" ", " "));
+    host.persist().unwrap();
+    assert_ne!(learning_files(&learning_dir), before_learning);
+}
+
+#[test]
+fn reload_config_applies_disk_without_saving_and_preserves_old_on_failure() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-reload");
+    let config_path = dir.config_path();
+    let mut host = host(&dir, DesktopConfig::default());
+    let old = host.settings();
+    let mut disk = old.clone();
+    disk.input_scheme = "microsoft".to_owned();
+    disk.page_size = 6;
+    ConfigStore::at(config_path.clone()).save(&disk).unwrap();
+
+    let loaded = host.reload_config();
+    assert_eq!(loaded.settings, disk);
+    assert_eq!(loaded.persistence_error, "");
+    assert_eq!(ConfigStore::at(config_path.clone()).load().unwrap(), disk);
+
+    fs::write(&config_path, "{").unwrap();
+    let failed = host.reload_config();
+    assert_eq!(failed.settings, disk);
+    assert!(failed.persistence_error.starts_with("配置加载失败"));
+    assert_eq!(fs::read_to_string(config_path).unwrap(), "{");
+}
+
+fn _desktop_settings_alias_is_public(settings: DesktopSettings) -> DesktopSettings {
+    settings
 }

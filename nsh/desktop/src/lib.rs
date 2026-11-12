@@ -1,5 +1,6 @@
 use lingxi_windows::{
-    DesktopConfig, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths, ResourcePaths, WindowsHost,
+    DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths, ResourcePaths,
+    SettingsResult, WindowsHost,
 };
 use nsh_core::prelude::*;
 use std::path::PathBuf;
@@ -85,6 +86,30 @@ pub struct DesktopSnapshotObject {
     pub error: String,
 }
 
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct SettingsResultObject {
+    pub settings: DesktopConfigObject,
+    pub snapshot: DesktopSnapshotObject,
+    pub persistence_error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct DesktopInfoObject {
+    pub dictionary_path: String,
+    pub entry_count: u32,
+    pub key_count: u32,
+    pub has_language_model: bool,
+    pub has_learner: bool,
+    pub scheme: String,
+    pub scheme_code: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct InfoResultObject {
+    pub info: DesktopInfoObject,
+    pub error: String,
+}
+
 /// A serial, owned Lingxi L1 engine host.
 #[class]
 pub struct DesktopHost {
@@ -99,6 +124,7 @@ impl DesktopHost {
         base_path: String,
         domain_path: String,
         learning_dir: String,
+        config_path: String,
     ) -> Self {
         let paths = HostPaths {
             resources: ResourcePaths {
@@ -106,6 +132,7 @@ impl DesktopHost {
                 domain: PathBuf::from(domain_path),
             },
             learning_dir: PathBuf::from(learning_dir),
+            config: lingxi_windows::ConfigStore::at(PathBuf::from(config_path)),
         };
         Self {
             host: WindowsHost::create(config.into(), paths),
@@ -120,6 +147,41 @@ impl DesktopHost {
     /// Returns an owned snapshot of the last valid frame.
     pub fn snapshot(&mut self) -> DesktopSnapshotObject {
         self.host.snapshot().into()
+    }
+
+    /// Applies runtime settings and persists them atomically.
+    pub fn apply_settings(&mut self, settings: DesktopConfigObject) -> SettingsResultObject {
+        self.host.apply_settings(settings.into()).into()
+    }
+
+    /// Reconciles retained UI settings with actual core settings.
+    pub fn settings(&mut self) -> SettingsResultObject {
+        let settings = self.host.settings();
+        let snapshot = self.host.snapshot();
+        SettingsResultObject {
+            settings: settings.into(),
+            snapshot: snapshot.into(),
+            persistence_error: String::new(),
+        }
+    }
+
+    /// Reloads settings from the configured store without saving them.
+    pub fn reload_config(&mut self) -> SettingsResultObject {
+        self.host.reload_config().into()
+    }
+
+    /// Returns real dictionary and input-scheme information without throwing.
+    pub fn info(&mut self) -> InfoResultObject {
+        match self.host.info() {
+            Ok(info) => InfoResultObject {
+                info: info.into(),
+                error: String::new(),
+            },
+            Err(error) => InfoResultObject {
+                info: empty_info(),
+                error: error.to_string(),
+            },
+        }
     }
 
     /// Consumes the pending commit at most once.
@@ -151,6 +213,45 @@ impl From<DesktopConfigObject> for DesktopConfig {
             ..Self::default()
         }
     }
+}
+
+impl From<DesktopConfig> for DesktopConfigObject {
+    fn from(config: DesktopConfig) -> Self {
+        Self {
+            input_scheme: config.input_scheme,
+            jianpin_enabled: config.jianpin_enabled,
+            fuzzy_mask: fuzzy_mask(&config.fuzzy),
+            page_size: u32::from(config.page_size),
+            learning_paused: config.learning_paused,
+            candidate_orientation: config.candidate_orientation,
+            candidate_horizontal_width: config.candidate_horizontal_width,
+            show_pinyin_in_candidates: config.show_pinyin_in_candidates,
+        }
+    }
+}
+
+fn fuzzy_mask(fuzzy: &FuzzyConfig) -> u32 {
+    [
+        fuzzy.fuzzy_z_zh,
+        fuzzy.fuzzy_c_ch,
+        fuzzy.fuzzy_s_sh,
+        fuzzy.fuzzy_n_l,
+        fuzzy.fuzzy_f_h,
+        fuzzy.fuzzy_r_l,
+        fuzzy.fuzzy_an_ang,
+        fuzzy.fuzzy_en_eng,
+        fuzzy.fuzzy_in_ing,
+        fuzzy.fuzzy_ian_iang,
+        fuzzy.fuzzy_uan_uang,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(
+        0,
+        |mask, (bit, enabled)| {
+            if enabled { mask | (1 << bit) } else { mask }
+        },
+    )
 }
 
 fn fuzzy_config(mask: u32) -> FuzzyConfig {
@@ -212,6 +313,42 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
             commit: snapshot.commit,
             error: snapshot.error,
         }
+    }
+}
+
+impl From<SettingsResult> for SettingsResultObject {
+    fn from(result: SettingsResult) -> Self {
+        Self {
+            settings: result.settings.into(),
+            snapshot: result.snapshot.into(),
+            persistence_error: result.persistence_error,
+        }
+    }
+}
+
+impl From<DesktopInfo> for DesktopInfoObject {
+    fn from(info: DesktopInfo) -> Self {
+        Self {
+            dictionary_path: info.dictionary_path,
+            entry_count: info.entry_count,
+            key_count: info.key_count,
+            has_language_model: info.has_language_model,
+            has_learner: info.has_learner,
+            scheme: info.scheme,
+            scheme_code: info.scheme_code,
+        }
+    }
+}
+
+fn empty_info() -> DesktopInfoObject {
+    DesktopInfoObject {
+        dictionary_path: String::new(),
+        entry_count: 0,
+        key_count: 0,
+        has_language_model: false,
+        has_learner: false,
+        scheme: String::new(),
+        scheme_code: 0,
     }
 }
 

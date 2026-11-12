@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+use crate::config::ConfigStore;
 use crate::ffi_host::{FfiHost, HostEvent};
 use crate::resources::ResourcePaths;
-use crate::types::{DesktopConfig, DesktopKey, DesktopSnapshot};
+use crate::types::{
+    DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot, SettingsResult,
+};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
@@ -11,6 +14,7 @@ use std::path::PathBuf;
 pub struct HostPaths {
     pub resources: ResourcePaths,
     pub learning_dir: PathBuf,
+    pub config: ConfigStore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +32,10 @@ impl Error for HostError {}
 
 pub struct WindowsHost {
     engine: Option<FfiHost>,
+    config_store: ConfigStore,
+    config: DesktopConfig,
     learning_enabled: bool,
+    learning_write_disabled: bool,
     frame: DesktopSnapshot,
     pending_commit: String,
     error: Option<String>,
@@ -41,7 +48,10 @@ impl WindowsHost {
         match FfiHost::create(&config, &paths.resources, &paths.learning_dir) {
             Ok((engine, frame)) => Self {
                 engine: Some(engine),
+                config_store: paths.config,
+                config,
                 learning_enabled,
+                learning_write_disabled: false,
                 frame,
                 pending_commit: String::new(),
                 error: None,
@@ -49,7 +59,10 @@ impl WindowsHost {
             },
             Err(error) => Self {
                 engine: None,
+                config_store: paths.config,
+                config,
                 learning_enabled,
+                learning_write_disabled: false,
                 frame: DesktopSnapshot::default(),
                 pending_commit: String::new(),
                 error: Some(error.message),
@@ -120,8 +133,112 @@ impl WindowsHost {
 
     pub fn persist(&mut self) -> Result<(), HostError> {
         match self.engine.as_mut() {
-            Some(engine) if self.learning_enabled => engine.persist().map_err(host_error),
+            Some(engine) if self.learning_enabled && !self.learning_write_disabled => {
+                engine.persist().map_err(host_error)
+            }
             _ => Ok(()),
+        }
+    }
+
+    pub fn apply_settings(&mut self, mut next: DesktopSettings) -> SettingsResult {
+        next.clamp_limits();
+        self.apply_settings_inner(next, true)
+    }
+
+    pub fn settings(&mut self) -> DesktopSettings {
+        if let Some(engine) = self.engine.as_ref() {
+            match engine.reconcile_settings(&self.config) {
+                Ok(settings) => self.config = settings,
+                Err(message) => {
+                    self.error = Some(message);
+                    self.error_status = "engineError";
+                }
+            }
+        }
+        self.config.clone()
+    }
+
+    pub fn reload_config(&mut self) -> SettingsResult {
+        match self.config_store.reload() {
+            Ok(config) => self.apply_settings_inner(config, false),
+            Err(error) => SettingsResult {
+                settings: self.settings(),
+                snapshot: self.current_snapshot(),
+                persistence_error: format!("配置加载失败：{error}"),
+            },
+        }
+    }
+
+    pub fn info(&mut self) -> Result<DesktopInfo, HostError> {
+        match self.engine.as_ref() {
+            Some(engine) => engine.info().map_err(host_error),
+            None => Err(host_error(
+                self.error
+                    .clone()
+                    .unwrap_or_else(|| "engine is unavailable".to_owned()),
+            )),
+        }
+    }
+
+    fn apply_settings_inner(&mut self, next: DesktopSettings, save: bool) -> SettingsResult {
+        let previous = self.config.clone();
+        if let Err(error) = FfiHost::validate_settings(&next) {
+            self.error = Some(error.message);
+            self.error_status = error.status;
+            return SettingsResult {
+                settings: previous,
+                snapshot: self.current_snapshot(),
+                persistence_error: String::new(),
+            };
+        }
+
+        let mut applied_frame = None;
+        if let Some(engine) = self.engine.as_mut() {
+            match engine.apply_settings(&next) {
+                Ok(frame) => applied_frame = frame,
+                Err(error) => {
+                    self.learning_enabled = !previous.learning_paused;
+                    self.error = Some(error.message);
+                    self.error_status = error.status;
+                    return SettingsResult {
+                        settings: previous,
+                        snapshot: self.current_snapshot(),
+                        persistence_error: String::new(),
+                    };
+                }
+            }
+        }
+
+        self.config = next;
+        self.learning_enabled = !self.config.learning_paused;
+        if let Some(frame) = applied_frame {
+            self.frame = frame;
+        }
+        if self.engine.is_some() {
+            self.error = None;
+        }
+        let mut persistence_error = String::new();
+        if save {
+            match self.config_store.save(&self.config) {
+                Ok(()) => {
+                    self.learning_write_disabled = false;
+                    if let Some(engine) = self.engine.as_mut() {
+                        engine.set_learning_write_disabled(false);
+                    }
+                }
+                Err(error) => {
+                    self.learning_write_disabled = true;
+                    if let Some(engine) = self.engine.as_mut() {
+                        engine.set_learning_write_disabled(true);
+                    }
+                    persistence_error = format!("已生效但未保存：{error}");
+                }
+            }
+        }
+        SettingsResult {
+            settings: self.config.clone(),
+            snapshot: self.current_snapshot(),
+            persistence_error,
         }
     }
 

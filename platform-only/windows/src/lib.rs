@@ -8,5 +8,6 @@ pub use config::{ConfigError, ConfigStore};
 pub use host::{HostError, HostPaths, WindowsHost};
 pub use resources::{ResourceError, ResourceFileManifest, ResourceManifest, ResourcePaths};
 pub use types::{
-    CandidateItem, DesktopConfig, DesktopKey, DesktopSnapshot, FuzzyConfig, PreeditItem,
+    CandidateItem, DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
+    FuzzyConfig, PreeditItem, SettingsResult,
 };

@@ -75,6 +75,26 @@ impl Default for DesktopConfig {
     }
 }
 
+pub type DesktopSettings = DesktopConfig;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsResult {
+    pub settings: DesktopSettings,
+    pub snapshot: DesktopSnapshot,
+    pub persistence_error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopInfo {
+    pub dictionary_path: String,
+    pub entry_count: u32,
+    pub key_count: u32,
+    pub has_language_model: bool,
+    pub has_learner: bool,
+    pub scheme: String,
+    pub scheme_code: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FuzzyConfig {

@@ -53,3 +53,7 @@ export type DesktopInfo = {
   scheme: string;
   schemeCode: number;
 };
+export type InfoResult = {
+  info: DesktopInfo;
+  error: string;
+};

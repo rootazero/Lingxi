@@ -89,23 +89,23 @@ A missing file uses defaults. Invalid JSON is reported in the UI rather than sil
 
 ## Official resource staging
 
-`nsh/desktop/scripts/stage-resources.ps1` copies only `core/data/out/base.lx` and `domain.lx` into `nsh/desktop/resources/dictionaries/` and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. Generated dictionaries and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun the staging script alone whenever official core outputs change. See `nsh/desktop/resources/README.md` for the staging-only command.
+`nsh/desktop/scripts/stage-resources.ps1` copies only `core/data/out/base.lx` and `domain.lx` into `nsh/desktop/resources/dictionaries/` and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. `App.tsx` passes both `?url` imports to the native bootstrap so NSH retains them in `nsh/assets/resources/`; the build script fails if either packaged dictionary is absent. Generated dictionaries and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun the staging script alone whenever official core outputs change. See `nsh/desktop/resources/README.md` for the staging-only command.
 
 ## Last reported evidence
 
-These are previously recorded results, not measurements from a new build run for this document:
+Current controller evidence:
 
-- Rust tests: **1 + 9 + 15 + 6 passed** (library, config, host L1, resources); NSH tests: **48/48 passed**. `nsh check` passed in the final Task 8 controller verification.
+- Rust tests: **1 + 9 + 15 + 7 passed** (library, config, host L1, resources); NSH tests: **48/48 passed**. `nsh check` passed.
 - A real native Windows Workbench smoke test typed `nihao`, produced real candidates, paged with `=`/`-`, and committed `你好` with digit `1`.
-- Package/resource evidence is still from the earlier temporary NSH spike, which verified exe-adjacent resources, matching SHA256 values, FFI host creation, and real candidates. The production controller has not yet rerun and launched the production package.
+- The production directory package and ZIP were built. The directory was copied to `C:\Temp\lingxi-independent`, launched from a neutral working directory with isolated `APPDATA`, and committed `你好` from the real 600,000-entry dictionary. Packaged base/domain SHA256 values matched `core/data/out`; no checkout fallback was needed.
+- With packaged dictionaries removed, release displayed a missing-`base.lx` resource error instead of using development files. With malformed isolated `config.json`, release displayed the JSON error and left the file SHA256 unchanged.
 
 ### Acceptance still to perform
 
 - [ ] Native Preferences mouse interaction and settings persistence across an app restart.
 - [ ] Vertical candidate layout in the real native visual runtime, including narrow/wide widths.
 - [ ] Performance measurements reported separately as P50/P95/P99; no performance values are claimed here.
-- [ ] Packaged-runtime behavior with malformed configuration and with missing resources.
-- [ ] Production package launch as a clean user, including its real resource/configuration path behavior.
+- [ ] Installer creation/signing and installation under a separate Windows user account. Inno Setup is not installed; NSH emitted an `.iss` file but no installer.
 
 ## Non-goals
 

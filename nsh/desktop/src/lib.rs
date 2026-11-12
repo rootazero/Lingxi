@@ -33,8 +33,11 @@ impl Native {
         })
     }
 
-    /// Creates the user host from native configuration and runtime resources.
-    pub fn create_user_host() -> DesktopHost {
+    /// Creates the user host; asset URLs keep dictionaries in the package.
+    pub fn create_user_host(
+        _base_dictionary_url: String,
+        _domain_dictionary_url: String,
+    ) -> DesktopHost {
         let config_store = match ConfigStore::user_default() {
             Ok(store) => store,
             Err(error) => {

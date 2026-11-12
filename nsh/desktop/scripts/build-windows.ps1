@@ -61,6 +61,15 @@ if (-not (Test-Path -LiteralPath $expectedExecutable -PathType Leaf)) {
     throw "Packaging completed but the expected executable is absent: $expectedExecutable"
 }
 
+$packagedDictionaryRoot = Join-Path $packageDirectory 'nsh\assets\resources\dictionaries'
+foreach ($dictionary in @('base.lx', 'domain.lx')) {
+    $packagedDictionary = Join-Path $packagedDictionaryRoot $dictionary
+    if (-not (Test-Path -LiteralPath $packagedDictionary -PathType Leaf)) {
+        throw "Packaging completed but the required dictionary is absent: $packagedDictionary"
+    }
+}
+
 $packageExecutable = Get-Item -LiteralPath $expectedExecutable
 Write-Output "Package path: $($packageExecutable.DirectoryName)"
 Write-Output "Package executable: $($packageExecutable.FullName)"
+Write-Output "Package dictionaries: $packagedDictionaryRoot"

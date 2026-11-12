@@ -160,6 +160,26 @@ fn runtime_prefers_packaged_executable_layouts_then_falls_back_to_development() 
 }
 
 #[test]
+fn packaged_runtime_never_falls_back_to_development_dictionaries() {
+    let dir = TestDir::new("packaged-no-development-fallback");
+    let executable = dir.join("bin/lingxi.exe");
+    let development = dir.join("checkout");
+    write_dictionary(
+        &development_dictionary(&development, "base.lx"),
+        b"dev base",
+    );
+    write_dictionary(
+        &development_dictionary(&development, "domain.lx"),
+        b"dev domain",
+    );
+
+    let error = ResourcePaths::resolve_packaged_runtime(&executable).unwrap_err();
+    assert!(matches!(error, ResourceError::Missing { .. }), "{error}");
+    assert!(error.to_string().contains("nsh"));
+    assert!(error.to_string().contains("base.lx"));
+}
+
+#[test]
 fn resolution_rejects_missing_and_empty_dictionaries_clearly() {
     let missing = TestDir::new("missing");
     let error = ResourcePaths::resolve_development(&missing.0).unwrap_err();

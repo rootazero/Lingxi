@@ -149,7 +149,7 @@ pub struct LxHost {
 #[repr(C)]
 pub(crate) struct LxHostInner {
     pub(crate) header: LxHandleHeader,
-    engine: Engine,
+    pub(crate) engine: Engine,
     /// 当前 active source 的绝对路径（legacy 模式为基础词库文件，catalog 模式为 catalog root）。
     /// CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用。
     source_path: CString,
@@ -183,7 +183,7 @@ pub(crate) struct LxHostInner {
     pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
     session_id: u64,
-    generation: u64,
+    pub(crate) generation: u64,
     window_start: u32,
     highlight: u32,
     page_size: u32,
@@ -2900,6 +2900,7 @@ pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
 /// 2. `out_frame` / `out_host` 在 panic 路径**不被写入**，调用者保留的上一有效帧不被破坏；
 /// 3. `destroy` 的 panic 被食掉，不 abort；
 /// 4. 正常输入错误仍如实返回（不吞正常错误）。
+///
 /// Process one versioned utility command and publish an owned utility payload.
 ///
 /// The JSON bytes are decoded once at the ABI boundary. Utility selections return a
@@ -2924,6 +2925,41 @@ unsafe fn utilities_process_impl(
     let bytes = unsafe { core::slice::from_raw_parts(command, command_len as usize) };
     let decoded = crate::utilities_abi::decode_command(bytes)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if decoded.command.starts_with("translation_") || inner.utilities.translation_active() {
+        let keys_before = inner.engine.keys().to_vec();
+        let segments_before = inner.engine.segment_count();
+        if let Some((utility, commit, effects)) = crate::translation_utilities::run(inner, decoded)?
+        {
+            inner.invalidate_candidates();
+            let frame_ptr = inner
+                .finish_key_transaction(inner.engine.frame(), &keys_before, segments_before, false)?
+                .0;
+            let bytes = crate::utilities_abi::encode_frame(&utility, commit.as_ref())?;
+            let mut payload: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|_| LxStatus::Internal)?;
+            payload["translation_effects"] = serde_json::Value::Array(effects);
+            inner.utilities_payload =
+                serde_json::to_vec(&payload).map_err(|_| LxStatus::Internal)?;
+            inner.utilities_frame = crate::utilities_abi::LxUtilitiesFrameV1 {
+                version: crate::utilities_abi::LX_UTILITIES_VERSION,
+                struct_size: core::mem::size_of::<crate::utilities_abi::LxUtilitiesFrameV1>()
+                    as u32,
+                revision: utility.revision,
+                frame: frame_ptr,
+                payload: inner.utilities_payload.as_ptr(),
+                payload_len: inner
+                    .utilities_payload
+                    .len()
+                    .try_into()
+                    .map_err(|_| LxStatus::Internal)?,
+                reserved: 0,
+            };
+            // SAFETY: out_frame was checked above and points to caller-owned output storage.
+            unsafe { *out_frame = core::ptr::addr_of!(inner.utilities_frame) };
+            return Ok(());
+        }
+        return Err(LxStatus::Internal);
+    }
     let context = engine::utilities::UtilityContext {
         now_ms: decoded.now_ms,
         target_token: decoded.target_token,

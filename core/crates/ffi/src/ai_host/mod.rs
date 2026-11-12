@@ -24,6 +24,7 @@ use ai::{AiRuntime, SchedulerConfig, TrackBCEvent, TrackBCEventPayload};
 
 /// FFI 层 AI host 状态。
 pub(crate) struct AiHostState {
+    pub(crate) translation: crate::translation_utilities::State,
     /// AI 编排运行时；同 host 串行调用，单线程。
     pub(crate) runtime: AiRuntime,
     /// owned batch store；`LxAiBatch` 头指针指向 store 内部。
@@ -60,6 +61,7 @@ impl AiHostState {
     /// 新建 host AI 状态。
     pub(crate) fn new() -> Self {
         Self {
+            translation: Default::default(),
             runtime: AiRuntime::new(SchedulerConfig::default()),
             batch: AiBatchStore::new(),
             last_identity: default_identity(),

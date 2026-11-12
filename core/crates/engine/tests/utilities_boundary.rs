@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use engine::utilities::{
     DateTimeSnapshot, ToolKind, UtilityConfig, UtilityContext, UtilityEvent, UtilitySession,
     evaluate, numeral_candidates,

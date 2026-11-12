@@ -1,4 +1,5 @@
 import AppKit
+import AIProvider
 import CloudAI
 import HostSupport
 import InputMethodKit
@@ -38,15 +39,20 @@ extension InputController {
         translationLastEffects = []
         translationProviderRevision &+= 1
         let settings = config
-        let configured = settings.provider == .cloud
+        let cloudConfigured = settings.provider == .cloud
             && (try? TranslationEndpointPolicy.validate(endpoint: settings.cloudEndpoint, approval: settings.translationEndpointApproval)) != nil
             && (URL(string: settings.cloudEndpoint)?.host == "localhost"
                 || URL(string: settings.cloudEndpoint)?.host == "127.0.0.1"
                 || URL(string: settings.cloudEndpoint)?.host == "[::1]"
                 || !(settings.cloudApiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && !settings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        translationExecutor = TranslationExecutor(run: { request, _ in
-            guard request.providerKind == .cloud else { throw CloudTranslationError.notConfigured }
+        let configured = settings.provider == .cloud ? cloudConfigured
+            : FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
+        translationExecutor = TranslationExecutor(run: { request, onPhase in
+            guard !SecureInputState.isSecure() else { throw CloudTranslationError.notConfigured }
+            if request.providerKind == .local {
+                return try await LocalTranslationService.shared.translate(request, onPhase: onPhase)
+            }
             return try await CloudTranslationService().translate(request, endpoint: settings.cloudEndpoint,
                 approval: settings.translationEndpointApproval, model: settings.cloudModel, apiKey: settings.cloudApiKey,
                 enabled: settings.aiEnabled, secure: SecureInputState.isSecure())

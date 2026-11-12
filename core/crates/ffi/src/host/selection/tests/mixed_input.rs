@@ -84,8 +84,10 @@ fn emoji_host() -> (*mut LxHost, LearnLog) {
     let learner = FakeLearner::default();
     let log = learner.log.clone();
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    let mut config = engine::EngineConfig::default();
-    config.max_candidates = 3;
+    let config = engine::EngineConfig {
+        max_candidates: 3,
+        ..engine::EngineConfig::default()
+    };
     inner.engine = engine::Engine::new(base, config).with_learner(Box::new(learner));
     inner.invalidate_candidates();
     for key in b"wo" {

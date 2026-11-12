@@ -903,7 +903,7 @@ final class ControllerInputV2Tests: XCTestCase {
             .deletingLastPathComponent()   // macos
         let source = try String(contentsOf: root.appendingPathComponent("Sources/InputController/InputController.swift"),
                                 encoding: .utf8)
-        guard let start = source.range(of: "private func refreshPrivacyPolicy(") else {
+        guard let start = source.range(of: "func refreshPrivacyPolicy(") else {
             return XCTFail("找不到 refreshPrivacyPolicy 定义")
         }
         // 函数体到下一个 `\n    // MARK:` 或下一个 `\n    private func ` 之前（首个闭合足够判定）。

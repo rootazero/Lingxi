@@ -95,8 +95,8 @@ cg cargo test -p ai --test translation_runtime
 cg cargo test --workspace
 cg cargo fmt --all -- --check
 cg cargo clippy --workspace --all-targets --all-features -- -D warnings
-cg cbindgen --config "$ROOT/core/crates/ffi/cbindgen.toml" --crate ffi --output "$ROOT/core/crates/ffi/include/lingxi_track_a.h"
-cg cbindgen --config "$ROOT/core/crates/ffi/cbindgen-ai.toml" --crate ffi --output "$ROOT/core/crates/ffi/include/lingxi_track_b_ai.h"
+(cd "$ROOT" && apple/Scripts/cargo-guarded.sh cbindgen --config core/crates/ffi/cbindgen.toml --crate ffi --output core/crates/ffi/include/lingxi_track_a.h)
+(cd "$ROOT" && apple/Scripts/cargo-guarded.sh cbindgen --config core/crates/ffi/cbindgen-ai.toml --crate ffi --output core/crates/ffi/include/lingxi_track_b_ai.h)
 cg cargo build -p ffi --release --locked --offline
 swift test --package-path apple/shared
 swift test --package-path apple/macos
@@ -105,7 +105,7 @@ python3 -I -m unittest discover -s apple/ios/Tests/Tooling -p 'test_*.py'
 bash apple/ios/Scripts/prepare-ios-ffi-tests.sh
 swift test --package-path apple/ios --enable-code-coverage
 swift build --package-path apple/macos -c release --product LingxiHost
-swift build --package-path apple/macos -c release --product LingxiTranslationHelper
+bash apple/macos/Scripts/build-translation-runtime.sh
 bash apple/macos/Scripts/build-input-method.sh
 ```
 

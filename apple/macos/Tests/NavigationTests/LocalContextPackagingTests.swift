@@ -163,6 +163,12 @@ struct LocalContextPackagingTests {
     private func toyPackage(_ fixture: BundleCompatibilityTests.Fixture,
                             bundle: BundleCompatibilityTests.Bundle) throws -> URL {
         let macos = fixture.path("toy/macos")
+        let sharedScripts = fixture.path("Scripts")
+        try FileManager.default.createDirectory(at: sharedScripts, withIntermediateDirectories: true)
+        for name in ["cargo-guarded.sh", "cargo-memory-guard.sh"] {
+            try FileManager.default.copyItem(at: harness.repoRoot.appendingPathComponent("apple/Scripts/\(name)"),
+                                            to: sharedScripts.appendingPathComponent(name))
+        }
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
         for name in ["prepare-local-context-model.py", "verify-navigation-bundle.sh", "release-gates.sh",

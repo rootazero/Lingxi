@@ -224,6 +224,14 @@ check_receipt() {
     assert_ar_archive "${ARCHIVE}" "libffi.a"
   fi
   local m_emoji_search actual_emoji_search
+  if [[ -f "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json" ]]; then
+    [[ "$(jget generated.translationRuntimeSha256)" == "$(sha256_of "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json")" ]] \
+      || fail_check "翻译运行时 pin 与 receipt 不一致"
+    local helper="${REPO_ROOT}/apple/macos/TranslationHelper/.build/release/LingxiTranslationHelper"
+    [[ -x "${helper}" ]] || fail_check "缺少 receipt 对应的翻译 helper"
+    [[ "$(jget generated.translationHelperUnsignedSha256)" == "$(unsigned_sha256_of "${helper}")" ]] \
+      || fail_check "翻译 helper 与 receipt 不一致"
+  fi
   m_emoji_search="$(jget generated.emojiSearchSha256 || true)"
   [[ -n "${m_emoji_search}" ]] || fail_check "manifest 缺少 generated.emojiSearchSha256"
   [[ -f "${REPO_ROOT}/core/data/out/emoji-search.tsv" ]] || fail_check "receipt emoji-search.tsv 不存在"
@@ -320,6 +328,15 @@ if [[ "${MODE}" == "emit" ]]; then
   for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/emoji-annotations.tsv" "${res}/emoji-search.tsv" "${res}/NOTICE-emoji.txt" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
     [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
   done
+  if [[ -f "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json" ]]; then
+    [[ -x "${contents}/Helpers/LingxiTranslationHelper" ]] || blocked "bundle 缺少翻译 helper"
+    for runtime_file in llama-runtime.lock.json LICENSE-llama.txt; do
+      [[ -s "${res}/TranslationRuntime/${runtime_file}" ]] || blocked "bundle 缺少翻译运行时文件: ${runtime_file}"
+      cmp -s "${REPO_ROOT}/apple/macos/Runtime/${runtime_file}" "${res}/TranslationRuntime/${runtime_file}" \
+        || blocked "翻译运行时文件与源码不匹配: ${runtime_file}"
+    done
+    assert_macho_executable "${contents}/Helpers/LingxiTranslationHelper" "翻译 helper"
+  fi
   [[ -s "${res}/emoji-search.tsv" ]] || blocked "emoji-search.tsv is empty"
   python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${res}/emoji-search.tsv" \
     || blocked "emoji-search.tsv 未通过运行时语义验证"
@@ -362,6 +379,11 @@ if [[ "${MODE}" == "emit" ]]; then
 
   put_dict generated
   put_string generated.configuration "${CONFIGURATION}"
+  if [[ -x "${contents}/Helpers/LingxiTranslationHelper" ]]; then
+    put_string generated.translationHelperUnsignedSha256 "$(unsigned_sha256_of "${contents}/Helpers/LingxiTranslationHelper")"
+    put_string generated.translationRuntimeSha256 "$(sha256_of "${res}/TranslationRuntime/llama-runtime.lock.json")"
+    put_string generated.translationLicenseSha256 "$(sha256_of "${res}/TranslationRuntime/LICENSE-llama.txt")"
+  fi
   put_string generated.ffiArchiveSha256 "$(sha256_of "${ARCHIVE}")"
   put_string generated.executableBuiltSha256 "$(sha256_of "${exe}")"
   put_string generated.executableUnsignedSha256 "$(unsigned_sha256_of "${exe}")"
@@ -441,6 +463,7 @@ if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     case "${file#"${res}"/}" in
       seed.lx|base.lx|domain.lx|NOTICE-seed.txt|NOTICE-base.txt|NOTICE-domain.txt|english-words.tsv|emoji-annotations.tsv|emoji-search.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      TranslationRuntime/llama-runtime.lock.json|TranslationRuntime/LICENSE-llama.txt) ;;
       zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
       LocalContextModel/lm_step.ort|LocalContextModel/model.json|LocalContextModel/vocab.json|LocalContextModel/manifest.json|LocalContextModel/NOTICE|LocalContextModel/LICENSE-Apache-2.0.txt|LocalContextModel/LICENSE-ORT-MIT.txt|LocalContextModel/ORT-ThirdPartyNotices.txt) ;;
       *) fail_check "Resources 里有不在白名单内的文件 ${file#"${res}"/}（baseline.json / 性能报告 / 截图不是代码资源，不得入包）" ;;
@@ -462,6 +485,19 @@ compare_hash() { # 名称 manifest键 实际值
     fail_check "$1 sha256 不一致: manifest ${expected}，实际 $3"
   fi
 }
+if [[ -f "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json" ]] || [[ -n "$(jget generated.translationHelperUnsignedSha256)" ]]; then
+  helper="${contents}/Helpers/LingxiTranslationHelper"
+  [[ -x "${helper}" ]] || fail_check "bundle 缺少翻译 helper"
+  assert_macho_executable "${helper}" "翻译 helper"
+  compare_hash "翻译 helper" generated.translationHelperUnsignedSha256 "$(unsigned_sha256_of "${helper}")"
+  for runtime_file in llama-runtime.lock.json LICENSE-llama.txt; do
+    [[ -s "${res}/TranslationRuntime/${runtime_file}" ]] || fail_check "缺少翻译运行时文件: ${runtime_file}"
+    cmp -s "${REPO_ROOT}/apple/macos/Runtime/${runtime_file}" "${res}/TranslationRuntime/${runtime_file}" \
+      || fail_check "翻译运行时文件与源码不匹配: ${runtime_file}"
+  done
+  compare_hash "翻译运行时" generated.translationRuntimeSha256 "$(sha256_of "${res}/TranslationRuntime/llama-runtime.lock.json")"
+  compare_hash "翻译运行时许可" generated.translationLicenseSha256 "$(sha256_of "${res}/TranslationRuntime/LICENSE-llama.txt")"
+fi
 if [[ -f "${exe}" ]]; then
   compare_hash "executable" generated.executableUnsignedSha256 "$(unsigned_sha256_of "${exe}")"
 fi

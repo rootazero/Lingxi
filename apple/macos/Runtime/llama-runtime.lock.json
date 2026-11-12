@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/ggml-org/llama.cpp",
+  "commit": "0d69255c5205c3af9eb15d8a7fc027594848041f",
+  "archive_sha256": "f35e897102f580aaa661ff56e502bd0a36d462dd2bd68975cad1513015c4e362",
+  "model_architecture": "hunyuan-dense"
+}

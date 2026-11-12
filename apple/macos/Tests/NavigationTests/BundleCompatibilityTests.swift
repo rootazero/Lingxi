@@ -147,6 +147,7 @@ final class BundleCompatibilityTests: XCTestCase {
     /// 伪英文词表（真实两列 TSV：`word<TAB>category,category`，无表头）。
     static let englishWordsFixture = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napple\tapple\t-\trank-fallback\tesdb\tesdb-50\napplication\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\napp\tapp\t-\trank-fallback\tesdb\tesdb-60\n"
     static let emojiAnnotationsFixture = "# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n"
+    static let emojiSearchFixture = "# lingxi-emoji-search-resource-v1 id category zh en aliases text\n0001\temoji\t笑\tlaugh\txiao\t😂\n"
     static let emojiNoticeFixture = "UNICODE LICENSE V3\nUnicode CLDR release-47\n"
     static let levelsFixture = "A1\tapple\nA2\tanswer\nB1\tbenefit\nB2\tstatistics\nC1\tabstract\nC2\tphilosophy\n"
     static let levelsNoticeFixture = "CEFR-J Wordlist 1.5 attribution\nOctanove C1/C2 1.0, CC BY-SA 4.0\n"
@@ -172,6 +173,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let exe = try makeExecutable(names: symbols, into: fixture, at: "dist/Lingxi.app/Contents/MacOS/LingxiHost")
         try Data("fixture-seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try Data(Self.emojiSearchFixture.utf8).write(to: resources.appendingPathComponent("emoji-search.tsv"))
         try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
@@ -347,7 +349,7 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     func testVerifierRejectsMissingEmptyOrTamperedEmojiResources() throws {
-        for (name, label) in [("emoji-annotations.tsv", "emoji-annotations.tsv"), ("NOTICE-emoji.txt", "NOTICE-emoji.txt")] {
+        for (name, label) in [("emoji-annotations.tsv", "emoji-annotations.tsv"), ("emoji-search.tsv", "emoji-search.tsv"), ("NOTICE-emoji.txt", "NOTICE-emoji.txt")] {
             for mutation in ["missing", "empty", "tampered"] {
                 let fixture = try Fixture()
                 let bundle = try makeMatchedBundle(fixture)
@@ -514,6 +516,12 @@ final class BundleCompatibilityTests: XCTestCase {
     private func makeFakeBuildTree(_ fixture: Fixture, archiveNames: [String]) throws -> (script: URL, installRoot: URL, archive: URL) {
         let tree = fixture.path("tree")
         let macos = tree.appendingPathComponent("apple/macos")
+        let sharedScripts = tree.appendingPathComponent("apple/Scripts")
+        try FileManager.default.createDirectory(at: sharedScripts, withIntermediateDirectories: true)
+        for name in ["cargo-guarded.sh", "cargo-memory-guard.sh"] {
+            try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("apple/Scripts/\(name)"),
+                                            to: sharedScripts.appendingPathComponent(name))
+        }
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
         for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py", "make-app-icon.sh", "prepare-local-context-model.py"] {
@@ -551,6 +559,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("fixture-notice\n".utf8).write(to: out.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: out.appendingPathComponent("english-words.tsv"))
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: out.appendingPathComponent("emoji-annotations.tsv"))
+        try Data(Self.emojiSearchFixture.utf8).write(to: out.appendingPathComponent("emoji-search.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: out.appendingPathComponent("NOTICE-emoji.txt"))
         let levels = tree.appendingPathComponent("core/data/levels")
         try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
@@ -753,6 +762,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try plist.write(to: contents.appendingPathComponent("Info.plist"))
         try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try Data(Self.emojiSearchFixture.utf8).write(to: resources.appendingPathComponent("emoji-search.tsv"))
         try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))

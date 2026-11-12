@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use engine::utilities::{
     CalculatorError, DateTimeSnapshot, ToolKind, UtilityConfig, UtilityContext, UtilityEvent,
     UtilitySession, date_candidates, evaluate, numeral_candidates,
@@ -54,22 +56,14 @@ fn date_token_freezes_across_snapshot_changes_and_rejects_stale_targets() {
             dates_enabled: true,
             v_shortcuts_enabled: false,
         }),
-        context.clone(),
+        context,
     );
-    session.process(
-        &mut engine,
-        UtilityEvent::Open(ToolKind::DateTime),
-        context.clone(),
-    );
-    let first = session.process(
-        &mut engine,
-        UtilityEvent::DateTime(snapshot()),
-        context.clone(),
-    );
+    session.process(&mut engine, UtilityEvent::Open(ToolKind::DateTime), context);
+    let first = session.process(&mut engine, UtilityEvent::DateTime(snapshot()), context);
     session.process(
         &mut engine,
         UtilityEvent::Search("riqi".to_owned()),
-        context.clone(),
+        context,
     );
     let first_item = first.utility.items.first();
     assert!(
@@ -79,18 +73,18 @@ fn date_token_freezes_across_snapshot_changes_and_rejects_stale_targets() {
     let first = session.process(
         &mut engine,
         UtilityEvent::Search("riqi".to_owned()),
-        context.clone(),
+        context,
     );
     let first_item = first.utility.items.first().unwrap().clone();
 
-    session.process(&mut engine, UtilityEvent::Freeze, context.clone());
+    session.process(&mut engine, UtilityEvent::Freeze, context);
     let mut changed = snapshot();
     changed.day = 11;
     changed.weekday = 3;
     let frozen = session.process(
         &mut engine,
         UtilityEvent::DateTime(changed.clone()),
-        context.clone(),
+        context,
     );
     assert_eq!(
         frozen.utility.items.first().unwrap().item.text,
@@ -100,40 +94,28 @@ fn date_token_freezes_across_snapshot_changes_and_rejects_stale_targets() {
         frozen.utility.items.first().unwrap().token,
         first_item.token
     );
-    let selected = session.process(
-        &mut engine,
-        UtilityEvent::Select(first_item.token),
-        context.clone(),
-    );
+    let selected = session.process(&mut engine, UtilityEvent::Select(first_item.token), context);
     assert_eq!(
         selected.commit.as_ref().map(|plan| plan.text.as_str()),
         Some("2026年11月10日")
     );
 
-    session.process(&mut engine, UtilityEvent::Refresh, context.clone());
-    let changed_frame = session.process(
-        &mut engine,
-        UtilityEvent::DateTime(changed),
-        context.clone(),
-    );
+    session.process(&mut engine, UtilityEvent::Refresh, context);
+    let changed_frame = session.process(&mut engine, UtilityEvent::DateTime(changed), context);
     assert_eq!(
         changed_frame.utility.items.first().unwrap().item.text,
         "2026年11月11日"
     );
     assert!(
         session
-            .process(
-                &mut engine,
-                UtilityEvent::Select(first_item.token),
-                context.clone(),
-            )
+            .process(&mut engine, UtilityEvent::Select(first_item.token), context,)
             .commit
             .is_none()
     );
     session.process(
         &mut engine,
         UtilityEvent::Search("riqi".to_owned()),
-        context.clone(),
+        context,
     );
     let refreshed = session.process(
         &mut engine,

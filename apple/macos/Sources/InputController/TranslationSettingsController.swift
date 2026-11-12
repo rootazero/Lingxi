@@ -1,3 +1,4 @@
+import AIProvider
 import AppKit
 import CloudAI
 import HostSupport
@@ -12,6 +13,9 @@ final class TranslationSettingsController: ObservableObject {
     @Published var approved = false
     @Published var showKey = false
     @Published var status = ""
+    @Published var modelBusy = false
+    @Published var modelStatus = ""
+    private var modelTask: Task<Void, Never>?
     private let store = LingxiConfigurationStore()
     private var window: NSWindow?
 
@@ -21,6 +25,8 @@ final class TranslationSettingsController: ObservableObject {
             key = configuration.cloudApiKey ?? ""
             approved = configuration.translationEndpointApproval?.endpoint == configuration.cloudEndpoint
             status = ""
+            modelStatus = FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
+                ? "模型已下载；首次使用前会验证完整性。" : "尚未下载离线模型。"
         } catch { status = "无法读取设置：\(error.localizedDescription)" }
         if window == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 500),
@@ -33,6 +39,29 @@ final class TranslationSettingsController: ObservableObject {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func downloadModel() {
+        guard !modelBusy else { return }
+        modelBusy = true
+        modelStatus = "正在下载并校验模型（约 1.91 GB）…"
+        modelTask = Task {
+            defer { modelBusy = false; modelTask = nil }
+            do {
+                _ = try await TranslationModelStore.shared.install()
+                modelStatus = "离线模型已下载并通过完整性校验。"
+                InputController.active?.reloadConfigurationMirrorFromStore()
+            } catch is CancellationError {
+                modelStatus = "已取消下载。现有模型保持可用。"
+            } catch {
+                modelStatus = "下载或校验失败，请检查网络后重试。"
+            }
+        }
+    }
+
+    func cancelModelDownload() {
+        modelTask?.cancel()
+        Task { await TranslationModelStore.shared.cancelInstallation() }
     }
 
     func save() {
@@ -92,6 +121,16 @@ private struct TranslationSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("HY-MT 模型在本机运行，翻译原文不上传。")
+                HStack {
+                    Button("下载离线模型（1.91 GB）") { controller.downloadModel() }
+                        .disabled(controller.modelBusy)
+                    if controller.modelBusy {
+                        ProgressView().controlSize(.small)
+                        Button("取消") { controller.cancelModelDownload() }
+                    }
+                    Link("模型许可", destination: HYMTModelCatalog.licenseURL)
+                }
+                Text(controller.modelStatus).font(.caption).foregroundStyle(.secondary)
             }
             HStack { Button("保存") { controller.save() }; Text(controller.status).font(.caption).foregroundStyle(.secondary) }
         }

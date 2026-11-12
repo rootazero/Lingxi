@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use ai::{
     AiRuntime, DeliveryOutcome, Generation, ProviderOperation, ProviderOutput, ProviderResult,
     ProviderStatus, ProviderUsage, SchedulerEffect, TranslationDeliveryOutcome, TranslationInput,

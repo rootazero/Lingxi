@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use engine::{EMOJI_SEARCH_RESOURCE_HEADER, EmojiSearchIndex};
 
 fn index() -> EmojiSearchIndex {

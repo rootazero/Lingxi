@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use engine::utilities::{ToolKind, UtilityContext, UtilityEvent, UtilitySession};
 use engine::{Base, Engine, EngineConfig, InputScheme};
 

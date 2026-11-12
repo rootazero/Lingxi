@@ -20,7 +20,72 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
   expect(app.texts()).toContain("输入方案：quanpin");
   expect(app.texts()).toContain("每页候选：8");
   await app.press("返回工作台");
+  expect(app.texts()).toContain("编码：—");
+});
+
+test("preedit is rendered and supplies the pinyin fallback", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700, host: { params: { noPinyin: true } },
+  });
   expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("拼音：nihao");
+});
+
+test("real keymap honors shift commit and ignores Ctrl and Alt", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
+  await app.keyboard.press("ctrl+a");
+  await app.keyboard.press("alt+a");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("已提交：—");
+  await app.keyboard.press("shift+enter");
+  expect(app.texts()).toContain("已提交：nihao");
+});
+
+test("real keymap edits, selects, and handles empty candidates", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
+  await app.keyboard.press("backspace");
+  expect(app.texts()).toContain("编码：niha");
+  await app.keyboard.press("2");
+  expect(app.texts()).toContain("已提交：你号");
+  expect(app.texts()).not.toContain("你好");
+  await app.keyboard.press("space");
+  expect(app.texts()).toContain("已提交：你号");
+  await app.keyboard.press("n");
+  expect(app.texts()).toContain("编码：n");
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("编码：—");
+  expect(app.texts()).not.toContain("你好");
+});
+
+test("bracket paging and second-page click preserve absolute selection", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
+  await app.keyboard.press("[");
+  expect(app.texts()).toContain("你好");
+  await app.keyboard.press("]");
+  await app.keyboard.press("]");
+  expect(app.texts()).toContain("您");
+  await app.press("您");
+  expect(app.texts()).toContain("已提交：您");
+});
+
+test("resource errors lock real keyboard and candidate selection", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700, host: { params: { resourceError: true } },
+  });
+  expect(app.texts()).toContain("fixture resources unavailable");
+  await app.keyboard.press("n");
+  await app.press("你好");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("已提交：—");
+});
+
+test("close button synchronously flushes pending learning persistence", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700, host: { params: { observePersistence: true }, handlers: { persist: null } },
+  });
+  await app.keyboard.press("1");
+  await app.window("main").pressClose();
+  expect(app.host.posts().filter((post) => post.name === "persist").length).toBe(1);
 });
 
 test("vertical candidates render at narrow and wide panel widths", async () => {

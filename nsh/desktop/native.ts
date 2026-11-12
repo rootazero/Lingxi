@@ -1,3 +1,5 @@
+import type { DesktopStatus } from "lingxi-desktop/native";
+
 export {
   CandidateTextMeasurement,
   contractVersion,
@@ -7,7 +9,7 @@ export {
   measureCandidateText,
 } from "lingxi-desktop/native";
 
-export type DesktopStatus = string;
+export type { DesktopStatus } from "lingxi-desktop/native";
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {
   key: string;

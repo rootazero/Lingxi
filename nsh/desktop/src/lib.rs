@@ -25,8 +25,11 @@ impl Native {
             measurer
                 .borrow()
                 .as_ref()
-                .expect("candidate text measurement requires component preparation")("16px sans-serif", &text)
-                .0 as f64
+                .expect("candidate text measurement requires component preparation")(
+                "16px sans-serif",
+                &text,
+            )
+            .0 as f64
         })
     }
 
@@ -148,9 +151,17 @@ pub struct CandidateObject {
     pub flags: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum DesktopStatus {
+    Ready,
+    ResourceError,
+    ConfigError,
+    EngineError,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopSnapshotObject {
-    pub status: String,
+    pub status: DesktopStatus,
     pub generation: u64,
     pub preedit: Vec<PreeditObject>,
     pub display_pinyin: String,
@@ -375,10 +386,19 @@ impl From<DesktopKeyObject> for DesktopKey {
     }
 }
 
+fn desktop_status(status: &str) -> DesktopStatus {
+    match status {
+        "ready" => DesktopStatus::Ready,
+        "resourceError" => DesktopStatus::ResourceError,
+        "configError" => DesktopStatus::ConfigError,
+        _ => DesktopStatus::EngineError,
+    }
+}
+
 impl From<DesktopSnapshot> for DesktopSnapshotObject {
     fn from(snapshot: DesktopSnapshot) -> Self {
         Self {
-            status: snapshot.status,
+            status: desktop_status(&snapshot.status),
             generation: snapshot.generation,
             preedit: snapshot
                 .preedit

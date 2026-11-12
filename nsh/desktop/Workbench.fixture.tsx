@@ -8,33 +8,62 @@ const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", 
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
 }));
 let frame: DesktopSnapshot = {
-  status: "ready",
+  status: host.params.resourceError === true ? "resourceError" : "ready",
   generation: 0,
-  preedit: [{ text: "nihao", kind: 0 }],
-  displayPinyin: "ni hao",
+  preedit: [{ text: "nihao", kind: 1 }],
+  displayPinyin: host.params.noPinyin === true ? "" : "ni hao",
   rawInput: "nihao",
   candidates,
   windowStart: 0,
   highlight: 0,
-  hasMore: false,
+  hasMore: true,
   commit: "",
-  error: "",
+  error: host.params.resourceError === true ? "fixture resources unavailable" : "",
 };
+let persistCount = 0;
+
+function commitFrame(text: string): DesktopSnapshot {
+  frame = {
+    ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "",
+    rawInput: "", candidates: [], windowStart: 0, highlight: 0, hasMore: false,
+    commit: text, error: "",
+  };
+  return { ...frame };
+}
 
 const fakeHost: WorkbenchHost = {
   snapshot: () => ({ ...frame }),
   processKey: (key) => {
-    if (key.key === "=" || key.key === "PageDown") frame.windowStart = 8;
-    if (key.key === "-" || key.key === "PageUp") frame.windowStart = 0;
-    frame.generation += 1;
-    frame.commit = "";
+    if (key.ctrl || key.alt) return { ...frame };
+    if (key.key === "=" || key.key === "]" || key.key === "PageDown") {
+      if (!frame.hasMore) return { ...frame };
+      frame = { ...frame, generation: frame.generation + 1, windowStart: 8, hasMore: false, commit: "" };
+      return { ...frame };
+    }
+    if (key.key === "-" || key.key === "[" || key.key === "PageUp") {
+      if (frame.windowStart === 0) return { ...frame };
+      frame = { ...frame, generation: frame.generation + 1, candidates, windowStart: 0, hasMore: true, commit: "" };
+      return { ...frame };
+    }
+    if (key.key === "Escape") {
+      frame = { ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "", rawInput: "", candidates: [], commit: "" };
+      return { ...frame };
+    }
+    if (key.key === "Backspace") {
+      const rawInput = frame.rawInput.slice(0, -1);
+      frame = { ...frame, generation: frame.generation + 1, preedit: [{ text: rawInput, kind: 1 }], rawInput, commit: "" };
+      return { ...frame };
+    }
+    if (key.key === "Enter") return commitFrame(key.shift ? frame.rawInput : frame.candidates[frame.highlight]?.text ?? frame.rawInput);
+    if (key.key === " ") return commitFrame(frame.candidates[frame.highlight]?.text ?? "");
+    if (/^[0-9]$/.test(key.key)) return commitFrame(frame.candidates[(Number(key.key) + 9) % 10]?.text ?? "");
+    if (key.text.length === 1) {
+      const rawInput = frame.rawInput + key.text;
+      frame = { ...frame, generation: frame.generation + 1, preedit: [{ text: rawInput, kind: 1 }], rawInput, commit: "" };
+    }
     return { ...frame };
   },
-  select: (index) => {
-    frame.generation += 1;
-    frame.commit = frame.candidates[index]?.text ?? "";
-    return { ...frame };
-  },
+  select: (index) => commitFrame(frame.candidates[index]?.text ?? ""),
   info: () => ({
     info: {
       dictionaryPath: "fixture.lx", entryCount: 10, keyCount: 2,
@@ -42,7 +71,11 @@ const fakeHost: WorkbenchHost = {
     },
     error: "",
   }),
-  persist: () => "",
+  persist: () => {
+    persistCount += 1;
+    if (host.params.observePersistence === true) host.post("persist", { count: persistCount });
+    return "";
+  },
 };
 
 const settings: DesktopSettings = {

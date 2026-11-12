@@ -3,5 +3,6 @@
   "id": "dev.nsh.lingxi.desktop",
   "version": "1.0.0",
   "build": 1,
-  "rust": "."
+  "rust": ".",
+  "capabilities": { "host": ["persist"] }
 }

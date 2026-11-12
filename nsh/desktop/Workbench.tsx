@@ -6,7 +6,12 @@ import { CandidateTextMeasurement } from "./native";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings } from "./native";
+import type { DesktopSettings, DesktopSnapshot } from "./native";
+
+function editingText(snapshot: DesktopSnapshot): string {
+  const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
+  return snapshot.preedit.filter((item) => item.kind === kind).map((item) => item.text).join("") || snapshot.rawInput;
+}
 
 const keys = [
   ..."abcdefghijklmnopqrstuvwxyz".split(""),
@@ -87,11 +92,11 @@ export function Workbench(props: { host: WorkbenchHost; settings: DesktopSetting
           </View>
           <Button onPress={() => focusInput?.()}><Text>点击此处输入</Text></Button>
           <View style={{ height: 28 }}>
-            <Text style={{ color: theme.candidateText }}>编码：{snapshot().rawInput || "—"}</Text>
+            <Text style={{ color: theme.candidateText }}>编码：{editingText(snapshot()) || "—"}</Text>
           </View>
-          <If when={settings.showPinyinInCandidates && (snapshot().displayPinyin || snapshot().rawInput)}>
+          <If when={settings.showPinyinInCandidates && (snapshot().displayPinyin || editingText(snapshot()))}>
             <Text style={{ color: theme.candidateSecondaryText }}>
-              拼音：{snapshot().displayPinyin || snapshot().rawInput}
+              拼音：{snapshot().displayPinyin || editingText(snapshot())}
             </Text>
           </If>
           <CandidateView

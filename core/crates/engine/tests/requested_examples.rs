@@ -107,13 +107,14 @@ fn xiangquzijieshangban_keeps_sentence_and_prefix_candidates() {
         "{all:?}"
     );
 
-    let sentence = frame
+    let full = frame
         .candidates
         .iter()
         .find(|candidate| subject.resolve(&candidate.text) == "想去字节上班")
         .expect("整句候选存在");
-    assert_eq!(sentence.kind, CandidateKind::Sentence);
-    assert_eq!(usize::from(sentence.key_span), "xiangquzijieshangban".len());
+    // 相同整词在文本去重后保留更强的静态身份。
+    assert_eq!(full.kind, CandidateKind::Word);
+    assert_eq!(usize::from(full.key_span), "xiangquzijieshangban".len());
 
     let prefix = frame
         .candidates

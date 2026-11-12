@@ -302,6 +302,27 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
         .filter_map(|(index, entry)| keep[index].then_some(entry))
         .collect::<Vec<_>>();
     sort_evidence(&mut entries);
+    // An exact whole-word leader exposes the longest exact word prefix for partial selection.
+    // Sentence leaders keep their N-best paths first; shorter prefixes/chars keep their order.
+    let exact_word_leader = entries.first().is_some_and(|entry| {
+        entry.candidate.kind == CandidateKind::Word
+            && entry.coverage.full
+            && entry.coverage.complete
+            && entry.coverage.exact_reading
+    });
+    if !exact_word_leader {
+        return entries;
+    }
+    if let Some(index) = entries.iter().position(|entry| {
+        entry.candidate.kind == CandidateKind::Word
+            && entry.canonical_reading.len() >= 2
+            && !entry.coverage.full
+            && entry.coverage.exact_reading
+            && entry.coverage.partial
+            && entry.coverage.complete
+    }) {
+        entries[1..=index].rotate_right(1);
+    }
     entries
 }
 
@@ -671,6 +692,47 @@ mod tests {
             1,
         );
         assert_eq!(compare_evidence(&complete, &completion), Ordering::Less);
+    }
+
+    #[test]
+    fn longest_exact_word_prefix_follows_full_span_leader() {
+        let leader = entry(
+            "想去字节上班",
+            CandidateKind::Word,
+            complete(20),
+            SourceTier::Primary,
+            100.0,
+            Some(0),
+            0,
+        );
+        let alternate = entry(
+            "想去字节商办",
+            CandidateKind::Word,
+            complete(20),
+            SourceTier::Primary,
+            50.0,
+            Some(1),
+            1,
+        );
+        let prefix = entry(
+            "想去字节",
+            CandidateKind::Word,
+            CoverageEvidence::new(12, false, true, false, true, true),
+            SourceTier::Primary,
+            -100.0,
+            Some(2),
+            2,
+        )
+        .with_reading(vec![1, 2, 3, 4]);
+        let entries = sort_and_dedupe(vec![alternate, prefix, leader]);
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.stable.text.as_str())
+                .collect::<Vec<_>>(),
+            ["想去字节上班", "想去字节", "想去字节商办"]
+        );
     }
 
     #[test]

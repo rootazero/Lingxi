@@ -19,6 +19,12 @@ final class UtilitiesBridgeTests: XCTestCase {
         let first = try bridge.utilities(.search("riqi"), context: .init(targetToken: 7))
         XCTAssertEqual(first.utility.items.first?.text, "2026年11月10日")
         let token = try XCTUnwrap(first.utility.items.first?.token)
+        let formatted = try bridge.utilities(.formatCommit(text: "你好Linux", hanLatin: true,
+            hanDigit: false, left: nil, right: nil, policy: .eligible), context: .init(targetToken: 99))
+        XCTAssertEqual(formatted.utility.formatted?.text, "你好 Linux")
+        XCTAssertEqual(formatted.utility.formatted?.utf16Length, 8)
+        XCTAssertEqual(formatted.utility.revision, first.utility.revision)
+        XCTAssertEqual(formatted.utility.query, first.utility.query)
         let selected = try bridge.utilities(.select(token), context: .init(targetToken: 7))
         XCTAssertEqual(selected.utility.commitPlan?.text, "2026年11月10日")
         _ = try bridge.utilities(.close, context: .init(targetToken: 7))
@@ -47,6 +53,19 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertEqual(frame.version, 1)
         XCTAssertEqual(frame.items.first?.text, "2026年11月10日")
         XCTAssertEqual(frame.commitPlan?.targetToken, 7)
+    }
+
+    func testFormattingCommandPreservesTargetAndExplicitPolicy() throws {
+        let data = try UtilityCommand.formatCommit(text: "你好Linux", hanLatin: true, hanDigit: false,
+            left: "文", right: nil, policy: .eligible).encoded(context: .init(targetToken: 7))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let payload = try XCTUnwrap(json["payload"] as? [String: Any])
+        XCTAssertEqual(json["command"] as? String, "format_commit")
+        XCTAssertEqual(json["target_token"] as? Int, 7)
+        XCTAssertEqual(payload["text"] as? String, "你好Linux")
+        XCTAssertEqual(payload["policy"] as? String, "eligible")
+        XCTAssertEqual(payload["han_latin"] as? Bool, true)
+        XCTAssertEqual(payload["left"] as? String, "文")
     }
 
     func testRejectsUnknownUtilityVersion() {

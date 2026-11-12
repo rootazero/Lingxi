@@ -28,6 +28,18 @@ final class CommitPipelineTests: XCTestCase {
         XCTAssertEqual(client.insertions, ["文字"])
     }
 
+    func testSecureInputKeepsOrdinaryL1WorkingWithoutReadbackProof() {
+        let client = cloudClient()
+        let context = CommitContext(client: client, targetToken: 7,
+            adjacent: .unknown(targetToken: 7, selection: client.selectedRange()), secure: true)
+        guard case .inserted(let receipt) = CommitPipeline().insert(plan("原文", origin: "l1"), context: context) else {
+            return XCTFail("secure input must retain ordinary L1 commits")
+        }
+        XCTAssertEqual(client.insertions, ["原文"])
+        XCTAssertNil(receipt)
+        XCTAssertEqual(CommitPipeline().insert(plan("AI", origin: "l2"), context: context), .rejected)
+    }
+
     func testTargetAndPrivacyRejectBeforeInsertion() {
         let client = cloudClient()
         let adjacent = AdjacentTextSnapshot.unknown(targetToken: 7, selection: client.selectedRange())

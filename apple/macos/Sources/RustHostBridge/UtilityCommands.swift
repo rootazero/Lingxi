@@ -52,12 +52,17 @@ public enum UtilityInput: Equatable, Sendable {
     case char(UInt8), backspace, space, enter, escape, select(UInt32)
 }
 
+public enum UtilityFormatPolicy: String, Codable, Sendable {
+    case eligible, raw, preserve
+}
+
 public enum UtilityCommand: Equatable, Sendable {
     case configure(datesEnabled: Bool, vShortcutsEnabled: Bool)
     case input(UtilityInput, selectionIntent: SelectionIntent = .passive)
     case open(UtilityKind), close, search(String), move(Int32), page(Int32), freeze, refresh
     case dateTime(UtilityDateTime), replaceItems([UtilityCatalogItem]), select(UInt64)
     case commitApplied(planID: UInt64, applied: Bool), targetChanged(UInt64), privacyChanged(Bool)
+    case formatCommit(text: String, hanLatin: Bool, hanDigit: Bool, left: String?, right: String?, policy: UtilityFormatPolicy)
 
     public func encoded(context: UtilityContext) throws -> Data {
         let bytes = try JSONEncoder().encode(Request(command: self, context: context))
@@ -103,6 +108,9 @@ public enum UtilityCommand: Equatable, Sendable {
         var items: [UtilityCatalogItem]?
         var token, plan_id, target_token: UInt64?
         var applied, secure: Bool?
+        var text, left, right: String?
+        var han_latin, han_digit: Bool?
+        var policy: UtilityFormatPolicy?
     }
 
     private var wire: (String, Payload) {
@@ -135,6 +143,9 @@ public enum UtilityCommand: Equatable, Sendable {
         case .commitApplied(let id, let applied): return ("commit_applied", Payload(plan_id: id, applied: applied))
         case .targetChanged(let target): return ("target_changed", Payload(target_token: target))
         case .privacyChanged(let secure): return ("privacy_changed", Payload(secure: secure))
+        case .formatCommit(let text, let hanLatin, let hanDigit, let left, let right, let policy):
+            return ("format_commit", Payload(text: text, left: left, right: right,
+                                             han_latin: hanLatin, han_digit: hanDigit, policy: policy))
         }
     }
 }

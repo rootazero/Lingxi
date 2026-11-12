@@ -15,6 +15,20 @@ public struct UtilityFrameSnapshot: Codable, Equatable, Sendable {
     public let requestedItemIDs: [String]
     public let commitPlan: CommitPlan?
     public let translation: String?
+    public let formatted: FormattedCommit?
+
+    public struct FormattedCommit: Codable, Equatable, Sendable {
+        public let text: String
+        public let utf16Length: Int
+        public let insertedPrefix, insertedSuffix: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case text
+            case utf16Length = "utf16_len"
+            case insertedPrefix = "inserted_prefix"
+            case insertedSuffix = "inserted_suffix"
+        }
+    }
 
     public enum Mode: String, Codable, Sendable {
         case closed
@@ -66,7 +80,7 @@ public struct UtilityFrameSnapshot: Codable, Equatable, Sendable {
         case notice
         case requestedItemIDs = "requested_item_ids"
         case commitPlan = "commit_plan"
-        case translation
+        case translation, formatted
     }
 
     public static func decode(payload: Data) throws -> Self {

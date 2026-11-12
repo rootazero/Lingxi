@@ -1624,7 +1624,9 @@ public final class InputController: IMKInputController {
         refreshInputModeSettings()
         let historyEnabled = config.clipboardHistoryEnabled
         let secureInput = SecureInputState.isSecure()
+        nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
+            utilityController.adjacentTextTracker?.invalidate()
             InputUtilityServices.clipboardHistory.setEnabled(historyEnabled)
             InputUtilityServices.clipboardHistory.privacyChanged(secure: secureInput)
         }
@@ -1742,7 +1744,11 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
-        MainActor.assumeIsolated { InputUtilityServices.clipboardHistory.privacyChanged(secure: nil) }
+        nonisolated(unsafe) let utilityController = self
+        MainActor.assumeIsolated {
+            InputUtilityServices.clipboardHistory.privacyChanged(secure: nil)
+            utilityController.adjacentTextTracker?.invalidate()
+        }
         let pipeline = voicePipeline
         MainActor.assumeIsolated { pipeline?.deactivate() }
         resetModifierTap()
@@ -3448,18 +3454,60 @@ public final class InputController: IMKInputController {
     private func invalidateL3ProducedSpans(reason: UInt32) {
         clearExpressionChain()
         nonisolated(unsafe) let controller = self
-        MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
+        MainActor.assumeIsolated {
+            controller.adjacentTextTracker?.invalidate()
+            controller.l3CommitObserver?.invalidate(reason: reason)
+        }
     }
+    private var adjacentTextTracker: AdjacentTextTracker?
+
+    /// Formats after candidate learning and inserts once. Receipt failure never retries IMK.
+    private func insertCommittedText(_ text: String, client: any IMKTextInput, secure: Bool,
+                                     origin: String, format: UtilityFormatPolicy = .eligible)
+        -> (text: String, receipt: OwnCommitReceipt?)? {
+        let target = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
+        nonisolated(unsafe) let inputClient = client
+        nonisolated(unsafe) let controller = self
+        let adjacent = MainActor.assumeIsolated {
+            let tracker = controller.adjacentTextTracker ?? AdjacentTextTracker()
+            controller.adjacentTextTracker = tracker
+            return tracker.snapshot(client: inputClient, targetToken: target, secure: secure)
+        }
+        let actual: String
+        if !secure, format == .eligible, config.spacingHanLatin || config.spacingHanDigit,
+           let update = try? bridge?.utilities(.formatCommit(text: text,
+                hanLatin: config.spacingHanLatin, hanDigit: config.spacingHanDigit,
+                left: adjacent.left, right: adjacent.right, policy: format),
+                context: .init(nowMs: Self.monotonicMilliseconds(), targetToken: target)),
+           let formatted = update.utility.formatted,
+           formatted.utf16Length == formatted.text.utf16.count {
+            actual = formatted.text
+        } else {
+            actual = text
+        }
+        let plan = UtilityFrameSnapshot.CommitPlan(id: 0, targetToken: target, text: actual,
+                                                   origin: origin, format: format.rawValue)
+        return MainActor.assumeIsolated {
+            let outcome = CommitPipeline().insert(plan, context: .init(client: inputClient,
+                targetToken: target, adjacent: adjacent, secure: secure))
+            guard case .inserted(let receipt) = outcome else {
+                controller.adjacentTextTracker?.invalidate()
+                return nil
+            }
+            controller.adjacentTextTracker?.record(receipt, targetToken: target)
+            return (actual, receipt)
+        }
+    }
+
     internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
         clearExpressionChain(closeSemanticSegment: false)
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
-        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
-        // 标点状态只从上屏结果推进（成对引号 / 数字后小数点）。
-        // 本入口是宿主自己的 L1 直写上屏（中文标点 / 直输数字 / 大写字母），固定按 `.l1`。
-        advancePunctuationState(committed: text, source: .l1)
-        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
+        guard let inserted = insertCommittedText(text, client: client, secure: secure, origin: "l1") else { return }
+        // 标点状态只从实际上屏结果推进（成对引号 / 数字后小数点）。
+        advancePunctuationState(committed: inserted.text, source: .l1)
+        let receipt = inserted.receipt
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
         let coordinator = trackB
@@ -3468,11 +3516,11 @@ public final class InputController: IMKInputController {
         if !secure && lastPrivacyDecision?.learningAllowed == true {
             updateStatisticsDayIfNeeded()
             updateLearningDayIfNeeded()
-            try? bridge?.recordTextCommit(text, kind: kind.rawValue)
+            try? bridge?.recordTextCommit(inserted.text, kind: kind.rawValue)
         }
 
         // 使紧随其后的 Rust process (char / space …) 在敏感上下文下不入词库。
-        recordOwnCommittedText(text)
+        recordOwnCommittedText(inserted.text)
         refreshPrivacyPolicy(client: client)
     }
 
@@ -3485,13 +3533,8 @@ public final class InputController: IMKInputController {
         l2VerifiedFeedbackReceipt = nil
         let secure = SecureInputState.isSecure()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
-        // 本帧的候选文本与本帧即将提交的文本都属于「可能被学习」的自产上下文：
-        // 先更新内存，再刷新策略。本次刷新只为**后续**输入收紧学习闩门，
-        // 不改变本帧的提交行为（提交已在 frame 里定下）。
+        // 候选上下文先收紧后续输入的隐私闩门；实际提交文本在插入后只登记一次。
         updatePrivacyCandidateContext(from: frame)
-        if let commit = frame.commit, !commit.isEmpty {
-            recordOwnCommittedText(commit)
-        }
         refreshPrivacyPolicy(client: client)
 
         guard let client else { clearExpressionChain(); return nil }
@@ -3504,17 +3547,17 @@ public final class InputController: IMKInputController {
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
             let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
-            let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
-            os_log(.error, log: logger, "[IC-COMMIT] insertText units=%{public}d", commit.utf16.count)
-            client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
-            // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的文本。
-            os_log(.error, log: logger, "[IC-COMMIT] after insertText, before capture")
-            receipt = OwnCommitReceipt.capture(text: commit, client: client, secure: secure)
+            let origin = source == .l1 ? "l1" : source == .l2Candidate ? "l2" : "association"
+            guard let inserted = insertCommittedText(commit, client: client, secure: secure,
+                origin: origin, format: enterConfirmed ? .raw : .eligible) else { return nil }
+            // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的实际文本。
+            receipt = inserted.receipt
+            recordOwnCommittedText(inserted.text)
+            refreshPrivacyPolicy(client: client)
             if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),
                client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
                 l2VerifiedFeedbackReceipt = receipt
             }
-            os_log(.error, log: logger, "[IC-COMMIT] verified=%{public}d secure=%{public}d", receipt != nil, secure)
             observeExpressionOutput(frame: frame, receipt: receipt, expectedStart: expectedStart, client: client, secure: secure)
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
@@ -3524,7 +3567,7 @@ public final class InputController: IMKInputController {
             // 引擎提交（L1 中文候选 / 英文原文 / 直输数字）也是 L1 标点状态的事实来源：
             // 例如候选 `“你好”` 或直输数字都必须让引号开关与小数点判定对齐。
             // 只接受 `.l1`：L2 关联 / AI 插入的文本不得污染 L1 输入状态。
-            advancePunctuationState(committed: commit, source: source)
+            advancePunctuationState(committed: inserted.text, source: source)
         }
 
         // 2) marked text 只允许 Pending / Raw。

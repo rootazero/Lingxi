@@ -18,7 +18,7 @@ enum CommitOutcome: Equatable {
 @MainActor
 final class CommitPipeline {
     func insert(_ plan: UtilityFrameSnapshot.CommitPlan, context: CommitContext) -> CommitOutcome {
-        guard !context.secure, plan.targetToken == context.targetToken,
+        guard (!context.secure || plan.origin == "l1"), plan.targetToken == context.targetToken,
               context.adjacent.targetToken == context.targetToken,
               let client = context.client, !plan.text.isEmpty else { return .rejected }
         let current = client.selectedRange()

@@ -207,6 +207,11 @@ impl Engine {
         last: Option<LastWord>,
         active_selection: Option<crate::ActiveSelection>,
     ) {
+        if self.draft_destination {
+            self.composition.clear();
+            self.relattice();
+            return;
+        }
         self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
         self.pending_confirmed_expression =
             self.finish_commit_gated(segments, last, true, active_selection);
@@ -222,6 +227,11 @@ impl Engine {
         allow_learning: bool,
         active_selection: Option<crate::ActiveSelection>,
     ) -> Option<crate::ConfirmedExpression> {
+        if self.draft_destination {
+            self.composition.clear();
+            self.relattice();
+            return None;
+        }
         let confirmed = (allow_learning && self.learning)
             .then(|| confirmed_expression(&segments))
             .flatten();

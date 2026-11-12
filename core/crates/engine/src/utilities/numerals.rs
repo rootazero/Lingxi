@@ -40,7 +40,7 @@ pub fn numeral_candidates(raw: &str) -> Result<Vec<String>, CalculatorError> {
                 "点{}",
                 fraction
                     .chars()
-                    .map(|char| GENERAL_DIGITS[char.to_digit(10).unwrap() as usize])
+                    .map(|char| GENERAL_DIGITS[char.to_digit(10).unwrap_or(0) as usize])
                     .collect::<String>()
             )
         }

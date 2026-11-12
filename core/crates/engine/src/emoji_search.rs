@@ -74,7 +74,7 @@ impl EmojiSearchIndex {
                 ("aliases", aliases),
                 ("text", text),
             ] {
-                if value.is_empty() {
+                if matches!(field, "id" | "category" | "text") && value.is_empty() {
                     return Err(EmojiResourceError::EmptyField {
                         line: line_number,
                         field,

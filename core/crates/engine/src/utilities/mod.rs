@@ -6,6 +6,9 @@ use crate::{Engine, Frame, KeyEvent, SelectionIntent};
 mod calculator;
 mod date_time;
 mod numerals;
+pub mod translation;
+mod translation_session;
+pub use translation_session::{TranslationCommand, TranslationSnapshot};
 
 pub use calculator::{Calculation, CalculatorError, evaluate};
 pub use date_time::{DateTimeSnapshot, date_candidates};
@@ -105,12 +108,13 @@ pub struct UtilityFrame {
     pub has_more: bool,
     pub notice: Option<String>,
     pub requested_item_ids: Vec<String>,
-    pub translation: Option<String>,
+    pub translation: Option<TranslationSnapshot>,
     pub formatted: Option<crate::commit_format::FormattedCommit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UtilityEvent {
+    Translation(TranslationCommand),
     Configure(UtilityConfig),
     Input {
         event: KeyEvent,
@@ -169,6 +173,9 @@ struct TokenRecord {
 
 #[derive(Default)]
 pub struct UtilitySession {
+    translation: Option<TranslationSnapshot>,
+    suspended_translations: HashMap<u64, TranslationSnapshot>,
+    suspended_composition: Option<crate::composition::Composition>,
     config: UtilityConfig,
     mode: UtilityMode,
     tool_kind: Option<ToolKind>,
@@ -243,10 +250,27 @@ impl UtilitySession {
         }
         self.formatted = None;
         if self.target_token != context.target_token {
+            if let Some(mut snapshot) = self.translation.take() {
+                snapshot.draft.suspended = true;
+                snapshot.result = None;
+                snapshot.can_commit = false;
+                snapshot.status = "suspended".into();
+                if !snapshot.draft.text.is_empty() || !snapshot.draft.pending_pinyin.is_empty() {
+                    self.suspended_translations.clear();
+                    self.suspended_translations
+                        .insert(self.target_token, snapshot);
+                    self.suspended_composition = Some(engine.draft_composition());
+                }
+            }
+            engine.handle_for_draft(KeyEvent::Escape, SelectionIntent::Passive);
             self.close();
             self.target_token = context.target_token;
         }
         if context.secure {
+            self.translation = None;
+            self.suspended_translations.clear();
+            self.suspended_composition = None;
+            engine.handle_for_draft(KeyEvent::Escape, SelectionIntent::Passive);
             self.close();
             self.notice = Some("tools are unavailable in secure input".to_owned());
             return UtilityUpdate {
@@ -254,9 +278,13 @@ impl UtilitySession {
                 ..UtilityUpdate::default()
             };
         }
+        if let UtilityEvent::Translation(command) = event {
+            return self.translation_command(engine, command);
+        }
         let mut frame = Frame::default();
         let mut commit = None;
         match event {
+            UtilityEvent::Translation(_) => {}
             UtilityEvent::Configure(config) => {
                 self.config = config;
                 if self.inline {
@@ -767,20 +795,5 @@ impl UtilitySession {
         self.next_plan = self.next_plan.wrapping_add(1);
         self.pending_plan = Some(plan.clone());
         Some(plan)
-    }
-
-    fn frame(&self) -> UtilityFrame {
-        UtilityFrame {
-            revision: self.revision,
-            mode: self.mode,
-            query: self.query.clone(),
-            items: self.items.clone(),
-            selected_index: self.selected_index,
-            has_more: self.has_more,
-            notice: self.notice.clone(),
-            requested_item_ids: self.requested_item_ids.clone(),
-            translation: None,
-            formatted: self.formatted.clone(),
-        }
     }
 }

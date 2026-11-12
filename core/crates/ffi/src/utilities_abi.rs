@@ -37,6 +37,8 @@ struct Envelope {
 #[derive(Debug)]
 pub(crate) struct DecodedUtilityCommand {
     pub event: UtilityEvent,
+    pub command: String,
+    pub payload: Value,
     pub now_ms: u64,
     pub target_token: u64,
     pub secure: bool,
@@ -51,10 +53,12 @@ pub(crate) fn decode_command(bytes: &[u8]) -> Result<DecodedUtilityCommand, crat
     if envelope.version != LX_UTILITIES_VERSION {
         return Err(crate::abi::LxStatus::InvalidArgument);
     }
-    let event = decode_event(&envelope.command, envelope.payload)
+    let event = decode_event(&envelope.command, envelope.payload.clone())
         .map_err(|_| crate::abi::LxStatus::InvalidArgument)?;
     Ok(DecodedUtilityCommand {
         event,
+        command: envelope.command,
+        payload: envelope.payload,
         now_ms: envelope.now_ms,
         target_token: envelope.target_token,
         secure: envelope.secure,
@@ -63,6 +67,9 @@ pub(crate) fn decode_command(bytes: &[u8]) -> Result<DecodedUtilityCommand, crat
 
 fn decode_event(command: &str, payload: Value) -> Result<UtilityEvent, ()> {
     let object = payload.as_object();
+    if command.starts_with("translation_") {
+        return crate::translation_utilities::decode(command, &payload);
+    }
     match command {
         "configure" => Ok(UtilityEvent::Configure(UtilityConfig {
             dates_enabled: bool_field(object, "dates_enabled")?,
@@ -177,7 +184,7 @@ fn tool_kind(value: &str) -> Result<ToolKind, ()> {
     }
 }
 
-fn key_event(object: Option<&Map<String, Value>>) -> Result<engine::KeyEvent, ()> {
+pub(crate) fn key_event(object: Option<&Map<String, Value>>) -> Result<engine::KeyEvent, ()> {
     match string_field(object, "event")?.as_str() {
         "backspace" => Ok(engine::KeyEvent::Backspace),
         "space" => Ok(engine::KeyEvent::Space),
@@ -239,7 +246,7 @@ struct FramePayload<'a> {
     notice: Option<&'a str>,
     requested_item_ids: &'a [String],
     commit_plan: Option<CommitPayload<'a>>,
-    translation: Option<&'a str>,
+    translation: Option<Value>,
     formatted: Option<FormattedPayload<'a>>,
 }
 
@@ -332,7 +339,10 @@ pub(crate) fn encode_frame(
                 }
             },
         }),
-        translation: utility.translation.as_deref(),
+        translation: utility
+            .translation
+            .as_ref()
+            .map(crate::translation_utilities::snapshot),
         formatted: utility.formatted.as_ref().map(|value| FormattedPayload {
             text: &value.text,
             utf16_len: value.utf16_len,

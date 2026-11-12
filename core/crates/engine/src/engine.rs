@@ -39,6 +39,7 @@ use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
 
 pub struct Engine {
     base: Base,
+    draft_destination: bool,
     utility_candidates: Vec<Candidate>,
     utility_raw: Option<String>,
     selected_utility: Option<u64>,
@@ -120,6 +121,7 @@ impl Engine {
     pub fn new(base: Base, config: EngineConfig) -> Engine {
         Engine {
             base,
+            draft_destination: false,
             utility_candidates: Vec::new(),
             utility_raw: None,
             selected_utility: None,
@@ -463,6 +465,45 @@ impl Engine {
         }
     }
 
+    pub(crate) fn draft_composition(&self) -> Composition {
+        self.composition.clone()
+    }
+
+    pub(crate) fn restore_draft_composition(&mut self, composition: Composition) {
+        self.composition = composition;
+        self.advance_revision();
+        self.relattice();
+    }
+
+    /// Temporary full-span L1 preview, including already selected composition segments.
+    /// Never accepts a raw fallback as a completed Chinese source.
+    pub fn complete_draft_preview(&self) -> Option<String> {
+        let (_, candidates) = self.candidate_list();
+        let candidate = candidates.first()?;
+        if usize::from(candidate.key_span) != self.composition.keys.len()
+            || matches!(
+                candidate.kind,
+                CandidateKind::Raw | CandidateKind::Utility { .. }
+            )
+        {
+            return None;
+        }
+        Some(self.composition.committed_text() + self.resolve(&candidate.text))
+    }
+
+    /// Uses the ordinary decoder and selection path with a draft commit destination.
+    pub fn handle_for_draft(
+        &mut self,
+        event: KeyEvent,
+        intent: crate::SelectionIntent,
+    ) -> crate::utilities::translation::DraftFrame {
+        self.draft_destination = true;
+        let mut frame = self.handle_with_all_candidates(event, intent);
+        self.draft_destination = false;
+        let accepted = frame.commit.take();
+        crate::utilities::translation::DraftFrame { frame, accepted }
+    }
+
     pub fn handle(&mut self, event: KeyEvent) -> Frame {
         self.handle_with_selection_intent(event, crate::SelectionIntent::Passive)
     }
@@ -491,12 +532,13 @@ impl Engine {
         intent: crate::SelectionIntent,
         limit: usize,
     ) -> Frame {
-        if self.expression_memory.pending.is_some()
-            || matches!(
-                event,
-                KeyEvent::Backspace | KeyEvent::Escape | KeyEvent::Enter
-            )
-            || matches!(event, KeyEvent::Space) && self.composition.is_empty()
+        if !self.draft_destination
+            && (self.expression_memory.pending.is_some()
+                || matches!(
+                    event,
+                    KeyEvent::Backspace | KeyEvent::Escape | KeyEvent::Enter
+                )
+                || matches!(event, KeyEvent::Space) && self.composition.is_empty())
         {
             self.clear_expression_memory();
         }
@@ -952,6 +994,11 @@ impl Engine {
         let mut segments = self.composition.committed_segments();
         if !raw.is_empty() {
             segments.push(raw_segment(&raw));
+        }
+        if self.draft_destination {
+            self.composition.clear();
+            self.relattice();
+            return Some(commit);
         }
         self.pending_usage = Some(crate::engine::learning::usage_delta(
             &segments,

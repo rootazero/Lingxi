@@ -150,6 +150,9 @@ impl Engine {
             text: confirmed.text,
             syllables: confirmed.syllables,
         };
+        if self.draft_destination {
+            return None;
+        }
         let mut readings = if normalized_only {
             Vec::new()
         } else {

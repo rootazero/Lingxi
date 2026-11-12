@@ -1,0 +1,302 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use core::mem::size_of;
+use core::ptr;
+use std::path::Path;
+
+use engine::testkit::SAMPLE_TSV;
+use ffi::LxUtilitiesFrameV1;
+use ffi::abi::{LX_HOST_CONFIG_VERSION, LxBytes, LxHostConfig, LxStatus};
+use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_utilities_v1};
+use serde_json::{Value, json};
+
+type UtilityFramePtr = *const LxUtilitiesFrameV1;
+
+fn bytes(value: &str) -> LxBytes {
+    LxBytes {
+        ptr: value.as_ptr(),
+        len: value.len() as u32,
+        _pad: 0,
+    }
+}
+
+fn empty_bytes() -> LxBytes {
+    LxBytes {
+        ptr: ptr::null(),
+        len: 0,
+        _pad: 0,
+    }
+}
+
+fn create_host(dict: &Path) -> *mut LxHost {
+    let dict = dict.to_str().unwrap();
+    let config = LxHostConfig {
+        size: size_of::<LxHostConfig>() as u32,
+        version: LX_HOST_CONFIG_VERSION,
+        dict_path: bytes(dict),
+        learn_dir: empty_bytes(),
+        page_size: 6,
+        scheme: 0,
+        jianpin_enabled: 1,
+        max_candidates: ffi::abi::LX_MAX_CANDIDATES_LIMIT,
+        fuzzy_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
+        english_path: empty_bytes(),
+        emoji_path: empty_bytes(),
+        english_candidates_enabled: 1,
+        emoji_candidates_enabled: 1,
+    };
+    let mut host = ptr::null_mut();
+    assert_eq!(unsafe { lx_host_create(&config, &mut host) }, LxStatus::Ok);
+    host
+}
+
+fn command(host: *mut LxHost, value: Value) -> (LxStatus, UtilityFramePtr) {
+    let bytes = serde_json::to_vec(&value).unwrap();
+    let mut frame = ptr::null();
+    let status =
+        unsafe { lx_host_utilities_v1(host, bytes.as_ptr(), bytes.len() as u32, &mut frame) };
+    (status, frame)
+}
+
+fn payload(frame: UtilityFramePtr) -> Value {
+    let frame = unsafe { &*frame };
+    let bytes = unsafe { core::slice::from_raw_parts(frame.payload, frame.payload_len as usize) };
+    serde_json::from_slice(bytes).unwrap()
+}
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.tsv");
+    std::fs::write(&path, SAMPLE_TSV).unwrap();
+    (dir, path)
+}
+
+fn send(host: *mut LxHost, name: &str, now: u64, target: u64, data: Value) -> Value {
+    let (status, frame) = command(
+        host,
+        json!({"version":1,"command":name,"now_ms":now,"target_token":target,"payload":data}),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    payload(frame)
+}
+#[test]
+fn real_utility_translation_transaction_and_stale_result() {
+    let (_dir, dict) = fixture();
+    let host = create_host(&dict);
+    send(host, "translation_enter", 0, 7, json!({}));
+    send(
+        host,
+        "translation_configure",
+        0,
+        7,
+        json!({"enabled":true,"configured":true,"provider_kind":"local","provider_revision":2}),
+    );
+    send(
+        host,
+        "translation_change_source",
+        0,
+        7,
+        json!({"source_mode":"direct_foreign"}),
+    );
+    let s = send(
+        host,
+        "translation_edit",
+        0,
+        7,
+        json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"can"}),
+    );
+    assert_eq!(s["translation"]["draft"], "can");
+    let wake = s["translation_effects"][0]["generation"].clone();
+    let early = send(host, "translation_wake", 499, 7, json!({"generation":wake}));
+    assert!(early["translation_effects"].as_array().unwrap().is_empty());
+    let issued = send(host, "translation_wake", 500, 7, json!({"generation":wake}));
+    let request = issued["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["type"] == "translation_request")
+        .unwrap()["request"]
+        .clone();
+    assert_eq!(request["source"], "can");
+    assert_eq!(request["target_language"], "zh");
+    let ready = send(
+        host,
+        "translation_result",
+        600,
+        7,
+        json!({"request":request,"text":"可以"}),
+    );
+    assert_eq!(ready["translation"]["status"], "ready");
+    let commit = send(host, "translation_commit", 601, 7, json!({}));
+    assert_eq!(commit["commit_plan"]["text"], "可以");
+    assert_eq!(commit["commit_plan"]["origin"], "translation");
+    let duplicate = send(host, "translation_commit", 602, 7, json!({}));
+    assert!(duplicate["commit_plan"].is_null());
+    let stale = send(
+        host,
+        "translation_result",
+        603,
+        7,
+        json!({"request":request,"text":"旧"}),
+    );
+    assert_eq!(stale["translation"]["can_commit"], false);
+    unsafe { lx_host_destroy(host) };
+}
+#[test]
+fn focus_change_hides_old_draft_and_resume_is_explicit() {
+    let (_dir, dict) = fixture();
+    let host = create_host(&dict);
+    send(host, "translation_enter", 0, 7, json!({}));
+    send(
+        host,
+        "translation_change_source",
+        0,
+        7,
+        json!({"source_mode":"direct_foreign"}),
+    );
+    send(
+        host,
+        "translation_edit",
+        0,
+        7,
+        json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"can"}),
+    );
+    let next = send(host, "translation_enter", 1, 8, json!({}));
+    assert_eq!(next["translation"]["draft"], "");
+    let old = send(host, "translation_enter", 2, 7, json!({}));
+    assert_eq!(old["translation"]["draft"], "can");
+    assert_eq!(old["translation"]["status"], "suspended");
+    unsafe { lx_host_destroy(host) };
+}
+#[test]
+fn newer_result_survives_stale_cancel_and_local_timeout_has_no_fallback() {
+    let (_dir, dict) = fixture();
+    let host = create_host(&dict);
+    send(host, "translation_enter", 0, 7, json!({}));
+    send(
+        host,
+        "translation_configure",
+        0,
+        7,
+        json!({"enabled":true,"configured":true,"provider_kind":"local","provider_revision":2}),
+    );
+    send(
+        host,
+        "translation_change_source",
+        0,
+        7,
+        json!({"source_mode":"direct_foreign"}),
+    );
+    let edit = send(
+        host,
+        "translation_edit",
+        0,
+        7,
+        json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"can"}),
+    );
+    let issued = send(
+        host,
+        "translation_wake",
+        500,
+        7,
+        json!({"generation":edit["translation_effects"][0]["generation"]}),
+    );
+    let old = issued["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["type"] == "translation_request")
+        .unwrap()["request"]
+        .clone();
+    let edit = send(
+        host,
+        "translation_edit",
+        600,
+        7,
+        json!({"expected_source_revision":2,"start_scalar":3,"end_scalar":3,"replacement":"!"}),
+    );
+    let generation = edit["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["type"] == "wake_at")
+        .unwrap()["generation"]
+        .clone();
+    let issued = send(
+        host,
+        "translation_wake",
+        1100,
+        7,
+        json!({"generation":generation}),
+    );
+    let new = issued["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["type"] == "translation_request")
+        .unwrap()["request"]
+        .clone();
+    send(
+        host,
+        "translation_result",
+        1200,
+        7,
+        json!({"request":new,"text":"可以！"}),
+    );
+    let stale = send(
+        host,
+        "translation_cancel",
+        1201,
+        7,
+        json!({"request_id":old["request_id"],"generation":old["generation"]}),
+    );
+    assert_eq!(stale["translation"]["result"], "可以！");
+    assert_eq!(stale["translation"]["can_commit"], true);
+    let stale = send(
+        host,
+        "translation_result",
+        1202,
+        7,
+        json!({"request":old,"text":"旧"}),
+    );
+    assert_eq!(stale["translation"]["result"], "可以！");
+    let edit = send(
+        host,
+        "translation_edit",
+        1300,
+        7,
+        json!({"expected_source_revision":3,"start_scalar":4,"end_scalar":4,"replacement":"?"}),
+    );
+    let generation = edit["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["type"] == "wake_at")
+        .unwrap()["generation"]
+        .clone();
+    send(
+        host,
+        "translation_wake",
+        1800,
+        7,
+        json!({"generation":generation}),
+    );
+    let timeout = send(
+        host,
+        "translation_wake",
+        121800,
+        7,
+        json!({"generation":generation}),
+    );
+    assert_eq!(timeout["translation"]["status"], "failed");
+    assert!(
+        timeout["translation_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["type"] != "translation_request")
+    );
+    unsafe { lx_host_destroy(host) };
+}

@@ -1,0 +1,26 @@
+{
+  "models": [
+    {
+      "model_id": "hy-mt-1.5-1.8b-q8",
+      "name": "HunyuanMT 1.5 1.8B Q8_0",
+      "description": "Tencent HunyuanMT 1.5 1.8B model, Q8_0 quantization. Supports bidirectional translation between Chinese and 13 languages.",
+      "repository": "tencent/HY-MT1.5-1.8B-GGUF",
+      "revision": "265b2e615a7dc9b06c435dc878829ad99a512ba2",
+      "filename": "HY-MT1.5-1.8B-Q8_0.gguf",
+      "sha256": "6789b06d0902f2f5312c0e1703d56ccbddfcfb6c653d22519b7c720f7db9a98e",
+      "size_bytes": 1908528288,
+      "license_url": "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/blob/main/License.txt",
+      "architecture": "hunyuan-dense",
+      "context_length": 262144,
+      "languages": [
+        "zh", "en", "ja", "ko", "fr", "de", "es", "pt", "ru", "it", "ar", "hi", "th", "vi"
+      ],
+      "download_url": "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/265b2e615a7dc9b06c435dc878829ad99a512ba2/HY-MT1.5-1.8B-Q8_0.gguf"
+    }
+  ],
+  "metadata": {
+    "version": 1,
+    "updated": "2026-11-12T09:41:00Z",
+    "notes": "Official Tencent HunyuanMT GGUF model. Q8_0 quantization selected as baseline for quality. Model verified from official HuggingFace API."
+  }
+}

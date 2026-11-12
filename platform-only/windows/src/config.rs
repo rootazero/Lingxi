@@ -60,10 +60,16 @@ impl ConfigStore {
     }
 
     pub fn user_default() -> Result<Self, ConfigError> {
-        let app_data = env::var_os("APPDATA").ok_or(ConfigError::MissingAppData)?;
+        let app_data = env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .ok_or(ConfigError::MissingAppData)?;
         Ok(Self::at(
             PathBuf::from(app_data).join("Lingxi").join("config.json"),
         ))
+    }
+
+    pub fn learning_dir(&self) -> PathBuf {
+        self.path.with_file_name("learning")
     }
 
     pub fn load(&self) -> Result<DesktopConfig, ConfigError> {

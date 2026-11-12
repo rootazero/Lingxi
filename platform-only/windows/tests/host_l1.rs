@@ -605,11 +605,40 @@ fn failed_host_owns_bootstrap_error_without_engine_or_config_writes() {
     host.persist().unwrap();
 
     let settings = host.settings();
-    let applied = host.apply_settings(settings);
-    assert!(applied.persistence_error.starts_with("已生效但未保存"));
+    let applied = host.apply_settings(settings.clone());
+    assert_eq!(applied.settings, settings);
+    assert!(applied.persistence_error.contains("APPDATA is unavailable"));
+    assert_eq!(applied.snapshot.error, "APPDATA is unavailable");
     let reloaded = host.reload_config();
     assert!(reloaded.persistence_error.starts_with("配置加载失败"));
     assert_eq!(reloaded.snapshot.status, "configError");
+}
+
+#[test]
+fn failed_host_with_config_store_never_applies_or_saves_settings() {
+    let dir = TestDir::new("failed-host-settings");
+    let config_path = dir.config_path();
+    let sentinel = "{\"page_size\":6}\n";
+    fs::write(&config_path, sentinel).unwrap();
+    let original = DesktopConfig::default();
+    let mut host = WindowsHost::failed(
+        original.clone(),
+        Some(ConfigStore::at(config_path.clone())),
+        "resourceError",
+        "owned bootstrap failure".to_owned(),
+    );
+    let mut next = original.clone();
+    next.page_size = 5;
+    next.input_scheme = "xiaohe".to_owned();
+
+    let applied = host.apply_settings(next);
+
+    assert_eq!(applied.settings, original);
+    assert_eq!(host.settings(), original);
+    assert_eq!(fs::read_to_string(config_path).unwrap(), sentinel);
+    assert!(applied.persistence_error.contains("owned bootstrap failure"));
+    assert_eq!(applied.snapshot.status, "resourceError");
+    assert_eq!(applied.snapshot.error, "owned bootstrap failure");
 }
 
 fn _desktop_settings_alias_is_public(settings: DesktopSettings) -> DesktopSettings {

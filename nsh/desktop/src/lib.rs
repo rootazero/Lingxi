@@ -1,6 +1,6 @@
 use lingxi_windows::{
-    ConfigError, ConfigStore, DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig,
-    HostPaths, ResourcePaths, SettingsResult, WindowsHost,
+    ConfigStore, DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths,
+    ResourcePaths, SettingsResult, WindowsHost,
 };
 use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
@@ -39,17 +39,7 @@ impl Native {
                 );
             }
         };
-        let learning_dir = match std::env::var_os("APPDATA") {
-            Some(app_data) => PathBuf::from(app_data).join("Lingxi").join("learning"),
-            None => {
-                return failed_user_host(
-                    config,
-                    Some(config_store),
-                    "configError",
-                    ConfigError::MissingAppData.to_string(),
-                );
-            }
-        };
+        let learning_dir = config_store.learning_dir();
         let executable = match std::env::current_exe() {
             Ok(executable) => executable,
             Err(error) => {

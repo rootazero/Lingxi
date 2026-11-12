@@ -210,6 +210,17 @@ impl WindowsHost {
 
     fn apply_settings_inner(&mut self, next: DesktopSettings, save: bool) -> SettingsResult {
         let previous = self.config.clone();
+        if self.engine.is_none() {
+            let persistence_error = self
+                .error
+                .clone()
+                .unwrap_or_else(|| "engine is unavailable".to_owned());
+            return SettingsResult {
+                settings: previous,
+                snapshot: self.current_snapshot(),
+                persistence_error,
+            };
+        }
         if let Err(error) = FfiHost::validate_settings(&next) {
             self.error = Some(error.message);
             self.error_status = error.status;

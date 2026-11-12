@@ -614,7 +614,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(rig.router.lastError == .staleCandidate)
         #expect(try rig.native?.learningStatistics() == after)
         try rig.native?.persist()
-        let rows = try #require(rig.persistedLearningCounts())
+        let rows = try #require(try rig.persistedLearningCounts())
         #expect(rows.split(separator: "\n").filter { $0.contains("耗耗耗耗") }.count == 1)
         #expect(!rows.contains("浩浩浩浩"))
     }
@@ -655,7 +655,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         let after = try #require(rig.native).learningStatistics()
         #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1 && after.ngrams == before.ngrams + 1)
         try rig.native?.persist()
-        let counts = try #require(rig.persistedLearningCounts())
+        let counts = try #require(try rig.persistedLearningCounts())
         #expect(counts.split(separator: "\n").filter { $0.contains("浩浩浩浩") }.count == 1)
         #expect(rig.controller.effectiveConfiguration.cloudApiKey == nil && rig.controller.effectiveConfiguration.l2Consent == nil)
         #expect(!element.accessibilityActivate())

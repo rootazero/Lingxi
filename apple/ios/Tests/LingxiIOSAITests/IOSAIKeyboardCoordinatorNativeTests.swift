@@ -96,6 +96,21 @@ import Testing
     func typeHao() throws {
         for key: UInt8 in [104, 97, 111] { try input(.char(key, nowMs: facts.now + 1)) }
     }
+    func fullHaoBaseline() throws -> [UInt32] {
+        let host = try RustFFIEngine(configuration: .init(
+            dictionaryPath: try #require(ProcessInfo.processInfo.environment["LINGXI_IOS_TEST_DICTIONARY"])))
+        defer { host.destroy() }
+        var frame = try host.process(.reset(nowMs: 1))
+        for byte in "hao".utf8 { frame = try host.process(.char(byte, nowMs: 2)) }
+        var indices = frame.candidates.map(\.absoluteIndex)
+        while frame.hasMore {
+            let next = try host.process(.movePage(delta: 1, nowMs: 3))
+            try #require(next.windowStart > frame.windowStart)
+            indices.append(contentsOf: next.candidates.map(\.absoluteIndex))
+            frame = next
+        }
+        return indices
+    }
     func input(_ event: IOSInputEvent) throws {
         facts.now += 1
         frame = try engine.process(event)
@@ -284,7 +299,7 @@ import Testing
             #expect(states == [true, false, true] && rig.coordinator.lastError == nil)
             #expect(replacement.stamp.request_id != original.stamp.request_id)
             #expect(replacement.tokenIDs != original.tokenIDs && replacement.candidates.map(\.text) == ["浩"])
-            #expect(replacement.l1Prefix == canonical.candidates.map(\.absoluteIndex))
+            #expect(replacement.l1Prefix == (try rig.fullHaoBaseline()))
             #expect(try rig.engine.host.learningStatistics() == before)
             let token = try #require(replacement.tokenIDs.first)
             let committed = try rig.coordinator.selectL2Candidate(tokenID: token, generation: replacement.frameGeneration, selectionIntent: .explicit)
@@ -324,9 +339,10 @@ import Testing
         let overlay = try #require(rig.coordinator.publication)
         #expect(overlay.candidates.map(\.text) == ["浩"])
         #expect(overlay.frameGeneration == canonical.generation)
-        #expect(overlay.l1Prefix == canonical.candidates.map(\.absoluteIndex))
+        let baseline = try rig.fullHaoBaseline()
+        #expect(overlay.l1Prefix == baseline)
         #expect(overlay.l1Prefix.count >= Int(count) && overlay.displacedL1.isEmpty)
-        #expect(overlay.appendIndex == UInt32(canonical.candidates.count))
+        #expect(overlay.appendIndex == UInt32(baseline.count))
         #expect(overlay.tokenIDs.count == 1 && overlay.tokenIDs[0] != 0)
         #expect(changes == 1)
         let delivery = try #require(rig.engine.deliveries.first)
@@ -351,7 +367,10 @@ import Testing
             .filter { $0 != ".lingxi-learning.lock" }.isEmpty)
         try rig.engine.persist()
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty == false)
-        let persisted = try String(contentsOf: directory.appendingPathComponent("counts.tsv"), encoding: .utf8)
+        let manifest = try String(contentsOf: directory.appendingPathComponent("learning-current"), encoding: .utf8)
+        let generation = try #require(manifest.split(separator: "\n").first { $0.hasPrefix("generation=") }
+            .flatMap { UInt64($0.dropFirst("generation=".count)) })
+        let persisted = try String(contentsOf: directory.appendingPathComponent("learning-generation-\(generation)/counts.tsv"), encoding: .utf8)
         #expect(persisted.split(separator: "\n").filter { $0.contains("浩") }.count == 1)
         #expect(overlay.candidates.first?.text == "浩" && canonical.candidates.first?.text == "好")
     }

@@ -151,6 +151,7 @@ ENGLISH_RESOURCE_FORMAT ?= v2
 
 EMOJI_OVERRIDES := assets/emoji/emoji-overrides.tsv
 EMOJI_OUT       := $(OUT)/emoji-annotations.tsv
+EMOJI_NOTICE    := $(OUT)/NOTICE-emoji.txt
 EMOJI_SEARCH_ALIASES := assets/emoji/search-aliases.tsv
 EMOJI_SYMBOLS  := assets/emoji/symbols.tsv
 EMOJI_SEARCH_OUT := $(OUT)/emoji-search.tsv

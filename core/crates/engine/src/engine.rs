@@ -985,9 +985,13 @@ impl Engine {
     }
 
     fn backspace(&mut self) {
-        if self.auxiliary.is_active() {
+        let was_active = self.auxiliary.is_active();
+        if was_active {
             if self.auxiliary.backspace(self.aux_config.keep_empty) {
                 self.advance_revision();
+                if was_active && !self.auxiliary.is_active() {
+                    self.auxiliary_candidates = None;
+                }
             }
             return;
         }

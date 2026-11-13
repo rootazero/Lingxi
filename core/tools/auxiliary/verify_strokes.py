@@ -9,6 +9,47 @@ from pathlib import Path
 
 
 FILES = ("aux-strokes.tsv", "aux-strokes-manifest.json", "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt")
+SOURCE_URLS = {
+    "https://data.gov.tw/dataset/5961",
+    "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
+}
+REQUIRED_SOURCE_ROLES = {"CNS_strokes_sequence.txt", "mainland.tsv", "mainland-characters.txt"}
+GF_URL = next(url for url in SOURCE_URLS if url.endswith(".pdf"))
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def validate_provenance(manifest):
+    if set(manifest.get("source_urls", ())) != SOURCE_URLS:
+        raise ValueError("auxiliary source URLs are missing or unexpected")
+    if manifest.get("cns_license") != "OFL-1.1":
+        raise ValueError("auxiliary CNS license identity is missing")
+    if manifest.get("mainland_basis") != "GF0023-2020":
+        raise ValueError("auxiliary mainland standard identity is missing")
+    sources = manifest.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("auxiliary source manifest is missing")
+    names = set()
+    for source in sources:
+        if not isinstance(source, dict) or not isinstance(source.get("name"), str):
+            raise ValueError("auxiliary source role is invalid")
+        digest = source.get("sha256")
+        if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+            raise ValueError("auxiliary source hash is invalid")
+        names.add(source["name"])
+    if not REQUIRED_SOURCE_ROLES <= names:
+        raise ValueError("auxiliary source roles are incomplete")
+    extraction = manifest.get("gf_extraction")
+    if not isinstance(extraction, dict) or extraction.get("standard") != "GF0023-2020":
+        raise ValueError("auxiliary GF extraction identity is missing")
+    if extraction.get("source_url") != GF_URL:
+        raise ValueError("auxiliary GF extraction URL is unexpected")
+    if not isinstance(extraction.get("pdf_sha256"), str) or not SHA256.fullmatch(extraction["pdf_sha256"]):
+        raise ValueError("auxiliary GF extraction hash is invalid")
+    counts = manifest.get("counts")
+    if not isinstance(counts, dict) or extraction.get("records") != counts.get("required_mainland"):
+        raise ValueError("auxiliary GF extraction record count is inconsistent")
+    if not isinstance(extraction.get("method"), str) or "text-layer" not in extraction["method"]:
+        raise ValueError("auxiliary GF extraction method is missing")
 
 
 def validate(directory):
@@ -23,6 +64,7 @@ def validate(directory):
         raise ValueError("unsupported auxiliary manifest format/word rule")
     if manifest.get("table_sha256") != hashlib.sha256(table).hexdigest():
         raise ValueError("auxiliary table SHA-256 does not match manifest")
+    validate_provenance(manifest)
     codes = {}
     for number, line in enumerate(table.decode("utf-8").splitlines(), 1):
         if line.startswith("#"):

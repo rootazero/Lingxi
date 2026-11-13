@@ -200,6 +200,40 @@ fn imports_report_invalid_and_duplicate_records_and_reject_all_invalid_input() {
         AuxiliaryIndex::parse("坏行\n醒\tS\n", AuxiliaryWordRule::None),
         Err(AuxiliaryError::NoUsableRecords)
     ));
+    let too_long_text = format!("{}\tns\n", "一".repeat(65));
+    assert!(matches!(
+        AuxiliaryIndex::parse(&too_long_text, AuxiliaryWordRule::None),
+        Err(AuxiliaryError::RecordTooLarge)
+    ));
+    assert!(matches!(
+        AuxiliaryIndex::parse("星\tnsabcdefghijklmnopq\n", AuxiliaryWordRule::None),
+        Err(AuxiliaryError::RecordTooLarge)
+    ));
+}
+
+#[test]
+fn auxiliary_backspace_exit_refreshes_candidates_after_code_edit_and_pop() {
+    let mut engine = engine(InputScheme::QuanPin);
+    let original = type_keys(&mut engine, "xing");
+    let original_texts = texts(&engine, &original);
+    type_keys(&mut engine, ";s");
+    engine.handle(KeyEvent::Backspace);
+    assert!(engine.auxiliary_snapshot().active);
+    let exited = engine.handle(KeyEvent::Backspace);
+    assert!(!engine.auxiliary_snapshot().active);
+    assert_eq!(texts(&engine, &exited), original_texts);
+
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            keep_empty: false,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    type_keys(&mut engine, ";s");
+    let exited_after_final_code = engine.handle(KeyEvent::Backspace);
+    assert!(!engine.auxiliary_snapshot().active);
+    assert_eq!(texts(&engine, &exited_after_final_code), original_texts);
 }
 
 #[test]

@@ -69,6 +69,21 @@ class ReleaseGates(unittest.TestCase):
         (out / 'aux-strokes.tsv').write_bytes(table)
         (out / 'aux-strokes-manifest.json').write_text(json.dumps({
             'format': 1, 'word_rule': 'stroke', 'synthetic_fixture': True,
+            'source_urls': [
+                'https://data.gov.tw/dataset/5961',
+                'https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf',
+            ],
+            'cns_license': 'OFL-1.1', 'mainland_basis': 'GF0023-2020',
+            'sources': [
+                {'name': name, 'sha256': '0' * 64}
+                for name in ['CNS_strokes_sequence.txt', 'mainland.tsv', 'mainland-characters.txt']
+            ],
+            'gf_extraction': {
+                'standard': 'GF0023-2020',
+                'source_url': 'https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf',
+                'pdf_sha256': '0' * 64, 'records': 8105,
+                'method': 'synthetic fixture text-layer extraction',
+            },
             'table_sha256': hashlib.sha256(table).hexdigest(),
             'characters': {char: 'GF0023-2020' for char in characters},
             'regional_differences': {},

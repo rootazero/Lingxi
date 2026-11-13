@@ -355,6 +355,7 @@ impl LxHostInner {
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
         let keys_before = self.engine.keys().to_vec();
         let segments_before = self.engine.segment_count();
+        let auxiliary_before = self.engine.auxiliary_snapshot();
         self.invalidate_candidates();
         self.generation = self.generation.wrapping_add(1);
         if matches!(
@@ -373,7 +374,13 @@ impl LxHostInner {
             self.utilities.finish_input(&mut self.engine, context);
             self.utilities.apply_inline_candidates(&mut engine_frame);
         }
-        self.finish_key_transaction(engine_frame, &keys_before, segments_before, is_escape)
+        self.finish_key_transaction(
+            engine_frame,
+            &keys_before,
+            segments_before,
+            &auxiliary_before,
+            is_escape,
+        )
     }
 
     fn finish_key_transaction(
@@ -381,6 +388,7 @@ impl LxHostInner {
         mut engine_frame: Frame,
         keys_before: &[u8],
         segments_before: usize,
+        auxiliary_before: &engine::AuxiliarySnapshot,
         is_escape: bool,
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
         let candidates = std::mem::take(&mut engine_frame.candidates);
@@ -392,6 +400,7 @@ impl LxHostInner {
         if is_escape
             || keys_before != self.engine.keys()
             || segments_before != self.engine.segment_count()
+            || auxiliary_before != &self.engine.auxiliary_snapshot()
         {
             self.window_start = 0;
             self.highlight = 0;
@@ -2948,11 +2957,18 @@ unsafe fn utilities_process_impl(
     if decoded.command.starts_with("translation_") || inner.utilities.translation_active() {
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
+        let auxiliary_before = inner.engine.auxiliary_snapshot();
         if let Some((utility, commit, effects)) = crate::translation_utilities::run(inner, decoded)?
         {
             inner.invalidate_candidates();
             let frame_ptr = inner
-                .finish_key_transaction(inner.engine.frame(), &keys_before, segments_before, false)?
+                .finish_key_transaction(
+                    inner.engine.frame(),
+                    &keys_before,
+                    segments_before,
+                    &auxiliary_before,
+                    false,
+                )?
                 .0;
             let bytes = crate::utilities_abi::encode_frame(&utility, commit.as_ref())?;
             let mut payload: serde_json::Value =
@@ -3039,6 +3055,7 @@ unsafe fn utilities_process_impl(
         );
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
+        let auxiliary_before = inner.engine.auxiliary_snapshot();
         if is_input {
             inner.last_event_ms = decoded.now_ms;
             inner.engine.advance_expression_time(decoded.now_ms);
@@ -3052,13 +3069,25 @@ unsafe fn utilities_process_impl(
             .process(&mut inner.engine, decoded.event, context);
         let frame = if is_input {
             inner
-                .finish_key_transaction(update.frame, &keys_before, segments_before, false)?
+                .finish_key_transaction(
+                    update.frame,
+                    &keys_before,
+                    segments_before,
+                    &auxiliary_before,
+                    false,
+                )?
                 .0
         } else if candidates_before != inner.engine.candidates(0, usize::MAX) {
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
             inner
-                .finish_key_transaction(inner.engine.frame(), &keys_before, segments_before, false)?
+                .finish_key_transaction(
+                    inner.engine.frame(),
+                    &keys_before,
+                    segments_before,
+                    &auxiliary_before,
+                    false,
+                )?
                 .0
         } else {
             inner.store.current()

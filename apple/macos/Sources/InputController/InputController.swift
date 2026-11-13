@@ -2266,7 +2266,7 @@ public final class InputController: IMKInputController {
         if let characters = event.characters, characters.utf8.count == 1,
            let key = characters.utf8.first,
            (key == 0x3B || key == config.auxiliary.triggerByte),
-           !event.modifierFlags.contains(.shift),
+           (!event.modifierFlags.contains(.shift) || key == config.auxiliary.triggerByte),
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let bridge, bridge.canAcceptInputKey(key) {
             // 与普通可打印字符同一条引擎路径（normalizer 对 `;` 也产出 `.char(0x3B)`），

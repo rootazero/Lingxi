@@ -38,7 +38,8 @@ impl AuxiliaryIndex {
             if read > AUX_TABLE_MAX_RECORDS {
                 return Err(AuxiliaryError::TooManyRecords);
             }
-            let Some((text, code)) = parse_record(line) else {
+            let parsed = parse_record(line);
+            let Some((text, code)) = parsed.map_err(|_| AuxiliaryError::RecordTooLarge)? else {
                 continue;
             };
             let set = entries.entry(text.into()).or_default();
@@ -142,18 +143,20 @@ impl AuxiliaryIndex {
     }
 }
 
-/// 解析一条记录：`文本<TAB>码` 或 `单字=码`；越限 / 码串非法返回 `None`（跳过，不计可用）。
-fn parse_record(line: &str) -> Option<(&str, &str)> {
-    let (text, code) = line.split_once('\t').or_else(|| line.split_once('='))?;
+/// 解析一条记录：`文本<TAB>码` 或 `单字=码`；格式错误返回 `Ok(None)`，越限返回 `Err(())`。
+fn parse_record(line: &str) -> Result<Option<(&str, &str)>, ()> {
+    let Some((text, code)) = line.split_once('\t').or_else(|| line.split_once('=')) else {
+        return Ok(None);
+    };
     let code = code.trim();
-    if text.is_empty() || text.chars().count() > AUX_TEXT_MAX_SCALARS {
-        return None;
+    if text.is_empty() {
+        return Ok(None);
     }
-    if code.is_empty()
-        || code.len() > AUX_CODE_MAX_LEN
-        || !code.bytes().all(|b| b.is_ascii_lowercase())
-    {
-        return None;
+    if text.chars().count() > AUX_TEXT_MAX_SCALARS || code.len() > AUX_CODE_MAX_LEN {
+        return Err(());
     }
-    Some((text, code))
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Ok(None);
+    }
+    Ok(Some((text, code)))
 }

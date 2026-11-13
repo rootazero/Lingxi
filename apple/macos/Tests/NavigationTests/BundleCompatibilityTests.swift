@@ -186,6 +186,24 @@ final class BundleCompatibilityTests: XCTestCase {
         let manifest: [String: Any] = [
             "format": 1,
             "word_rule": "stroke",
+            "source_urls": [
+                "https://data.gov.tw/dataset/5961",
+                "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
+            ],
+            "cns_license": "OFL-1.1",
+            "mainland_basis": "GF0023-2020",
+            "sources": [
+                ["CNS_strokes_sequence.txt", "mainland.tsv", "mainland-characters.txt"].map {
+                    ["name": $0, "sha256": String(repeating: "0", count: 64)]
+                },
+            ],
+            "gf_extraction": [
+                "standard": "GF0023-2020",
+                "source_url": "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
+                "pdf_sha256": String(repeating: "0", count: 64),
+                "records": Self.syntheticAuxiliaryCharacterCount,
+                "method": "synthetic fixture text-layer extraction",
+            ],
             "synthetic_fixture": "仅用于构建/验证门禁测试；8105 个合成汉字码位与合成笔画码，不是产品数据",
             "counts": [
                 "coded": provenance.count,

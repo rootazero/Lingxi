@@ -81,7 +81,9 @@ pub enum AuxiliaryError {
     InputTooLarge,
     /// 非空非注释记录超过 250,000 条。
     TooManyRecords,
-    /// 没有一条可用记录（全无效 / 超限 / 重复）。
+    /// 单条非空记录的文本或码超过安全上限，整份输入拒绝。
+    RecordTooLarge,
+    /// 没有一条可用记录（全无效 / 重复）。
     NoUsableRecords,
     /// 引导符不是单个可打印 ASCII 标点，或为拼音分隔符 `'`。
     InvalidTrigger,

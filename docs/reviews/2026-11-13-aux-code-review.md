@@ -1,5 +1,7 @@
 # 辅助码审查记录（2026-11-13）
 
+> 本文记录最初实施阶段。随后完成的三轮整分支审查、两次修复及当前 macOS 验证限制，见 [整分支审查循环记录](2026-11-13-aux-code-review-loop.md)。当前代码以该后续记录为准。
+
 范围：隔离分支 `aux-code`，基线 `48eee49b`。实施契约见 `docs/superpowers/specs/2026-11-13-aux-code-design.md`；实测及尚未验证项见 `docs/superpowers/plans/2026-11-13-aux-code-verification.md`。
 
 ## 独立专项审查与处理

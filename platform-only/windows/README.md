@@ -105,7 +105,7 @@ Current controller evidence:
 
 ### Performance (2026-11-13)
 
-Hardware reported by Windows: 13th Gen Intel Core i9-13900H, 20 GiB RAM, Windows 11 build 28000. Both runs used the release build and 201 measured samples after 20 warmups.
+The foundation measurements below precede the final latency-plan validation recorded later in this section. Hardware reported by Windows: 13th Gen Intel Core i9-13900H, 20 GiB RAM, Windows 11 build 28000. Both foundation runs used the release build and 201 measured samples after 20 warmups.
 
 | Measurement | P50 | P95 | P99 | Max |
 | --- | ---: | ---: | ---: | ---: |
@@ -114,7 +114,7 @@ Hardware reported by Windows: 13th Gen Intel Core i9-13900H, 20 GiB RAM, Windows
 
 The native probe excludes NSH rendering; reproduce it with `cargo run --release --manifest-path platform-only/windows/Cargo.toml --example l1_perf`. The pixel probe uses 1×1 GDI polling, with UI Automation only outside the timed region, and includes OS key injection. Its stopwatch starts immediately before the synchronous `SendWait('n')` call, so the reported interval includes key injection through the first candidate pixel change. Run the packaged Workbench, then `powershell -NoProfile -ExecutionPolicy Bypass -File platform-only/windows/scripts/measure-ui-latency.ps1 -Samples 201`. Its P95 exceeds the 20 ms target, so first-visible performance **does not currently meet the target**. No average-only substitution or UIA-only proxy is used for this conclusion.
 
-The latency investigation did not find an application-side computation bottleneck. During diagnosis, temporary opt-in app instrumentation (removed before delivery) recorded the key handler at 71–114 µs, the following small commits at 15–29 µs, candidate measurement/layout below 0.8 ms and the host/controller path below 3 ms. The same host boundary can be inspected with `nsh run --release --trace --target windows --verbose`; its trace reports key events and commit timings, but does not timestamp the final physical pixel. For this tested path, the installed NSH 0.5.0 Windows host then wakes the UI thread, paints the flip-model swap chain and presents with a synchronized interval and one frame in flight. The real-pixel measurements fall into display-phase bands near 31–33 ms and 62–65 ms, which is consistent with that presentation boundary, but the evidence does not prove a single framework or driver cause.
+The latency investigation did not find an application-side computation bottleneck. During diagnosis, temporary opt-in app instrumentation (removed before delivery) recorded the key handler at 71–114 µs, the following small commits at 15–29 µs, candidate measurement/layout below 0.8 ms and the host/controller path below 3 ms. The same host boundary can be inspected with `nsh run --release --trace --target windows --verbose`; its trace reports key events and commit timings, but does not timestamp the final physical pixel. For this tested path, the real-pixel measurements fall into display-phase bands near 31–33 ms and 62–65 ms, consistent with a compositor/presentation boundary. The inspected repository exposes no frame scheduler, swap-chain, vsync, present, refresh-rate or compositor control for changing that boundary; the evidence does not prove a single framework or driver cause.
 
 The probe is an indirect display observation: it samples one fixed 1×1 pixel inside the first candidate button and treats an RGB-distance change above 60 as the visibility event. It does not cover other keys, refresh rates, window positions, candidate layouts or rendering paths. The strongest application-level experiment—requesting one `requestAnimationFrame` after each key—made the result worse (P50 31.4792 ms, P95 62.2745 ms, P99 62.6965 ms, max 65.5953 ms), so it was removed. A minimal app change did not reach the 20 ms P95 target; meeting it would require changing or validating the NSH Windows present/frame-latency policy, outside this first-version shell scope.
 
@@ -127,6 +127,20 @@ Three additional 201-sample real-pixel rounds after reverting the experiment rec
 | 3 | 62.5670 ms | 63.9205 ms | 64.5311 ms | 67.7557 ms |
 
 The two stable bands show that the result is sensitive to the starting display phase; the end-to-end target remains unmet in every round. These measurements preserve the required 201 samples and real 1×1 GDI pixel definition.
+
+#### Final latency-plan validation (2026-11-13)
+
+Task 2 measured the direct release host path at P50 **1.3645 ms**, P95 **1.6172 ms**, P99 **1.8975 ms**, max **2.1076 ms**. Its timer includes key cloning and `WindowsHost::process_key` through the owned snapshot return; it excludes OS injection, NSH rendering and screen presentation. Its real-screen P95 values were **32.6871 / 64.0412 / 63.9454 ms**, consistent with Task 1's **32.9620 / 63.6233 / 63.3944 ms**. Together with the temporary instrumentation ranges above, this leaves repository-owned work far below the observed display gap. Task 3 was skipped: no optimization or timing change was justified.
+
+The final code state is unchanged from `514f7cc85dd13c141838f66e42c58e55300b3d2a`. Three new, sequential release measurements used the same Task 1 packaged Workbench and verified dictionary identities, the unchanged script, 20 warmups per invocation, 201 samples per run, and the same fixed 1×1 GDI pixel at `(452,729)`. The stopwatch remained immediately before synchronous `SendWait('n')`, including OS injection:
+
+| Final run | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 31.7492 ms | 62.5448 ms | 63.3902 ms | 63.9386 ms |
+| 2 | 31.3095 ms | 32.9194 ms | 33.8282 ms | 63.4746 ms |
+| 3 | 32.5040 ms | 63.5118 ms | 64.1316 ms | 64.9841 ms |
+
+The **≤20 ms P95 gate remains unmet in all three final runs**. The outcome is an isolated compositor/presentation boundary for this measured path, with no repository frame/present control available. Changing that boundary requires independently measured runtime evidence or a supported control surface; these results do not establish broader Windows performance support. Machine-readable runs and package/resource identity checks are retained outside Git at `C:/Temp/lingxi-nsh-latency-20261113-task4/`; the [validation report](../../docs/superpowers/verification/2026-11-13-nsh-cross-platform-ui.md#final-first-candidate-latency-plan-validation) records the identities and exact package-check commands. Final checks passed: `cargo test --all-targets` (32 tests plus the example target), `nsh check`, and `nsh test` (52/52). No source optimization was retained.
 
 ### Native visual QA (2026-11-13)
 
@@ -149,7 +163,7 @@ Screenshots and the machine-readable result are retained outside the repository 
 
 ## Release limitations and cross-platform gates
 
-The real-screen first-candidate measurement remains above the target: P50 31.5297 ms, P95 33.9529 ms, and P99 62.6547 ms against a 20 ms P95 target. The direct host path is within its separate local budget, but it does not replace the real-screen measurement. Installer creation, installation under a separate Windows user, and code signing remain unverified; NSH produced an `.iss` description, not a signed installer. An independent gstack/design-builder review is also unverified, so this evidence does not claim that review.
+The final real-screen first-candidate P95 values remain above the 20 ms target: **62.5448 / 32.9194 / 63.5118 ms**. The direct host path is within its separate local budget, but it does not replace the real-screen measurement. Installer creation, installation under a separate Windows user, and code signing remain unverified; NSH produced an `.iss` description, not a signed installer. An independent gstack/design-builder review is also unverified, so this evidence does not claim that review.
 
 Linux native implementation and display/input acceptance are blocked by the lack of a runnable Linux environment and display backend. Android IME implementation and acceptance are blocked by the lack of Android SDK/NDK/JDK/Gradle and emulator/device access. These gates must be satisfied before either target is described as implemented or supported.
 

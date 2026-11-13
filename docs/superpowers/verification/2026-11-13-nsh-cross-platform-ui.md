@@ -65,7 +65,7 @@ The root-level `bun run check` was not run because the repository has no root `p
 
 ## Windows latency evidence
 
-The measurements retain the approved real-screen definition and are separate from the direct host timing:
+The foundation measurements below precede the final latency-plan validation recorded later in this section. They retain the approved real-screen definition and are separate from the direct host timing:
 
 | Measurement | P50 | P95 | P99 | Max | Gate |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -88,6 +88,47 @@ The display-phase result remains above the P95 target in every round. The strong
 cargo run --release --manifest-path platform-only/windows/Cargo.toml --example l1_perf
 powershell -NoProfile -ExecutionPolicy Bypass -File platform-only/windows/scripts/measure-ui-latency.ps1 -Samples 201
 ```
+
+### Final first-candidate latency-plan validation
+
+Date: 2026-11-13. This follow-up validates unchanged application code at `514f7cc85dd13c141838f66e42c58e55300b3d2a` on `nsh-latency`; the earlier foundation source/package identities above remain historical evidence. The final package is the unchanged Task 1 release executable, and its packaged dictionaries match the Task 1 metadata and official core inputs:
+
+| Final input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` | 66,013,696 | `6cc9cf6365a45c7d92251192f14248771258c3d4e9233a239a858b06ab1ee828` |
+| Packaged `base.lx` | 53,270,120 | `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` |
+| Packaged `domain.lx` | 38,329,568 | `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0` |
+
+Task 2's direct release host measurement was P50 **1.3645 ms**, P95 **1.6172 ms**, P99 **1.8975 ms**, max **2.1076 ms** (20 warmups, 201 samples). The timed region includes cloning the input key and `WindowsHost::process_key` through owned snapshot return, excluding OS injection, NSH rendering and screen presentation. The previously recorded temporary instrumentation found the host/controller path below 3 ms and candidate measurement/layout below 0.8 ms. Task 2's real-screen P95 values were **32.6871 / 64.0412 / 63.9454 ms**, reproducing Task 1's **32.9620 / 63.6233 / 63.3944 ms**. The direct-host P95 is 4.95% of Task 2's lower pixel P95; these distinct measurements locate repository-owned computation far below the display gap, without measuring the exact time of an NSH present.
+
+The inspected input/controller path synchronously returns and applies the snapshot before updating the Workbench signals. Initial `n` input has no commit and therefore does not schedule commit persistence. Candidate layout is a bounded computed calculation. The inspected repository exposes no frame scheduler, swap-chain, vsync, present, refresh-rate or compositor control. The roughly 31–33 ms and 62–65 ms pixel bands on the reported 32 Hz Remote Display Adapter are consistent with an external compositor/presentation boundary. They do not isolate a particular runtime or driver cause. Task 3 was explicitly skipped; no speculative application optimization was introduced.
+
+Three final measurements ran sequentially against the same verified package/window/display after the final code state. Each unchanged probe invocation performed 20 warmups and 201 samples, observed the fixed 1×1 GDI pixel `(452,729)`, used UI Automation outside the timed region, and started the stopwatch immediately before synchronous `SendWait('n')`, including OS injection through the first RGB-distance change above 60:
+
+| Final run | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 31.7492 ms | 62.5448 ms | 63.3902 ms | 63.9386 ms |
+| 2 | 31.3095 ms | 32.9194 ms | 33.8282 ms | 63.4746 ms |
+| 3 | 32.5040 ms | 63.5118 ms | 64.1316 ms | 64.9841 ms |
+
+**Gate decision: boundary isolated; the ≤20 ms P95 target is unmet in all three final runs.** No new optimization or behavioral change was retained. Further progress requires an independently measured NSH frame/present boundary or a supported runtime control. This evidence covers this package, machine, display and input path only; it does not establish broader Windows performance support.
+
+Machine-readable results, identity checks and check logs remain outside Git at `C:/Temp/lingxi-nsh-latency-20261113-task4/` (`run-1.json`, `run-2.json`, `run-3.json`, `initial-identity.json`, `final-identity.json`). Each run used:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:/Workspace/Lingxi/.worktrees/nsh-latency/platform-only/windows/scripts/measure-ui-latency.ps1 -Samples 201 -Output C:/Temp/lingxi-nsh-latency-20261113-task4/run-1.json
+```
+
+The second and third invocations changed only the output filename to `run-2.json` and `run-3.json`. Required checks were run with these exact commands:
+
+```powershell
+cd platform-only/windows
+cargo test --all-targets
+C:/Users/zou/AppData/Local/nsh/bin/nsh.exe check D:/Workspace/Lingxi/nsh/desktop
+C:/Users/zou/AppData/Local/nsh/bin/nsh.exe test D:/Workspace/Lingxi/nsh/desktop
+```
+
+All passed: 1 library + 9 config + 15 host L1 + 7 resource tests and the example target (0 tests); NSH checked TypeScript/built the Rust crate and passed 52/52 tests. The Rust command ran in the implementation worktree's package directory. The mandated absolute NSH commands target the primary checkout, which is clean at the same application base; no alternate path is substituted for those checks. This follow-up changes only the Windows README and this report. Public contracts, timing scripts and application source remain unchanged; no generated artifact is included. The release and cross-platform gates below remain in force.
 
 ## Windows native behavior and visual artifacts
 

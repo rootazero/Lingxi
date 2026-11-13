@@ -22,7 +22,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "1".to_owned()
+        "2".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.
@@ -75,6 +75,7 @@ pub struct DesktopConfigObject {
     pub jianpin_enabled: bool,
     pub fuzzy_mask: u32,
     pub page_size: u32,
+    pub selection_threshold: u32,
     pub learning_paused: bool,
     pub candidate_orientation: String,
     pub candidate_horizontal_width: u32,
@@ -251,6 +252,7 @@ impl From<DesktopConfigObject> for DesktopConfig {
             jianpin_enabled: config.jianpin_enabled,
             fuzzy: fuzzy_config(config.fuzzy_mask),
             page_size: u8::try_from(config.page_size).unwrap_or(u8::MAX),
+            selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
             candidate_orientation: config.candidate_orientation,
             candidate_horizontal_width: config.candidate_horizontal_width,
@@ -267,6 +269,7 @@ impl From<DesktopConfig> for DesktopConfigObject {
             jianpin_enabled: config.jianpin_enabled,
             fuzzy_mask: fuzzy_mask(&config.fuzzy),
             page_size: u32::from(config.page_size),
+            selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
             candidate_orientation: config.candidate_orientation,
             candidate_horizontal_width: config.candidate_horizontal_width,

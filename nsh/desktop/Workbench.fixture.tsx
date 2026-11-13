@@ -142,6 +142,7 @@ let actualSettings: DesktopSettings = {
   jianpinEnabled: true,
   fuzzyMask: 0,
   pageSize: 8,
+  selectionThreshold: 1,
   learningPaused: true,
   candidateOrientation: host.params.vertical === true ? "vertical" : "horizontal",
   candidateHorizontalWidth: typeof host.params.width === "number" ? host.params.width : 398,

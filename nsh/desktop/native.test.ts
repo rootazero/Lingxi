@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { DesktopHost, developmentDictionaryPaths } from "./native";
+import { DesktopHost, contractVersion, developmentDictionaryPaths } from "./native";
 import type { DesktopSettings } from "./native";
 
 test("DesktopHost types nihao and consumes the selected commit once", () => {
@@ -8,6 +8,7 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
     jianpinEnabled: true,
     fuzzyMask: 0,
     pageSize: 8,
+    selectionThreshold: 1,
     // Native headless tests have no native fs/promises. Paused learning keeps
     // this integration test read-only; real persistence is covered in Rust.
     learningPaused: true,
@@ -60,6 +61,7 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
   expect(settings.persistenceError).toBe("");
   expect(settings.settings.inputScheme).toBe("quanpin");
   expect(settings.settings.pageSize).toBe(8);
+  expect(settings.settings.selectionThreshold).toBe(1);
   const info = host.info();
   expect(info.error).toBe("");
   expect(info.info.scheme).toBe("quanpin");
@@ -80,6 +82,7 @@ function contractHost(settings: Partial<DesktopSettings> = {}, configName = "nat
       jianpinEnabled: true,
       fuzzyMask: 0,
       pageSize: 3,
+      selectionThreshold: 1,
       learningPaused: true,
       candidateOrientation: "horizontal",
       candidateHorizontalWidth: 398,
@@ -102,6 +105,33 @@ function contractType(host: DesktopHost, text: string) {
   for (const character of text) result = host.processKey(contractKey(character, character));
   return result;
 }
+
+test("native contract exposes version 2 and round-trips every selection threshold", () => {
+  expect(contractVersion()).toBe("2");
+  for (const threshold of [1, 2, 3, 4]) {
+    const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
+    const next: DesktopSettings = {
+      inputScheme: "quanpin",
+      jianpinEnabled: true,
+      fuzzyMask: 0,
+      pageSize: 8,
+      learningPaused: true,
+      candidateOrientation: "horizontal",
+      candidateHorizontalWidth: 398,
+      showPinyinInCandidates: false,
+      selectionThreshold: threshold,
+    };
+    const applied = host.applySettings(next);
+    expect(applied.persistenceError).toBe("");
+    expect(applied.settings.selectionThreshold).toBe(threshold);
+    expect(host.settings().settings.selectionThreshold).toBe(threshold);
+    host.dispose();
+
+    const reloaded = contractHost({}, `native-selection-threshold-${threshold}.json`);
+    expect(reloaded.reloadConfig().settings.selectionThreshold).toBe(threshold);
+    reloaded.dispose();
+  }
+});
 
 test("DesktopHost snapshots own nested values across mutations and later calls", () => {
   const host = contractHost();
@@ -162,6 +192,7 @@ test("DesktopHost round-trips every public settings field through apply, setting
     candidateOrientation: "vertical",
     candidateHorizontalWidth: 800,
     showPinyinInCandidates: true,
+    selectionThreshold: 4,
   };
   const applied = host.applySettings(next);
   expect(applied.persistenceError).toBe("");

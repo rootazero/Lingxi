@@ -147,7 +147,24 @@ export function Preferences(props: {
             </Switch>
             <Text style={secondaryStyle}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
           </View>
+          <Text style={secondaryStyle}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <Each of={[1, 2, 3, 4]} key={(threshold) => threshold}>
+              {(threshold) => (
+                <Button
+                  accessibilityLabel={`主动选词调频次数 ${threshold()} 次`}
+                  selected={props.settings.selectionThreshold === threshold()}
+                  selectedStyle={{ backgroundColor: theme.selectionBackground }}
+                  onPress={() => props.onApply({ ...props.settings, selectionThreshold: threshold() })}
+                >
+                  <Text style={textStyle}>{threshold()} 次</Text>
+                </Button>
+              )}
+            </Each>
+          </View>
+          <Text style={secondaryStyle}>修改后从下一次组合开始生效</Text>
           <Text style={secondaryStyle}>候选方向：{props.settings.candidateOrientation}</Text>
+
           <View style={{ flexDirection: "row", gap: 6 }}>
             <Button
               accessibilityLabel="横排 · horizontal"

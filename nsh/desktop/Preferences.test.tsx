@@ -35,6 +35,9 @@ test("preferences renders eight schemes, grouped fuzzy switches, options and rea
   for (const size of [5, 6, 7, 8]) expect(app.shows(`每页候选 ${size} 个`)).toBe(true);
   expect(app.texts()).toContain("启用简拼");
   expect(app.texts()).toContain("暂停学习");
+  expect(app.texts()).toContain("主动选词调频次数：1 次");
+  expect(app.texts()).toContain("修改后从下一次组合开始生效");
+  for (const threshold of [1, 2, 3, 4]) expect(app.shows(`主动选词调频次数 ${threshold} 次`)).toBe(true);
   expect(app.texts()).toContain("候选中显示拼音");
   expect(app.texts()).toContain("词库路径：fixture.lx");
   expect(app.texts()).toContain("方案信息：quanpin (0)");
@@ -46,6 +49,17 @@ test("preferences renders eight schemes, grouped fuzzy switches, options and rea
   expect(text).not.toContain("TSF");
   expect(text).not.toContain("语音");
   expect(text).not.toContain("剪贴板");
+});
+
+test("selection threshold submits once and renders the host-returned value", async () => {
+  const app = await openPreferences({ returnedSettings: { selectionThreshold: 2 } });
+  await app.press("主动选词调频次数 3 次");
+  expect(calls(app, "applySettings").length).toBe(1);
+  expect(calls(app, "applySettings")[0].data).toMatchObject({
+    count: 1, settings: { selectionThreshold: 3 },
+  });
+  expect(app.texts()).toContain("主动选词调频次数：2 次");
+  expect(app.texts()).not.toContain("主动选词调频次数：3 次");
 });
 
 test("scheme and page size submit once and render returned settings instead of requested values", async () => {
@@ -150,7 +164,7 @@ test("engine-unavailable apply keeps prior settings and never claims success", a
 test("explicit reload adopts returned settings and snapshot with one reload call", async () => {
   const app = await openPreferences({
     reloadSettings: {
-      inputScheme: "sogou", pageSize: 7, candidateOrientation: "vertical",
+      inputScheme: "sogou", pageSize: 7, selectionThreshold: 4, candidateOrientation: "vertical",
       candidateHorizontalWidth: 640, showPinyinInCandidates: false,
     },
     reloadSnapshot: { rawInput: "reloaded", preedit: [{ text: "reloaded", kind: 1 }] },
@@ -159,6 +173,7 @@ test("explicit reload adopts returned settings and snapshot with one reload call
   expect(app.texts()).toContain("输入方案：sogou");
   expect(app.texts()).toContain("方案信息：sogou (4)");
   expect(app.texts()).toContain("每页候选：7");
+  expect(app.texts()).toContain("主动选词调频次数：4 次");
   expect(app.texts()).toContain("候选方向：vertical");
   expect(app.texts()).toContain("横向宽度：640");
   expect(calls(app, "reloadConfig").length).toBe(1);
@@ -173,6 +188,7 @@ test("reload errors keep the last returned settings visible", async () => {
   expect(app.texts()).toContain("配置加载失败：bad JSON");
   expect(app.texts()).toContain("输入方案：quanpin");
   expect(app.texts()).toContain("每页候选：8");
+  expect(app.texts()).toContain("主动选词调频次数：1 次");
   expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
 });

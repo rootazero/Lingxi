@@ -34,6 +34,7 @@ class FakeHost implements WorkbenchHost {
     jianpinEnabled: true,
     fuzzyMask: 0,
     pageSize: 8,
+    selectionThreshold: 1,
     learningPaused: true,
     candidateOrientation: "horizontal",
     candidateHorizontalWidth: 398,

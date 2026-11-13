@@ -44,6 +44,7 @@ export type DesktopSettings = {
   jianpinEnabled: boolean;
   fuzzyMask: number;
   pageSize: number;
+  selectionThreshold: number;
   learningPaused: boolean;
   candidateOrientation: string;
   candidateHorizontalWidth: number;

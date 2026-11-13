@@ -188,6 +188,35 @@ fn separate_commits_recall_short_span_without_persisting_join() {
     assert_eq!(e.resolve(&candidate.text), "我爱");
 }
 #[test]
+fn auxiliary_filtering_rebuilds_personal_expression_tokens_for_the_current_revision() {
+    let mut e = setup();
+    e.configure_auxiliary(engine::AuxiliaryConfig {
+        enabled: true,
+        ..engine::AuxiliaryConfig::default()
+    })
+    .unwrap();
+    e.set_auxiliary_index(Some(
+        engine::AuxiliaryIndex::parse("我爱\ths\n", engine::AuxiliaryWordRule::None).unwrap(),
+    ));
+    output(&mut e, "wo", "我", 1, 9, 10);
+    output(&mut e, "ai", "爱", 2, 9, 20);
+    type_keys(&mut e, "woai;hs");
+    assert!(recalled(&e, "我爱"));
+    let at = e
+        .frame()
+        .candidates
+        .iter()
+        .position(|candidate| {
+            matches!(candidate.kind, CandidateKind::PersonalExpression { .. })
+                && e.resolve(&candidate.text) == "我爱"
+        })
+        .unwrap();
+    let selected = e.handle(KeyEvent::Select(at as u32));
+    assert_eq!(selected.commit.as_deref(), Some("我爱"));
+    assert!(selected.confirmed_expression.is_some());
+}
+
+#[test]
 fn selected_short_span_promotes_once() {
     let mut e = setup();
     output(&mut e, "wo", "我", 1, 9, 10);

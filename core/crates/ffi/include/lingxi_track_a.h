@@ -500,6 +500,24 @@
  */
 #define LOCAL_CONTEXT_SCORE_ITEM_BYTES 40
 
+#define LX_AUXILIARY_VERSION 1
+
+#define LX_AUXILIARY_ENABLED 1
+
+#define LX_AUXILIARY_AVAILABLE 2
+
+#define LX_AUXILIARY_ACTIVE 4
+
+#define LX_AUXILIARY_ANNOTATIONS 8
+
+#define LX_AUXILIARY_KEEP_EMPTY 16
+
+#define LX_AUXILIARY_RULE_NONE 0
+
+#define LX_AUXILIARY_RULE_FIRST_LAST 1
+
+#define LX_AUXILIARY_RULE_STROKE 2
+
 #define LX_SELECTION_INTENT_PASSIVE 0
 
 #define LX_SELECTION_INTENT_EXPLICIT 1
@@ -1252,6 +1270,48 @@ typedef struct LxUtilitiesFrameV1 {
 } LxUtilitiesFrameV1;
 
 /**
+ * Versioned runtime options; does not change LxHostConfig.
+ */
+typedef struct LxAuxiliaryConfig {
+    uint32_t size;
+    uint32_t version;
+    uint32_t enabled;
+    uint32_t trigger;
+    uint32_t show_annotations;
+    uint32_t keep_empty;
+    uint32_t reserved0;
+    uint32_t reserved1;
+} LxAuxiliaryConfig;
+
+/**
+ * Import preview counts. Inspecting a table never changes a host.
+ */
+typedef struct LxAuxiliaryImportStats {
+    uint32_t size;
+    uint32_t version;
+    uint32_t read;
+    uint32_t usable;
+    uint32_t skipped;
+    uint32_t reserved;
+} LxAuxiliaryImportStats;
+
+/**
+ * Borrowed metadata for exactly one already-published candidate window.
+ * Copy strings before any subsequent mutable call on this host.
+ */
+typedef struct LxAuxiliaryView {
+    uint32_t size;
+    uint32_t version;
+    uint64_t generation;
+    uint32_t window_start;
+    uint32_t row_count;
+    uint32_t flags;
+    uint32_t trigger;
+    struct LxBytes code;
+    const struct LxBytes *annotations;
+} LxAuxiliaryView;
+
+/**
  * 旧版候选记录（v1，32 字节），仅由旧 frame / slice 结果携带。
  *
  * 末位是填充，必须保持为 0；保留为具名类型，使旧结果能在不赋予旧字节新含义的前提下解码。
@@ -1863,6 +1923,62 @@ LxStatus lx_host_utilities_v1(struct lx_host *host,
                               const uint8_t *command,
                               uint32_t command_len,
                               const struct LxUtilitiesFrameV1 **out_frame);
+
+/**
+ * Apply validated runtime auxiliary settings and publish the resulting frame.
+ *
+ * # Safety
+ * host is a live, exclusively used handle; config points to at least its size/version prefix,
+ * and to the complete structure when size matches LxAuxiliaryConfig.
+ */
+LxStatus lx_host_set_auxiliary_config(struct lx_host *host, const struct LxAuxiliaryConfig *config);
+
+/**
+ * Preview a complete auxiliary table without changing any host state.
+ *
+ * # Safety
+ * path bytes are readable for this call; out_stats points to writable LxAuxiliaryImportStats.
+ */
+LxStatus lx_auxiliary_inspect_table(struct LxBytes path,
+                                    uint32_t rule,
+                                    struct LxAuxiliaryImportStats *out_stats);
+
+/**
+ * Install a previously previewed table; a zero-length path unloads the optional table.
+ * Parsing failure leaves the previously installed table and published frame unchanged.
+ *
+ * # Safety
+ * host is live/exclusive; path is readable; out_stats points to writable stats.
+ */
+LxStatus lx_host_load_auxiliary_table(struct lx_host *host,
+                                      struct LxBytes path,
+                                      uint32_t rule,
+                                      struct LxAuxiliaryImportStats *out_stats);
+
+/**
+ * Read only the metadata frozen with the expected published frame/window.
+ * No candidate enumeration or buffer mutation occurs here.
+ *
+ * # Safety
+ * host is live/exclusive; out_view points to writable LxAuxiliaryView. All returned bytes
+ * are borrowed until the next mutable call on host and must be copied by the caller.
+ */
+LxStatus lx_host_auxiliary_view(struct lx_host *host,
+                                uint64_t expected_generation,
+                                struct LxAuxiliaryView *out_view);
+
+/**
+ * Read annotations for an owned candidate slice from the same frozen projection.
+ *
+ * # Safety
+ * `host` must be live and exclusively accessed; `out_view` must be writable.
+ * Copy all returned bytes before any mutable host call.
+ */
+LxStatus lx_host_auxiliary_slice(struct lx_host *host,
+                                 uint64_t expected_generation,
+                                 uint32_t start,
+                                 uint32_t count,
+                                 struct LxAuxiliaryView *out_view);
 
 /**
  * Process a selection with action intent. Explicit is valid only for Select/Space.

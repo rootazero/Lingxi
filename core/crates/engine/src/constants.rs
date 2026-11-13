@@ -6,6 +6,14 @@ pub const MAX_SELECTION_THRESHOLD: u8 = 4;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PATHS_PER_START: usize = 64;
 pub const MAX_WORD_SYLLABLES: usize = 8;
+/// 辅助码：单码最大长度（小写 `a–z`）。
+pub const AUX_CODE_MAX_LEN: usize = 16;
+/// 辅助码表字节上限。
+pub const AUX_TABLE_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// 辅助码表非空非注释记录上限。
+pub const AUX_TABLE_MAX_RECORDS: u32 = 250_000;
+/// 辅助码表单条文本的 Unicode 标量上限。
+pub const AUX_TEXT_MAX_SCALARS: usize = 64;
 /// 每节点保留的可延伸路径数（末尾半音节路径另计同样数量）。
 pub const BEAM_WIDTH: usize = 8;
 /// 每个相同末词与上下文状态保留的不同输出历史数；仅供束搜索内部使用。

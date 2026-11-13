@@ -555,6 +555,9 @@ impl LxHostInner {
         &mut self,
         envelope: crate::ai_wire::L2DispatchEnvelope,
     ) -> Result<L2RankingInput, LxStatus> {
+        if self.engine.auxiliary_snapshot().active {
+            return Err(LxStatus::StaleResult);
+        }
         let snapshot = self.l2_snapshot()?;
         let local = self.engine.l2_registration_stamp();
         let preview_limit = match envelope.privacy {
@@ -623,18 +626,19 @@ impl LxHostInner {
         now_ms: u64,
     ) -> bool {
         let current = self.ai.last_identity();
-        self.l2_input.as_ref().is_some_and(|p| {
-            p.input.request() == stamp
-                && p.frame_generation == self.generation
-                && now_ms < p.deadline_ms
-                && id.request_id == stamp.request_id
-                && id.session_id == current.session_id
-                && id.activation_token == current.activation_token
-                && id.client_token == current.client_token
-                && id.generation == current.generation
-                && id.input_epoch == current.input_epoch
-                && id.composition_revision == current.composition_revision
-        })
+        !self.engine.auxiliary_snapshot().active
+            && self.l2_input.as_ref().is_some_and(|p| {
+                p.input.request() == stamp
+                    && p.frame_generation == self.generation
+                    && now_ms < p.deadline_ms
+                    && id.request_id == stamp.request_id
+                    && id.session_id == current.session_id
+                    && id.activation_token == current.activation_token
+                    && id.client_token == current.client_token
+                    && id.generation == current.generation
+                    && id.input_epoch == current.input_epoch
+                    && id.composition_revision == current.composition_revision
+            })
     }
 
     pub(crate) fn reject_current_l2_delivery(&mut self, stamp: &ai::l2_contract::L2RequestStamp) {
@@ -650,6 +654,10 @@ impl LxHostInner {
     /// Prepare the full bounded batch before making Engine tokens selectable.
     /// Failure clears L2 state while preserving the original publishable L1 batch.
     pub(crate) fn publish_l2_result(&mut self, result: L2Result) -> Result<(), LxStatus> {
+        if self.engine.auxiliary_snapshot().active {
+            self.invalidate_l2();
+            return Err(LxStatus::StaleResult);
+        }
         // The decision is transported on the result wire. It is accepted only when
         // it is bound to this result's stamp (pending request + registration
         // stamp); an unbound/mismatched claim simply yields no promotion.

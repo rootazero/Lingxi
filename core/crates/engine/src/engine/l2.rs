@@ -13,6 +13,9 @@ impl Engine {
     /// L2 请求提示只从当前 L1 音节边界推导；不完整/原始键不猜读音。
     /// 这是请求提示，不授予任何候选身份；返回词仍须经过 prove_l2_candidate。
     pub fn l2_request_pinyin(&self) -> Option<String> {
+        if self.auxiliary.is_active() {
+            return None;
+        }
         use crate::types::PreeditKind;
         let frame = self.frame();
         let mut syllables = Vec::new();

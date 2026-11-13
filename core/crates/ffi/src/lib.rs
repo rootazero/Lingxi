@@ -49,6 +49,13 @@ pub use ai_abi::{
     lx_host_select_l2_promotion_target_with_intent,
 };
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
+pub use host::auxiliary::{
+    LX_AUXILIARY_ACTIVE, LX_AUXILIARY_ANNOTATIONS, LX_AUXILIARY_AVAILABLE, LX_AUXILIARY_ENABLED,
+    LX_AUXILIARY_KEEP_EMPTY, LX_AUXILIARY_RULE_FIRST_LAST, LX_AUXILIARY_RULE_NONE,
+    LX_AUXILIARY_RULE_STROKE, LX_AUXILIARY_VERSION, LxAuxiliaryConfig, LxAuxiliaryImportStats,
+    LxAuxiliaryView, lx_auxiliary_inspect_table, lx_host_auxiliary_slice, lx_host_auxiliary_view,
+    lx_host_load_auxiliary_table, lx_host_set_auxiliary_config,
+};
 pub use host::selection_intent::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
 pub use host::{
     LxHost, lx_host_create, lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy,

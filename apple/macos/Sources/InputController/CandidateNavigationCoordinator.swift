@@ -595,10 +595,10 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             guard measured.width.isFinite, measured.width > 0 else {
                 throw CandidateNavigationError.unavailableLayout
             }
-            guard measured.absoluteIndex == absolute, measured.text == item.text else {
+            guard measured.absoluteIndex == absolute, measured.text == item.displayText else {
                 throw CandidateNavigationError.invalidSlice
             }
-            return CandidateLayoutItem(absoluteIndex: absolute, text: item.text,
+            return CandidateLayoutItem(absoluteIndex: absolute, text: measured.text,
                                        width: measured.width, keySpan: item.keySpan)
         }
     }

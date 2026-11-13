@@ -40,6 +40,10 @@
 /apple/ios/LingxiKeyboard/Dictionaries/LICENSE-esdb.txt
 /apple/ios/LingxiKeyboard/Dictionaries/LICENSE-cspell-software-terms.txt
 /apple/ios/LingxiKeyboard/Dictionaries/LICENSE-typos.txt
+/apple/ios/LingxiKeyboard/Dictionaries/aux-strokes.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/aux-strokes-manifest.json
+/apple/ios/LingxiKeyboard/Dictionaries/NOTICE-auxiliary.txt
+/apple/ios/LingxiKeyboard/Dictionaries/LICENSE-OFL-1.1.txt
 
 # Shared Apple SwiftPM outputs
 /apple/shared/.build/

@@ -79,12 +79,25 @@ import LingxiIOSShared
 
     func changeScheme(_ scheme: IOSInputScheme) { restart(configuration: configuration.withScheme(scheme)) }
 
+    private var auxiliarySuspended = false
+
     func observe(_ event: IOSInputEvent) {
         switch event {
         case .char, .backspace, .enter, .escape, .reset:
             acceptanceFailure = nil
             baselineFrame = session?.frame
         default: break
+        }
+        if session?.frame?.auxiliary.active == true {
+            auxiliarySuspended = true
+            // Track A has already invalidated the old projection at the auxiliary revision.
+            close(restoringPromotion: false)
+            return
+        }
+        if auxiliarySuspended {
+            auxiliarySuspended = false
+            restart()
+            return
         }
         guard refreshExternalConfiguration(), let frame = session?.frame, let coordinator else { return }
         isUpdating = true
@@ -166,14 +179,14 @@ import LingxiIOSShared
         return true
     }
 
-    func close() {
+    func close(restoringPromotion: Bool = true) {
         guard !isClosing, let owner = coordinator else { return }
         isClosing = true
         defer { isClosing = false }
         cancelTimer?(); cancelTimer = nil
         owner.publicationDidChange = nil; owner.scheduleDidChange = nil
         // Keep the projection callback attached until the owned native L1 frame reaches the session.
-        if owner.promotion != nil {
+        if restoringPromotion && owner.promotion != nil {
             do { try withdrawForContext() }
             catch { /* Recorded above; acceptance stays closed until a fresh native editing frame. */ }
         }

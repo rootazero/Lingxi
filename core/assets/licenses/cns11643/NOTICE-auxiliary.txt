@@ -1,0 +1,46 @@
+Lingxi built-in stroke auxiliary-code data
+=========================================
+
+This resource is generated independently; no implementation, data table, override
+list, fixture or glyph artwork is copied from msime or qingjian.
+
+CNS11643 source and attribution
+------------------------------
+Dataset: CNS11643 Chinese Standard Interchange Code Master Ideographs (全字庫資料集)
+Provider: Ministry of Digital Affairs, Taiwan (數位發展部)
+Dataset page: https://data.gov.tw/dataset/5961
+Original sequence archive: https://data.cns11643.gov.tw/opendata/Properties.zip
+Original mapping archive: https://data.cns11643.gov.tw/opendata/MapingTables.zip
+
+The dataset page permits selection of either Government Data Open License v1.0
+or SIL Open Font License 1.1 as a single license. Lingxi selects OFL-1.1 for its
+CNS-derived resource. The accompanying LICENSE-OFL-1.1.txt contains that license.
+The generated resource is renamed for Lingxi; it is not an official CNS product.
+
+Mainland numeric stroke facts
+-----------------------------
+Standard: GF 0023-2020, 通用规范汉字笔顺规范
+Issuers: Ministry of Education of the People's Republic of China;
+         State Language Commission
+Official PDF:
+https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf
+PDF SHA-256: 0ff0890afc34c5e486edeebafb05350dec69a7bf0d1d75044d7d3f7b722ec3d0
+
+Only the numbered UCS identities and numeric 1-5 stroke sequences are extracted
+from the official standard's text layer. Each of its 8105 records must be unique
+and its sequence length must match its printed stroke count. The PDF, font,
+follow-along glyph artwork and page layout are not redistributed in the bundle.
+These mainland numeric sequences take precedence for the complete GF character
+set; CNS supplements characters outside that set. This is a factual numeric
+transcription, not a claim of an OFL license over the official standard itself.
+
+Transformations and audit artifacts
+-----------------------------------
+1=horizontal(h), 2=vertical(s), 3=left-falling(p), 4=dot/right-falling(n), 5=turn(z).
+Character codes use the first four and final stroke (or all strokes if <=5).
+Word derivation is performed by the shared Rust Stroke rule, not the platforms.
+aux-strokes-manifest.json records source-file hashes, table SHA-256, coverage,
+and per-character GF0023-2020/CNS11643 provenance. Regenerate with make auxiliary-pack
+from core/. Raw official archives/PDF and generated tables remain in ignored data/.
+
+Sources retrieved and independently verified on 2026-11-13.

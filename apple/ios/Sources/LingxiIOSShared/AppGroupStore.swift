@@ -89,6 +89,26 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
 
     public static func shared() -> Self { Self(sharedDirectoryURL: sharedContainerURL()) }
 
+    /// Installs the validated, immutable preview bytes under an app-owned name.
+    public func storeAuxiliaryTable(_ data: Data) throws -> String {
+        guard let directoryURL else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
+        guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+        let directory = directoryURL.appendingPathComponent("auxiliary", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        let name = UUID().uuidString + ".tsv"
+        let url = directory.appendingPathComponent(name)
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return name
+    }
+
+    public func discardAuxiliaryTable(named name: String) throws {
+        guard let directoryURL, !name.isEmpty, URL(fileURLWithPath: name).lastPathComponent == name,
+              name != ".", name != ".." else { throw CocoaError(.fileReadInvalidFileName) }
+        try FileManager.default.removeItem(at: directoryURL.appendingPathComponent("auxiliary").appendingPathComponent(name))
+    }
+
     /// Returns the exact persisted bytes for iOS share/export. It never opens a file URL UI.
     public func exportedConfigurationData() throws(IOSConfigurationStoreError) -> Data {
         guard let directoryURL else { throw .sharedContainerUnavailable }

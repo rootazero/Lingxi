@@ -3,11 +3,11 @@ import LingxiIOSShared
 
 /// Non-OK calls never authorize consuming their out-frame (which may be the previous frame).
 enum FFIStatus {
-    static func requireSuccess(_ status: UInt32, stage: UInt32) throws(IOSHostError) {
+    static func requireSuccess(_ status: UInt32, stage: UInt32, detail: String = "") throws(IOSHostError) {
         guard status == Ok.rawValue else {
             throw .ffi(IOSFrameError(
                 stage: stage, code: status, recoverable: status != Internal.rawValue,
-                userVisible: true, detail: ""
+                userVisible: true, detail: detail
             ))
         }
     }

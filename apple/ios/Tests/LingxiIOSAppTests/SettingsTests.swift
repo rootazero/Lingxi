@@ -356,8 +356,10 @@ struct SettingsTests {
             "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
             "dictionary", "statistics", "advanced", "about"
         ])
-        #expect(SettingsCategoryRegistry.allItemIDs.count == 79)
-        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 79)
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 80)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 80)
+        #expect(SettingsCategory.chineseInput.itemIDs.contains("auxiliarySettings"))
+        #expect(SettingsItemDispositionRegistry.descriptor(for: "auxiliarySettings") != nil)
         #expect(SettingsCategoryRegistry.allItemIDs.allSatisfy {
             SettingsItemDispositionRegistry.disposition(for: $0) != nil
         })

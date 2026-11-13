@@ -1682,23 +1682,25 @@ final class CandidateListView: NSView {
             let fontSize = Double(theme.candidateFont.pointSize)
             return snapshot.candidates.enumerated().map { offset, candidate in
                 let absolute = snapshot.windowStart &+ UInt32(offset)
+                let displayText = candidate.displayText
                 let width = StableNumberMetrics.cellWidth(
-                    text: candidate.text,
+                    text: displayText,
                     fontPostScriptName: fontName,
                     fontSize: fontSize,
                     numberMetrics: metrics
-                ) ?? (metrics.columnWidth + Double(textWidth(candidate.text, font: theme.candidateFont)))
+                ) ?? (metrics.columnWidth + Double(textWidth(displayText, font: theme.candidateFont)))
                 let leading = reservesCorrectionLeading ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
-                return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width + leading)
+                return CandidateLayoutItem(absoluteIndex: absolute, text: displayText, width: width + leading)
             }
         }
         // 旧路径（L1 兜底）：整批同一列宽（resolveNumberColumn 已一次算好）。
         return snapshot.candidates.enumerated().map { offset, candidate in
             let absolute = snapshot.windowStart &+ UInt32(offset)
-            let textWidth = Double(textWidth(candidate.text, font: theme.candidateFont))
+            let displayText = candidate.displayText
+            let textWidth = Double(textWidth(displayText, font: theme.candidateFont))
             let width = CandidateNumberColumn.cellWidth(textWidth: textWidth, numberColumn: column.width)
             let leading = reservesCorrectionLeading ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
-            return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width + leading)
+            return CandidateLayoutItem(absoluteIndex: absolute, text: displayText, width: width + leading)
         }
     }
 
@@ -1775,7 +1777,7 @@ final class CandidateListView: NSView {
             if let star {
                 textRect.size.width = max(star.minX - textRect.minX - CorrectionAccent.textLeading, 0)
             }
-            drawTruncated(text(for: cell.absoluteIndex), in: textRect,
+            drawTruncated(displayText(for: cell.absoluteIndex), in: textRect,
                           color: selected ? theme.selectedTextColor : theme.textColor)
         }
         // L2 补充候选：星标 + 文本；可选时支持独立高亮胶囊（不占 L1 编号 / payload）。
@@ -1962,6 +1964,18 @@ final class CandidateListView: NSView {
         let offset = absolute &- snapshot.windowStart
         guard offset < UInt32(snapshot.candidates.count) else { return "" }
         return snapshot.candidates[Int(offset)].text
+    }
+
+    /// 绘制用文本：仅 L1 候选使用 `CandidateItem.displayText`（文本 + 可选辅助码段），
+    /// 身份 / 命中 / 提交仍走 `text(for:)` 的规范文本。视口项由导航侧按同一展示文本构造。
+    private func displayText(for absolute: UInt32) -> String {
+        if let item = viewport?.items.first(where: { $0.absoluteIndex == absolute }) {
+            return item.text
+        }
+        guard let snapshot, absolute >= snapshot.windowStart else { return "" }
+        let offset = absolute &- snapshot.windowStart
+        guard offset < UInt32(snapshot.candidates.count) else { return "" }
+        return snapshot.candidates[Int(offset)].displayText
     }
 
     private func textWidth(_ text: String, font: NSFont) -> CGFloat {

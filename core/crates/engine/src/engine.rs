@@ -1,6 +1,7 @@
 //! 引擎门面：事件 → 合成状态 → 词图 → 候选/preedit → `Frame`。按键路径永不 panic、永不
 //! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。学习接线（挂 learner、上屏回调、
 //! 落盘委托）在 `engine/learning.rs`。
+mod auxiliary;
 mod l2;
 mod learning;
 mod parse_proof;
@@ -15,6 +16,7 @@ use dict::{LexiconCatalog, LexiconSnapshot, WordId};
 use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
 
+use crate::auxiliary::{AuxiliaryConfig, AuxiliaryIndex, AuxiliaryState};
 use crate::base::Base;
 use crate::candidates::assemble::{CandidatePolicy, assemble_with_resources_evidence};
 use crate::candidates::completion::completions;
@@ -44,6 +46,13 @@ pub struct Engine {
     utility_raw: Option<String>,
     selected_utility: Option<u64>,
     config: EngineConfig,
+    /// 辅助码开关与引导符（默认关闭；未配置时不接管任何按键）。
+    aux_config: AuxiliaryConfig,
+    /// 不可变辅助码表（`None` = 未挂载）。
+    auxiliary_index: Option<AuxiliaryIndex>,
+    /// 独立辅助段状态（活跃 + 已输码）。
+    auxiliary: AuxiliaryState,
+    auxiliary_candidates: Option<auxiliary::FrozenCandidates>,
     composition: Composition,
     lattice: Lattice,
     /// 上一次上屏的末词：下一次合成的首词上下文与个人 n-gram 前文；`reset()` 清空。
@@ -126,6 +135,10 @@ impl Engine {
             utility_raw: None,
             selected_utility: None,
             config,
+            aux_config: AuxiliaryConfig::default(),
+            auxiliary_index: None,
+            auxiliary: AuxiliaryState::default(),
+            auxiliary_candidates: None,
             composition: Composition::default(),
             lattice: Lattice::new(Context::Start),
             last_commit: None,
@@ -154,6 +167,7 @@ impl Engine {
     /// the replaced frame; the host must set a fresh target before requesting L2 preview again.
     pub fn reload_base(&mut self, base: Base) -> Frame {
         self.clear_expression_memory();
+        self.clear_auxiliary();
         self.base = base;
         self.composition.clear();
         self.lattice = Lattice::new(Context::Start);
@@ -196,6 +210,7 @@ impl Engine {
         let snapshot = catalog.snapshot();
         self.reload_snapshot(root, snapshot.as_ref())
     }
+
     pub fn config(&self) -> &EngineConfig {
         &self.config
     }
@@ -211,6 +226,7 @@ impl Engine {
         }
         self.clear_expression_memory();
         self.config.scheme = scheme;
+        self.clear_auxiliary();
         if !self.composition.is_empty() {
             self.advance_revision();
         }
@@ -230,6 +246,7 @@ impl Engine {
         }
         self.clear_expression_memory();
         self.config.jianpin_enabled = enabled;
+        self.clear_auxiliary();
         if !self.composition.is_empty() {
             self.advance_revision();
         }
@@ -248,6 +265,7 @@ impl Engine {
         }
         self.clear_expression_memory();
         self.config.fuzzy = fuzzy;
+        self.clear_auxiliary();
         if !self.composition.is_empty() {
             self.advance_revision();
         }
@@ -265,6 +283,7 @@ impl Engine {
         }
         self.clear_expression_memory();
         self.config.max_candidates = max;
+        self.clear_auxiliary();
         if !self.composition.is_empty() {
             self.advance_revision();
         }
@@ -552,11 +571,13 @@ impl Engine {
                 None
             }
             KeyEvent::Escape => {
-                if !self.composition.is_empty() {
+                if self.auxiliary.is_active() {
+                    self.clear_auxiliary();
+                } else if !self.composition.is_empty() {
                     self.advance_revision();
+                    self.composition.clear();
+                    self.settle();
                 }
-                self.composition.clear();
-                self.settle();
                 None
             }
             KeyEvent::Space => self.select(0, intent),
@@ -584,6 +605,7 @@ impl Engine {
         self.utility_raw = None;
         self.selected_utility = None;
         self.clear_expression_memory();
+        self.clear_auxiliary();
         self.advance_revision();
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();
@@ -746,6 +768,20 @@ impl Engine {
         Vec<Sentence>,
         Vec<crate::candidates::evidence::CandidateEvidence>,
     ) {
+        let frozen = self
+            .auxiliary_candidates
+            .clone()
+            .unwrap_or_else(|| self.base_candidate_evidence());
+        let candidates =
+            self.personal_candidates(frozen.candidates, &frozen.pool, &frozen.sentences);
+        let candidates = self.apply_selection_evidence(candidates);
+        (
+            frozen.sentences,
+            sort_and_place_resources(candidates, ResourcePolicy::Normal),
+        )
+    }
+
+    fn base_candidate_evidence(&self) -> auxiliary::FrozenCandidates {
         let scorer = self.scorer();
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
@@ -770,16 +806,15 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::Normal,
         );
-        let candidates = self.personal_candidates(candidates, &pool, &sentences);
-        let candidates = self.apply_selection_evidence(candidates);
-        (
+        auxiliary::FrozenCandidates {
             sentences,
-            sort_and_place_resources(candidates, ResourcePolicy::Normal),
-        )
+            pool,
+            candidates,
+        }
     }
 
     fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
-        let (sentences, evidence) = self.candidate_evidence();
+        let (mut sentences, evidence) = self.candidate_evidence();
         let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
         if self.utility_raw.is_some() {
             return (Vec::new(), self.utility_candidates.clone());
@@ -800,7 +835,18 @@ impl Engine {
             )
         }) && let Some(fallback) = self.shuangpin_fallback_candidates(&scorer, &lexicon, keys)
         {
-            return (Vec::new(), fallback);
+            sentences.clear();
+            candidates = fallback;
+        }
+        // 辅助段投影：完整 L1 合并（含双拼回退）之后、宿主分页截断之前统一过滤。
+        let code = self.auxiliary.code();
+        if !code.is_empty()
+            && let Some(index) = self.auxiliary_index.as_ref()
+        {
+            candidates.retain(|candidate| {
+                crate::auxiliary::filter::is_aux_eligible(candidate.kind)
+                    && index.any_code_starts_with(self.resolve(&candidate.text), code)
+            });
         }
         (sentences, candidates)
     }
@@ -852,6 +898,7 @@ impl Engine {
     }
 
     fn relattice(&mut self) {
+        self.auxiliary_candidates = None;
         let ctx = self.context();
         let scorer = engine_scorer(&self.base, &self.learner, &self.config);
         self.lattice
@@ -860,6 +907,25 @@ impl Engine {
 
     fn push_key(&mut self, key: u8) {
         if !self.can_accept_input_key(key) {
+            return;
+        }
+        if self.auxiliary.is_active() {
+            // 重复引导符消费保持状态；达到码长上限仍消费输入但不增长。
+            if key == self.aux_config.trigger {
+                return;
+            }
+            if self.auxiliary.push(key) {
+                self.advance_revision();
+            }
+            return;
+        }
+        if key == self.aux_config.trigger
+            && !(key == b';' && self.semicolon_completes_pair())
+            && self.auxiliary_can_enter()
+        {
+            self.auxiliary_candidates = Some(self.base_candidate_evidence());
+            self.auxiliary.enter();
+            self.advance_revision();
             return;
         }
         if self
@@ -885,10 +951,16 @@ impl Engine {
     /// 键确实解得出音节时才可接受：起始位置、已成完整键对（`m;`）之后再按、`quanpin` 与不用
     /// `;` 的方案（小鹤 / 自然码 / 智能 ABC / 拼音加加）一律 false。
     pub fn can_accept_input_key(&self, key: u8) -> bool {
+        if self.auxiliary.is_active() {
+            return key.is_ascii_lowercase() || key == self.aux_config.trigger;
+        }
         if is_composition_key(key) {
             return true;
         }
-        key == b';' && self.semicolon_completes_pair()
+        if key == b';' && self.semicolon_completes_pair() {
+            return true;
+        }
+        key == self.aux_config.trigger && self.auxiliary_can_enter()
     }
 
     /// `;` 作第二键的位置与解码判据。方案表按协议名取（与 `config.scheme` 同源），因此本函数
@@ -913,6 +985,16 @@ impl Engine {
     }
 
     fn backspace(&mut self) {
+        let was_active = self.auxiliary.is_active();
+        if was_active {
+            if self.auxiliary.backspace(self.aux_config.keep_empty) {
+                self.advance_revision();
+                if was_active && !self.auxiliary.is_active() {
+                    self.auxiliary_candidates = None;
+                }
+            }
+            return;
+        }
         if self.composition.pop_key() {
             self.advance_revision();
             self.lattice.pop_key();
@@ -931,7 +1013,12 @@ impl Engine {
         let (sentences, candidates) = self.candidate_list();
         let at = checked_index(index, candidates.len())?;
         let candidate = candidates.into_iter().nth(at)?;
-        self.select_candidate(candidate, &sentences, intent)
+        let was_aux = self.auxiliary.is_active();
+        let commit = self.select_candidate(candidate, &sentences, intent);
+        if was_aux {
+            self.clear_auxiliary();
+        }
+        commit
     }
 
     /// 取中选候选后的提交分支（全覆盖上屏 / 部分候选成段重放）；不另建排序路径。
@@ -985,6 +1072,9 @@ impl Engine {
 
     /// 已上屏段文本 + 剩余原始字母；合成为空回显。不调 `on_commit`（spec §7.4）。
     fn enter(&mut self) -> Option<String> {
+        if self.auxiliary.is_active() {
+            self.clear_auxiliary();
+        }
         if self.composition.is_empty() {
             return None;
         }

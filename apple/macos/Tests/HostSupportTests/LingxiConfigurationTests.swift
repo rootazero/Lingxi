@@ -67,6 +67,35 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertFalse(config.l3AutoCorrectionEffective)
     }
 
+    func testAuxiliaryDefaultsAndRoundTripUseManagedFields() throws {
+        try writeRawJSON("{}")
+        let defaults = try store.load()
+        XCTAssertFalse(defaults.auxiliary.enabled)
+        XCTAssertEqual(defaults.auxiliary.trigger, ";")
+        XCTAssertFalse(defaults.auxiliary.showAnnotations)
+        XCTAssertTrue(defaults.auxiliary.keepEmpty)
+        XCTAssertEqual(defaults.auxiliary.rule, .none)
+
+        var config = defaults
+        config.auxiliary = AuxiliaryCodeSettings(enabled: true, trigger: ",",
+                                                 showAnnotations: true, keepEmpty: false,
+                                                 rule: .stroke, tablePath: "/tmp/aux.tsv")
+        try store.save(config)
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.auxiliary, config.auxiliary)
+        let raw = try readRawObject()
+        let auxiliary = try XCTUnwrap(raw["auxiliary"] as? [String: Any])
+        XCTAssertEqual(auxiliary["trigger"] as? String, ",")
+        XCTAssertEqual(auxiliary["rule"] as? String, "stroke")
+    }
+
+    func testAuxiliaryInvalidTriggerFallsBackToSemicolon() {
+        XCTAssertEqual(AuxiliaryCodeSettings.normalizedTrigger("é"), ";")
+        XCTAssertEqual(AuxiliaryCodeSettings.normalizedTrigger(""), ";")
+        XCTAssertEqual(AuxiliaryCodeSettings.normalizedTrigger(";"), ";")
+        XCTAssertEqual(AuxiliaryCodeSettings(enabled: true, trigger: "é").triggerByte, 0x3B)
+    }
+
     func testCandidateSettingsRoundTripAllCombinationsAndUseExactKeys() throws {
         for englishEnabled in [false, true] {
             for emojiEnabled in [false, true] {

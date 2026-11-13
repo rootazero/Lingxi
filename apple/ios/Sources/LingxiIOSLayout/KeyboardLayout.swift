@@ -51,8 +51,8 @@ public struct KeyboardLayout: Equatable, Sendable {
             items: candidateItems, itemTextWidths: candidateItemWidths)
         } else { revealed = strip }
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
-            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel) } },
-            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel) },
+            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) } },
+            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) },
             candidateStrip: revealed)
     }
 

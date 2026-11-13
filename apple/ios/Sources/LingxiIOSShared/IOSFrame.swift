@@ -49,12 +49,14 @@ public struct IOSCandidate: Equatable, Sendable {
     public let source: Source
     public let flags: UInt32
     public let identity: IOSCandidateIdentity
+    public let auxiliaryCode: String?
+    public var displayText: String { auxiliaryCode.map { text + " [" + $0 + "]" } ?? text }
     public var absoluteIndex: UInt32 { identity.absoluteIndex }
     public var isEmoji: Bool { kind == .emoji }
 
     public init(
         text: String, keySpan: UInt32, kind: Kind, source: Source, flags: UInt32,
-        identity: IOSCandidateIdentity
+        identity: IOSCandidateIdentity, auxiliaryCode: String? = nil
     ) {
         self.text = text
         self.keySpan = keySpan
@@ -62,6 +64,7 @@ public struct IOSCandidate: Equatable, Sendable {
         self.source = source
         self.flags = flags
         self.identity = identity
+        self.auxiliaryCode = auxiliaryCode
     }
 }
 
@@ -79,14 +82,17 @@ public struct IOSFrame: Equatable, Sendable {
     public let truncated: Bool
     public let persistHint: UInt32
     public let error: IOSFrameError?
+    public let auxiliary: IOSAuxiliaryState
 
     public var markedText: String {
         displayPinyin ?? preedit.filter { $0.kind != .committed }.map(\.text).joined()
     }
 
     public var panelEchoText: String {
-        guard let displayPinyin else { return preedit.map(\.text).joined() }
-        return preedit.filter { $0.kind == .committed }.map(\.text).joined() + displayPinyin
+        let base = displayPinyin.map { value in
+            preedit.filter { $0.kind == .committed }.map(\.text).joined() + value
+        } ?? preedit.map(\.text).joined()
+        return base + auxiliary.displaySegment
     }
 
     public var highlightedRow: Int? {
@@ -100,7 +106,7 @@ public struct IOSFrame: Equatable, Sendable {
         preedit: [IOSPreeditSegment], candidates: [IOSCandidate],
         windowStart: UInt32 = 0, highlight: UInt32 = 0, displayPinyin: String? = nil,
         commit: String?, hasMore: Bool, truncated: Bool, persistHint: UInt32,
-        error: IOSFrameError?
+        error: IOSFrameError?, auxiliary: IOSAuxiliaryState = IOSAuxiliaryState()
     ) {
         self.generation = generation
         self.sessionID = sessionID
@@ -114,6 +120,7 @@ public struct IOSFrame: Equatable, Sendable {
         self.truncated = truncated
         self.persistHint = persistHint
         self.error = error
+        self.auxiliary = auxiliary
     }
 
     /// Called only after the frame bytes and the display getter bytes have been copied.
@@ -121,7 +128,22 @@ public struct IOSFrame: Equatable, Sendable {
         IOSFrame(
             generation: generation, sessionID: sessionID, preedit: preedit, candidates: candidates,
             windowStart: windowStart, highlight: highlight, displayPinyin: value,
-            commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error
+            commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
+            auxiliary: auxiliary
+        )
+    }
+
+    public func withAuxiliary(_ state: IOSAuxiliaryState, annotations: [String]) -> IOSFrame {
+        IOSFrame(
+            generation: generation, sessionID: sessionID, preedit: preedit,
+            candidates: zip(candidates, annotations).map { candidate, code in
+                IOSCandidate(text: candidate.text, keySpan: candidate.keySpan, kind: candidate.kind,
+                    source: candidate.source, flags: candidate.flags, identity: candidate.identity,
+                    auxiliaryCode: code.isEmpty ? nil : code)
+            },
+            windowStart: windowStart, highlight: highlight, displayPinyin: displayPinyin,
+            commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
+            auxiliary: state
         )
     }
 }

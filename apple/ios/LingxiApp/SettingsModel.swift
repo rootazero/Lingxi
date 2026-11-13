@@ -64,6 +64,24 @@ final class SettingsModel {
         reload()
     }
 
+    func installAuxiliaryTable(_ data: Data, rule: IOSAuxiliaryWordRule) -> Bool {
+        do {
+            let name = try store.storeAuxiliaryTable(data)
+            let saved = save({ current in
+                var settings = current.auxiliaryCode
+                settings.customFileName = name
+                settings.wordRule = rule
+                return current.withAuxiliaryCode(settings)
+            }, successMessage: "已导入并选中辅助码表。")
+            if !saved { try? store.discardAuxiliaryTable(named: name) }
+            return saved
+        } catch {
+            advancedDiagnostic = "辅助码表安装失败：\(error.localizedDescription)"
+            diagnostic = advancedDiagnostic
+            return false
+        }
+    }
+
     func reload(successMessage: String? = nil) {
         do {
             configuration = try store.load()

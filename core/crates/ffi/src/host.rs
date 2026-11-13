@@ -182,6 +182,7 @@ pub(crate) struct LxHostInner {
     pub(crate) exposure_generation: u64,
     pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
+    auxiliary: auxiliary::AuxiliaryStore,
     session_id: u64,
     pub(crate) generation: u64,
     window_start: u32,
@@ -246,6 +247,7 @@ pub(crate) struct LxHostInner {
     candidate_materialization_count: usize,
 }
 
+pub mod auxiliary;
 mod l2;
 mod local_context_score;
 pub(crate) mod selection_intent;
@@ -353,6 +355,7 @@ impl LxHostInner {
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
         let keys_before = self.engine.keys().to_vec();
         let segments_before = self.engine.segment_count();
+        let auxiliary_before = self.engine.auxiliary_snapshot();
         self.invalidate_candidates();
         self.generation = self.generation.wrapping_add(1);
         if matches!(
@@ -367,9 +370,17 @@ impl LxHostInner {
             target_token: self.utilities.target_token(),
             secure: false,
         };
-        self.utilities.finish_input(&mut self.engine, context);
-        self.utilities.apply_inline_candidates(&mut engine_frame);
-        self.finish_key_transaction(engine_frame, &keys_before, segments_before, is_escape)
+        if self.engine.auxiliary_snapshot().code.is_empty() {
+            self.utilities.finish_input(&mut self.engine, context);
+            self.utilities.apply_inline_candidates(&mut engine_frame);
+        }
+        self.finish_key_transaction(
+            engine_frame,
+            &keys_before,
+            segments_before,
+            &auxiliary_before,
+            is_escape,
+        )
     }
 
     fn finish_key_transaction(
@@ -377,6 +388,7 @@ impl LxHostInner {
         mut engine_frame: Frame,
         keys_before: &[u8],
         segments_before: usize,
+        auxiliary_before: &engine::AuxiliarySnapshot,
         is_escape: bool,
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
         let candidates = std::mem::take(&mut engine_frame.candidates);
@@ -388,6 +400,7 @@ impl LxHostInner {
         if is_escape
             || keys_before != self.engine.keys()
             || segments_before != self.engine.segment_count()
+            || auxiliary_before != &self.engine.auxiliary_snapshot()
         {
             self.window_start = 0;
             self.highlight = 0;
@@ -586,7 +599,15 @@ impl LxHostInner {
         {
             self.statistics.record_usage(self.statistics_day, usage);
         }
-        frame.candidates = self.display_window(start, end)?;
+        frame.candidates = self.display_window(0, total)?;
+        self.auxiliary.freeze(
+            &self.engine,
+            &frame,
+            self.generation,
+            self.window_start,
+            (end - start) as u32,
+        );
+        frame.candidates = frame.candidates.drain(start..end).collect();
         frame.has_more = end < total;
         let engine = &self.engine;
         let store = &mut self.store;
@@ -1144,6 +1165,7 @@ unsafe fn create_impl_with_domain(
         l2_overlay: None,
         promotion_token: None,
         display_pinyin_scratch: Vec::new(),
+        auxiliary: auxiliary::AuxiliaryStore::default(),
         display_pinyin_generation: None,
         promoted_l2: None,
         l2_claim: None,
@@ -1407,7 +1429,14 @@ fn process_decoded(
             inner.view_limit = 0;
             let generation = inner.generation;
             let session_id = inner.session_id;
-            Ok(inner.store.clear_with(session_id, generation, 0, 0))
+            let frame = inner.store.clear_with(session_id, generation, 0, 0);
+            // 复位帧同样是「当前代」的发布结果：侧视图必须冻结本次复位的空辅助段状态
+            // （空码、零行、当前 generation、当前 flags），否则同代 `auxiliary_view`
+            // 会以旧侧视图的 generation 判定为 stale。
+            inner
+                .auxiliary
+                .freeze(&inner.engine, &Frame::default(), generation, 0, 0);
+            Ok(frame)
         }
         DecodedEvent::MoveSelection { delta, .. } => {
             // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。
@@ -2928,11 +2957,18 @@ unsafe fn utilities_process_impl(
     if decoded.command.starts_with("translation_") || inner.utilities.translation_active() {
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
+        let auxiliary_before = inner.engine.auxiliary_snapshot();
         if let Some((utility, commit, effects)) = crate::translation_utilities::run(inner, decoded)?
         {
             inner.invalidate_candidates();
             let frame_ptr = inner
-                .finish_key_transaction(inner.engine.frame(), &keys_before, segments_before, false)?
+                .finish_key_transaction(
+                    inner.engine.frame(),
+                    &keys_before,
+                    segments_before,
+                    &auxiliary_before,
+                    false,
+                )?
                 .0;
             let bytes = crate::utilities_abi::encode_frame(&utility, commit.as_ref())?;
             let mut payload: serde_json::Value =
@@ -3019,6 +3055,7 @@ unsafe fn utilities_process_impl(
         );
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
+        let auxiliary_before = inner.engine.auxiliary_snapshot();
         if is_input {
             inner.last_event_ms = decoded.now_ms;
             inner.engine.advance_expression_time(decoded.now_ms);
@@ -3032,13 +3069,25 @@ unsafe fn utilities_process_impl(
             .process(&mut inner.engine, decoded.event, context);
         let frame = if is_input {
             inner
-                .finish_key_transaction(update.frame, &keys_before, segments_before, false)?
+                .finish_key_transaction(
+                    update.frame,
+                    &keys_before,
+                    segments_before,
+                    &auxiliary_before,
+                    false,
+                )?
                 .0
         } else if candidates_before != inner.engine.candidates(0, usize::MAX) {
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
             inner
-                .finish_key_transaction(inner.engine.frame(), &keys_before, segments_before, false)?
+                .finish_key_transaction(
+                    inner.engine.frame(),
+                    &keys_before,
+                    segments_before,
+                    &auxiliary_before,
+                    false,
+                )?
                 .0
         } else {
             inner.store.current()
@@ -3091,6 +3140,7 @@ pub unsafe extern "C" fn lx_host_utilities_v1(
 
 #[cfg(test)]
 mod tests {
+    mod auxiliary;
     mod candidate_materialization;
     mod navigation_regressions;
     mod statistics_tests;

@@ -129,7 +129,12 @@ enum KeyboardGeometry {
                 } else { result = key.action }
                 return Key(action: result, weight: key.weight)
             }
-            return Row(keys: keys, y: row.y, height: row.height, left: row.left, right: row.right,
+            let presented = keys.flatMap { value -> [Key] in
+                guard rowIndex == base.count - 1, value.action == .space,
+                      state.language == .chinese, frame.auxiliary.enabled, frame.auxiliary.available else { return [value] }
+                return [key(.input(frame.auxiliary.trigger), 60), key(.space, value.weight - 60)]
+            }
+            return Row(keys: presented, y: row.y, height: row.height, left: row.left, right: row.right,
                        gap: row.gaps.count > 1 ? row.gaps[1] : 6, outerGap: row.gaps.first)
         }
     }
@@ -174,10 +179,12 @@ enum KeyboardGeometry {
 
     static func decorate(_ key: KeyboardKeyLayout, state: KeyboardInputState,
                          frame: IOSFrame, textEnabled: Bool, mode: KeyboardLayoutMode,
-                         candidateCount: Int? = nil, spaceLabel: String = "拼") -> KeyboardKeyLayout {
+                         candidateCount: Int? = nil, spaceLabel: String = "拼", auxiliaryAdmissible: Bool = false) -> KeyboardKeyLayout {
         let label: String
         let available: Bool
         switch key.action {
+        case .input(let text) where frame.auxiliary.enabled && frame.auxiliary.available && text == frame.auxiliary.trigger:
+            label = "辅"; available = auxiliaryAdmissible
         case .switchToLatin: label = state.language == .chinese ? "abc" : "拼音"; available = true
         case .space: label = spaceLabel; available = true
         case .alphabet: label = state.language == .chinese ? "拼音" : "ABC"; available = true

@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import RustHostBridge
 import RustHostBridgeFFI
@@ -98,6 +99,59 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         let haha = try type("haha", into: backend)
         XCTAssertFalse(haha.candidates.contains { $0.kind == .emoji || $0.isEnglish })
         XCTAssertEqual(haha.candidates.first?.text, "哈哈")
+    }
+
+    func testAuxiliarySidecarFiltersWithoutChangingCandidateOrCommitText() throws {
+        let table = url("auxiliary.tsv")
+        try "哈哈\tns\n哈\ths\n阿\tnz\n啊\tnh\n爬\thp\n".write(to: table, atomically: true, encoding: .utf8)
+        let backend = try makeBackend()
+        defer { backend.destroy() }
+        let counts = try backend.inspectAuxiliaryTable(path: table.path, rule: .none)
+        XCTAssertEqual(counts.usable, 5)
+        _ = try backend.loadAuxiliaryTable(path: table.path, rule: .none)
+        _ = try backend.setAuxiliaryConfig(AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true))
+        _ = try type("haha", into: backend)
+        XCTAssertTrue(try backend.canAcceptInputKey(59))
+        let filtered = try type(";n", into: backend)
+        let candidate = try XCTUnwrap(filtered.candidates.first)
+        XCTAssertEqual(candidate.text, "哈哈")
+        XCTAssertEqual(candidate.displayText, "哈哈 [ns]")
+        XCTAssertEqual(candidate.keySpan, 4)
+        XCTAssertEqual(filtered.auxiliarySegment, ";n")
+        XCTAssertFalse(filtered.markedText.contains(";"))
+        XCTAssertTrue(filtered.panelEchoText.hasSuffix(";n"))
+        let generation = filtered.generation
+        let slice = try backend.querySlice(expectedGeneration: generation, start: 0, limit: 32)
+        XCTAssertEqual(slice.items.first?.displayText, "哈哈 [ns]")
+        _ = try backend.setAuxiliaryConfig(AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true))
+        XCTAssertNotNil(try backend.auxiliaryView(expectedGeneration: generation))
+        let committed = try XCTUnwrap(backend.process(.space(nowMs: 2)))
+        XCTAssertEqual(committed.commit, "哈哈")
+        XCTAssertNil(try backend.auxiliaryView(expectedGeneration: generation))
+    }
+
+    func testFailedSelectedTableUnloadsRuntimeWhileRawLoadRemainsAtomic() throws {
+        let table = url("auxiliary.tsv")
+        try "哈哈\tns\n哈\ths\n".write(to: table, atomically: true, encoding: .utf8)
+        let backend = try makeBackend()
+        defer { backend.destroy() }
+        let bridge = RustHostBridge(config: config(), queue: DispatchQueue(label: "auxiliary-runtime-state"), backend: backend)
+        let options = AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true)
+        try bridge.applyAuxiliaryRuntime(config: options, tablePath: table.path, rule: .none, builtinPath: nil)
+        let baseline = try type("haha", into: backend)
+        XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
+        let missing = url("missing-auxiliary.tsv").path
+        XCTAssertThrowsError(try backend.loadAuxiliaryTable(path: missing, rule: .none))
+        XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
+        XCTAssertTrue(try backend.canAcceptInputKey(59))
+
+        XCTAssertThrowsError(try bridge.applyAuxiliaryRuntime(config: options, tablePath: missing, rule: .none, builtinPath: nil))
+        _ = try backend.process(.escape(nowMs: 2))
+        let plain = try type("haha", into: backend)
+        XCTAssertFalse(try XCTUnwrap(plain.auxiliaryView).isAvailable)
+        XCTAssertFalse(try backend.canAcceptInputKey(59))
+        XCTAssertEqual(plain.candidates.first?.text, "哈哈")
+        XCTAssertEqual(try backend.process(.space(nowMs: 3)).commit, "哈哈")
     }
 
     // MARK: - fixtures

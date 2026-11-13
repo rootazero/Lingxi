@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Auxiliary-code settings */
+		A0C000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuxiliarySettingsViewController.swift; sourceTree = "<group>"; };
+		A0C000000000000000000002 = {isa = PBXBuildFile; fileRef = A0C000000000000000000001; };
+
 /* Task 5c2 same-handle AI integration */
 		E5C200000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LingxiKeyboard/KeyboardAIContext.swift; sourceTree = SOURCE_ROOT; };
 		E5C200000000000000000008 = {isa = PBXBuildFile; fileRef = E5C200000000000000000007; };
@@ -383,6 +387,7 @@
 				A3000000000000000000000B /* SettingsViewController.swift */,
 				D70000000000000000000007 /* SettingsCategory.swift */,
 				D70000000000000000000009 /* SettingsCategoryViewController.swift */,
+				A0C000000000000000000001 /* AuxiliarySettingsViewController.swift */,
 				F6C2B0000000000000000001,
 				F6C2B0000000000000000003,
 				B60000000000000000000002 /* Assets.xcassets */,
@@ -549,6 +554,7 @@
 				A3000000000000000000000D /* SettingsViewController.swift in Sources */,
 				D70000000000000000000008 /* SettingsCategory.swift in Sources */,
 				D7000000000000000000000A /* SettingsCategoryViewController.swift in Sources */,
+				A0C000000000000000000002 /* AuxiliarySettingsViewController.swift in Sources */,
 				F6C2B0000000000000000002,
 				F6C2B0000000000000000004,
 			);

@@ -23,6 +23,6 @@ public struct IOSCandidatePresentation: Equatable, Sendable {
         self.isEmoji = isEmoji
     }
     public init(_ candidate: IOSCandidate) {
-        self.init(text: candidate.text, target: .l1(candidate.identity), isEmoji: candidate.isEmoji)
+        self.init(text: candidate.displayText, target: .l1(candidate.identity), isEmoji: candidate.isEmoji)
     }
 }

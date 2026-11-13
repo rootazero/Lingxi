@@ -43,6 +43,7 @@ public struct KeyboardInputState: Equatable, Sendable {
 
     public func literal(_ glyph: String, policy: KeyboardLiteralPolicySnapshot,
                         forcedShift: Bool = false) -> KeyboardKeyAction {
+        if policy.engineKeys.contains(glyph) { return .input(glyph) }
         let alphanumeric = glyph.utf8.count == 1 && glyph.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
         }
@@ -73,24 +74,32 @@ public struct KeyboardInputState: Equatable, Sendable {
 /// Layout depends only on these values, never the source-linked platform classifier.
 public struct KeyboardLiteralPolicySnapshot: Equatable, Sendable {
     public let rawKeys: Set<String>
+    public let engineKeys: Set<String>
     public let asciiActive: Bool
     public let chinesePunctuationMode: IOSPunctuationMode
     public let englishPunctuationMode: IOSPunctuationMode
     public let smartPunctuationEnabled: Bool
 
-    public init(rawKeys: Set<String> = [], asciiActive: Bool = false,
+    public init(rawKeys: Set<String> = [], engineKeys: Set<String> = [], asciiActive: Bool = false,
                 chinesePunctuationMode: IOSPunctuationMode = .fullwidth,
                 englishPunctuationMode: IOSPunctuationMode = .halfwidth,
                 smartPunctuationEnabled: Bool = true) {
         self.rawKeys = rawKeys
+        self.engineKeys = engineKeys
         self.asciiActive = asciiActive
         self.chinesePunctuationMode = chinesePunctuationMode
         self.englishPunctuationMode = englishPunctuationMode
         self.smartPunctuationEnabled = smartPunctuationEnabled
     }
 
+    public func withEngineKeys(_ keys: Set<String>) -> Self {
+        Self(rawKeys: rawKeys, engineKeys: keys, asciiActive: asciiActive,
+            chinesePunctuationMode: chinesePunctuationMode,
+            englishPunctuationMode: englishPunctuationMode, smartPunctuationEnabled: smartPunctuationEnabled)
+    }
+
     public func withConfiguration(_ configuration: IOSConfiguration) -> Self {
-        Self(rawKeys: rawKeys, asciiActive: asciiActive,
+        Self(rawKeys: rawKeys, engineKeys: engineKeys, asciiActive: asciiActive,
             chinesePunctuationMode: configuration.chinesePunctuationMode,
             englishPunctuationMode: configuration.englishPunctuationMode,
             smartPunctuationEnabled: configuration.smartPunctuationEnabled)

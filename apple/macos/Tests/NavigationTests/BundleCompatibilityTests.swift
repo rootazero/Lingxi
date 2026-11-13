@@ -160,6 +160,71 @@ final class BundleCompatibilityTests: XCTestCase {
         let executable: URL
     }
 
+    // MARK: - 合成辅助码资源（仅门禁夹具）
+
+    /// 8105 个 CJK 统一汉字（U+4E00 起连续码位），笔画码统一为合成值 `h`。
+    /// 这是构建/验证门禁的合成夹具，不是产品数据：不含 GF 0023-2020 或 CNS11643 的
+    /// 真实笔画序列，不得复制进仓库的 `core/data/out`。
+    static let syntheticAuxiliaryCharacterCount = 8105
+    static let syntheticAuxiliaryFirstScalar: UInt32 = 0x4E00
+    static let syntheticAuxiliaryCode = "h"
+
+    /// 在目录内生成自洽的合成辅助码资源：表、带校验和/来源/计数的 manifest 与真实许可文本。
+    private func writeSyntheticAuxiliaryResources(into directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var table = ""
+        var provenance: [String: String] = [:]
+        for offset in 0..<Self.syntheticAuxiliaryCharacterCount {
+            let scalar = try XCTUnwrap(Unicode.Scalar(Self.syntheticAuxiliaryFirstScalar + UInt32(offset)),
+                                       "合成辅助码夹具字符越界")
+            let character = String(Character(scalar))
+            table += "\(character)\t\(Self.syntheticAuxiliaryCode)\n"
+            provenance[character] = "synthetic-packaging-only"
+        }
+        let tableURL = directory.appendingPathComponent("aux-strokes.tsv")
+        try Data(table.utf8).write(to: tableURL)
+        let manifest: [String: Any] = [
+            "format": 1,
+            "word_rule": "stroke",
+            "synthetic_fixture": "仅用于构建/验证门禁测试；8105 个合成汉字码位与合成笔画码，不是产品数据",
+            "counts": [
+                "coded": provenance.count,
+                "mainland": provenance.count,
+                "required_mainland": Self.syntheticAuxiliaryCharacterCount,
+                "missing_mainland": 0,
+                "cns_supplement": 0,
+                "ambiguous_cns_omitted": 0,
+                "regional_overlap": 0,
+                "regional_sequence_differences": 0,
+                "regional_code_differences": 0,
+            ],
+            "regional_differences": [String: Any](),
+            "characters": provenance,
+            "table_sha256": try sha256(tableURL),
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+        try manifestData.write(to: directory.appendingPathComponent("aux-strokes-manifest.json"))
+        for name in ["NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt"] {
+            try Data("Original synthetic packaging fixture; not official stroke data.\n".utf8)
+                .write(to: directory.appendingPathComponent(name))
+        }
+    }
+
+    /// Test-local verifier dependency injection; production scripts have no synthetic bypass.
+    func fixtureVerifier(repo: URL) throws -> URL {
+        let directory = repo.deletingLastPathComponent().appendingPathComponent("auxiliary-orchestration")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = directory.appendingPathComponent("verify-navigation-bundle.sh")
+        let double = repoRoot.appendingPathComponent("apple/macos/Tests/Fixtures/verify-synthetic-auxiliary.py")
+        var script = try String(contentsOf: verifier, encoding: .utf8)
+        script = script.replacingOccurrences(of: "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"",
+                                              with: "SCRIPT_DIR=\"\(scriptsDir.path)\"")
+        script = script.replacingOccurrences(of: "AUXILIARY_VALIDATOR=\"${DEFAULT_REPO_ROOT}/core/tools/auxiliary/verify_strokes.py\"",
+                                              with: "AUXILIARY_VALIDATOR=\"\(double.path)\"")
+        try script.write(to: target, atomically: true, encoding: .utf8)
+        return target
+    }
+
     /// 生成一个自洽 bundle：真实 Mach-O 可执行文件 + 完整符号归档 + `--emit-manifest` 产出的 manifest。
     func makeMatchedBundle(_ fixture: Fixture) throws -> Bundle {
         let symbols = try headerSymbols()
@@ -178,6 +243,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
         try copyLevelResources(to: resources)
+        try writeSyntheticAuxiliaryResources(into: resources)
         try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(
@@ -185,7 +251,7 @@ final class BundleCompatibilityTests: XCTestCase {
             to: contents.appendingPathComponent("Info.plist"))
         try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
-        let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
+        let emit = try bash(try fixtureVerifier(repo: repo), ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
                                        "--repo-root", repo.path, "--archive", archive.path,
                                        "--header", repo.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h").path,
                                        "--configuration", "fixture"])
@@ -214,7 +280,7 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     func verify(_ bundle: Bundle, extra: [String] = []) throws -> Run {
-        try bash(verifier, ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
+        try bash(try fixtureVerifier(repo: bundle.repo), ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
                             "--repo-root", bundle.repo.path, "--archive", bundle.archive.path] + extra)
     }
 
@@ -561,6 +627,13 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: out.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiSearchFixture.utf8).write(to: out.appendingPathComponent("emoji-search.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: out.appendingPathComponent("NOTICE-emoji.txt"))
+        // build-input-method.sh 现在要求 core/data/out 内的辅助码资源通过 verify_strokes.py。
+        try writeSyntheticAuxiliaryResources(into: out)
+        let auxiliaryTools = tree.appendingPathComponent("core/tools/auxiliary")
+        try FileManager.default.createDirectory(at: auxiliaryTools, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: repoRoot.appendingPathComponent("apple/macos/Tests/Fixtures/verify-synthetic-auxiliary.py"),
+            to: auxiliaryTools.appendingPathComponent("verify_strokes.py"))
         let levels = tree.appendingPathComponent("core/data/levels")
         try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
         try copyLevelResources(to: levels)
@@ -767,11 +840,12 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
         try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
         try copyLevelResources(to: resources)
+        try writeSyntheticAuxiliaryResources(into: resources)
         try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
-        let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
+        let emit = try bash(tree.script.deletingLastPathComponent().appendingPathComponent("verify-navigation-bundle.sh"), ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
                                        "--repo-root", treeRoot.path, "--archive", tree.archive.path,
                                        "--header", headerInTree.path, "--configuration", "fixture"])
         XCTAssertEqual(emit.status, 0, "夹具 manifest emit 失败: \(emit.output)")

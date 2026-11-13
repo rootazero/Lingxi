@@ -63,6 +63,25 @@ class ReleaseGates(unittest.TestCase):
         (out / 'emoji-annotations.tsv').write_text('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n')
         (out / 'emoji-search.tsv').write_text('# lingxi-emoji-search-resource-v1 id category zh en aliases text\n1f604\temoji\t笑\tgrinning\txiao\t😄\n')
         (out / 'NOTICE-emoji.txt').write_text('UNICODE LICENSE V3\nUnicode CLDR release-47\n')
+        # Authored structural fixture, never a production stroke resource.
+        characters = [chr(0x4E00 + index) for index in range(8105)]
+        table = ''.join(f'{char}\th\n' for char in characters).encode('utf-8')
+        (out / 'aux-strokes.tsv').write_bytes(table)
+        (out / 'aux-strokes-manifest.json').write_text(json.dumps({
+            'format': 1, 'word_rule': 'stroke', 'synthetic_fixture': True,
+            'table_sha256': hashlib.sha256(table).hexdigest(),
+            'characters': {char: 'synthetic-packaging-only' for char in characters},
+            'regional_differences': {},
+            'counts': {'coded': 8105, 'mainland': 8105, 'required_mainland': 8105,
+                       'cns_supplement': 0, 'missing_mainland': 0, 'ambiguous_cns_omitted': 0,
+                       'regional_overlap': 0, 'regional_sequence_differences': 0,
+                       'regional_code_differences': 0},
+        }))
+        for name in ['NOTICE-auxiliary.txt', 'LICENSE-OFL-1.1.txt']:
+            (out / name).write_text('Original synthetic packaging fixture; not official stroke data.\n')
+        auxiliary_tools = self.repo / 'core/tools/auxiliary'
+        auxiliary_tools.mkdir(parents=True)
+        shutil.copy2(SCRIPTS.parent / 'Tests/Fixtures/verify-synthetic-auxiliary.py', auxiliary_tools / 'verify_strokes.py')
         levels = self.repo / 'core/data/levels'
         levels.mkdir(parents=True)
         (levels / 'levels-en.tsv').write_text('A1\tapple\nB2\tstatistics\n')

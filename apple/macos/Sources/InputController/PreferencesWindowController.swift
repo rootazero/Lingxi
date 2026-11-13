@@ -200,6 +200,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let applyInputSettingsButton = NSButton(title: "应用输入设置", target: nil, action: nil)
     private let inputSettingsStatusLabel = NSTextField(labelWithString: "")
 
+    // MARK: - Auxiliary code controls
+    private let auxiliaryEnabledCheckbox = NSButton(checkboxWithTitle: "启用辅助码", target: nil, action: nil)
+    private let auxiliaryAnnotationsCheckbox = NSButton(checkboxWithTitle: "显示辅助码注释", target: nil, action: nil)
+    private let auxiliaryKeepEmptyCheckbox = NSButton(checkboxWithTitle: "空辅助段保留原始输入", target: nil, action: nil)
+    private let auxiliaryTriggerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let auxiliaryImportButton = NSButton(title: "导入辅助码表…", target: nil, action: nil)
+    private let auxiliaryRulePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let auxiliaryBuiltinButton = NSButton(title: "使用内置笔画", target: nil, action: nil)
+    private let auxiliaryStatusLabel = NSTextField(wrappingLabelWithString: "")
+
     /// 原始激活策略，用于窗口关闭时恢复
     private var originalActivationPolicy: NSApplication.ActivationPolicy = .accessory
 
@@ -1576,14 +1586,120 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let utilitySection = PreferencesRowFactory.section(title: "输入工具与空格", rows: utilityRows + [
             PreferencesRowFactory.hint("剪贴板历史默认关闭；关闭会立即清空记录。自动空格的两个选项独立生效。")
         ])
-        let stack = NSStackView(views: [schemeSection, candidateSection, utilitySection, punctuationSection, applySection])
+        let auxiliarySection = makeAuxiliarySettingsSection()
+        let stack = NSStackView(views: [schemeSection, candidateSection, utilitySection, punctuationSection, auxiliarySection, applySection])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = PreferencesLayout.sectionSpacing
         return stack
     }
 
-    /// 方案下拉的条目；顺序与 `SchemeCatalogItem.allCases` 一致（八套均可选）。
+    private func makeAuxiliarySettingsSection() -> NSStackView {
+        auxiliaryEnabledCheckbox.target = self
+        auxiliaryEnabledCheckbox.action = #selector(auxiliarySettingChanged(_:))
+        auxiliaryAnnotationsCheckbox.target = self
+        auxiliaryAnnotationsCheckbox.action = #selector(auxiliarySettingChanged(_:))
+        auxiliaryKeepEmptyCheckbox.target = self
+        auxiliaryKeepEmptyCheckbox.action = #selector(auxiliarySettingChanged(_:))
+        auxiliaryTriggerPopup.removeAllItems()
+        for trigger in AuxiliaryCodeSettings.triggerOptions {
+            auxiliaryTriggerPopup.addItem(withTitle: trigger)
+            auxiliaryTriggerPopup.lastItem?.representedObject = trigger
+        }
+        auxiliaryTriggerPopup.target = self
+        auxiliaryTriggerPopup.action = #selector(auxiliaryTriggerChanged(_:))
+        auxiliaryImportButton.target = self
+        auxiliaryImportButton.action = #selector(importAuxiliaryTable(_:))
+        auxiliaryImportButton.setAccessibilityIdentifier("Preferences.auxiliary.import")
+        auxiliaryRulePopup.removeAllItems()
+        AuxiliaryRule.allCases.forEach { auxiliaryRulePopup.addItem(withTitle: $0.displayName) }
+        auxiliaryBuiltinButton.target = self
+        auxiliaryBuiltinButton.action = #selector(useBuiltinAuxiliaryTable(_:))
+        auxiliaryStatusLabel.textColor = .secondaryLabelColor
+        let triggerRow = Self.formRow(label: "触发键", field: auxiliaryTriggerPopup)
+        return PreferencesRowFactory.section(title: "辅助码", rows: [
+            auxiliaryEnabledCheckbox, triggerRow, auxiliaryAnnotationsCheckbox,
+            auxiliaryKeepEmptyCheckbox, Self.formRow(label: "导入组词规则", field: auxiliaryRulePopup),
+            auxiliaryImportButton, auxiliaryBuiltinButton, auxiliaryStatusLabel,
+            PreferencesRowFactory.hint("默认关闭。码表先预览校验，确认后由核心原子装载；辅助码不会进入上屏文本。")
+        ])
+    }
+
+    @objc private func auxiliarySettingChanged(_ sender: NSButton) {
+        do {
+            let config = try updateConfiguration {
+                $0.auxiliary.enabled = auxiliaryEnabledCheckbox.state == .on
+                $0.auxiliary.showAnnotations = auxiliaryAnnotationsCheckbox.state == .on
+                $0.auxiliary.keepEmpty = auxiliaryKeepEmptyCheckbox.state == .on
+            }
+            try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
+            auxiliaryStatusLabel.stringValue = "辅助码设置已应用。"
+            refreshInputSettingsControls()
+        } catch {
+            refreshInputSettingsControls()
+            auxiliaryStatusLabel.stringValue = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func auxiliaryTriggerChanged(_ sender: NSPopUpButton) {
+        guard let trigger = sender.selectedItem?.representedObject as? String else { return }
+        do {
+            let config = try updateConfiguration { $0.auxiliary.trigger = AuxiliaryCodeSettings.normalizedTrigger(trigger) }
+            try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
+            auxiliaryStatusLabel.stringValue = "辅助码触发键已应用。"
+        } catch {
+            refreshInputSettingsControls()
+            auxiliaryStatusLabel.stringValue = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func useBuiltinAuxiliaryTable(_ sender: NSButton) {
+        do {
+            _ = try updateConfiguration { $0.auxiliary.tablePath = nil; $0.auxiliary.rule = .none }
+            auxiliaryStatusLabel.stringValue = "已选中内置笔画码表。"
+        } catch { auxiliaryStatusLabel.stringValue = "保存失败：\(error.localizedDescription)" }
+    }
+
+    @objc private func importAuxiliaryTable(_ sender: NSButton) {
+        guard let bridge = InputController.active?.bridge else {
+            auxiliaryStatusLabel.stringValue = "输入法未激活，暂时无法导入。"
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.tabSeparatedText, .text]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let rule = AuxiliaryRule(rawValue: UInt32(max(0, auxiliaryRulePopup.indexOfSelectedItem))) ?? .none
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let data = try file.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
+            guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Lingxi/auxiliary", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                   attributes: [.posixPermissions: 0o700])
+            let managed = directory.appendingPathComponent(UUID().uuidString + ".tsv")
+            try data.write(to: managed, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: managed.path)
+            var retained = false
+            defer { if !retained { try? FileManager.default.removeItem(at: managed) } }
+            let stats = try bridge.inspectAuxiliaryTable(path: managed.path, rule: rule)
+            let alert = NSAlert()
+            alert.messageText = "辅助码表预览"
+            alert.informativeText = stats.summary + "。确认后安装。"
+            alert.addButton(withTitle: "安装")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            _ = try updateConfiguration { $0.auxiliary.tablePath = managed.path; $0.auxiliary.rule = rule }
+            retained = true
+            auxiliaryStatusLabel.stringValue = "已安装：\(stats.summary)"
+        } catch {
+            auxiliaryStatusLabel.stringValue = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+
     /// 抽为纯函数，方便不实例化 AppKit 窗口即可测试目录与选择语义。
     static func schemePopupItems() -> [SchemeCatalogItem] {
         SchemeCatalogItem.allCases
@@ -1605,6 +1721,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         jianpinCheckbox.state = fieldValues.jianpinEnabled ? .on : .off
         englishCandidatesCheckbox.state = fieldValues.englishCandidatesEnabled ? .on : .off
         emojiCandidatesCheckbox.state = fieldValues.emojiCandidatesEnabled ? .on : .off
+
+        auxiliaryEnabledCheckbox.state = stored.auxiliary.enabled ? .on : .off
+        auxiliaryAnnotationsCheckbox.state = stored.auxiliary.showAnnotations ? .on : .off
+        auxiliaryKeepEmptyCheckbox.state = stored.auxiliary.keepEmpty ? .on : .off
+        if let item = auxiliaryTriggerPopup.itemArray.first(where: { $0.representedObject as? String == stored.auxiliary.trigger }) {
+            auxiliaryTriggerPopup.select(item)
+        }
 
         // P4：未知历史值只影响显示，回落默认值且不改写配置。
         inputModeSwitchPopup.selectItem(

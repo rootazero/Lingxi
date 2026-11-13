@@ -427,6 +427,24 @@ public final class InputController: IMKInputController {
     ///
     /// 读路径宽松：未知历史值回落全拼（与 `initialHostConfig` 一致）；下发失败只记日志，
     /// 绝不阻断激活（L1 仍可输入，下一次「应用」或激活会再试）。
+    private var auxiliaryActive = false
+
+    private func applyAuxiliarySettings(_ settings: AuxiliaryCodeSettings) {
+        guard let bridge else { return }
+        let builtinPath = Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
+            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
+        do {
+            try bridge.applyAuxiliaryRuntime(
+                config: AuxiliaryConfig(settings: settings),
+                tablePath: settings.tablePath,
+                rule: settings.rule,
+                builtinPath: builtinPath
+            )
+        } catch {
+            os_log(.error, log: .default, "[Config] Auxiliary runtime apply failed: %{public}@", error.localizedDescription)
+        }
+    }
+
     private func syncPersistedInputSettingsToBridge() {
         guard let bridge else { return }
         let stored = (try? configStore.load()) ?? .default
@@ -435,6 +453,7 @@ public final class InputController: IMKInputController {
             _ = try bridge.setScheme(schemeCode)
             _ = try bridge.setJianpin(stored.jianpinEnabled)
             try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
+            applyAuxiliarySettings(stored.auxiliary)
         } catch {
             os_log(.error, log: .default,
                    "[Config] Failed to push persisted input settings on activation: %{public}@",
@@ -449,6 +468,7 @@ public final class InputController: IMKInputController {
 
             // 应用输入模式配置（切换键 / 中文标点 / 英文标点）。
             applyInputModeMirror(from: config)
+            applyAuxiliarySettings(config.auxiliary)
 
             os_log(.info, log: .default, "[Config] Loaded configuration: aiEnabled=%{public}d, switchKey=%{public}@, scheme=%{public}@, jianpin=%{public}d",
                    config.aiEnabled ? 1 : 0, config.inputModeSwitchKey, config.inputScheme,
@@ -1827,6 +1847,7 @@ public final class InputController: IMKInputController {
         }
         let pipeline = voicePipeline
         MainActor.assumeIsolated { pipeline?.deactivate() }
+        auxiliaryActive = false
         resetModifierTap()
         mixedASCIIComposition = nil
         shiftASCIIComposition = nil
@@ -1995,6 +2016,13 @@ public final class InputController: IMKInputController {
         }
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
+        if auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           let text = event.characters, text.utf8.count == 1, let key = text.utf8.first,
+           (0x21...0x7E).contains(key), !(0x61...0x7A).contains(key), !(0x30...0x39).contains(key),
+           key != config.auxiliary.triggerByte {
+            let nowMs = Self.monotonicMilliseconds()
+            _ = process(.escape(nowMs: nowMs), nowMs: nowMs, client: senderClient)
+        }
         nonisolated(unsafe) let utilityController = self
         if let handled = MainActor.assumeIsolated({ utilityController.handleTranslationKey(event, client: senderClient) }) {
             return handled
@@ -2235,13 +2263,12 @@ public final class InputController: IMKInputController {
         // 因此起始位置 / 已成完整键对 / 全拼与小鹤等不用分号的方案 / 解不出音节的前键，
         // 以及 Shift 产生的 `:`，都由 bridge 返回 false，继续走下方原有中文标点路径；
         // Cmd/Ctrl/Option/Fn（含组合）仍优先交还应用。
-        if let characters = event.characters, characters == ";",
-           !event.modifierFlags.contains(.shift),
-           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
-           let bridge, bridge.canAcceptInputKey(0x3B) {
+        if let key = Self.acceptedAuxiliaryOrPinyinKey(characters: event.characters,
+                modifiers: event.modifierFlags, configuredTrigger: config.auxiliary.triggerByte,
+                accepts: { [bridge] in bridge?.canAcceptInputKey($0) == true }) {
             // 与普通可打印字符同一条引擎路径（normalizer 对 `;` 也产出 `.char(0x3B)`），
             // 不另建 applyFrame、不直写 marked text。
-            return process(.char(0x3B, nowMs: nowMs), nowMs: nowMs, client: senderClient)
+            return process(.char(key, nowMs: nowMs), nowMs: nowMs, client: senderClient)
         }
 
         if let characters = event.characters, !characters.isEmpty,
@@ -2649,11 +2676,11 @@ public final class InputController: IMKInputController {
 
     static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
         { item, absolute in
-            guard let width = StableNumberMetrics.cellWidth(text: item.text,
+            guard let width = StableNumberMetrics.cellWidth(text: item.displayText,
                 fontPostScriptName: values.fontName, fontSize: values.fontSize, numberMetrics: values.numberMetrics) else {
                 throw CandidateNavigationError.unavailableLayout
             }
-            return CandidateLayoutItem(absoluteIndex: absolute, text: item.text, width: width + values.textLeading, keySpan: item.keySpan)
+            return CandidateLayoutItem(absoluteIndex: absolute, text: item.displayText, width: width + values.textLeading, keySpan: item.keySpan)
         }
     }
 
@@ -2931,6 +2958,11 @@ public final class InputController: IMKInputController {
         #endif
         observeL2Correction(semantic, receipt: receipt, client: hostContext.sync { session?.client })
         guard let trackB else { return }
+        if frame.auxiliaryView?.isActive == true {
+            nonisolated(unsafe) let controller = self
+            MainActor.assumeIsolated { trackB.reset(); controller.trackBClearL2() }
+            return
+        }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
         let secure = SecureInputState.isSecure()
         let secureChanged = secure != lastSecureForTrackB
@@ -3114,7 +3146,7 @@ public final class InputController: IMKInputController {
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
     /// 已进入主投影的 token / 同字不得双显。
     fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
-        guard currentLocalAIAllowed else { return false }
+        guard currentLocalAIAllowed, !auxiliaryActive else { return false }
         guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
                   && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
@@ -3615,6 +3647,8 @@ public final class InputController: IMKInputController {
     func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
         l2VerifiedFeedbackReceipt = nil
+        auxiliaryActive = frame.auxiliaryView?.isActive == true
+        if auxiliaryActive { trackBClearL2() }
         let secure = SecureInputState.isSecure()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         // 候选上下文先收紧后续输入的隐私闩门；实际提交文本在插入后只登记一次。
@@ -4069,6 +4103,19 @@ extension InputController {
     /// - 无候选时原样 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
     ///
     /// 判定只看 `event.characters`（布局无关），不假定 US 物理键位。
+    /// Query the core with the actual produced punctuation before width conversion.
+    /// A configured shifted trigger is valid; ordinary shifted punctuation keeps its old route.
+    static func acceptedAuxiliaryOrPinyinKey(
+        characters: String?, modifiers: NSEvent.ModifierFlags, configuredTrigger: UInt8?,
+        accepts: (UInt8) -> Bool
+    ) -> UInt8? {
+        guard let characters, characters.utf8.count == 1, let key = characters.utf8.first,
+              key == 0x3B || key == configuredTrigger,
+              !modifiers.contains(.shift) || key == configuredTrigger,
+              modifiers.isDisjoint(with: handedBackModifiers), accepts(key) else { return nil }
+        return key
+    }
+
     static func isChinesePunctuationKey(
         characters: String,
         keyCode: UInt16,

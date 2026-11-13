@@ -114,6 +114,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public private(set) var jianpinEnabled: Bool
     public private(set) var englishCandidatesEnabled: Bool
     public private(set) var emojiCandidatesEnabled: Bool
+    public private(set) var auxiliaryCode: IOSAuxiliarySettings
     public private(set) var inputModeSwitchKey: String
     public private(set) var chinesePunctuationMode: IOSPunctuationMode
     public private(set) var englishPunctuationMode: IOSPunctuationMode
@@ -150,6 +151,12 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public var voiceRefinementEnabled: Bool { voiceSettings.refinementEnabled }
     public var voiceDismissDelaySeconds: Int { voiceSettings.dismissDelaySeconds }
 
+    public func withAuxiliaryCode(_ settings: IOSAuxiliarySettings) -> Self {
+        var copy = self
+        copy.auxiliaryCode = settings
+        return copy
+    }
+
     public func withVoiceSettings(_ settings: IOSVoiceSettings) -> Self {
         var copy = self
         copy.voiceSettings = settings
@@ -178,6 +185,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         jianpinEnabled = true
         englishCandidatesEnabled = true
         emojiCandidatesEnabled = true
+        auxiliaryCode = IOSAuxiliarySettings()
         inputModeSwitchKey = "shift"
         chinesePunctuationMode = .fullwidth
         englishPunctuationMode = .halfwidth
@@ -342,7 +350,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, version, inputScheme, scheme, cloudApiKey, cloudEndpoint, cloudModel
         case showPinyinInCandidates, page_size, jianpinEnabled
-        case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey
+        case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey, auxiliaryCode
         case chinesePunctuationMode, englishPunctuationMode, smartPunctuationEnabled
         case privacy_mode, learning_paused
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
@@ -382,6 +390,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         jianpinEnabled = try values.decodeIfPresent(Bool.self, forKey: .jianpinEnabled) ?? true
         englishCandidatesEnabled = try values.decodeIfPresent(Bool.self, forKey: .english_candidates_enabled) ?? true
         emojiCandidatesEnabled = try values.decodeIfPresent(Bool.self, forKey: .emoji_candidates_enabled) ?? true
+        auxiliaryCode = try values.decodeIfPresent(IOSAuxiliarySettings.self, forKey: .auxiliaryCode) ?? IOSAuxiliarySettings()
         inputModeSwitchKey = try values.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
         chinesePunctuationMode = Self.decodePunctuation(values, key: .chinesePunctuationMode, fallback: .fullwidth)
         englishPunctuationMode = Self.decodePunctuation(values, key: .englishPunctuationMode, fallback: .halfwidth)
@@ -432,6 +441,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         try values.encode(jianpinEnabled, forKey: .jianpinEnabled)
         try values.encode(englishCandidatesEnabled, forKey: .english_candidates_enabled)
         try values.encode(emojiCandidatesEnabled, forKey: .emoji_candidates_enabled)
+        try values.encode(auxiliaryCode, forKey: .auxiliaryCode)
         try values.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
         try values.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try values.encode(englishPunctuationMode, forKey: .englishPunctuationMode)

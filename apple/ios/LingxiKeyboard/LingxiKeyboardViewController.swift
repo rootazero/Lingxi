@@ -39,6 +39,7 @@ class LingxiKeyboardViewController: UIInputViewController {
     private var processScheme: IOSInputScheme?
     private var fallbackDiagnostic: String?
     private var noLearningDiagnostic: String?
+    private var auxiliaryDiagnostic: String?
     private var maintenanceDiagnostic: String?
     private var idleTask: Task<Void, Never>?
     private var idleTaskEpoch: UInt64?
@@ -108,6 +109,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         sessionError = nil
         maintenanceDiagnostic = nil
         noLearningDiagnostic = nil
+        auxiliaryDiagnostic = nil
         fallbackDiagnostic = loaded.issue?.localizedDescription
         let scheme = effectiveConfiguration.scheme.displayName
         activationDiagnostic = "本地离线 L1：\(scheme)。键盘扩展不录音；语音请使用系统听写或主 App。"
@@ -128,6 +130,8 @@ class LingxiKeyboardViewController: UIInputViewController {
                 activationDiagnostic += diagnostic
                 noLearningDiagnostic = diagnostic
             }
+            auxiliaryDiagnostic = session?.auxiliaryDiagnostic
+            if let diagnostic = auxiliaryDiagnostic { activationDiagnostic += diagnostic }
             session?.connectAI(configuration: effectiveConfiguration, clock: monotonicMilliseconds,
                 platform: { [weak self] in
                     guard let self else { return (true, false) }
@@ -282,7 +286,8 @@ class LingxiKeyboardViewController: UIInputViewController {
         let widths = CandidateStripView.measuredWidths(frame: presentationFrame, traits: root.traitCollection)
         let status = KeyboardStatusPresentation.make(fallback: fallbackDiagnostic, noLearning: noLearningDiagnostic,
             processOnly: configurationSaveDiagnostic, noRetry: maintenanceDiagnostic,
-            error: sessionError ?? router.lastError, inactive: session.isActive ? nil : activationDiagnostic)
+            error: sessionError ?? router.lastError, inactive: session.isActive ? nil : activationDiagnostic,
+            auxiliary: auxiliaryDiagnostic)
         root.statusMessage = status?.explanation
         root.statusSummary = status?.visibleText
         // Measure canonical L1 at rest, never the scrolled/expanded/AI-modified row.

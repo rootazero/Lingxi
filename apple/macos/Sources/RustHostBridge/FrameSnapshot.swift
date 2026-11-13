@@ -61,12 +61,42 @@ public struct CandidateItem: Equatable, Sendable {
     public let flags: UInt32
     public var isEnglish: Bool { flags & Flag.english != 0 }
 
-    public init(text: String, keySpan: Int, kind: Kind, source: Source, flags: UInt32 = 0) {
+    /// 本帧该候选的辅助码注释（来自 ``AuxiliaryView`` 的逐行注释）。
+    ///
+    /// 纯展示元数据：`nil` / 空串表示没有注释；**绝不**进入 ``text``、提交文本、
+    /// 按键跨度、无障碍提交文本或候选身份。
+    public let auxiliaryCode: String?
+
+    /// 面板展示文本：候选正文 + 可选弱化注释。
+    ///
+    /// 只有面板渲染使用它；``text`` 保持为可提交的规范文本。
+    public var displayText: String {
+        guard let auxiliaryCode, !auxiliaryCode.isEmpty else { return text }
+        return "\(text) [\(auxiliaryCode)]"
+    }
+
+    public init(
+        text: String, keySpan: Int, kind: Kind, source: Source, flags: UInt32 = 0,
+        auxiliaryCode: String? = nil
+    ) {
         self.text = text
         self.keySpan = keySpan
         self.kind = kind
         self.source = source
         self.flags = flags
+        self.auxiliaryCode = auxiliaryCode
+    }
+
+    /// 附加 / 替换辅助码注释（其余字段不变）。
+    public func withAuxiliaryCode(_ value: String?) -> CandidateItem {
+        CandidateItem(
+            text: text,
+            keySpan: keySpan,
+            kind: kind,
+            source: source,
+            flags: flags,
+            auxiliaryCode: value
+        )
     }
 }
 
@@ -131,8 +161,8 @@ public struct FrameSnapshot: Equatable, Sendable {
     /// （`displayPinyin == nil`，旧后端）时回退到全部 `preedit` 段拼接，保持旧行为。
     public var panelEchoText: String {
         let committed = preedit.filter { $0.kind == .committed }.map(\.text).joined()
-        guard let displayPinyin else { return preedit.map(\.text).joined() }
-        return committed + displayPinyin
+        let base = displayPinyin.map { committed + $0 } ?? preedit.map(\.text).joined()
+        return base + (auxiliarySegment ?? "")
     }
 
     /// 高亮候选在 `candidates` 内的相对行号（§7.4 / §8）。
@@ -169,6 +199,18 @@ public struct FrameSnapshot: Equatable, Sendable {
     /// `(displayRevision, stableID)` 与完整 stamp 校验。
     public let promotionSnapshot: L2PromotionSnapshot?
 
+    /// 本帧的辅助码侧视图（`lx_host_auxiliary_view` 的深拷贝结果）。
+    ///
+    /// 只有在视图严格匹配本帧（代数 / 窗口起点 / 行数 / 注释数）且解码成功后才填充；
+    /// `nil` 表示该帧没有可用辅助视图，候选 ``CandidateItem/auxiliaryCode`` 全为 nil。
+    public let auxiliaryView: AuxiliaryView?
+
+    /// 面板专用的辅助段文本（引导符 + 当前码，例如 `;kf`）。
+    ///
+    /// 只在辅助态激活时非 nil；**只**用于候选面板的组合区回显，绝不进入
+    /// 面板专用；绝不进入 ``markedText``、``commit`` 或候选 ``CandidateItem/text``。
+    public let auxiliarySegment: String?
+
     public init(
         generation: UInt64,
         sessionId: UInt64,
@@ -182,7 +224,9 @@ public struct FrameSnapshot: Equatable, Sendable {
         truncated: Bool,
         persistHint: UInt32,
         error: FrameError?,
-        promotionSnapshot: L2PromotionSnapshot? = nil
+        promotionSnapshot: L2PromotionSnapshot? = nil,
+        auxiliaryView: AuxiliaryView? = nil,
+        auxiliarySegment: String? = nil
     ) {
         self.generation = generation
         self.sessionId = sessionId
@@ -197,6 +241,8 @@ public struct FrameSnapshot: Equatable, Sendable {
         self.persistHint = persistHint
         self.error = error
         self.promotionSnapshot = promotionSnapshot
+        self.auxiliaryView = auxiliaryView
+        self.auxiliarySegment = auxiliarySegment
     }
 
     /// 把深拷贝完成的帧补上展示拼音（getter 字节已由后端复制）。
@@ -214,7 +260,9 @@ public struct FrameSnapshot: Equatable, Sendable {
             truncated: truncated,
             persistHint: persistHint,
             error: error,
-            promotionSnapshot: promotionSnapshot
+            promotionSnapshot: promotionSnapshot,
+            auxiliaryView: auxiliaryView,
+            auxiliarySegment: auxiliarySegment
         )
     }
 
@@ -233,7 +281,63 @@ public struct FrameSnapshot: Equatable, Sendable {
             truncated: truncated,
             persistHint: persistHint,
             error: error,
-            promotionSnapshot: value
+            promotionSnapshot: value,
+            auxiliaryView: auxiliaryView,
+            auxiliarySegment: auxiliarySegment
+        )
+    }
+
+    /// 把深拷贝完成的帧补上辅助码侧视图与逐候选注释（其余字段不变）。
+    ///
+    /// 视图必须严格匹配本帧（``AuxiliaryView/matches(frame:)``）：过期 / 错位视图
+    /// 一律丢弃，绝不沿用旧标签（注释错位比没有注释更糟）。匹配时把绝对下标
+    /// `windowStart + i` 的注释写进对应候选的 ``CandidateItem/auxiliaryCode``，
+    /// 并把「引导符 + 码」作为面板专用 ``auxiliarySegment`` 附上。
+    public func withAuxiliaryView(_ value: AuxiliaryView?) -> FrameSnapshot {
+        guard let value, value.matches(frame: self) else {
+            return FrameSnapshot(
+                generation: generation,
+                sessionId: sessionId,
+                preedit: preedit,
+                candidates: candidates,
+                windowStart: windowStart,
+                highlight: highlight,
+                displayPinyin: displayPinyin,
+                commit: commit,
+                hasMore: hasMore,
+                truncated: truncated,
+                persistHint: persistHint,
+                error: error,
+                promotionSnapshot: promotionSnapshot,
+                auxiliaryView: nil,
+                auxiliarySegment: nil
+            )
+        }
+        let annotated = candidates.enumerated().map { offset, item in
+            item.withAuxiliaryCode(value.annotation(forAbsoluteIndex: windowStart + UInt32(offset)))
+        }
+        let segment: String?
+        if value.isActive {
+            segment = String(UnicodeScalar(value.trigger)) + value.code
+        } else {
+            segment = nil
+        }
+        return FrameSnapshot(
+            generation: generation,
+            sessionId: sessionId,
+            preedit: preedit,
+            candidates: annotated,
+            windowStart: windowStart,
+            highlight: highlight,
+            displayPinyin: displayPinyin,
+            commit: commit,
+            hasMore: hasMore,
+            truncated: truncated,
+            persistHint: persistHint,
+            error: error,
+            promotionSnapshot: promotionSnapshot,
+            auxiliaryView: value,
+            auxiliarySegment: segment
         )
     }
 }

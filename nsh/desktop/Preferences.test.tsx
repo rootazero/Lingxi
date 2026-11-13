@@ -115,6 +115,34 @@ test("category navigation leaves composition and commit unchanged", async () => 
   expect(app.texts()).toContain("已提交：—");
 });
 
+test("preferences use a measured sidebar at wide width and a top navigation at narrow width", async () => {
+  const wide = await openPreferences({ width: 1000, height: 800 });
+  expect(wide.shows("设置导航布局：左侧栏")).toBe(true);
+  expect(wide.shows("设置导航布局：顶部导航")).toBe(false);
+  await wide.press("设置分类：词库");
+  expect(wide.shows("词库路径：fixture.lx")).toBe(true);
+
+  const narrow = await openPreferences({ width: 640, height: 800 });
+  expect(narrow.shows("设置导航布局：顶部导航")).toBe(true);
+  expect(narrow.shows("设置导航布局：左侧栏")).toBe(false);
+  await narrow.press("设置分类：词库");
+  expect(narrow.shows("词库路径：fixture.lx")).toBe(true);
+});
+
+test("long dictionary paths and multiline info errors remain readable at both layouts", async () => {
+  const dictionaryPath = "C:/Users/lingxi/Application Data/dictionaries/production/zh-Hans/domain-super-long-name.lx";
+  const infoError = "词库校验失败：签名不匹配\n请重新安装词库后重试";
+  for (const width of [1000, 640]) {
+    const pathApp = await openPreferences({ width, height: 800, dictionaryPath });
+    await pathApp.press("设置分类：词库");
+    expect(pathApp.texts()).toContain(`词库路径：${dictionaryPath}`);
+
+    const errorApp = await openPreferences({ width, height: 800, infoError });
+    await errorApp.press("设置分类：词库");
+    expect(errorApp.texts()).toContain(infoError);
+  }
+});
+
 test("narrow category navigation keeps adaptive candidate controls usable", async () => {
   const app = await openPreferences({ width: 640, height: 800 });
   await app.press("设置分类：候选窗口");
@@ -250,6 +278,7 @@ test("explicit reload adopts returned settings and snapshot with one reload call
     reloadSnapshot: { rawInput: "reloaded", preedit: [{ text: "reloaded", kind: 1 }] },
   });
   await app.press("重新读取配置");
+  expect(calls(app, "reloadConfig").length).toBe(1);
   await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：sogou");
   await app.press("设置分类：词库");
@@ -273,6 +302,7 @@ test("reload errors keep the last returned settings visible", async () => {
   expect(app.texts()).toContain("输入方案：quanpin");
   await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：8");
+  expect(app.texts()).toContain("主动选词调频次数：1 次");
   expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
 });

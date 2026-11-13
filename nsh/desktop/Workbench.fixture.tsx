@@ -84,7 +84,7 @@ const fakeHost: WorkbenchHost = {
   select: (index) => commitFrame(frame.candidates[index]?.text ?? ""),
   info: () => ({
     info: {
-      dictionaryPath: "fixture.lx", entryCount: 10, keyCount: 2,
+      dictionaryPath: typeof host.params.dictionaryPath === "string" ? host.params.dictionaryPath : "fixture.lx", entryCount: 10, keyCount: 2,
       hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0,
     },
     error: typeof host.params.infoError === "string" ? host.params.infoError : "",

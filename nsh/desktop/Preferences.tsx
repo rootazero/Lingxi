@@ -1,5 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Slider, Switch } from "nsh/base";
+import { windowState } from "nsh/desktop";
 import { activeTheme } from "./theme";
 import type { DesktopInfo, DesktopSettings } from "./native";
 
@@ -50,6 +51,7 @@ export function Preferences(props: {
 }) {
   const theme = activeTheme();
   const category = signal<PreferenceCategory>("general");
+  const compactLayout = () => (windowState()?.contentBounds.size.width ?? 1000) < 760;
   const textStyle = { color: theme.candidateText };
   const secondaryStyle = { color: theme.candidateSecondaryText };
 
@@ -272,8 +274,20 @@ export function Preferences(props: {
         <Button onPress={props.onReload}><Text style={textStyle}>重新读取配置</Text></Button>
         <Button onPress={props.onClose}><Text style={textStyle}>返回工作台</Text></Button>
       </View>
-      <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, minWidth: 180 }}>
+      <View
+        style={{
+          flex: 1,
+          minHeight: 0,
+          flexDirection: compactLayout() ? "column" : "row",
+          gap: 12,
+        }}
+      >
+        <View
+          accessibilityLabel={compactLayout() ? "设置导航布局：顶部导航" : "设置导航布局：左侧栏"}
+          style={compactLayout()
+            ? { flexDirection: "row", flexWrap: "wrap", gap: 6 }
+            : { flexDirection: "column", gap: 6, width: 180, flexShrink: 0 }}
+        >
           <Each of={categories} key={(item) => item.id}>
             {(item) => (
               <Button
@@ -287,7 +301,10 @@ export function Preferences(props: {
             )}
           </Each>
         </View>
-        <Scroll style={{ flex: 1, minWidth: 320 }} contentStyle={{ flexDirection: "column", gap: 14, paddingBottom: 16 }}>
+        <Scroll
+          style={{ flex: 1, minWidth: 0, minHeight: 0 }}
+          contentStyle={{ flexDirection: "column", gap: 14, paddingBottom: 16 }}
+        >
           {activePage()}
         </Scroll>
       </View>

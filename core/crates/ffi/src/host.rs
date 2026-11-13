@@ -182,6 +182,7 @@ pub(crate) struct LxHostInner {
     pub(crate) exposure_generation: u64,
     pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
+    auxiliary: auxiliary::AuxiliaryStore,
     session_id: u64,
     pub(crate) generation: u64,
     window_start: u32,
@@ -246,6 +247,7 @@ pub(crate) struct LxHostInner {
     candidate_materialization_count: usize,
 }
 
+pub mod auxiliary;
 mod l2;
 mod local_context_score;
 pub(crate) mod selection_intent;
@@ -367,8 +369,10 @@ impl LxHostInner {
             target_token: self.utilities.target_token(),
             secure: false,
         };
-        self.utilities.finish_input(&mut self.engine, context);
-        self.utilities.apply_inline_candidates(&mut engine_frame);
+        if self.engine.auxiliary_snapshot().code.is_empty() {
+            self.utilities.finish_input(&mut self.engine, context);
+            self.utilities.apply_inline_candidates(&mut engine_frame);
+        }
         self.finish_key_transaction(engine_frame, &keys_before, segments_before, is_escape)
     }
 
@@ -586,7 +590,15 @@ impl LxHostInner {
         {
             self.statistics.record_usage(self.statistics_day, usage);
         }
-        frame.candidates = self.display_window(start, end)?;
+        frame.candidates = self.display_window(0, total)?;
+        self.auxiliary.freeze(
+            &self.engine,
+            &frame,
+            self.generation,
+            self.window_start,
+            (end - start) as u32,
+        );
+        frame.candidates = frame.candidates.drain(start..end).collect();
         frame.has_more = end < total;
         let engine = &self.engine;
         let store = &mut self.store;
@@ -1144,6 +1156,7 @@ unsafe fn create_impl_with_domain(
         l2_overlay: None,
         promotion_token: None,
         display_pinyin_scratch: Vec::new(),
+        auxiliary: auxiliary::AuxiliaryStore::default(),
         display_pinyin_generation: None,
         promoted_l2: None,
         l2_claim: None,
@@ -3091,6 +3104,7 @@ pub unsafe extern "C" fn lx_host_utilities_v1(
 
 #[cfg(test)]
 mod tests {
+    mod auxiliary;
     mod candidate_materialization;
     mod navigation_regressions;
     mod statistics_tests;

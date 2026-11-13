@@ -126,9 +126,23 @@ Three additional 201-sample real-pixel rounds after reverting the experiment rec
 
 The two stable bands show that the result is sensitive to the starting display phase; the end-to-end target remains unmet in every round. These measurements preserve the required 201 samples and real 1×1 GDI pixel definition.
 
+### Native visual QA (2026-11-13)
+
+The packaged release executable was exercised in a real Windows window with UI Automation used to focus the input control and real screen captures taken from the desktop. The isolated test states all rendered successfully:
+
+| State | Result |
+| --- | --- |
+| Light theme, horizontal candidates, width 280 | Pass; candidates remained on one row |
+| Light theme, vertical candidates, width 800 | Pass; candidates rendered as a vertical list |
+| Light theme, vertical width 800 after resize to 700×500 | Pass; window resized and content remained visible |
+| Dark theme, vertical width 800 | Pass; dark background and semantic text/selection colors rendered |
+| Restart with vertical width 800 persisted in isolated `APPDATA` | Pass; the packaged app loaded the saved state and rendered it |
+
+Screenshots and the machine-readable result are retained outside the repository at `C:\Temp\lingxi-native-qa-20261113\`: `light-horizontal-280.png`, `light-vertical-800.png`, `light-vertical-800-resize-700x500.png`, `dark-vertical-800.png`, `light-vertical-800-after-restart.png`, and `direct-render-report.json`. The earlier native UI Automation run also invoked the Preferences controls and read saved settings back after restart, as recorded in the foundation evidence above. In the current run, the NSH settings scroll surface did not expose `ScrollPattern`, so the current screenshots use isolated config states; this run does not claim a new direct Preferences slider/orientation click-path result.
+
 ### Acceptance still to perform
 
-- [ ] Narrow/wide candidate widths, light/dark switching and resize in the real native visual runtime; these have headless coverage only.
+- [x] Narrow/wide candidate widths, light/dark switching and resize in the real native visual runtime; screenshots and report retained outside the repository.
 - [ ] Installer creation/signing and installation under a separate Windows user account. Inno Setup is not installed; NSH emitted an `.iss` file but no installer.
 
 ## Non-goals

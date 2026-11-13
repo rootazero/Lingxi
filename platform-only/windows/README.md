@@ -99,12 +99,22 @@ Current controller evidence:
 - A real native Windows Workbench smoke test typed `nihao`, produced real candidates, paged with `=`/`-`, and committed `你好` with digit `1`.
 - The production directory package and ZIP were built. The directory was copied to `C:\Temp\lingxi-independent`, launched from a neutral working directory with isolated `APPDATA`, and committed `你好` from the real 600,000-entry dictionary. Packaged base/domain SHA256 values matched `core/data/out`; no checkout fallback was needed.
 - With packaged dictionaries removed, release displayed a missing-`base.lx` resource error instead of using development files. With malformed isolated `config.json`, release displayed the JSON error and left the file SHA256 unchanged.
+- Windows UI Automation invoked the real Preferences controls (coordinate mouse injection was not reliable). The app saved `xiaohe`, page size 6, vertical candidates and pinyin assistance; after restart UI Automation read all four values back. Real `nihc` input then decoded to `nihao` and rendered vertical candidates including `你好`.
+
+### Performance (2026-11-13)
+
+Hardware reported by Windows: 13th Gen Intel Core i9-13900H, 20 GiB RAM, Windows 11 build 28000. Both runs used the release build and 201 measured samples after 20 warmups.
+
+| Measurement | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Direct `WindowsHost::process_key` + owned snapshot | 1.4189 ms | 1.9224 ms | 2.1843 ms | 2.2880 ms |
+| SendKeys `n` → first candidate Button in UI Automation | 32.3278 ms | 33.5980 ms | 34.2969 ms | 40.8529 ms |
+
+The native probe excludes NSH rendering; reproduce it with `cargo run --release --manifest-path platform-only/windows/Cargo.toml --example l1_perf`. The second probe includes OS key injection and accessibility-tree polling and is **not pixel timing**. Its P95 exceeds the 20 ms target, so first-visible performance is not claimed to meet the target. No average-only substitution is made.
 
 ### Acceptance still to perform
 
-- [ ] Native Preferences mouse interaction and settings persistence across an app restart.
-- [ ] Vertical candidate layout in the real native visual runtime, including narrow/wide widths.
-- [ ] Performance measurements reported separately as P50/P95/P99; no performance values are claimed here.
+- [ ] Narrow/wide candidate widths, light/dark switching and resize in the real native visual runtime; these have headless coverage only.
 - [ ] Installer creation/signing and installation under a separate Windows user account. Inno Setup is not installed; NSH emitted an `.iss` file but no installer.
 
 ## Non-goals

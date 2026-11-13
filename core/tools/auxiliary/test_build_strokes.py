@@ -26,6 +26,13 @@ class StrokeBuildTests(unittest.TestCase):
 
     def test_mainland_overrides_cns_and_supplementary_han_is_retained(self):
         codes, manifest = self.run_build()
+        self.assertEqual(manifest["format"], "lingxi-aux-tsv-v1")
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["id"], "builtin-strokes")
+        self.assertEqual(manifest["compatibility"], "none")
+        self.assertEqual(manifest["source_kind"], "bundled")
+        self.assertEqual(manifest["redistribution"], "bundled_audited")
+        self.assertEqual(manifest["record_counts"], {"read": 3, "usable": 3, "skipped": 0})
         self.assertEqual(codes, {"一": "h", "二": "hh", "𠀀": "hspnh"})
         self.assertEqual(manifest["characters"], {"一": "GF0023-2020", "二": "GF0023-2020", "𠀀": "CNS11643"})
         self.assertEqual(manifest["counts"]["missing_mainland"], 0)

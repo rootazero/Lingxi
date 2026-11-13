@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "display_name",
+    "compatibility",
+    "format",
+    "word_rule",
+    "table_sha256",
+    "source_kind",
+    "source_name",
+    "redistribution",
+    "license_evidence",
+    "record_counts"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+    "display_name": {"type": "string", "minLength": 1},
+    "compatibility": {"enum": ["none", "ziranma", "xiaohe"]},
+    "format": {"const": "lingxi-aux-tsv-v1"},
+    "word_rule": {"enum": ["none", "first_last", "stroke"]},
+    "table_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "source_kind": {"enum": ["bundled", "user_import"]},
+    "source_name": {"type": "string", "minLength": 1},
+    "redistribution": {"enum": ["bundled_audited", "user_supplied", "blocked"]},
+    "license_evidence": {"type": "string", "minLength": 1},
+    "record_counts": {
+      "type": "object",
+      "required": ["read", "usable", "skipped"],
+      "properties": {
+        "read": {"type": "integer", "minimum": 0},
+        "usable": {"type": "integer", "minimum": 0},
+        "skipped": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

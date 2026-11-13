@@ -97,7 +97,7 @@ A missing file uses defaults. Invalid JSON is reported in the UI rather than sil
 
 Current controller evidence:
 
-- Rust tests: **1 + 9 + 15 + 7 passed** (library, config, host L1, resources); NSH tests: **48/48 passed**. `nsh check` passed.
+- Rust tests: **1 + 9 + 15 + 7 passed** (library, config, host L1, resources); NSH tests: **52/52 passed**. `nsh check` passed.
 - A real native Windows Workbench smoke test typed `nihao`, produced real candidates, paged with `=`/`-`, and committed `你好` with digit `1`.
 - The production directory package and ZIP were built. The directory was copied to `C:\Temp\lingxi-independent`, launched from a neutral working directory with isolated `APPDATA`, and committed `你好` from the real 600,000-entry dictionary. Packaged base/domain SHA256 values matched `core/data/out`; no checkout fallback was needed.
 - With packaged dictionaries removed, release displayed a missing-`base.lx` resource error instead of using development files. With malformed isolated `config.json`, release displayed the JSON error and left the file SHA256 unchanged.

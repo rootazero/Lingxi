@@ -1,4 +1,5 @@
 pub mod config;
+pub mod desktop;
 mod ffi_host;
 pub mod host;
 pub mod resources;

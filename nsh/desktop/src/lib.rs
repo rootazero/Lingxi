@@ -1,9 +1,15 @@
-use lingxi_windows::{
-    ConfigStore, DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths,
-    ResourcePaths, SettingsResult, WindowsHost,
-};
+// Each desktop target supplies construction and path policy from platform-only.
+#[cfg(target_os = "windows")]
+use lingxi_windows::desktop as platform;
+#[cfg(not(target_os = "windows"))]
+compile_error!("the NSH desktop platform adapter is currently implemented only for Windows");
+
 use nsh_core::prelude::*;
-use std::path::{Path, PathBuf};
+use platform::{
+    DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, NativeHost,
+    SettingsResult,
+};
+use std::path::Path;
 
 thread_local! {
     static CANDIDATE_TEXT_MEASURER: std::cell::RefCell<Option<Box<dyn Fn(&str, &str) -> nsh_core::Points>>> = const { std::cell::RefCell::new(None) };
@@ -38,74 +44,19 @@ impl Native {
         _base_dictionary_url: String,
         _domain_dictionary_url: String,
     ) -> DesktopHost {
-        let config_store = match ConfigStore::user_default() {
-            Ok(store) => store,
-            Err(error) => {
-                return failed_user_host(
-                    DesktopConfig::default(),
-                    None,
-                    "configError",
-                    format!("配置加载失败：{error}"),
-                );
-            }
-        };
-        let config = match config_store.load() {
-            Ok(config) => config,
-            Err(error) => {
-                return failed_user_host(
-                    DesktopConfig::default(),
-                    Some(config_store),
-                    "configError",
-                    format!("配置加载失败：{error}"),
-                );
-            }
-        };
-        let learning_dir = config_store.learning_dir();
-        let executable = match std::env::current_exe() {
-            Ok(executable) => executable,
-            Err(error) => {
-                return failed_user_host(
-                    config,
-                    Some(config_store),
-                    "resourceError",
-                    format!("词库路径解析失败：{error}"),
-                );
-            }
-        };
-        let development_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let resources = match ResourcePaths::resolve_runtime(&executable, &development_root) {
-            Ok(resources) => resources,
-            Err(error) => {
-                return failed_user_host(
-                    config,
-                    Some(config_store),
-                    "resourceError",
-                    format!("词库加载失败：{error}"),
-                );
-            }
-        };
-
         DesktopHost {
-            host: WindowsHost::create(
-                config,
-                HostPaths {
-                    resources,
-                    learning_dir,
-                    config: config_store,
-                },
-            ),
+            host: platform::create_user_host(Path::new(env!("CARGO_MANIFEST_DIR"))),
         }
     }
 
     /// Returns absolute dictionary paths for this development checkout.
     pub fn development_dictionary_paths() -> DictionaryPathsObject {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../core/data/out");
+        let (base, domain, app) =
+            platform::development_dictionary_paths(Path::new(env!("CARGO_MANIFEST_DIR")));
         DictionaryPathsObject {
-            base_path: root.join("base.lx").to_string_lossy().into_owned(),
-            domain_path: root.join("domain.lx").to_string_lossy().into_owned(),
-            app_path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .to_string_lossy()
-                .into_owned(),
+            base_path: base.to_string_lossy().into_owned(),
+            domain_path: domain.to_string_lossy().into_owned(),
+            app_path: app.to_string_lossy().into_owned(),
         }
     }
 }
@@ -204,7 +155,7 @@ pub struct InfoResultObject {
 /// A serial, owned Lingxi L1 engine host.
 #[class]
 pub struct DesktopHost {
-    host: WindowsHost,
+    host: NativeHost,
 }
 
 #[class]
@@ -217,16 +168,14 @@ impl DesktopHost {
         learning_dir: String,
         config_path: String,
     ) -> Self {
-        let paths = HostPaths {
-            resources: ResourcePaths {
-                base: PathBuf::from(base_path),
-                domain: PathBuf::from(domain_path),
-            },
-            learning_dir: PathBuf::from(learning_dir),
-            config: ConfigStore::at(PathBuf::from(config_path)),
-        };
         Self {
-            host: WindowsHost::create(config.into(), paths),
+            host: platform::create_host(
+                config.into(),
+                base_path,
+                domain_path,
+                learning_dir,
+                config_path,
+            ),
         }
     }
 
@@ -292,17 +241,6 @@ impl DesktopHost {
             .err()
             .map(|error| error.to_string())
             .unwrap_or_default()
-    }
-}
-
-fn failed_user_host(
-    config: DesktopConfig,
-    config_store: Option<ConfigStore>,
-    status: &'static str,
-    message: String,
-) -> DesktopHost {
-    DesktopHost {
-        host: WindowsHost::failed(config, config_store, status, message),
     }
 }
 

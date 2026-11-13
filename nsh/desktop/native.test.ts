@@ -69,3 +69,111 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
   expect(info.info.keyCount).toBeGreaterThan(0);
   host.dispose();
 });
+
+// These tests exercise the real native contract. Linux runs the same tests once
+// Task 3 supplies its platform adapter; no simulated Linux host is used here.
+function contractHost(settings: Partial<DesktopSettings> = {}, configName = "native-contract-config.json") {
+  const dictionaries = developmentDictionaryPaths();
+  return new DesktopHost(
+    {
+      inputScheme: "quanpin",
+      jianpinEnabled: true,
+      fuzzyMask: 0,
+      pageSize: 3,
+      learningPaused: true,
+      candidateOrientation: "horizontal",
+      candidateHorizontalWidth: 398,
+      showPinyinInCandidates: false,
+      ...settings,
+    },
+    dictionaries.basePath,
+    dictionaries.domainPath,
+    dictionaries.appPath,
+    `${dictionaries.appPath}/.nsh/${configName}`,
+  );
+}
+
+function contractKey(key: string, text = "") {
+  return { key, text, shift: false, ctrl: false, alt: false };
+}
+
+function contractType(host: DesktopHost, text: string) {
+  let result = host.snapshot();
+  for (const character of text) result = host.processKey(contractKey(character, character));
+  return result;
+}
+
+test("DesktopHost snapshots own nested values across mutations and later calls", () => {
+  const host = contractHost();
+  const old = contractType(host, "ni");
+  const saved = JSON.stringify(old);
+  const copy = host.snapshot();
+  copy.candidates[0].text = "mutated candidate";
+  copy.preedit[0].text = "mutated preedit";
+  expect(JSON.stringify(host.snapshot())).toBe(saved);
+  contractType(host, "hao");
+  host.processKey(contractKey("Backspace"));
+  expect(JSON.stringify(old)).toBe(saved);
+  host.dispose();
+});
+
+test("DesktopHost selects absolute indices after paging and consumes each commit once", () => {
+  const host = contractHost();
+  const initial = contractType(host, "nihao");
+  expect(initial.hasMore).toBe(true);
+  const paged = host.processKey(contractKey("PageDown"));
+  expect(paged.windowStart).toBeGreaterThan(0);
+  const expected = paged.candidates[0].text;
+  const selected = host.select(paged.windowStart);
+  expect(selected.status).toBe("ready");
+  expect(selected.commit).toBe(expected);
+  expect(host.consumeCommit()).toBe(expected);
+  expect(host.consumeCommit()).toBe("");
+  expect(host.snapshot().commit).toBe("");
+  expect(selected.commit).toBe(expected);
+  expect(host.persist()).toBe("");
+  expect(host.consumeCommit()).toBe("");
+  host.dispose();
+});
+
+test("DesktopHost retains the previous valid snapshot on engine error and recovers", () => {
+  const host = contractHost();
+  const before = contractType(host, "nihao");
+  const failed = host.select(0xffffffff);
+  expect(failed.status).toBe("engineError");
+  expect(failed.error.length).toBeGreaterThan(0);
+  expect({ ...failed, status: before.status, error: before.error }).toEqual(before);
+  expect(host.snapshot()).toEqual(failed);
+  const recovered = host.processKey(contractKey("a", "a"));
+  expect(recovered.status).toBe("ready");
+  expect(recovered.error).toBe("");
+  expect(recovered.rawInput).toBe("nihaoa");
+  host.dispose();
+});
+
+test("DesktopHost round-trips every public settings field through apply, settings and reload", () => {
+  const host = contractHost();
+  const next: DesktopSettings = {
+    inputScheme: "xiaohe",
+    jianpinEnabled: false,
+    fuzzyMask: 0x7ff,
+    pageSize: 5,
+    learningPaused: true,
+    candidateOrientation: "vertical",
+    candidateHorizontalWidth: 800,
+    showPinyinInCandidates: true,
+  };
+  const applied = host.applySettings(next);
+  expect(applied.persistenceError).toBe("");
+  expect(applied.snapshot.status).toBe("ready");
+  expect(applied.settings).toEqual(next);
+  applied.settings.candidateOrientation = "horizontal";
+  expect(host.settings().settings).toEqual(next);
+  const reloaded = contractHost({}, "native-contract-config.json");
+  const loaded = reloaded.reloadConfig();
+  expect(loaded.persistenceError).toBe("");
+  expect(loaded.settings).toEqual(next);
+  expect(reloaded.settings().settings).toEqual(next);
+  reloaded.dispose();
+  host.dispose();
+});

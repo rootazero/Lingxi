@@ -150,8 +150,9 @@ fn selection_threshold_defaults_and_round_trips() {
 fn invalid_selection_threshold_preserves_config_policy() {
     let dir = TestDir::new("invalid-selection-threshold");
     for threshold in ["0", "5", "4294967295"] {
-        let (store, path) =
-            store_with_json(&dir, &format!(r#"{{"selection_threshold":{threshold}}}"#));
+        let contents = format!(r#"{{"selection_threshold":{threshold}}}"#);
+        let (store, path) = store_with_json(&dir, &contents);
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
         assert_eq!(store.load().unwrap().selection_threshold, 1);
         store.save(&DesktopConfig::default()).unwrap();
         assert_eq!(store.reload().unwrap().selection_threshold, 1);

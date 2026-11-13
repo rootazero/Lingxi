@@ -666,6 +666,69 @@ fn failed_host_with_config_store_never_applies_or_saves_settings() {
     assert_eq!(applied.snapshot.error, "owned bootstrap failure");
 }
 
+fn preference_fields(path: &Path) -> Vec<Vec<String>> {
+    preference_rows(path)
+        .into_iter()
+        .map(|row| row.split('\t').map(str::to_owned).collect())
+        .collect()
+}
+
+fn establish_preference(
+    dir: &TestDir,
+    threshold: u32,
+    initial_target_index: usize,
+    numeric: bool,
+) -> Vec<Vec<String>> {
+    let mut host = host(
+        dir,
+        DesktopConfig {
+            selection_threshold: threshold,
+            ..DesktopConfig::default()
+        },
+    );
+    let initial = type_text(&mut host, "nihao");
+    let target = initial.candidates[initial_target_index].text.clone();
+    for round in 0..threshold {
+        let snapshot = if round == 0 {
+            initial.clone()
+        } else {
+            type_text(&mut host, "nihao")
+        };
+        let index = snapshot
+            .candidates
+            .iter()
+            .position(|candidate| candidate.text == target)
+            .unwrap_or_else(|| panic!("target {target:?} disappeared: {snapshot:?}"));
+        if numeric {
+            let key_text = (index + 1).to_string();
+            host.process_key(key(&key_text, &key_text));
+        } else {
+            host.select(snapshot.window_start + index as u32);
+        }
+        host.persist().unwrap();
+    }
+    preference_fields(&dir.learning_dir())
+}
+
+#[test]
+fn explicit_selection_thresholds_and_entry_points_establish_real_preferences() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let cases = [
+        ("threshold-1-numeric-first", 1, 0, true),
+        ("threshold-2-click-nonfirst", 2, 1, false),
+        ("threshold-3-numeric-nonfirst", 3, 1, true),
+        ("threshold-4-click-first", 4, 0, false),
+    ];
+
+    for (name, threshold, initial_target_index, numeric) in cases {
+        let dir = TestDir::new(name);
+        let rows = establish_preference(&dir, threshold, initial_target_index, numeric);
+        assert_eq!(rows.len(), 1, "threshold {threshold}: {rows:?}");
+        assert_eq!(rows[0].get(2).map(String::as_str), Some("P"));
+        assert_eq!(rows[0].get(3).map(String::as_str), Some("0"));
+    }
+}
+
 #[test]
 fn explicit_selection_and_navigation_space_change_real_learning_order() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
@@ -700,6 +763,63 @@ fn explicit_selection_and_navigation_space_change_real_learning_order() {
     let mut navigation_restarted = host(&navigation_dir, DesktopConfig::default());
     let navigation_again = type_text(&mut navigation_restarted, "nihao");
     assert_eq!(navigation_again.candidates[0].text, navigated_text);
+}
+
+#[test]
+fn selection_state_clears_on_cancel_and_settings_reset() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    for (name, reset) in [("escape", "Escape"), ("enter", "Enter")] {
+        let dir = TestDir::new(&format!("selection-clear-{name}"));
+        let mut host = host(&dir, DesktopConfig::default());
+        type_text(&mut host, "nihao");
+        host.move_selection(1);
+        host.process_key(key(reset, ""));
+        host.process_key(key(" ", " "));
+        host.persist().unwrap();
+        assert!(preference_rows(&dir.learning_dir()).is_empty());
+    }
+
+    let no_candidates_dir = TestDir::new("selection-clear-no-candidates");
+    let mut no_candidates = host(&no_candidates_dir, DesktopConfig::default());
+    no_candidates.move_selection(1);
+    type_text(&mut no_candidates, "nihao");
+    no_candidates.process_key(key(" ", " "));
+    no_candidates.persist().unwrap();
+    assert!(preference_rows(&no_candidates_dir.learning_dir()).is_empty());
+
+    let settings_dir = TestDir::new("selection-clear-settings");
+    let mut settings_host = host(&settings_dir, DesktopConfig::default());
+    type_text(&mut settings_host, "nihao");
+    settings_host.move_selection(1);
+    let mut changed = settings_host.settings();
+    changed.page_size = 5;
+    assert_eq!(settings_host.apply_settings(changed).persistence_error, "");
+    settings_host.process_key(key(" ", " "));
+    settings_host.persist().unwrap();
+    assert!(preference_rows(&settings_dir.learning_dir()).is_empty());
+}
+
+#[test]
+fn keyboard_navigation_paths_mark_space_as_explicit() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    for (name, navigation_key) in [("arrow", "ArrowRight"), ("tab", "Tab"), ("page", "=")] {
+        let dir = TestDir::new(&format!("selection-keyboard-{name}"));
+        let mut host = host(
+            &dir,
+            DesktopConfig {
+                page_size: 3,
+                ..DesktopConfig::default()
+            },
+        );
+        let typed = type_text(&mut host, "nihao");
+        assert!(!typed.candidates.is_empty());
+        host.process_key(key(navigation_key, navigation_key));
+        host.process_key(key(" ", " "));
+        host.persist().unwrap();
+        let rows = preference_fields(&dir.learning_dir());
+        assert_eq!(rows.len(), 1, "{name}: {rows:?}");
+        assert_eq!(rows[0].get(2).map(String::as_str), Some("P"));
+    }
 }
 
 #[test]
@@ -757,20 +877,15 @@ fn threshold_change_is_latched_at_next_composition() {
     active_host.persist().unwrap();
     let pending = preference_rows(&dir.learning_dir());
     assert_eq!(pending.len(), 1);
-    assert!(
-        pending[0].contains("\tV\t1\t"),
-        "pending row: {}",
-        pending[0]
-    );
+    let pending_fields = preference_fields(&dir.learning_dir());
+    assert_eq!(pending_fields[0].get(2).map(String::as_str), Some("V"));
+    assert_eq!(pending_fields[0].get(3).map(String::as_str), Some("1"));
 
     type_text(&mut active_host, "nihao");
     active_host.select(1);
     active_host.persist().unwrap();
-    let established = preference_rows(&dir.learning_dir());
+    let established = preference_fields(&dir.learning_dir());
     assert_eq!(established.len(), 1);
-    assert!(
-        established[0].contains("\tP\t0\t0\t"),
-        "established row: {}",
-        established[0]
-    );
+    assert_eq!(established[0].get(2).map(String::as_str), Some("P"));
+    assert_eq!(established[0].get(3).map(String::as_str), Some("0"));
 }

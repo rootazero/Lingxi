@@ -75,7 +75,10 @@ fn hash(value: &str, size: usize) -> bool {
 fn capabilities(value: &BTreeMap<String, u32>) -> bool {
     !value.is_empty()
         && value.iter().all(|(key, version)| {
-            matches!(key.as_str(), "lx" | "english" | "emoji" | "auxiliary") && *version == 1
+            matches!(
+                key.as_str(),
+                "lx" | "english" | "emoji" | "auxiliary" | "lexical_tables"
+            ) && *version == 1
         })
 }
 pub(crate) fn valid_url(value: &str) -> bool {
@@ -121,6 +124,8 @@ impl ReleaseManifest {
                         | "extension"
                         | "english"
                         | "emoji"
+                        | "emoji_search"
+                        | "levels"
                         | "auxiliary"
                         | "metadata"
                         | "license"
@@ -232,7 +237,7 @@ impl InstalledRelease {
     }
     pub fn path(&self, resource: &Resource) -> PathBuf {
         let category = match resource.kind.as_str() {
-            "base" | "english" | "emoji" => Some("base"),
+            "base" | "english" | "emoji" | "emoji_search" | "levels" => Some("base"),
             "extension" => Some("extensions"),
             "auxiliary" => Some("auxiliary"),
             _ => None,
@@ -391,9 +396,9 @@ impl Installation {
             return Err("Previous release changed before rollback".into());
         }
         if let Some(id) = state.active {
-            state.blocked.insert(id.clone());
-            state.previous = Some(id);
+            state.blocked.insert(id);
         }
+        state.previous = None;
         state.active = Some(target.manifest.release_id.clone());
         atomic_json(&self.root.join("active.json"), &state)
     }

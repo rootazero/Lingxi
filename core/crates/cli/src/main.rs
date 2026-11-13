@@ -58,6 +58,10 @@ enum Command {
         english: PathBuf,
         #[arg(long)]
         emoji: PathBuf,
+        #[arg(long)]
+        emoji_search: Option<PathBuf>,
+        #[arg(long)]
+        levels: Option<PathBuf>,
     },
 }
 
@@ -89,7 +93,16 @@ fn main() -> ExitCode {
             domain,
             english,
             emoji,
-        } => commands::base::validate_resources(&base, &domain, &english, &emoji),
+            emoji_search,
+            levels,
+        } => commands::base::validate_resources(
+            &base,
+            &domain,
+            &english,
+            &emoji,
+            emoji_search.as_deref(),
+            levels.as_deref(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

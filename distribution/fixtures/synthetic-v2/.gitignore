@@ -1,0 +1,3 @@
+# Tiny synthetic compatibility fixtures, never shipping dictionaries.
+!release/base.lx
+!release/domain.lx

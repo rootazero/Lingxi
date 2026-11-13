@@ -79,34 +79,11 @@ class IOSInputsTests(unittest.TestCase):
         self.assertIn("iOS gate prerequisite/audit FAILED:", result.stderr)
         self.assertIn("LingxiKeyboard.appex/Info.plist", result.stderr)
 
-    def test_archive_wrapper_does_not_report_success_for_missing_resources(self) -> None:
-        stage, source, _, _ = self.resource_fixture()
-        scripts = stage.parent
-        wrapper = scripts / "build-ios.sh"
-        for name in ["build-ios.sh", "check-ios-inputs.py"]:
-            shutil.copyfile(SCRIPT.parent / name, scripts / name)
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        for path in [stage, scripts / "cargo-guarded.sh", scripts / "build-rust-ios.sh",
-                     bin_dir / "xcodebuild", bin_dir / "codesign"]:
-            path.write_text("#!/bin/sh\nexit 0\n")
-            path.chmod(0o755)
-        archive = self.root / "Test.xcarchive"
-        app = archive / "Products/Applications/Lingxi.app"
-        extension = app / "PlugIns/LingxiKeyboard.appex"
-        extension.mkdir(parents=True)
-        (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "fixture"}))
-        (extension / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": "fixture.keyboard",
-            "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
-        }))
-        result = subprocess.run(["bash", wrapper, "--archive", "--signing-identity", "fixture",
-                                 "--team-id", "fixture", "--archive-path", archive,
-                                 "--full-dictionaries", source], capture_output=True, text=True,
-                                env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertNotIn("signed archive build PASS", result.stdout)
-        self.assertIn("dictionary-manifest.json", result.stderr)
+    def test_archive_wrapper_rejects_obsolete_bundle_flags(self) -> None:
+        result = subprocess.run(["bash", str(SCRIPT.parent / "build-ios.sh"), "--archive",
+                                 "--full-dictionaries", str(self.root)], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("independent distribution", result.stderr)
 
     def resource_fixture(self) -> tuple[Path, Path, Path, dict[str, Path]]:
         scripts = self.root / "apple/ios/Scripts"
@@ -146,86 +123,44 @@ class IOSInputsTests(unittest.TestCase):
         destination = scripts.parent / "LingxiKeyboard/Dictionaries"
         return scripts / "prepare-ios-resources.sh", data / "out", destination, sources
 
-    def test_complete_admission_requires_local_validator_but_light_does_not(self) -> None:
-        script, source, destination, _ = self.resource_fixture()
-        (self.root / "core/target/release/lingxi").unlink()
-        result = subprocess.run(["bash", script], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("cargo-guarded.sh", result.stderr)
-        self.assertFalse(destination.exists())
-        subprocess.run(["bash", script, "--dictionary", source / "base.lx"], check=True, capture_output=True)
+    def test_empty_bundle_does_not_require_canonical_outputs_or_validator(self) -> None:
+        self.module.verify_complete_dictionary(self.root / "missing-resources")
 
-    def test_validator_rejection_blocks_staging_and_live_bundle(self) -> None:
-        script, source, destination, _ = self.resource_fixture()
-        subprocess.run(["bash", script], check=True, capture_output=True)
-        before = (destination / "dictionary-manifest.json").read_bytes()
-        validator = self.root / "core/target/release/lingxi"
-        validator.write_text("#!/bin/sh\nprintf 'semantic rejection: %s\\n' \"$*\" >&2\nexit 11\n")
-        result = subprocess.run(["bash", script], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("semantic rejection: validate-resources --base", result.stderr)
-        self.assertEqual((destination / "dictionary-manifest.json").read_bytes(), before)
-        with patch.object(self.module, "ROOT", self.root):
-            with self.assertRaisesRegex(ValueError, "semantic rejection: validate-resources --base"):
-                self.module.verify_complete_dictionary(destination, source)
+    def test_staging_rejects_unowned_lexical_assets_without_deleting_them(self) -> None:
+        resources = self.root / "apple/ios/LingxiKeyboard/Dictionaries"
+        resources.mkdir(parents=True)
+        unknown = resources / "unexpected.tsv"
+        unknown.write_text("unowned lexical asset")
+        with self.assertRaisesRegex(ValueError, "forbidden"):
+            self.module.RESOURCE_CONTRACT.prepare(self.root)
+        self.assertTrue(unknown.exists())
 
-    def test_staging_publishes_exact_set_and_light_mode_clears_it(self) -> None:
-        script, source, destination, sources = self.resource_fixture()
-        subprocess.run(["bash", script], check=True, capture_output=True)
-        manifest = json.loads((destination / "dictionary-manifest.json").read_text())
-        self.assertTrue(manifest["complete"])
-        self.assertEqual(manifest["source"], "core/data/out")
-        self.assertEqual(set(manifest["files"]), set(sources))
-        for name, path in sources.items():
-            data = path.read_bytes()
-            self.assertEqual((destination / name).read_bytes(), data)
-            self.assertEqual(manifest["files"][name], {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-        subprocess.run(["bash", script, "--dictionary", source / "base.lx"], check=True, capture_output=True)
-        self.assertEqual({p.name for p in destination.iterdir()}, {"dictionary-manifest.json", "lingxi_dictionary.lx"})
-        self.assertFalse(json.loads((destination / "dictionary-manifest.json").read_text())["complete"])
+    def test_staging_purges_known_legacy_assets(self) -> None:
+        resources = self.root / "apple/ios/LingxiKeyboard/Dictionaries"
+        resources.mkdir(parents=True)
+        for name in self.module.RESOURCE_CONTRACT.LEGACY_NAMES:
+            (resources / name).write_text("obsolete generated resource")
+        self.module.RESOURCE_CONTRACT.prepare(self.root)
+        self.assertEqual(list(resources.iterdir()), [])
 
-    def test_staging_rejects_bad_input_before_replacing_files(self) -> None:
-        script, _, destination, sources = self.resource_fixture()
-        subprocess.run(["bash", script], check=True, capture_output=True)
-        before = {p.name: p.read_bytes() for p in destination.iterdir()}
-        for name, data in [("LICENSE-typos.txt", None), ("NOTICE-emoji.txt", b""),
-                           ("base.lx", b""), ("english-words.tsv", b""),
-                           ("emoji-annotations.tsv", b""), ("levels-en.tsv", b"D1\tword\n")]:
-            with self.subTest(name=name):
-                path = sources[name]
-                original = path.read_bytes()
-                if data is None:
-                    path.unlink()
-                else:
-                    path.write_bytes(data)
-                result = subprocess.run(["bash", script], capture_output=True)
-                self.assertNotEqual(result.returncode, 0, result.stdout.decode())
-                self.assertIn(path.name, result.stderr.decode())
-                self.assertEqual({p.name: p.read_bytes() for p in destination.iterdir()}, before)
-                path.write_bytes(original)
+    def test_staging_preserves_external_dictionary_sources(self) -> None:
+        external = self.root / "core/data/out/base.lx"
+        external.parent.mkdir(parents=True)
+        external.write_text("independent build output")
+        installed = self.root / "AppGroup/dict/base/imported/personal.lx"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("personal data")
+        self.module.RESOURCE_CONTRACT.prepare(self.root)
+        self.assertEqual(external.read_text(), "independent build output")
+        self.assertEqual(installed.read_text(), "personal data")
 
-    def test_live_bundle_resource_gate_rejects_drift(self) -> None:
-        script, source, destination, _ = self.resource_fixture()
-        subprocess.run(["bash", script], check=True, capture_output=True)
-        manifest_path = destination / "dictionary-manifest.json"
-        original = json.loads(manifest_path.read_text())
-        with patch.object(self.module, "ROOT", self.root):
-            self.module.verify_complete_dictionary(destination, source)
-            for field, value in [("bytes", -1), ("sha256", "0" * 64)]:
-                manifest = json.loads(json.dumps(original))
-                manifest["files"].setdefault("levels-en.tsv", {})[field] = value
-                manifest_path.write_text(json.dumps(manifest))
-                with self.assertRaises(ValueError):
-                    self.module.verify_complete_dictionary(destination, source)
-            manifest_path.write_text(json.dumps(original))
-            path = destination / "NOTICE-emoji.txt"
-            path.write_text("noncanonical notice\n")
-            manifest = json.loads(json.dumps(original))
-            manifest["files"][path.name] = {"bytes": path.stat().st_size,
-                                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-            manifest_path.write_text(json.dumps(manifest))
-            with self.assertRaisesRegex(ValueError, "differs from shared source"):
-                self.module.verify_complete_dictionary(destination, source)
+    def test_live_bundle_rejects_lexical_data_even_without_old_receipt(self) -> None:
+        for name in ["base.lx", "levels-en.tsv", "aux-strokes.tsv"]:
+            path = self.root / name
+            path.write_text("unexpected dictionary")
+            with self.assertRaisesRegex(ValueError, "forbidden"):
+                self.module.verify_complete_dictionary(self.root)
+            path.unlink()
 
     def test_native_archive_platform_is_rejected_for_simulator(self) -> None:
         with self.assertRaisesRegex(ValueError, "platform"):

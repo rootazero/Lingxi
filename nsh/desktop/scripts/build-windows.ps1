@@ -44,6 +44,10 @@ if (-not (Test-Path -LiteralPath $nshPath -PathType Leaf)) {
     throw "nsh was not found on PATH or at the standard install location: $nshPath"
 }
 
+$dictionaryChannel = $null
+if (-not [Uri]::TryCreate($env:LINGXI_DICTIONARY_CHANNEL_URL, [UriKind]::Absolute, [ref]$dictionaryChannel) -or $dictionaryChannel.Scheme -ne 'https') {
+    throw 'Set LINGXI_DICTIONARY_CHANNEL_URL to the published HTTPS dictionary channel before packaging.'
+}
 & $stageResourcesScript
 
 Invoke-ExternalCommand -FilePath $cargoCommand.Source -WorkingDirectory $repositoryRoot -ArgumentList @(

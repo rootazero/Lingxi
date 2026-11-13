@@ -38,7 +38,7 @@ class CurrentProvenanceTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", self.root], check=True, capture_output=True)
         subprocess.run(["git", "add", "."], cwd=self.root, check=True, capture_output=True)
         # Resources intentionally ignored by Git still belong to the separate canonical input set.
-        self.resources = self.module.RESOURCES.complete_sources(self.root, self.root / "core/data/out")
+        self.resources = {}
         for path in self.resources.values():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture resource\n")
@@ -58,9 +58,6 @@ class CurrentProvenanceTests(unittest.TestCase):
         self.tool_patch = patch.object(self.module, "output", side_effect=self.tool)
         self.tool_patch.start()
         self.addCleanup(self.tool_patch.stop)
-        self.native_patch = patch.object(self.module.RESOURCES, "validate_native")
-        self.native_patch.start()
-        self.addCleanup(self.native_patch.stop)
 
     def tool(self, root: Path, *args: str) -> str:
         if args == ("git", "rev-parse", "HEAD"):
@@ -151,17 +148,13 @@ class CurrentProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing|regular|input"):
             self.verify(original)
 
-    def test_generated_target_is_not_source_but_resource_data_notice_license_are(self) -> None:
+    def test_generated_outputs_and_external_dictionaries_are_not_app_inputs(self) -> None:
         original = self.build()
         (self.root / "core/target/ignored.rs").write_text("generated\n")
+        external = self.root / "core/data/out/base.lx"
+        external.parent.mkdir(parents=True, exist_ok=True)
+        external.write_text("independently released dictionary\n")
         self.verify(original)
-        for name in ["base.lx", "NOTICE-base.txt", "LICENSE-esdb.txt"]:
-            path = self.resources[name]
-            data = path.read_bytes()
-            path.write_bytes(data + b"drift")
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "input|snapshot|resource"):
-                self.verify(original)
-            path.write_bytes(data)
 
     def test_archive_bytes_missing_and_foreign_paths_are_rejected(self) -> None:
         original = self.build()
@@ -309,7 +302,8 @@ class CurrentProvenanceTests(unittest.TestCase):
         command = ["bash", str(scripts / "build-ios.sh"), "--archive",
                    "--current-receipt", str(self.receipt), "--signing-identity", "fixture",
                    "--team-id", "fixture", "--"]
-        environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+        environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
+                       "LINGXI_DICTIONARY_CHANNEL_URL": "https://example.org/channels/stable.json"}
         for arguments in [["OTHER_LDFLAGS=/tmp/old/libffi.a"], ["-xcconfig", "/tmp/foreign.xcconfig"],
                           ["LINGXI_IOS_FFI_ARCHIVE=/tmp/old/libffi.a"],
                           ["PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]=foreign"],

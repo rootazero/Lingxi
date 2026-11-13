@@ -119,7 +119,12 @@ impl DictionaryUpdater {
                         .as_ref()
                         .is_none_or(|url| url.starts_with("https://")),
                 )
-                .timeout_global(Some(Duration::from_secs(120)))
+                // Bound stalled I/O so cancellation/shutdown never waits for the complete download budget.
+                .timeout_resolve(Some(Duration::from_secs(10)))
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .timeout_recv_response(Some(Duration::from_secs(15)))
+                .timeout_per_read(Some(Duration::from_secs(5)))
+                .timeout_global(Some(Duration::from_secs(900)))
                 .build()
                 .into(),
             validate,

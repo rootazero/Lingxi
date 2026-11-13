@@ -17,12 +17,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
+        etag = f'"{manifest["release_id"]}"'
         if mode == "slow" and self.path == "/channel.json":
             time.sleep(0.3)
         updated = {**manifest, "resources": [{**r, "url": f"{origin}/{r['filename']}"} for r in manifest["resources"]]}
         body = json.dumps(updated).encode()
         if self.path == "/channel.json":
-            if self.headers.get("If-None-Match") == '"fixture-v1"':
+            if self.headers.get("If-None-Match") == etag:
                 self.send_response(304)
                 self.end_headers()
                 return
@@ -48,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = b"corrupt"
         self.send_response(200)
         if self.path == "/channel.json":
-            self.send_header("ETag", '"fixture-v1"')
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

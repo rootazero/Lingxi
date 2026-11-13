@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 @testable import LingxiIOSShared
 
 @Suite("Downloaded App Group dictionaries")
@@ -14,7 +14,7 @@ struct DownloadedDictionaryTests {
         try FileManager.default.copyItem(at: fixture, to: stage)
         let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
         let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
-        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities))
+        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities))
     }
 
     @Test func hostAndKeyboardUseTheSameCompletedReleaseWithoutAnEmbeddedBundle() throws {

@@ -17,6 +17,7 @@ workspace = true
 clap.workspace = true
 engine.workspace = true
 learning.workspace = true
+statistics = { path = "../statistics" }
 tempfile.workspace = true
 pinyin.workspace = true
 serde = { version = "1", features = ["derive"] }

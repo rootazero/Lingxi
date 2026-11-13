@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use ffi::{
-    LX_RESOURCE_KIND_EMOJI, LX_RESOURCE_KIND_ENGLISH, LxBytes, LxStatus, lx_resource_validate_file,
+    LX_RESOURCE_KIND_EMOJI, LX_RESOURCE_KIND_EMOJI_SEARCH, LX_RESOURCE_KIND_ENGLISH,
+    LX_RESOURCE_KIND_LEVELS, LxBytes, LxStatus, lx_resource_validate_file,
 };
 
 fn validate(path: &std::path::Path, kind: u32) -> LxStatus {
@@ -17,6 +18,34 @@ fn validate(path: &std::path::Path, kind: u32) -> LxStatus {
             },
         )
     }
+}
+
+#[test]
+fn search_and_levels_use_their_production_parsers() {
+    let root = tempfile::tempdir().unwrap();
+    let search = root.path().join("emoji-search.tsv");
+    std::fs::write(
+        &search,
+        format!(
+            "{}\ngrinnings\tsmileys\t笑\tgrin\tsmile\t😀\n",
+            engine::EMOJI_SEARCH_RESOURCE_HEADER
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        validate(&search, LX_RESOURCE_KIND_EMOJI_SEARCH),
+        LxStatus::Ok
+    );
+    std::fs::write(&search, "wrong header\n").unwrap();
+    assert_ne!(
+        validate(&search, LX_RESOURCE_KIND_EMOJI_SEARCH),
+        LxStatus::Ok
+    );
+    let levels = root.path().join("levels-en.tsv");
+    std::fs::write(&levels, "A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
+    assert_eq!(validate(&levels, LX_RESOURCE_KIND_LEVELS), LxStatus::Ok);
+    std::fs::write(&levels, "D1\tinvalid\n").unwrap();
+    assert_ne!(validate(&levels, LX_RESOURCE_KIND_LEVELS), LxStatus::Ok);
 }
 
 #[test]

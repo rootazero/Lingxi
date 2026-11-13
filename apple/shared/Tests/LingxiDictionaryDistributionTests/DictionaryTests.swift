@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 private let capabilities = ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1]
 var fixture: URL {
@@ -24,6 +25,22 @@ struct DictionaryInstallationTests {
         #expect(try catalog.compatibleRelease(capabilities: ["lx": 1]) == nil)
         catalog.schemaVersion = 2
         #expect(throws: (any Error).self) { try catalog.compatibleRelease(capabilities: capabilities) }
+    }
+
+    @Test func lexicalCompanionsStayBesideEnglishAndSelectByCapability() throws {
+        let source = fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v2")
+        let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: Data(contentsOf: source.appendingPathComponent("channel.json")))
+        #expect(try catalog.compatibleRelease(capabilities: capabilities)?.releaseID == "2026.11.13.1")
+        #expect(try catalog.compatibleRelease(capabilities: DictionaryUpdateService.capabilities)?.releaseID == "2026.11.14.1")
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stage = root.appendingPathComponent("staging/lexical")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source.appendingPathComponent("release"), to: stage)
+        let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        let installed = try DictionaryInstallation(root: root).prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
+        #expect(installed.url(kind: "emoji_search")?.deletingLastPathComponent() == installed.url(kind: "english")?.deletingLastPathComponent())
+        #expect(installed.url(kind: "levels")?.deletingLastPathComponent() == installed.url(kind: "english")?.deletingLastPathComponent())
     }
 
     @Test func invalidManifestCannotBeInstalled() throws {
@@ -50,6 +67,22 @@ struct DictionaryInstallationTests {
         #expect(throws: (any Error).self) { try installation.prepare(stage: stage, release: manifest(), capabilities: capabilities) }
         #expect(try installation.active() == nil)
         #expect(FileManager.default.fileExists(atPath: stage.path))
+    }
+
+    @Test func retryDoesNotReuseCorruptedCompletedRelease() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("staging"), withIntermediateDirectories: true)
+        let firstStage = root.appendingPathComponent("staging/first")
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: firstStage)
+        let installed = try installation.prepare(stage: firstStage, release: manifest(), capabilities: capabilities)
+        let base = try #require(installed.url(kind: "base"))
+        try Data(repeating: 0, count: Data(contentsOf: base).count).write(to: base)
+        let retry = root.appendingPathComponent("staging/retry")
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: retry)
+        #expect(throws: (any Error).self) { try installation.prepare(stage: retry, release: manifest(), capabilities: capabilities) }
+        #expect(try installation.active() == nil)
     }
 
     @Test func completeInstallRollbackAndImmutableReleaseIdentity() throws {
@@ -79,6 +112,8 @@ struct DictionaryInstallationTests {
         try installation.rollback()
         #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         #expect(try installation.blockedReleaseIDs().contains("2026.11.14.1") == true)
+        #expect(throws: (any Error).self) { try installation.rollback() }
+        #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         secondRelease.resources[0].license = "changed immutable metadata"
         let thirdStage = root.appendingPathComponent("staging/third")
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: thirdStage)

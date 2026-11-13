@@ -1,5 +1,5 @@
 import Foundation
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import LingxiIOSShared
 #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
 import CLingxiTrackA
@@ -27,6 +27,8 @@ public enum IOSDictionaryReleaseValidation {
             case "base", "extension": kind = UInt32(LX_RESOURCE_KIND_LX)
             case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
             case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
+            case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
+            case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
             default: continue
             }
             let status = path.withUnsafeBufferPointer {

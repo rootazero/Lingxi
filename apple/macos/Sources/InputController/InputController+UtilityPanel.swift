@@ -67,7 +67,7 @@ extension InputController {
         }
         utilityPanelTarget = utilityTargetToken(client)
         if kind == .emoji || kind == .symbol {
-            if let url = Bundle.main.url(forResource: "emoji-search", withExtension: "tsv"),
+            if let url = HostConfig.defaultEmojiSearchURL(configurationDirectory: configStore.directoryURL),
                let data = try? Data(contentsOf: url), data.count <= 8 * 1024 * 1024,
                let resource = String(data: data, encoding: .utf8) {
                 runUtilityCommand(.loadEmojiSearch(resource), client: client)

@@ -1,4 +1,4 @@
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import CryptoKit
 import Foundation
 import Testing
@@ -112,7 +112,7 @@ struct IOSAuxiliaryTableLibraryTests {
         let index = try #require(release.resources.firstIndex { $0.id == "builtin-strokes" })
         release.resources[index].dependencies.append(metadata.id)
         let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
-        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities))
+        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities))
         let library = IOSAuxiliaryTableLibrary.configured(sharedDirectory: root)
         let snapshot = try library.snapshot()
         let item = try #require(snapshot.items.first)

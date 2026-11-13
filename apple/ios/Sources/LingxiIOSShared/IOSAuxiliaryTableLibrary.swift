@@ -1,5 +1,5 @@
 import CryptoKit
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import Foundation
 
 public enum IOSAuxiliaryCompatibility: String, Codable, CaseIterable, Sendable {

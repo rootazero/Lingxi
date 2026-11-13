@@ -1,14 +1,15 @@
 import Foundation
 import Testing
 @testable import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 private final class HTTPFixture {
     let process: Process
     let channel: URL
-    init(mode: String = "normal") throws {
+    init(mode: String = "normal", root: URL = fixture) throws {
         process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("http_fixture.py").path, fixture.path, mode]
+        process.arguments = ["python3", URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("http_fixture.py").path, root.path, mode]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -47,6 +48,47 @@ struct DictionaryServiceTests {
         await reopened.check(manual: true)
         #expect(await reopened.snapshot().lastHTTPStatus == 304)
         #expect(await reopened.snapshot().activeReleaseID == "2026.11.13.1")
+    }
+
+    @Test func initializedClientUpdatesSurvivesBadDownloadAndRollsBackWithoutReinstallingRejectedVersion() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try HTTPFixture()
+        let initial = try DictionaryUpdateService(root: root, channelURL: first.channel, jitter: 0, validate: { _ in })
+        await initial.check(manual: true)
+        try await initial.activatePrepared()
+        let second = try HTTPFixture(root: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v2"))
+        let update = try DictionaryUpdateService(root: root, channelURL: second.channel, jitter: 0, validate: { _ in })
+        await update.check(manual: true)
+        #expect(await update.snapshot().phase == .available)
+        #expect(try DictionaryInstallation(root: root).active()?.release.releaseID == "2026.11.13.1")
+        var policy = await update.snapshot().policy
+        policy.automaticInstall = true
+        try await update.setPolicy(policy)
+        await update.check(manual: true)
+        #expect(await update.snapshot().lastHTTPStatus == 304)
+        #expect(await update.snapshot().phase == .readyToActivate)
+        try await update.activatePrepared()
+        #expect(await update.snapshot().activeReleaseID == "2026.11.14.1")
+        let brokenRoot = root.appendingPathComponent("broken-server")
+        try FileManager.default.copyItem(at: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v2"), to: brokenRoot)
+        let manifestURL = brokenRoot.appendingPathComponent("release/manifest.json")
+        var broken = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: manifestURL))
+        broken.releaseID = "2026.11.15.1"
+        broken.resources = broken.resources.map { var resource = $0; resource.version = broken.releaseID; return resource }
+        try JSONEncoder().encode(broken).write(to: manifestURL)
+        let bad = try HTTPFixture(mode: "bad-file", root: brokenRoot)
+        let failed = try DictionaryUpdateService(root: root, channelURL: bad.channel, jitter: 0, validate: { _ in })
+        await failed.check(manual: true)
+        #expect(await failed.snapshot().phase == .failed)
+        #expect(try DictionaryInstallation(root: root).active()?.release.releaseID == "2026.11.14.1")
+        try await failed.rollback()
+        #expect(await failed.snapshot().activeReleaseID == "2026.11.13.1")
+        let reopened = try DictionaryUpdateService(root: root, channelURL: second.channel, jitter: 0, validate: { _ in })
+        await reopened.check(manual: true)
+        #expect(await reopened.snapshot().phase == .current)
+        #expect(await reopened.snapshot().availableReleaseID == nil)
+        #expect(try DictionaryInstallation(root: root).blockedReleaseIDs().contains("2026.11.14.1"))
     }
 
     @Test func ignoringAnAvailableReleaseImmediatelyClearsItsReminder() async throws {

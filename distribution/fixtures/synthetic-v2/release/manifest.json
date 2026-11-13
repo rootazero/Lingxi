@@ -1,0 +1,134 @@
+{
+  "capabilities": {
+    "auxiliary": 1,
+    "emoji": 1,
+    "english": 1,
+    "lexical_tables": 1,
+    "lx": 1
+  },
+  "default_resource_ids": [
+    "official-base",
+    "official-domain",
+    "builtin-strokes"
+  ],
+  "release_id": "2026.11.14.1",
+  "resources": [
+    {
+      "byte_length": 29,
+      "dependencies": [
+        "english",
+        "emoji",
+        "notice",
+        "emoji-search",
+        "levels"
+      ],
+      "filename": "base.lx",
+      "format_version": 1,
+      "id": "official-base",
+      "kind": "base",
+      "license": "test-only",
+      "sha256": "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc",
+      "url": "https://example.org/releases/download/2026.11.14.1/base.lx",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 29,
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "domain.lx",
+      "format_version": 1,
+      "id": "official-domain",
+      "kind": "extension",
+      "license": "test-only",
+      "sha256": "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc",
+      "url": "https://example.org/releases/download/2026.11.14.1/domain.lx",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 29,
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "english-words.tsv",
+      "format_version": 1,
+      "id": "english",
+      "kind": "english",
+      "license": "test-only",
+      "sha256": "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc",
+      "url": "https://example.org/releases/download/2026.11.14.1/english-words.tsv",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 29,
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "emoji-annotations.tsv",
+      "format_version": 1,
+      "id": "emoji",
+      "kind": "emoji",
+      "license": "test-only",
+      "sha256": "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc",
+      "url": "https://example.org/releases/download/2026.11.14.1/emoji-annotations.tsv",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 29,
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "aux-strokes.tsv",
+      "format_version": 1,
+      "id": "builtin-strokes",
+      "kind": "auxiliary",
+      "license": "test-only",
+      "sha256": "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc",
+      "url": "https://example.org/releases/download/2026.11.14.1/aux-strokes.tsv",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 29,
+      "dependencies": [],
+      "filename": "NOTICE.txt",
+      "format_version": 1,
+      "id": "notice",
+      "kind": "license",
+      "license": "test-only",
+      "sha256": "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc",
+      "url": "https://example.org/releases/download/2026.11.14.1/NOTICE.txt",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 103,
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "emoji-search.tsv",
+      "format_version": 1,
+      "id": "emoji-search",
+      "kind": "emoji_search",
+      "license": "test-only",
+      "sha256": "37584a0ed6dfa1f4eadddd9852077f09fec086ecf5b8d6712009f1d58e5411c5",
+      "url": "https://example.org/releases/download/2026.11.14.1/emoji-search.tsv",
+      "version": "2026.11.14.1"
+    },
+    {
+      "byte_length": 30,
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "levels-en.tsv",
+      "format_version": 1,
+      "id": "levels",
+      "kind": "levels",
+      "license": "test-only",
+      "sha256": "89a147538064728718d7b71df5b54a3b6f1b2d4b9ce63efa2f0b7e0aae63a678",
+      "url": "https://example.org/releases/download/2026.11.14.1/levels-en.tsv",
+      "version": "2026.11.14.1"
+    }
+  ],
+  "schema_version": 1,
+  "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "tool_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

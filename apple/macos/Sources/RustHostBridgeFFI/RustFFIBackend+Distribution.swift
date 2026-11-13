@@ -1,7 +1,7 @@
 import CLingxiTrackA
 import Foundation
 import HostSupport
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 extension RustFFIBackend {
     /// Installation preflight uses the same parsers as actual input hosts.
@@ -21,6 +21,8 @@ extension RustFFIBackend {
             case "base", "extension": kind = UInt32(LX_RESOURCE_KIND_LX)
             case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
             case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
+            case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
+            case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
             default: continue
             }
             let bytes = Array(url.path.utf8)

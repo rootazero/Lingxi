@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 public enum AuxiliaryCompatibility: String, Codable, CaseIterable, Sendable {
     case none

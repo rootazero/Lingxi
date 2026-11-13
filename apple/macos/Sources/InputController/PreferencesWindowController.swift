@@ -430,7 +430,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 auxiliaryDictionaryPopup.selectItem(at: index)
             }
             let selected = snapshot.items.first { $0.id == snapshot.activeTableID }
-            removeAuxiliaryDictionaryButton.isEnabled = selected?.isBundled == false
+            removeAuxiliaryDictionaryButton.isEnabled = selected?.isOfficial == false
             auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
             auxiliaryDictionaryStatusLabel.stringValue = selected.map {
                 "当前：\($0.manifest.displayName)（\($0.manifest.sourceKind == .bundled ? "内置" : "用户导入")，\($0.manifest.wordRule.displayName)）。"
@@ -594,7 +594,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     ) -> (path: String, source: String, note: String) {
         let config = HostConfig.installedBundle(
             bundle: bundle,
-            applicationSupportDirectory: configStore.configurationDirectoryURL.deletingLastPathComponent()
+            applicationSupportDirectory: configStore.configurationDirectoryURL.deletingLastPathComponent(),
+            configurationDirectory: configStore.configurationDirectoryURL
         )
         guard !config.dictPath.isEmpty else {
             return ("未找到", "无可用词库", "词库路径缺失时引擎会返回结构化的「词库不可用」错误。")
@@ -603,7 +604,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let isBundled = bundle.resourceURL.map { baseURL.path.hasPrefix($0.path + "/") } == true
         let source = isBundled
             ? "应用内置基础词库 \(baseURL.lastPathComponent)"
-            : "用户基础词库 \(baseURL.lastPathComponent)"
+            : baseURL.path.hasPrefix(configStore.configurationDirectoryURL.appendingPathComponent("dict/base/official").path + "/")
+                ? "官方下载基础词库 \(baseURL.lastPathComponent)"
+                : "用户基础词库 \(baseURL.lastPathComponent)"
         let extensionNames = config.domainPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
         let note = extensionNames.isEmpty
             ? "当前未启用扩展词库；可在上方勾选官方或用户导入的扩展词库。"

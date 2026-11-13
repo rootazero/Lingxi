@@ -22,7 +22,7 @@
       "required": ["id", "kind", "version", "format_version", "url", "filename", "byte_length", "sha256", "dependencies", "license"],
       "properties": {
         "id": {"$ref": "#/$defs/name"},
-        "kind": {"enum": ["base", "extension", "english", "emoji", "auxiliary", "metadata", "license"]},
+        "kind": {"enum": ["base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"]},
         "version": {"type": "string"},
         "format_version": {"const": 1},
         "url": {"$ref": "#/$defs/url"},

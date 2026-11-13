@@ -1,5 +1,5 @@
 import Foundation
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 /// 英文词表条目：一个词形 + 类别 + 由类别派生的稳定排序权重。
 public struct EnglishLexiconEntry: Equatable, Sendable {

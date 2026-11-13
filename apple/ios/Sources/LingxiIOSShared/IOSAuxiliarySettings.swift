@@ -1,4 +1,4 @@
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import Foundation
 
 public enum IOSAuxiliaryWordRule: UInt32, Codable, CaseIterable, Sendable {

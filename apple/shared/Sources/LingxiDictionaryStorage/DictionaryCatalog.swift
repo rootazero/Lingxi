@@ -58,7 +58,7 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
         for resource in resources {
             guard Self.validName(resource.id), Self.validName(resource.filename), resource.filename != "manifest.json",
                   resource.version == releaseID, resource.formatVersion == 1,
-                  ["base", "extension", "english", "emoji", "auxiliary", "metadata", "license"].contains(resource.kind),
+                  ["base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"].contains(resource.kind),
                   resource.byteLength > 0, resource.sha256.wholeMatch(of: /[0-9a-f]{64}/) != nil,
                   !resource.license.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   Set(resource.dependencies).isSubset(of: ids),
@@ -93,6 +93,7 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
 }
 
 public struct DictionaryCatalog: Codable, Sendable {
+    public static let supportedCapabilities = ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1, "lexical_tables": 1]
     public struct Entry: Codable, Equatable, Sendable {
         public var series: String
         public var releaseID: String

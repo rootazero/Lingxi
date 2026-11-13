@@ -5,6 +5,39 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[test]
+fn lexical_companions_select_compatible_pack_and_install_beside_english() {
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../distribution/fixtures/synthetic-v2");
+    let catalog: Channel =
+        serde_json::from_slice(&fs::read(source.join("channel.json")).unwrap()).unwrap();
+    assert_eq!(
+        catalog.compatible_release().unwrap().unwrap().release_id,
+        "2026.11.14.1"
+    );
+    let root = root();
+    let stage = root.join("staging/lexical");
+    fs::create_dir_all(&stage).unwrap();
+    for file in fs::read_dir(source.join("release")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), stage.join(file.file_name())).unwrap();
+    }
+    let manifest: ReleaseManifest =
+        serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
+    let installed = Installation { root: root.clone() }
+        .prepare(&stage, &manifest)
+        .unwrap();
+    assert_eq!(
+        installed.kind("levels").unwrap().parent(),
+        installed.kind("english").unwrap().parent()
+    );
+    assert_eq!(
+        installed.kind("emoji_search").unwrap().parent(),
+        installed.kind("english").unwrap().parent()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../distribution/fixtures/synthetic-v1")
 }
@@ -84,6 +117,7 @@ fn complete_install_is_categorized_portable_and_rollback_is_atomic() {
         "2026.11.13.1"
     );
     assert!(installation.blocked().unwrap().contains("2026.11.13.2"));
+    assert!(installation.rollback().is_err());
     let moved = root.with_extension("moved");
     fs::rename(&root, &moved).unwrap();
     let active = Installation::new(moved.join("dict"))

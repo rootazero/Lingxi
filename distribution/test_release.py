@@ -36,6 +36,11 @@ class ReleaseTests(unittest.TestCase):
         self.save_recipe()
         self.output = self.root / "release"
 
+    def test_golden_lexical_companions_share_the_release_contract(self):
+        manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")
+        self.assertEqual(manifest["capabilities"]["lexical_tables"], 1)
+        self.assertTrue({"emoji_search", "levels"} <= {resource["kind"] for resource in manifest["resources"]})
+
     def save_recipe(self):
         (self.source / "recipe.json").write_text(json.dumps(self.recipe))
 

@@ -9,6 +9,13 @@ on:
         description: Compatibility series
         default: lx1
         required: true
+      promote_existing:
+        description: Retry promotion of an existing release without rebuilding
+        type: boolean
+        default: false
+      manifest_sha256:
+        description: Original build manifest SHA-256, required for promotion retry
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -39,10 +46,12 @@ jobs:
           path: tools
       - uses: astral-sh/setup-uv@v6
       - name: Build using reviewed data-repository recipe
+        if: ${{ !inputs.promote_existing }}
         env:
           LINGXI_TOOLS: ${{ github.workspace }}/tools
         run: bash build.sh
       - name: Create and verify immutable release
+        if: ${{ !inputs.promote_existing }}
         env:
           RELEASE_ID: ${{ inputs.release_id }}
           GH_TOKEN: ${{ github.token }}
@@ -56,6 +65,23 @@ jobs:
           gh release download "$RELEASE_ID" --dir draft-verification
           cmp release/manifest.json draft-verification/manifest.json
           python3 tools/distribution/release.py verify draft-verification
+      - name: Restore original release for promotion retry
+        if: ${{ inputs.promote_existing }}
+        env:
+          RELEASE_ID: ${{ inputs.release_id }}
+          EXPECTED_SHA: ${{ inputs.manifest_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE_ID" --dir release
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re
+          expected = os.environ['EXPECTED_SHA']
+          assert re.fullmatch('[0-9a-f]{64}', expected), 'original build manifest SHA-256 required'
+          path = pathlib.Path('release/manifest.json')
+          assert hashlib.sha256(path.read_bytes()).hexdigest() == expected, 'release manifest changed'
+          assert json.loads(path.read_text())['release_id'] == os.environ['RELEASE_ID']
+          PY
+          python3 tools/distribution/release.py verify release
       - uses: actions/upload-artifact@v4
         with:
           name: dictionary-release
@@ -89,6 +115,7 @@ jobs:
           ref: ${{ steps.recipe.outputs.revision }}
           path: tools
       - name: Publish draft
+        if: ${{ !inputs.promote_existing }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ inputs.release_id }}
@@ -97,13 +124,21 @@ jobs:
         env:
           RELEASE_ID: ${{ inputs.release_id }}
           SERIES: ${{ inputs.series }}
+          CHANNEL_BRANCH: ${{ github.ref_name }}
         run: |
           MANIFEST_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_ID/manifest.json"
           MANIFEST_SHA=$(sha256sum release/manifest.json | cut -d ' ' -f 1)
           python3 tools/distribution/release.py verify-remote --manifest-url "$MANIFEST_URL" --sha256 "$MANIFEST_SHA"
-          python3 tools/distribution/release.py channel --channel channels/stable.json --directory release --series "$SERIES" --manifest-url "$MANIFEST_URL"
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add channels/stable.json
-          git commit -m "chore: promote dictionaries $RELEASE_ID"
-          git push
+          for attempt in 1 2 3; do
+            git fetch origin "refs/heads/$CHANNEL_BRANCH"
+            git checkout -B channel-promotion FETCH_HEAD
+            python3 tools/distribution/release.py channel --channel channels/stable.json --directory release --series "$SERIES" --manifest-url "$MANIFEST_URL"
+            git add channels/stable.json
+            git diff --cached --quiet && exit 0
+            git commit -m "chore: promote dictionaries $RELEASE_ID"
+            if git push origin "HEAD:refs/heads/$CHANNEL_BRANCH"; then exit 0; fi
+          done
+          echo 'Channel advanced repeatedly; retry promote_existing with the original manifest SHA-256.' >&2
+          exit 1

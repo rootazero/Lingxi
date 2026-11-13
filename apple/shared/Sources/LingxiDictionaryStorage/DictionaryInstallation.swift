@@ -19,7 +19,7 @@ public struct InstalledDictionaryRelease: Sendable {
 extension DictionaryResource {
     func installedPath(releaseID: String) -> String {
         let category: String? = switch kind {
-        case "base", "english", "emoji": "base"
+        case "base", "english", "emoji", "emoji_search", "levels": "base"
         case "extension": "extensions"
         case "auxiliary": "auxiliary"
         default: nil
@@ -56,21 +56,13 @@ public struct DictionaryInstallation: Sendable {
               stage.resolvingSymlinksInPath() == stage.standardizedFileURL else {
             throw DictionaryDistributionError.invalid("Invalid dictionary staging directory")
         }
-        for resource in release.resources {
-            let file = stage.appendingPathComponent(resource.filename)
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  Int64(values.fileSize ?? -1) == resource.byteLength,
-                  try dictionarySHA256(file: file) == resource.sha256 else {
-                throw DictionaryDistributionError.invalid("Dictionary resource mismatch: \(resource.filename)")
-            }
-        }
+        try verify(release) { stage.appendingPathComponent($0.filename) }
         let destination = root.appendingPathComponent("releases/\(release.releaseID)")
         if FileManager.default.fileExists(atPath: destination.path) {
-            let existing = try load(release.releaseID)!
-            guard existing.release == release else {
+            guard let existing = try load(release.releaseID), existing.release == release else {
                 throw DictionaryDistributionError.invalid("Published dictionary release changed: \(release.releaseID)")
             }
+            try verify(release) { existing.url(resource: $0) }
             try FileManager.default.removeItem(at: stage)
             return existing
         }
@@ -111,13 +103,26 @@ public struct DictionaryInstallation: Sendable {
 
     public func rollback() throws {
         var value = try state()
-        guard let previous = value.previous, try load(previous) != nil else {
+        guard let previous = value.previous, let target = try load(previous) else {
             throw DictionaryDistributionError.invalid("No previous dictionary installation")
         }
+        try verify(target.release) { target.url(resource: $0) }
         if let active = value.active { value.blocked.insert(active) }
-        value.previous = value.active
+        value.previous = nil
         value.active = previous
         try save(value)
+    }
+
+    private func verify(_ release: DictionaryRelease, url: (DictionaryResource) -> URL) throws {
+        for resource in release.resources {
+            let file = url(resource)
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  Int64(values.fileSize ?? -1) == resource.byteLength,
+                  try dictionarySHA256(file: file) == resource.sha256 else {
+                throw DictionaryDistributionError.invalid("Dictionary resource mismatch: \(resource.filename)")
+            }
+        }
     }
 
     private func load(_ id: String?) throws -> InstalledDictionaryRelease? {

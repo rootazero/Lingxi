@@ -233,25 +233,6 @@ check_receipt() {
     [[ "$(jget generated.translationHelperUnsignedSha256)" == "$(unsigned_sha256_of "${helper}")" ]] \
       || fail_check "翻译 helper 与 receipt 不一致"
   fi
-  m_emoji_search="$(jget generated.emojiSearchSha256 || true)"
-  [[ -n "${m_emoji_search}" ]] || fail_check "manifest 缺少 generated.emojiSearchSha256"
-  [[ -f "${REPO_ROOT}/core/data/out/emoji-search.tsv" ]] || fail_check "receipt emoji-search.tsv 不存在"
-  actual_emoji_search="$(sha256_of "${REPO_ROOT}/core/data/out/emoji-search.tsv")"
-  [[ "${m_emoji_search}" == "${actual_emoji_search}" ]] \
-    || fail_check "emoji-search sha256 与 receipt 不一致"
-  local m_emoji m_emoji_notice actual_emoji actual_emoji_notice
-  m_emoji="$(jget generated.emojiAnnotationsSha256 || true)"
-  m_emoji_notice="$(jget generated.emojiNoticeSha256 || true)"
-  [[ -n "${m_emoji}" ]] || fail_check "manifest 缺少 generated.emojiAnnotationsSha256"
-  [[ -n "${m_emoji_notice}" ]] || fail_check "manifest 缺少 generated.emojiNoticeSha256"
-  [[ -f "${REPO_ROOT}/core/data/out/emoji-annotations.tsv" ]] || fail_check "receipt emoji-annotations.tsv 不存在"
-  [[ -f "${REPO_ROOT}/core/data/out/NOTICE-emoji.txt" ]] || fail_check "receipt NOTICE-emoji.txt 不存在"
-  actual_emoji="$(sha256_of "${REPO_ROOT}/core/data/out/emoji-annotations.tsv")"
-  actual_emoji_notice="$(sha256_of "${REPO_ROOT}/core/data/out/NOTICE-emoji.txt")"
-  [[ "${m_emoji}" == "${actual_emoji}" ]] \
-    || fail_check "emoji-annotations sha256 与 receipt 不一致: manifest ${m_emoji}，实际 ${actual_emoji}"
-  [[ "${m_emoji_notice}" == "${actual_emoji_notice}" ]] \
-    || fail_check "NOTICE-emoji sha256 与 receipt 不一致: manifest ${m_emoji_notice}，实际 ${actual_emoji_notice}"
   if [[ -n "${receipt_exe}" ]]; then
     [[ -f "${receipt_exe}" ]] || fail_check "--receipt-executable 不存在: ${receipt_exe}"
     assert_macho_executable "${receipt_exe}" "receipt executable"
@@ -326,7 +307,7 @@ if [[ "${MODE}" == "emit" ]]; then
   contents="${BUNDLE}/Contents"
   exe="${contents}/MacOS/${EXECUTABLE_NAME}"
   res="${contents}/Resources"
-  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/emoji-annotations.tsv" "${res}/emoji-search.tsv" "${res}/NOTICE-emoji.txt" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
+  for file in "${exe}" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
     [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
   done
   if [[ -f "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json" ]]; then
@@ -338,19 +319,6 @@ if [[ "${MODE}" == "emit" ]]; then
     done
     assert_macho_executable "${contents}/Helpers/LingxiTranslationHelper" "翻译 helper"
   fi
-  [[ -s "${res}/emoji-search.tsv" ]] || blocked "emoji-search.tsv is empty"
-  python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${res}/emoji-search.tsv" \
-    || blocked "emoji-search.tsv 未通过运行时语义验证"
-  [[ -s "${res}/emoji-annotations.tsv" ]] || blocked "emoji-annotations.tsv 为空"
-  [[ "$(head -n 1 "${res}/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
-    || blocked "emoji-annotations.tsv 版本无效"
-  [[ -s "${res}/NOTICE-emoji.txt" ]] || blocked "NOTICE-emoji.txt 为空"
-  grep -qi 'UNICODE LICENSE V3' "${res}/NOTICE-emoji.txt" \
-    || blocked "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
-  python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${res}/emoji-annotations.tsv" \
-    || blocked "emoji-annotations.tsv 未通过运行时语义验证"
-  python3 "${AUXILIARY_VALIDATOR}" --directory "${res}" \
-    || blocked "辅助码资源校验失败"
   python3 -I "${LOCAL_CONTEXT_PREPARER}" --verify-bundle-resources "${res}/LocalContextModel" \
     || blocked "LocalContextModel 固定资源或 ORT 许可校验失败"
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
@@ -391,22 +359,6 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.executableBuiltSha256 "$(sha256_of "${exe}")"
   put_string generated.executableUnsignedSha256 "$(unsigned_sha256_of "${exe}")"
   put_string generated.executableArchs "$(lipo -archs "${exe}" 2>/dev/null | tr ' ' ',')"
-  put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
-  put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
-  [[ ! -f "${res}/base.lx" ]] || put_string generated.baseSha256 "$(sha256_of "${res}/base.lx")"
-  [[ ! -f "${res}/domain.lx" ]] || put_string generated.domainSha256 "$(sha256_of "${res}/domain.lx")"
-  [[ ! -f "${res}/NOTICE-base.txt" ]] || put_string generated.baseNoticeSha256 "$(sha256_of "${res}/NOTICE-base.txt")"
-  [[ ! -f "${res}/NOTICE-domain.txt" ]] || put_string generated.domainNoticeSha256 "$(sha256_of "${res}/NOTICE-domain.txt")"
-  put_string generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
-  put_string generated.emojiSearchSha256 "$(sha256_of "${res}/emoji-search.tsv")"
-  put_string generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
-  put_string generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
-  put_string generated.auxiliaryTableSha256 "$(sha256_of "${res}/aux-strokes.tsv")"
-  put_string generated.auxiliaryManifestSha256 "$(sha256_of "${res}/aux-strokes-manifest.json")"
-  put_string generated.auxiliaryNoticeSha256 "$(sha256_of "${res}/NOTICE-auxiliary.txt")"
-  put_string generated.auxiliaryLicenseSha256 "$(sha256_of "${res}/LICENSE-OFL-1.1.txt")"
-  put_string generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
-  put_string generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
   put_string generated.ortLicenseSha256 "$(sha256_of "${res}/LocalContextModel/LICENSE-ORT-MIT.txt")"
   put_string generated.ortThirdPartyNoticesSha256 "$(sha256_of "${res}/LocalContextModel/ORT-ThirdPartyNotices.txt")"
   [[ ! -f "${res}/LocalContextModel/manifest.json" ]] || put_string generated.localContextManifestSha256 "$(sha256_of "${res}/LocalContextModel/manifest.json")"
@@ -460,17 +412,13 @@ if ! voice_metadata_error="$(python3 "${SCRIPT_DIR}/verify-voice-metadata.py" us
 fi
 
 # 1) 布局与非代码资源。
-for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt" \
-           "Resources/english-words.tsv" "Resources/emoji-annotations.tsv" "Resources/emoji-search.tsv" "Resources/NOTICE-emoji.txt" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
+for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
   [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
 done
-[[ -f "${res}/levels-en.tsv" ]] || fail_check "bundle 缺少 Contents/Resources/levels-en.tsv"
-[[ -f "${res}/NOTICE-levels-en.txt" ]] || fail_check "bundle 缺少 Contents/Resources/NOTICE-levels-en.txt"
 if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     case "${file#"${res}"/}" in
-      seed.lx|base.lx|domain.lx|NOTICE-seed.txt|NOTICE-base.txt|NOTICE-domain.txt|english-words.tsv|emoji-annotations.tsv|emoji-search.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
-      aux-strokes.tsv|aux-strokes-manifest.json|NOTICE-auxiliary.txt|LICENSE-OFL-1.1.txt) ;;
+      navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       TranslationRuntime/llama-runtime.lock.json|TranslationRuntime/LICENSE-llama.txt) ;;
       zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
       LocalContextModel/lm_step.ort|LocalContextModel/model.json|LocalContextModel/vocab.json|LocalContextModel/manifest.json|LocalContextModel/NOTICE|LocalContextModel/LICENSE-Apache-2.0.txt|LocalContextModel/LICENSE-ORT-MIT.txt|LocalContextModel/ORT-ThirdPartyNotices.txt) ;;
@@ -479,8 +427,14 @@ if [[ -d "${res}" ]]; then
   done < <(find "${res}" -type f | sort)
 fi
 
-python3 "${AUXILIARY_VALIDATOR}" --directory "${res}" \
-  || fail_check "辅助码资源校验失败"
+python3 - "${contents}/Info.plist" <<'PYCHANNEL' || fail_check "缺少有效的 HTTPS 词库分发渠道"
+import plistlib, sys
+from urllib.parse import urlsplit
+with open(sys.argv[1], "rb") as file:
+    channel = plistlib.load(file).get("LingxiDictionaryChannelURL", "")
+u = urlsplit(channel)
+assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
+PYCHANNEL
 
 # Independently pinned notices are mandatory; any model-bearing directory must be complete.
 python3 -I "${LOCAL_CONTEXT_PREPARER}" --verify-bundle-resources "${res}/LocalContextModel" \
@@ -512,39 +466,6 @@ fi
 if [[ -f "${exe}" ]]; then
   compare_hash "executable" generated.executableUnsignedSha256 "$(unsigned_sha256_of "${exe}")"
 fi
-[[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
-[[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
-[[ -f "${res}/base.lx" ]] && compare_hash "base" generated.baseSha256 "$(sha256_of "${res}/base.lx")"
-[[ -f "${res}/domain.lx" ]] && compare_hash "domain" generated.domainSha256 "$(sha256_of "${res}/domain.lx")"
-[[ -f "${res}/NOTICE-base.txt" ]] && compare_hash "NOTICE-base" generated.baseNoticeSha256 "$(sha256_of "${res}/NOTICE-base.txt")"
-[[ -f "${res}/NOTICE-domain.txt" ]] && compare_hash "NOTICE-domain" generated.domainNoticeSha256 "$(sha256_of "${res}/NOTICE-domain.txt")"
-[[ -f "${res}/english-words.tsv" ]] && compare_hash "english-words" generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
-[[ -f "${res}/emoji-annotations.tsv" ]] && compare_hash "emoji-annotations" generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
-[[ -f "${res}/NOTICE-emoji.txt" ]] && compare_hash "NOTICE-emoji" generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
-[[ -f "${res}/emoji-search.tsv" ]] && compare_hash "emoji-search" generated.emojiSearchSha256 "$(sha256_of "${res}/emoji-search.tsv")"
-if [[ -f "${res}/emoji-search.tsv" ]]; then
-  [[ -s "${res}/emoji-search.tsv" ]] || fail_check "emoji-search.tsv is empty"
-  if ! search_validation="$(python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${res}/emoji-search.tsv" 2>&1)"; then
-    fail_check "${search_validation}"
-  fi
-fi
-if [[ -f "${res}/emoji-annotations.tsv" ]]; then
-  local_emoji_validation=""
-  if ! local_emoji_validation="$(python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${res}/emoji-annotations.tsv" 2>&1)"; then
-    fail_check "${local_emoji_validation}"
-  fi
-fi
-if [[ -f "${res}/NOTICE-emoji.txt" ]]; then
-  [[ -s "${res}/NOTICE-emoji.txt" ]] || fail_check "NOTICE-emoji.txt 为空"
-  grep -qi 'UNICODE LICENSE V3' "${res}/NOTICE-emoji.txt" \
-    || fail_check "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
-fi
-compare_hash "auxiliary table" generated.auxiliaryTableSha256 "$(sha256_of "${res}/aux-strokes.tsv")"
-compare_hash "auxiliary manifest" generated.auxiliaryManifestSha256 "$(sha256_of "${res}/aux-strokes-manifest.json")"
-compare_hash "auxiliary notice" generated.auxiliaryNoticeSha256 "$(sha256_of "${res}/NOTICE-auxiliary.txt")"
-compare_hash "auxiliary license" generated.auxiliaryLicenseSha256 "$(sha256_of "${res}/LICENSE-OFL-1.1.txt")"
-[[ -f "${res}/levels-en.tsv" ]] && compare_hash "levels-en" generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
-[[ -f "${res}/NOTICE-levels-en.txt" ]] && compare_hash "levels NOTICE" generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
 [[ -f "${res}/LocalContextModel/LICENSE-ORT-MIT.txt" ]] && compare_hash "ORT license" generated.ortLicenseSha256 "$(sha256_of "${res}/LocalContextModel/LICENSE-ORT-MIT.txt")"
 [[ -f "${res}/LocalContextModel/ORT-ThirdPartyNotices.txt" ]] && compare_hash "ORT notices" generated.ortThirdPartyNoticesSha256 "$(sha256_of "${res}/LocalContextModel/ORT-ThirdPartyNotices.txt")"
 if [[ -f "${res}/LocalContextModel/manifest.json" ]]; then

@@ -40,6 +40,8 @@ pub(crate) fn validate_dictionary_release(installed: &InstalledRelease) -> Resul
             "base" | "extension" => Some(ffi::LX_RESOURCE_KIND_LX),
             "english" => Some(ffi::LX_RESOURCE_KIND_ENGLISH),
             "emoji" => Some(ffi::LX_RESOURCE_KIND_EMOJI),
+            "emoji_search" => Some(ffi::LX_RESOURCE_KIND_EMOJI_SEARCH),
+            "levels" => Some(ffi::LX_RESOURCE_KIND_LEVELS),
             _ => None,
         };
         let path = path_text(&installed.path(resource))?;

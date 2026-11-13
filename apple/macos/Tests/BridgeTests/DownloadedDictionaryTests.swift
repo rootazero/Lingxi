@@ -1,6 +1,6 @@
 import Foundation
 import HostSupport
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import RustHostBridge
 import XCTest
 

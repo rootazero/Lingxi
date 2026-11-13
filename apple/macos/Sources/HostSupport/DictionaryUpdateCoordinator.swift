@@ -1,5 +1,6 @@
 import Foundation
 import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 /// One updater per desktop process. Its timer never runs in the input event path.
 @MainActor

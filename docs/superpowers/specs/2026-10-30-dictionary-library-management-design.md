@@ -1,6 +1,6 @@
 # 官方词库与词库管理契约（2026-10-30）
 
-状态：已按用户确认的产品规则实现。范围：macOS `DictionaryLibrary`、`HostConfig.installedBundle` 与偏好设置词库页。
+状态：词库选择与用户导入规则继续有效；本文的安装包内置资源、seed 回退与完整包分发条款，已由 [2026-11-13 词库独立分发设计](2026-11-13-dictionary-distribution-design.md) 替代。范围：macOS `DictionaryLibrary`、`HostConfig.installedBundle` 与偏好设置词库页。
 
 ## 产品规则
 

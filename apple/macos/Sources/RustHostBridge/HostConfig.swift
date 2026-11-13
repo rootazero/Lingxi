@@ -1,6 +1,6 @@
 import Foundation
 import HostSupport
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 /// 宿主配置，镜像 `lx_host_config`（§14.1）。
 ///
@@ -62,6 +62,11 @@ public struct HostConfig: Equatable, Sendable {
         self.jianpinEnabled = jianpinEnabled
         self.englishCandidatesEnabled = englishCandidatesEnabled
         self.emojiCandidatesEnabled = emojiCandidatesEnabled
+    }
+
+    public static func defaultEmojiSearchURL(configurationDirectory: URL) -> URL? {
+        (try? DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict")).active())?.url(kind: "emoji_search")
+            ?? Bundle.main.url(forResource: "emoji-search", withExtension: "tsv")
     }
 
     public static func dictionaryPath(

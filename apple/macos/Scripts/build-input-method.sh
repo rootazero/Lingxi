@@ -79,20 +79,6 @@ RUST_STATICLIB="${REPO_ROOT}/core/target/release/libffi.a"
 FFI_HEADER="${REPO_ROOT}/core/crates/ffi/include/lingxi_track_a.h"
 VERIFIER="${SCRIPT_DIR}/verify-navigation-bundle.sh"
 MANIFEST_RELATIVE="Contents/Resources/navigation-build.json"
-SEED_DICT="${REPO_ROOT}/core/data/out/seed.lx"
-SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
-# 英文词表安装产物（`make english-pack`）。它只是数据资产：随包同步替换，运行时由宿主
-# 进程从 bundle 读文件，不联网、不写用户目录，也**不**进任何 .lx。
-ENGLISH_WORDS="${REPO_ROOT}/core/data/out/english-words.tsv"
-EMOJI_ANNOTATIONS="${REPO_ROOT}/core/data/out/emoji-annotations.tsv"
-EMOJI_SEARCH="${REPO_ROOT}/core/data/out/emoji-search.tsv"
-EMOJI_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-emoji.txt"
-EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
-AUXILIARY_DIR="${REPO_ROOT}/core/data/out"
-AUXILIARY_VALIDATOR="${REPO_ROOT}/core/tools/auxiliary/verify_strokes.py"
-LEVELS_EN="${REPO_ROOT}/core/data/levels/levels-en.tsv"
-LEVELS_NOTICE="${REPO_ROOT}/core/data/levels/NOTICE-levels-en.txt"
-ENGLISH_RESOURCE_HEADER="# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
 INFOPLIST_SRC="${PACKAGE_DIR}/Sources/MacInputMethodApp/Info.plist"
 ENTITLEMENTS_SRC="${PACKAGE_DIR}/LingxiHost.entitlements"
 VOICE_METADATA_VERIFIER="${SCRIPT_DIR}/verify-voice-metadata.py"
@@ -114,12 +100,6 @@ CONNECTION_NAME="com.lingxi.inputmethod.TrackA_Connection"
 MANIFEST_PATH=""
 LOCAL_CONTEXT_MODEL_DIR=""
 LOCAL_CONTEXT_PREPARER="${SCRIPT_DIR}/prepare-local-context-model.py"
-# 默认使用完整词库（当 core/data/out 存在时），避免意外打包轻量词库
-if [[ -d "${REPO_ROOT}/core/data/out" && -f "${REPO_ROOT}/core/data/out/base.lx" && -f "${REPO_ROOT}/core/data/out/domain.lx" ]]; then
-  FULL_DICT_DIR="${REPO_ROOT}/core/data/out"
-else
-  FULL_DICT_DIR=""
-fi
 SNAP_DIR=""
 STAGED_DIR=""
 INSTALL_LOCK=""
@@ -137,7 +117,7 @@ while [[ $# -gt 0 ]]; do
     --no-build) DO_BUILD=0; shift ;;
     --bin-dir)  BIN_DIR_OVERRIDE="$2"; shift 2 ;;
     --manifest) MANIFEST_PATH="$2"; shift 2 ;;
-    --full-dictionaries) FULL_DICT_DIR="$2"; shift 2 ;;
+    --full-dictionaries) printf 'error: dictionary bundling is obsolete; use independent distribution\n' >&2; exit 2 ;;
     --local-context-model)
       [[ $# -ge 2 && -n "$2" ]] || { printf 'error: --local-context-model requires DIR\n' >&2; exit 2; }
       LOCAL_CONTEXT_MODEL_DIR="$2"; shift 2 ;;
@@ -206,51 +186,19 @@ if [[ "${DO_BUILD}" -eq 0 ]]; then
   MANIFEST_PATH="${BUILD_TEMP}/receipt.json"
 fi
 
-# emoji-pack 只转换已缓存的 Unicode/CLDR 输入；`core/Makefile` 不传 `--download`，因此普通构建不联网。
-# 测试夹具没有 core/Makefile，直接校验预置产物，避免测试引入生成或网络依赖。
-if [[ "${DO_BUILD}" -eq 1 && -f "${REPO_ROOT}/core/Makefile" ]]; then
-  step "(cd core && make emoji-pack)"
-  (cd "${REPO_ROOT}/core" && make emoji-pack) || fail "emoji-pack 生成失败；未运行编译或安装"
-fi
-
 # ---------------------------------------------------------------------------
 # 0) 前置检查：所有输入必须在场，否则明确失败（不静默降级）。
 # ---------------------------------------------------------------------------
 [[ -f "${INFOPLIST_SRC}" ]] || fail "缺少 Info.plist: ${INFOPLIST_SRC}"
 python3 "${VOICE_METADATA_VERIFIER}" usage "${INFOPLIST_SRC}" || fail "语音权限描述验证失败"
 python3 "${VOICE_METADATA_VERIFIER}" entitlements "${ENTITLEMENTS_SRC}" || fail "语音 entitlement 验证失败"
-[[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
-[[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
-if [[ -n "${FULL_DICT_DIR}" ]]; then
-  for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
-    [[ -s "${FULL_DICT_DIR}/${resource}" ]] || fail "完整词库目录缺少非空 ${resource}: ${FULL_DICT_DIR}"
-  done
-fi
-[[ -f "${ENGLISH_WORDS}" ]] || fail "缺少 english-words.tsv: ${ENGLISH_WORDS}。请先在 core/ 运行 make english-pack"
-[[ -s "${ENGLISH_WORDS}" ]] || fail "english-words.tsv 为空: ${ENGLISH_WORDS}"
-[[ -f "${EMOJI_ANNOTATIONS}" ]] || fail "缺少 emoji-annotations.tsv: ${EMOJI_ANNOTATIONS}。请先在 core/ 运行 make emoji-pack"
-[[ -s "${EMOJI_ANNOTATIONS}" ]] || fail "emoji-annotations.tsv 为空: ${EMOJI_ANNOTATIONS}"
-[[ "$(head -n 1 "${EMOJI_ANNOTATIONS}")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
-  || fail "emoji-annotations.tsv 不是 lingxi-emoji-resource-v1"
-[[ -f "${EMOJI_SEARCH}" ]] || fail "缺少 emoji-search.tsv: ${EMOJI_SEARCH}。请先在 core/ 运行 make emoji-pack"
-[[ -s "${EMOJI_SEARCH}" ]] || fail "emoji-search.tsv 为空: ${EMOJI_SEARCH}"
-python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${EMOJI_SEARCH}" \
-  || fail "emoji-search.tsv 未通过运行时语义验证"
-[[ -f "${EMOJI_NOTICE}" ]] || fail "缺少 NOTICE-emoji.txt: ${EMOJI_NOTICE}。请先在 core/ 运行 make emoji-pack"
-[[ -s "${EMOJI_NOTICE}" ]] || fail "NOTICE-emoji.txt 为空: ${EMOJI_NOTICE}"
-grep -qi 'UNICODE LICENSE V3' "${EMOJI_NOTICE}" || fail "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
-python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${EMOJI_ANNOTATIONS}" \
-  || fail "emoji-annotations.tsv 未通过运行时语义验证"
-python3 "${AUXILIARY_VALIDATOR}" --directory "${AUXILIARY_DIR}" \
-  || fail "辅助码资源不完整或来源校验失败；请先在 core/ 运行 make auxiliary-pack"
-[[ -f "${LEVELS_EN}" ]] || fail "缺少 levels-en.tsv: ${LEVELS_EN}"
-[[ -s "${LEVELS_EN}" ]] || fail "levels-en.tsv 为空: ${LEVELS_EN}"
-[[ -f "${LEVELS_NOTICE}" ]] || fail "缺少 NOTICE-levels-en.txt: ${LEVELS_NOTICE}"
-grep -qi 'CEFR-J.*1.5' "${LEVELS_NOTICE}" || fail "levels NOTICE 缺少 CEFR-J 1.5 署名"
-grep -qi 'Octanove.*1.0' "${LEVELS_NOTICE}" || fail "levels NOTICE 缺少 Octanove 1.0 署名"
-awk -F '\t' 'BEGIN { ok=1 } !/^#/ && NF != 2 { ok=0 } !/^#/ && $1 !~ /^(A1|A2|B1|B2|C1|C2)$/ { ok=0 } !/^#/ && $2 == "" { ok=0 } END { exit(ok ? 0 : 1) }' "${LEVELS_EN}" || fail "levels-en.tsv 行格式或 CEFR 等级无效"
-[[ "$(head -n 1 "${ENGLISH_WORDS}")" == "${ENGLISH_RESOURCE_HEADER}" ]] \
-  || fail "english-words.tsv 不是 english-resource-v2；请在 core/ 运行 make english-pack（禁止用 v1 资源发布）"
+DICTIONARY_CHANNEL="${LINGXI_DICTIONARY_CHANNEL_URL:-}"
+python3 - "${DICTIONARY_CHANNEL}" <<'PYCHANNEL' || fail "发布构建必须设置 HTTPS LINGXI_DICTIONARY_CHANNEL_URL"
+import sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
+PYCHANNEL
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
 # 图标是入库资源：先检查文件，再用 design/ 源临时渲染比对；不在构建时改写入库资源。
 for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
@@ -268,7 +216,6 @@ bash "${SCRIPT_DIR}/make-app-icon.sh" --check || fail "图标与 SVG 不一致�
 [[ -f "${FFI_HEADER}" ]] || fail "缺少 Rust ABI 头文件: ${FFI_HEADER}"
 command -v python3 >/dev/null 2>&1 || fail "缺少必需工具: python3（emoji 资源语义验证需要）"
 [[ -f "${VERIFIER}" ]] || fail "缺少验证器: ${VERIFIER}"
-[[ -f "${EMOJI_VALIDATOR}" ]] || fail "缺少 emoji 资源验证器: ${EMOJI_VALIDATOR}"
 
 # 来源门禁：不能把已有归档的 hash/符号当作当前源码构建证据。
 if [[ "${DO_BUILD}" -eq 1 ]]; then
@@ -375,8 +322,6 @@ codesign --force --sign - --identifier "${NORMALIZE_IDENTIFIER}" --timestamp=non
   || fail "无法规范化 SwiftPM linker signature"
 codesign --remove-signature "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" >/dev/null \
   || fail "无法移除临时 linker signature"
-cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
-cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
 if [[ -n "${LOCAL_CONTEXT_MODEL_DIR}" ]]; then
   python3 -I "${LOCAL_CONTEXT_PREPARER}" --copy "${LOCAL_CONTEXT_MODEL_DIR}" \
     "${APP_DIR}/Contents/Resources/LocalContextModel" || fail "本地模型 bundle 拷贝/校验失败"
@@ -385,23 +330,10 @@ else
   python3 -I "${LOCAL_CONTEXT_PREPARER}" --copy-runtime-notices \
     "${APP_DIR}/Contents/Resources/LocalContextModel" || fail "ORT 许可拷贝/校验失败"
 fi
-if [[ -n "${FULL_DICT_DIR}" ]]; then
-  for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
-    cp "${FULL_DICT_DIR}/${resource}" "${APP_DIR}/Contents/Resources/${resource}"
-  done
-fi
-cp "${ENGLISH_WORDS}" "${APP_DIR}/Contents/Resources/english-words.tsv"
-cp "${EMOJI_ANNOTATIONS}" "${APP_DIR}/Contents/Resources/emoji-annotations.tsv"
-cp "${EMOJI_SEARCH}" "${APP_DIR}/Contents/Resources/emoji-search.tsv"
-cp "${EMOJI_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt"
-for auxiliary_name in aux-strokes.tsv aux-strokes-manifest.json NOTICE-auxiliary.txt LICENSE-OFL-1.1.txt; do
-  cp "${AUXILIARY_DIR}/${auxiliary_name}" "${APP_DIR}/Contents/Resources/${auxiliary_name}"
-done
-cp "${LEVELS_EN}" "${APP_DIR}/Contents/Resources/levels-en.tsv"
-cp "${LEVELS_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt"
 cp "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}" "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}"
 cp "${ICON_RESOURCES_DIR}/${MENUBAR_ICON_NAME}" "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}"
 cp "${INFOPLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
+plutil -replace LingxiDictionaryChannelURL -string "${DICTIONARY_CHANNEL}" "${APP_DIR}/Contents/Info.plist"
 for lproj in "${PACKAGE_DIR}/Sources/MacInputMethodApp/Localization/"*.lproj; do
   [[ -f "${lproj}/InfoPlist.strings" ]] || fail "本地化目录缺少 InfoPlist.strings: ${lproj}"
   plutil -lint "${lproj}/InfoPlist.strings" >/dev/null || fail "InfoPlist.strings 非法: ${lproj}"
@@ -412,46 +344,9 @@ zh_name="$(plutil -extract com\\.lingxi\\.inputmethod\\.TrackA\\.Hans raw -o - "
 [[ "${zh_name}" == "灵犀" ]] || fail "zh-Hans 输入模式显示名期望 '灵犀'，实际 '${zh_name}'"
 printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 
-[[ -f "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 缺少 Resources/seed.lx"
-[[ -s "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 内 seed.lx 为空"
-[[ -f "${APP_DIR}/Contents/Resources/NOTICE-seed.txt" ]] || fail "bundle 缺少 Resources/NOTICE-seed.txt"
-if [[ -n "${FULL_DICT_DIR}" ]]; then
-  for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
-    [[ -s "${APP_DIR}/Contents/Resources/${resource}" ]] || fail "bundle 完整词库资源无效: ${resource}"
-  done
-  # 验证完整词库大小：base.lx 应该 > 40M（实际约 51M），防止误打包轻量词库
-  BASE_SIZE="$(stat -f%z "${APP_DIR}/Contents/Resources/base.lx" 2>/dev/null || echo 0)"
-  MIN_BASE_SIZE="$((40 * 1024 * 1024))"  # 40 MiB
-  if [[ "${BASE_SIZE}" -lt "${MIN_BASE_SIZE}" ]]; then
-    fail "base.lx 大小异常：实际 $(numfmt --to=iec-i --suffix=B "${BASE_SIZE}" 2>/dev/null || echo "${BASE_SIZE} bytes")，期望 > $(numfmt --to=iec-i --suffix=B "${MIN_BASE_SIZE}" 2>/dev/null || echo "${MIN_BASE_SIZE} bytes")。可能误打包了轻量词库。"
-  fi
-  step "词库大小验证通过：base.lx $(numfmt --to=iec-i --suffix=B "${BASE_SIZE}" 2>/dev/null || echo "${BASE_SIZE} bytes")"
+if find "${APP_DIR}/Contents/Resources" -type f \( -name "*.lx" -o -name "*.tsv" \) | grep -q .; then
+  fail "词库不得编译打包进 App；请使用独立分发渠道"
 fi
-python3 "${AUXILIARY_VALIDATOR}" --directory "${APP_DIR}/Contents/Resources" \
-  || fail "bundle 辅助码资源不完整或来源校验失败"
-[[ -f "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 缺少 Resources/english-words.tsv"
-[[ -s "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 内 english-words.tsv 为空"
-[[ -f "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" ]] || fail "bundle 缺少 Resources/emoji-annotations.tsv"
-[[ -s "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" ]] || fail "bundle 内 emoji-annotations.tsv 为空"
-[[ "$(head -n 1 "${APP_DIR}/Contents/Resources/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
-  || fail "bundle emoji-annotations.tsv 版本无效"
-[[ -s "${APP_DIR}/Contents/Resources/emoji-search.tsv" ]] || fail "bundle 内 emoji-search.tsv 缺失或为空"
-python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" \
-  --resource "${APP_DIR}/Contents/Resources/emoji-search.tsv" \
-  || fail "bundle emoji-search.tsv 未通过运行时语义验证"
-[[ -f "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" ]] || fail "bundle 缺少 Resources/NOTICE-emoji.txt"
-[[ -s "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" ]] || fail "bundle 内 NOTICE-emoji.txt 为空"
-grep -qi 'UNICODE LICENSE V3' "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" \
-  || fail "bundle NOTICE-emoji.txt 缺少 Unicode License v3 署名"
-python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" \
-  --resource "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" \
-  || fail "bundle emoji-annotations.tsv 未通过运行时语义验证"
-[[ -s "${APP_DIR}/Contents/Resources/levels-en.tsv" ]] || fail "bundle 内 levels-en.tsv 为空"
-[[ -s "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt" ]] || fail "bundle 内 NOTICE-levels-en.txt 为空"
-grep -qi 'CEFR-J.*1.5' "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt" || fail "bundle levels NOTICE 缺少 CEFR-J 1.5 署名"
-grep -qi 'Octanove.*1.0' "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt" || fail "bundle levels NOTICE 缺少 Octanove 1.0 署名"
-awk -F '\t' 'BEGIN { ok=1 } !/^#/ && NF != 2 { ok=0 } !/^#/ && $1 !~ /^(A1|A2|B1|B2|C1|C2)$/ { ok=0 } !/^#/ && $2 == "" { ok=0 } END { exit(ok ? 0 : 1) }' "${APP_DIR}/Contents/Resources/levels-en.tsv" || fail "bundle levels-en.tsv 行格式或 CEFR 等级无效"
-
 # 图标：拷进 bundle 后立即用系统工具反解，验证的是产物而不是源文件。
 [[ -f "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${APP_ICON_NAME}"
 [[ -f "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${MENUBAR_ICON_NAME}"

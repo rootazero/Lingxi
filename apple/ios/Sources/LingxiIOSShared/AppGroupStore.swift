@@ -1,4 +1,4 @@
-import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import Foundation
 #if canImport(Darwin)
 import Darwin

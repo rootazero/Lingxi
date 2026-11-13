@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-KINDS = {"base", "extension", "english", "emoji", "auxiliary", "metadata", "license"}
+KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"}
 
 
 def safe_name(value):

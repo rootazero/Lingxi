@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 
 public struct DictionaryUpdateSnapshot: Sendable {
     public enum Phase: String, Sendable { case idle, checking, available, downloading, readyToActivate, current, incompatible, failed }
@@ -17,7 +18,7 @@ public struct DictionaryUpdateSnapshot: Sendable {
 /// Network and large-file validation stay off the input path. Hosts explicitly
 /// activate preflighted releases and let live engines adopt them when idle.
 public actor DictionaryUpdateService {
-    public static let capabilities = ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1]
+    public static let capabilities = DictionaryCatalog.supportedCapabilities
     private struct Persistent: Codable {
         var policy = DictionaryUpdatePolicy()
         var etag: String?

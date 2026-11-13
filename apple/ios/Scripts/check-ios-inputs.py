@@ -34,7 +34,7 @@ SOURCE_SUFFIXES = {".swift", ".h", ".c", ".m", ".mm", ".rs",
                    ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"}
 IOS_TARGETS = {"LingxiIOSShared", "CLingxiTrackA", "CLingxiVoice", "LingxiIOSRustBridge",
                "LingxiIOSLayout", "LingxiIOSAI", "LingxiIOSVoice"}
-SHARED_TARGETS = {"LingxiAIShared", "LingxiVoiceContracts"}
+SHARED_TARGETS = {"LingxiAIShared", "LingxiVoiceContracts", "LingxiDictionaryStorage", "LingxiDictionaryDistribution"}
 
 
 def output(*args: str) -> str:
@@ -62,7 +62,7 @@ def verify_shared_dictionary_source(root: Path) -> None:
 
 
 def verify_complete_dictionary(root: Path, source: Path | None = None) -> None:
-    RESOURCE_CONTRACT.verify_complete_dictionary(root, source if source is not None else ROOT / "core/data/out", ROOT)
+    RESOURCE_CONTRACT.verify_no_bundled_dictionaries(root)
 
 
 def verify_platform(load_commands: str, *, simulator: bool) -> None:
@@ -167,8 +167,10 @@ def package_graph(text: str, *, shared: bool) -> tuple[dict, dict]:
         kind = target.get("_call") if isinstance(target, dict) else None
         if kind not in {"target", "testTarget"}:
             raise ValueError("uninspected SwiftPM launch chain: target kind")
-        declaration(target, kind, {"name", "dependencies", "path", "publicHeadersPath"}, {"name"})
+        declaration(target, kind, {"name", "dependencies", "path", "publicHeadersPath", "exclude"}, {"name"})
         name = target["name"]
+        if target.get("exclude", []) != (["http_fixture.py"] if name == "LingxiDictionaryDistributionTests" else []):
+            raise ValueError("uninspected SwiftPM launch chain: unreviewed excluded source")
         if name not in known | {n + "Tests" for n in known} or name in graph:
             raise ValueError("uninspected SwiftPM launch chain: unreviewed/duplicate target")
         if target.get("path", "Sources/" + name) != "Sources/" + name:
@@ -234,10 +236,10 @@ def verify_launch_chain(project: str, package: str, *, root: Path | None = None)
     for obj in objects.values():
         kind = obj.get("isa", "")
         if "SwiftPackage" in kind:
-            if kind == "XCLocalSwiftPackageReference" and obj.get("relativePath") == ".":
+            if kind == "XCLocalSwiftPackageReference" and obj.get("relativePath") in {".", "../shared"}:
                 continue
             if (kind == "XCSwiftPackageProductDependency" and obj.get("productName") in products
-                    and ("package" not in obj or objects[obj["package"]].get("relativePath") == ".")):
+                    and ("package" not in obj or objects[obj["package"]].get("relativePath") in {".", "../shared"})):
                 continue
             raise ValueError("uninspected Xcode launch chain: foreign package reference/product")
         if (obj.get("baseConfigurationReference") or "Synchronized" in kind
@@ -330,6 +332,8 @@ def native_graph(objects: dict, products: dict, graph: dict) -> dict:
             for reference in refs:
                 package_roots.extend(products[objects[reference]["productName"]])
         roots[name] = (reached, reachable(graph, package_roots))
+    if "LingxiDictionaryDistribution" in roots["LingxiKeyboard"][1]:
+        raise ValueError("keyboard transitively links App-only dictionary update networking")
     if "LingxiIOSVoice" in roots["LingxiKeyboard"][1]:
         raise ValueError("keyboard transitively links App-only recording target LingxiIOSVoice")
     if not {"LingxiIOSVoice", "LingxiIOSAI"} <= roots["LingxiApp"][1]:
@@ -390,7 +394,7 @@ def source_audit(root: Path | None = None) -> dict:
             if path.resolve() != path.absolute():
                 raise ValueError("uninspected launch chain: symlinked source")
             recording = relative.startswith("apple/ios/Sources/LingxiIOSVoice/")
-            verify_symbols(source_text(path), network=relative == NETWORK_OWNER, recording=recording)
+            verify_symbols(source_text(path), network=relative in {NETWORK_OWNER, "apple/shared/Sources/LingxiDictionaryDistribution/DictionaryUpdateService.swift"}, recording=recording)
     print("source declarations/transitive dependency audit PASS (not runtime network interception)")
     return {name: sorted(packages) for name, (_, packages) in roots.items()}
 
@@ -481,7 +485,7 @@ def verify_binary(executable: Path, app: Path, *, network: bool = False,
         if not host_image:
             product = re.fullmatch(r"(\w+)_-[A-Fa-f0-9]+_PackageProduct", image.name)
             pure = SHARED_TARGETS | {"LingxiIOSShared", "LingxiIOSLayout"}
-            if not product or product[1] not in pure:
+            if not product or product[1] not in pure or (product[1] == "LingxiDictionaryDistribution" and not network):
                 raise ValueError(f"unreviewed embedded binary product: {image.name}")
         runpaths = []
         commands = output("xcrun", "otool", "-l", str(image))
@@ -500,7 +504,7 @@ def verify_binary(executable: Path, app: Path, *, network: bool = False,
             runpaths.append(resolved)
         imports = output("xcrun", "otool", "-L", str(image))
         verify_symbols(output("xcrun", "nm", "-u", str(image)) + imports,
-                       network=network and host_image, recording=recording and host_image)
+                       network=network and (host_image or image.name.startswith("LingxiDictionaryDistribution_")), recording=recording and host_image)
         for dependency in re.findall(r"^\s+(.+?)\s+\(compatibility", imports, re.M):
             if dependency.startswith(("/System/Library/", "/usr/lib/")):
                 continue

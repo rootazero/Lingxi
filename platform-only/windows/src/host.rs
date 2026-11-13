@@ -6,6 +6,7 @@ use crate::resources::ResourcePaths;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot, SettingsResult,
 };
+use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
@@ -38,6 +39,7 @@ pub struct WindowsHost {
     learning_write_disabled: bool,
     frame: DesktopSnapshot,
     pending_commit: String,
+    selection_navigated: bool,
     error: Option<String>,
     error_status: &'static str,
 }
@@ -54,6 +56,7 @@ impl WindowsHost {
                 learning_write_disabled: false,
                 frame,
                 pending_commit: String::new(),
+                selection_navigated: false,
                 error: None,
                 error_status: "engineError",
             },
@@ -65,6 +68,7 @@ impl WindowsHost {
                 learning_write_disabled: false,
                 frame: DesktopSnapshot::default(),
                 pending_commit: String::new(),
+                selection_navigated: false,
                 error: Some(error.message),
                 error_status: error.status,
             },
@@ -85,6 +89,7 @@ impl WindowsHost {
             config,
             frame: DesktopSnapshot::default(),
             pending_commit: String::new(),
+            selection_navigated: false,
             error: Some(message),
             error_status: status,
         }
@@ -251,6 +256,7 @@ impl WindowsHost {
         self.learning_enabled = !self.config.learning_paused;
         if let Some(frame) = applied_frame {
             self.frame = frame;
+            self.selection_navigated = false;
         }
         if self.engine.is_some() {
             self.error = None;
@@ -302,12 +308,34 @@ impl WindowsHost {
 
     fn process_event(&mut self, event: HostEvent) -> DesktopSnapshot {
         self.frame.commit.clear();
+        let selection_intent = match &event {
+            HostEvent::Select(_) => LX_SELECTION_INTENT_EXPLICIT,
+            HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
+            _ => LX_SELECTION_INTENT_PASSIVE,
+        };
+        let is_navigation = matches!(event, HostEvent::MoveSelection(_) | HostEvent::MovePage(_));
+        let clears_navigation = matches!(
+            event,
+            HostEvent::Char(_)
+                | HostEvent::Backspace
+                | HostEvent::Escape
+                | HostEvent::Enter
+                | HostEvent::Select(_)
+                | HostEvent::Space
+        );
+        let had_candidates = !self.frame.candidates.is_empty();
+        if clears_navigation || (is_navigation && !had_candidates) {
+            self.selection_navigated = false;
+        }
         let result = match self.engine.as_mut() {
-            Some(engine) => engine.process(event),
+            Some(engine) => engine.process(event, selection_intent),
             None => return self.current_snapshot(),
         };
         match result {
             Ok(frame) => {
+                if is_navigation {
+                    self.selection_navigated = had_candidates && !frame.candidates.is_empty();
+                }
                 if !frame.commit.is_empty() {
                     self.pending_commit = frame.commit.clone();
                 }
@@ -315,6 +343,9 @@ impl WindowsHost {
                 self.error = None;
             }
             Err(message) => {
+                if is_navigation {
+                    self.selection_navigated = false;
+                }
                 self.error = Some(message);
                 self.error_status = "engineError";
             }

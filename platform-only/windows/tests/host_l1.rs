@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use lingxi_windows::{
-    ConfigStore, DesktopConfig, DesktopKey, DesktopSettings, DesktopSnapshot, FuzzyConfig,
-    HostPaths, ResourcePaths, WindowsHost,
+    ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths, ResourcePaths,
+    WindowsHost,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -99,6 +99,29 @@ fn learning_files(path: &Path) -> BTreeMap<String, Vec<u8>> {
                 )
             })
         })
+        .collect()
+}
+
+fn preference_rows(path: &Path) -> Vec<String> {
+    let manifest_path = path.join("learning-current");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    let generation = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("generation="))
+        .unwrap();
+    let preference_path = path
+        .join(format!("learning-generation-{generation}"))
+        .join("selection-preferences-v1.tsv");
+    let bytes = fs::read(&preference_path).unwrap_or_else(|error| {
+        panic!(
+            "preference file should exist at {}: {error}",
+            preference_path.display()
+        )
+    });
+    let text = String::from_utf8(bytes).unwrap();
+    text.lines()
+        .filter(|line| line.contains("\tV\t") || line.contains("\tP\t"))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -643,6 +666,111 @@ fn failed_host_with_config_store_never_applies_or_saves_settings() {
     assert_eq!(applied.snapshot.error, "owned bootstrap failure");
 }
 
-fn _desktop_settings_alias_is_public(settings: DesktopSettings) -> DesktopSettings {
-    settings
+#[test]
+fn explicit_selection_and_navigation_space_change_real_learning_order() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+
+    let passive_dir = TestDir::new("selection-passive");
+    let mut passive = host(&passive_dir, DesktopConfig::default());
+    let initial = type_text(&mut passive, "nihao");
+    let initial_first = initial.candidates[0].text.clone();
+    passive.process_key(key(" ", " "));
+    passive.persist().unwrap();
+    let mut passive_restarted = host(&passive_dir, DesktopConfig::default());
+    let passive_again = type_text(&mut passive_restarted, "nihao");
+    assert_eq!(passive_again.candidates[0].text, initial_first);
+
+    let explicit_dir = TestDir::new("selection-explicit");
+    let mut explicit = host(&explicit_dir, DesktopConfig::default());
+    let initial = type_text(&mut explicit, "nihao");
+    let selected_text = initial.candidates[1].text.clone();
+    explicit.select(1);
+    explicit.persist().unwrap();
+    let mut explicit_restarted = host(&explicit_dir, DesktopConfig::default());
+    let explicit_again = type_text(&mut explicit_restarted, "nihao");
+    assert_eq!(explicit_again.candidates[0].text, selected_text);
+
+    let navigation_dir = TestDir::new("selection-navigation");
+    let mut navigation = host(&navigation_dir, DesktopConfig::default());
+    let initial = type_text(&mut navigation, "nihao");
+    let navigated_text = initial.candidates[1].text.clone();
+    navigation.move_selection(1);
+    navigation.process_key(key(" ", " "));
+    navigation.persist().unwrap();
+    let mut navigation_restarted = host(&navigation_dir, DesktopConfig::default());
+    let navigation_again = type_text(&mut navigation_restarted, "nihao");
+    assert_eq!(navigation_again.candidates[0].text, navigated_text);
+}
+
+#[test]
+fn invalid_navigation_and_editing_clear_explicit_selection_state() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("selection-clear");
+    let mut active_host = host(&dir, DesktopConfig::default());
+    type_text(&mut active_host, "nihao");
+    active_host.move_selection(1);
+    let failed = active_host.select(u32::MAX);
+    assert_eq!(failed.status, "engineError");
+    active_host.process_key(key(" ", " "));
+    active_host.persist().unwrap();
+    assert!(preference_rows(&dir.learning_dir()).is_empty());
+
+    let edit_dir = TestDir::new("selection-edit-clear");
+    let mut active_host = host(&edit_dir, DesktopConfig::default());
+    type_text(&mut active_host, "nihao");
+    active_host.move_selection(1);
+    active_host.process_key(key("Backspace", ""));
+    active_host.process_key(key(" ", " "));
+    active_host.persist().unwrap();
+    assert!(preference_rows(&edit_dir.learning_dir()).is_empty());
+}
+
+#[test]
+fn threshold_change_is_latched_at_next_composition() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("selection-threshold-latch");
+    let config = DesktopConfig {
+        selection_threshold: 2,
+        ..DesktopConfig::default()
+    };
+    let mut active_host = host(&dir, config.clone());
+    let before = type_text(&mut active_host, "nihao");
+    let mut changed = active_host.settings();
+    changed.selection_threshold = 1;
+    let applied = active_host.apply_settings(changed.clone());
+    assert_eq!(applied.persistence_error, "");
+    assert_eq!(
+        (
+            applied.snapshot.generation,
+            applied.snapshot.raw_input.clone(),
+            applied.snapshot.candidates.clone(),
+            applied.snapshot.highlight,
+        ),
+        (
+            before.generation,
+            before.raw_input.clone(),
+            before.candidates.clone(),
+            before.highlight,
+        )
+    );
+    active_host.select(1);
+    active_host.persist().unwrap();
+    let pending = preference_rows(&dir.learning_dir());
+    assert_eq!(pending.len(), 1);
+    assert!(
+        pending[0].contains("\tV\t1\t"),
+        "pending row: {}",
+        pending[0]
+    );
+
+    type_text(&mut active_host, "nihao");
+    active_host.select(1);
+    active_host.persist().unwrap();
+    let established = preference_rows(&dir.learning_dir());
+    assert_eq!(established.len(), 1);
+    assert!(
+        established[0].contains("\tP\t0\t0\t"),
+        "established row: {}",
+        established[0]
+    );
 }

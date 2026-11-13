@@ -128,6 +128,9 @@ impl ConfigStore {
 impl DesktopConfig {
     pub(crate) fn clamp_limits(&mut self) {
         self.page_size = self.page_size.clamp(5, 8);
+        if !(1..=4).contains(&self.selection_threshold) {
+            self.selection_threshold = 1;
+        }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
     }
 }

@@ -4,15 +4,16 @@ use ffi::abi::LX_CANDIDATE_ABI_VERSION;
 use ffi::ai_abi::lx_host_display_pinyin;
 use ffi::{
     lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
-    lx_host_persist, lx_host_process, lx_host_scheme_info, lx_host_set_fuzzy_mask,
-    lx_host_set_jianpin, lx_host_set_learning_enabled, lx_host_set_page_size, lx_host_set_scheme,
-    lx_host_settings, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig,
-    LxHostSettings, LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION,
-    LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION,
-    LX_EV_SELECT, LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H,
-    LX_FUZZY_IAN_IANG, LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH,
-    LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT,
-    LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION, LX_SETTINGS_VERSION,
+    lx_host_persist, lx_host_process_with_selection_intent, lx_host_scheme_info,
+    lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
+    lx_host_set_page_size, lx_host_set_scheme, lx_host_set_selection_threshold, lx_host_settings,
+    LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig, LxHostSettings,
+    LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_EV_BACKSPACE,
+    LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SELECT,
+    LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H, LX_FUZZY_IAN_IANG,
+    LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH, LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH,
+    LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION,
+    LX_SETTINGS_VERSION,
 };
 use std::mem::size_of;
 use std::path::Path;
@@ -35,6 +36,7 @@ pub(crate) struct FfiHost {
     started: Instant,
     learning_enabled: bool,
     learning_write_disabled: bool,
+    selection_threshold: u32,
 }
 
 pub(crate) struct FfiHostError {
@@ -58,6 +60,15 @@ impl FfiHost {
             return Err(FfiHostError::new(
                 "configError",
                 format!("page_size must be in 1..=64, got {}", config.page_size),
+            ));
+        }
+        if !(1..=4).contains(&config.selection_threshold) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!(
+                    "selection_threshold must be in 1..=4, got {}",
+                    config.selection_threshold
+                ),
             ));
         }
         let scheme = scheme_code(&config.input_scheme)
@@ -129,19 +140,25 @@ impl FfiHost {
                 format!("lx_host_set_learning_enabled returned {learning_status:?}"),
             ));
         }
-        let host = Self {
+        let mut host = Self {
             handle,
             started: Instant::now(),
             learning_enabled,
             learning_write_disabled: false,
+            selection_threshold: config.selection_threshold,
         };
+        host.set_selection_threshold(config.selection_threshold)?;
         let snapshot = host
             .current_frame()
             .map_err(|message| FfiHostError::new("engineError", message))?;
         Ok((host, snapshot))
     }
 
-    pub(crate) fn process(&mut self, event: HostEvent) -> Result<DesktopSnapshot, String> {
+    pub(crate) fn process(
+        &mut self,
+        event: HostEvent,
+        selection_intent: u32,
+    ) -> Result<DesktopSnapshot, String> {
         let (kind, arg0, arg1) = match event {
             HostEvent::Char(character) => (LX_EV_CHAR, u64::from(character), 0),
             HostEvent::Backspace => (LX_EV_BACKSPACE, 0, 0),
@@ -164,9 +181,18 @@ impl FfiHost {
         };
         let mut frame = ptr::null();
         // SAFETY: the handle is live, event is readable, and frame is writable.
-        let status = unsafe { lx_host_process(self.handle.as_ptr(), &event, &mut frame) };
+        let status = unsafe {
+            lx_host_process_with_selection_intent(
+                self.handle.as_ptr(),
+                &event,
+                selection_intent,
+                &mut frame,
+            )
+        };
         if status != LxStatus::Ok {
-            return Err(format!("lx_host_process returned {status:?}"));
+            return Err(format!(
+                "lx_host_process_with_selection_intent returned {status:?}"
+            ));
         }
         copy_frame(self.handle, frame)
     }
@@ -198,6 +224,15 @@ impl FfiHost {
                 format!("page_size must be in 1..=64, got {}", config.page_size),
             ));
         }
+        if !(1..=4).contains(&config.selection_threshold) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!(
+                    "selection_threshold must be in 1..=4, got {}",
+                    config.selection_threshold
+                ),
+            ));
+        }
         scheme_code(&config.input_scheme)
             .map_err(|message| FfiHostError::new("configError", message))
     }
@@ -208,6 +243,7 @@ impl FfiHost {
     ) -> Result<Option<DesktopSnapshot>, FfiHostError> {
         let scheme = Self::validate_settings(next)?;
         let old = self.raw_settings().map_err(engine_error)?;
+        let old_threshold = self.selection_threshold;
         let fuzzy_mask = fuzzy_mask(next);
         let learning_enabled = !next.learning_paused;
         let result = self.apply_changed_settings(
@@ -217,6 +253,7 @@ impl FfiHost {
             u32::from(next.page_size),
             fuzzy_mask,
             learning_enabled,
+            next.selection_threshold,
         );
         match result {
             Ok(frame) => {
@@ -224,7 +261,7 @@ impl FfiHost {
                 Ok(frame)
             }
             Err(error) => {
-                self.restore_settings(&old);
+                self.restore_settings(&old, old_threshold);
                 self.learning_enabled = old.learning_enabled != 0;
                 Err(error)
             }
@@ -239,6 +276,7 @@ impl FfiHost {
         page_size: u32,
         fuzzy: u32,
         learning: bool,
+        selection_threshold: u32,
     ) -> Result<Option<DesktopSnapshot>, FfiHostError> {
         let mut frame = None;
         if old.scheme != scheme {
@@ -256,15 +294,39 @@ impl FfiHost {
         if (old.learning_enabled != 0) != learning {
             self.set_learning(learning)?;
         }
+        if self.selection_threshold != selection_threshold {
+            self.set_selection_threshold(selection_threshold)?;
+        }
         Ok(frame)
     }
 
-    fn restore_settings(&mut self, old: &LxHostSettings) {
+    fn restore_settings(&mut self, old: &LxHostSettings, old_threshold: u32) {
         let _ = self.set_scheme(old.scheme);
         let _ = self.set_jianpin(old.jianpin_enabled != 0);
         let _ = self.set_page_size(old.page_size);
         let _ = self.set_fuzzy_mask(old.fuzzy_mask);
         let _ = self.set_learning(old.learning_enabled != 0);
+        let _ = self.set_selection_threshold(old_threshold);
+    }
+
+    fn set_selection_threshold(&mut self, threshold: u32) -> Result<(), FfiHostError> {
+        if !(1..=4).contains(&threshold) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!("selection_threshold must be in 1..=4, got {threshold}"),
+            ));
+        }
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status = unsafe { lx_host_set_selection_threshold(self.handle.as_ptr(), threshold) };
+        if status == LxStatus::Ok {
+            self.selection_threshold = threshold;
+            Ok(())
+        } else {
+            Err(FfiHostError::new(
+                "engineError",
+                format!("lx_host_set_selection_threshold returned {status:?}"),
+            ))
+        }
     }
 
     fn set_scheme(&mut self, scheme: u32) -> Result<DesktopSnapshot, FfiHostError> {
@@ -357,6 +419,7 @@ impl FfiHost {
             .map_err(|_| "lx_host_settings returned an invalid page size".to_owned())?;
         reconciled.fuzzy = config_fuzzy(settings.fuzzy_mask);
         reconciled.learning_paused = settings.learning_enabled == 0;
+        reconciled.selection_threshold = self.selection_threshold;
         Ok(reconciled)
     }
 

@@ -20,6 +20,10 @@ fn default_page_size() -> u8 {
     8
 }
 
+fn default_selection_threshold() -> u32 {
+    1
+}
+
 fn default_candidate_orientation() -> String {
     "horizontal".to_owned()
 }
@@ -39,6 +43,8 @@ pub struct DesktopConfig {
     pub jianpin_enabled: bool,
     #[serde(default = "default_page_size")]
     pub page_size: u8,
+    #[serde(default = "default_selection_threshold")]
+    pub selection_threshold: u32,
     pub learning_paused: bool,
     #[serde(rename = "showPinyinInCandidates")]
     pub show_pinyin_in_candidates: bool,
@@ -65,6 +71,7 @@ impl Default for DesktopConfig {
             input_scheme: default_input_scheme(),
             jianpin_enabled: true,
             page_size: default_page_size(),
+            selection_threshold: default_selection_threshold(),
             learning_paused: false,
             show_pinyin_in_candidates: false,
             candidate_orientation: default_candidate_orientation(),

@@ -1,7 +1,7 @@
 # 灵犀 NSH 跨平台 UI 边界设计
 
 - 日期：2026-11-13
-- 状态：待用户批准
+- 状态：已批准（Task 1 决策提交 `ce1ce59b`）
 - 依据：`docs/superpowers/specs/2026-11-12-windows-nsh-foundation-design.md`、`docs/superpowers/plans/2026-11-13-nsh-cross-platform-ui-next.md`
 - 验证环境：Windows 11 虚拟机；NSH 0.5.0；Rust 1.99.1；当前提交 `67c21579`
 

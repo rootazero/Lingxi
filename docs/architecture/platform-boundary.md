@@ -8,6 +8,29 @@
 - 平台 UI、生命周期、输入代理、权限、资源装载和签名属于平台适配；不得进入 `core/`。macOS 与 iOS 不共享 UI 或事件路由。
 - `apple/ios/**` 与 `apple/macos/**` 是 `platform-only` 边界；平台专属引擎适配、构建辅助和特殊资源入口必须留在对应目录/target。共享 target 不得编译这些模块，平台 target 通过 FFI 调用公共 ABI。
 
+## NSH cross-platform desktop and IME boundary (2026-11-13)
+
+The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md). It records a shared desktop TSX surface for Windows/Linux and an independent Android IME surface. The current implementation status is deliberately asymmetric: Windows desktop is implemented and tested; Linux and Android are design-defined but native implementation and acceptance are blocked by unavailable target environments.
+
+### Shared contract and ownership
+
+- `nsh/desktop/App.tsx`, `Workbench.tsx`, `Preferences.tsx`, `CandidateView.tsx`, `candidate/candidate-layout.ts`, `theme.ts`, and their tests form the shared desktop UI. They depend on the value types and methods in `nsh/desktop/native.ts`, not on Win32, XDG, Android, or host-specific types.
+- The desktop contract retains `DesktopHost`, `DesktopSnapshot`, `DesktopSettings`, `SettingsResult`, `DesktopInfo`, `InfoResult`, `CandidateItem`, `DesktopKey`, and `DesktopStatus`, with `snapshot()`, `processKey(key)`, `select(index)`, `settings()`, `applySettings(settings)`, `reloadConfig()`, `info()`, `persist()`, and one-shot `consumeCommit()` semantics. Snapshots are owned values, candidate selection uses absolute indices, and `rawInput` remains distinct from `displayPinyin`.
+- `platform-only/windows` owns the Windows lifecycle, `%APPDATA%` configuration and learning paths, FFI host lifetime, and packaged/development resource resolution. Its complete dictionary input is `core/data/out/base.lx` plus `core/data/out/domain.lx`; staged dictionaries and manifests are generated build inputs and remain ignored.
+- Future `platform-only/linux` owns XDG configuration/data paths, Linux resource resolution, lifecycle, and a host implementing the same logical desktop contract after a Linux runner and display backend are available.
+- Future Android code owns `LingxiInputMethodService`, mobile layout, and `AndroidInputConnectionAdapter`. It shares typed input/frame/settings values and core/FFI semantics only; it does not share desktop windows, resize events, workbench initialization, or fixed desktop candidate widths.
+- `core/` and `core/crates/ffi` remain platform-independent. Platform hosts may copy ABI results into owned frames, but platform UI types and borrowed C pointers do not cross into TypeScript or Kotlin.
+
+### Target status and native gates
+
+| Target | Status | Required evidence before support claim |
+| --- | --- | --- |
+| Windows desktop | Implemented and tested | Windows Rust tests, `nsh check`, `nsh test`, release package, real input/settings/visual evidence, and resource/config failure evidence. The real-screen first-candidate P95 is still 33.9529 ms, above the 20 ms target; installer and signing remain incomplete. |
+| Linux desktop | Design-defined; blocked | A runnable Linux environment and display backend; Linux host/resource/config tests; real window input/settings/resize; screenshots; and separate P50/P95/P99 measurements. Windows cross-build or headless output cannot satisfy this gate. |
+| Android IME | Design-defined; blocked | Reproducible JDK/Gradle/Kotlin/SDK/NDK versions; JVM, emulator, and device lifecycle/input tests; real `InputConnection` composition/commit evidence; screenshots; and separate P50/P95/P99 measurements. |
+
+Unsupported or unverified local toolchains stop at the corresponding gate. The complete evidence ledger is [the cross-platform validation report](../superpowers/verification/2026-11-13-nsh-cross-platform-ui.md).
+
 ## 资源契约
 
 - 完整 L1 词库的唯一输入是 `core/data/out/base.lx` + `core/data/out/domain.lx`，对应 NOTICE 文件随包分发。`seed.lx` 只允许作为显式轻量/测试 fallback，不得冒充完整词库。

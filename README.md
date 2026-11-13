@@ -13,7 +13,18 @@
 - `docs/`：平台、仓库治理、决定与研究文档。
 - `apple/`：未来 Swift 宿主边界，尚未落地，不创建空目录。
 
-## 开发
+## NSH cross-platform UI status
+
+The NSH cross-platform boundary is documented in [the platform architecture map](docs/architecture/platform-boundary.md) and [the approved UI boundary design](docs/superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md). The shared desktop surface is the TSX workbench in `nsh/desktop`; its stable `DesktopHost` contract is the boundary between that UI and a platform host. The Rust engine, FFI semantics, and official dictionaries remain shared under `core/`.
+
+| Target | Current status | Native evidence and next gate |
+| --- | --- | --- |
+| Windows desktop | Implemented and tested | `nsh check`, `nsh test`, Windows Rust tests, release packaging, real input, settings, resize, theme, and resource-failure evidence are recorded in the [cross-platform validation report](docs/superpowers/verification/2026-11-13-nsh-cross-platform-ui.md). The real-screen first-candidate P95 is 33.9529 ms, above the 20 ms target; installer creation, installation under another user, and signing remain incomplete. |
+| Linux desktop | Design-defined; native implementation and acceptance blocked | Shares the desktop TSX contract in the approved design. No runnable Linux target, runner, or display backend is available in the recorded environment, so no Linux host or support claim is made. |
+| Android IME | Design-defined; native implementation and acceptance blocked | Uses an independent Kotlin `InputMethodService` and `InputConnection` boundary. Android SDK/NDK/JDK/Gradle, emulator, and device evidence are unavailable, so no Android project or support claim is made. |
+
+Platform hosts own lifecycle, configuration paths, resource resolution, learning data, and native input integration. The only complete resource source is `core/data/out/base.lx` plus `core/data/out/domain.lx`; generated/staged dictionaries and packaged artifacts stay out of version control. Unsupported or unverified targets stop at their documented validation gate.
+
 
 Rust 规则与命令见 [core/CLAUDE.md](core/CLAUDE.md)，子系统说明见 [core/README.md](core/README.md)。常规 Cargo 命令从仓库根运行；路径依赖 `core/` 内数据的命令可先 `cd core`。每条本地 Cargo 命令（含 fmt）遵守共同排他锁与 4 GiB 内存门槛，检查方式及清缓存规则见 Rust 工程规则。
 

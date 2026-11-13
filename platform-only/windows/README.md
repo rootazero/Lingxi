@@ -2,6 +2,8 @@
 
 This is the production NSH desktop shell. It uses the shared Lingxi engine through `platform-only/windows`; it is not the earlier temporary spike and does not install a system-wide IME.
 
+For the cross-platform boundary and target status, see [the platform architecture map](../../docs/architecture/platform-boundary.md), [the approved boundary design](../../docs/superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md), and [the validation report](../../docs/superpowers/verification/2026-11-13-nsh-cross-platform-ui.md). Windows owns the native lifecycle, `%APPDATA%` configuration and learning paths, packaged resource resolution, and FFI host lifetime. The shared TSX workbench consumes the stable `DesktopHost` value contract. Linux and Android remain design-defined and environment-blocked; this package does not claim either target.
+
 ## Prerequisites
 
 - Windows and PowerShell 5.1 or later.
@@ -145,6 +147,11 @@ Screenshots and the machine-readable result are retained outside the repository 
 - [x] Narrow/wide candidate widths, light/dark switching and resize in the real native visual runtime; screenshots and report retained outside the repository.
 - [ ] Installer creation/signing and installation under a separate Windows user account. Inno Setup is not installed; NSH emitted an `.iss` file but no installer.
 
-## Non-goals
+## Release limitations and cross-platform gates
+
+The real-screen first-candidate measurement remains above the target: P50 31.5297 ms, P95 33.9529 ms, and P99 62.6547 ms against a 20 ms P95 target. The direct host path is within its separate local budget, but it does not replace the real-screen measurement. Installer creation, installation under a separate Windows user, and code signing remain unverified; NSH produced an `.iss` description, not a signed installer. An independent gstack/design-builder review is also unverified, so this evidence does not claim that review.
+
+Linux native implementation and display/input acceptance are blocked by the lack of a runnable Linux environment and display backend. Android IME implementation and acceptance are blocked by the lack of Android SDK/NDK/JDK/Gradle and emulator/device access. These gates must be satisfied before either target is described as implemented or supported.
+
 
 No TSF or other system-wide IME integration, AI features, Linux fcitx5, Android, installer signing, or independent design-builder review is included in this foundation.

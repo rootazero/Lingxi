@@ -136,19 +136,27 @@ GitHub 初期可用受保护分支上的小型渠道 JSON 作为入口，版本 
 
 ### 7.2 本地目录与安装事务
 
-macOS 使用用户 Application Support，iOS 使用 App Group，Windows 使用平台应用数据目录。各平台继续遵守 `platform-only` 边界；Rust 引擎只消费本地已验证资源，不接触网络。
+macOS、iOS、Windows **统一以现有 `config.json` 的父目录为用户数据根**：macOS 的 `~/Library/Application Support/Lingxi/`、iOS 的 App Group 配置目录、Windows 的 `%APPDATA%/Lingxi/`。官方词库、用户导入词库、资源选择、更新状态和回退记录全部位于这棵目录树内，不能把实际词库放在另一处系统缓存或 App bundle，再只在配置根留一个指针。用户复制整个配置目录即可整体备份迁移；迁移后从新根解析相对路径，持久化资源引用不得绑定原设备的绝对路径。旧版已有外部导入路径时，在用户可见的迁移流程中复制到配置根并保留原文件，不能只迁移指针。各平台继续遵守 `platform-only` 边界；Rust 引擎只消费本地已验证资源，不接触网络。
 
-逻辑布局：
+逻辑布局（`dict/` 与 `config.json` 同级，macOS 为 `~/Library/Application Support/Lingxi/dict/`）：
 
 ```text
-resources/
-  staging/<attempt-id>/...
-  releases/<release-id>/...  # 安装完整后只读
-  active.json               # 当前已安装版本及资源选择引用
-  previous.json             # 上一可用版本，用于回退
+dict/
+  base/official/<release-id>/...        # 基础词库及英文、Emoji 配套资源
+  base/imported/<import-id>/...         # 用户导入基础词库
+  extensions/official/<release-id>/...  # 官方扩展词库
+  extensions/imported/<import-id>/...   # 用户导入扩展词库
+  auxiliary/official/<release-id>/...   # 官方辅助码词库
+  auxiliary/imported/<import-id>/...   # 用户导入辅助码词库
+  staging/<attempt-id>/...              # 未完成下载，不参与当前加载
+  releases/<release-id>/...             # 完成清单、元数据与许可证
+  active.json                          # 单个原子记录：当前版本、上一版本、回退屏蔽 ID
+  update-state.json                    # 检查设置、重试时间和轻量渠道缓存
 ```
 
-下载时写入临时目录；检查完整组合的文件长度、哈希、格式、依赖和实际解析结果。只有全部成功才提交该版本并原子切换活动记录。网络中断、磁盘不足或进程退出不能破坏当前活动版本；启动时忽略未完成 staging。
+各平台遵循各自配置目录规范，`dict/` 内的分类与相对引用协议一致：macOS 为 `~/Library/Application Support/Lingxi/`；Windows 为 `%APPDATA%\\Lingxi\\`；Linux 为 `$XDG_CONFIG_HOME/lingxi/`，未设置时为 `~/.config/lingxi/`；iOS 为宿主 App 与键盘扩展共享的 App Group 容器配置根；Android 为应用私有 `Context.filesDir` 下的配置根（与 `config.json` 同级，禁止放入 cache 或外部共享存储）。iOS/Android 的备份与恢复通过平台允许的容器备份或宿主导入导出完成，不绕过沙盒权限。当前仓库已有 macOS/iOS/Windows 宿主；Linux/Android 路径是后续平台实现必须遵循的契约，不据此声称已有客户端。
+
+下载时写入临时目录；检查完整组合的文件长度、哈希、格式、依赖和实际解析结果。只有全部成功才提交该版本并原子切换活动记录。网络中断、磁盘不足或进程退出不能破坏当前活动版本；启动时忽略未完成 staging。完整目录备份包含 config.json、官方资源、用户导入、上一可用版本和更新设置；复制到新的配置根后，断网仍应能够打开相同词库并保留选择与回退能力。备份不会复制进程内正在进行的下载任务，恢复时忽略未完成的 staging。
 
 渠道清单中的 URL 只决定下载位置，安装端只接受支持的 schema 与资源格式。渠道记录的 manifest 摘要与 manifest 内的资源摘要都必须核对；已安装版本继续使用已验证的本地清单，不因远端修改而重新解释其内容。
 

@@ -12,6 +12,7 @@
 
 ## Global Constraints
 
+- All installed dictionary files and their settings live under the parent of the platform's existing `config.json`, in `dict/`. macOS uses `~/Library/Application Support/Lingxi/dict/`; Windows `%APPDATA%/Lingxi/dict/`; Linux `$XDG_CONFIG_HOME/lingxi/dict/` (fallback `~/.config/lingxi/dict/`); iOS its App Group configuration root; Android its app-private `Context.filesDir` configuration root. Linux and Android have no host targets in this repository yet: document and preserve their contract, do not fabricate integrations. `dict/base/`, `dict/extensions/`, `dict/auxiliary/` each separate `official/<release-id>/` from `imported/<import-id>/`. Completed manifests/licenses, update state and previous versions are included when copying the configuration directory; installed references are relative and must resolve after a directory move without the original machine paths or network.
 - First-run host initialization automatically downloads; the installer does not download dictionaries.
 - No base/domain/auxiliary/seed or lexical sidecars in final App bundles; generation tools remain independent from App compilation.
 - Existing clients without the update service need one transitional App upgrade. No remote retrofit claims.
@@ -71,7 +72,7 @@
 - Snapshot records check/download/install/waiting/active/error states and actual version/path references. Installed manifest paths are the only activation handoff; no engine objects inside the shared module.
 
 - [ ] **Step 1:** Add failing tests decoding the Task 1 golden fixtures and rejecting unsupported schema, duplicate/unsafe IDs, incompatible capabilities, missing dependencies and changed hashes for immutable IDs.
-- [ ] **Step 2:** Add failing real-filesystem installation tests: corrupted dependent file leaves active unchanged, interrupted staging ignored, previous version available, rollback persists blocked release, paths and symlinks rejected.
+- [ ] **Step 2:** Add failing real-filesystem installation tests: corrupted dependent file leaves active unchanged, interrupted staging ignored, previous version available, rollback persists blocked release, paths and symlinks rejected. Add an offline whole-configuration-directory copy/move test, delete the original root and verify installed resources resolve from the new root.
 - [ ] **Step 3:** Add failing policy tests with fixed Date values: 24h success expiry, 5m/30m/2h/24h failure backoff, manual check and Retry-After, ignore-specific-version, withdrawal priority, automatic-check disable. Run `cd apple/shared && swift test --filter Dictionary`; expect missing symbols/failing assertions.
 - [ ] **Step 4:** Implement protocol/installation/policy using Foundation and streaming CryptoKit file hashes. Download files to disk using URLSession download APIs, not one huge in-memory Data.
 - [ ] **Step 5:** Add local HTTP integration fixture to test initial check → download → install → 304, malformed manifest, interrupted/invalid file and missing configured endpoint. Persist successful check only after valid protocol handling. Add cancellation and concurrent-request coalescing tests.
@@ -93,7 +94,7 @@
 - HostConfig resolves official paths from installed active resources before legacy imported paths; UI-selected base/domain preferences remain authoritative.
 - InputController observes installed version identity only at engine initialization or when composition is empty; successful candidate engine initialization precedes replacing the old engine.
 
-- [ ] **Step 1:** Add failing host resolution tests for a downloaded release without bundled resources, legacy local migration, disabled official domain, user-selected imported base and missing first-run resources.
+- [ ] **Step 1:** Add failing host resolution tests for a downloaded release without bundled resources, legacy local migration, disabled official domain, user-selected imported base and missing first-run resources. Imported dictionaries formerly referenced outside the config root must be copied into its imports directory and stored as relative references; keep the user's original file.
 - [ ] **Step 2:** Add coordinator tests with a temporary installed resource tree: downloaded version stays pending during composition, failed initialization retains old paths, manual rollback does not auto reinstall.
 - [ ] **Step 3:** Implement lifecycle startup/foreground timer and a nonmodal initialization/update panel in existing preferences infrastructure. Display progress/errors/check time/versions; wire check/download/automatic-check/reminder/auto-update/ignore/rollback actions. Missing channel produces actionable service-unavailable state, not a fake URL.
 - [ ] **Step 4:** Make auxiliary catalogs recognize official downloaded provenance while preserving audited-license gate, stable `builtin-strokes` and user imports. Resolve english/emoji sidecars from the installed directory.

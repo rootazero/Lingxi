@@ -1,0 +1,252 @@
+import Foundation
+
+public struct DictionaryUpdateSnapshot: Sendable {
+    public enum Phase: String, Sendable { case idle, checking, available, downloading, readyToActivate, current, incompatible, failed }
+    public var phase: Phase = .idle
+    public var activeReleaseID: String?
+    public var availableReleaseID: String?
+    public var downloadBytes: Int64 = 0
+    public var totalBytes: Int64 = 0
+    public var message: String?
+    public var activeWithdrawn = false
+    public var lastHTTPStatus: Int?
+    public var completedChecks = 0
+    public var policy = DictionaryUpdatePolicy()
+}
+
+/// Network and large-file validation stay off the input path. Hosts explicitly
+/// activate preflighted releases and let live engines adopt them when idle.
+public actor DictionaryUpdateService {
+    public static let capabilities = ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1]
+    private struct Persistent: Codable {
+        var policy = DictionaryUpdatePolicy()
+        var etag: String?
+        var lastModified: String?
+        var catalog: Data?
+    }
+    private struct HTTPFailure: Error {
+        let code: Int
+        let retryAfter: TimeInterval?
+    }
+    private let installation: DictionaryInstallation
+    private let channelURL: URL?
+    private let supported: [String: Int]
+    private let session: URLSession
+    private let jitter: TimeInterval
+    private let validate: @Sendable (InstalledDictionaryRelease) throws -> Void
+    private var persistent: Persistent
+    private var view = DictionaryUpdateSnapshot()
+    private var available: DictionaryRelease?
+    private var prepared: InstalledDictionaryRelease?
+    private var operation: Task<Void, Never>?
+
+    public init(root: URL, channelURL: URL?, capabilities: [String: Int] = DictionaryUpdateService.capabilities,
+                session: URLSession? = nil, jitter: TimeInterval = 0,
+                validate: @escaping @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
+        installation = DictionaryInstallation(root: root)
+        self.channelURL = channelURL
+        supported = capabilities
+        self.jitter = jitter
+        self.validate = validate
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 1800
+        self.session = session ?? URLSession(configuration: configuration)
+        let file = root.appendingPathComponent("update-state.json")
+        persistent = FileManager.default.fileExists(atPath: file.path)
+            ? try JSONDecoder().decode(Persistent.self, from: Data(contentsOf: file)) : Persistent()
+        view.policy = persistent.policy
+        view.activeReleaseID = try installation.active()?.release.releaseID
+    }
+
+    public func snapshot() -> DictionaryUpdateSnapshot { view }
+
+    public func check(manual: Bool = false) async {
+        if let operation { await operation.value; return }
+        guard persistent.policy.shouldCheck(at: Date(), manual: manual) else { return }
+        let task = Task { await performCheck() }
+        operation = task
+        await task.value
+        operation = nil
+    }
+
+    public func installAvailable() async {
+        if let operation { await operation.value; return }
+        let task = Task { await performInstall(manual: true) }
+        operation = task
+        await task.value
+        operation = nil
+    }
+
+    public func activatePrepared() throws {
+        guard let prepared else { throw DictionaryDistributionError.invalid("No preflighted dictionary release") }
+        if let data = persistent.catalog {
+            let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
+            guard !catalog.withdrawnReleaseIDs.contains(prepared.release.releaseID) else {
+                throw DictionaryDistributionError.invalid("Dictionary release was withdrawn")
+            }
+        }
+        try validate(prepared)
+        try installation.activate(prepared)
+        self.prepared = nil
+        view.activeReleaseID = prepared.release.releaseID
+        view.phase = .current
+        view.message = nil
+    }
+
+    public func rollback() throws {
+        guard let previous = try installation.previous() else { throw DictionaryDistributionError.invalid("No previous dictionary version") }
+        try validate(previous)
+        try installation.rollback()
+        prepared = nil
+        available = nil
+        view.activeReleaseID = previous.release.releaseID
+        view.availableReleaseID = nil
+        view.phase = .current
+    }
+
+    public func setPolicy(_ policy: DictionaryUpdatePolicy) throws {
+        if !policy.automaticInstall && persistent.policy.automaticInstall && view.phase == .downloading { operation?.cancel() }
+        persistent.policy = policy
+        view.policy = policy
+        try save()
+    }
+
+    public func cancel() { operation?.cancel() }
+
+    private func performCheck() async {
+        view.phase = .checking
+        view.message = nil
+        persistent.policy.lastAttempt = Date()
+        do {
+            guard let channelURL else { throw DictionaryDistributionError.invalid("Dictionary channel is not configured") }
+            try DictionaryRelease.validateURL(channelURL)
+            var request = URLRequest(url: channelURL)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            if let etag = persistent.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+            if let modified = persistent.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
+            let (body, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            let http = try requireHTTP(response)
+            view.lastHTTPStatus = http.statusCode
+            let data: Data
+            if http.statusCode == 304 {
+                guard let cached = persistent.catalog else { throw DictionaryDistributionError.invalid("Dictionary channel has no cached response") }
+                data = cached
+            } else {
+                try requireSuccess(http)
+                data = body
+            }
+            let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
+            let entry = try catalog.compatibleRelease(capabilities: supported)
+            let active = try installation.active()
+            view.activeWithdrawn = active.map { catalog.withdrawnReleaseIDs.contains($0.release.releaseID) } ?? false
+            view.activeReleaseID = active?.release.releaseID
+            // Withdrawal takes precedence over ignored-version and current-version UI.
+            view.message = view.activeWithdrawn ? "Installed dictionary release was withdrawn; roll back or install a replacement" : nil
+            prepared = nil
+            available = nil
+            view.availableReleaseID = nil
+            if let entry {
+                if entry.releaseID == active?.release.releaseID {
+                    view.phase = .current
+                } else {
+                    let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
+                    try requireSuccess(requireHTTP(manifestResponse))
+                    guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
+                    let release = try JSONDecoder().decode(DictionaryRelease.self, from: manifestBytes)
+                    try release.validate(capabilities: supported)
+                    guard release.releaseID == entry.releaseID, release.capabilities == entry.capabilities else {
+                        throw DictionaryDistributionError.invalid("Dictionary manifest identity mismatch")
+                    }
+                    if persistent.policy.shouldOffer(release.releaseID, withdrawn: false, blocked: try installation.blockedReleaseIDs()) {
+                        available = release
+                        view.availableReleaseID = release.releaseID
+                        view.totalBytes = release.resources.reduce(0) { $0 + $1.byteLength }
+                        view.phase = .available
+                    } else { view.phase = .current }
+                }
+            } else {
+                view.phase = .incompatible
+                view.message = "No compatible dictionary release is available; check for an App update"
+            }
+            persistent.catalog = data
+            persistent.etag = http.value(forHTTPHeaderField: "ETag") ?? persistent.etag
+            persistent.lastModified = http.value(forHTTPHeaderField: "Last-Modified") ?? persistent.lastModified
+            persistent.policy.succeeded(at: Date(), jitter: jitter)
+            view.policy = persistent.policy
+            view.completedChecks += 1
+            try save()
+            if available != nil && (active == nil || persistent.policy.automaticInstall) {
+                await performInstall(manual: active == nil)
+            }
+        } catch is CancellationError {
+            view.phase = .idle
+            view.message = "Dictionary check cancelled"
+        } catch {
+            failed(error)
+        }
+    }
+
+    private func performInstall(manual: Bool) async {
+        guard let available else { return }
+        let stage = installation.root.appendingPathComponent("staging/\(UUID().uuidString)")
+        view.phase = .downloading
+        view.downloadBytes = 0
+        defer { try? FileManager.default.removeItem(at: stage) }
+        do {
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+            for resource in available.resources {
+                try Task.checkCancellation()
+                var request = URLRequest(url: resource.url)
+                request.allowsConstrainedNetworkAccess = manual
+                request.allowsExpensiveNetworkAccess = manual
+                let (temporary, response) = try await session.download(for: request)
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                try requireSuccess(requireHTTP(response))
+                try Task.checkCancellation()
+                try FileManager.default.moveItem(at: temporary, to: stage.appendingPathComponent(resource.filename))
+                view.downloadBytes += resource.byteLength
+            }
+            let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
+            try validate(candidate)
+            try Task.checkCancellation()
+            prepared = candidate
+            view.phase = .readyToActivate
+        } catch is CancellationError {
+            view.phase = .available
+            view.message = "Dictionary download cancelled"
+        } catch { failed(error) }
+    }
+
+    private func requireHTTP(_ response: URLResponse) throws -> HTTPURLResponse {
+        guard let http = response as? HTTPURLResponse, let url = http.url else { throw DictionaryDistributionError.invalid("Invalid dictionary server response") }
+        try DictionaryRelease.validateURL(url)
+        return http
+    }
+
+    private func requireSuccess(_ response: HTTPURLResponse) throws {
+        guard response.statusCode == 200 else {
+            let value = response.value(forHTTPHeaderField: "Retry-After")
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            let retry = value.flatMap { Double($0) ?? formatter.date(from: $0)?.timeIntervalSinceNow }
+            throw HTTPFailure(code: response.statusCode, retryAfter: retry)
+        }
+    }
+
+    private func failed(_ error: any Error) {
+        view.phase = .failed
+        view.message = (error as? HTTPFailure).map { "Dictionary server returned HTTP \($0.code)" } ?? error.localizedDescription
+        persistent.policy.failed(at: Date(), retryAfter: (error as? HTTPFailure)?.retryAfter)
+        view.policy = persistent.policy
+        do { try save() } catch { view.message = error.localizedDescription }
+    }
+
+    private func save() throws {
+        try FileManager.default.createDirectory(at: installation.root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(persistent).write(to: installation.root.appendingPathComponent("update-state.json"), options: .atomic)
+    }
+}

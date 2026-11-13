@@ -64,22 +64,112 @@ final class SettingsModel {
         reload()
     }
 
-    func installAuxiliaryTable(_ data: Data, rule: IOSAuxiliaryWordRule) -> Bool {
+    func auxiliaryTableSnapshot() -> IOSAuxiliaryTableLibrarySnapshot? {
+        do { return try auxiliaryTableLibrary().snapshot() }
+        catch {
+            advancedDiagnostic = "辅助词库目录不可用：\(error.localizedDescription)"
+            rebuildDiagnostic()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func selectAuxiliaryTable(_ id: String) -> Bool {
         do {
-            let name = try store.storeAuxiliaryTable(data)
+            let library = try auxiliaryTableLibrary()
+            let before = try library.snapshot()
+            let selected = try library.select(id)
+            guard let item = selected.items.first(where: { $0.id == id }) else { throw IOSAuxiliaryTableLibraryError.unknownTable(id) }
+            let saved = save { current in
+                var settings = current.auxiliaryCode
+                settings.activeTableID = id
+                settings.customFileName = item.isBundled ? nil : "catalog:\(id)"
+                settings.wordRule = item.manifest.wordRule
+                return current.withAuxiliaryCode(settings)
+            }
+            if !saved, let previous = before.activeTableID { try? library.select(previous) }
+            return saved
+        } catch {
+            advancedDiagnostic = "辅助词库切换失败：\(error.localizedDescription)"
+            diagnostic = advancedDiagnostic
+            return false
+        }
+    }
+
+    @discardableResult
+    func removeAuxiliaryTable(_ id: String) -> Bool {
+        do {
+            let library = try auxiliaryTableLibrary()
+            let snapshot = try library.snapshot()
+            guard let item = snapshot.items.first(where: { $0.id == id }), !item.isBundled else {
+                throw IOSAuxiliaryTableLibraryError.cannotRemoveBundledTable
+            }
+            let next = try library.remove(id)
+            let fallback = next.items.first(where: { $0.isBundled })
+            let saved = save { current in
+                var settings = current.auxiliaryCode
+                settings.activeTableID = fallback?.id
+                settings.customFileName = nil
+                settings.wordRule = .none
+                return current.withAuxiliaryCode(settings)
+            }
+            if !saved, let previous = snapshot.activeTableID { try? library.select(previous) }
+            return saved
+        } catch {
+            advancedDiagnostic = "辅助词库移除失败：\(error.localizedDescription)"
+            diagnostic = advancedDiagnostic
+            return false
+        }
+    }
+
+    @discardableResult
+    func useBuiltinAuxiliaryTable() -> Bool {
+        save { current in
+            var settings = current.auxiliaryCode
+            settings.activeTableID = "builtin-strokes"
+            settings.customFileName = nil
+            settings.wordRule = .none
+            return current.withAuxiliaryCode(settings)
+        }
+    }
+
+    func installAuxiliaryTable(_ data: Data, rule: IOSAuxiliaryWordRule,
+                               counts: IOSAuxiliaryImportCounts = .init(read: 0, usable: 0, skipped: 0)) -> Bool {
+        do {
+            let library = try auxiliaryTableLibrary()
+            let draft = try library.stageImport(data: data, sourceName: "imported.tsv", compatibility: .none, rule: rule)
+            let snapshot = try library.commitImport(draft, stats: counts)
+            guard let item = snapshot.items.first(where: { $0.id == draft.id }) else {
+                throw IOSAuxiliaryTableLibraryError.unknownTable(draft.id)
+            }
+            _ = try library.select(item.id)
             let saved = save({ current in
                 var settings = current.auxiliaryCode
-                settings.customFileName = name
-                settings.wordRule = rule
+                settings.customFileName = "catalog:\(item.id)"
+                settings.activeTableID = item.id
+                settings.wordRule = item.manifest.wordRule
                 return current.withAuxiliaryCode(settings)
             }, successMessage: "已导入并选中辅助码表。")
-            if !saved { try? store.discardAuxiliaryTable(named: name) }
             return saved
         } catch {
             advancedDiagnostic = "辅助码表安装失败：\(error.localizedDescription)"
             diagnostic = advancedDiagnostic
             return false
         }
+    }
+
+    private func auxiliaryTableLibrary() throws -> IOSAuxiliaryTableLibrary {
+        guard let shared = AppGroupStore.sharedContainerURL() else {
+            throw IOSConfigurationStoreError.sharedContainerUnavailable
+        }
+        let dictionaryDirectory = resourceDiagnostics.map { URL(fileURLWithPath: $0.dictionaryPath).deletingLastPathComponent() }
+        let bundledTable = dictionaryDirectory?.appendingPathComponent("aux-strokes.tsv")
+        let bundledManifest = dictionaryDirectory?.appendingPathComponent("aux-strokes-manifest.json")
+        return IOSAuxiliaryTableLibrary(
+            root: shared.appendingPathComponent("auxiliary-tables", isDirectory: true),
+            bundledTableURL: bundledTable,
+            bundledManifestURL: bundledManifest
+        )
     }
 
     func reload(successMessage: String? = nil) {

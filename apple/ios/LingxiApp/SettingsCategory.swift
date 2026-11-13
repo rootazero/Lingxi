@@ -54,7 +54,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
              "voiceRefinement", "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions",
              "voiceSystemSettings"]
         case .dictionary:
-            ["dictionaryCurrentPath", "dictionarySourceStatus", "dictionaryManagementUnavailable"]
+            ["dictionaryCurrentPath", "dictionarySourceStatus", "auxiliaryDictionary", "dictionaryManagementUnavailable"]
         case .statistics:
             ["StatisticsPage", "StatisticsPage.scrollView", "StatisticsPage.usageTable",
              "StatisticsPage.vocabularyTable", "StatisticsPage.cefrTable"]
@@ -170,6 +170,7 @@ enum SettingsItemDispositionRegistry {
         "voiceSystemSettings": equivalent("MainAppSettingsRecovery / UIApplication.openSettingsURLString 主 App 权限恢复"),
         "dictionaryCurrentPath": equivalent("IOSResourcePaths.forSettingsApp"),
         "dictionarySourceStatus": equivalent("IOSResourceDiagnostics / IOSRustStatisticsHost.dictionaryInfo"),
+        "auxiliaryDictionary": runtime("SettingsModel auxiliary table catalog / App Group"),
         "dictionaryManagementUnavailable": unavailable("签名键盘扩展不允许导入、替换或管理词库资源"),
         "StatisticsPage": runtime("IOSRustStatisticsHost.statistics / learningStatistics"),
         "StatisticsPage.scrollView": equivalent("UIKit 动态尺寸滚动容器"),
@@ -217,7 +218,7 @@ enum SettingsItemDispositionRegistry {
             "voicePrivacy": "语音隐私", "voiceCloudSettings": "语音云端设置",
             "voicePermissions": "麦克风与语音权限", "voiceSystemSettings": "系统设置",
             "dictionaryCurrentPath": "当前词库路径", "dictionarySourceStatus": "词库来源状态",
-            "dictionaryManagementUnavailable": "词库管理", "StatisticsPage": "统计页面",
+            "auxiliaryDictionary": "辅助词库", "dictionaryManagementUnavailable": "词库管理", "StatisticsPage": "统计页面",
             "StatisticsPage.scrollView": "统计滚动容器", "StatisticsPage.usageTable": "使用统计表",
             "StatisticsPage.vocabularyTable": "词汇统计表", "StatisticsPage.cefrTable": "CEFR 统计表",
             "openConfigurationFile": "导出配置", "openConfigurationDirectory": "打开配置目录",

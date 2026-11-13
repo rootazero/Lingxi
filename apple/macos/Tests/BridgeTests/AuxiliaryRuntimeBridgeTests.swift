@@ -15,6 +15,8 @@ private final class AuxiliaryRecordingBackend: HostBackend {
 
     var configs: [AuxiliaryConfig] = []
     var loads: [(path: String?, rule: AuxiliaryRule)] = []
+    var inspections: [(path: String, rule: AuxiliaryRule)] = []
+    var callOrder: [String] = []
     var failingPaths: Set<String> = []
 
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { .fixture() }
@@ -34,8 +36,15 @@ private final class AuxiliaryRecordingBackend: HostBackend {
         return nil
     }
 
+    func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        inspections.append((path, rule))
+        callOrder.append("inspect")
+        return AuxiliaryImportStats(read: 1, usable: 1, skipped: 0)
+    }
+
     func loadAuxiliaryTable(path: String?, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
         loads.append((path, rule))
+        callOrder.append("load")
         if let path, failingPaths.contains(path) {
             throw LoadFailure(path: path)
         }
@@ -111,9 +120,13 @@ final class AuxiliaryRuntimeBridgeTests: XCTestCase {
         XCTAssertEqual(backend.loads.count, 1)
         XCTAssertEqual(backend.loads[0].path, "/tmp/user.tsv")
         XCTAssertEqual(backend.loads[0].rule, .firstLast)
+        XCTAssertEqual(backend.inspections.count, 1)
+        XCTAssertEqual(backend.inspections[0].path, "/tmp/user.tsv")
+        XCTAssertEqual(backend.inspections[0].rule, .firstLast)
+        XCTAssertEqual(backend.callOrder, ["inspect", "load"])
     }
 
-    func testCorruptSelectedTableUnloadsOldTableAndRethrows() {
+    func testCorruptInspectionUnloadsOldTableAndRethrows() {
         let backend = AuxiliaryRecordingBackend()
         backend.failingPaths = ["/tmp/bad.tsv"]
         XCTAssertThrowsError(

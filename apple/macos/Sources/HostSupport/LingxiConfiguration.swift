@@ -521,6 +521,28 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         return try JSONDecoder().decode(LingxiConfiguration.self, from: Data(contentsOf: fileURL))
     }
 
+    /// 读取旧版 `auxiliary.tablePath`，迁移到 catalog 并只保存 `activeTableID`。
+    /// 迁移失败时保留旧设置，供 UI 通过诊断属性提示用户；不会让 L1 或配置读取失败。
+    public func load(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration {
+        var config = try load()
+        guard config.auxiliary.activeTableID == nil, let path = config.auxiliary.tablePath else {
+            auxiliaryMigrationDiagnostic = nil
+            return config
+        }
+        do {
+            let snapshot = try library.migrateLegacyTable(at: URL(fileURLWithPath: path), rule: config.auxiliary.rule)
+            config.auxiliary.activeTableID = snapshot.items.first(where: { !$0.isBundled && $0.manifest.sourceName == URL(fileURLWithPath: path).lastPathComponent })?.id
+            config.auxiliary.tablePath = nil
+            try save(config)
+            auxiliaryMigrationDiagnostic = nil
+        } catch {
+            auxiliaryMigrationDiagnostic = "旧辅助码表迁移失败：\(error.localizedDescription)"
+        }
+        return config
+    }
+
+    public private(set) var auxiliaryMigrationDiagnostic: String?
+
     public func save(_ config: LingxiConfiguration) throws {
         lock.lock(); defer { lock.unlock() }
         var object: [String: Any] = [:]

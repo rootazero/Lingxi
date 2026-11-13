@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import RustHostBridge
 import RustHostBridgeFFI
@@ -127,6 +128,30 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         let committed = try XCTUnwrap(backend.process(.space(nowMs: 2)))
         XCTAssertEqual(committed.commit, "哈哈")
         XCTAssertNil(try backend.auxiliaryView(expectedGeneration: generation))
+    }
+
+    func testFailedSelectedTableUnloadsRuntimeWhileRawLoadRemainsAtomic() throws {
+        let table = url("auxiliary.tsv")
+        try "哈哈\tns\n哈\ths\n".write(to: table, atomically: true, encoding: .utf8)
+        let backend = try makeBackend()
+        defer { backend.destroy() }
+        let bridge = RustHostBridge(config: config(), queue: DispatchQueue(label: "auxiliary-runtime-state"), backend: backend)
+        let options = AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true)
+        try bridge.applyAuxiliaryRuntime(config: options, tablePath: table.path, rule: .none, builtinPath: nil)
+        let baseline = try type("haha", into: backend)
+        XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
+        let missing = url("missing-auxiliary.tsv").path
+        XCTAssertThrowsError(try backend.loadAuxiliaryTable(path: missing, rule: .none))
+        XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
+        XCTAssertTrue(try backend.canAcceptInputKey(59))
+
+        XCTAssertThrowsError(try bridge.applyAuxiliaryRuntime(config: options, tablePath: missing, rule: .none, builtinPath: nil))
+        _ = try backend.process(.escape(nowMs: 2))
+        let plain = try type("haha", into: backend)
+        XCTAssertFalse(try XCTUnwrap(plain.auxiliaryView).isAvailable)
+        XCTAssertFalse(try backend.canAcceptInputKey(59))
+        XCTAssertEqual(plain.candidates.first?.text, "哈哈")
+        XCTAssertEqual(try backend.process(.space(nowMs: 3)).commit, "哈哈")
     }
 
     // MARK: - fixtures

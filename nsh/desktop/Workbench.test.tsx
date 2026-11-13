@@ -70,7 +70,7 @@ test("real keymap edits, selects, and handles empty candidates", async () => {
   expect(app.texts()).not.toContain("你好");
 });
 
-test("page-local candidates render and commit by absolute index exactly once", async () => {
+test("page-two candidates render and absolute-index selection commits exactly once", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
   await app.keyboard.press("]");
   expect(app.texts()).toContain("您");

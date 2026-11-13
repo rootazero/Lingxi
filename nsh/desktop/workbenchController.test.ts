@@ -169,7 +169,7 @@ test("ctrl alt meta and unsupported shifted printables are ignored", () => {
   expect(host.keys.length).toBe(0);
 });
 
-test("candidate click selects absolute page-local indices and rejects either boundary", () => {
+test("candidate click selects by absolute index and rejects out-of-bounds", () => {
   const { host, value } = controller();
   host.frame = snapshot({
     candidates: [

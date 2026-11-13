@@ -378,14 +378,14 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         // The getter itself ends the frame borrow. Every frame byte must already be owned.
         var display = LxBytes()
         let status = lx_host_display_pinyin(handle, copied.generation, &display)
-        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_FRAME))
+        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_FRAME), detail: "display pinyin, generation \(copied.generation)")
         let pinyin = try FrameDecoder.string(display)
         return try Self.withAuxiliary(copied.withDisplayPinyin(pinyin), handle: handle)
     }
 
     private static func withAuxiliary(_ frame: IOSFrame, handle: OpaquePointer) throws(IOSHostError) -> IOSFrame {
         var raw = LxAuxiliaryView()
-        try FFIStatus.requireSuccess(lx_host_auxiliary_view(handle, frame.generation, &raw), stage: UInt32(LX_STAGE_FRAME))
+        try FFIStatus.requireSuccess(lx_host_auxiliary_view(handle, frame.generation, &raw), stage: UInt32(LX_STAGE_FRAME), detail: "auxiliary view, generation \(frame.generation)")
         guard raw.size == MemoryLayout<LxAuxiliaryView>.size, raw.version == LX_AUXILIARY_VERSION,
               raw.generation == frame.generation, raw.window_start == frame.windowStart,
               raw.row_count == frame.candidates.count, raw.flags & ~UInt32(31) == 0,

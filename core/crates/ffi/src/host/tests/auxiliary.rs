@@ -4,12 +4,14 @@ use std::{mem::size_of, slice};
 
 use super::{config, create_host, empty_bytes, event, feed, lx_bytes, process, sample_dict};
 use crate::abi::{
-    LX_EV_BACKSPACE, LX_EV_ENTER, LX_EV_SELECT, LxCandidate, LxFrame, LxHostConfig, LxStatus,
+    LX_EV_BACKSPACE, LX_EV_ENTER, LX_EV_RESET, LX_EV_SELECT, LxCandidate, LxFrame, LxHostConfig,
+    LxStatus,
 };
 use crate::host::auxiliary::{
-    LX_AUXILIARY_ACTIVE, LX_AUXILIARY_RULE_NONE, LX_AUXILIARY_VERSION, LxAuxiliaryConfig,
-    LxAuxiliaryImportStats, LxAuxiliaryView, lx_auxiliary_inspect_table, lx_host_auxiliary_slice,
-    lx_host_auxiliary_view, lx_host_load_auxiliary_table, lx_host_set_auxiliary_config,
+    LX_AUXILIARY_ACTIVE, LX_AUXILIARY_AVAILABLE, LX_AUXILIARY_ENABLED, LX_AUXILIARY_RULE_NONE,
+    LX_AUXILIARY_VERSION, LxAuxiliaryConfig, LxAuxiliaryImportStats, LxAuxiliaryView,
+    lx_auxiliary_inspect_table, lx_host_auxiliary_slice, lx_host_auxiliary_view,
+    lx_host_load_auxiliary_table, lx_host_set_auxiliary_config,
 };
 use crate::host::{LxHost, lx_host_destroy};
 
@@ -189,6 +191,81 @@ fn auxiliary_filter_snapshot_selection_and_stale_generation_share_one_window() {
         unsafe { lx_host_auxiliary_view(host, filtered.generation, stale.as_mut_ptr()) },
         LxStatus::StaleResult
     );
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reset_freezes_an_empty_auxiliary_view_for_the_current_generation() {
+    let (dir, dict) = sample_dict();
+    let table = dir.path().join("aux.tsv");
+    std::fs::write(&table, "好\tnh\n号\tss\n").unwrap();
+    let host = unsafe { create_host(&config(&dict, None)) };
+
+    // 默认关闭：复位帧仍必须携带同代、零行的空侧视图。
+    let disabled_reset = unsafe { *process(host, &event(LX_EV_RESET, 0)) };
+    assert_eq!(disabled_reset.candidate_count, 0);
+    let disabled = unsafe { view(host, disabled_reset.generation) };
+    assert_eq!(disabled.generation, disabled_reset.generation);
+    assert_eq!((disabled.window_start, disabled.row_count), (0, 0));
+    assert_eq!(disabled.flags & LX_AUXILIARY_ENABLED, 0);
+    assert_eq!(disabled.flags & LX_AUXILIARY_ACTIVE, 0);
+    assert_eq!(unsafe { text(disabled.code) }, "");
+    assert!(disabled.annotations.is_null());
+
+    // 启用 + 装载 + 进入辅助段后再复位：侧视图换到新代并清空。
+    let mut stats = counts();
+    assert_eq!(
+        unsafe {
+            lx_host_load_auxiliary_table(
+                host,
+                lx_bytes(table.to_str().unwrap()),
+                LX_AUXILIARY_RULE_NONE,
+                &mut stats,
+            )
+        },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_set_auxiliary_config(host, &options()) },
+        LxStatus::Ok
+    );
+    let active = unsafe { *feed(host, "hao;n") };
+    let active_view = unsafe { view(host, active.generation) };
+    assert_ne!(active_view.flags & LX_AUXILIARY_ACTIVE, 0);
+    assert_eq!(unsafe { text(active_view.code) }, "n");
+
+    let reset = unsafe { *process(host, &event(LX_EV_RESET, 0)) };
+    assert!(reset.generation > active.generation);
+    assert_eq!(reset.candidate_count, 0);
+    let metadata = unsafe { view(host, reset.generation) };
+    assert_eq!(metadata.generation, reset.generation);
+    assert_eq!((metadata.window_start, metadata.row_count), (0, 0));
+    assert_eq!(
+        metadata.flags & (LX_AUXILIARY_ENABLED | LX_AUXILIARY_AVAILABLE),
+        LX_AUXILIARY_ENABLED | LX_AUXILIARY_AVAILABLE
+    );
+    assert_eq!(metadata.flags & LX_AUXILIARY_ACTIVE, 0);
+    assert_eq!(unsafe { text(metadata.code) }, "");
+    assert!(metadata.annotations.is_null());
+    // 同代空切片与视图一致：零行、无注释、代数不变。
+    let mut output = std::mem::MaybeUninit::<LxAuxiliaryView>::uninit();
+    assert_eq!(
+        unsafe { lx_host_auxiliary_slice(host, reset.generation, 0, 0, output.as_mut_ptr()) },
+        LxStatus::Ok
+    );
+    let slice = unsafe { output.assume_init() };
+    assert_eq!((slice.generation, slice.row_count), (reset.generation, 0));
+    assert!(slice.annotations.is_null());
+    // 复位前的旧代侧视图仍然拒绝。
+    let mut stale = std::mem::MaybeUninit::<LxAuxiliaryView>::uninit();
+    assert_eq!(
+        unsafe { lx_host_auxiliary_view(host, active.generation, stale.as_mut_ptr()) },
+        LxStatus::StaleResult
+    );
+    // 复位不损害普通 L1：重新输入仍有候选可上屏。
+    let typed = unsafe { *feed(host, "hao") };
+    assert!(typed.candidate_count > 0);
+    assert_eq!(unsafe { text((*typed.candidates_ptr).text) }, "好");
     unsafe { lx_host_destroy(host) };
 }
 

@@ -1420,7 +1420,14 @@ fn process_decoded(
             inner.view_limit = 0;
             let generation = inner.generation;
             let session_id = inner.session_id;
-            Ok(inner.store.clear_with(session_id, generation, 0, 0))
+            let frame = inner.store.clear_with(session_id, generation, 0, 0);
+            // 复位帧同样是「当前代」的发布结果：侧视图必须冻结本次复位的空辅助段状态
+            // （空码、零行、当前 generation、当前 flags），否则同代 `auxiliary_view`
+            // 会以旧侧视图的 generation 判定为 stale。
+            inner
+                .auxiliary
+                .freeze(&inner.engine, &Frame::default(), generation, 0, 0);
+            Ok(frame)
         }
         DecodedEvent::MoveSelection { delta, .. } => {
             // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。

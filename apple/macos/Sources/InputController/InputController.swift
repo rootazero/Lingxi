@@ -431,16 +431,15 @@ public final class InputController: IMKInputController {
 
     private func applyAuxiliarySettings(_ settings: AuxiliaryCodeSettings) {
         guard let bridge else { return }
+        let builtinPath = Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
+            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
         do {
-            _ = try bridge.setAuxiliaryConfig(AuxiliaryConfig(settings: settings))
-            guard settings.enabled || settings.showAnnotations else { return }
-            let path = settings.tablePath ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
-                ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
-            guard let path else {
-                os_log(.error, log: .default, "[Config] Auxiliary table unavailable; L1 remains enabled")
-                return
-            }
-            _ = try bridge.loadAuxiliaryTable(path: path, rule: settings.tablePath == nil ? .stroke : settings.rule)
+            try bridge.applyAuxiliaryRuntime(
+                config: AuxiliaryConfig(settings: settings),
+                tablePath: settings.tablePath,
+                rule: settings.rule,
+                builtinPath: builtinPath
+            )
         } catch {
             os_log(.error, log: .default, "[Config] Auxiliary runtime apply failed: %{public}@", error.localizedDescription)
         }

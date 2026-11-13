@@ -70,15 +70,39 @@ test("real keymap edits, selects, and handles empty candidates", async () => {
   expect(app.texts()).not.toContain("你好");
 });
 
-test("bracket paging and second-page click preserve absolute selection", async () => {
+test("page-local candidates render and commit by absolute index exactly once", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
-  await app.keyboard.press("[");
-  expect(app.texts()).toContain("你好");
-  await app.keyboard.press("]");
   await app.keyboard.press("]");
   expect(app.texts()).toContain("您");
+  expect(app.texts()).toContain("逆差");
   await app.press("您");
   expect(app.texts()).toContain("已提交：您");
+  expect(app.texts()).not.toContain("已提交：您您");
+});
+
+test("bracket paging returns from page-local candidates to page one", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
+  await app.keyboard.press("]");
+  expect(app.texts()).toContain("您");
+  await app.keyboard.press("[");
+  expect(app.texts()).toContain("你好");
+  expect(app.texts()).not.toContain("您");
+});
+
+test("Preferences native keys are not routed to the Workbench and bindings return once", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700, host: { params: { observeKeys: true } },
+  });
+  await app.press("设置");
+  await app.keyboard.press("a");
+  expect(app.texts()).toContain("processKey calls: 0");
+
+  await app.press("返回工作台");
+  await app.press("点击此处输入");
+  await app.keyboard.press("a");
+  await app.keyboard.press("b");
+  expect(app.texts()).toContain("processKey calls: 2");
+  expect(app.texts()).toContain("编码：nihaoab");
 });
 
 test("resource errors lock real keyboard and candidate selection", async () => {

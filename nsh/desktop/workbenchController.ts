@@ -60,8 +60,8 @@ export class WorkbenchController {
       this.disposed ||
       this.state.snapshot.status === "resourceError" ||
       !Number.isInteger(index) ||
-      index < 0 ||
-      index >= this.state.snapshot.candidates.length
+      index < this.state.snapshot.windowStart ||
+      index - this.state.snapshot.windowStart >= this.state.snapshot.candidates.length
     ) {
       return false;
     }

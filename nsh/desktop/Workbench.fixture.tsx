@@ -1,4 +1,4 @@
-import { host, mount, signal, View } from "nsh";
+import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
@@ -17,7 +17,7 @@ let frame: DesktopSnapshot = {
   preedit: [{ text: distinctPreedit ? rawPreedit ? "raw-segments" : "pending-segments" : "nihao", kind: rawPreedit ? 2 : 1 }],
   displayPinyin: host.params.noPinyin === true ? "" : "ni hao",
   rawInput: distinctPreedit ? "raw-fallback" : "nihao",
-  candidates,
+  candidates: candidates.slice(0, 8),
   windowStart: 0,
   highlight: 0,
   hasMore: true,
@@ -29,6 +29,7 @@ let frame: DesktopSnapshot = {
 let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
+const processKeyCount = signal(0);
 
 function settingOverrides(name: string): Partial<DesktopSettings> {
   const value = host.params[name];
@@ -52,15 +53,16 @@ function commitFrame(text: string): DesktopSnapshot {
 const fakeHost: WorkbenchHost = {
   snapshot: () => ({ ...frame }),
   processKey: (key) => {
+    if (host.params.observeKeys === true) processKeyCount.update((count) => count + 1);
     if (key.ctrl || key.alt) return { ...frame };
     if (key.key === "=" || key.key === "]" || key.key === "PageDown") {
       if (!frame.hasMore) return { ...frame };
-      frame = { ...frame, generation: frame.generation + 1, windowStart: 8, hasMore: false, commit: "" };
+      frame = { ...frame, generation: frame.generation + 1, candidates: candidates.slice(8, 16), windowStart: 8, hasMore: false, commit: "" };
       return { ...frame };
     }
     if (key.key === "-" || key.key === "[" || key.key === "PageUp") {
       if (frame.windowStart === 0) return { ...frame };
-      frame = { ...frame, generation: frame.generation + 1, candidates, windowStart: 0, hasMore: true, commit: "" };
+      frame = { ...frame, generation: frame.generation + 1, candidates: candidates.slice(0, 8), windowStart: 0, hasMore: true, commit: "" };
       return { ...frame };
     }
     if (key.key === "Escape") {
@@ -74,14 +76,19 @@ const fakeHost: WorkbenchHost = {
     }
     if (key.key === "Enter") return commitFrame(key.shift ? frame.rawInput : frame.candidates[frame.highlight]?.text ?? frame.rawInput);
     if (key.key === " ") return commitFrame(frame.candidates[frame.highlight]?.text ?? "");
-    if (/^[0-9]$/.test(key.key)) return commitFrame(frame.candidates[(Number(key.key) + 9) % 10]?.text ?? "");
+    if (/^[0-9]$/.test(key.key) && frame.candidates.length) {
+      const offset = Number(key.key) - 1;
+      return offset < frame.candidates.length
+        ? commitFrame(frame.candidates[offset].text)
+        : { ...frame };
+    }
     if (key.text.length === 1) {
       const rawInput = frame.rawInput + key.text;
       frame = { ...frame, generation: frame.generation + 1, preedit: [{ text: rawInput, kind: 1 }], rawInput, commit: "" };
     }
     return { ...frame };
   },
-  select: (index) => commitFrame(frame.candidates[index]?.text ?? ""),
+  select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
   info: () => ({
     info: {
       dictionaryPath: typeof host.params.dictionaryPath === "string" ? host.params.dictionaryPath : "fixture.lx", entryCount: 10, keyCount: 2,
@@ -153,6 +160,7 @@ const ready = signal(false);
 mount(() => (
   <View>
     <CandidateTextMeasurement />
+    <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} /></If>
   </View>
 ));

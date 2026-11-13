@@ -1,4 +1,4 @@
-import { keymap, signal, Text, View } from "nsh";
+import { effect, keymap, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
@@ -68,13 +68,14 @@ export function Workbench(props: {
     settingsError.set(result.persistenceError);
   }
 
-  for (const keystroke of keys) {
-    keymap.bind(keystroke, (event) => {
-      if (preferencesOpen()) return;
+  effect(() => {
+    if (preferencesOpen()) return;
+    const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
       controller.key(event.keystroke);
       synchronize();
-    }, { when: "always" });
-  }
+    }, { when: "always" }));
+    return () => unbind.forEach((remove) => remove());
+  });
 
   windowRef.on("focusChange", (event) => {
     if (!event.focused) {

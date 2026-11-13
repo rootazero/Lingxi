@@ -15,12 +15,11 @@ export function CandidateView(props: {
   const expanded = signal(false);
   const layout = computed(() => {
     const pageStart = props.snapshot.windowStart;
-    const visible = props.snapshot.candidates.slice(pageStart, pageStart + props.settings.pageSize);
     return layoutCandidates({
       orientation: props.settings.candidateOrientation === "vertical" ? "vertical" : "horizontal",
       expanded: expanded(),
       panelWidth: props.settings.candidateHorizontalWidth,
-      items: visible.map((candidate, offset) => ({
+      items: props.snapshot.candidates.map((candidate, offset) => ({
         absoluteIndex: pageStart + offset,
         measuredWidth: measureCandidateText(candidate.text),
         highlighted: pageStart + offset === props.snapshot.highlight,
@@ -78,7 +77,7 @@ export function CandidateView(props: {
                           ? theme.selectionText
                           : theme.candidateText,
                       }}>
-                        {props.snapshot.candidates[cell().absoluteIndex]?.text ?? ""}
+                        {props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart]?.text ?? ""}
                       </Text>
                     </View>
                   </Button>

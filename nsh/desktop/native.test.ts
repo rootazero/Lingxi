@@ -72,6 +72,47 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
   host.dispose();
 });
 
+test("DesktopHost numeric selection uses page-local candidates and absolute page offsets", () => {
+  const host = contractHost({ pageSize: 3 });
+  const typed = contractType(host, "nihao");
+  expect(typed.hasMore).toBe(true);
+
+  const firstPage = host.processKey(contractKey("PageDown"));
+  expect(firstPage.windowStart).toBeGreaterThan(0);
+  expect(firstPage.candidates.length).toBeGreaterThan(0);
+  const firstExpected = firstPage.candidates[0].text;
+  const firstSelected = host.processKey(contractKey("1", "1"));
+  expect(firstSelected.commit).toBe(firstExpected);
+  expect(host.consumeCommit()).toBe(firstExpected);
+  expect(host.consumeCommit()).toBe("");
+  host.dispose();
+
+  const lastHost = contractHost({ pageSize: 3 });
+  contractType(lastHost, "nihao");
+  const lastPage = lastHost.processKey(contractKey("PageDown"));
+  const lastOffset = lastPage.candidates.length;
+  expect(lastOffset).toBeGreaterThan(0);
+  expect(lastOffset).toBeLessThanOrEqual(9);
+  const lastExpected = lastPage.candidates[lastOffset - 1].text;
+  const lastSelected = lastHost.processKey(contractKey(String(lastOffset), String(lastOffset)));
+  expect(lastSelected.commit).toBe(lastExpected);
+  expect(lastHost.consumeCommit()).toBe(lastExpected);
+  expect(lastHost.consumeCommit()).toBe("");
+  lastHost.dispose();
+});
+
+test("DesktopHost ignores numeric keys outside the current page", () => {
+  const host = contractHost({ pageSize: 3 });
+  contractType(host, "nihao");
+  const paged = host.processKey(contractKey("PageDown"));
+  const before = host.snapshot();
+  const unavailable = host.processKey(contractKey(String(paged.candidates.length + 1)));
+  expect(unavailable.generation).toBe(before.generation);
+  expect(unavailable.commit).toBe("");
+  expect(unavailable.rawInput).toBe(before.rawInput);
+  host.dispose();
+});
+
 // These tests exercise the real native contract. Linux runs the same tests once
 // Task 3 supplies its platform adapter; no simulated Linux host is used here.
 function contractHost(settings: Partial<DesktopSettings> = {}, configName = "native-contract-config.json") {

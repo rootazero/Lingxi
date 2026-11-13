@@ -364,8 +364,9 @@ impl WindowsHost {
 }
 
 fn digit_event(value: &str, window_start: u32, candidate_count: usize) -> Option<HostEvent> {
-    let index = window_start + u32::from(value.as_bytes()[0] - b'1');
-    (usize::try_from(index).ok()? < candidate_count).then_some(HostEvent::Select(index))
+    let offset = u32::from(value.as_bytes()[0] - b'1');
+    let index = window_start.checked_add(offset)?;
+    ((offset as usize) < candidate_count).then_some(HostEvent::Select(index))
 }
 
 #[cfg(test)]
@@ -373,10 +374,23 @@ mod tests {
     use super::digit_event;
 
     #[test]
+    fn numeric_selection_uses_page_local_candidate_count_with_absolute_indices() {
+        assert!(matches!(
+            digit_event("1", 8, 2),
+            Some(super::HostEvent::Select(8))
+        ));
+        assert!(matches!(
+            digit_event("2", 8, 2),
+            Some(super::HostEvent::Select(9))
+        ));
+        assert!(digit_event("3", 8, 2).is_none());
+    }
+
+    #[test]
     fn unavailable_digit_is_not_an_engine_event() {
         assert!(digit_event("9", 0, 2).is_none());
         assert!(digit_event("2", 0, 2).is_some());
-        assert!(digit_event("2", 8, 9).is_none());
+        assert!(digit_event("2", 8, 1).is_none());
     }
 }
 

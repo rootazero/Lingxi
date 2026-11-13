@@ -58,7 +58,7 @@ class FakeHost implements WorkbenchHost {
   persist(): string { this.persists += 1; return this.persistResult; }
   select(index: number): DesktopSnapshot {
     if (!this.repeatedGeneration) this.frame.generation += 1;
-    this.frame.commit = this.frame.candidates[index]?.text ?? "";
+    this.frame.commit = this.frame.candidates[index - this.frame.windowStart]?.text ?? "";
     return this.snapshot();
   }
   processKey(key: DesktopKey): DesktopSnapshot {
@@ -169,11 +169,24 @@ test("ctrl alt meta and unsupported shifted printables are ignored", () => {
   expect(host.keys.length).toBe(0);
 });
 
-test("candidate click selects an absolute index", () => {
-  const { value } = controller();
-  expect(value.select(0)).toBe(true);
-  expect(value.state.committedText).toBe("你好");
-  expect(value.select(99)).toBe(false);
+test("candidate click selects absolute page-local indices and rejects either boundary", () => {
+  const { host, value } = controller();
+  host.frame = snapshot({
+    candidates: [
+      { text: "页二首项", keySpan: 2, kind: 0, source: 0, flags: 0 },
+      { text: "页二末项", keySpan: 2, kind: 0, source: 0, flags: 0 },
+    ],
+    windowStart: 8,
+    highlight: 8,
+  });
+  value.adoptSnapshot(host.snapshot());
+
+  expect(value.select(7)).toBe(false);
+  expect(value.select(8)).toBe(true);
+  expect(value.state.committedText).toBe("页二首项");
+  expect(value.select(9)).toBe(true);
+  expect(value.state.committedText).toBe("页二首项页二末项");
+  expect(value.select(10)).toBe(false);
 });
 
 test("repeated commit in the same generation is appended once", () => {

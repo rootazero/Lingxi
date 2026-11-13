@@ -54,7 +54,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
              "voiceRefinement", "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions",
              "voiceSystemSettings"]
         case .dictionary:
-            ["dictionaryCurrentPath", "dictionarySourceStatus", "auxiliaryDictionary", "dictionaryManagementUnavailable"]
+            ["dictionaryUpdates", "dictionaryCurrentPath", "dictionarySourceStatus", "auxiliaryDictionary", "dictionaryManagementUnavailable"]
         case .statistics:
             ["StatisticsPage", "StatisticsPage.scrollView", "StatisticsPage.usageTable",
              "StatisticsPage.vocabularyTable", "StatisticsPage.cefrTable"]
@@ -168,10 +168,11 @@ enum SettingsItemDispositionRegistry {
         "voiceCloudSettings": runtime("MainAppVoiceCoordinator.setVoiceCloudConsent"),
         "voicePermissions": runtime("IOSVoicePermissions / IOSMainAppVoiceHost"),
         "voiceSystemSettings": equivalent("MainAppSettingsRecovery / UIApplication.openSettingsURLString 主 App 权限恢复"),
+        "dictionaryUpdates": equivalent("宿主 App 词库初始化与前台更新"),
         "dictionaryCurrentPath": equivalent("IOSResourcePaths.forSettingsApp"),
         "dictionarySourceStatus": equivalent("IOSResourceDiagnostics / IOSRustStatisticsHost.dictionaryInfo"),
         "auxiliaryDictionary": runtime("SettingsModel auxiliary table catalog / App Group"),
-        "dictionaryManagementUnavailable": unavailable("签名键盘扩展不允许导入、替换或管理词库资源"),
+        "dictionaryManagementUnavailable": unavailable("基础与扩展词库使用官方独立更新；辅助码词库支持用户导入。"),
         "StatisticsPage": runtime("IOSRustStatisticsHost.statistics / learningStatistics"),
         "StatisticsPage.scrollView": equivalent("UIKit 动态尺寸滚动容器"),
         "StatisticsPage.usageTable": equivalent("IOSStatisticsSnapshot.usage"),
@@ -217,7 +218,7 @@ enum SettingsItemDispositionRegistry {
             "voiceRefinement": "语音终稿精炼", "voiceRoute": "语音路由",
             "voicePrivacy": "语音隐私", "voiceCloudSettings": "语音云端设置",
             "voicePermissions": "麦克风与语音权限", "voiceSystemSettings": "系统设置",
-            "dictionaryCurrentPath": "当前词库路径", "dictionarySourceStatus": "词库来源状态",
+            "dictionaryUpdates": "词库初始化与更新", "dictionaryCurrentPath": "当前词库路径", "dictionarySourceStatus": "词库来源状态",
             "auxiliaryDictionary": "辅助词库", "dictionaryManagementUnavailable": "词库管理", "StatisticsPage": "统计页面",
             "StatisticsPage.scrollView": "统计滚动容器", "StatisticsPage.usageTable": "使用统计表",
             "StatisticsPage.vocabularyTable": "词汇统计表", "StatisticsPage.cefrTable": "CEFR 统计表",

@@ -205,6 +205,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "voiceSystemSettings":
             return row(title: descriptor.title, detail: "打开灵犀的系统设置以检查权限；不表示权限已获准。",
                        control: actionButton("打开系统设置", id: descriptor.id, action: #selector(openSystemSettings)))
+        case "dictionaryUpdates":
+            return row(title: descriptor.title, control: IOSDictionaryUpdatesView(coordinator: model.dictionaryUpdates))
         case "dictionaryCurrentPath":
             return row(title: descriptor.title, detail: dictionaryDetails())
         case "dictionarySourceStatus":
@@ -422,7 +424,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         let active = snapshot?.items.first(where: { $0.id == activeID })
         let detail: String
         if let active {
-            let source = active.isBundled ? "内置" : "用户导入"
+            let source = active.isDownloaded ? "官方下载" : (active.isBundled ? "内置" : "用户导入")
             let rule = auxiliaryRuleName(active.manifest.wordRule)
             detail = "当前：\(active.manifest.displayName)；来源=\(source)；规则=\(rule)。"
         } else {
@@ -451,7 +453,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         rule.showsMenuAsPrimaryAction = true
         let importButton = actionButton("导入…", id: "dictionary.auxiliary.import", action: #selector(importAuxiliaryDictionary))
         let removeButton = actionButton("移除当前用户词库", id: "dictionary.auxiliary.remove", action: #selector(removeAuxiliaryDictionary))
-        removeButton.isEnabled = active?.isBundled == false
+        removeButton.isEnabled = active?.isOfficial == false
         return row(title: title, detail: detail, controls: [select, rule, importButton, removeButton])
     }
 
@@ -473,7 +475,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         guard let snapshot = model.auxiliaryTableSnapshot(),
               let activeID = snapshot.activeTableID,
               let active = snapshot.items.first(where: { $0.id == activeID }),
-              !active.isBundled else { return }
+              !active.isOfficial else { return }
         let alert = UIAlertController(title: "移除辅助词库", message: "将移除“\(active.manifest.displayName)”并切回内置辅助词库。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "移除", style: .destructive) { [weak self] _ in

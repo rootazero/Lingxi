@@ -26,6 +26,7 @@ final class SettingsModel {
     typealias StatisticsHostFactory = @MainActor (IOSConfiguration) throws(IOSHostError) -> any IOSRustStatisticsHost
 
     private let store: AppGroupStore
+    let dictionaryUpdates: IOSDictionaryUpdateCoordinator
     private let runtimeOwner: (any SettingsConfigurationOwner)?
     private let statisticsHostFactory: StatisticsHostFactory?
     private var configurationDiagnostic = ""
@@ -52,6 +53,7 @@ final class SettingsModel {
         noticeBundle: Bundle? = nil
     ) {
         self.store = store
+        dictionaryUpdates = IOSDictionaryUpdateCoordinator(configurationDirectory: store.configurationDirectoryURL)
         self.runtimeOwner = runtimeOwner
         self.statisticsHostFactory = statisticsHostFactory
         if let resourceDiagnostics {
@@ -61,6 +63,10 @@ final class SettingsModel {
             loadResourceDiagnostics()
         }
         loadNoticeDiagnostics(bundle: noticeBundle)
+        dictionaryUpdates.didActivate = { [weak self] in
+            self?.loadResourceDiagnostics()
+            self?.refreshDictionary()
+        }
         reload()
     }
 
@@ -83,7 +89,7 @@ final class SettingsModel {
             let saved = save { current in
                 var settings = current.auxiliaryCode
                 settings.activeTableID = id
-                settings.customFileName = item.isBundled ? nil : "catalog:\(id)"
+                settings.customFileName = item.isOfficial ? nil : "catalog:\(id)"
                 settings.wordRule = item.manifest.wordRule
                 return current.withAuxiliaryCode(settings)
             }
@@ -101,11 +107,11 @@ final class SettingsModel {
         do {
             let library = try auxiliaryTableLibrary()
             let snapshot = try library.snapshot()
-            guard let item = snapshot.items.first(where: { $0.id == id }), !item.isBundled else {
+            guard let item = snapshot.items.first(where: { $0.id == id }), !item.isOfficial else {
                 throw IOSAuxiliaryTableLibraryError.cannotRemoveBundledTable
             }
             let next = try library.remove(id)
-            let fallback = next.items.first(where: { $0.isBundled })
+            let fallback = next.items.first(where: { $0.isOfficial })
             let saved = save { current in
                 var settings = current.auxiliaryCode
                 settings.activeTableID = fallback?.id
@@ -159,17 +165,11 @@ final class SettingsModel {
     }
 
     private func auxiliaryTableLibrary() throws -> IOSAuxiliaryTableLibrary {
-        guard let shared = AppGroupStore.sharedContainerURL() else {
+        guard let shared = store.configurationDirectoryURL else {
             throw IOSConfigurationStoreError.sharedContainerUnavailable
         }
         let dictionaryDirectory = resourceDiagnostics.map { URL(fileURLWithPath: $0.dictionaryPath).deletingLastPathComponent() }
-        let bundledTable = dictionaryDirectory?.appendingPathComponent("aux-strokes.tsv")
-        let bundledManifest = dictionaryDirectory?.appendingPathComponent("aux-strokes-manifest.json")
-        return IOSAuxiliaryTableLibrary(
-            root: shared.appendingPathComponent("auxiliary-tables", isDirectory: true),
-            bundledTableURL: bundledTable,
-            bundledManifestURL: bundledManifest
-        )
+        return IOSAuxiliaryTableLibrary.configured(sharedDirectory: shared, bundledDirectory: dictionaryDirectory)
     }
 
     func reload(successMessage: String? = nil) {
@@ -481,7 +481,7 @@ final class SettingsModel {
 
     private func loadResourceDiagnostics() {
         do {
-            let paths = try IOSResourcePaths.forSettingsApp()
+            let paths = try IOSResourcePaths.forSettingsApp(sharedDirectoryURL: store.configurationDirectoryURL)
             resourceDiagnostics = paths.diagnostics
             resourceDiagnostic = Self.resourceMessage(paths.diagnostics)
         } catch {
@@ -510,6 +510,7 @@ final class SettingsModel {
     private static func resourceMessage(_ diagnostics: IOSResourceDiagnostics) -> String {
         let source = switch diagnostics.dictionarySource {
         case .bundled: "内置"
+        case .downloaded: "官方下载"
         }
         let domain = diagnostics.domainPath ?? "未提供（兼容词库）"
         let learning = diagnostics.learningStorageAvailable

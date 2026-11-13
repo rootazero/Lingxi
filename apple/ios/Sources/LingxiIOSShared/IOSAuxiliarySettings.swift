@@ -1,3 +1,4 @@
+import LingxiDictionaryDistribution
 import Foundation
 
 public enum IOSAuxiliaryWordRule: UInt32, Codable, CaseIterable, Sendable {
@@ -35,11 +36,19 @@ public struct IOSAuxiliarySettings: Codable, Equatable, Sendable {
     }
 
     public func tableURL(bundle: Bundle, sharedDirectory: URL?) -> URL? {
-        guard let customFileName else { return bundle.url(forResource: "aux-strokes", withExtension: "tsv") }
+        guard let customFileName else {
+            if let sharedDirectory,
+               let installed = try? DictionaryInstallation(root: sharedDirectory.appendingPathComponent("dict")).active(),
+               let table = installed.url(for: activeTableID ?? "builtin-strokes") { return table }
+            return bundle.url(forResource: "aux-strokes", withExtension: "tsv")
+        }
         if customFileName.hasPrefix("catalog:") {
             let id = String(customFileName.dropFirst("catalog:".count))
             guard id.range(of: "^[a-z0-9]+(?:-[a-z0-9]+)*$", options: .regularExpression) != nil,
                   let sharedDirectory else { return nil }
+            let installed = sharedDirectory.appendingPathComponent("dict/auxiliary/imported/tables", isDirectory: true)
+                .appendingPathComponent(id, isDirectory: true).appendingPathComponent("table.tsv")
+            if FileManager.default.isReadableFile(atPath: installed.path) { return installed }
             return sharedDirectory.appendingPathComponent("auxiliary-tables", isDirectory: true)
                 .appendingPathComponent("tables", isDirectory: true)
                 .appendingPathComponent(id, isDirectory: true)

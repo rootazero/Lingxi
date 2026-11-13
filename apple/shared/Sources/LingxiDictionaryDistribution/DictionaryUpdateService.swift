@@ -109,6 +109,12 @@ public actor DictionaryUpdateService {
         if !policy.automaticInstall && persistent.policy.automaticInstall && view.phase == .downloading { operation?.cancel() }
         persistent.policy = policy
         view.policy = policy
+        if view.phase == .available, !view.activeWithdrawn,
+           let releaseID = view.availableReleaseID, policy.ignoredReleaseID == releaseID {
+            available = nil
+            view.availableReleaseID = nil
+            view.phase = .current
+        }
         try save()
     }
 

@@ -29,10 +29,12 @@ final class SettingsSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_: UIScene) {
         voiceCoordinator?.activateScene()
+        settingsModel?.dictionaryUpdates.foreground()
     }
 
     func sceneWillResignActive(_: UIScene) {
         voiceCoordinator?.deactivateScene()
+        settingsModel?.dictionaryUpdates.background()
     }
 
     func sceneDidEnterBackground(_: UIScene) {

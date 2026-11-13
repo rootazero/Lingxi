@@ -1,3 +1,4 @@
+import LingxiDictionaryDistribution
 import CryptoKit
 import Foundation
 import Testing
@@ -86,6 +87,53 @@ struct IOSAuxiliaryTableLibraryTests {
         #expect(second.items.count == 2)
         #expect(first.activeTableID == second.activeTableID)
         #expect(first.items.map(\.id) == second.items.map(\.id))
+    }
+
+    @Test func officialDownloadedAuxiliaryHasProvenanceAndCannotBeDeletedAsImport() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let stage = root.appendingPathComponent("dict/staging/official")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        let data = try makeManifest(id: "builtin-strokes", displayName: "官方笔画", sourceKind: .bundled,
+                                    redistribution: .bundledAudited, table: Data(contentsOf: stage.appendingPathComponent("aux-strokes.tsv")))
+        var metadata = try #require(release.resources.first { $0.kind == "license" })
+        metadata.dependencies = [metadata.id]
+        metadata.id = "strokes-metadata"
+        metadata.kind = "metadata"
+        metadata.filename = "aux-strokes-manifest.json"
+        metadata.byteLength = Int64(data.count)
+        metadata.sha256 = dictionarySHA256(data)
+        try data.write(to: stage.appendingPathComponent(metadata.filename))
+        release.resources.append(metadata)
+        let index = try #require(release.resources.firstIndex { $0.id == "builtin-strokes" })
+        release.resources[index].dependencies.append(metadata.id)
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities))
+        let library = IOSAuxiliaryTableLibrary.configured(sharedDirectory: root)
+        let snapshot = try library.snapshot()
+        let item = try #require(snapshot.items.first)
+        #expect(item.sourceKind == .officialDownload)
+        #expect(item.tableURL.path.contains("/dict/auxiliary/official/"))
+        #expect(throws: IOSAuxiliaryTableLibraryError.cannotRemoveBundledTable) { try library.remove(item.id) }
+    }
+
+    @Test func configuredLibraryMigratesSelectedUserImportsIntoDict() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = IOSAuxiliaryTableLibrary(root: root.appendingPathComponent("auxiliary-tables"))
+        let draft = try old.stageImport(data: Data("一\tn\n".utf8), sourceName: "user.tsv", compatibility: .none, rule: .stroke)
+        try old.commitImport(draft, stats: .init(read: 1, usable: 1, skipped: 0))
+        try old.select(draft.id)
+        let migrated = try IOSAuxiliaryTableLibrary.configured(sharedDirectory: root).snapshot()
+        let selected = try #require(migrated.items.first { $0.id == draft.id })
+        #expect(migrated.activeTableID == draft.id)
+        #expect(selected.tableURL.path.contains("/dict/auxiliary/imported/"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("auxiliary-tables"))
+        #expect(try IOSAuxiliaryTableLibrary.configured(sharedDirectory: root).snapshot().activeTableID == draft.id)
     }
 
     private func installBundled(root: URL) throws -> (table: URL, manifest: URL) {

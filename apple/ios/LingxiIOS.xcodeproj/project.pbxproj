@@ -194,6 +194,14 @@
 		A30000000000000000000012 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A30000000000000000000011, ); runOnlyForDeploymentPostprocessing = 0; };
 
 /* Begin PBXBuildFile section */
+		D1C700000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSDictionaryUpdateCoordinator.swift; sourceTree = "<group>"; };
+		D1C700000000000000000002 = {isa = PBXBuildFile; fileRef = D1C700000000000000000001; };
+		D1C700000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSDictionaryUpdatesView.swift; sourceTree = "<group>"; };
+		D1C700000000000000000004 = {isa = PBXBuildFile; fileRef = D1C700000000000000000003; };
+		D1C700000000000000000005 = {isa = XCSwiftPackageProductDependency; productName = LingxiDictionaryDistribution; };
+		D1C700000000000000000006 = {isa = PBXBuildFile; productRef = D1C700000000000000000005; };
+		D1C700000000000000000007 = {isa = XCLocalSwiftPackageReference; relativePath = "../shared"; };
+
 		B60000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B60000000000000000000002 /* Assets.xcassets */; };
 		F20000000000000000000001 /* RustFFISmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* RustFFISmokeTests.swift */; };
 		F20000000000000000000003 /* ffi-fixtures in Resources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* ffi-fixtures */; };
@@ -276,6 +284,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				8BDD566315605D687D1D002D /* LingxiIOSShared in Frameworks */,
+				D1C700000000000000000006 /* LingxiDictionaryDistribution in Frameworks */,
 				54BDF78BC6D68C9F79AA8FE7 /* LingxiIOSRustBridge in Frameworks */,
 				9E30191920A4C868DB891A53 /* LingxiIOSLayout in Frameworks */,
 				F6C2B0000000000000000008,
@@ -384,6 +393,8 @@
 			children = (
 				3F7CAC547C8FCE70FDE2D0BD /* LingxiAppDelegate.swift */,
 				A3000000000000000000000A /* SettingsModel.swift */,
+				D1C700000000000000000001 /* IOSDictionaryUpdateCoordinator.swift */,
+				D1C700000000000000000003 /* IOSDictionaryUpdatesView.swift */,
 				A3000000000000000000000B /* SettingsViewController.swift */,
 				D70000000000000000000007 /* SettingsCategory.swift */,
 				D70000000000000000000009 /* SettingsCategoryViewController.swift */,
@@ -450,6 +461,7 @@
 			name = LingxiApp;
 			packageProductDependencies = (
 				CEBA2BF441ABEAD11E27BDC7 /* LingxiIOSShared */,
+				D1C700000000000000000005 /* LingxiDictionaryDistribution */,
 				CD1FFA906FED7BC95BBCC039 /* LingxiIOSRustBridge */,
 				4AFD5F61FFF86866B1A7A03E /* LingxiIOSLayout */,
 					F6C2B0000000000000000007,
@@ -500,6 +512,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A68E8C1F77E89E2E3445C512 /* XCLocalSwiftPackageReference "." */,
+				D1C700000000000000000007 /* XCLocalSwiftPackageReference "../shared" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 45DEF2BC4201425BC0A3D061 /* Products */;
@@ -551,6 +564,8 @@
 			files = (
 				3B03512E6571038EA38F225E /* LingxiAppDelegate.swift in Sources */,
 				A3000000000000000000000C /* SettingsModel.swift in Sources */,
+				D1C700000000000000000002 /* IOSDictionaryUpdateCoordinator.swift in Sources */,
+				D1C700000000000000000004 /* IOSDictionaryUpdatesView.swift in Sources */,
 				A3000000000000000000000D /* SettingsViewController.swift in Sources */,
 				D70000000000000000000008 /* SettingsCategory.swift in Sources */,
 				D7000000000000000000000A /* SettingsCategoryViewController.swift in Sources */,

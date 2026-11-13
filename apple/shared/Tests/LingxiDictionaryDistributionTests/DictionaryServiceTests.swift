@@ -49,6 +49,28 @@ struct DictionaryServiceTests {
         #expect(await reopened.snapshot().activeReleaseID == "2026.11.13.1")
     }
 
+    @Test func ignoringAnAvailableReleaseImmediatelyClearsItsReminder() async throws {
+        let server = try HTTPFixture()
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stage = root.appendingPathComponent("staging/old")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        var old = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        old.releaseID = "2026.11.12.1"
+        old.resources = old.resources.map { var resource = $0; resource.version = old.releaseID; return resource }
+        let installation = DictionaryInstallation(root: root)
+        try installation.activate(installation.prepare(stage: stage, release: old, capabilities: DictionaryUpdateService.capabilities))
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validate: { _ in })
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .available)
+        var policy = await service.snapshot().policy
+        policy.ignoredReleaseID = "2026.11.13.1"
+        try await service.setPolicy(policy)
+        #expect(await service.snapshot().phase == .current)
+        #expect(await service.snapshot().availableReleaseID == nil)
+    }
+
     @Test(arguments: ["bad-manifest", "bad-file"])
     func invalidRemoteDataDoesNotActivateOrMarkSuccess(mode: String) async throws {
         let server = try HTTPFixture(mode: mode)

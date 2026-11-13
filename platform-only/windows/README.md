@@ -108,9 +108,9 @@ Hardware reported by Windows: 13th Gen Intel Core i9-13900H, 20 GiB RAM, Windows
 | Measurement | P50 | P95 | P99 | Max |
 | --- | ---: | ---: | ---: | ---: |
 | Direct `WindowsHost::process_key` + owned snapshot | 1.4189 ms | 1.9224 ms | 2.1843 ms | 2.2880 ms |
-| SendKeys `n` → first candidate Button in UI Automation | 32.3278 ms | 33.5980 ms | 34.2969 ms | 40.8529 ms |
+| SendKeys `n` → first candidate highlight changes a real screen pixel | 31.5297 ms | 33.9529 ms | 62.6547 ms | 63.2300 ms |
 
-The native probe excludes NSH rendering; reproduce it with `cargo run --release --manifest-path platform-only/windows/Cargo.toml --example l1_perf`. The second probe includes OS key injection and accessibility-tree polling and is **not pixel timing**. Its P95 exceeds the 20 ms target, so first-visible performance is not claimed to meet the target. No average-only substitution is made.
+The native probe excludes NSH rendering; reproduce it with `cargo run --release --manifest-path platform-only/windows/Cargo.toml --example l1_perf`. The pixel probe uses 1×1 GDI polling, with UI Automation only outside the timed region, and includes OS key injection. Run the packaged Workbench, then `powershell -NoProfile -ExecutionPolicy Bypass -File platform-only/windows/scripts/measure-ui-latency.ps1 -Samples 201`. Its P95 exceeds the 20 ms target, so first-visible performance **does not currently meet the target**. No average-only substitution or UIA-only proxy is used for this conclusion.
 
 ### Acceptance still to perform
 

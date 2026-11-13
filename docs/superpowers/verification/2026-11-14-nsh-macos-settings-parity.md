@@ -110,11 +110,15 @@ The earlier `native-window-dimensions.ps1` measurement was invalid: it called DP
 
 The corrected probe used the package-owned HWND, `GetWindowRect`, `GetClientRect`, `GetDpiForWindow` and `SetWindowPos` inside the per-monitor-V2 thread context. It converted requested logical sizes once at 192 DPI and compensated the window borders. The 1000×800 request produced a 2000×1600 physical client and the 640×800 request produced a 1280×1600 physical client; both measured client sizes matched the request exactly. The outer rectangles were 2026×1671 and 1306×1671 physical pixels respectively. The complete corrected measurements are in `task4-native-corrected.json`, with five category captures at each width in `screenshots/corrected-1000-*.png` and `screenshots/corrected-640-*.png`. The 640 capture switched to `设置导航布局：顶部导航`; the 1000 capture used `设置导航布局：左侧栏`. The candidate-window compact capture shows both orientation controls and the slider within the owned window. The old desktop-height blocker is closed as a measurement error.
 
-A separate copied release package under the deliberately long evidence path was launched with its own child-only APPDATA. `task4-native-long-path.json` and `screenshots/native-long-path-dictionary.png` show the wrapped `\\?\` dictionary path and 600,000 entries / 434,942 keys. The copied package and all screenshots remain outside Git.
+A corrected long-path package probe copied the exact release directory to `C:\Temp\lingxi-nsh-settings-parity-20261114\long-package\lingxi-installed-resources-with-a-deliberately-long-path-for-settings-parity-20261114` and launched it with a separate child-only APPDATA. At both logical 1000×800 and 640×800 sizes, the owned-window dictionary page rendered the wrapped `\\?\...base.lx` path and reported 600,000 entries / 434,942 keys. The same two-size probe replaced `Lingxi/config.json` with a directory, clicked a threshold control, and captured the real `已生效但未保存：configuration I/O failed: 拒绝访问。 (os error 5)` warning. `task4-native-long-corrected.json` and `screenshots/corrected-longpath-{1000,640}-{dictionary,real-error}.png` retain the measurements and screenshots; config and thread DPI context were restored in `finally`.
 
-The native keyboard probe brought the package foreground, opened Preferences through UI Automation, then sent physical WinForms `SendKeys` events to the owned window. Full pinyin `nihao` produced candidates and Enter committed; Xiaohe `nihc` showed the raw composition and Enter committed decoded `nihao`. Physical Space committed a composition, numeric `1` selected the first candidate, the explicit `上一页`/`下一页` controls were exercised, vertical orientation rendered a real composition, and pause/resume each changed the visible state. TAB after a committed composition left the state intact. The earlier `=`/`-` and PageUp/PageDown experiments had no observable transition and are not claimed as paging. UI Automation's root `FocusedElement` result is retained as a provider limitation, not treated as proof that physical keyboard input failed. The full records and screenshots are in `task4-native-keyboard.json`.
+The native keyboard probe sent physical WinForms `SendKeys` events to the owned window. Full pinyin `nihao` produced candidates and Enter committed. Xiaohe `nihc` showed decoded composition `nihao`, while the raw commit record accumulated `已提交：nihaonihc`; this is raw-input commit semantics, not a claim that Enter committed decoded `nihao`. A separate pre-commit probe sent Down, Tab and Right before Space: each snapshot still exposed `编码：nihao` with no submitted text, and Space then committed; `task4-native-composition-navigation.json` and its owned-window screenshots retain this sequence. Numeric `1`, orientation and pause/resume were also exercised.
 
-The applied-but-unsaved path was exercised in the same isolated APPDATA. After startup, the valid `config.json` was moved aside and a directory was placed at that path, then the threshold-1 control was clicked. The package reported `已生效但未保存：configuration I/O failed: 拒绝访问。 (os error 5)` while exposing `主动选词调频次数：1 次`, proving runtime application and persistence failure are reported separately. The valid config was restored in `finally`; `task4-native-applied-unsaved.json` and `screenshots/native-applied-unsaved.png` retain the result.
+The package did not provide an honest native page-2 candidate case. Inputs including `n`, `ni` and several other real pinyin strings were probed; `ni` exposed exactly eight page-1 candidates, while invoking `下一页` exposed no candidate buttons. With page size 5 the same package behavior remained. Therefore native absolute-index page-2 selection and candidate click-to-commit remain unverified; no synthetic candidate or fixture was introduced. The probe is `task4-page-probe.json`.
+
+The Preferences keyboard probe used UIA only to open Settings and General, then physical TAB+SPACE and TAB+ENTER after UIA `SetFocus()`. Both actions left the General page unchanged (`candidatePage=false`, `chinesePage=false`) in `task4-native-preferences-keyboard.json`; the two owned-window screenshots retain the result. This is a reproducible native activation gap beyond the earlier root `FocusedElement` observation. No product edit was made.
+
+The applied-but-unsaved path was exercised in the same isolated APPDATA by the corrected two-size probe above; it proves runtime application and persistence failure are reported separately. The valid config was restored in `finally`.
 
 ## Historical performance boundary
 
@@ -131,14 +135,16 @@ Satisfied by this Task 4 evidence:
 - child-only APPDATA isolation and actual ConfigStore files;
 - package Preferences category order and five-page native captures at corrected 1000×800 and 640×800 logical client sizes;
 - threshold 1–4 apply, reload and same-isolated-path restart persistence;
-- full-pinyin and Xiaohe composition/commit, numeric selection, explicit paging controls, orientation and pause/resume;
-- package typed-invalid configuration error, long dictionary path rendering and Task 3 multiline error coverage;
-- applied-but-unsaved runtime/persistence failure handling with valid config restoration.
+- full-pinyin and Xiaohe composition/commit with raw-input semantics, numeric selection, orientation and pause/resume;
+- corrected two-size long dictionary path rendering and real applied-but-unsaved persistence errors with valid config restoration;
+- package typed-invalid configuration error and Task 3 multiline error coverage.
 
 Known limits retained for review:
 
 - the historical ≤20 ms real-pixel P95 target remains unmet (`63.6063 / 33.0539 / 32.2648 ms`), with `external_boundary_confirmed`;
-- the custom provider reports the root for `FocusedElement`, so a native focus-ring/selected-pixel accessibility assertion is not available even though physical input behavior succeeded.
+- native absolute-index page-2 selection and candidate click-to-commit remain unverified because the exact package exposed no page-2 candidate buttons for the tested real inputs;
+- native Preferences TAB+SPACE and TAB+ENTER category activation remains unresolved: the reproducible probe left General active after both actions;
+- the custom provider reports the root for `FocusedElement`, so a native focus-ring/selected-pixel accessibility assertion is not available.
 
 This record covers the Task 4 package and settings-parity evidence only. It does not claim installer/signing, separate-user installation, second-display, macOS, Linux or Android acceptance; those are outside this follow-up's mandatory gates. Overall branch status remains **in progress** pending the parent review and commit.
 ## Evidence index
@@ -147,4 +153,4 @@ All generated native scripts, logs, JSON and screenshots are outside Git at:
 
 `C:/Temp/lingxi-nsh-settings-parity-20261114/`
 
-Relevant files include `task4-build-windows.log`, `task4-cargo-test-all-targets-canonical.log`, `task4-nsh-check.log`, `task4-nsh-test.log`, `task4-l1-perf-canonical.log`, `task4-package-hashes-sha256.txt`, `task4-package-sizes.txt`, `native-launch-01.json`, `native-preferences-pass2.json`, `native-invalid-config.json`, `task4-dpi-coordinate-probe.json`, `task4-native-corrected.json`, `task4-native-keyboard.json`, `task4-native-long-path.json`, `task4-native-applied-unsaved.json`, and the corrected category/keyboard/error screenshots.
+Relevant files include `task4-build-windows.log`, `task4-cargo-test-all-targets-canonical.log`, `task4-nsh-check.log`, `task4-nsh-test.log`, `task4-l1-perf-canonical.log`, `task4-package-hashes-sha256.txt`, `task4-package-sizes.txt`, `native-launch-01.json`, `native-preferences-pass2.json`, `native-invalid-config.json`, `task4-dpi-coordinate-probe.json`, `task4-native-corrected.json`, `task4-native-keyboard.json`, `task4-page-probe.json`, `task4-native-composition-navigation.json`, `task4-native-preferences-keyboard.json`, `task4-native-long-corrected.json`, and the corrected category/keyboard/error screenshots.

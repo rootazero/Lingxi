@@ -133,6 +133,47 @@ fn semicolon_completes_microsoft_double_pinyin_before_it_can_open_auxiliary() {
 }
 
 #[test]
+fn all_builtin_double_pinyin_schemes_keep_auxiliary_codes_out_of_the_raw_span() {
+    for builtin in pinyin::BuiltinDoublePinyin::ALL {
+        let scheme = pinyin::DoublePinyinScheme::builtin(builtin).unwrap();
+        let keys = scheme.encode(engine::syllable_id("xing").unwrap()).unwrap();
+        let mut engine = engine(InputScheme::DoublePinyin(scheme));
+        for key in keys {
+            engine.handle(KeyEvent::Char(key));
+        }
+        assert_eq!(engine.display_pinyin(), "xing", "{builtin:?}");
+        assert!(engine.can_accept_input_key(b';'), "{builtin:?}");
+        let filtered = type_keys(&mut engine, ";ns");
+        assert_eq!(texts(&engine, &filtered), ["星"], "{builtin:?}");
+        assert_eq!(filtered.candidates[0].key_span, 2, "{builtin:?}");
+        assert_eq!(engine.keys(), keys, "{builtin:?}");
+        assert_eq!(engine.handle(KeyEvent::Space).commit.as_deref(), Some("星"));
+    }
+}
+
+#[test]
+fn switching_scheme_table_and_focus_reset_clears_auxiliary_state() {
+    let mut engine = engine(InputScheme::QuanPin);
+    type_keys(&mut engine, "xing;s");
+    engine.set_scheme(InputScheme::by_name("xiaohe").unwrap());
+    assert!(!engine.auxiliary_snapshot().active);
+    engine.set_scheme(InputScheme::QuanPin);
+    engine.reset();
+    type_keys(&mut engine, "xing;s");
+    engine.set_auxiliary_index(None);
+    assert!(!engine.auxiliary_snapshot().active);
+    assert!(!engine.auxiliary_snapshot().available);
+    engine.set_auxiliary_index(Some(
+        AuxiliaryIndex::parse(TABLE, AuxiliaryWordRule::None).unwrap(),
+    ));
+    type_keys(&mut engine, ";s");
+    assert!(engine.auxiliary_snapshot().active);
+    engine.reset();
+    assert!(!engine.auxiliary_snapshot().active);
+    assert!(engine.keys().is_empty());
+}
+
+#[test]
 fn derivation_requires_every_scalar_to_be_a_covered_han_character() {
     let input = "一\th\n二\ts\n三\tp\n𠀀\tn\n";
     for rule in [AuxiliaryWordRule::FirstLast, AuxiliaryWordRule::Stroke] {
@@ -213,4 +254,21 @@ fn words_can_derive_from_supplementary_characters_in_the_packaged_han_blocks() {
     .unwrap();
     assert_eq!(index.first_code("一\u{31350}").as_deref(), Some("hp"));
     assert_eq!(index.first_code("一\u{2ebf0}").as_deref(), Some("hn"));
+}
+
+#[test]
+fn complete_exact_auxiliary_admission_is_independent_of_candidate_path_quota() {
+    let mut engine = engine(InputScheme::QuanPin);
+    type_keys(&mut engine, "sengongzengmianyin");
+    assert!(engine.can_accept_input_key(b';'));
+    type_keys(&mut engine, ";");
+    assert!(engine.auxiliary_snapshot().active);
+    assert_eq!(engine.keys(), b"sengongzengmianyin");
+}
+
+#[test]
+fn explicit_import_preserves_boundary_whitespace_as_part_of_the_text_identity() {
+    let index = AuxiliaryIndex::parse(" 星河 \tns\n星河\thh\n", AuxiliaryWordRule::None).unwrap();
+    assert_eq!(index.first_code(" 星河 ").as_deref(), Some("ns"));
+    assert_eq!(index.first_code("星河").as_deref(), Some("hh"));
 }

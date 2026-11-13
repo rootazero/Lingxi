@@ -52,6 +52,7 @@ pub struct Engine {
     auxiliary_index: Option<AuxiliaryIndex>,
     /// 独立辅助段状态（活跃 + 已输码）。
     auxiliary: AuxiliaryState,
+    auxiliary_candidates: Option<auxiliary::FrozenCandidates>,
     composition: Composition,
     lattice: Lattice,
     /// 上一次上屏的末词：下一次合成的首词上下文与个人 n-gram 前文；`reset()` 清空。
@@ -137,6 +138,7 @@ impl Engine {
             aux_config: AuxiliaryConfig::default(),
             auxiliary_index: None,
             auxiliary: AuxiliaryState::default(),
+            auxiliary_candidates: None,
             composition: Composition::default(),
             lattice: Lattice::new(Context::Start),
             last_commit: None,
@@ -766,6 +768,20 @@ impl Engine {
         Vec<Sentence>,
         Vec<crate::candidates::evidence::CandidateEvidence>,
     ) {
+        let frozen = self
+            .auxiliary_candidates
+            .clone()
+            .unwrap_or_else(|| self.base_candidate_evidence());
+        let candidates =
+            self.personal_candidates(frozen.candidates, &frozen.pool, &frozen.sentences);
+        let candidates = self.apply_selection_evidence(candidates);
+        (
+            frozen.sentences,
+            sort_and_place_resources(candidates, ResourcePolicy::Normal),
+        )
+    }
+
+    fn base_candidate_evidence(&self) -> auxiliary::FrozenCandidates {
         let scorer = self.scorer();
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
@@ -790,12 +806,11 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::Normal,
         );
-        let candidates = self.personal_candidates(candidates, &pool, &sentences);
-        let candidates = self.apply_selection_evidence(candidates);
-        (
+        auxiliary::FrozenCandidates {
             sentences,
-            sort_and_place_resources(candidates, ResourcePolicy::Normal),
-        )
+            pool,
+            candidates,
+        }
     }
 
     fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
@@ -883,6 +898,7 @@ impl Engine {
     }
 
     fn relattice(&mut self) {
+        self.auxiliary_candidates = None;
         let ctx = self.context();
         let scorer = engine_scorer(&self.base, &self.learner, &self.config);
         self.lattice
@@ -907,6 +923,7 @@ impl Engine {
             && !(key == b';' && self.semicolon_completes_pair())
             && self.auxiliary_can_enter()
         {
+            self.auxiliary_candidates = Some(self.base_candidate_evidence());
             self.auxiliary.enter();
             self.advance_revision();
             return;

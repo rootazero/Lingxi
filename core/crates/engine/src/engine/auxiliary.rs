@@ -1,8 +1,17 @@
 //! Auxiliary configuration, snapshots and entry admission for the engine.
-use pinyin::EdgeOptions;
+use pinyin::{EdgeOptions, SpellingKind};
 
 use crate::Engine;
 use crate::auxiliary::{AuxiliaryConfig, AuxiliaryIndex};
+
+// Only immutable L1 evidence is frozen. Personal-expression tokens and selection
+// evidence are rebuilt for the current revision, and utilities remain live.
+#[derive(Clone)]
+pub(super) struct FrozenCandidates {
+    pub sentences: Vec<crate::candidates::sentence::Sentence>,
+    pub pool: Vec<crate::candidates::prefix::Ranked>,
+    pub candidates: Vec<crate::candidates::evidence::CandidateEvidence>,
+}
 
 impl Engine {
     /// 配置辅助码开关 / 引导符；非法引导符返回错误。配置变化会清除当前辅助段（不清拼音）。
@@ -17,6 +26,7 @@ impl Engine {
             return Ok(());
         }
         self.aux_config = config;
+        self.auxiliary_candidates = None;
         self.auxiliary.clear();
         self.advance_revision();
         Ok(())
@@ -25,6 +35,7 @@ impl Engine {
     /// 挂载 / 卸载辅助码表；表切换清除当前辅助段（保留拼音候选）。
     pub fn set_auxiliary_index(&mut self, index: Option<AuxiliaryIndex>) {
         self.auxiliary_index = index;
+        self.auxiliary_candidates = None;
         self.auxiliary.clear();
         self.advance_revision();
     }
@@ -53,6 +64,7 @@ impl Engine {
 
     /// 清除辅助段；状态真的变了才推进 revision。
     pub(super) fn clear_auxiliary(&mut self) {
+        self.auxiliary_candidates = None;
         if self.auxiliary.clear() {
             self.advance_revision();
         }
@@ -74,15 +86,26 @@ impl Engine {
         if keys.is_empty() {
             return false;
         }
-        crate::dag::paths_from(
-            self.config.scheme.clone(),
-            &EdgeOptions::PLAIN,
-            keys,
-            0,
-            keys.len(),
-            crate::constants::MAX_PATHS_PER_START,
-        )
-        .into_iter()
-        .any(|path| path.key_end() == keys.len() && path.spelling.is_exact())
+        // Admission proves reachability; candidate enumeration quotas cannot disprove it.
+        let mut reachable = vec![false; keys.len() + 1];
+        reachable[0] = true;
+        for at in 0..keys.len() {
+            if !reachable[at] {
+                continue;
+            }
+            for edge in self.config.scheme.edges_at(keys, at, &EdgeOptions::PLAIN) {
+                let end = at + usize::from(edge.len);
+                if edge.spec.is_separator() {
+                    if end < keys.len() {
+                        reachable[end] = true;
+                    }
+                    continue;
+                }
+                if edge.kind == SpellingKind::Exact && edge.spec.is_exact() {
+                    reachable[end] = true;
+                }
+            }
+        }
+        reachable[keys.len()]
     }
 }

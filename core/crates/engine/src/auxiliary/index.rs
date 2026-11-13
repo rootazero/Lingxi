@@ -145,7 +145,6 @@ impl AuxiliaryIndex {
 /// 解析一条记录：`文本<TAB>码` 或 `单字=码`；越限 / 码串非法返回 `None`（跳过，不计可用）。
 fn parse_record(line: &str) -> Option<(&str, &str)> {
     let (text, code) = line.split_once('\t').or_else(|| line.split_once('='))?;
-    let text = text.trim();
     let code = code.trim();
     if text.is_empty() || text.chars().count() > AUX_TEXT_MAX_SCALARS {
         return None;

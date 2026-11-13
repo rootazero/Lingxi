@@ -1,0 +1,118 @@
+"""Release gates: incomplete/licence-less/corrupt output must never promote."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import release
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / "source"
+        self.source.mkdir()
+        entries = [
+            ("official-base", "base", "base.lx", ["english", "emoji", "notice"]),
+            ("official-domain", "extension", "domain.lx", ["notice"]),
+            ("english", "english", "english-words.tsv", ["notice"]),
+            ("emoji", "emoji", "emoji-annotations.tsv", ["notice"]),
+            ("builtin-strokes", "auxiliary", "aux-strokes.tsv", ["notice"]),
+            ("notice", "license", "NOTICE.txt", []),
+        ]
+        for _, _, filename, _ in entries:
+            (self.source / filename).write_text("Synthetic licensed test data\n")
+        self.recipe = {
+            "tool_revision": "a" * 40,
+            "source_revision": "b" * 40,
+            "capabilities": {"lx": 1, "english": 1, "emoji": 1, "auxiliary": 1},
+            "default_resource_ids": ["official-base", "official-domain", "builtin-strokes"],
+            "resources": [dict(id=i, kind=k, filename=f, format_version=1,
+                               dependencies=d, license="test-only") for i, k, f, d in entries],
+        }
+        self.save_recipe()
+        self.output = self.root / "release"
+
+    def save_recipe(self):
+        (self.source / "recipe.json").write_text(json.dumps(self.recipe))
+
+    def build(self):
+        return release.build_release(self.source, self.output, "2026.11.13.1",
+                                     "https://example.org/releases/download/2026.11.13.1")
+
+    def test_build_release_includes_runtime_dependencies(self):
+        manifest = self.build()
+        release.verify_release(self.output)
+        self.assertEqual({x["filename"] for x in manifest["resources"]},
+                         {"base.lx", "domain.lx", "english-words.tsv", "emoji-annotations.tsv", "aux-strokes.tsv", "NOTICE.txt"})
+        self.assertEqual(manifest["resources"][0]["sha256"],
+                         "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc")
+        self.assertEqual(manifest["tool_revision"], "a" * 40)
+
+    def test_corruption_is_rejected(self):
+        self.build()
+        (self.output / "emoji-annotations.tsv").write_text("broken")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            release.verify_release(self.output)
+
+    def test_missing_license_is_rejected(self):
+        del self.recipe["resources"][0]["license"]
+        self.save_recipe()
+        with self.assertRaisesRegex(ValueError, "license"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_published_output_is_not_overwritten(self):
+        self.build()
+        original = (self.output / "manifest.json").read_bytes()
+        with self.assertRaises(FileExistsError):
+            self.build()
+        self.assertEqual((self.output / "manifest.json").read_bytes(), original)
+
+    def test_channel_preserves_other_compatibility_series(self):
+        self.build()
+        old = {"schema_version": 1, "releases": [dict(series="legacy", release_id="2025.01.01.1")],
+               "withdrawn_release_ids": ["2026.11.12.1"]}
+        channel = release.promote_channel(old, self.output, "current",
+                                          "https://example.org/releases/download/2026.11.13.1/manifest.json")
+        self.assertEqual(channel["releases"][0], old["releases"][0])
+        self.assertEqual(channel["withdrawn_release_ids"], ["2026.11.12.1"])
+        self.assertEqual(channel["releases"][1]["release_id"], "2026.11.13.1")
+        self.assertEqual(channel["releases"][1]["manifest_sha256"],
+                         hashlib.sha256((self.output / "manifest.json").read_bytes()).hexdigest())
+
+    def test_paths_cannot_escape_release(self):
+        for path in ["../outside", "/absolute", "nested/name", "..", "bad\\name"]:
+            with self.subTest(path=path):
+                self.recipe["resources"][0]["filename"] = path
+                self.save_recipe()
+                with self.assertRaises(ValueError):
+                    self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_missing_dependency_does_not_publish(self):
+        self.recipe["resources"][0]["dependencies"] = ["missing"]
+        self.save_recipe()
+        with self.assertRaisesRegex(ValueError, "dependency"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_http_and_unpinned_revision_are_rejected(self):
+        self.recipe["tool_revision"] = "main"
+        self.save_recipe()
+        with self.assertRaisesRegex(ValueError, "revision"):
+            self.build()
+
+    def test_withdrawn_release_cannot_be_promoted(self):
+        self.build()
+        with self.assertRaisesRegex(ValueError, "withdrawn"):
+            release.promote_channel({"schema_version": 1, "releases": [],
+                                     "withdrawn_release_ids": ["2026.11.13.1"]}, self.output,
+                                    "current", "https://example.org/manifest.json")
+
+
+if __name__ == "__main__":
+    unittest.main()

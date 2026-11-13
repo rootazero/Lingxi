@@ -4,6 +4,13 @@ on:
     branches: [main]
   pull_request:
 jobs:
+  dictionary-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify dictionary release contract
+        working-directory: distribution
+        run: python3 -m unittest -v
   check:
     runs-on: macos-latest
     steps:

@@ -2,10 +2,11 @@
 """Shared release gate for the generated optional stroke auxiliary resource."""
 
 import argparse
-import hashlib
 import json
 import re
 from pathlib import Path
+
+from verify_manifest import validate as validate_manifest
 
 
 FILES = ("aux-strokes.tsv", "aux-strokes-manifest.json", "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt")
@@ -68,11 +69,9 @@ def validate(directory):
     table = (directory / FILES[0]).read_bytes()
     if not 0 < len(table) <= 16 * 1024 * 1024:
         raise ValueError("auxiliary table must be nonempty and <=16 MiB")
-    manifest = json.loads((directory / FILES[1]).read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or manifest.get("format") != 1 or manifest.get("word_rule") != "stroke":
-        raise ValueError("unsupported auxiliary manifest format/word rule")
-    if manifest.get("table_sha256") != hashlib.sha256(table).hexdigest():
-        raise ValueError("auxiliary table SHA-256 does not match manifest")
+    manifest = validate_manifest(directory / FILES[1], directory / FILES[0])
+    if manifest.get("word_rule") != "stroke":
+        raise ValueError("unsupported auxiliary manifest word rule")
     validate_provenance(manifest)
     codes = {}
     for number, line in enumerate(table.decode("utf-8").splitlines(), 1):

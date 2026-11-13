@@ -373,8 +373,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         HostConfig.defaultDomain()
     }
 
+    private var auxiliaryTableLibrary: AuxiliaryTableLibrary {
+        let bundle = Bundle.main
+        return AuxiliaryTableLibrary(
+            root: configStore.configurationDirectoryURL.appendingPathComponent("auxiliary-tables", isDirectory: true),
+            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
+                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
+            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
+                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries")
+        )
+    }
+
+    private var bundledAuxiliaryPath: String? {
+        Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
+            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
+    }
+
     private func refreshDictionaryControls() {
-        guard presentsWindows else { return }
         let snapshot: DictionaryLibrarySnapshot
         do {
             snapshot = try DictionaryLibrary.shared.snapshot(
@@ -386,6 +401,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             dictionarySnapshot = nil
             dictionaryManagementStatusLabel.textColor = .systemRed
             dictionaryManagementStatusLabel.stringValue = "词库状态读取失败：\(error.localizedDescription)"
+            refreshAuxiliaryDictionaryControls()
             return
         }
         baseDictionaryPopup.removeAllItems()
@@ -399,6 +415,35 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         extensionDictionaryTable.reloadData()
         dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
         dictionaryManagementStatusLabel.stringValue = "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
+        refreshAuxiliaryDictionaryControls()
+    }
+
+    private func refreshAuxiliaryDictionaryControls() {
+        do {
+            let snapshot = try auxiliaryTableLibrary.snapshot()
+            auxiliaryDictionarySnapshot = snapshot
+            auxiliaryDictionaryPopup.removeAllItems()
+            for item in snapshot.items {
+                auxiliaryDictionaryPopup.addItem(withTitle: item.manifest.displayName)
+                auxiliaryDictionaryPopup.lastItem?.representedObject = item.id
+            }
+            if let activeID = snapshot.activeTableID,
+               let index = snapshot.items.firstIndex(where: { $0.id == activeID }) {
+                auxiliaryDictionaryPopup.selectItem(at: index)
+            }
+            let selected = snapshot.items.first { $0.id == snapshot.activeTableID }
+            removeAuxiliaryDictionaryButton.isEnabled = selected?.isBundled == false
+            auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
+            auxiliaryDictionaryStatusLabel.stringValue = selected.map {
+                "当前：\($0.manifest.displayName)（\($0.manifest.sourceKind == .bundled ? "内置" : "用户导入")，\($0.manifest.wordRule.displayName)）。"
+            } ?? "没有可用辅助词库；辅助码仍可关闭使用。"
+        } catch {
+            auxiliaryDictionarySnapshot = nil
+            auxiliaryDictionaryPopup.removeAllItems()
+            removeAuxiliaryDictionaryButton.isEnabled = false
+            auxiliaryDictionaryStatusLabel.textColor = .systemRed
+            auxiliaryDictionaryStatusLabel.stringValue = "辅助词库状态读取失败：\(error.localizedDescription)"
+        }
     }
 
     @objc private func baseDictionaryChanged(_ sender: NSPopUpButton) {
@@ -666,6 +711,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let importExtensionDictionaryButton = NSButton(title: "导入扩展词库", target: nil, action: nil)
     private let exportExtensionDictionaryButton = NSButton(title: "导出已启用扩展词库", target: nil, action: nil)
     private let dictionaryManagementStatusLabel = NSTextField(labelWithString: "")
+    private let auxiliaryDictionaryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let auxiliaryCompatibilityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let importAuxiliaryDictionaryButton = NSButton(title: "导入辅助词库", target: nil, action: nil)
+    private let removeAuxiliaryDictionaryButton = NSButton(title: "移除选中辅助词库", target: nil, action: nil)
+    private let auxiliaryDictionaryStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private var auxiliaryDictionarySnapshot: AuxiliaryTableLibrarySnapshot?
     private var dictionarySnapshot: DictionaryLibrarySnapshot?
     // 统计页由 StatisticsPageView 直接承载真实快照与本机数据状态。
     private let advancedStatusLabel = NSTextField(labelWithString: "")
@@ -1040,6 +1091,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         importExtensionDictionaryButton.action = #selector(importExtensionDictionary(_:))
         exportExtensionDictionaryButton.target = self
         exportExtensionDictionaryButton.action = #selector(exportExtensionDictionary(_:))
+        auxiliaryDictionaryPopup.target = self
+        auxiliaryDictionaryPopup.action = #selector(auxiliaryDictionaryChanged(_:))
+        auxiliaryDictionaryPopup.setAccessibilityIdentifier("Preferences.dictionary.auxiliary")
+        auxiliaryCompatibilityPopup.removeAllItems()
+        for compatibility in AuxiliaryCompatibility.allCases {
+            auxiliaryCompatibilityPopup.addItem(withTitle: compatibility.displayName)
+            auxiliaryCompatibilityPopup.lastItem?.representedObject = compatibility
+        }
+        auxiliaryCompatibilityPopup.selectItem(at: 0)
+        importAuxiliaryDictionaryButton.target = self
+        importAuxiliaryDictionaryButton.action = #selector(importAuxiliaryDictionary(_:))
+        importAuxiliaryDictionaryButton.setAccessibilityIdentifier("Preferences.dictionary.auxiliary.import")
+        removeAuxiliaryDictionaryButton.target = self
+        removeAuxiliaryDictionaryButton.action = #selector(removeAuxiliaryDictionary(_:))
+        removeAuxiliaryDictionaryButton.setAccessibilityIdentifier("Preferences.dictionary.auxiliary.remove")
+        auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
+        auxiliaryDictionaryStatusLabel.lineBreakMode = .byWordWrapping
+        auxiliaryDictionaryStatusLabel.maximumNumberOfLines = 3
         dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
         dictionaryManagementStatusLabel.lineBreakMode = .byWordWrapping
         advancedStatusLabel.setAccessibilityIdentifier("Preferences.advanced.status")
@@ -1098,6 +1167,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             Self.formRow(label: "扩展词库", field: extensionScrollView),
             extensionDictionaryActions,
             PreferencesRowFactory.hint("扩展词库可以启用 0 个或多个；勾选即热加载，导出只包含已启用项。"),
+            Self.formRow(label: "辅助词库", field: auxiliaryDictionaryPopup),
+            Self.formRow(label: "组词规则", field: auxiliaryRulePopup),
+            Self.formRow(label: "导入兼容性", field: auxiliaryCompatibilityPopup),
+            NSStackView(views: [importAuxiliaryDictionaryButton, removeAuxiliaryDictionaryButton]),
+            auxiliaryDictionaryStatusLabel,
+            PreferencesRowFactory.hint("辅助词库只允许一个生效；Natural/Xiaohe 等无明确再分发授权的数据只能由用户自行导入。"),
             dictionaryManagementStatusLabel,
             Self.formRow(label: "当前基础路径", field: dictionaryPathLabel),
             Self.formRow(label: "来源", field: dictionarySourceLabel),
@@ -1608,20 +1683,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         auxiliaryTriggerPopup.target = self
         auxiliaryTriggerPopup.action = #selector(auxiliaryTriggerChanged(_:))
+        auxiliaryImportButton.title = "管理辅助词库…"
         auxiliaryImportButton.target = self
-        auxiliaryImportButton.action = #selector(importAuxiliaryTable(_:))
-        auxiliaryImportButton.setAccessibilityIdentifier("Preferences.auxiliary.import")
+        auxiliaryImportButton.action = #selector(openAuxiliaryDictionarySettings(_:))
+        auxiliaryImportButton.setAccessibilityIdentifier("Preferences.auxiliary.manage")
         auxiliaryRulePopup.removeAllItems()
         AuxiliaryRule.allCases.forEach { auxiliaryRulePopup.addItem(withTitle: $0.displayName) }
-        auxiliaryBuiltinButton.target = self
-        auxiliaryBuiltinButton.action = #selector(useBuiltinAuxiliaryTable(_:))
+        auxiliaryBuiltinButton.isHidden = true
         auxiliaryStatusLabel.textColor = .secondaryLabelColor
         let triggerRow = Self.formRow(label: "触发键", field: auxiliaryTriggerPopup)
         return PreferencesRowFactory.section(title: "辅助码", rows: [
             auxiliaryEnabledCheckbox, triggerRow, auxiliaryAnnotationsCheckbox,
-            auxiliaryKeepEmptyCheckbox, Self.formRow(label: "导入组词规则", field: auxiliaryRulePopup),
-            auxiliaryImportButton, auxiliaryBuiltinButton, auxiliaryStatusLabel,
-            PreferencesRowFactory.hint("默认关闭。码表先预览校验，确认后由核心原子装载；辅助码不会进入上屏文本。")
+            auxiliaryKeepEmptyCheckbox, auxiliaryImportButton, auxiliaryStatusLabel,
+            PreferencesRowFactory.hint("辅助词库的导入、选择和移除在「词库」页管理；这里仅控制运行时行为。")
         ])
     }
 
@@ -1653,49 +1727,148 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    @objc private func useBuiltinAuxiliaryTable(_ sender: NSButton) {
-        do {
-            _ = try updateConfiguration { $0.auxiliary.tablePath = nil; $0.auxiliary.rule = .none }
-            auxiliaryStatusLabel.stringValue = "已选中内置笔画码表。"
-        } catch { auxiliaryStatusLabel.stringValue = "保存失败：\(error.localizedDescription)" }
+    @objc private func openAuxiliaryDictionarySettings(_ sender: NSButton) {
+        select(category: .dictionary)
+        auxiliaryDictionaryStatusLabel.stringValue = "请在此页导入、选择或移除辅助词库。"
+        auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
     }
 
-    @objc private func importAuxiliaryTable(_ sender: NSButton) {
-        guard let bridge = InputController.active?.bridge else {
-            auxiliaryStatusLabel.stringValue = "输入法未激活，暂时无法导入。"
-            return
+    @objc private func auxiliaryDictionaryChanged(_ sender: NSPopUpButton) {
+        guard let id = sender.selectedItem?.representedObject as? String,
+              let previous = auxiliaryDictionarySnapshot,
+              let selected = previous.items.first(where: { $0.id == id }) else { return }
+        do {
+            let library = auxiliaryTableLibrary
+            try library.select(id)
+            var config = try updateConfiguration {
+                $0.auxiliary.activeTableID = id
+                $0.auxiliary.tablePath = nil
+            }
+            if let bridge = activeController()?.bridge {
+                try bridge.applyAuxiliaryRuntime(
+                    config: AuxiliaryConfig(settings: config.auxiliary),
+                    selectedTable: selected,
+                    builtinPath: bundledAuxiliaryPath
+                )
+            }
+            refreshInputSettingsControls()
+            refreshAuxiliaryDictionaryControls()
+            auxiliaryDictionaryStatusLabel.stringValue = "已选择 \(selected.manifest.displayName)，\(activeController()?.bridge == nil ? "下次激活输入法时" : "")生效。"
+        } catch {
+            try? auxiliaryTableLibrary.select(previous.activeTableID ?? "builtin-strokes")
+            do {
+                _ = try updateConfiguration {
+                    $0.auxiliary.activeTableID = previous.activeTableID
+                    $0.auxiliary.tablePath = nil
+                }
+            } catch { }
+            refreshAuxiliaryDictionaryControls()
+            auxiliaryDictionaryStatusLabel.textColor = .systemRed
+            auxiliaryDictionaryStatusLabel.stringValue = "切换辅助词库失败：\(error.localizedDescription)"
         }
+    }
+
+    @objc private func importAuxiliaryDictionary(_ sender: NSButton) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.tabSeparatedText, .text]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let bridge = activeController()?.bridge else {
+            auxiliaryDictionaryStatusLabel.textColor = .systemRed
+            auxiliaryDictionaryStatusLabel.stringValue = "输入法未激活，无法预览辅助词库；请先激活输入法后重试。"
+            return
+        }
         do {
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let compatibility = auxiliaryCompatibilityPopup.selectedItem?.representedObject as? AuxiliaryCompatibility ?? .none
             let rule = AuxiliaryRule(rawValue: UInt32(max(0, auxiliaryRulePopup.indexOfSelectedItem))) ?? .none
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-            let data = try file.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
-            guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Lingxi/auxiliary", isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                   attributes: [.posixPermissions: 0o700])
-            let managed = directory.appendingPathComponent(UUID().uuidString + ".tsv")
-            try data.write(to: managed, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: managed.path)
-            var retained = false
-            defer { if !retained { try? FileManager.default.removeItem(at: managed) } }
-            let stats = try bridge.inspectAuxiliaryTable(path: managed.path, rule: rule)
+            let library = auxiliaryTableLibrary
+            let draft = try library.stageImport(
+                data: data,
+                sourceName: url.lastPathComponent,
+                compatibility: compatibility,
+                rule: rule
+            )
+            defer { try? FileManager.default.removeItem(at: draft.stagedTableURL) }
+            let stats = try bridge.inspectAuxiliaryTable(path: draft.stagedTableURL.path, rule: rule)
             let alert = NSAlert()
-            alert.messageText = "辅助码表预览"
-            alert.informativeText = stats.summary + "。确认后安装。"
-            alert.addButton(withTitle: "安装")
+            alert.messageText = "辅助词库预览"
+            alert.informativeText = stats.summary + "。确认后写入受管目录。"
+            alert.addButton(withTitle: "导入")
             alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            _ = try updateConfiguration { $0.auxiliary.tablePath = managed.path; $0.auxiliary.rule = rule }
-            retained = true
-            auxiliaryStatusLabel.stringValue = "已安装：\(stats.summary)"
+            let snapshot = try library.commitImport(draft, stats: AuxiliaryTableImportStats(
+                read: stats.read,
+                usable: stats.usable,
+                skipped: stats.skipped
+            ))
+            guard let item = snapshot.items.first(where: { $0.id == draft.id }) else {
+                throw AuxiliaryTableLibraryError.unknownTable(draft.id)
+            }
+            try library.select(item.id)
+            let config = try updateConfiguration {
+                $0.auxiliary.activeTableID = item.id
+                $0.auxiliary.tablePath = nil
+                $0.auxiliary.rule = item.manifest.wordRule
+            }
+            do {
+                try bridge.applyAuxiliaryRuntime(
+                    config: AuxiliaryConfig(settings: config.auxiliary),
+                    selectedTable: item,
+                    builtinPath: bundledAuxiliaryPath
+                )
+            } catch {
+                try? library.select(snapshot.activeTableID ?? "builtin-strokes")
+                try? updateConfiguration {
+                    $0.auxiliary.activeTableID = snapshot.activeTableID
+                    $0.auxiliary.tablePath = nil
+                }
+                throw error
+            }
+            refreshInputSettingsControls()
+            refreshAuxiliaryDictionaryControls()
+            auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
+            auxiliaryDictionaryStatusLabel.stringValue = "已导入并选中：\(item.manifest.displayName)（\(stats.summary)）。"
         } catch {
-            auxiliaryStatusLabel.stringValue = "导入失败：\(error.localizedDescription)"
+            refreshAuxiliaryDictionaryControls()
+            auxiliaryDictionaryStatusLabel.textColor = .systemRed
+            auxiliaryDictionaryStatusLabel.stringValue = "导入辅助词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func removeAuxiliaryDictionary(_ sender: NSButton) {
+        guard let snapshot = auxiliaryDictionarySnapshot,
+              let selectedID = auxiliaryDictionaryPopup.selectedItem?.representedObject as? String,
+              let selected = snapshot.items.first(where: { $0.id == selectedID }),
+              !selected.isBundled else { return }
+        do {
+            let library = auxiliaryTableLibrary
+            let fallbackID = snapshot.items.first(where: { $0.isBundled })?.id
+            try library.remove(selectedID)
+            if let fallbackID {
+                try library.select(fallbackID)
+            }
+            let config = try updateConfiguration {
+                $0.auxiliary.activeTableID = fallbackID
+                $0.auxiliary.tablePath = nil
+                $0.auxiliary.rule = .none
+            }
+            if let fallback = try library.snapshot().items.first(where: { $0.id == fallbackID }),
+               let bridge = activeController()?.bridge {
+                try bridge.applyAuxiliaryRuntime(
+                    config: AuxiliaryConfig(settings: config.auxiliary),
+                    selectedTable: fallback,
+                    builtinPath: bundledAuxiliaryPath
+                )
+            }
+            refreshInputSettingsControls()
+            refreshAuxiliaryDictionaryControls()
+            auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
+            auxiliaryDictionaryStatusLabel.stringValue = "已移除 \(selected.manifest.displayName)，已切回内置辅助词库。"
+        } catch {
+            refreshAuxiliaryDictionaryControls()
+            auxiliaryDictionaryStatusLabel.textColor = .systemRed
+            auxiliaryDictionaryStatusLabel.stringValue = "移除辅助词库失败：\(error.localizedDescription)"
         }
     }
 

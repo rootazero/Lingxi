@@ -2,10 +2,11 @@ import LingxiIOSAI
 import LingxiIOSRustBridge
 import LingxiIOSShared
 import LingxiIOSVoice
+import UniformTypeIdentifiers
 import UIKit
 
 @MainActor
-final class SettingsCategoryViewController: UIViewController {
+final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDelegate {
     let category: SettingsCategory
     let itemIDs: [String]
     private let model: SettingsModel
@@ -23,6 +24,7 @@ final class SettingsCategoryViewController: UIViewController {
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private let statusLabel = UILabel()
+    private var auxiliaryImportRule = IOSAuxiliaryWordRule.none
 
     init(
         category: SettingsCategory,
@@ -207,6 +209,8 @@ final class SettingsCategoryViewController: UIViewController {
             return row(title: descriptor.title, detail: dictionaryDetails())
         case "dictionarySourceStatus":
             return row(title: descriptor.title, detail: dictionaryDetails())
+        case "auxiliaryDictionary":
+            return auxiliaryDictionaryRow(title: descriptor.title)
         case "StatisticsPage":
             return row(title: descriptor.title, detail: statisticsSummary())
         case "StatisticsPage.scrollView":
@@ -412,8 +416,112 @@ final class SettingsCategoryViewController: UIViewController {
         present(alert, animated: true)
     }
 
+    private func auxiliaryDictionaryRow(title: String) -> UIView {
+        let snapshot = model.auxiliaryTableSnapshot()
+        let activeID = snapshot?.activeTableID
+        let active = snapshot?.items.first(where: { $0.id == activeID })
+        let detail: String
+        if let active {
+            let source = active.isBundled ? "内置" : "用户导入"
+            let rule = auxiliaryRuleName(active.manifest.wordRule)
+            detail = "当前：\(active.manifest.displayName)；来源=\(source)；规则=\(rule)。"
+        } else {
+            detail = "当前没有可读的辅助词库；内置资源将在键盘资源可用时显示。"
+        }
+        let select = UIButton(type: .system)
+        select.setTitle("选择辅助词库", for: .normal)
+        select.accessibilityIdentifier = "dictionary.auxiliary.select"
+        select.menu = UIMenu(children: (snapshot?.items ?? []).map { item in
+            UIAction(title: item.manifest.displayName, state: item.id == activeID ? .on : .off) { [weak self] _ in
+                guard let self else { return }
+                if !model.selectAuxiliaryTable(item.id) { statusLabel.text = model.diagnostic }
+                refresh()
+            }
+        })
+        select.showsMenuAsPrimaryAction = true
+        let rule = UIButton(type: .system)
+        rule.setTitle("导入规则：\(auxiliaryRuleName(auxiliaryImportRule))", for: .normal)
+        rule.accessibilityIdentifier = "dictionary.auxiliary.rule"
+        rule.menu = UIMenu(children: IOSAuxiliaryWordRule.allCases.map { candidate in
+            UIAction(title: auxiliaryRuleName(candidate), state: candidate == auxiliaryImportRule ? .on : .off) { [weak self] _ in
+                self?.auxiliaryImportRule = candidate
+                self?.refresh()
+            }
+        })
+        rule.showsMenuAsPrimaryAction = true
+        let importButton = actionButton("导入…", id: "dictionary.auxiliary.import", action: #selector(importAuxiliaryDictionary))
+        let removeButton = actionButton("移除当前用户词库", id: "dictionary.auxiliary.remove", action: #selector(removeAuxiliaryDictionary))
+        removeButton.isEnabled = active?.isBundled == false
+        return row(title: title, detail: detail, controls: [select, rule, importButton, removeButton])
+    }
+
+    private func auxiliaryRuleName(_ rule: IOSAuxiliaryWordRule) -> String {
+        switch rule {
+        case .none: "仅显式条目"
+        case .firstLast: "首尾字取码"
+        case .stroke: "笔画组词"
+        }
+    }
+
+    @objc private func importAuxiliaryDictionary() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .data], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    @objc private func removeAuxiliaryDictionary() {
+        guard let snapshot = model.auxiliaryTableSnapshot(),
+              let activeID = snapshot.activeTableID,
+              let active = snapshot.items.first(where: { $0.id == activeID }),
+              !active.isBundled else { return }
+        let alert = UIAlertController(title: "移除辅助词库", message: "将移除“\(active.manifest.displayName)”并切回内置辅助词库。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "移除", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            if !model.removeAuxiliaryTable(active.id) { statusLabel.text = model.diagnostic }
+            refresh()
+        })
+        present(alert, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+            let preview = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).tsv")
+            try data.write(to: preview, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: preview) }
+            #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
+            let counts = try RustFFIEngine.inspectAuxiliaryTable(path: preview.path, rule: auxiliaryImportRule)
+            let alert = UIAlertController(title: "确认导入辅助词库", message: "读取 \(counts.read) 条，可用 \(counts.usable) 条，跳过 \(counts.skipped) 条。", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "导入并切换", style: .default) { [weak self] _ in
+                guard let self else { return }
+                if !model.installAuxiliaryTable(data, rule: auxiliaryImportRule, counts: IOSAuxiliaryImportCounts(read: counts.read, usable: counts.usable, skipped: counts.skipped)) {
+                    statusLabel.text = model.diagnostic
+                }
+                refresh()
+            })
+            present(alert, animated: true)
+            #else
+            statusLabel.text = "当前构建未链接原生辅助码导入接口。"
+            #endif
+        } catch {
+            statusLabel.text = "导入辅助词库失败：\(error.localizedDescription)"
+        }
+    }
+
     @objc private func openAuxiliarySettings() {
-        navigationController?.pushViewController(AuxiliarySettingsViewController(model: model), animated: true)
+        navigationController?.pushViewController(AuxiliarySettingsViewController(model: model) { [weak self] in
+            guard let self, let navigationController = self.navigationController else { return }
+            navigationController.popViewController(animated: false)
+            navigationController.pushViewController(SettingsCategoryViewController(
+                category: .dictionary, model: self.model, voiceCoordinator: self.voiceCoordinator
+            ), animated: true)
+        }, animated: true)
     }
 
     @objc private func applyCurrentSettings() {

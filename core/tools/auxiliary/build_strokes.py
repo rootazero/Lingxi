@@ -93,7 +93,17 @@ def build(cns_sequence, cns_maps, mainland, required, minimum=8105):
     provenance = {char: "GF0023-2020" if char in prc else "CNS11643" for char in codes}
     files = [cns_sequence, *cns_maps, mainland, required]
     manifest = {
-        "format": 1, "word_rule": "stroke", "source_urls": [CNS_URL, GF_URL],
+        "schema_version": 1,
+        "id": "builtin-strokes",
+        "display_name": "Lingxi 内置笔画",
+        "compatibility": "none",
+        "format": "lingxi-aux-tsv-v1",
+        "word_rule": "stroke",
+        "source_kind": "bundled",
+        "source_name": "aux-strokes.tsv",
+        "redistribution": "bundled_audited",
+        "license_evidence": "CNS11643:OFL-1.1;GF0023-2020:source-fact",
+        "source_urls": [CNS_URL, GF_URL],
         "cns_license": "OFL-1.1", "mainland_basis": "GF0023-2020",
         "sources": [{"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in files],
         "counts": {"coded": len(codes), "mainland": len(prc), "required_mainland": len(required_chars),
@@ -102,6 +112,7 @@ def build(cns_sequence, cns_maps, mainland, required, minimum=8105):
                    "regional_overlap": len(prc.keys() & cns.keys()),
                    "regional_sequence_differences": len(regional_differences),
                    "regional_code_differences": sum(row["code_differs"] for row in regional_differences.values())},
+        "record_counts": {"read": len(codes), "usable": len(codes), "skipped": 0},
         "regional_differences": regional_differences,
         "characters": provenance,
     }

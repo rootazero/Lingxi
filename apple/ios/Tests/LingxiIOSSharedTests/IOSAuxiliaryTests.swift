@@ -14,7 +14,7 @@ struct IOSAuxiliaryTests {
         let decoded = try JSONDecoder().decode(IOSConfiguration.self, from: JSONSerialization.data(withJSONObject: legacy))
         #expect(decoded.auxiliaryCode == config.auxiliaryCode)
         let changed = config.withAuxiliaryCode(.init(enabled: true, trigger: "/", showAnnotations: true,
-            keepEmpty: false, customFileName: "owned.tsv", wordRule: .firstLast))
+            keepEmpty: false, customFileName: "catalog:imported-none-abcdef12", activeTableID: "imported-none-abcdef12", wordRule: .firstLast))
         #expect(try JSONDecoder().decode(IOSConfiguration.self, from: JSONEncoder().encode(changed)) == changed)
     }
 
@@ -23,6 +23,8 @@ struct IOSAuxiliaryTests {
         #expect(IOSAuxiliarySettings(customFileName: "../outside.tsv").tableURL(bundle: .main, sharedDirectory: root) == nil)
         #expect(IOSAuxiliarySettings(customFileName: "/outside.tsv").tableURL(bundle: .main, sharedDirectory: root) == nil)
         #expect(IOSAuxiliarySettings(customFileName: "owned.tsv").tableURL(bundle: .main, sharedDirectory: root)?.path == "/tmp/auxiliary-owner/auxiliary/owned.tsv")
+        #expect(IOSAuxiliarySettings(customFileName: "catalog:imported-none-abcdef12").tableURL(bundle: .main, sharedDirectory: root)?.path == "/tmp/auxiliary-owner/auxiliary-tables/tables/imported-none-abcdef12/table.tsv")
+        #expect(IOSAuxiliarySettings(customFileName: "catalog:../outside").tableURL(bundle: .main, sharedDirectory: root) == nil)
         #expect(IOSAuxiliarySettings(trigger: "aa").triggerByte == nil)
         #expect(IOSAuxiliarySettings(trigger: "a").triggerByte == nil)
         #expect(IOSAuxiliarySettings(trigger: "'").triggerByte == nil)

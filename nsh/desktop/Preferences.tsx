@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Button, Slider, Switch } from "nsh/base";
 import { activeTheme } from "./theme";
 import type { DesktopInfo, DesktopSettings } from "./native";
@@ -31,6 +31,16 @@ const finalFuzzy = [
   { label: "uan ↔ uang", bit: 1 << 10 },
 ] as const;
 
+type PreferenceCategory = "general" | "candidateWindow" | "chineseInput" | "fuzzy" | "dictionary";
+
+const categories: readonly { id: PreferenceCategory; label: string }[] = [
+  { id: "general", label: "通用" },
+  { id: "candidateWindow", label: "候选窗口" },
+  { id: "chineseInput", label: "中文输入" },
+  { id: "fuzzy", label: "模糊音" },
+  { id: "dictionary", label: "词库" },
+];
+
 export function Preferences(props: {
   settings: DesktopSettings;
   dictionary: DesktopInfo | null;
@@ -39,6 +49,7 @@ export function Preferences(props: {
   onClose: () => void;
 }) {
   const theme = activeTheme();
+  const category = signal<PreferenceCategory>("general");
   const textStyle = { color: theme.candidateText };
   const secondaryStyle = { color: theme.candidateSecondaryText };
 
@@ -71,113 +82,79 @@ export function Preferences(props: {
     );
   }
 
-  return (
-    <View style={{ flex: 1, flexDirection: "column", gap: 12 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <Text style={{ fontSize: 24, color: theme.candidateText }}>设置</Text>
-        <Button onPress={props.onReload}><Text style={textStyle}>重新读取配置</Text></Button>
-        <Button onPress={props.onClose}><Text style={textStyle}>返回工作台</Text></Button>
-      </View>
-      <Scroll style={{ flex: 1 }} contentStyle={{ flexDirection: "column", gap: 14, paddingBottom: 16 }}>
-        <View style={{ flexDirection: "column", gap: 6 }}>
-          <Text style={{ fontSize: 18, color: theme.candidateText }}>输入方案</Text>
-          <Text style={secondaryStyle}>输入方案：{props.settings.inputScheme}</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            <Each of={schemes} key={(scheme) => scheme.code}>
-              {(scheme) => (
-                <Button
-                  accessibilityLabel={`${scheme().label} · ${scheme().code}`}
-                  selected={props.settings.inputScheme === scheme().code}
-                  selectedStyle={{ backgroundColor: theme.selectionBackground }}
-                  onPress={() => props.onApply({ ...props.settings, inputScheme: scheme().code })}
-                >
-                  <Text style={textStyle}>{scheme().label} · {scheme().code}</Text>
-                </Button>
-              )}
-            </Each>
-          </View>
+  function generalPage() {
+    return (
+      <View style={{ flexDirection: "column", gap: 8 }}>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>候选</Text>
+        <Text style={secondaryStyle}>每页候选：{props.settings.pageSize}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Each of={[5, 6, 7, 8]} key={(size) => size}>
+            {(size) => (
+              <Button
+                accessibilityLabel={`每页候选 ${size()} 个`}
+                selected={props.settings.pageSize === size()}
+                selectedStyle={{ backgroundColor: theme.selectionBackground }}
+                onPress={() => props.onApply({ ...props.settings, pageSize: size() })}
+              >
+                <Text style={textStyle}>{size()} 个</Text>
+              </Button>
+            )}
+          </Each>
         </View>
-
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <Switch
-            checked={props.settings.jianpinEnabled}
-            onChange={(event) => props.onApply({ ...props.settings, jianpinEnabled: event.checked })}
+            checked={props.settings.learningPaused}
+            accessibilityLabel="暂停学习"
+            onChange={(event) => props.onApply({ ...props.settings, learningPaused: event.checked })}
             trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
             checkedStyle={{ backgroundColor: theme.selectionBackground }}
             thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
           >
-            <Text style={textStyle}>启用简拼</Text>
+            <Text style={textStyle}>暂停学习</Text>
           </Switch>
-          <Text style={secondaryStyle}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
+          <Text style={secondaryStyle}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
         </View>
-
-        <View style={{ flexDirection: "column", gap: 6 }}>
-          <Text style={{ fontSize: 18, color: theme.candidateText }}>声母模糊</Text>
-          {fuzzySwitches(initialFuzzy)}
-          <Text style={{ fontSize: 18, color: theme.candidateText }}>韵母模糊</Text>
-          {fuzzySwitches(finalFuzzy)}
+        <Text style={secondaryStyle}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Each of={[1, 2, 3, 4]} key={(threshold) => threshold}>
+            {(threshold) => (
+              <Button
+                accessibilityLabel={`主动选词调频次数 ${threshold()} 次`}
+                selected={props.settings.selectionThreshold === threshold()}
+                selectedStyle={{ backgroundColor: theme.selectionBackground }}
+                onPress={() => props.onApply({ ...props.settings, selectionThreshold: threshold() })}
+              >
+                <Text style={textStyle}>{threshold()} 次</Text>
+              </Button>
+            )}
+          </Each>
         </View>
+        <Text style={secondaryStyle}>修改后从下一次组合开始生效</Text>
+      </View>
+    );
+  }
 
-        <View style={{ flexDirection: "column", gap: 6 }}>
-          <Text style={{ fontSize: 18, color: theme.candidateText }}>候选</Text>
-          <Text style={secondaryStyle}>每页候选：{props.settings.pageSize}</Text>
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <Each of={[5, 6, 7, 8]} key={(size) => size}>
-              {(size) => (
-                <Button
-                  accessibilityLabel={`每页候选 ${size()} 个`}
-                  selected={props.settings.pageSize === size()}
-                  selectedStyle={{ backgroundColor: theme.selectionBackground }}
-                  onPress={() => props.onApply({ ...props.settings, pageSize: size() })}
-                >
-                  <Text style={textStyle}>{size()} 个</Text>
-                </Button>
-              )}
-            </Each>
-          </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Switch
-              checked={props.settings.learningPaused}
-              onChange={(event) => props.onApply({ ...props.settings, learningPaused: event.checked })}
-              trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-              checkedStyle={{ backgroundColor: theme.selectionBackground }}
-              thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
-            >
-              <Text style={textStyle}>暂停学习</Text>
-            </Switch>
-            <Text style={secondaryStyle}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
-          </View>
-          <Text style={secondaryStyle}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            <Each of={[1, 2, 3, 4]} key={(threshold) => threshold}>
-              {(threshold) => (
-                <Button
-                  accessibilityLabel={`主动选词调频次数 ${threshold()} 次`}
-                  selected={props.settings.selectionThreshold === threshold()}
-                  selectedStyle={{ backgroundColor: theme.selectionBackground }}
-                  onPress={() => props.onApply({ ...props.settings, selectionThreshold: threshold() })}
-                >
-                  <Text style={textStyle}>{threshold()} 次</Text>
-                </Button>
-              )}
-            </Each>
-          </View>
-          <Text style={secondaryStyle}>修改后从下一次组合开始生效</Text>
-          <Text style={secondaryStyle}>候选方向：{props.settings.candidateOrientation}</Text>
-
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <Button
-              accessibilityLabel="横排 · horizontal"
-              selected={props.settings.candidateOrientation === "horizontal"}
-              onPress={() => props.onApply({ ...props.settings, candidateOrientation: "horizontal" })}
-            ><Text style={textStyle}>横排 · horizontal</Text></Button>
-            <Button
-              accessibilityLabel="竖排 · vertical"
-              selected={props.settings.candidateOrientation === "vertical"}
-              onPress={() => props.onApply({ ...props.settings, candidateOrientation: "vertical" })}
-            ><Text style={textStyle}>竖排 · vertical</Text></Button>
-          </View>
-          <Text style={secondaryStyle}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
+  function candidateWindowPage() {
+    return (
+      <View style={{ flexDirection: "column", gap: 8 }}>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>候选窗口</Text>
+        <Text style={secondaryStyle}>候选方向：{props.settings.candidateOrientation}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button
+            accessibilityLabel="横排 · horizontal"
+            selected={props.settings.candidateOrientation === "horizontal"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, candidateOrientation: "horizontal" })}
+          ><Text style={textStyle}>横排 · horizontal</Text></Button>
+          <Button
+            accessibilityLabel="竖排 · vertical"
+            selected={props.settings.candidateOrientation === "vertical"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, candidateOrientation: "vertical" })}
+          ><Text style={textStyle}>竖排 · vertical</Text></Button>
+        </View>
+        <Text style={secondaryStyle}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
+        <View style={{ flexDirection: "row", minWidth: 280, gap: 8 }}>
           <Slider
             accessibilityLabel="横向候选宽度"
             min={280}
@@ -188,41 +165,132 @@ export function Preferences(props: {
               if (typeof event.value !== "number") return;
               props.onApply({ ...props.settings, candidateHorizontalWidth: event.value });
             }}
-            style={{ width: 400, minHeight: 28 }}
+            style={{ flex: 1, minWidth: 280, minHeight: 28 }}
             trackStyle={{ height: 20 }}
             indicatorStyle={{ height: 4, backgroundColor: theme.divider }}
             rangeStyle={{ backgroundColor: theme.selectionBackground }}
             thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionBackground }}
           />
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Switch
-              checked={props.settings.showPinyinInCandidates}
-              onChange={(event) => props.onApply({ ...props.settings, showPinyinInCandidates: event.checked })}
-              trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-              checkedStyle={{ backgroundColor: theme.selectionBackground }}
-              thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
-            >
-              <Text style={textStyle}>候选中显示拼音</Text>
-            </Switch>
-            <Text style={secondaryStyle}>拼音辅助行：{props.settings.showPinyinInCandidates ? "显示" : "隐藏"}</Text>
-          </View>
         </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <Switch
+            checked={props.settings.showPinyinInCandidates}
+            accessibilityLabel="候选中显示拼音"
+            onChange={(event) => props.onApply({ ...props.settings, showPinyinInCandidates: event.checked })}
+            trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
+            checkedStyle={{ backgroundColor: theme.selectionBackground }}
+            thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+          >
+            <Text style={textStyle}>候选中显示拼音</Text>
+          </Switch>
+          <Text style={secondaryStyle}>拼音辅助行：{props.settings.showPinyinInCandidates ? "显示" : "隐藏"}</Text>
+        </View>
+      </View>
+    );
+  }
 
-        <View style={{ flexDirection: "column", gap: 4 }}>
-          <Text style={{ fontSize: 18, color: theme.candidateText }}>词库与方案（只读）</Text>
-          <If when={props.dictionary !== null}>
-            <Text style={secondaryStyle}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
-            <Text style={secondaryStyle}>方案信息：{props.dictionary?.scheme ?? ""} ({props.dictionary?.schemeCode ?? 0})</Text>
-            <Text style={secondaryStyle}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
-            <Text style={secondaryStyle}>
-              语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}
-            </Text>
-          </If>
-          <If when={props.dictionary === null}>
-            <Text style={secondaryStyle}>词库信息不可用</Text>
-          </If>
+  function chineseInputPage() {
+    return (
+      <View style={{ flexDirection: "column", gap: 8 }}>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>输入方案</Text>
+        <Text style={secondaryStyle}>输入方案：{props.settings.inputScheme}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Each of={schemes} key={(scheme) => scheme.code}>
+            {(scheme) => (
+              <Button
+                accessibilityLabel={`${scheme().label} · ${scheme().code}`}
+                selected={props.settings.inputScheme === scheme().code}
+                selectedStyle={{ backgroundColor: theme.selectionBackground }}
+                onPress={() => props.onApply({ ...props.settings, inputScheme: scheme().code })}
+              >
+                <Text style={textStyle}>{scheme().label} · {scheme().code}</Text>
+              </Button>
+            )}
+          </Each>
         </View>
-      </Scroll>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <Switch
+            checked={props.settings.jianpinEnabled}
+            accessibilityLabel="启用简拼"
+            onChange={(event) => props.onApply({ ...props.settings, jianpinEnabled: event.checked })}
+            trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
+            checkedStyle={{ backgroundColor: theme.selectionBackground }}
+            thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+          >
+            <Text style={textStyle}>启用简拼</Text>
+          </Switch>
+          <Text style={secondaryStyle}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
+        </View>
+      </View>
+    );
+  }
+
+  function fuzzyPage() {
+    return (
+      <View style={{ flexDirection: "column", gap: 8 }}>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>声母模糊</Text>
+        {fuzzySwitches(initialFuzzy)}
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>韵母模糊</Text>
+        {fuzzySwitches(finalFuzzy)}
+      </View>
+    );
+  }
+
+  function dictionaryPage() {
+    return (
+      <View style={{ flexDirection: "column", gap: 4 }}>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>词库与方案（只读）</Text>
+        <If when={props.dictionary !== null}>
+          <Text style={secondaryStyle}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
+          <Text style={secondaryStyle}>方案信息：{props.dictionary?.scheme ?? ""} ({props.dictionary?.schemeCode ?? 0})</Text>
+          <Text style={secondaryStyle}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
+          <Text style={secondaryStyle}>
+            语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}
+          </Text>
+        </If>
+        <If when={props.dictionary === null}>
+          <Text style={secondaryStyle}>词库信息不可用</Text>
+        </If>
+      </View>
+    );
+  }
+
+  function activePage() {
+    switch (category()) {
+      case "candidateWindow": return candidateWindowPage();
+      case "chineseInput": return chineseInputPage();
+      case "fuzzy": return fuzzyPage();
+      case "dictionary": return dictionaryPage();
+      case "general": return generalPage();
+    }
+  }
+
+  return (
+    <View style={{ flex: 1, flexDirection: "column", gap: 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <Text style={{ fontSize: 24, color: theme.candidateText }}>设置</Text>
+        <Button onPress={props.onReload}><Text style={textStyle}>重新读取配置</Text></Button>
+        <Button onPress={props.onClose}><Text style={textStyle}>返回工作台</Text></Button>
+      </View>
+      <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, minWidth: 180 }}>
+          <Each of={categories} key={(item) => item.id}>
+            {(item) => (
+              <Button
+                accessibilityLabel={`设置分类：${item().label}`}
+                selected={category() === item().id}
+                selectedStyle={{ backgroundColor: theme.selectionBackground }}
+                onPress={() => category.set(item().id)}
+              >
+                <Text style={textStyle}>{item().label}</Text>
+              </Button>
+            )}
+          </Each>
+        </View>
+        <Scroll style={{ flex: 1, minWidth: 320 }} contentStyle={{ flexDirection: "column", gap: 14, paddingBottom: 16 }}>
+          {activePage()}
+        </Scroll>
+      </View>
     </View>
   );
 }

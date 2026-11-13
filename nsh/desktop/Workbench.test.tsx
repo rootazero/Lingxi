@@ -17,7 +17,9 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
   expect(app.texts()).toContain("已提交：—");
 
   await app.press("设置");
+  await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：quanpin");
+  await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：8");
   await app.press("返回工作台");
   expect(app.texts()).toContain("编码：—");

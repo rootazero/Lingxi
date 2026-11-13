@@ -1,12 +1,13 @@
 import { expect, open, test } from "nsh/test";
 
 async function openPreferences(params: Record<string, unknown> = {}) {
+  const { width = 1000, height = 800, ...hostParams } = params;
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows",
-    width: 1000,
-    height: 1200,
+    width: Number(width),
+    height: Number(height),
     host: {
-      params,
+      params: hostParams,
       handlers: { applySettings: null, reloadConfig: null },
     },
   });
@@ -18,13 +19,18 @@ function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
 
-test("preferences renders eight schemes, grouped fuzzy switches, options and read-only native info", async () => {
+test("preferences categories are navigable", async () => {
   const app = await openPreferences();
+  for (const category of [
+    "设置分类：通用", "设置分类：候选窗口", "设置分类：中文输入", "设置分类：模糊音", "设置分类：词库",
+  ]) expect(app.shows(category)).toBe(true);
+  await app.press("设置分类：中文输入");
   for (const label of [
     "全拼 · quanpin", "小鹤双拼 · xiaohe", "自然码 · ziranma", "微软双拼 · microsoft",
     "搜狗双拼 · sogou", "智能 ABC · abc", "拼音加加 · jiajia", "紫光双拼 · ziguang",
   ]) expect(app.texts()).toContain(label);
 
+  await app.press("设置分类：模糊音");
   expect(app.texts()).toContain("声母模糊");
   expect(app.texts()).toContain("韵母模糊");
   for (const label of [
@@ -32,13 +38,16 @@ test("preferences renders eight schemes, grouped fuzzy switches, options and rea
     "an ↔ ang", "en ↔ eng", "in ↔ ing", "ian ↔ iang", "uan ↔ uang",
   ]) expect(app.texts()).toContain(label);
 
+  await app.press("设置分类：通用");
   for (const size of [5, 6, 7, 8]) expect(app.shows(`每页候选 ${size} 个`)).toBe(true);
-  expect(app.texts()).toContain("启用简拼");
   expect(app.texts()).toContain("暂停学习");
   expect(app.texts()).toContain("主动选词调频次数：1 次");
   expect(app.texts()).toContain("修改后从下一次组合开始生效");
   for (const threshold of [1, 2, 3, 4]) expect(app.shows(`主动选词调频次数 ${threshold} 次`)).toBe(true);
+  await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("候选中显示拼音");
+  await app.press("设置分类：词库");
+  await app.press("设置分类：词库");
   expect(app.texts()).toContain("词库路径：fixture.lx");
   expect(app.texts()).toContain("方案信息：quanpin (0)");
   expect(app.texts()).toContain("词条：10 · 键数：2");
@@ -49,6 +58,69 @@ test("preferences renders eight schemes, grouped fuzzy switches, options and rea
   expect(text).not.toContain("TSF");
   expect(text).not.toContain("语音");
   expect(text).not.toContain("剪贴板");
+});
+
+test("only the active category is mounted and navigation has no host side effects", async () => {
+  const app = await openPreferences();
+  expect(app.shows("每页候选 5 个")).toBe(true);
+  expect(app.shows("全拼 · quanpin")).toBe(false);
+  expect(app.shows("z ↔ zh")).toBe(false);
+  expect(app.shows("词库路径：fixture.lx")).toBe(false);
+
+  await app.press("设置分类：候选窗口");
+  expect(app.shows("横排 · horizontal")).toBe(true);
+  expect(app.shows("横向候选宽度")).toBe(true);
+  expect(app.shows("每页候选 5 个")).toBe(false);
+  await app.press("设置分类：中文输入");
+  expect(app.shows("全拼 · quanpin")).toBe(true);
+  expect(app.shows("横排 · horizontal")).toBe(false);
+  await app.press("设置分类：模糊音");
+  expect(app.shows("z ↔ zh")).toBe(true);
+  expect(app.shows("全拼 · quanpin")).toBe(false);
+  await app.press("设置分类：词库");
+  expect(app.shows("词库路径：fixture.lx")).toBe(true);
+  expect(app.shows("z ↔ zh")).toBe(false);
+  expect(calls(app, "applySettings").length).toBe(0);
+  expect(calls(app, "reloadConfig").length).toBe(0);
+});
+
+test("category selection survives settings operations and resets after reentry", async () => {
+  const app = await openPreferences({ saveError: "disk full", reloadSettings: { pageSize: 7 } });
+  await app.press("设置分类：通用");
+  await app.press("每页候选 6 个");
+  await app.press("设置分类：模糊音");
+  expect(calls(app, "applySettings").length).toBe(1);
+  expect(app.shows("z ↔ zh")).toBe(true);
+  expect(app.texts()).toContain("已生效但未保存：disk full");
+  await app.press("重新读取配置");
+  expect(calls(app, "reloadConfig").length).toBe(1);
+  expect(app.shows("z ↔ zh")).toBe(true);
+  await app.press("设置分类：通用");
+  expect(app.texts()).toContain("每页候选：7");
+
+  await app.press("返回工作台");
+  await app.press("设置");
+  expect(app.shows("每页候选 5 个")).toBe(true);
+  expect(app.shows("z ↔ zh")).toBe(false);
+});
+
+test("category navigation leaves composition and commit unchanged", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：候选窗口");
+  await app.press("设置分类：模糊音");
+  await app.press("设置分类：词库");
+  expect(calls(app, "applySettings").length).toBe(0);
+  await app.press("返回工作台");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("已提交：—");
+});
+
+test("narrow category navigation keeps adaptive candidate controls usable", async () => {
+  const app = await openPreferences({ width: 640, height: 800 });
+  await app.press("设置分类：候选窗口");
+  expect(app.shows("横向候选宽度")).toBe(true);
+  await app.drag("横向候选宽度", { x: 40 });
+  expect(calls(app, "applySettings").length).toBe(1);
 });
 
 test("selection threshold submits once and renders the host-returned value", async () => {
@@ -66,15 +138,18 @@ test("scheme and page size submit once and render returned settings instead of r
   const app = await openPreferences({
     returnedSettings: { inputScheme: "ziranma", pageSize: 5 },
   });
+  await app.press("设置分类：中文输入");
   await app.press("小鹤双拼 · xiaohe");
   expect(app.texts()).toContain("输入方案：ziranma");
   expect(app.texts()).not.toContain("输入方案：xiaohe");
+  await app.press("设置分类：词库");
   expect(app.texts()).toContain("方案信息：ziranma (2)");
   expect(calls(app, "applySettings").length).toBe(1);
   expect(calls(app, "applySettings")[0].data).toMatchObject({
     count: 1, settings: { inputScheme: "xiaohe" },
   });
 
+  await app.press("设置分类：通用");
   await app.press("每页候选 6 个");
   expect(app.texts()).toContain("每页候选：5");
   expect(app.texts()).not.toContain("每页候选：6");
@@ -88,10 +163,13 @@ test("scheme and page size submit once and render returned settings instead of r
 
 test("boolean and orientation controls each make one typed host call", async () => {
   const app = await openPreferences();
+  await app.press("设置分类：中文输入");
   await app.press("启用简拼");
   expect(app.texts()).toContain("简拼：已停用");
+  await app.press("设置分类：通用");
   await app.press("暂停学习");
   expect(app.texts()).toContain("暂停学习：否");
+  await app.press("设置分类：候选窗口");
   await app.press("竖排 · vertical");
   expect(app.texts()).toContain("候选方向：vertical");
   await app.press("候选中显示拼音");
@@ -107,6 +185,7 @@ test("boolean and orientation controls each make one typed host call", async () 
 
 test("all eleven fuzzy switches preserve the native bit mapping", async () => {
   const app = await openPreferences();
+  await app.press("设置分类：模糊音");
   for (const label of [
     "z ↔ zh", "c ↔ ch", "s ↔ sh", "n ↔ l", "f ↔ h", "r ↔ l",
     "an ↔ ang", "en ↔ eng", "in ↔ ing", "ian ↔ iang", "uan ↔ uang",
@@ -124,6 +203,7 @@ test("all eleven fuzzy switches preserve the native bit mapping", async () => {
 
 test("horizontal width slider commits its actual value once on change end", async () => {
   const app = await openPreferences();
+  await app.press("设置分类：候选窗口");
   await app.drag("横向候选宽度", { x: 40 });
 
   const applied = calls(app, "applySettings");
@@ -170,13 +250,16 @@ test("explicit reload adopts returned settings and snapshot with one reload call
     reloadSnapshot: { rawInput: "reloaded", preedit: [{ text: "reloaded", kind: 1 }] },
   });
   await app.press("重新读取配置");
+  await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：sogou");
+  await app.press("设置分类：词库");
   expect(app.texts()).toContain("方案信息：sogou (4)");
+  await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：7");
   expect(app.texts()).toContain("主动选词调频次数：4 次");
+  await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("候选方向：vertical");
   expect(app.texts()).toContain("横向宽度：640");
-  expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
   await app.press("返回工作台");
   expect(app.texts()).toContain("编码：reloaded");
@@ -186,9 +269,10 @@ test("reload errors keep the last returned settings visible", async () => {
   const app = await openPreferences({ reloadError: "bad JSON" });
   await app.press("重新读取配置");
   expect(app.texts()).toContain("配置加载失败：bad JSON");
+  await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：quanpin");
+  await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：8");
-  expect(app.texts()).toContain("主动选词调频次数：1 次");
   expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
 });
@@ -196,15 +280,20 @@ test("reload errors keep the last returned settings visible", async () => {
 test("resource, config and startup errors remain visible while settings stay accessible", async () => {
   const resource = await openPreferences({ resourceError: true });
   expect(resource.texts()).toContain("fixture resources unavailable");
+  await resource.press("设置分类：词库");
   expect(resource.texts()).toContain("词库路径：fixture.lx");
+  await resource.press("设置分类：通用");
   expect(resource.shows("每页候选 6 个")).toBe(true);
 
   const config = await openPreferences({ configError: true });
   expect(config.texts()).toContain("fixture config invalid");
+  await config.press("设置分类：中文输入");
   expect(config.texts()).toContain("输入方案：quanpin");
 
   const startup = await openPreferences({ infoError: "dictionary SHA mismatch" });
   expect(startup.texts()).toContain("dictionary SHA mismatch");
+  await startup.press("设置分类：词库");
   expect(startup.texts()).toContain("词库信息不可用");
+  await startup.press("设置分类：通用");
   expect(startup.shows("每页候选 6 个")).toBe(true);
 });

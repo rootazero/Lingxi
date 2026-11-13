@@ -366,27 +366,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private var dictionarySeedURL: URL? {
-        HostConfig.defaultBase()
+        HostConfig.defaultBase(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private var dictionaryDomainURL: URL? {
-        HostConfig.defaultDomain()
+        HostConfig.defaultDomain(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private var auxiliaryTableLibrary: AuxiliaryTableLibrary {
-        let bundle = Bundle.main
-        return AuxiliaryTableLibrary(
-            root: configStore.configurationDirectoryURL.appendingPathComponent("auxiliary-tables", isDirectory: true),
-            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
-                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
-            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
-                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries")
-        )
+        AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private var bundledAuxiliaryPath: String? {
-        Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
-            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
+        (try? auxiliaryTableLibrary.snapshot())?.items.first(where: { $0.id == "builtin-strokes" })?.tableURL.path
+    }
+
+    @objc private func dictionaryResourcesActivated() {
+        refreshDictionaryControls()
     }
 
     private func refreshDictionaryControls() {
@@ -414,7 +410,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         extensionDictionaryTable.reloadData()
         dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
-        dictionaryManagementStatusLabel.stringValue = "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
+        dictionaryManagementStatusLabel.stringValue = snapshot.base.isEmpty
+            ? "尚未初始化基础词库；请下载官方词库或导入本地词库。"
+            : "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
         refreshAuxiliaryDictionaryControls()
     }
 
@@ -761,6 +759,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window?.title = "灵犀偏好设置"
         window?.isReleasedWhenClosed = false
         super.init(window: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(dictionaryResourcesActivated),
+            name: DictionaryUpdateCoordinator.activated, object: nil)
         window?.delegate = self
         window?.contentView = content
 
@@ -1173,6 +1173,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             NSStackView(views: [importAuxiliaryDictionaryButton, removeAuxiliaryDictionaryButton]),
             auxiliaryDictionaryStatusLabel,
             PreferencesRowFactory.hint("辅助词库只允许一个生效；Natural/Xiaohe 等无明确再分发授权的数据只能由用户自行导入。"),
+            DictionaryUpdatePreferencesView(),
             dictionaryManagementStatusLabel,
             Self.formRow(label: "当前基础路径", field: dictionaryPathLabel),
             Self.formRow(label: "来源", field: dictionarySourceLabel),
@@ -1840,10 +1841,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let snapshot = auxiliaryDictionarySnapshot,
               let selectedID = auxiliaryDictionaryPopup.selectedItem?.representedObject as? String,
               let selected = snapshot.items.first(where: { $0.id == selectedID }),
-              !selected.isBundled else { return }
+              !selected.isOfficial else { return }
         do {
             let library = auxiliaryTableLibrary
-            let fallbackID = snapshot.items.first(where: { $0.isBundled })?.id
+            let fallbackID = snapshot.items.first(where: { $0.isOfficial })?.id
             try library.remove(selectedID)
             if let fallbackID {
                 try library.select(fallbackID)

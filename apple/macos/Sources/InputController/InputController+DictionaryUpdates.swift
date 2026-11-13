@@ -1,0 +1,25 @@
+import Foundation
+import HostSupport
+import RustHostBridge
+import RustHostBridgeFFI
+
+extension InputController {
+    @MainActor
+    public static func startDictionaryUpdates() {
+        let updater = DictionaryUpdateCoordinator.shared
+        updater.canActivate = { InputController.active?.dictionaryCompositionIsIdle ?? true }
+        updater.didActivate = {
+            try InputController.active?.reloadDictionaries()
+            Task.detached {
+                EnglishLexiconProvider.shared.replace(url: EnglishLexiconProvider.defaultURL())
+            }
+        }
+        updater.start(
+            configurationDirectory: LingxiConfigurationStore.shared.directoryURL,
+            channelURL: (Bundle.main.object(forInfoDictionaryKey: "LingxiDictionaryChannelURL") as? String).flatMap(URL.init(string:)),
+            validate: RustFFIBackend.validateDictionaryRelease)
+        if HostConfig.defaultBase() == nil {
+            PreferencesWindowController.shared.show(category: .dictionary)
+        }
+    }
+}

@@ -87,10 +87,10 @@ public final class DictionaryLibrary: @unchecked Sendable {
     ) {
         let support = root ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Lingxi", isDirectory: true)
-            .appendingPathComponent("dictionaries", isDirectory: true)
+            .appendingPathComponent("dict", isDirectory: true)
         self.root = support
-        self.baseRoot = support.appendingPathComponent("base", isDirectory: true)
-        self.extensionRoot = support.appendingPathComponent("extensions", isDirectory: true)
+        self.baseRoot = support.appendingPathComponent("base/imported", isDirectory: true)
+        self.extensionRoot = support.appendingPathComponent("extensions/imported", isDirectory: true)
         self.stateURL = support.appendingPathComponent("state.json", isDirectory: false)
         self.fileManager = fileManager
     }
@@ -119,10 +119,11 @@ public final class DictionaryLibrary: @unchecked Sendable {
     @discardableResult
     public func importBase(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
+            try migrateLegacy()
             try validate(source)
             try prepareDirectories()
             let destination = baseRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
-            try fileManager.copyItem(at: source, to: destination)
+            try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
             let state = try loadState()
             let activeBaseID = state.activeBaseID ?? (bundledSeed == nil ? destination.lastPathComponent : "bundled-seed")
             try saveState(State(
@@ -137,10 +138,11 @@ public final class DictionaryLibrary: @unchecked Sendable {
     @discardableResult
     public func importExtension(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
+            try migrateLegacy()
             try validate(source)
             try prepareDirectories()
             let destination = extensionRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
-            try fileManager.copyItem(at: source, to: destination)
+            try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
             return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
@@ -208,6 +210,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
     }
 
     private func snapshotUnlocked(bundledSeed: URL?, bundledDomain: URL?) throws -> DictionaryLibrarySnapshot {
+        try migrateLegacy()
         let state = try loadState()
         var base = try items(in: baseRoot, bundled: false)
         if let bundledSeed {
@@ -228,6 +231,31 @@ public final class DictionaryLibrary: @unchecked Sendable {
         let enabled = Set(state.enabledExtensionIDs.filter(availableIDs.contains))
             .union(extensions.filter { $0.isBundled && !disabledBundledIDs.contains($0.id) }.map(\.id))
         return DictionaryLibrarySnapshot(base: base, extensions: extensions, activeBaseID: activeID, enabledExtensionIDs: enabled)
+    }
+
+    private func migrateLegacy() throws {
+        let marker = root.appendingPathComponent("legacy-library-migrated")
+        guard !fileManager.fileExists(atPath: marker.path) else { return }
+        let legacy = root.deletingLastPathComponent().appendingPathComponent("dictionaries")
+        let sources = [(legacy.appendingPathComponent("base"), baseRoot),
+                       (legacy.appendingPathComponent("extensions"), extensionRoot),
+                       (root.appendingPathComponent("base"), baseRoot),
+                       (root.appendingPathComponent("extensions"), extensionRoot)]
+        try prepareDirectories()
+        for (source, destination) in sources where fileManager.fileExists(atPath: source.path) {
+            for item in try items(in: source, bundled: false) {
+                let target = destination.appendingPathComponent(item.id)
+                if !fileManager.fileExists(atPath: target.path) {
+                    try fileManager.copyItem(at: item.url.resolvingSymlinksInPath(), to: target)
+                }
+            }
+        }
+        let oldState = legacy.appendingPathComponent("state.json")
+        if !fileManager.fileExists(atPath: stateURL.path), fileManager.fileExists(atPath: oldState.path) {
+            try fileManager.copyItem(at: oldState, to: stateURL)
+        }
+        // Keep originals for rollback; subsequent removals must not resurrect migrated imports.
+        try Data().write(to: marker, options: .atomic)
     }
 
     private func items(in directory: URL, bundled: Bool) throws -> [DictionaryLibraryItem] {

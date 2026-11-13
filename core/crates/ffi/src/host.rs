@@ -250,6 +250,7 @@ pub(crate) struct LxHostInner {
 pub mod auxiliary;
 mod l2;
 mod local_context_score;
+pub mod resources;
 pub(crate) mod selection_intent;
 pub use selection_intent::{
     lx_host_process_with_selection_intent, lx_host_set_selection_threshold,

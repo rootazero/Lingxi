@@ -108,7 +108,7 @@ let package = Package(
 
         // 平台无关的宿主基础设施：专用串行执行上下文、语义事件值类型、安全输入策略。
         .target(name: "TranslationContracts"),
-        .target(name: "HostSupport", dependencies: ["TranslationContracts", .product(name: "LingxiAIShared", package: "shared")]),
+        .target(name: "HostSupport", dependencies: ["TranslationContracts", .product(name: "LingxiAIShared", package: "shared"), .product(name: "LingxiDictionaryDistribution", package: "shared")]),
 
         // 键盘事件归一化：纯值决策核心 + AppKit 适配（§6.1/§6.2）。
         .target(name: "KeyEventNormalizer", dependencies: ["HostSupport"]),
@@ -117,7 +117,7 @@ let package = Package(
         .target(name: "ClientSession"),
 
         // Rust 引擎门面与帧值类型（纯 Swift：协议 + 值解码契约，不含 C 符号）。
-        .target(name: "RustHostBridge", dependencies: ["TranslationContracts", "HostSupport", .product(name: "LingxiAIShared", package: "shared")]),
+        .target(name: "RustHostBridge", dependencies: ["TranslationContracts", "HostSupport", .product(name: "LingxiAIShared", package: "shared"), .product(name: "LingxiDictionaryDistribution", package: "shared")]),
 
         // Rust staticlib 的 C ABI 模块（`core/crates/ffi/include/lingxi_track_a.h`，只读公开头）。
         // 该目标仅提供 module map，不编译任何实现（头文件即 ABI 契约）。
@@ -139,7 +139,7 @@ let package = Package(
         // `../../core/target/release/libffi.a`，不走 dlsym / `-lffi`）。
         .target(
             name: "RustHostBridgeFFI",
-            dependencies: ["RustHostBridge", "CLingxiTrackA", "HostSupport"],
+            dependencies: ["RustHostBridge", "CLingxiTrackA", "HostSupport", .product(name: "LingxiDictionaryDistribution", package: "shared")],
             linkerSettings: [
                 .unsafeFlags(
                     ["-Xlinker", "-force_load", "-Xlinker", rustStaticLibrary]
@@ -284,7 +284,7 @@ let package = Package(
         .testTarget(name: "HostSupportTests", dependencies: ["HostSupport"]),
 
         // Task 4：桥接解码/深拷贝/错误/时序（注入 fake backend，不需要 C 符号）。
-        .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport"]),
+        .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport", .product(name: "LingxiDictionaryDistribution", package: "shared")]),
         .testTarget(name: "FFIBridgeTests", dependencies: ["LearningTestSupport", "RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport"]),
 
         // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。

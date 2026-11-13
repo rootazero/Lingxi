@@ -518,6 +518,12 @@
 
 #define LX_AUXILIARY_RULE_STROKE 2
 
+#define LX_RESOURCE_KIND_LX 1
+
+#define LX_RESOURCE_KIND_ENGLISH 2
+
+#define LX_RESOURCE_KIND_EMOJI 3
+
 #define LX_SELECTION_INTENT_PASSIVE 0
 
 #define LX_SELECTION_INTENT_EXPLICIT 1
@@ -1979,6 +1985,15 @@ LxStatus lx_host_auxiliary_slice(struct lx_host *host,
                                  uint32_t start,
                                  uint32_t count,
                                  struct LxAuxiliaryView *out_view);
+
+/**
+ * Validate a nonempty dictionary/sidecar using the production parser.
+ * This performs file I/O and must only run during installation or import.
+ *
+ * # Safety
+ * `path.ptr` points to `path.len` readable bytes for this call.
+ */
+LxStatus lx_resource_validate_file(uint32_t kind, struct LxBytes path);
 
 /**
  * Process a selection with action intent. Explicit is valid only for Select/Space.

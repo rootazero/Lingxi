@@ -58,10 +58,10 @@ public final class RustFFIBackend: HostBackend {
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
     public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil) throws {
-        let englishPath = englishPath ?? Bundle.main.url(
+        let englishPath = englishPath ?? config.englishPath ?? Bundle.main.url(
             forResource: Self.englishResourceName, withExtension: "tsv"
         )?.path
-        let emojiPath = emojiPath ?? Bundle.main.url(
+        let emojiPath = emojiPath ?? config.emojiPath ?? Bundle.main.url(
             forResource: Self.emojiResourceName, withExtension: "tsv"
         )?.path
         self.englishPath = englishPath
@@ -162,7 +162,7 @@ public final class RustFFIBackend: HostBackend {
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard handle != nil else { throw Self.destroyed() }
-        let replacement = try RustFFIBackend(config: config, englishPath: englishPath, emojiPath: emojiPath)
+        let replacement = try RustFFIBackend(config: config, englishPath: config.englishPath ?? englishPath, emojiPath: config.emojiPath ?? emojiPath)
         replacement.learningEnabled = learningEnabled
         let oldHandle = handle
         handle = replacement.handle
@@ -1149,6 +1149,9 @@ extension RustFFIBackend {
     }
 
     public func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        try Self.inspectAuxiliaryResource(path: path, rule: rule)
+    }
+    public static func inspectAuxiliaryResource(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
         let bytes = Array(path.utf8)
         return try bytes.withUnsafeBufferPointer { buffer in
             var stats = LxAuxiliaryImportStats(size: UInt32(MemoryLayout<LxAuxiliaryImportStats>.size),

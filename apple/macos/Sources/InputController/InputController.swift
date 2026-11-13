@@ -106,7 +106,8 @@ public final class InputController: IMKInputController {
 
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
-    let bridge: RustHostBridge?
+    var bridge: RustHostBridge?
+    @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
     var appliedUtilitySettings: (Bool, Bool)?
     @MainActor var utilityPanelController: UtilityPanelController?
@@ -121,7 +122,7 @@ public final class InputController: IMKInputController {
     @MainActor var translationProviderRevision: UInt64 = 0
     @MainActor var translationLastEffects: [TranslationEffect] = []
     @MainActor var translationNormalFrame: FrameSnapshot?
-    private let bridgeError: BridgeError?
+    private var bridgeError: BridgeError?
     internal var statisticsExposureTracker = StatisticsExposureTracker()
     internal var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
     internal var learningDayCache: (day: UInt32, nextRefresh: Date)?
@@ -320,6 +321,7 @@ public final class InputController: IMKInputController {
     static func initialHostConfig(store: LingxiConfigurationStore) -> HostConfig {
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
+            configurationDirectory: store.directoryURL,
             scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
             jianpinEnabled: stored.jianpinEnabled,
             // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
@@ -332,11 +334,31 @@ public final class InputController: IMKInputController {
         )
     }
 
-    /// 重新加载当前词库；只替换 Rust 句柄，不重启输入法进程。
+    @MainActor
+    var dictionaryCompositionIsIdle: Bool {
+        panel.currentFrame?.rawComposition.isEmpty != false
+            && shiftASCIIComposition == nil && mixedASCIIComposition == nil
+    }
+
+    /// Reload only at an idle boundary, including recovery from an initially missing dictionary.
     @MainActor
     public func reloadDictionaries() throws {
-        guard let bridge else { return }
-        _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+        guard dictionaryCompositionIsIdle else {
+            throw NSError(domain: "Lingxi.Dictionary", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "请完成当前输入，词库将在空闲时生效。"])
+        }
+        try bridge?.persist()
+        trackB?.deactivate()
+        if let bridge {
+            _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+        } else {
+            bridge = try RustHostBridge(config: Self.initialHostConfig(store: configStore))
+        }
+        bridgeError = nil
+        navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
+        if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
+        syncPersistedInputSettingsToBridge()
+        appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
     }
 
     /// 无活动控制器时的持久化入口（偏好窗口 inactive branch 专用）。
@@ -430,21 +452,14 @@ public final class InputController: IMKInputController {
     private var auxiliaryActive = false
 
     private func auxiliaryTableLibrary() -> AuxiliaryTableLibrary {
-        let bundle = Bundle.main
-        return AuxiliaryTableLibrary(
-            root: configStore.configurationDirectoryURL.appendingPathComponent("auxiliary-tables", isDirectory: true),
-            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
-                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
-            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
-                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries")
-        )
+        AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private func applyAuxiliarySettings(_ settings: AuxiliaryCodeSettings) {
         guard let bridge else { return }
-        let builtinPath = Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
-            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
         do {
+            let snapshot = try auxiliaryTableLibrary().snapshot()
+            let builtinPath = snapshot.items.first(where: { $0.id == "builtin-strokes" })?.tableURL.path
             if settings.activeTableID == nil, let legacyPath = settings.tablePath {
                 try bridge.applyAuxiliaryRuntime(
                     config: AuxiliaryConfig(settings: settings),
@@ -454,7 +469,6 @@ public final class InputController: IMKInputController {
                 )
                 return
             }
-            let snapshot = try auxiliaryTableLibrary().snapshot()
             let selectedTable = snapshot.items.first { $0.id == settings.activeTableID }
                 ?? snapshot.items.first { $0.id == snapshot.activeTableID }
             try bridge.applyAuxiliaryRuntime(
@@ -550,7 +564,7 @@ public final class InputController: IMKInputController {
     }
 
     /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
-    let navigation: CandidateNavigationCoordinator?
+    var navigation: CandidateNavigationCoordinator?
     /// Composition-local action fact; all access is serialized on hostContext.
     var selectionIntentTracker = SelectionIntentTracker()
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
@@ -1725,6 +1739,13 @@ public final class InputController: IMKInputController {
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
         Self.active = self
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            if controller.appliedDictionaryGeneration != DictionaryUpdateCoordinator.shared.generation {
+                do { try controller.reloadDictionaries() }
+                catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
+            }
+        }
         guard let client = sender as? any IMKTextInput else { return }
         dictionaryUnavailableNotified = false
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。

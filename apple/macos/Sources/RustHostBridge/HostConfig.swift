@@ -1,5 +1,6 @@
 import Foundation
 import HostSupport
+import LingxiDictionaryDistribution
 
 /// 宿主配置，镜像 `lx_host_config`（§14.1）。
 ///
@@ -20,6 +21,8 @@ public struct HostConfig: Equatable, Sendable {
         domainPath.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     }
 
+    public var englishPath: String?
+    public var emojiPath: String?
     public var learnDir: String
     /// 候选页大小。
     public var pageSize: UInt32
@@ -44,9 +47,13 @@ public struct HostConfig: Equatable, Sendable {
         domainPaths: [String]? = nil,
         englishCandidatesEnabled: Bool = true,
         emojiCandidatesEnabled: Bool = true,
-        selectionThreshold: UInt32 = UInt32(LingxiConfiguration.defaultSelectionThreshold)
+        selectionThreshold: UInt32 = UInt32(LingxiConfiguration.defaultSelectionThreshold),
+        englishPath: String? = nil,
+        emojiPath: String? = nil
     ) {
         self.dictPath = dictPath
+        self.englishPath = englishPath
+        self.emojiPath = emojiPath
         self.domainPath = (domainPaths ?? (domainPath.isEmpty ? [] : [domainPath])).joined(separator: "\n")
         self.learnDir = learnDir
         self.pageSize = pageSize
@@ -112,13 +119,17 @@ public struct HostConfig: Equatable, Sendable {
     public static func defaultBase(
         bundle: Bundle = .main,
         applicationSupportDirectory: URL? = nil,
+        configurationDirectory: URL? = nil,
         fileManager: FileManager = .default
     ) -> URL? {
-        let bundled = bundledBase(bundle: bundle, fileManager: fileManager)
-        if bundled?.lastPathComponent == "base.lx" { return bundled }
         let supportRoot = applicationSupportDirectory
             ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        let legacy = supportRoot?.appendingPathComponent("Lingxi/dict/base.lx", isDirectory: false)
+        let root = configurationDirectory ?? supportRoot?.appendingPathComponent("Lingxi")
+        if let root, let installed = try? DictionaryInstallation(root: root.appendingPathComponent("dict")).active(),
+           let base = installed.url(kind: "base"), isReadableRegularFile(atPath: base.path, fileManager: fileManager) { return base }
+        let bundled = bundledBase(bundle: bundle, fileManager: fileManager)
+        if bundled?.lastPathComponent == "base.lx" { return bundled }
+        let legacy = root?.appendingPathComponent("dict/base.lx", isDirectory: false)
         if let legacy, isReadableRegularFile(atPath: legacy.path, fileManager: fileManager) { return legacy }
         return bundled
     }
@@ -127,12 +138,17 @@ public struct HostConfig: Equatable, Sendable {
     public static func defaultDomain(
         bundle: Bundle = .main,
         applicationSupportDirectory: URL? = nil,
+        configurationDirectory: URL? = nil,
         fileManager: FileManager = .default
     ) -> URL? {
-        if let bundled = bundledDomain(bundle: bundle, fileManager: fileManager) { return bundled }
         let supportRoot = applicationSupportDirectory
             ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        let legacy = supportRoot?.appendingPathComponent("Lingxi/dict/domain.lx", isDirectory: false)
+        let root = configurationDirectory ?? supportRoot?.appendingPathComponent("Lingxi")
+        if let root, let installed = try? DictionaryInstallation(root: root.appendingPathComponent("dict")).active() {
+            return installed.url(kind: "extension")
+        }
+        if let bundled = bundledDomain(bundle: bundle, fileManager: fileManager) { return bundled }
+        let legacy = root?.appendingPathComponent("dict/domain.lx", isDirectory: false)
         return legacy.flatMap { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0 : nil }
     }
 
@@ -146,6 +162,7 @@ public struct HostConfig: Equatable, Sendable {
     public static func installedBundle(
         bundle: Bundle = .main,
         applicationSupportDirectory: URL? = nil,
+        configurationDirectory: URL? = nil,
         fileManager: FileManager = .default,
         scheme: UInt32 = HostConfig.schemeQuanpin,
         jianpinEnabled: Bool = true,
@@ -158,24 +175,27 @@ public struct HostConfig: Equatable, Sendable {
             ?? fileManager
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first
-        let base = supportRoot?.appendingPathComponent("Lingxi", isDirectory: true)
+        let base = configurationDirectory ?? supportRoot?.appendingPathComponent("Lingxi", isDirectory: true)
         let defaultBase = HostConfig.defaultBase(
             bundle: bundle,
             applicationSupportDirectory: supportRoot,
+            configurationDirectory: base,
             fileManager: fileManager
         )
         let defaultDomain = HostConfig.defaultDomain(
             bundle: bundle,
             applicationSupportDirectory: supportRoot,
+            configurationDirectory: base,
             fileManager: fileManager
         )
         let dictionaryLibrary = DictionaryLibrary(
-            root: base?.appendingPathComponent("dictionaries", isDirectory: true),
+            root: base?.appendingPathComponent("dict", isDirectory: true),
             fileManager: fileManager
         )
         let libraryPaths = try? dictionaryLibrary.paths(bundledSeed: defaultBase, bundledDomain: defaultDomain)
         let dictPath = libraryPaths?.base ?? defaultBase?.path ?? ""
         let domainPaths = libraryPaths?.extensions ?? defaultDomain.map { [$0.path] } ?? []
+        let installed = base.flatMap { try? DictionaryInstallation(root: $0.appendingPathComponent("dict")).active() }
         return HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
@@ -185,7 +205,9 @@ public struct HostConfig: Equatable, Sendable {
             domainPaths: domainPaths,
             englishCandidatesEnabled: englishCandidatesEnabled,
             emojiCandidatesEnabled: emojiCandidatesEnabled,
-            selectionThreshold: selectionThreshold
+            selectionThreshold: selectionThreshold,
+            englishPath: installed?.url(kind: "english")?.path,
+            emojiPath: installed?.url(kind: "emoji")?.path
         )
     }
 }

@@ -20,6 +20,10 @@ pub mod frame;
 pub mod host;
 pub mod slice;
 pub mod utilities_abi;
+pub use host::resources::{
+    LX_RESOURCE_KIND_EMOJI, LX_RESOURCE_KIND_ENGLISH, LX_RESOURCE_KIND_LX,
+    lx_resource_validate_file,
+};
 pub mod voice_abi;
 
 pub use abi::{

@@ -1,0 +1,102 @@
+import Foundation
+import HostSupport
+import LingxiDictionaryDistribution
+import RustHostBridge
+import XCTest
+
+final class DownloadedDictionaryTests: XCTestCase {
+    func testDownloadedResourcesResolveWithoutBundleAndPreserveSelections() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let dictionaries = root.appendingPathComponent("dict")
+        let stage = dictionaries.appendingPathComponent("staging/test")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture, to: stage)
+        let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: fixture.appendingPathComponent("manifest.json")))
+        let installation = DictionaryInstallation(root: dictionaries)
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
+        try installation.activate(installed)
+        let config = HostConfig.installedBundle(configurationDirectory: root)
+        XCTAssertEqual(config.dictPath, installed.url(kind: "base")?.path)
+        XCTAssertEqual(config.domainPaths, [try XCTUnwrap(installed.url(kind: "extension")).path])
+        let library = DictionaryLibrary(root: dictionaries)
+        _ = try library.setExtensionEnabled("bundled-domain", enabled: false, bundledSeed: installed.url(kind: "base"), bundledDomain: installed.url(kind: "extension"))
+        XCTAssertTrue(HostConfig.installedBundle(configurationDirectory: root).domainPaths.isEmpty)
+        let imported = try library.importBase(from: fixture.appendingPathComponent("base.lx"), bundledSeed: installed.url(kind: "base"))
+        let selected = try XCTUnwrap(imported.base.first(where: { !$0.isBundled }))
+        _ = try library.selectBase(selected.id, bundledSeed: installed.url(kind: "base"))
+        XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, selected.url.path)
+        XCTAssertTrue(selected.url.resolvingSymlinksInPath().path.hasPrefix(dictionaries.appendingPathComponent("base/imported").resolvingSymlinksInPath().path + "/"))
+    }
+
+    func testDownloadedAuxiliaryTableIsOfficialAndCannotBeDeletedAsAnImport() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let stage = root.appendingPathComponent("dict/staging/official")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture, to: stage)
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stage.appendingPathComponent("manifest.json"))) as? [String: Any])
+        var resources = try XCTUnwrap(document["resources"] as? [[String: Any]])
+        let auxiliaryIndex = try XCTUnwrap(resources.firstIndex(where: { $0["kind"] as? String == "auxiliary" }))
+        let id = try XCTUnwrap(resources[auxiliaryIndex]["id"] as? String)
+        let hash = try XCTUnwrap(resources[auxiliaryIndex]["sha256"] as? String)
+        let metadata = try JSONEncoder().encode(AuxiliaryTableManifest(id: id, displayName: "官方笔画", compatibility: .none,
+            wordRule: .firstLast, tableSHA256: hash, sourceKind: .bundled, sourceName: "Synthetic licensed test data",
+            redistribution: .bundledAudited, licenseEvidence: "Synthetic-Test-Only", recordCounts: .init(read: 1, usable: 1)))
+        try metadata.write(to: stage.appendingPathComponent("aux-metadata.json"))
+        var descriptor = resources[auxiliaryIndex]
+        descriptor["id"] = "aux-metadata"
+        descriptor["kind"] = "metadata"
+        descriptor["filename"] = "aux-metadata.json"
+        descriptor["url"] = "https://example.org/aux-metadata.json"
+        descriptor["byte_length"] = metadata.count
+        descriptor["sha256"] = dictionarySHA256(metadata)
+        resources[auxiliaryIndex]["dependencies"] = (resources[auxiliaryIndex]["dependencies"] as? [String] ?? []) + ["aux-metadata"]
+        resources.append(descriptor)
+        document["resources"] = resources
+        let release = try JSONDecoder().decode(DictionaryRelease.self, from: JSONSerialization.data(withJSONObject: document))
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1]))
+        let library = AuxiliaryTableLibrary.configured(configurationDirectory: root)
+        let item = try XCTUnwrap(library.snapshot().items.first(where: { $0.id == id }))
+        XCTAssertEqual(item.sourceKind, .officialDownload)
+        XCTAssertTrue(item.isOfficial)
+        XCTAssertThrowsError(try library.remove(id))
+    }
+
+    func testAuxiliaryImportsFollowConfigRootAndMigrateWithoutRemovingOriginal() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = AuxiliaryTableLibrary(root: root.appendingPathComponent("auxiliary-tables"))
+        let draft = try legacy.stageImport(data: Data("你\tn\n".utf8), sourceName: "personal.tsv", compatibility: .none, rule: .firstLast)
+        _ = try legacy.commitImport(draft, stats: .init(read: 1, usable: 1, skipped: 0))
+        _ = try legacy.select(draft.id)
+        let migrated = try AuxiliaryTableLibrary.configured(configurationDirectory: root).snapshot()
+        XCTAssertEqual(migrated.activeTableID, draft.id)
+        let item = try XCTUnwrap(migrated.items.first(where: { $0.id == draft.id }))
+        XCTAssertTrue(item.tableURL.resolvingSymlinksInPath().path.hasPrefix(root.appendingPathComponent("dict/auxiliary/imported").resolvingSymlinksInPath().path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("auxiliary-tables").path))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("auxiliary-tables"))
+        XCTAssertEqual(try AuxiliaryTableLibrary.configured(configurationDirectory: root).snapshot().activeTableID, draft.id)
+    }
+
+    func testLegacyLibraryMigratesIntoCategorizedConfigTree() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("dictionaries")
+        try FileManager.default.createDirectory(at: legacy.appendingPathComponent("base"), withIntermediateDirectories: true)
+        let file = legacy.appendingPathComponent("base/personal.lx")
+        try Data("legacy imported dictionary".utf8).write(to: file)
+        try Data("{\"activeBaseID\":\"personal.lx\",\"enabledExtensionIDs\":[],\"disabledBundledExtensionIDs\":[\"bundled-domain\"]}".utf8).write(to: legacy.appendingPathComponent("state.json"))
+        let library = DictionaryLibrary(root: root.appendingPathComponent("dict"))
+        let snapshot = try library.snapshot()
+        XCTAssertEqual(snapshot.activeBaseID, "personal.lx")
+        XCTAssertEqual(snapshot.base.first?.url.resolvingSymlinksInPath(), root.appendingPathComponent("dict/base/imported/personal.lx").resolvingSymlinksInPath())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, snapshot.base.first?.url.path)
+    }
+}

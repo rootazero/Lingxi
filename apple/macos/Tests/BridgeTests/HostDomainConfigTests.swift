@@ -42,7 +42,7 @@ final class HostDomainConfigTests: XCTestCase {
         var config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
         XCTAssertEqual(config.domainPath, domain.path)
 
-        let library = DictionaryLibrary(root: support.appendingPathComponent("Lingxi/dictionaries", isDirectory: true))
+        let library = DictionaryLibrary(root: support.appendingPathComponent("Lingxi/dict", isDirectory: true))
         _ = try library.setExtensionEnabled(
             "bundled-domain",
             enabled: false,
@@ -67,7 +67,7 @@ final class HostDomainConfigTests: XCTestCase {
         var config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
         XCTAssertEqual(config.domainPaths, [bundledDomain.path])
 
-        let library = DictionaryLibrary(root: support.appendingPathComponent("Lingxi/dictionaries", isDirectory: true))
+        let library = DictionaryLibrary(root: support.appendingPathComponent("Lingxi/dict", isDirectory: true))
         _ = try library.setExtensionEnabled(
             "bundled-domain",
             enabled: false,

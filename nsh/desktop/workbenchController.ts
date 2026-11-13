@@ -1,3 +1,5 @@
+import { decodeDictionaryUpdate } from "./dictionaryUpdates";
+import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 import type {
   DesktopInfo,
   DesktopKey,
@@ -15,6 +17,8 @@ export type WorkbenchHost = {
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
+  dictionaryUpdates?(): string;
+  dictionaryUpdateCommand?(action: string, checks: boolean, install: boolean): string;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
@@ -26,6 +30,7 @@ export class WorkbenchController {
     dictionary: DesktopInfo | null;
     startupError: string;
     persistenceError: string;
+    dictionaryUpdates: DictionaryUpdateState | null;
   };
   private committedGeneration = -1;
   private cancelPersist: (() => void) | null = null;
@@ -45,7 +50,32 @@ export class WorkbenchController {
       dictionary: info.error ? null : info.info,
       startupError: info.error,
       persistenceError: "",
+      dictionaryUpdates: null,
     };
+  }
+
+  pollDictionaryUpdates(): void {
+    if (this.disposed || !this.host.dictionaryUpdates) return;
+    this.readDictionaryUpdates(this.host.dictionaryUpdates());
+  }
+
+  dictionaryUpdate(action: DictionaryUpdateAction, checks?: boolean, install?: boolean): void {
+    if (this.disposed || !this.host.dictionaryUpdateCommand) return;
+    const policy = this.state.dictionaryUpdates?.policy;
+    this.readDictionaryUpdates(this.host.dictionaryUpdateCommand(action, checks ?? policy?.automaticChecks ?? true, install ?? policy?.automaticInstall ?? false));
+  }
+
+  private readDictionaryUpdates(text: string): void {
+    const previous = this.state.dictionaryUpdates?.activeReleaseId;
+    const update = decodeDictionaryUpdate(text);
+    this.state.dictionaryUpdates = update;
+    if (update.activeReleaseId && update.activeReleaseId !== previous) {
+      const info = this.host.info();
+      this.state.dictionary = info.error ? null : info.info;
+      this.state.startupError = info.error;
+      this.committedGeneration = -1;
+      this.apply(this.host.snapshot());
+    }
   }
 
   key(keystroke: string): boolean {

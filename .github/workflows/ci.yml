@@ -11,6 +11,22 @@ jobs:
       - name: Verify dictionary release contract
         working-directory: distribution
         run: python3 -m unittest -v
+  windows-dictionaries:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: platform-only/windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Install native Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+      - name: Verify Windows installation and HTTP contracts
+        run: cargo test --lib --test distribution --test distribution_http
+      - name: Check Windows desktop bindings
+        run: cargo check --manifest-path ../../nsh/desktop/Cargo.toml
   check:
     runs-on: macos-latest
     steps:

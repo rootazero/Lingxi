@@ -1,5 +1,7 @@
 pub mod config;
 pub mod desktop;
+pub mod dictionary_updates;
+pub mod distribution;
 mod ffi_host;
 pub mod host;
 pub mod resources;

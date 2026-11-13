@@ -229,3 +229,42 @@ test("paging punctuation is literal without candidates", () => {
   expect(mapKeystroke("minus", true)?.key).toBe("-");
   expect(mapKeystroke("plus", true)?.key).toBe("=");
 });
+
+test("dictionary polling recovers first initialization and keeps commits across generation resets", () => {
+  const host = new FakeHost();
+  host.frame.status = "resourceError"; host.frame.error = "missing dictionary";
+  let release: string | null = null;
+  const value = new WorkbenchController({
+    snapshot: () => host.snapshot(), processKey: (key) => host.processKey(key), select: (index) => host.select(index),
+    info: () => host.info(), persist: () => host.persist(), applySettings: (settings) => host.applySettings(settings), reloadConfig: () => host.reloadConfig(),
+    dictionaryUpdates: () => JSON.stringify({ phase: release ? "current" : "failed", activeReleaseId: release, policy: { automaticChecks: true, automaticInstall: false } }),
+  });
+  value.pollDictionaryUpdates();
+  expect(value.key("n")).toBe(false);
+  host.frame.status = "ready"; host.frame.error = ""; release = "2026.11.13.1";
+  value.pollDictionaryUpdates();
+  value.select(0);
+  expect(value.state.committedText).toBe("你好");
+  host.frame = snapshot({ candidates: [{ text: "新版", keySpan: 1, kind: 0, source: 0, flags: 0 }] });
+  release = "2026.11.13.2";
+  value.pollDictionaryUpdates();
+  value.select(0);
+  expect(value.state.committedText).toBe("你好新版");
+  expect(value.state.dictionaryUpdates?.activeReleaseId).toBe(release);
+  value.dispose();
+});
+
+test("dictionary commands preserve explicit policy and stop after disposal", () => {
+  const host = new FakeHost();
+  const commands: string[] = [];
+  const value = new WorkbenchController({
+    snapshot: () => host.snapshot(), processKey: (key) => host.processKey(key), select: (index) => host.select(index),
+    info: () => host.info(), persist: () => host.persist(), applySettings: (settings) => host.applySettings(settings), reloadConfig: () => host.reloadConfig(),
+    dictionaryUpdateCommand: (action, checks, install) => { commands.push(`${action}:${checks}:${install}`); return JSON.stringify({ phase: "available", policy: { automaticChecks: checks, automaticInstall: install } }); },
+  });
+  value.dictionaryUpdate("policy", false, true);
+  value.dictionaryUpdate("install");
+  expect(commands.join(",")).toBe("policy:false:true,install:false:true");
+  value.dispose(); value.dictionaryUpdate("check");
+  expect(commands.length).toBe(2);
+});

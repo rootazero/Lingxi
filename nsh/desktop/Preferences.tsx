@@ -1,6 +1,8 @@
 import { Scroll, Text, View } from "nsh";
 import { Button, Slider, Switch } from "nsh/base";
 import { activeTheme } from "./theme";
+import { DictionaryUpdatesView } from "./DictionaryUpdatesView";
+import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 import type { DesktopInfo, DesktopSettings } from "./native";
 
 const schemes = [
@@ -34,6 +36,8 @@ const finalFuzzy = [
 export function Preferences(props: {
   settings: DesktopSettings;
   dictionary: DesktopInfo | null;
+  dictionaryUpdates: DictionaryUpdateState | null;
+  onDictionaryCommand: (action: DictionaryUpdateAction, checks?: boolean, install?: boolean) => void;
   onApply: (settings: DesktopSettings) => void;
   onReload: () => void;
   onClose: () => void;
@@ -79,6 +83,7 @@ export function Preferences(props: {
         <Button onPress={props.onClose}><Text style={textStyle}>返回工作台</Text></Button>
       </View>
       <Scroll style={{ flex: 1 }} contentStyle={{ flexDirection: "column", gap: 14, paddingBottom: 16 }}>
+        <DictionaryUpdatesView state={props.dictionaryUpdates} onCommand={props.onDictionaryCommand} />
         <View style={{ flexDirection: "column", gap: 6 }}>
           <Text style={{ fontSize: 18, color: theme.candidateText }}>输入方案</Text>
           <Text style={secondaryStyle}>输入方案：{props.settings.inputScheme}</Text>

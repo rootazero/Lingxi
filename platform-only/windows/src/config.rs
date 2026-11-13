@@ -68,6 +68,13 @@ impl ConfigStore {
         ))
     }
 
+    pub fn directory(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    }
+
     pub fn learning_dir(&self) -> PathBuf {
         self.path.with_file_name("learning")
     }
@@ -153,7 +160,7 @@ fn create_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 #[cfg(windows)]
-fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
     use std::iter;
     use std::os::windows::ffi::OsStrExt;
 
@@ -190,6 +197,6 @@ fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(temp_path, destination)
 }

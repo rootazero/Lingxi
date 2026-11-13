@@ -46,6 +46,7 @@ impl Native {
     ) -> DesktopHost {
         DesktopHost {
             host: platform::create_user_host(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            updates: platform::DictionaryUpdateSession::start(),
         }
     }
 
@@ -156,6 +157,7 @@ pub struct InfoResultObject {
 #[class]
 pub struct DesktopHost {
     host: NativeHost,
+    updates: platform::DictionaryUpdateSession,
 }
 
 #[class]
@@ -176,7 +178,16 @@ impl DesktopHost {
                 learning_dir,
                 config_path,
             ),
+            updates: platform::DictionaryUpdateSession::inactive(),
         }
+    }
+
+    /// Polls the worker and adopts complete resources at an idle input boundary.
+    pub fn dictionary_updates(&mut self) -> String { self.updates.status(&mut self.host) }
+
+    /// Enqueues an action; network and validation stay on the platform worker.
+    pub fn dictionary_update_command(&mut self, action: String, checks: bool, install: bool) -> String {
+        self.updates.command(&mut self.host, &action, checks, install)
     }
 
     /// Processes one normalized desktop key.

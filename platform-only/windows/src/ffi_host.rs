@@ -1,3 +1,4 @@
+use crate::distribution::InstalledRelease;
 use crate::resources::ResourcePaths;
 use crate::types::{CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, PreeditItem};
 use ffi::abi::LX_CANDIDATE_ABI_VERSION;
@@ -18,6 +19,81 @@ use std::mem::size_of;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Instant;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuxiliaryManifest {
+    schema_version: u32,
+    id: String,
+    #[serde(rename = "tableSHA256")]
+    table_sha256: String,
+    source_kind: String,
+    redistribution: String,
+    license_evidence: String,
+    word_rule: u32,
+    format: String,
+}
+
+pub(crate) fn validate_dictionary_release(installed: &InstalledRelease) -> Result<(), String> {
+    for resource in &installed.manifest.resources {
+        let kind = match resource.kind.as_str() {
+            "base" | "extension" => Some(ffi::LX_RESOURCE_KIND_LX),
+            "english" => Some(ffi::LX_RESOURCE_KIND_ENGLISH),
+            "emoji" => Some(ffi::LX_RESOURCE_KIND_EMOJI),
+            _ => None,
+        };
+        let path = path_text(&installed.path(resource))?;
+        let bytes = borrowed_bytes(&path)?;
+        if let Some(kind) = kind {
+            // SAFETY: bytes borrows this UTF-8 path for the duration of the parser call.
+            if unsafe { ffi::lx_resource_validate_file(kind, bytes) } != LxStatus::Ok {
+                return Err(format!("Invalid native dictionary format: {}", resource.id));
+            }
+        }
+        if resource.kind != "auxiliary" {
+            continue;
+        }
+        let metadata = resource
+            .dependencies
+            .iter()
+            .filter_map(|id| {
+                installed
+                    .manifest
+                    .resources
+                    .iter()
+                    .find(|r| &r.id == id && r.kind == "metadata")
+            })
+            .filter_map(|r| std::fs::read(installed.path(r)).ok())
+            .filter_map(|bytes| serde_json::from_slice::<AuxiliaryManifest>(&bytes).ok())
+            .find(|m| m.id == resource.id)
+            .ok_or("Missing audited auxiliary metadata")?;
+        if metadata.schema_version != 1
+            || metadata.table_sha256 != resource.sha256
+            || metadata.source_kind != "bundled"
+            || metadata.redistribution != "bundled_audited"
+            || metadata.license_evidence.trim().is_empty()
+            || metadata.format != "lingxi-aux-tsv-v1"
+            || !matches!(metadata.word_rule, 1 | 2)
+        {
+            return Err("Invalid auxiliary redistribution or format metadata".into());
+        }
+        let mut stats = ffi::LxAuxiliaryImportStats {
+            size: size_of::<ffi::LxAuxiliaryImportStats>() as u32,
+            version: 1,
+            read: 0,
+            usable: 0,
+            skipped: 0,
+            reserved: 0,
+        };
+        // SAFETY: bytes remains live and stats is an initialized writable result.
+        let status =
+            unsafe { ffi::lx_auxiliary_inspect_table(bytes, metadata.word_rule, &mut stats) };
+        if status != LxStatus::Ok || stats.usable == 0 || stats.skipped != 0 {
+            return Err("Invalid auxiliary table content".into());
+        }
+    }
+    Ok(())
+}
 
 pub(crate) enum HostEvent {
     Char(u8),
@@ -75,6 +151,18 @@ impl FfiHost {
         };
         let base = resource_path(&resources.base)?;
         let domain = resource_path(&resources.domain)?;
+        let sidecar = |name: &str| -> Result<String, FfiHostError> {
+            resources
+                .base
+                .parent()
+                .map(|root| root.join(name))
+                .filter(|p| p.is_file())
+                .map(|p| resource_path(&p))
+                .transpose()
+                .map(|p| p.unwrap_or_default())
+        };
+        let english = sidecar("english-words.tsv")?;
+        let emoji = sidecar("emoji-annotations.tsv")?;
         let learning_enabled = !config.learning_paused;
         let learning =
             path_text(learning_dir).map_err(|message| FfiHostError::new("engineError", message))?;
@@ -92,10 +180,12 @@ impl FfiHost {
             fuzzy_mask: fuzzy_mask(config),
             reserved0: 0,
             reserved1: 0,
-            english_path: empty_bytes(),
-            emoji_path: empty_bytes(),
-            english_candidates_enabled: 0,
-            emoji_candidates_enabled: 0,
+            english_path: borrowed_bytes(&english)
+                .map_err(|message| FfiHostError::new("resourceError", message))?,
+            emoji_path: borrowed_bytes(&emoji)
+                .map_err(|message| FfiHostError::new("resourceError", message))?,
+            english_candidates_enabled: u32::from(!english.is_empty()),
+            emoji_candidates_enabled: u32::from(!emoji.is_empty()),
         };
         let domain_bytes = borrowed_bytes(&domain)
             .map_err(|message| FfiHostError::new("resourceError", message))?;
@@ -552,7 +642,6 @@ fn empty_bytes() -> LxBytes {
         _pad: 0,
     }
 }
-
 fn engine_error(message: String) -> FfiHostError {
     FfiHostError::new("engineError", message)
 }

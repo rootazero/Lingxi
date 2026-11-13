@@ -43,6 +43,47 @@ pub struct WindowsHost {
 }
 
 impl WindowsHost {
+    pub fn dictionary_is_idle(&self) -> bool {
+        self.frame.raw_input.is_empty() && self.pending_commit.is_empty()
+    }
+
+    pub fn replacement_for_dictionary(
+        &mut self,
+        release: &crate::distribution::InstalledRelease,
+    ) -> Result<Self, HostError> {
+        if !self.dictionary_is_idle() {
+            return Err(HostError {
+                message: "Dictionary activation waits for idle input".into(),
+            });
+        }
+        let store = self.config_store.clone().ok_or_else(|| HostError {
+            message: "Missing configuration store".into(),
+        })?;
+        self.persist()?;
+        let resources = ResourcePaths {
+            base: release.kind("base").ok_or_else(|| HostError {
+                message: "Missing base dictionary".into(),
+            })?,
+            domain: release.kind("extension").ok_or_else(|| HostError {
+                message: "Missing extension dictionary".into(),
+            })?,
+        };
+        let replacement = Self::create(
+            self.config.clone(),
+            HostPaths {
+                resources,
+                learning_dir: store.learning_dir(),
+                config: store,
+            },
+        );
+        if let Some(message) = replacement.error.as_ref() {
+            return Err(HostError {
+                message: message.clone(),
+            });
+        }
+        Ok(replacement)
+    }
+
     pub fn create(config: DesktopConfig, paths: HostPaths) -> Self {
         let learning_enabled = !config.learning_paused;
         match FfiHost::create(&config, &paths.resources, &paths.learning_dir) {

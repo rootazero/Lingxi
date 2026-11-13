@@ -103,6 +103,42 @@ fn learning_files(path: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn dictionary_replacement_waits_for_composition_and_commit_and_preserves_old_host_on_failure() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("dictionary-adoption");
+    let mut current = host(&dir, DesktopConfig::default());
+    let unavailable = lingxi_windows::distribution::InstalledRelease {
+        root: dir.0.join("missing-dictionary-release"),
+        manifest: serde_json::from_slice(
+            &fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../distribution/fixtures/synthetic-v1/release/manifest.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    };
+    assert!(current.dictionary_is_idle());
+    assert_eq!(type_text(&mut current, "nihao").raw_input, "nihao");
+    assert!(!current.dictionary_is_idle());
+    let failure = current
+        .replacement_for_dictionary(&unavailable)
+        .err()
+        .unwrap();
+    assert!(failure.message.contains("idle"));
+    assert_eq!(current.snapshot().raw_input, "nihao");
+    current.process_key(key("Escape", ""));
+    assert!(current.dictionary_is_idle());
+    assert!(current.replacement_for_dictionary(&unavailable).is_err());
+    assert_eq!(current.snapshot().status, "ready");
+    assert!(!type_text(&mut current, "nihao").candidates.is_empty());
+    assert!(!current.process_key(key(" ", " ")).commit.is_empty());
+    assert!(!current.dictionary_is_idle());
+    assert!(!current.consume_commit().is_empty());
+    assert!(current.dictionary_is_idle());
+}
+
+#[test]
 fn ready_real_candidates_and_number_space_commit_selected_text() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
     let dir = TestDir::new("ready-select");

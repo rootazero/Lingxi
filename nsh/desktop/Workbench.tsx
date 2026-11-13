@@ -8,6 +8,7 @@ import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import type { DesktopSettings, DesktopSnapshot } from "./native";
+import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -35,7 +36,7 @@ export function Workbench(props: {
   const committedText = signal("");
   const persistenceError = signal("");
   const settingsError = signal(props.initialPersistenceError ?? "");
-  const preferencesOpen = signal(false);
+  const preferencesOpen = signal(snapshot().status === "resourceError");
   const controller = new WorkbenchController(host, (callback, delayMs) => {
     const timer = setTimeout(() => {
       callback();
@@ -43,6 +44,8 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
+  const dictionary = signal(controller.state.dictionary);
+  const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
   const windowRef = currentWindow();
   let focusInput: (() => void) | null = null;
 
@@ -50,6 +53,20 @@ export function Workbench(props: {
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
+    dictionary.set(controller.state.dictionary);
+    dictionaryUpdates.set(controller.state.dictionaryUpdates);
+  }
+
+  function pollDictionaryUpdates() {
+    controller.pollDictionaryUpdates();
+    synchronize();
+    dictionaryTimer = setTimeout(pollDictionaryUpdates, 2000);
+  }
+  let dictionaryTimer = setTimeout(pollDictionaryUpdates, 0);
+
+  function dictionaryCommand(action: DictionaryUpdateAction, checks?: boolean, install?: boolean) {
+    controller.dictionaryUpdate(action, checks, install);
+    synchronize();
   }
 
   function applySettings(next: DesktopSettings) {
@@ -83,14 +100,16 @@ export function Workbench(props: {
     }
   });
   windowRef.on("close", () => {
+    clearTimeout(dictionaryTimer);
     controller.flushPersistence();
     controller.dispose();
   });
 
   function dictionaryInfo() {
-    if (!controller.state.dictionary) return null;
+    const info = dictionary();
+    if (!info) return null;
     return {
-      ...controller.state.dictionary,
+      ...info,
       scheme: settings().inputScheme,
       schemeCode: ["quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"].indexOf(settings().inputScheme),
     };
@@ -112,10 +131,18 @@ export function Workbench(props: {
           {[snapshot().error, controller.state.startupError, persistenceError(), settingsError()].filter((error) => error).join(" · ")}
         </Text>
       </If>
+      <If when={dictionaryUpdates()?.phase === "available" || dictionaryUpdates()?.activeWithdrawn}>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Text style={{ color: theme.candidateText }}>发现词库更新：{dictionaryUpdates()?.availableReleaseId ?? "当前版本已撤回"}</Text>
+          <Button onPress={() => preferencesOpen.set(true)}><Text>查看词库更新</Text></Button>
+        </View>
+      </If>
       <If when={preferencesOpen()}>
         <Preferences
           settings={settings()}
           dictionary={dictionaryInfo()}
+          dictionaryUpdates={dictionaryUpdates()}
+          onDictionaryCommand={dictionaryCommand}
           onApply={applySettings}
           onReload={reloadConfig}
           onClose={() => preferencesOpen.set(false)}

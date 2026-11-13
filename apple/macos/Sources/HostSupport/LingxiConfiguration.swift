@@ -143,6 +143,11 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var l3AutoConsent: L3AutoConsent?
     public var behaviorRevision: UInt64 = 0
 
+    // MARK: - 辅助码（auxiliary code）
+    //
+    // 缺字段（旧配置）= 关闭：整个 `auxiliary` 对象缺失时解码为默认设置（`enabled = false`）。
+    public var auxiliary: AuxiliaryCodeSettings = AuxiliaryCodeSettings()
+
     // MARK: - 隐私 / 按应用 gating（v2）
     // 全部默认关闭 / 空列表：旧配置升级后行为不变，不需要用户重新选择。
     /// 全局隐私模式：禁止任何云端 AI 与学习 / 历史落盘。
@@ -183,6 +188,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case ai_master_enabled, ai_response_speed, l2_enabled, provider
         case l2_replacement_slots
         case l3_auto_sentence_correction, l3_auto_consent, behavior_revision
+        case auxiliary
         case privacy_mode, learning_paused, ai_disabled_bundle_ids
         case learning_disabled_bundle_ids, history_disabled_bundle_ids
         case user_history_ttl_days, user_history_max_records, user_history_max_file_size_mb
@@ -281,6 +287,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         l3AutoSentenceCorrection = try c.decodeIfPresent(Bool.self, forKey: .l3_auto_sentence_correction) ?? false
         l3AutoConsent = try c.decodeIfPresent(L3AutoConsent.self, forKey: .l3_auto_consent)
         behaviorRevision = try c.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
+        // 辅助码：旧配置没有这个键 → 关闭（默认值），不得因缺键而启用。
+        auxiliary = (try c.decodeIfPresent(AuxiliaryCodeSettings.self, forKey: .auxiliary))
+            ?? AuxiliaryCodeSettings()
         // 旧配置缺这些键 → 全部保持关闭 / 空，行为与升级前一致。
         privacyMode = try c.decodeIfPresent(Bool.self, forKey: .privacy_mode) ?? false
         learningPaused = try c.decodeIfPresent(Bool.self, forKey: .learning_paused) ?? false
@@ -346,6 +355,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(l3AutoSentenceCorrection, forKey: .l3_auto_sentence_correction)
         try c.encodeIfPresent(l3AutoConsent, forKey: .l3_auto_consent)
         try c.encode(behaviorRevision, forKey: .behavior_revision)
+        try c.encode(auxiliary.normalized(), forKey: .auxiliary)
         try c.encode(privacyMode, forKey: .privacy_mode)
         try c.encode(learningPaused, forKey: .learning_paused)
         try c.encode(aiDisabledBundleIDs, forKey: .ai_disabled_bundle_ids)

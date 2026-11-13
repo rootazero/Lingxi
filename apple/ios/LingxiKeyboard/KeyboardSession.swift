@@ -40,7 +40,13 @@ final class KeyboardSession {
     private var needsPersist = false
     private var selectionNavigated = false
     private var inputPolicy = KeyboardLiteralPolicy()
-    var literalPolicy: KeyboardLiteralPolicySnapshot { inputPolicy.snapshot }
+    var literalPolicy: KeyboardLiteralPolicySnapshot {
+        let keys = Set([";", frame?.auxiliary.trigger ?? ";"]).filter { glyph in
+            guard let key = glyph.utf8.first else { return false }
+            return engine?.canAcceptInputKey(key) == true
+        }
+        return inputPolicy.snapshot.withEngineKeys(Set(keys))
+    }
     var hasPendingPersistence: Bool { needsPersist }
 
     var isActive: Bool { engine != nil }
@@ -111,6 +117,7 @@ final class KeyboardSession {
     }
 
     func receiveAIProjection(_ next: IOSFrame, restoringL1: Bool = false) {
+        guard frame?.auxiliary.active != true else { return }
         do { try receive(next, writesText: false, allowsSameGeneration: restoringL1) }
         catch { ai?.close() }
     }
@@ -158,11 +165,16 @@ final class KeyboardSession {
             default: break
             }
         }
+        let auxiliaryWasActive = frame?.auxiliary.active == true
         try process(event, engine: engine)
-        if case .char(let byte, _) = event, hasComposition { inputPolicy.record(String(UnicodeScalar(byte))) }
+        if case .char(let byte, _) = event, hasComposition,
+           !auxiliaryWasActive, frame?.auxiliary.active != true {
+            inputPolicy.record(String(UnicodeScalar(byte)))
+        }
     }
 
     private func prepareAcceptance() throws(KeyboardSessionError) {
+        guard frame?.auxiliary.active != true else { return }
         do { try ai?.prepareAcceptance() }
         catch { throw .engine(error) }
     }
@@ -213,6 +225,9 @@ final class KeyboardSession {
             try settle(.raw, engine: engine, nowMs: nowMs)
             inputPolicy.clear()
         case .literal(let text, let settlement):
+            if frame?.auxiliary.active == true {
+                try process(.escape(nowMs: nowMs), engine: engine)
+            }
             let confirmedCandidate = settlement == .candidate && hasComposition
             try settle(settlement, engine: engine, nowMs: nowMs)
             if confirmedCandidate { inputPolicy.clear() }

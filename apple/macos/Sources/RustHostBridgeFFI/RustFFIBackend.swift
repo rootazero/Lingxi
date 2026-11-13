@@ -389,12 +389,17 @@ public final class RustFFIBackend: HostBackend {
             throw Self.malformedABI()
         }
 
+        guard let auxiliary = try Self.auxiliaryView(handle: handle, generation: generation,
+                                                      start: actualStart, count: UInt32(items.count)),
+              auxiliary.windowStart == actualStart, auxiliary.rowCount == items.count else {
+            throw Self.malformedABI()
+        }
         return CandidateSliceSnapshot(
             generation: generation,
             sessionId: sessionId,
             total: total,
             actualStart: actualStart,
-            items: items,
+            items: zip(items, auxiliary.annotations).map { $0.withAuxiliaryCode($1.isEmpty ? nil : $1) },
             hasMore: hasMore != 0
         )
     }
@@ -1182,12 +1187,16 @@ extension RustFFIBackend {
     /// `staleResult` ⇒ `nil`（该 generation 已被取代，没有可用视图）；其余非 OK
     /// 状态或非法布局一律抛错，绝不把可疑字节当成注释展示。
     private static func auxiliaryView(
-        handle: OpaquePointer, generation: UInt64
+        handle: OpaquePointer, generation: UInt64, start: UInt32? = nil, count: UInt32 = 0
     ) throws -> AuxiliaryView? {
         var raw = LxAuxiliaryView(size: UInt32(MemoryLayout<LxAuxiliaryView>.size), version: 1,
                                   generation: 0, window_start: 0, row_count: 0, flags: 0,
                                   trigger: 0, code: LxBytes(ptr: nil, len: 0, _pad: 0), annotations: nil)
-        let status = UInt32(lx_host_auxiliary_view(handle, generation, &raw))
+        let status = if let start {
+            UInt32(lx_host_auxiliary_slice(handle, generation, start, count, &raw))
+        } else {
+            UInt32(lx_host_auxiliary_view(handle, generation, &raw))
+        }
         if status == LXStatusCode.staleResult { return nil }
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)

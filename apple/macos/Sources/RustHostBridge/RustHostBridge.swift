@@ -178,6 +178,32 @@ public protocol HostBackend: AnyObject {
     /// UI 文案必须写“清除学习统计与上下文，保留用户词条”，不得宣称已抹除全部文本。
     func clearLearningStatistics() throws -> FrameSnapshot
     func clearPersonalExpressions() throws -> FrameSnapshot
+
+    // MARK: - 辅助码（auxiliary code）
+
+    /// 应用辅助码运行时设置（`lx_host_set_auxiliary_config`）。
+    ///
+    /// 语义（冻结）：设置未变化时 Rust **不**发布新帧（返回 nil）；
+    /// 设置变化时 Rust 发布新帧（代数 +1）。Swift 侧只搬运配置，不解释语义。
+    func setAuxiliaryConfig(_ config: AuxiliaryConfig) throws -> FrameSnapshot?
+
+    /// 装载辅助码表（`lx_host_load_auxiliary_table`）。
+    ///
+    /// `path == nil` 或空串表示**卸载**当前表；解析失败时 Rust 保留旧表与旧帧，
+    /// Swift 必须把错误原样上抛，不得清空已有表。
+    func loadAuxiliaryTable(path: String?, rule: AuxiliaryRule) throws -> AuxiliaryImportStats
+
+    /// 预览辅助码表（`lx_auxiliary_inspect_table`）：**不改变任何宿主状态**。
+    func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats
+
+    /// 读取当前帧的辅助码侧视图（`lx_host_auxiliary_view`）。
+    ///
+    /// 必须带上期望代数；代数不符时 Rust 返回 `STALE_RESULT`，Swift 视为 nil。
+    /// 返回值里的借用字节必须已经深拷贝。
+    func auxiliaryView(expectedGeneration: UInt64) throws -> AuxiliaryView?
+
+    /// 后端是否导出辅助码 ABI（默认否，UI 据此禁用相关控件）。
+    var auxiliarySupported: Bool { get }
 }
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
@@ -573,6 +599,33 @@ public final class RustHostBridge {
     /// 清空个人表达与近期表达记忆；不删除旧词库或其它统计。
     public func clearPersonalExpressions() throws -> FrameSnapshot {
         try performOnQueue { try backend.clearPersonalExpressions() }
+    }
+
+    // MARK: - 辅助码
+
+    /// 应用辅助码设置；Rust 未发布新帧时返回 nil。
+    public func setAuxiliaryConfig(_ config: AuxiliaryConfig) throws -> FrameSnapshot? {
+        try performOnQueue { try backend.setAuxiliaryConfig(config) }
+    }
+
+    /// 装载 / 卸载辅助码表。
+    public func loadAuxiliaryTable(path: String?, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        try performOnQueue { try backend.loadAuxiliaryTable(path: path, rule: rule) }
+    }
+
+    /// 预览辅助码表（无副作用）。
+    public func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        try performOnQueue { try backend.inspectAuxiliaryTable(path: path, rule: rule) }
+    }
+
+    /// 读取辅助码侧视图；代数不符时返回 nil。
+    public func auxiliaryView(expectedGeneration: UInt64) throws -> AuxiliaryView? {
+        try performOnQueue { try backend.auxiliaryView(expectedGeneration: expectedGeneration) }
+    }
+
+    /// 后端是否导出辅助码 ABI。
+    public var auxiliarySupported: Bool {
+        performOnQueue { backend.auxiliarySupported }
     }
 
     /// 在宿主队列上同步执行；若已在队列上则直接执行（避免死锁）。

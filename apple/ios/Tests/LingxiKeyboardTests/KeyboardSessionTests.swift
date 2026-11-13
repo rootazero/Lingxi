@@ -1,4 +1,5 @@
 import Foundation
+import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
@@ -6,6 +7,24 @@ import UIKit
 
 @MainActor
 struct KeyboardSessionTests {
+    @Test(arguments: ["/", "@"]) func auxiliaryTriggersDoNotStartASCIIStructure(_ trigger: String) throws {
+        let host = UIKitProxyHost()
+        let engine = ScriptedEngine()
+        engine.frames = [
+            testFrame(1, pending: "nihao"),
+            testFrame(2, pending: "nihao").withAuxiliary(
+                .init(enabled: true, available: true, active: true, trigger: trigger), annotations: []),
+            testFrame(3, pending: "nihao").withAuxiliary(
+                .init(enabled: true, available: true, active: true, trigger: trigger, code: "h"), annotations: [])
+        ]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        try session.handle(.char(try #require(trigger.utf8.first), nowMs: 2))
+        #expect(KeyboardInputState().letterAction("h", policy: session.literalPolicy) == .input("h"))
+        try session.handle(.char(104, nowMs: 3))
+        #expect(session.frame?.auxiliary.code == "h")
+        #expect(host.textView.text == "nihao")
+    }
     @Test func commitReplacesOwnedMarkedTextExactlyOnceThenMarksOnlyRemainingPreedit() throws {
         let host = UIKitProxyHost()
         host.replaceDocument("前🙂后")

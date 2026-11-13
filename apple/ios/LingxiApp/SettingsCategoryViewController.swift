@@ -162,6 +162,9 @@ final class SettingsCategoryViewController: UIViewController {
         case "emojiCandidatesEnabled":
             return row(title: descriptor.title, detail: model.optionalCandidateResourceExplanation,
                        control: toggle(descriptor.id, model.configuration.emojiCandidatesEnabled))
+        case "auxiliarySettings":
+            return row(title: descriptor.title, detail: "显式辅助段、内置笔画与自定义码表。",
+                       control: actionButton("设置…", id: descriptor.id, action: #selector(openAuxiliarySettings)))
         case "inputSettingsApply":
             return row(title: descriptor.title, detail: "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。",
                        control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
@@ -407,6 +410,10 @@ final class SettingsCategoryViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in decide(false) })
         alert.addAction(UIAlertAction(title: "确认清除", style: .destructive) { _ in decide(true) })
         present(alert, animated: true)
+    }
+
+    @objc private func openAuxiliarySettings() {
+        navigationController?.pushViewController(AuxiliarySettingsViewController(model: model), animated: true)
     }
 
     @objc private func applyCurrentSettings() {

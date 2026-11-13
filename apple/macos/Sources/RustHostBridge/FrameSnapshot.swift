@@ -72,7 +72,7 @@ public struct CandidateItem: Equatable, Sendable {
     /// 只有面板渲染使用它；``text`` 保持为可提交的规范文本。
     public var displayText: String {
         guard let auxiliaryCode, !auxiliaryCode.isEmpty else { return text }
-        return "\(text) \(auxiliaryCode)"
+        return "\(text) [\(auxiliaryCode)]"
     }
 
     public init(
@@ -161,8 +161,8 @@ public struct FrameSnapshot: Equatable, Sendable {
     /// （`displayPinyin == nil`，旧后端）时回退到全部 `preedit` 段拼接，保持旧行为。
     public var panelEchoText: String {
         let committed = preedit.filter { $0.kind == .committed }.map(\.text).joined()
-        guard let displayPinyin else { return preedit.map(\.text).joined() }
-        return committed + displayPinyin
+        let base = displayPinyin.map { committed + $0 } ?? preedit.map(\.text).joined()
+        return base + (auxiliarySegment ?? "")
     }
 
     /// 高亮候选在 `candidates` 内的相对行号（§7.4 / §8）。
@@ -208,7 +208,7 @@ public struct FrameSnapshot: Equatable, Sendable {
     /// 面板专用的辅助段文本（引导符 + 当前码，例如 `;kf`）。
     ///
     /// 只在辅助态激活时非 nil；**只**用于候选面板的组合区回显，绝不进入
-    /// ``markedText``、``panelEchoText``、``commit`` 或候选 ``CandidateItem/text``。
+    /// 面板专用；绝不进入 ``markedText``、``commit`` 或候选 ``CandidateItem/text``。
     public let auxiliarySegment: String?
 
     public init(

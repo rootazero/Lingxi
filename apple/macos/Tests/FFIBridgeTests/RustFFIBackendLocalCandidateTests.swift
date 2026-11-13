@@ -100,6 +100,35 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         XCTAssertEqual(haha.candidates.first?.text, "哈哈")
     }
 
+    func testAuxiliarySidecarFiltersWithoutChangingCandidateOrCommitText() throws {
+        let table = url("auxiliary.tsv")
+        try "哈哈\tns\n哈\ths\n阿\tnz\n啊\tnh\n爬\thp\n".write(to: table, atomically: true, encoding: .utf8)
+        let backend = try makeBackend()
+        defer { backend.destroy() }
+        let counts = try backend.inspectAuxiliaryTable(path: table.path, rule: .none)
+        XCTAssertEqual(counts.usable, 5)
+        _ = try backend.loadAuxiliaryTable(path: table.path, rule: .none)
+        _ = try backend.setAuxiliaryConfig(AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true))
+        _ = try type("haha", into: backend)
+        XCTAssertTrue(try backend.canAcceptInputKey(59))
+        let filtered = try type(";n", into: backend)
+        let candidate = try XCTUnwrap(filtered.candidates.first)
+        XCTAssertEqual(candidate.text, "哈哈")
+        XCTAssertEqual(candidate.displayText, "哈哈 [ns]")
+        XCTAssertEqual(candidate.keySpan, 4)
+        XCTAssertEqual(filtered.auxiliarySegment, ";n")
+        XCTAssertFalse(filtered.markedText.contains(";"))
+        XCTAssertTrue(filtered.panelEchoText.hasSuffix(";n"))
+        let generation = filtered.generation
+        let slice = try backend.querySlice(expectedGeneration: generation, start: 0, limit: 32)
+        XCTAssertEqual(slice.items.first?.displayText, "哈哈 [ns]")
+        _ = try backend.setAuxiliaryConfig(AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true))
+        XCTAssertNotNil(try backend.auxiliaryView(expectedGeneration: generation))
+        let committed = try XCTUnwrap(backend.process(.space(nowMs: 2)))
+        XCTAssertEqual(committed.commit, "哈哈")
+        XCTAssertNil(try backend.auxiliaryView(expectedGeneration: generation))
+    }
+
     // MARK: - fixtures
 
     /// 宿主默认从 bundle 读取的本地候选资源名由 Rust 后端持有（打包脚本按同名注入）。

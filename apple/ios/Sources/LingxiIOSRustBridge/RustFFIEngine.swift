@@ -16,6 +16,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     private var statisticsDay: UInt32?
     public private(set) var learningAvailable: Bool
     public private(set) var learningDiagnostic: String?
+    public private(set) var auxiliaryDiagnostic: String?
 
     public init(configuration: IOSRustHostConfiguration,
                 statisticsDayProvider: (@MainActor () -> UInt32)? = nil) throws(IOSHostError) {
@@ -86,6 +87,8 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         do {
             try applyRuntimeConfiguration(effectiveConfiguration)
             try setStatisticsDay(statisticsDayProvider?() ?? effectiveConfiguration.statisticsDay)
+            do { try applyAuxiliaryConfiguration(effectiveConfiguration) }
+            catch { auxiliaryDiagnostic = "辅助码未载入：\(error.localizedDescription)" }
         } catch {
             lx_host_destroy(created)
             handle = nil
@@ -303,6 +306,44 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         learningLease = nil
     }
 
+    public func canAcceptInputKey(_ key: UInt8) -> Bool {
+        guard let handle else { return false }
+        var accepted: UInt8 = 0
+        return lx_host_can_accept_input_key(handle, key, &accepted) == Ok.rawValue && accepted != 0
+    }
+
+    public static func inspectAuxiliaryTable(path: String, rule: IOSAuxiliaryWordRule) throws(IOSHostError) -> IOSAuxiliaryImportCounts {
+        let path = Array(path.utf8)
+        var counts = LxAuxiliaryImportStats()
+        let status = path.withUnsafeBufferPointer { buffer in
+            lx_auxiliary_inspect_table(Self.bytes(buffer), rule.rawValue, &counts)
+        }
+        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))
+        return IOSAuxiliaryImportCounts(read: counts.read, usable: counts.usable, skipped: counts.skipped)
+    }
+
+    private func applyAuxiliaryConfiguration(_ configuration: IOSRustHostConfiguration) throws(IOSHostError) {
+        let settings = configuration.auxiliary
+        guard let trigger = settings.triggerByte else { throw .invalidConfiguration("invalid auxiliary trigger") }
+        let handle = try liveHandle()
+        var raw = LxAuxiliaryConfig()
+        raw.size = UInt32(MemoryLayout<LxAuxiliaryConfig>.size)
+        raw.version = UInt32(LX_AUXILIARY_VERSION)
+        raw.enabled = settings.enabled ? 1 : 0
+        raw.trigger = UInt32(trigger)
+        raw.show_annotations = settings.showAnnotations ? 1 : 0
+        raw.keep_empty = settings.keepEmpty ? 1 : 0
+        try FFIStatus.requireSuccess(lx_host_set_auxiliary_config(handle, &raw), stage: UInt32(LX_STAGE_CONFIG))
+        guard settings.enabled || settings.showAnnotations else { return }
+        guard let path = configuration.auxiliaryTablePath else { throw .invalidConfiguration("auxiliary table unavailable") }
+        let bytes = Array(path.utf8)
+        var counts = LxAuxiliaryImportStats()
+        let status = bytes.withUnsafeBufferPointer { buffer in
+            lx_host_load_auxiliary_table(handle, Self.bytes(buffer), settings.effectiveWordRule.rawValue, &counts)
+        }
+        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))
+    }
+
     private func applyRuntimeConfiguration(_ configuration: IOSRustHostConfiguration) throws(IOSHostError) {
         let handle = try liveHandle()
         try applyFrameSetting { lx_host_set_scheme(handle, configuration.scheme.rawValue) }
@@ -339,7 +380,22 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         let status = lx_host_display_pinyin(handle, copied.generation, &display)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_FRAME))
         let pinyin = try FrameDecoder.string(display)
-        return copied.withDisplayPinyin(pinyin)
+        return try Self.withAuxiliary(copied.withDisplayPinyin(pinyin), handle: handle)
+    }
+
+    private static func withAuxiliary(_ frame: IOSFrame, handle: OpaquePointer) throws(IOSHostError) -> IOSFrame {
+        var raw = LxAuxiliaryView()
+        try FFIStatus.requireSuccess(lx_host_auxiliary_view(handle, frame.generation, &raw), stage: UInt32(LX_STAGE_FRAME))
+        guard raw.size == MemoryLayout<LxAuxiliaryView>.size, raw.version == LX_AUXILIARY_VERSION,
+              raw.generation == frame.generation, raw.window_start == frame.windowStart,
+              raw.row_count == frame.candidates.count, raw.flags & ~UInt32(31) == 0,
+              raw.trigger < 128, let trigger = UnicodeScalar(raw.trigger) else { throw .invalidFrame("auxiliary view identity mismatch") }
+        guard raw.row_count == 0 || raw.annotations != nil else { throw .invalidFrame("null auxiliary annotations") }
+        let annotations = try UnsafeBufferPointer(start: raw.annotations, count: Int(raw.row_count))
+            .map { bytes throws(IOSHostError) in try FrameDecoder.string(bytes) }
+        let state = IOSAuxiliaryState(enabled: raw.flags & 1 != 0, available: raw.flags & 2 != 0,
+            active: raw.flags & 4 != 0, trigger: String(trigger), code: try FrameDecoder.string(raw.code))
+        return frame.withAuxiliary(state, annotations: annotations)
     }
 
     private static func bytes(_ buffer: UnsafeBufferPointer<UInt8>) -> LxBytes {

@@ -13,6 +13,8 @@ public protocol IOSRustEngine: AnyObject {
     func destroy()
     var learningAvailable: Bool { get }
     var learningDiagnostic: String? { get }
+    var auxiliaryDiagnostic: String? { get }
+    func canAcceptInputKey(_ key: UInt8) -> Bool
 }
 
 /// AI operations share the Track A handle; L1-only adapters need not implement them.
@@ -49,6 +51,8 @@ public protocol IOSRustStatisticsHost: AnyObject {
 public extension IOSRustEngine {
     var learningAvailable: Bool { true }
     var learningDiagnostic: String? { nil }
+    var auxiliaryDiagnostic: String? { nil }
+    func canAcceptInputKey(_ key: UInt8) -> Bool { false }
 
     func process(_ event: IOSInputEvent) throws(IOSHostError) -> IOSFrame {
         try process(event, selectionIntent: .passive)
@@ -79,6 +83,8 @@ public struct IOSRustHostConfiguration: Sendable {
     public let emojiPath: String?
     /// Calendar day is supplied by the Swift host; Rust never reads a clock.
     public let statisticsDay: UInt32
+    public let auxiliary: IOSAuxiliarySettings
+    public let auxiliaryTablePath: String?
 
     public init(
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
@@ -89,7 +95,8 @@ public struct IOSRustHostConfiguration: Sendable {
         chinesePunctuationMode: IOSPunctuationMode = .fullwidth,
         englishPunctuationMode: IOSPunctuationMode = .halfwidth,
         smartPunctuationEnabled: Bool = true, englishPath: String? = nil, emojiPath: String? = nil,
-        statisticsDay: UInt32 = IOSStatisticsDay.current()
+        statisticsDay: UInt32 = IOSStatisticsDay.current(),
+        auxiliary: IOSAuxiliarySettings = IOSAuxiliarySettings(), auxiliaryTablePath: String? = nil
     ) throws(IOSHostError) {
         guard Self.isAbsolutePath(dictionaryPath) else {
             throw .invalidConfiguration("absolute dictionary path required")
@@ -140,6 +147,8 @@ public struct IOSRustHostConfiguration: Sendable {
         self.englishPunctuationMode = englishPunctuationMode
         self.smartPunctuationEnabled = smartPunctuationEnabled
         self.statisticsDay = statisticsDay
+        self.auxiliary = auxiliary
+        self.auxiliaryTablePath = auxiliaryTablePath
     }
 
     func withoutLearningDirectory() -> Self {
@@ -165,6 +174,8 @@ public struct IOSRustHostConfiguration: Sendable {
         englishPath = source.englishPath
         emojiPath = source.emojiPath
         statisticsDay = source.statisticsDay
+        auxiliary = source.auxiliary
+        auxiliaryTablePath = source.auxiliaryTablePath
     }
 
     public init(
@@ -183,7 +194,11 @@ public struct IOSRustHostConfiguration: Sendable {
             chinesePunctuationMode: configuration.chinesePunctuationMode,
             englishPunctuationMode: configuration.englishPunctuationMode,
             smartPunctuationEnabled: configuration.smartPunctuationEnabled,
-            englishPath: englishPath, emojiPath: emojiPath, statisticsDay: statisticsDay)
+            englishPath: englishPath, emojiPath: emojiPath, statisticsDay: statisticsDay,
+            auxiliary: configuration.auxiliaryCode,
+            auxiliaryTablePath: configuration.auxiliaryCode.customFileName == nil
+                ? URL(fileURLWithPath: dictionaryPath).deletingLastPathComponent().appendingPathComponent("aux-strokes.tsv").path
+                : configuration.auxiliaryCode.tableURL(bundle: .main, sharedDirectory: AppGroupStore.sharedContainerURL())?.path)
     }
 
     public init(

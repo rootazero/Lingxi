@@ -79,6 +79,8 @@
 
 进入、追加、删除、退出/清除等实际辅助状态变化推进 Engine composition revision；经正常按键入口的变化沿用 Host 每次 handle 推进 frame generation 的规则，配置/表切换造成变化时 runtime setter 也推进 generation、清缓存并重新发布。二者不是同一个计数器；外部候选身份与注释只绑定 Host 的公开 frame generation。实际辅助状态变化重置分页与高亮并失效旧异步 token。纯导航不改变 Engine revision，沿用现有导航 generation 与投影重绑定规则；如果导航推进了 generation，旧注释查询即过期，当前帧重新发布同一冻结候选投影的窗口注释。
 
+进入辅助段时冻结当前拼音的不可变 L1 排序证据（整句、前缀池和装配证据），追加/删除码只复用该有界快照并筛选，不再次排序同一份拼音。个人表达候选及选择证据仍按当前 revision 重新生成，不能缓存 revision 绑定 token。退出、重置、方案/词库/码表/配置切换及重新构建 lattice 时丢弃快照；工具候选沿既有独立入口保持即时更新。该优化针对完整资源探针发现的重复排序成本，不扩大候选搜索预算。
+
 辅助态期间暂停 L2 新请求、隐藏/失效旧 AI 覆盖，不将引导符或码送入模型；退出后按现有条件重新请求，禁止旧回复复活。L3 的已上屏范围与权限不变。普通态的资源排序、AI 槽位和学习规则保持现有定义。
 
 ## 6. 码表与资源
@@ -102,7 +104,7 @@
 
 新增带 size/version 校验的辅助配置和辅助视图入口；不扩展既有固定布局结构，不用新的候选 kind 混入注释。沿用 `LX_SETTING_*` runtime setter/mask 机制，不为本功能把 `LxHostConfig` v5 升为 v6；候选 ABI/flags 不因纯侧置注释升级。辅助视图至少含：配置/资源可用状态、是否激活、引导符、当前码、当帧/当窗口候选逐项注释、绑定的 generation 和窗口起点。
 
-采用新增 size/version 结构的一次性窗口辅助视图查询：输入 expected frame generation，返回该已发布帧的窗口起点、逐行注释及状态。只从发布时一起冻结的注释快照读取，不为单行重新运行候选枚举，也不提供另一套按文本临时查询拼接的展示接口。generation 过期则明确失败，宿主重新取帧。沿用 borrowed 约束：Swift 先复制 frame，再调用一次辅助视图并立即复制；辅助视图内存至少有效至下一次宿主可变调用（handle/setter/reload/destroy），后续只读查询不改动其数据。注释与该窗口的已物化展示身份一一对应；窗口/导航改变时重新发布快照。具体字段名、内存连续布局由实施者决定并补齐布局/借用测试，不能改变此原子窗口与冻结时点。
+采用新增 size/version 结构的一次性窗口辅助视图查询：输入 expected frame generation，返回该已发布帧的窗口起点、逐行注释及状态。横向候选宿主通过同 generation 的 slice 查询读取任意有界窗口，注释源仍是发布时一次冻结的完整候选投影；slice 查询不能重新枚举引擎或改变已借用的缓冲区。只从发布时一起冻结的注释快照读取，不为单行重新运行候选枚举，也不提供另一套按文本临时查询拼接的展示接口。generation 过期则明确失败，宿主重新取帧。沿用 borrowed 约束：Swift 先复制 frame，再调用一次辅助视图并立即复制；辅助视图内存至少有效至下一次宿主可变调用（handle/setter/reload/destroy），后续只读查询不改动其数据。注释与该窗口的已物化展示身份一一对应；窗口/导航改变时重新发布快照。具体字段名、内存连续布局由实施者决定并补齐布局/借用测试，不能改变此原子窗口与冻结时点。
 
 已核验的实际平台缺口：macOS `apple/macos/Sources/InputController/InputController.swift:2233` 已查询核心是否接收 `;`，可以扩展该权威判定；iOS `apple/ios/Sources/LingxiIOSLayout/KeyboardInputState.swift:61` 将分号转为全角，`apple/ios/LingxiKeyboard/KeyboardSession.swift:204` 的 literal 路径会结束组合后直接插入，所以 iOS 必须在转换/提交之前增加核心接纳查询，不能只加一个设置项。普通候选身份在 iOS 为 `(sessionID, generation, absoluteIndex)`，并非所有行都有 stableID；注释应沿此现有身份绑定。
 
@@ -153,4 +155,4 @@ FFI 覆盖：旧结构尺寸/对齐不变、新入口 size/version/UTF-8/超限�
 - 平台独立扫描核对了 `core/crates/ffi/src/abi.rs`、`core/crates/ffi/src/host.rs`、`apple/macos/Sources/RustHostBridge/FrameSnapshot.swift`、`apple/ios/Sources/LingxiIOSRustBridge/FrameDecoder.swift` 与配置/键盘路径；未发现可直接启用的旧辅助码实现。
 - 使用各仓库已有 graphify 图导航，并核对当前源码；图的新鲜度不作为已证明事实。未重建图，新增图谱语义抽取调用为 0；子 agent 的实际 token/费用以 harness 统计为准。
 
-当前完成只读扫描、双线独立证据报告、方案选择、设计编写与独立 builder check。审阅提出的候选索引/种类、双层 revision、窗口注释借用、派生文本、笔顺优先级和接纳查询契约，已在 §4–§7 明确；这些属于本设计作出的工程选择，待用户一并审阅。未实现产品代码、未运行 Cargo/平台测试、未验证性能。笔画表上游下载与独立大陆序覆盖尚待实施阶段验收。
+设计于 2026-11-13 获用户确认，实现在隔离的 `aux-code` 集成分支执行，未修改 `main`。辅助段、稳定筛选、完整精确音节可达性证明、可原子安装的表、ABI 冻结窗口及 slice 元数据、macOS/iOS 桥接和偏好设置均已落地。内置表从官方资料独立生成 77,052 字，GF 规范 8,105 字全部覆盖，CNS 补充 68,947 字；GF/CNS 重叠 7,994 字中原始笔顺差异 4,103 字、最终码差异 2,644 字，逐字审计保存在资源清单。验证结果与未通过/未执行项另见同日辅助码验证报告；本段不把设计阶段的未实施状态当作当前状态。

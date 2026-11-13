@@ -39,7 +39,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
             ["inputScheme.quanpin", "inputScheme.xiaohe", "inputScheme.ziranma", "inputScheme.microsoft",
              "inputScheme.sogou", "inputScheme.abc", "inputScheme.jiajia", "inputScheme.ziguang",
              "inputModeSwitchKey", "chinesePunctuationMode", "englishPunctuationMode", "jianpinEnabled",
-             "smartPunctuationEnabled", "englishCandidatesEnabled", "emojiCandidatesEnabled",
+             "smartPunctuationEnabled", "englishCandidatesEnabled", "emojiCandidatesEnabled", "auxiliarySettings",
              "inputSettingsApply", "pageKeyMapping"]
         case .fuzzy:
             ["fuzzy.z_zh", "fuzzy.c_ch", "fuzzy.s_sh", "fuzzy.n_l", "fuzzy.f_h", "fuzzy.r_l",
@@ -127,6 +127,7 @@ enum SettingsItemDispositionRegistry {
         "smartPunctuationEnabled": runtime("IOSConfiguration.smartPunctuationEnabled / KeyboardInputState"),
         "englishCandidatesEnabled": runtime("RustFFIEngine optional resource gate"),
         "emojiCandidatesEnabled": runtime("RustFFIEngine optional resource gate"),
+        "auxiliarySettings": runtime("辅助码设置、码表预览与确认导入"),
         "inputSettingsApply": runtime("SettingsModel.reload / 只读 config.json"),
         "pageKeyMapping": equivalent("iOS 候选触控分页；macOS 物理全局映射不可移植"),
         "fuzzy.z_zh": runtime("IOSConfiguration.fuzzyMask / RustFFIEngine"),
@@ -201,7 +202,7 @@ enum SettingsItemDispositionRegistry {
             "chinesePunctuationMode": "中文标点", "englishPunctuationMode": "英文标点",
             "jianpinEnabled": "简拼", "smartPunctuationEnabled": "智能标点",
             "englishCandidatesEnabled": "英文候选", "emojiCandidatesEnabled": "Emoji 候选",
-            "inputSettingsApply": "重新读取设置", "pageKeyMapping": "候选翻页",
+            "auxiliarySettings": "辅助码", "inputSettingsApply": "重新读取设置", "pageKeyMapping": "候选翻页",
             "fuzzyRuntimeStatus": "模糊音应用状态", "aiEnabled": "AI 总开关",
             "cloudResponseSpeed": "云端响应速度", "l2Enabled": "L2 候选辅助",
             "correctionTailSlots": "候选替换槽位", "provider": "AI 提供方",

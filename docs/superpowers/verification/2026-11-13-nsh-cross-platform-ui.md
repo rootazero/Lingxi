@@ -25,12 +25,12 @@ The validation source was commit `697d8d87effc8fa21fd588bb0dcd6b6ff13f74e3`. The
 
 | Resource | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `core/data/out/base.lx` | 5,327,012 | `3173ba4357952efecde6449453df1988cf63fef47277905c821f1c8f5ed4eef` |
+| `core/data/out/base.lx` | 53,270,120 | `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` |
 | `core/data/out/domain.lx` | 38,329,568 | `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0` |
 
 The release output created by the build script was `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe`, 65,992,704 bytes, SHA-256 `b8a282519ddd8707c45eb4d7e10cd43c0d3305c2e60f96cbc91f0370a45019d8`. The generated ZIP was 75,018,417 bytes, SHA-256 `d31c88569861220bb6cc272bd0c7707e6d3aa58f2f2eaf3e38cc0c2746418b33`. The generated `.iss` description was 1,332 bytes, SHA-256 `2422e0b8b52e30f867de003b8fbcaa96f075f40b23dadabb07a82cfa275d6c93`.
 
-Generated dictionaries, `manifest.json`, the `.nsh` output directory, the ZIP, the `.iss` file, and other package artifacts remain ignored and are not committed.
+Generated dictionaries, `manifest.json`, the `.nsh` output directory, the ZIP, the `.iss` file, and other package artifacts remain ignored and are not committed. During parent acceptance, the listed executable, ZIP, `.iss`, five screenshots, and `direct-render-report.json` were rechecked at their recorded paths; file sizes and SHA-256 values matched this report. The staged manifest was also checked against the recorded `base.lx` and `domain.lx` identities.
 
 ## Toolchain and machine
 
@@ -70,9 +70,9 @@ The measurements retain the approved real-screen definition and are separate fro
 | Measurement | P50 | P95 | P99 | Max | Gate |
 | --- | ---: | ---: | ---: | ---: | --- |
 | Direct `WindowsHost::process_key` + owned snapshot | 1.4189 ms | 1.9224 ms | 2.1843 ms | 2.2880 ms | Local host timing only |
-| SendKeys `n` to first candidate highlight changing a real screen pixel | 31.5297 ms | 33.9529 ms | 62.6547 ms | 63.2300 ms | P95 target 20 ms: **not met** |
+| SendWait `n` to first candidate highlight changing a real screen pixel | 31.5297 ms | 33.9529 ms | 62.6547 ms | 63.2300 ms | P95 target 20 ms: **not met** |
 
-The real-screen probe uses 1x1 GDI polling, 201 samples after 20 warmups, and starts its stopwatch immediately after `SendKeys('n')` returns. It samples one fixed pixel inside the first candidate button and treats an RGB-distance change above 60 as visibility. This indirect display measurement does not claim coverage of other refresh rates, window positions, candidate layouts, or rendering paths.
+The real-screen probe uses 1x1 GDI polling, 201 samples after 20 warmups, and starts its stopwatch immediately before the synchronous `SendWait('n')` call, so the measured interval includes OS key injection through the first candidate pixel change. It samples one fixed pixel inside the first candidate button and treats an RGB-distance change above 60 as visibility. This indirect display measurement does not claim coverage of other refresh rates, window positions, candidate layouts, or rendering paths.
 
 Three additional 201-sample rounds after reverting the requestAnimationFrame experiment were:
 

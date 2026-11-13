@@ -4,11 +4,11 @@
 
 **Goal:** 在保留 Windows 首版行为和 Rust L1 语义的前提下，建立可验证的 Windows/Linux 桌面共享 UI 边界，并为 Android 输入法建立独立的移动宿主路线。
 
-**Architecture:** Windows 和 Linux 共享 `nsh/desktop` 的 TSX 工作台、候选布局、主题 token 与稳定的 `DesktopHost` contract；平台层分别实现窗口、配置、资源和宿主生命周期。Android 不直接复用桌面候选窗口，而是使用 `InputMethodService` 和移动键盘布局，复用 core/FFI 与明确的输入帧、候选身份、raw/display 和设置语义。
+**Architecture:** Windows 和 Linux 共享 `nsh/desktop` 的 TSX 工作台、候选布局、主题 token 与稳定的 `DesktopHost` contract；平台层分别实现窗口、配置、资源和宿主生命周期。Android 不直接复用桌面候选窗口，而是使用 Kotlin 原生 Android UI、`InputMethodService` 和移动键盘布局，复用 core/FFI 与明确的输入帧、候选身份、raw/display 和设置语义。
 
-**Tech Stack:** NSH 0.5.0、TypeScript/TSX、Rust 2024、现有 `core/crates/ffi` C ABI、Windows native host、Linux desktop host（目标平台能力须先实测）、Android Kotlin/`InputMethodService`/Android NDK（目标工具链须先实测）、现有 iOS SwiftPM value/bridge 经验。
+**Tech Stack:** NSH 0.5.0、TypeScript/TSX、Rust 2024、现有 `core/crates/ffi` C ABI、Windows native host、Linux desktop host（目标平台能力须先实测）、Kotlin 原生 Android UI/`InputMethodService`/Android NDK（目标工具链须先实测）、现有 iOS SwiftPM value/bridge 经验。
 
-**Spec:** `docs/superpowers/specs/2026-11-12-windows-nsh-foundation-design.md`；本计划补充该设计中“Linux 复用 desktop TSX、Android 使用移动布局”的后续边界。若 Task 1 发现目标平台能力或产品边界与该设计冲突，先新增/更新跨平台设计 spec，再继续实现。
+**Spec:** `docs/superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md`；该 spec 继承 `docs/superpowers/specs/2026-11-12-windows-nsh-foundation-design.md` 的 Windows L1 基线，并固定 Linux 共享 desktop TSX、Android 原生 IME UI 和平台能力闸门。
 
 ## Global Constraints
 
@@ -54,7 +54,7 @@
   git log -1 --oneline
   ```
 
-  Expected: `main`, clean worktree, HEAD includes `dedd0002`.
+  Expected: `main`, clean worktree, HEAD is or contains `67c21579` (`chore(windows): ignore generated platform-only lockfile`).
 
 - [ ] **Step 2: Verify NSH target capabilities**
 
@@ -66,7 +66,7 @@
 
 - [ ] **Step 4: Write the cross-platform design spec**
 
-  Document the default decision: Windows/Linux share desktop TSX; Android uses a separate mobile IME surface and shares only typed value contracts and Rust L1 semantics. Include the exact supported targets, rejected alternatives, directory map, contract ownership, validation gates, and the condition that a failed target probe stops implementation at the smallest useful boundary.
+  Document the default decision: Windows/Linux share desktop TSX; Android uses a separate native Kotlin IME surface and shares only typed value contracts and Rust L1 semantics. Include the exact supported targets, rejected alternatives, directory map, contract ownership, validation gates, and the condition that a failed target probe stops implementation at the smallest useful boundary.
 
 - [ ] **Step 5: Review the boundary before code**
 
@@ -209,12 +209,13 @@
 **Files:**
 - Create: `android/` Gradle project or the directory selected by Task 1’s design spec
 - Create: Android `InputMethodService` entry point and manifest metadata
+- Create: Kotlin native keyboard/candidate views and theme resources
 - Create: Rust C ABI/NDK bridge wrapper using the existing `core/crates/ffi` header
 - Create: typed Android frame, candidate identity, settings, and configuration value types
 - Test: JVM unit tests for frame decoding, raw/display separation, candidate identity, config paths, and lifecycle state
 
 **Interfaces:**
-- `LingxiInputMethodService` owns the Android session lifecycle and one Rust host instance per active editor session.
+- `LingxiInputMethodService` owns the Android session lifecycle and one Rust host instance per active editor session; its keyboard and candidate surface is implemented with Kotlin native Android views.
 - `AndroidInputConnectionAdapter` is the only type that calls `InputConnection`; it exposes typed operations for composing text, committed text, deletion, editor action, and input context.
 - `AndroidFrame` contains owned preedit segments, raw input, display pinyin, candidates with generation/session identity, highlight/window state, commit, and typed errors. It must not expose C pointers or desktop window concepts.
 - `AndroidCandidateToken` must reject stale session/generation/absolute-index selections before calling Rust.
@@ -252,7 +253,7 @@
 - Test: JVM, instrumented emulator, and physical-device acceptance artifacts
 
 **Interfaces:**
-- Mobile UI consumes only `AndroidFrame`, `AndroidCandidateToken`, typed settings, and service actions.
+- Mobile UI is implemented with Kotlin native Android views and consumes only `AndroidFrame`, `AndroidCandidateToken`, typed settings, and service actions.
 - Candidate layout adapts to available width/height and orientation; it does not reuse desktop horizontal width 280/800 as a fixed window contract.
 - The keyboard remains usable with no network, no cloud API key, and no optional AI resources.
 

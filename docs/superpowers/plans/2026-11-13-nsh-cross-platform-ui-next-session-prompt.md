@@ -9,10 +9,7 @@ git status --short --branch
 git log -1 --oneline
 ```
 
-预期：当前分支是 `main`，工作树干净，HEAD 至少包含：
-
-- `7b135056 docs(windows): record candidate latency findings`
-- `dedd0002 docs(windows): record native visual QA`
+预期：当前分支是 `main`，工作树干净，HEAD 为或包含当前起点 `67c21579`（`chore(windows): ignore generated platform-only lockfile`）。
 
 当前任务已经在 `main`，不要从旧的 `.worktrees/windows-nsh` 继续，也不需要再次 merge。不要创建新分支，除非执行计划中的隔离实验确实需要；若创建，必须从当前 `main` 创建。
 
@@ -41,7 +38,7 @@ git log -1 --oneline
 把目标拆成两个不同的 UI 产品面：
 
 1. Windows/Linux：复用同一套 `nsh/desktop` 桌面 TSX、候选布局、主题 token 和 `DesktopHost` native contract；平台层分别负责窗口、配置、资源和宿主生命周期。
-2. Android：使用 Android `InputMethodService` 的移动键盘 UI，复用 Rust core/FFI 和明确的输入帧/设置语义；不要把桌面候选窗口、桌面 resize 或 NSH workbench 直接塞进 Android IME。Android 是否能使用 NSH 组件必须先验证，不能假设桌面 NSH target 在 Android 可用。
+2. Android：使用 Kotlin 原生 Android UI（`InputMethodService` + 移动键盘布局），通过 typed frame/candidate/config contract 复用 core/FFI 语义；不依赖 NSH Android renderer。NSH Android target 只作为后续独立实验，不能代替真实 IME 验收。
 
 ## 硬约束
 

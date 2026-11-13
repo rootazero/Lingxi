@@ -174,7 +174,7 @@ fn english_evidence(
                     0.0,
                     0,
                 ),
-                StableEvidence::new(None, entry.key, generation),
+                StableEvidence::new(None, entry.display, generation),
             )
         })
         .collect()
@@ -226,7 +226,7 @@ fn prefix_english<'a>(english: Option<&'a EnglishIndex>, raw_keys: &[u8]) -> Vec
 
 fn english_candidate(entry: &EnglishEntry<'_>, key_len: usize) -> Candidate {
     Candidate {
-        text: TextRef::Owned(entry.key.to_owned()),
+        text: TextRef::Owned(entry.display.to_owned()),
         key_span: span(key_len),
         kind: CandidateKind::English,
     }
@@ -530,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_english_is_lowercase_exact_only_and_explicitly_scored() {
+    fn exact_english_uses_display_spelling_and_explicit_score() {
         let base = Base::from_dictionary(sample_dictionary());
         let scorer = Scorer::for_base(&base, &EngineConfig::default());
         let lexicon = scorer.lexicon();
@@ -543,7 +543,7 @@ mod tests {
         let app =
             assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"app", true, false);
         assert_eq!(app.len(), 1);
-        assert_eq!(app[0].text, TextRef::Owned("app".into()));
+        assert_eq!(app[0].text, TextRef::Owned("App".into()));
         assert_eq!(app[0].key_span, 3);
         for key in [b"intel".as_slice(), b"application".as_slice()] {
             let candidates =
@@ -556,8 +556,8 @@ mod tests {
             assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"ap", true, false);
         assert_eq!(prefix.len(), 2);
         assert_eq!(prefix[0].kind, CandidateKind::English);
-        assert_eq!(prefix[0].text, TextRef::Owned("app".into()));
-        assert_eq!(prefix[1].text, TextRef::Owned("application".into()));
+        assert_eq!(prefix[0].text, TextRef::Owned("App".into()));
+        assert_eq!(prefix[1].text, TextRef::Owned("Application".into()));
         assert!(
             assemble_with_resources(
                 &[],

@@ -1200,7 +1200,7 @@ mod tests {
         assert_eq!(entered.usage.as_ref().unwrap().usage.commits, 1);
     }
     #[test]
-    fn exact_english_candidates_use_lowercase_raw_keys_and_lead_without_exact_chinese() {
+    fn exact_english_candidates_use_resource_display_spelling_and_lead_without_exact_chinese() {
         for scheme in [
             InputScheme::QuanPin,
             InputScheme::by_name("xiaohe").unwrap(),
@@ -1229,7 +1229,7 @@ mod tests {
                 frame.candidates[index].key_span,
                 b"application".len() as u16
             );
-            assert_eq!(engine.resolve(&frame.candidates[index].text), "application");
+            assert_eq!(engine.resolve(&frame.candidates[index].text), "Application");
         }
     }
 

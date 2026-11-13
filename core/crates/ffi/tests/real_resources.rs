@@ -273,16 +273,17 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
             .filter(|candidate| candidate.2 & LX_CAND_FLAG_ENGLISH != 0)
             .map(|candidate| candidate.0.as_str())
             .collect();
-        assert_eq!(english, ["ok"], "{context}: {list:?}");
-        assert_third(&list, "ok", "👌", &context);
+        // The resource's canonical display spelling is `OK`; raw keys stay lowercase.
+        assert_eq!(english, ["OK"], "{context}: {list:?}");
+        assert_third(&list, "OK", "👌", &context);
         // Full pinyin has its usual Chinese candidates; xiaohe gets the approved
         // zero-Chinese double-pinyin fallback for this invalid pair.
         assert!(list.iter().any(is_chinese), "{context}: {list:?}");
         if scheme == "quanpin" {
             assert_english_block_precedes_chinese(&list, &context);
         }
-        let english_at = position(&list, "ok").unwrap_or_else(|| panic!("{context}: {list:?}"));
-        assert_eq!(host.select(english_at), "ok");
+        let english_at = position(&list, "OK").unwrap_or_else(|| panic!("{context}: {list:?}"));
+        assert_eq!(host.select(english_at), "OK");
         let host = Host::new(&res, code, true, true, None);
         let list = host.type_keys("ok");
         let emoji_at = position(&list, "👌").unwrap_or_else(|| panic!("{context}: {list:?}"));
@@ -426,7 +427,7 @@ fn learning_store_gains_no_english_or_emoji_words_or_ngrams() {
         let steps: [(&str, &str); 6] = [
             (&haha, "哈哈"),
             (&haha, "😄"),
-            ("ok", "ok"),
+            ("ok", "OK"),
             ("ok", "👌"),
             ("applicati", "application"),
             (&gaoxing, "高兴"),

@@ -1352,3 +1352,27 @@ private final class RecordingInsertionClient: NSObject, IMKTextInput {
     func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
     func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
 }
+
+
+extension PunctuationWidthTests {
+    func testConfiguredShiftedAuxiliaryTriggersUseActualProducedByteBeforePunctuation() {
+        for key in [UInt8(ascii: ":"), UInt8(ascii: "?")] {
+            let text = String(UnicodeScalar(key))
+            var queried: [UInt8] = []
+            XCTAssertEqual(InputController.acceptedAuxiliaryOrPinyinKey(characters: text, modifiers: [.shift],
+                configuredTrigger: key, accepts: { queried.append($0); return true }), key)
+            XCTAssertEqual(queried, [key])
+            XCTAssertNil(InputController.acceptedAuxiliaryOrPinyinKey(characters: text, modifiers: [.shift],
+                configuredTrigger: UInt8(ascii: ";"), accepts: { _ in XCTFail("unconfigured punctuation must not query"); return true }))
+            for modifier: NSEvent.ModifierFlags in [.command, .control, .option, .function] {
+                XCTAssertNil(InputController.acceptedAuxiliaryOrPinyinKey(characters: text,
+                    modifiers: [.shift, modifier], configuredTrigger: key, accepts: { _ in XCTFail("modifier must be handed back"); return true }))
+            }
+        }
+        // A legal double-pinyin semicolon reaches the core even when '/' is the auxiliary trigger.
+        XCTAssertEqual(InputController.acceptedAuxiliaryOrPinyinKey(characters: ";", modifiers: [],
+            configuredTrigger: UInt8(ascii: "/"), accepts: { $0 == 59 }), 59)
+        XCTAssertNil(InputController.acceptedAuxiliaryOrPinyinKey(characters: ";", modifiers: [],
+            configuredTrigger: UInt8(ascii: "/"), accepts: { _ in false }))
+    }
+}

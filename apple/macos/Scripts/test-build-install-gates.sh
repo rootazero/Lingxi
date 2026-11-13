@@ -69,23 +69,8 @@ class ReleaseGates(unittest.TestCase):
         (out / 'aux-strokes.tsv').write_bytes(table)
         (out / 'aux-strokes-manifest.json').write_text(json.dumps({
             'format': 1, 'word_rule': 'stroke', 'synthetic_fixture': True,
-            'source_urls': [
-                'https://data.gov.tw/dataset/5961',
-                'https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf',
-            ],
-            'cns_license': 'OFL-1.1', 'mainland_basis': 'GF0023-2020',
-            'sources': [
-                {'name': name, 'sha256': '0' * 64}
-                for name in ['CNS_strokes_sequence.txt', 'mainland.tsv', 'mainland-characters.txt']
-            ],
-            'gf_extraction': {
-                'standard': 'GF0023-2020',
-                'source_url': 'https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf',
-                'pdf_sha256': '0' * 64, 'records': 8105,
-                'method': 'synthetic fixture text-layer extraction',
-            },
             'table_sha256': hashlib.sha256(table).hexdigest(),
-            'characters': {char: 'GF0023-2020' for char in characters},
+            'characters': {char: 'synthetic-packaging-only' for char in characters},
             'regional_differences': {},
             'counts': {'coded': 8105, 'mainland': 8105, 'required_mainland': 8105,
                        'cns_supplement': 0, 'missing_mainland': 0, 'ambiguous_cns_omitted': 0,
@@ -93,10 +78,10 @@ class ReleaseGates(unittest.TestCase):
                        'regional_code_differences': 0},
         }))
         for name in ['NOTICE-auxiliary.txt', 'LICENSE-OFL-1.1.txt']:
-            shutil.copy2(SCRIPTS.parents[2] / 'core/assets/licenses/cns11643' / name, out / name)
+            (out / name).write_text('Original synthetic packaging fixture; not official stroke data.\n')
         auxiliary_tools = self.repo / 'core/tools/auxiliary'
         auxiliary_tools.mkdir(parents=True)
-        shutil.copy2(SCRIPTS.parents[2] / 'core/tools/auxiliary/verify_strokes.py', auxiliary_tools)
+        shutil.copy2(SCRIPTS.parent / 'Tests/Fixtures/verify-synthetic-auxiliary.py', auxiliary_tools / 'verify_strokes.py')
         levels = self.repo / 'core/data/levels'
         levels.mkdir(parents=True)
         (levels / 'levels-en.tsv').write_text('A1\tapple\nB2\tstatistics\n')

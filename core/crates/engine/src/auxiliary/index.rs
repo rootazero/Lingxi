@@ -149,13 +149,10 @@ fn parse_record(line: &str) -> Result<Option<(&str, &str)>, ()> {
         return Ok(None);
     };
     let code = code.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
     if text.chars().count() > AUX_TEXT_MAX_SCALARS || code.len() > AUX_CODE_MAX_LEN {
         return Err(());
     }
-    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+    if text.is_empty() || code.is_empty() || !code.bytes().all(|b| b.is_ascii_lowercase()) {
         return Ok(None);
     }
     Ok(Some((text, code)))

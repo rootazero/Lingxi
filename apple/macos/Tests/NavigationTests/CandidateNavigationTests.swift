@@ -12,8 +12,12 @@ private final class NavigationBackend: HostBackend {
     var generation: UInt64 = 1
     var trace: [String] = []
     let items: [CandidateItem]
-    init(count: Int = 100) {
-        items = (0..<count).map { CandidateItem(text: "候选\($0)", keySpan: $0 % 3 + 1, kind: .word, source: .owned) }
+    let annotated: Bool
+    let activeAuxiliary: Bool
+    init(count: Int = 100, annotated: Bool = false, activeAuxiliary: Bool = false) {
+        self.annotated = annotated
+        self.activeAuxiliary = activeAuxiliary
+        items = (0..<count).map { CandidateItem(text: "候选\($0)", keySpan: $0 % 3 + 1, kind: .word, source: .owned, auxiliaryCode: annotated ? "hs" : nil) }
     }
     func process(_ event: SemanticEvent) throws -> FrameSnapshot {
         trace.append("process")
@@ -34,9 +38,13 @@ private final class NavigationBackend: HostBackend {
     }
     func frame(start: UInt32, highlight: UInt32) -> FrameSnapshot {
         let end = min(items.count, Int(start) + 45)
-        return FrameSnapshot(generation: generation, sessionId: 0, preedit: [], candidates: Array(items[Int(start)..<end]),
+        let result = FrameSnapshot(generation: generation, sessionId: 0, preedit: [], candidates: Array(items[Int(start)..<end]),
                              windowStart: start, highlight: highlight,
                              commit: nil, hasMore: end < items.count, truncated: false, persistHint: 0, error: nil)
+        guard annotated else { return result }
+        return result.withAuxiliaryView(AuxiliaryView(generation: generation, windowStart: start,
+            rowCount: UInt32(result.candidates.count), flags: activeAuxiliary ? [.enabled, .available, .active] : [.available, .annotations],
+            trigger: 59, code: "", annotations: result.candidates.map { $0.auxiliaryCode ?? "" }))
     }
     func persist() throws { trace.append("persist") }
     func maintain(nowMs: UInt64) throws -> FrameSnapshot { trace.append("maintain"); return frame(start: 0, highlight: 0) }
@@ -45,8 +53,8 @@ private final class NavigationBackend: HostBackend {
 }
 
 final class CandidateNavigationTests: XCTestCase {
-    private func fixture(count: Int = 100) throws -> (NavigationBackend, CandidateNavigationCoordinator) {
-        let backend = NavigationBackend(count: count)
+    private func fixture(count: Int = 100, annotated: Bool = false, activeAuxiliary: Bool = false) throws -> (NavigationBackend, CandidateNavigationCoordinator) {
+        let backend = NavigationBackend(count: count, annotated: annotated, activeAuxiliary: activeAuxiliary)
         let bridge = RustHostBridge(config: HostConfig(dictPath: "/tmp/dict", learnDir: "", pageSize: 45, scheme: HostConfig.schemeQuanpin),
                                     queue: DispatchQueue(label: "test.navigation"), backend: backend)
         let coordinator = CandidateNavigationCoordinator(bridge: bridge)
@@ -62,6 +70,30 @@ final class CandidateNavigationTests: XCTestCase {
     }
     private let measure: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
         CandidateLayoutItem(absoluteIndex: index, text: item.text, width: index == 4 ? 150 : 28, keySpan: item.keySpan)
+    }
+
+    func testAnnotatedHorizontalReconcileAndNavigationKeepCanonicalCandidateIdentity() throws {
+        for active in [false, true] {
+            let (backend, coordinator) = try fixture(annotated: true, activeAuxiliary: active)
+            let displayMeasure: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+                CandidateLayoutItem(absoluteIndex: index, text: item.displayText, width: 28, keySpan: item.keySpan)
+            }
+            let initial = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator, indices: []), expanded: false, measure: displayMeasure))
+            XCTAssertEqual(initial.viewport.items.map(\.text), ["候选0 [hs]", "候选1 [hs]", "候选2 [hs]"])
+            XCTAssertEqual(initial.frame.candidates[0].text, "候选0")
+            XCTAssertEqual(initial.frame.candidates[0].keySpan, 1)
+            XCTAssertEqual(initial.frame.auxiliaryView?.isActive, active)
+            XCTAssertEqual(initial.frame.auxiliarySegment, active ? ";" : nil)
+            XCTAssertEqual(initial.frame.markedText, "")
+            let next = try XCTUnwrap(coordinator.navigate(delta: 1,
+                snapshot: snapshot(coordinator, generation: initial.frame.generation, highlight: initial.frame.highlight, indices: initial.viewport.items.map(\.absoluteIndex)), expanded: false, measure: displayMeasure))
+            XCTAssertEqual(next.viewport.start, 3)
+            XCTAssertEqual(next.viewport.items.first?.text, "候选3 [hs]")
+            XCTAssertEqual(next.viewport.items.first?.absoluteIndex, 3)
+            XCTAssertEqual(next.viewport.items.first?.keySpan, backend.items[3].keySpan)
+            XCTAssertEqual(next.frame.candidates.first?.text, "候选3")
+            XCTAssertEqual(next.frame.windowStart, 3)
+        }
     }
 
     func testRowActionLandsAtTargetRowStart() throws {

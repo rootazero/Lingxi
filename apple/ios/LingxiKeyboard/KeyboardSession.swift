@@ -52,6 +52,7 @@ final class KeyboardSession {
     var isActive: Bool { engine != nil }
     var learningAvailable: Bool { engine?.learningAvailable ?? false }
     var learningDiagnostic: String? { engine?.learningDiagnostic }
+    var auxiliaryDiagnostic: String? { engine?.auxiliaryDiagnostic }
     // Committed segments can still belong to an active Rust composition. Display is not state.
     var hasComposition: Bool { frame?.preedit.contains { !$0.text.isEmpty } ?? false }
     var candidateTokens: [KeyboardCandidateToken] {

@@ -358,3 +358,169 @@ fn official_stroke_resource_filters_a_real_character_without_changing_commit_tex
     assert_eq!(unsafe { text(committed.commit) }, "好");
     unsafe { lx_host_destroy(host) };
 }
+
+#[test]
+fn auxiliary_changes_reset_nonzero_navigation_but_noops_preserve_it() {
+    use crate::abi::{LX_EV_MOVE_PAGE, LX_EV_SPACE};
+    unsafe fn second_page(host: *mut LxHost) {
+        let next = unsafe {
+            *process(
+                host,
+                &crate::abi::LxEvent {
+                    arg1: 1,
+                    ..event(LX_EV_MOVE_PAGE, 0)
+                },
+            )
+        };
+        assert_eq!((next.window_start, next.highlight), (1, 1));
+    }
+    let (dir, dict) = sample_dict();
+    let path = dir.path().join("nav-aux.tsv");
+    std::fs::write(
+        &path,
+        format!("好\t{0}\n号\t{0}\n豪\t{0}\n", "h".repeat(16)),
+    )
+    .unwrap();
+    let mut cfg = config(&dict, None);
+    cfg.page_size = 1;
+    let host = unsafe { create_host(&cfg) };
+    assert_eq!(
+        unsafe {
+            lx_host_load_auxiliary_table(
+                host,
+                lx_bytes(path.to_str().unwrap()),
+                LX_AUXILIARY_RULE_NONE,
+                &mut counts(),
+            )
+        },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_set_auxiliary_config(host, &options()) },
+        LxStatus::Ok
+    );
+    unsafe {
+        feed(host, "hao");
+        second_page(host);
+    }
+    let entered = unsafe { *feed(host, ";") };
+    assert_eq!((entered.window_start, entered.highlight), (0, 0));
+    unsafe {
+        second_page(host);
+    }
+    let appended = unsafe { *feed(host, "h") };
+    assert_eq!((appended.window_start, appended.highlight), (0, 0));
+    unsafe {
+        second_page(host);
+    }
+    let deleted = unsafe { *process(host, &event(LX_EV_BACKSPACE, 0)) };
+    assert_eq!((deleted.window_start, deleted.highlight), (0, 0));
+    unsafe {
+        second_page(host);
+    }
+    let exited = unsafe { *process(host, &event(LX_EV_BACKSPACE, 0)) };
+    assert_eq!((exited.window_start, exited.highlight), (0, 0));
+    unsafe {
+        feed(host, ";");
+        second_page(host);
+    }
+    let repeated = unsafe { *feed(host, ";") };
+    assert_eq!((repeated.window_start, repeated.highlight), (1, 1));
+    unsafe {
+        feed(host, &"h".repeat(16));
+        second_page(host);
+    }
+    let capped = unsafe { *feed(host, "h") };
+    assert_eq!((capped.window_start, capped.highlight), (1, 1));
+    let changed = unsafe { *process(host, &event(LX_EV_BACKSPACE, 0)) };
+    assert_eq!((changed.window_start, changed.highlight), (0, 0));
+    let committed = unsafe { *process(host, &event(LX_EV_SPACE, 0)) };
+    assert_eq!(unsafe { text(committed.commit) }, "好");
+    unsafe {
+        lx_host_destroy(host);
+    }
+}
+
+#[test]
+fn oversized_mixed_import_preserves_old_table_and_published_frame() {
+    let (dir, dict) = sample_dict();
+    let table = dir.path().join("good.tsv");
+    std::fs::write(&table, "好\th\n号\ts\n").unwrap();
+    let host = unsafe { create_host(&config(&dict, None)) };
+    assert_eq!(
+        unsafe {
+            lx_host_load_auxiliary_table(
+                host,
+                lx_bytes(table.to_str().unwrap()),
+                LX_AUXILIARY_RULE_NONE,
+                &mut counts(),
+            )
+        },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_set_auxiliary_config(host, &options()) },
+        LxStatus::Ok
+    );
+    let frame = unsafe { *feed(host, "hao;h") };
+    let original_generation = frame.generation;
+    let original_text = unsafe { text((*frame.candidates_ptr).text) };
+    let mixed = dir.path().join("mixed-preview.tsv");
+    std::fs::write(&mixed, "好\th\n坏行\n").unwrap();
+    let mut preview = counts();
+    assert_eq!(
+        unsafe {
+            lx_auxiliary_inspect_table(
+                lx_bytes(mixed.to_str().unwrap()),
+                LX_AUXILIARY_RULE_NONE,
+                &mut preview,
+            )
+        },
+        LxStatus::Ok
+    );
+    assert_eq!((preview.read, preview.usable, preview.skipped), (2, 1, 1));
+    for invalid in [
+        format!("好\th\n{}\th\n", "一".repeat(65)),
+        "好\th\n坏\tabcdefghijklmnopq\n".to_owned(),
+        "好\th\n\tabcdefghijklmnopq\n".to_owned(),
+    ] {
+        let path = dir.path().join("oversize.tsv");
+        std::fs::write(&path, invalid).unwrap();
+        assert_eq!(
+            unsafe {
+                lx_auxiliary_inspect_table(
+                    lx_bytes(path.to_str().unwrap()),
+                    LX_AUXILIARY_RULE_NONE,
+                    &mut counts(),
+                )
+            },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe {
+                lx_host_load_auxiliary_table(
+                    host,
+                    lx_bytes(path.to_str().unwrap()),
+                    LX_AUXILIARY_RULE_NONE,
+                    &mut counts(),
+                )
+            },
+            LxStatus::InvalidArgument
+        );
+        let frozen = unsafe { view(host, original_generation) };
+        assert_eq!(unsafe { text(frozen.code) }, "h");
+        let mut current = std::ptr::null();
+        assert_eq!(
+            unsafe { crate::host::lx_host_current_frame(host, &mut current) },
+            LxStatus::Ok
+        );
+        assert_eq!(unsafe { (*current).generation }, original_generation);
+        assert_eq!(
+            unsafe { text((*(*current).candidates_ptr).text) },
+            original_text
+        );
+    }
+    unsafe {
+        lx_host_destroy(host);
+    }
+}

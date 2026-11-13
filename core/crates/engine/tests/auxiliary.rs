@@ -306,3 +306,87 @@ fn explicit_import_preserves_boundary_whitespace_as_part_of_the_text_identity() 
     assert_eq!(index.first_code(" 星河 ").as_deref(), Some("ns"));
     assert_eq!(index.first_code("星河").as_deref(), Some("hh"));
 }
+
+#[test]
+fn backspace_exit_then_ordinary_typing_matches_fresh_sentence_evidence() {
+    fn sentence_engine(keep_empty: bool) -> Engine {
+        let base = Base::from_tsv("你\tni\t10000\n好\thao\t9000\n哈\tha\t8000\n").unwrap();
+        let mut result = Engine::new(base, EngineConfig::new(InputScheme::QuanPin));
+        result.set_auxiliary_index(Some(
+            AuxiliaryIndex::parse("你\th\n好\tn\n", AuxiliaryWordRule::Stroke).unwrap(),
+        ));
+        result
+            .configure_auxiliary(AuxiliaryConfig {
+                enabled: true,
+                keep_empty,
+                ..AuxiliaryConfig::default()
+            })
+            .unwrap();
+        result
+    }
+    fn evidence(engine: &Engine, frame: &Frame) -> Vec<(String, u16, engine::CandidateKind)> {
+        frame
+            .candidates
+            .iter()
+            .map(|item| {
+                (
+                    engine.resolve(&item.text).to_owned(),
+                    item.key_span,
+                    item.kind,
+                )
+            })
+            .collect()
+    }
+    for keep_empty in [true, false] {
+        for pop in [false, true] {
+            let mut used = sentence_engine(keep_empty);
+            let initial = type_keys(&mut used, "nihao");
+            assert!(
+                initial
+                    .candidates
+                    .iter()
+                    .any(|item| item.kind == engine::CandidateKind::Sentence)
+            );
+            type_keys(&mut used, if keep_empty { ";" } else { ";h" });
+            used.handle(KeyEvent::Backspace);
+            assert!(!used.auxiliary_snapshot().active);
+            let mut actual = type_keys(&mut used, "h");
+            if pop {
+                actual = used.handle(KeyEvent::Backspace);
+            }
+            let mut fresh = sentence_engine(keep_empty);
+            let expected = type_keys(&mut fresh, if pop { "nihao" } else { "nihaoh" });
+            assert_eq!(
+                evidence(&used, &actual),
+                evidence(&fresh, &expected),
+                "keep_empty={keep_empty}, pop={pop}"
+            );
+            let expected_commit = fresh.handle(KeyEvent::Select(0));
+            let actual_commit = used.handle(KeyEvent::Select(0));
+            assert_eq!(actual_commit.commit, expected_commit.commit);
+            assert_eq!(used.keys(), fresh.keys());
+            assert_eq!(
+                evidence(&used, &actual_commit),
+                evidence(&fresh, &expected_commit)
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_valid_and_oversized_records_reject_the_entire_table() {
+    for row in [
+        format!("{}\th", "一".repeat(65)),
+        "坏\tabcdefghijklmnopq".to_owned(),
+        "\tabcdefghijklmnopq".to_owned(),
+    ] {
+        assert!(matches!(
+            AuxiliaryIndex::parse(&format!("好\th\n{row}\n"), AuxiliaryWordRule::None),
+            Err(AuxiliaryError::RecordTooLarge)
+        ));
+    }
+    let stats = AuxiliaryIndex::parse("好\th\n坏行\n", AuxiliaryWordRule::None)
+        .unwrap()
+        .stats();
+    assert_eq!((stats.read, stats.usable, stats.skipped), (2, 1, 1));
+}

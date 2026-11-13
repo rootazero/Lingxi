@@ -179,31 +179,13 @@ final class BundleCompatibilityTests: XCTestCase {
                                        "合成辅助码夹具字符越界")
             let character = String(Character(scalar))
             table += "\(character)\t\(Self.syntheticAuxiliaryCode)\n"
-            provenance[character] = "GF0023-2020"
+            provenance[character] = "synthetic-packaging-only"
         }
         let tableURL = directory.appendingPathComponent("aux-strokes.tsv")
         try Data(table.utf8).write(to: tableURL)
         let manifest: [String: Any] = [
             "format": 1,
             "word_rule": "stroke",
-            "source_urls": [
-                "https://data.gov.tw/dataset/5961",
-                "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
-            ],
-            "cns_license": "OFL-1.1",
-            "mainland_basis": "GF0023-2020",
-            "sources": [
-                ["CNS_strokes_sequence.txt", "mainland.tsv", "mainland-characters.txt"].map {
-                    ["name": $0, "sha256": String(repeating: "0", count: 64)]
-                },
-            ],
-            "gf_extraction": [
-                "standard": "GF0023-2020",
-                "source_url": "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
-                "pdf_sha256": String(repeating: "0", count: 64),
-                "records": Self.syntheticAuxiliaryCharacterCount,
-                "method": "synthetic fixture text-layer extraction",
-            ],
             "synthetic_fixture": "仅用于构建/验证门禁测试；8105 个合成汉字码位与合成笔画码，不是产品数据",
             "counts": [
                 "coded": provenance.count,
@@ -222,11 +204,25 @@ final class BundleCompatibilityTests: XCTestCase {
         ]
         let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
         try manifestData.write(to: directory.appendingPathComponent("aux-strokes-manifest.json"))
-        let licenses = repoRoot.appendingPathComponent("core/assets/licenses/cns11643")
         for name in ["NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt"] {
-            try FileManager.default.copyItem(at: licenses.appendingPathComponent(name),
-                                            to: directory.appendingPathComponent(name))
+            try Data("Original synthetic packaging fixture; not official stroke data.\n".utf8)
+                .write(to: directory.appendingPathComponent(name))
         }
+    }
+
+    /// Test-local verifier dependency injection; production scripts have no synthetic bypass.
+    func fixtureVerifier(repo: URL) throws -> URL {
+        let directory = repo.deletingLastPathComponent().appendingPathComponent("auxiliary-orchestration")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = directory.appendingPathComponent("verify-navigation-bundle.sh")
+        let double = repoRoot.appendingPathComponent("apple/macos/Tests/Fixtures/verify-synthetic-auxiliary.py")
+        var script = try String(contentsOf: verifier, encoding: .utf8)
+        script = script.replacingOccurrences(of: "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"",
+                                              with: "SCRIPT_DIR=\"\(scriptsDir.path)\"")
+        script = script.replacingOccurrences(of: "AUXILIARY_VALIDATOR=\"${DEFAULT_REPO_ROOT}/core/tools/auxiliary/verify_strokes.py\"",
+                                              with: "AUXILIARY_VALIDATOR=\"\(double.path)\"")
+        try script.write(to: target, atomically: true, encoding: .utf8)
+        return target
     }
 
     /// 生成一个自洽 bundle：真实 Mach-O 可执行文件 + 完整符号归档 + `--emit-manifest` 产出的 manifest。
@@ -255,7 +251,7 @@ final class BundleCompatibilityTests: XCTestCase {
             to: contents.appendingPathComponent("Info.plist"))
         try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
-        let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
+        let emit = try bash(try fixtureVerifier(repo: repo), ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
                                        "--repo-root", repo.path, "--archive", archive.path,
                                        "--header", repo.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h").path,
                                        "--configuration", "fixture"])
@@ -284,7 +280,7 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     func verify(_ bundle: Bundle, extra: [String] = []) throws -> Run {
-        try bash(verifier, ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
+        try bash(try fixtureVerifier(repo: bundle.repo), ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
                             "--repo-root", bundle.repo.path, "--archive", bundle.archive.path] + extra)
     }
 
@@ -636,7 +632,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let auxiliaryTools = tree.appendingPathComponent("core/tools/auxiliary")
         try FileManager.default.createDirectory(at: auxiliaryTools, withIntermediateDirectories: true)
         try FileManager.default.copyItem(
-            at: repoRoot.appendingPathComponent("core/tools/auxiliary/verify_strokes.py"),
+            at: repoRoot.appendingPathComponent("apple/macos/Tests/Fixtures/verify-synthetic-auxiliary.py"),
             to: auxiliaryTools.appendingPathComponent("verify_strokes.py"))
         let levels = tree.appendingPathComponent("core/data/levels")
         try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
@@ -849,7 +845,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
-        let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
+        let emit = try bash(tree.script.deletingLastPathComponent().appendingPathComponent("verify-navigation-bundle.sh"), ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
                                        "--repo-root", treeRoot.path, "--archive", tree.archive.path,
                                        "--header", headerInTree.path, "--configuration", "fixture"])
         XCTAssertEqual(emit.status, 0, "夹具 manifest emit 失败: \(emit.output)")

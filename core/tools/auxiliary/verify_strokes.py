@@ -13,13 +13,20 @@ SOURCE_URLS = {
     "https://data.gov.tw/dataset/5961",
     "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
 }
-REQUIRED_SOURCE_ROLES = {"CNS_strokes_sequence.txt", "mainland.tsv", "mainland-characters.txt"}
+REQUIRED_SOURCE_ROLES = {
+    "CNS_strokes_sequence.txt", "CNS2UNICODE_Unicode 15.txt", "CNS2UNICODE_Unicode 2.txt",
+    "CNS2UNICODE_Unicode 3.txt", "CNS2UNICODE_Unicode BMP.txt", "mainland.tsv", "mainland-characters.txt",
+}
+GF_PDF_SHA256 = "0ff0890afc34c5e486edeebafb05350dec69a7bf0d1d75044d7d3f7b722ec3d0"
 GF_URL = next(url for url in SOURCE_URLS if url.endswith(".pdf"))
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def validate_provenance(manifest):
-    if set(manifest.get("source_urls", ())) != SOURCE_URLS:
+    if "synthetic_fixture" in manifest:
+        raise ValueError("synthetic auxiliary fixtures are not release resources")
+    urls = manifest.get("source_urls")
+    if not isinstance(urls, list) or any(not isinstance(url, str) for url in urls) or set(urls) != SOURCE_URLS or len(urls) != len(SOURCE_URLS):
         raise ValueError("auxiliary source URLs are missing or unexpected")
     if manifest.get("cns_license") != "OFL-1.1":
         raise ValueError("auxiliary CNS license identity is missing")
@@ -35,15 +42,17 @@ def validate_provenance(manifest):
         digest = source.get("sha256")
         if not isinstance(digest, str) or not SHA256.fullmatch(digest):
             raise ValueError("auxiliary source hash is invalid")
+        if source["name"] in names:
+            raise ValueError("duplicate auxiliary source role")
         names.add(source["name"])
-    if not REQUIRED_SOURCE_ROLES <= names:
+    if names != REQUIRED_SOURCE_ROLES:
         raise ValueError("auxiliary source roles are incomplete")
     extraction = manifest.get("gf_extraction")
     if not isinstance(extraction, dict) or extraction.get("standard") != "GF0023-2020":
         raise ValueError("auxiliary GF extraction identity is missing")
     if extraction.get("source_url") != GF_URL:
         raise ValueError("auxiliary GF extraction URL is unexpected")
-    if not isinstance(extraction.get("pdf_sha256"), str) or not SHA256.fullmatch(extraction["pdf_sha256"]):
+    if extraction.get("pdf_sha256") != GF_PDF_SHA256:
         raise ValueError("auxiliary GF extraction hash is invalid")
     counts = manifest.get("counts")
     if not isinstance(counts, dict) or extraction.get("records") != counts.get("required_mainland"):
@@ -99,6 +108,8 @@ def validate(directory):
         raise ValueError("auxiliary regional code difference count is inconsistent")
     notice = (directory / FILES[2]).read_text(encoding="utf-8")
     license_text = (directory / FILES[3]).read_text(encoding="utf-8")
+    if GF_PDF_SHA256 not in notice:
+        raise ValueError("auxiliary GF PDF digest identity is missing from attribution")
     if "OFL-1.1" not in notice or "data.gov.tw/dataset/5961" not in notice or "GF 0023-2020" not in notice:
         raise ValueError("auxiliary attribution is missing")
     if "SIL OPEN FONT LICENSE Version 1.1" not in license_text:

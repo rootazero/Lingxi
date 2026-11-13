@@ -53,6 +53,36 @@ struct KeyboardLifecycleTests {
         #expect((session.frame?.candidates.contains { $0.text == "👌" } == true) == (mode == "enabled"))
     }
 
+    @Test func missingSelectedAuxiliaryResourceShowsReasonWhileL1StillCommits() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let dictionary = root.appendingPathComponent("lingxi_dictionary.lx")
+        try files.copyItem(at: URL(fileURLWithPath: testConfiguration().dictionaryPath), to: dictionary)
+        let store = AppGroupStore(sharedDirectoryURL: nil, localDirectoryURL: root)
+        try store.save(IOSConfiguration().withAuxiliaryCode(.init(enabled: true)))
+        let controller = OfflineKeyboardController()
+        let paths = try IOSResourcePaths(dictionaryPath: dictionary.path)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = store
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        let session = try #require(controller.session)
+        #expect(session.isActive)
+        let reason = try #require(session.auxiliaryDiagnostic)
+        #expect(controller.activationDiagnostic.contains(reason))
+        let status = try #require(KeyboardStatusPresentation.make(fallback: nil, noLearning: nil,
+            processOnly: nil, noRetry: nil, error: nil, inactive: nil, auxiliary: reason))
+        #expect(status.visibleText == "辅助码不可用")
+        #expect(status.explanation.contains(reason))
+        for (offset, byte) in "hao".utf8.enumerated() { try session.handle(.char(byte, nowMs: UInt64(offset + 1))) }
+        #expect(session.frame?.auxiliary.available == false)
+        #expect(session.frame?.candidates.first?.text == "好")
+        try session.handle(.space(nowMs: 4))
+        #expect(controller.host.textView.text == "好")
+    }
+
     @Test(arguments: [UIKeyboardType.default, .asciiCapable, .webSearch, .URL])
     func textAndSearchFieldsKeepTheTypingCanvas(_ type: UIKeyboardType) {
         #expect(LingxiKeyboardViewController.inputContext(for: type) == .text)

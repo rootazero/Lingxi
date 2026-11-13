@@ -11,8 +11,8 @@ struct KeyboardStatusPresentation {
     let wide: Bool
 
     static func make(fallback: String?, noLearning: String?, processOnly: String?, noRetry: String?,
-                     error: KeyboardSessionError?, inactive: String?) -> Self? {
-        let explanations = [inactive, KeyboardInteractionRouter.diagnostic(for: error), noLearning,
+                     error: KeyboardSessionError?, inactive: String?, auxiliary: String? = nil) -> Self? {
+        let explanations = [inactive, KeyboardInteractionRouter.diagnostic(for: error), noLearning, auxiliary,
                             processOnly, noRetry, fallback].compactMap { $0 }
         guard !explanations.isEmpty else { return nil }
         let action: String? = switch error {
@@ -23,7 +23,7 @@ struct KeyboardStatusPresentation {
         case .inactive, .engine, .candidateTokenRequired: "输入失败"
         case nil: inactive == nil ? nil : "引擎停用"
         }
-        let material = [action, noLearning == nil ? nil : "学习关闭",
+        let material = [action, noLearning == nil ? nil : "学习关闭", auxiliary == nil ? nil : "辅助码不可用",
                         processOnly == nil ? nil : "方案未存", noRetry == nil ? nil : "暂停重试"].compactMap { $0 }
         // The concrete learning/config/retry states take precedence over generic fallback;
         // its full reason is retained even when all four material summaries are present.

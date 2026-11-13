@@ -173,11 +173,24 @@ public extension RustHostBridge {
                               detail: "辅助码内置表缺失")
         }
         do {
+            _ = try inspectAuxiliaryTable(path: selection.path, rule: selection.rule)
             _ = try loadAuxiliaryTable(path: selection.path, rule: selection.rule)
         } catch {
             _ = try? loadAuxiliaryTable(path: nil, rule: .none)
             throw error
         }
+    }
+
+    /// 通过 catalog 项应用受管表；表的 manifest 是规则和资源身份的唯一来源。
+    func applyAuxiliaryRuntime(
+        config: AuxiliaryConfig,
+        selectedTable: AuxiliaryTableLibraryItem?,
+        builtinPath: String?
+    ) throws {
+        try applyAuxiliaryRuntime(config: config,
+                                  tablePath: selectedTable?.tableURL.path,
+                                  rule: selectedTable?.manifest.wordRule ?? .none,
+                                  builtinPath: builtinPath)
     }
 }
 

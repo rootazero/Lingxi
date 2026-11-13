@@ -429,15 +429,37 @@ public final class InputController: IMKInputController {
     /// 绝不阻断激活（L1 仍可输入，下一次「应用」或激活会再试）。
     private var auxiliaryActive = false
 
+    private func auxiliaryTableLibrary() -> AuxiliaryTableLibrary {
+        let bundle = Bundle.main
+        return AuxiliaryTableLibrary(
+            root: configStore.configurationDirectoryURL.appendingPathComponent("auxiliary-tables", isDirectory: true),
+            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
+                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
+            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
+                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries")
+        )
+    }
+
     private func applyAuxiliarySettings(_ settings: AuxiliaryCodeSettings) {
         guard let bridge else { return }
         let builtinPath = Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
             ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
         do {
+            if settings.activeTableID == nil, let legacyPath = settings.tablePath {
+                try bridge.applyAuxiliaryRuntime(
+                    config: AuxiliaryConfig(settings: settings),
+                    tablePath: legacyPath,
+                    rule: settings.rule,
+                    builtinPath: builtinPath
+                )
+                return
+            }
+            let snapshot = try auxiliaryTableLibrary().snapshot()
+            let selectedTable = snapshot.items.first { $0.id == settings.activeTableID }
+                ?? snapshot.items.first { $0.id == snapshot.activeTableID }
             try bridge.applyAuxiliaryRuntime(
                 config: AuxiliaryConfig(settings: settings),
-                tablePath: settings.tablePath,
-                rule: settings.rule,
+                selectedTable: selectedTable,
                 builtinPath: builtinPath
             )
         } catch {
@@ -447,7 +469,7 @@ public final class InputController: IMKInputController {
 
     private func syncPersistedInputSettingsToBridge() {
         guard let bridge else { return }
-        let stored = (try? configStore.load()) ?? .default
+        let stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
         let schemeCode = Self.schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin
         do {
             _ = try bridge.setScheme(schemeCode)
@@ -464,7 +486,7 @@ public final class InputController: IMKInputController {
     /// 加载配置（启动时调用）
     private func loadConfiguration() {
         do {
-            config = try configStore.load()
+            config = try configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
 
             // 应用输入模式配置（切换键 / 中文标点 / 英文标点）。
             applyInputModeMirror(from: config)

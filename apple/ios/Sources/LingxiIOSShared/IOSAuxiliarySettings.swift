@@ -11,16 +11,19 @@ public struct IOSAuxiliarySettings: Codable, Equatable, Sendable {
     public var showAnnotations: Bool
     public var keepEmpty: Bool
     public var customFileName: String?
+    public var activeTableID: String?
     public var wordRule: IOSAuxiliaryWordRule
 
     public init(enabled: Bool = false, trigger: String = ";", showAnnotations: Bool = false,
                 keepEmpty: Bool = true, customFileName: String? = nil,
+                activeTableID: String? = nil,
                 wordRule: IOSAuxiliaryWordRule = .none) {
         self.enabled = enabled
         self.trigger = trigger
         self.showAnnotations = showAnnotations
         self.keepEmpty = keepEmpty
         self.customFileName = customFileName
+        self.activeTableID = activeTableID
         self.wordRule = wordRule
     }
 
@@ -33,6 +36,15 @@ public struct IOSAuxiliarySettings: Codable, Equatable, Sendable {
 
     public func tableURL(bundle: Bundle, sharedDirectory: URL?) -> URL? {
         guard let customFileName else { return bundle.url(forResource: "aux-strokes", withExtension: "tsv") }
+        if customFileName.hasPrefix("catalog:") {
+            let id = String(customFileName.dropFirst("catalog:".count))
+            guard id.range(of: "^[a-z0-9]+(?:-[a-z0-9]+)*$", options: .regularExpression) != nil,
+                  let sharedDirectory else { return nil }
+            return sharedDirectory.appendingPathComponent("auxiliary-tables", isDirectory: true)
+                .appendingPathComponent("tables", isDirectory: true)
+                .appendingPathComponent(id, isDirectory: true)
+                .appendingPathComponent("table.tsv")
+        }
         guard customFileName == (customFileName as NSString).lastPathComponent,
               !customFileName.isEmpty, let sharedDirectory else { return nil }
         return sharedDirectory.appendingPathComponent("auxiliary", isDirectory: true)
@@ -61,7 +73,7 @@ public struct IOSAuxiliaryState: Equatable, Sendable {
     public var displaySegment: String { active ? trigger + code : "" }
 }
 
-public struct IOSAuxiliaryImportCounts: Equatable, Sendable {
+public struct IOSAuxiliaryImportCounts: Codable, Equatable, Sendable {
     public let read: UInt32
     public let usable: UInt32
     public let skipped: UInt32

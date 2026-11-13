@@ -6,9 +6,7 @@ import Foundation
 /// 由 Rust 核心做筛选与排序。Swift 侧只保存用户意图与表格路径，
 /// **不做任何打分 / 筛选 / 排序**（spec §7）。
 ///
-/// 字段与 Rust `LxAuxiliaryConfig` 一一对应：
-/// `enabled` / `trigger` / `show_annotations` / `keep_empty`，
-/// 另外两个平台侧字段：`rule`（导入表的取码规则）与 `tablePath`（受管导入表路径）。
+/// 另外两个平台侧字段：`rule`（导入表的取码规则）、`tablePath`（旧版受管导入表路径）与 `activeTableID`（当前资源 catalog ID）。
 public enum AuxiliaryRule: UInt32, Codable, CaseIterable, Sendable {
     /// 不启用导入表派生（内置表由核心自带，不受此开关影响）。
     case none = 0
@@ -58,21 +56,25 @@ public struct AuxiliaryCodeSettings: Codable, Equatable, Sendable {
     public var keepEmpty: Bool
     /// 导入表的取码规则。
     public var rule: AuxiliaryRule
-    /// 受管导入表在沙盒内的绝对路径（nil = 只用核心内置表）。
+    /// 受管导入表在沙盒内的绝对路径（旧版配置兼容字段）。
     public var tablePath: String?
+    /// 资源 catalog 中当前选中的表；缺字段时保持 nil 并使用内置表解析。
+    public var activeTableID: String?
 
     public init(enabled: Bool = false,
                 trigger: String = AuxiliaryCodeSettings.defaultTrigger,
                 showAnnotations: Bool = false,
                 keepEmpty: Bool = true,
                 rule: AuxiliaryRule = .none,
-                tablePath: String? = nil) {
+                tablePath: String? = nil,
+                activeTableID: String? = nil) {
         self.enabled = enabled
         self.trigger = Self.normalizedTrigger(trigger)
         self.showAnnotations = showAnnotations
         self.keepEmpty = keepEmpty
         self.rule = rule
         self.tablePath = tablePath
+        self.activeTableID = activeTableID
     }
 
     /// 默认触发字符。
@@ -101,13 +103,14 @@ public struct AuxiliaryCodeSettings: Codable, Equatable, Sendable {
     }
 
     /// 是否存在受管导入表。
-    public var hasManagedTable: Bool { (tablePath?.isEmpty == false) }
+    public var hasManagedTable: Bool { (tablePath?.isEmpty == false) || (activeTableID?.isEmpty == false) }
 
     /// 规范化副本（解码后调用，保证落盘值合法）。
     public func normalized() -> AuxiliaryCodeSettings {
         var copy = self
         copy.trigger = Self.normalizedTrigger(trigger)
         if let path = tablePath, path.isEmpty { copy.tablePath = nil }
+        if let id = activeTableID, id.isEmpty { copy.activeTableID = nil }
         return copy
     }
 
@@ -120,6 +123,7 @@ public struct AuxiliaryCodeSettings: Codable, Equatable, Sendable {
         case keepEmpty
         case rule
         case tablePath
+        case activeTableID
     }
 
     public init(from decoder: Decoder) throws {
@@ -130,6 +134,7 @@ public struct AuxiliaryCodeSettings: Codable, Equatable, Sendable {
         keepEmpty = try c.decodeIfPresent(Bool.self, forKey: .keepEmpty) ?? true
         rule = AuxiliaryRule.named(try c.decodeIfPresent(String.self, forKey: .rule) ?? "none")
         tablePath = try c.decodeIfPresent(String.self, forKey: .tablePath)
+        activeTableID = try c.decodeIfPresent(String.self, forKey: .activeTableID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -140,5 +145,6 @@ public struct AuxiliaryCodeSettings: Codable, Equatable, Sendable {
         try c.encode(keepEmpty, forKey: .keepEmpty)
         try c.encode(rule.storageKey, forKey: .rule)
         try c.encodeIfPresent(tablePath, forKey: .tablePath)
+        try c.encodeIfPresent(activeTableID, forKey: .activeTableID)
     }
 }

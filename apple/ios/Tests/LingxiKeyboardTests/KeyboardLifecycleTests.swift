@@ -46,7 +46,7 @@ struct KeyboardLifecycleTests {
         let session = try #require(controller.session)
         for key in "app".utf8 { try session.handle(.char(key, nowMs: 1)) }
         let english = session.frame?.candidates.filter { $0.flags & 1 != 0 } // LX_CAND_FLAG_ENGLISH
-        #expect(english?.map(\.text) == (mode == "enabled" ? ["app"] : []))
+        #expect(english?.map(\.text) == (mode == "enabled" ? ["App"] : []))
         try session.handle(.reset(nowMs: 2))
         for key in "hao".utf8 { try session.handle(.char(key, nowMs: 3)) }
         #expect(session.frame?.candidates.contains { $0.text == "好" } == true)

@@ -1,0 +1,216 @@
+//! Auxiliary-code contracts through the real engine and an original, in-memory lexicon.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use engine::{
+    AuxiliaryConfig, AuxiliaryError, AuxiliaryIndex, AuxiliaryWordRule, Base, Dictionary, Engine,
+    EngineConfig, Frame, InputScheme, KeyEvent,
+};
+
+const TABLE: &str = "星\tns\n行\tss\n型\ths\n醒\tssq\n河\tds\n星河\tnd\n";
+
+fn engine(scheme: InputScheme) -> Engine {
+    let dict = Dictionary::parse_tsv("星河\txing he\t10000\n星\txing\t9000\n行\txing\t8000\n型\txing\t7000\n醒\txing\t6000\n河\the\t5000\n").unwrap();
+    let mut engine = Engine::new(Base::from_dictionary(dict), EngineConfig::new(scheme));
+    engine.set_auxiliary_index(Some(
+        AuxiliaryIndex::parse(TABLE, AuxiliaryWordRule::None).unwrap(),
+    ));
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    engine
+}
+
+fn type_keys(engine: &mut Engine, keys: &str) -> Frame {
+    keys.bytes().fold(Frame::default(), |_, key| {
+        engine.handle(KeyEvent::Char(key))
+    })
+}
+
+fn texts(engine: &Engine, frame: &Frame) -> Vec<String> {
+    frame
+        .candidates
+        .iter()
+        .map(|candidate| engine.resolve(&candidate.text).to_owned())
+        .collect()
+}
+
+#[test]
+fn auxiliary_filters_the_selection_index_space_without_changing_raw_keys() {
+    let mut engine = engine(InputScheme::QuanPin);
+    let baseline = type_keys(&mut engine, "xing");
+    let original = texts(&engine, &baseline);
+    let entered = type_keys(&mut engine, ";");
+    assert_eq!(texts(&engine, &entered), original);
+    assert!(engine.auxiliary_snapshot().active);
+    assert!(engine.l2_request_pinyin().is_none());
+    let filtered = type_keys(&mut engine, "s");
+    assert_eq!(texts(&engine, &filtered), ["行", "醒"]);
+    assert_eq!(engine.keys(), b"xing");
+    assert!(
+        filtered
+            .candidates
+            .iter()
+            .all(|candidate| candidate.key_span == 4)
+    );
+    assert_eq!(engine.auxiliary_annotation("行").as_deref(), Some("ss"));
+    let paged = engine.candidates(1, 1);
+    assert_eq!(engine.resolve(&paged[0].text), "醒");
+    let selected = engine.handle(KeyEvent::Select(1));
+    assert_eq!(selected.commit.as_deref(), Some("醒"));
+    assert!(!engine.auxiliary_snapshot().active);
+}
+
+#[test]
+fn backspace_escape_enter_and_no_match_preserve_the_underlying_composition() {
+    let mut engine = engine(InputScheme::QuanPin);
+    let baseline = type_keys(&mut engine, "xing");
+    let original = texts(&engine, &baseline);
+    let no_match = type_keys(&mut engine, ";zz");
+    assert!(no_match.candidates.is_empty());
+    assert!(engine.handle(KeyEvent::Space).commit.is_none());
+    engine.handle(KeyEvent::Backspace);
+    let empty = engine.handle(KeyEvent::Backspace);
+    assert!(engine.auxiliary_snapshot().active);
+    assert_eq!(texts(&engine, &empty), original);
+    engine.handle(KeyEvent::Escape);
+    assert!(!engine.auxiliary_snapshot().active);
+    assert_eq!(engine.keys(), b"xing");
+    type_keys(&mut engine, ";s");
+    assert_eq!(
+        engine.handle(KeyEvent::Enter).commit.as_deref(),
+        Some("xing")
+    );
+}
+
+#[test]
+fn reapplying_the_same_configuration_is_a_true_noop() {
+    let mut engine = engine(InputScheme::QuanPin);
+    type_keys(&mut engine, "xing;s");
+    let before = engine.auxiliary_snapshot();
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    assert_eq!(engine.auxiliary_snapshot(), before);
+}
+
+#[test]
+fn partial_selection_exits_auxiliary_before_the_remaining_pinyin_is_selected() {
+    let mut engine = engine(InputScheme::QuanPin);
+    let filtered = type_keys(&mut engine, "xinghe;n");
+    let index = filtered
+        .candidates
+        .iter()
+        .position(|candidate| engine.resolve(&candidate.text) == "星")
+        .unwrap();
+    assert!(
+        engine
+            .handle(KeyEvent::Select(index as u32))
+            .commit
+            .is_none()
+    );
+    assert_eq!(engine.keys(), b"he");
+    assert!(!engine.auxiliary_snapshot().active);
+    assert_eq!(
+        engine.handle(KeyEvent::Space).commit.as_deref(),
+        Some("星河")
+    );
+}
+
+#[test]
+fn semicolon_completes_microsoft_double_pinyin_before_it_can_open_auxiliary() {
+    let mut engine = engine(InputScheme::by_name("microsoft").unwrap());
+    type_keys(&mut engine, "x;");
+    assert_eq!(engine.keys(), b"x;");
+    assert!(!engine.auxiliary_snapshot().active);
+    type_keys(&mut engine, ";");
+    assert!(engine.auxiliary_snapshot().active);
+    assert_eq!(engine.keys(), b"x;");
+}
+
+#[test]
+fn derivation_requires_every_scalar_to_be_a_covered_han_character() {
+    let input = "一\th\n二\ts\n三\tp\n𠀀\tn\n";
+    for rule in [AuxiliaryWordRule::FirstLast, AuxiliaryWordRule::Stroke] {
+        let index = AuxiliaryIndex::parse(input, rule).unwrap();
+        for text in ["一A二", "一河二", "一二三A二", "一二三河二", "一\u{fe0f}二"] {
+            assert_eq!(index.first_code(text), None, "{rule:?}: {text}");
+        }
+        assert_eq!(index.first_code("一𠀀").as_deref(), Some("hn"));
+    }
+    let explicit = AuxiliaryIndex::parse("一A二\taa\n", AuxiliaryWordRule::Stroke).unwrap();
+    assert_eq!(explicit.first_code("一A二").as_deref(), Some("aa"));
+}
+
+#[test]
+fn imports_report_invalid_and_duplicate_records_and_reject_all_invalid_input() {
+    let table = AuxiliaryIndex::parse(
+        "# comment\n行=ss\n星\tns\n星\tns\n醒\tS\n坏行\n",
+        AuxiliaryWordRule::None,
+    )
+    .unwrap();
+    let stats = table.stats();
+    assert_eq!((stats.read, stats.usable, stats.skipped), (5, 2, 3));
+    assert!(matches!(
+        AuxiliaryIndex::parse("坏行\n醒\tS\n", AuxiliaryWordRule::None),
+        Err(AuxiliaryError::NoUsableRecords)
+    ));
+}
+
+#[test]
+fn disabled_missing_table_and_incomplete_pinyin_leave_trigger_to_the_host() {
+    let mut engine = engine(InputScheme::QuanPin);
+    type_keys(&mut engine, "x");
+    assert!(!engine.can_accept_input_key(b';'));
+    engine.reset();
+    type_keys(&mut engine, "xing");
+    engine
+        .configure_auxiliary(AuxiliaryConfig::default())
+        .unwrap();
+    assert!(!engine.can_accept_input_key(b';'));
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    engine.set_auxiliary_index(None);
+    assert!(!engine.can_accept_input_key(b';'));
+    assert_eq!(engine.keys(), b"xing");
+}
+
+#[test]
+fn alternate_trigger_repeat_length_limit_and_delete_last_code_follow_configuration() {
+    let mut engine = engine(InputScheme::QuanPin);
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            trigger: b'/',
+            keep_empty: false,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    type_keys(&mut engine, "xing//s");
+    assert_eq!(engine.auxiliary_snapshot().code, "s");
+    engine.handle(KeyEvent::Backspace);
+    assert!(!engine.auxiliary_snapshot().active);
+    type_keys(&mut engine, "/ssssssssssssssssssss");
+    assert_eq!(engine.auxiliary_snapshot().code, "ssssssssssssssss");
+    assert!(engine.can_accept_input_key(b's'));
+    assert_eq!(engine.keys(), b"xing");
+}
+
+#[test]
+fn words_can_derive_from_supplementary_characters_in_the_packaged_han_blocks() {
+    let index = AuxiliaryIndex::parse(
+        "一\th\n\u{31350}\tp\n\u{2ebf0}\tn\n",
+        AuxiliaryWordRule::Stroke,
+    )
+    .unwrap();
+    assert_eq!(index.first_code("一\u{31350}").as_deref(), Some("hp"));
+    assert_eq!(index.first_code("一\u{2ebf0}").as_deref(), Some("hn"));
+}

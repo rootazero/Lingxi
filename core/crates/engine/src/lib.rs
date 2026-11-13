@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod auxiliary;
 pub mod base;
 pub mod candidates;
 pub mod commit;
@@ -32,6 +33,10 @@ pub mod utilities;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
+pub use auxiliary::{
+    AuxiliaryConfig, AuxiliaryError, AuxiliaryImportStats, AuxiliaryIndex, AuxiliarySnapshot,
+    AuxiliaryWordRule,
+};
 pub use base::Base;
 pub use commit::{LastWord, joined_word};
 pub use commit_preview::{

@@ -142,6 +142,26 @@ The final code state is unchanged from `514f7cc85dd13c141838f66e42c58e55300b3d2a
 
 The **≤20 ms P95 gate remains unmet in all three final runs**. The outcome is an isolated compositor/presentation boundary for this measured path, with no repository frame/present control available. Changing that boundary requires independently measured runtime evidence or a supported control surface; these results do not establish broader Windows performance support. Machine-readable runs and package/resource identity checks are retained outside Git at `C:/Temp/lingxi-nsh-latency-20261113-task4/`; the [validation report](../../docs/superpowers/verification/2026-11-13-nsh-cross-platform-ui.md#final-first-candidate-latency-plan-validation) records the identities and exact package-check commands. Final checks passed: `cargo test --all-targets` (32 tests plus the example target), `nsh check`, and `nsh test` (52/52). No source optimization was retained.
 
+### Presentation-boundary investigation (2026-11-13, `nsh-presentation`)
+
+This follow-up records the accepted Tasks 1–3 of the [presentation-boundary plan](../../docs/superpowers/plans/2026-11-13-nsh-windows-presentation-boundary.md). The earlier foundation and latency-plan sections remain historical evidence with their own package identities and timing rows. This investigation built its release package from `ce31d124f30f35bd722316a4c02c5fb8d0944f96`; the executable at `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is 66,030,592 bytes, SHA-256 `5640a93f7c04dc611d37a924600539c0cb3dc10c77f547fbe34a3b1d3eb46b23`. Packaged `base.lx` is 53,270,120 bytes, SHA-256 `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef`; packaged `domain.lx` is 38,329,568 bytes, SHA-256 `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0`.
+
+The measured environment was Windows 11 Professional `10.0.28000`, build 28000, QEMU Standard PC (Q35 + ICH9, 2009), 21,452,304,384 bytes RAM. The active Microsoft Remote Display Adapter used driver `10.0.28000.3365`, resolution 3024×1898, 32 Hz and 200% scaling / 192 DPI in session `RDP-Tcp#0`, client `MacBook-Pro-M3`. Intel Iris Xe was present without a current resolution or refresh rate; a second display environment was `comparison_unavailable`. The [scoped verification section](../../docs/superpowers/verification/2026-11-13-nsh-cross-platform-ui.md#presentation-boundary-investigation-2026-11-13-nsh-presentation) records the complete toolchain and display matrix.
+
+All three sequential valid runs used the unchanged release-package probe, 20 warmups, 201 samples, and the same 1×1 GDI pixel `(158,435)`. The stopwatch started immediately before synchronous `SendWait('n')`, including OS injection through the first RGB-distance change above 60; UI Automation located the candidate outside the timed region. No row was excluded or app restart required.
+
+| Investigation run | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 61.8171 ms | 63.6063 ms | 64.3555 ms | 68.8274 ms |
+| 2 | 31.3750 ms | 33.0539 ms | 33.4259 ms | 64.8238 ms |
+| 3 | 31.2967 ms | 32.2648 ms | 33.0015 ms | 62.6000 ms |
+
+The prior direct-host baseline was P50 1.3645 ms, P95 1.6172 ms, P99 1.8975 ms, max 2.1076 ms. It measures cloned input through `WindowsHost::process_key` and owned snapshot return, excluding OS injection, NSH rendering and screen presentation. It is historical and cross-package relative to this investigation's frozen executable. The earlier host/controller <3 ms and candidate measurement/layout <0.8 ms observations share that caveat; they do not provide a same-package end-to-end decomposition or first-pixel timing.
+
+Task 2 concluded `external_boundary_confirmed`: the resolved `nsh-core` `Core::commit()` returns a platform-facing `MountBatch`. No application-accessible supported frame scheduler, invalidation/refresh, swap-chain, vsync, present, refresh-rate or compositor control was identified in the inspected application/host boundary. This does not establish absence of internal runtime/platform mechanisms. The remaining gap is beyond the measured app/host stages for the tested package, input and display; the evidence does not identify a particular runtime, driver, OS or compositor cause. Task 3 explicitly stopped without a source experiment, rebuild or new timing rounds.
+
+**The ≤20 ms P95 gate remains unmet in all three investigation runs.** The investigation closes as boundary characterized, with a second display comparison unavailable and no supported application control to exercise. Evidence remains outside Git at `C:/Temp/lingxi-nsh-presentation-boundary-20261113/`. Task 4 checks passed with exit 0: package-directory `cargo test --all-targets` (32 tests plus the zero-test example target), and the mandated absolute NSH `check` and `test` commands targeting `D:/Workspace/Lingxi/nsh/desktop` (52/52 tests). The verification section records those exact commands and their checkout scope. This follow-up changes documentation only.
+
 ### Native visual QA (2026-11-13)
 
 The packaged release executable was exercised in a real Windows window with UI Automation used to focus the input control and real screen captures taken from the desktop. The isolated test states all rendered successfully:

@@ -472,5 +472,12 @@ check: check-policy check-nesting
 	 echo "$$out" | grep -q '1\. 渊海子平' || { echo "FAIL: query yuanhaiziping 首选不是 渊海子平（领域词库没收到该专名）"; exit 1; }
 	$(LXB) report $(OUT)/base.lx --word 我 --top 10
 
+# Optional auxiliary data is built independently from the pinyin lexicon.
+# Cache the two official CNS ZIPs and GF 0023-2020 PDF under AUX_SOURCES first.
+AUX_SOURCES ?= data/sources/auxiliary
+.PHONY: auxiliary-pack
+auxiliary-pack:
+	$(PYTHON3) tools/auxiliary/package_strokes.py --sources "$(AUX_SOURCES)" --output "$(OUT)"
+
 clean-data:
 	rm -rf $(CORPUS) $(GEN) $(OUT)

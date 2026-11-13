@@ -11,6 +11,7 @@ import tempfile
 OUT_NAMES = (
     "base.lx", "domain.lx", "NOTICE-base.txt", "NOTICE-domain.txt",
     "english-words.tsv", "emoji-annotations.tsv", "NOTICE-emoji.txt",
+    "aux-strokes.tsv", "aux-strokes-manifest.json", "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt",
 )
 LICENSE_SOURCES = ("esdb", "cspell-software-terms", "typos")
 NATIVE_NAMES = ("base.lx", "domain.lx", "english-words.tsv", "emoji-annotations.tsv")
@@ -27,6 +28,13 @@ def complete_sources(repo: Path, source: Path) -> dict[str, Path]:
 
 
 def validate_native(repo: Path, sources: dict[str, Path]) -> None:
+    auxiliary = subprocess.run(
+        [sys.executable, str(repo / "core/tools/auxiliary/verify_strokes.py"),
+         "--directory", str(sources["aux-strokes.tsv"].parent)],
+        capture_output=True, text=True,
+    )
+    if auxiliary.returncode:
+        raise ValueError(f"auxiliary resource validation failed: {auxiliary.stderr.strip()}")
     validator = repo / "core/target/release/lingxi"
     if not validator.is_file() or not os.access(validator, os.X_OK):
         raise ValueError(

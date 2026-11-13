@@ -1,6 +1,10 @@
 {
   "complete": true,
   "files": {
+    "LICENSE-OFL-1.1.txt": {
+      "bytes": 4276,
+      "sha256": "32ddc9ac9616669d72283d9f01aceb09f00c263c86d64fd9515efbc3900d3257"
+    },
     "LICENSE-cspell-software-terms.txt": {
       "bytes": 1124,
       "sha256": "6245ecd81789d113a600fa0e4f5f503e6d1b4f425860f6047dc945560dfcf13c"
@@ -13,6 +17,10 @@
       "bytes": 1062,
       "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
     },
+    "NOTICE-auxiliary.txt": {
+      "bytes": 2577,
+      "sha256": "30140030c48516a4a511f40e16635ccdae46440138d61f2860f62dcbe8271a38"
+    },
     "NOTICE-base.txt": {
       "bytes": 48110,
       "sha256": "9b87b46834209043e35d90f978a947c1c049082e07fb4ab16f3a33b578efb14d"
@@ -23,11 +31,19 @@
     },
     "NOTICE-emoji.txt": {
       "bytes": 2478,
-      "sha256": "cacbec6cee05dc5cb75879f7623b81e945f2dd9fdd20432f7cef9ce91dc616a1"
+      "sha256": "0c98bc59645fe376a654c242d7b63ff677a4e4be2fec9c9c7fbe3ab3c970ade3"
     },
     "NOTICE-levels-en.txt": {
       "bytes": 741,
       "sha256": "9eb94ac8725d6b86c3e01321a81fb2b64fb633cb911c9c027a7aacb1d969cd5d"
+    },
+    "aux-strokes-manifest.json": {
+      "bytes": 2719291,
+      "sha256": "4e19d30cf2215134adda41727cc861cee76ebcf9ffd6456b6e48f010bb630f85"
+    },
+    "aux-strokes.tsv": {
+      "bytes": 819094,
+      "sha256": "a3bb2a32a4147648d46368f8c207ada153057127ea5991c7a6f1bd407240fab6"
     },
     "base.lx": {
       "bytes": 53270120,
@@ -38,8 +54,8 @@
       "sha256": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0"
     },
     "emoji-annotations.tsv": {
-      "bytes": 125043,
-      "sha256": "4393dd389a52188c9b417d912867c0e15d13c0cf2c7e781cc89fd476d3ea9fd7"
+      "bytes": 125031,
+      "sha256": "a0981f980cbcbc4693017f15553c3f8802b779e17c69cdda86bf7ebc8d7313d4"
     },
     "english-words.tsv": {
       "bytes": 10464985,

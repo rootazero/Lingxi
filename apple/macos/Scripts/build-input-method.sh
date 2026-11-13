@@ -88,6 +88,8 @@ EMOJI_ANNOTATIONS="${REPO_ROOT}/core/data/out/emoji-annotations.tsv"
 EMOJI_SEARCH="${REPO_ROOT}/core/data/out/emoji-search.tsv"
 EMOJI_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-emoji.txt"
 EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
+AUXILIARY_DIR="${REPO_ROOT}/core/data/out"
+AUXILIARY_VALIDATOR="${REPO_ROOT}/core/tools/auxiliary/verify_strokes.py"
 LEVELS_EN="${REPO_ROOT}/core/data/levels/levels-en.tsv"
 LEVELS_NOTICE="${REPO_ROOT}/core/data/levels/NOTICE-levels-en.txt"
 ENGLISH_RESOURCE_HEADER="# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
@@ -239,6 +241,8 @@ python3 "${EMOJI_VALIDATOR}" --search --repo-root "${REPO_ROOT}" --resource "${E
 grep -qi 'UNICODE LICENSE V3' "${EMOJI_NOTICE}" || fail "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
 python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${EMOJI_ANNOTATIONS}" \
   || fail "emoji-annotations.tsv 未通过运行时语义验证"
+python3 "${AUXILIARY_VALIDATOR}" --directory "${AUXILIARY_DIR}" \
+  || fail "辅助码资源不完整或来源校验失败；请先在 core/ 运行 make auxiliary-pack"
 [[ -f "${LEVELS_EN}" ]] || fail "缺少 levels-en.tsv: ${LEVELS_EN}"
 [[ -s "${LEVELS_EN}" ]] || fail "levels-en.tsv 为空: ${LEVELS_EN}"
 [[ -f "${LEVELS_NOTICE}" ]] || fail "缺少 NOTICE-levels-en.txt: ${LEVELS_NOTICE}"
@@ -390,6 +394,9 @@ cp "${ENGLISH_WORDS}" "${APP_DIR}/Contents/Resources/english-words.tsv"
 cp "${EMOJI_ANNOTATIONS}" "${APP_DIR}/Contents/Resources/emoji-annotations.tsv"
 cp "${EMOJI_SEARCH}" "${APP_DIR}/Contents/Resources/emoji-search.tsv"
 cp "${EMOJI_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt"
+for auxiliary_name in aux-strokes.tsv aux-strokes-manifest.json NOTICE-auxiliary.txt LICENSE-OFL-1.1.txt; do
+  cp "${AUXILIARY_DIR}/${auxiliary_name}" "${APP_DIR}/Contents/Resources/${auxiliary_name}"
+done
 cp "${LEVELS_EN}" "${APP_DIR}/Contents/Resources/levels-en.tsv"
 cp "${LEVELS_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt"
 cp "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}" "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}"
@@ -420,6 +427,8 @@ if [[ -n "${FULL_DICT_DIR}" ]]; then
   fi
   step "词库大小验证通过：base.lx $(numfmt --to=iec-i --suffix=B "${BASE_SIZE}" 2>/dev/null || echo "${BASE_SIZE} bytes")"
 fi
+python3 "${AUXILIARY_VALIDATOR}" --directory "${APP_DIR}/Contents/Resources" \
+  || fail "bundle 辅助码资源不完整或来源校验失败"
 [[ -f "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 缺少 Resources/english-words.tsv"
 [[ -s "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 内 english-words.tsv 为空"
 [[ -f "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" ]] || fail "bundle 缺少 Resources/emoji-annotations.tsv"

@@ -163,6 +163,12 @@ struct LocalContextPackagingTests {
     private func toyPackage(_ fixture: BundleCompatibilityTests.Fixture,
                             bundle: BundleCompatibilityTests.Bundle) throws -> URL {
         let macos = fixture.path("toy/macos")
+        let auxiliaryTools = fixture.path("core/tools/auxiliary")
+        try FileManager.default.createDirectory(at: auxiliaryTools, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: harness.repoRoot.appendingPathComponent("core/tools/auxiliary/verify_strokes.py"),
+            to: auxiliaryTools.appendingPathComponent("verify_strokes.py")
+        )
         let sharedScripts = fixture.path("Scripts")
         try FileManager.default.createDirectory(at: sharedScripts, withIntermediateDirectories: true)
         for name in ["cargo-guarded.sh", "cargo-memory-guard.sh"] {

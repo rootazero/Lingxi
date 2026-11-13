@@ -43,7 +43,7 @@ The new release package identity is:
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` | 66,035,200 | `9cbf4fa3d2341a54b9dd904256fa93e961c37b7e2c06a276780ed8ce5bb1efa` |
+| `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` | 66,035,200 | `9cbf4fa3d2341a54b9dd904256fa93e961c37b7e2c06a276780ed8ce5bb1efa1` |
 | `nsh/desktop/.nsh/out/lingxi-desktop.zip` | 75,036,269 | `be99e337a8b47ca532bd073927bfd0ca865143f408309dce990625780f11a605` |
 | packaged `base.lx` | 53,270,120 | `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` |
 | packaged `domain.lx` | 38,329,568 | `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0` |

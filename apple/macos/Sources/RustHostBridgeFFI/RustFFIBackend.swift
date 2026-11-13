@@ -807,10 +807,16 @@ public final class RustFFIBackend: HostBackend {
     ) throws -> FrameSnapshot {
         let decoded = try decode(frame)
         let pinyin = try displayPinyin(handle: handle, generation: decoded.generation)
-        // 顺序：帧字段 → 展示拼音 → 投影快照。前两步都已 owned-copy，第三次
-        // 调用（snapshot getter）终止前两次借用不会丢数据。
+        // 顺序：帧字段 → 展示拼音 → 投影快照 → 辅助视图。前几步都已 owned-copy，
+        // 每多一次 getter 调用只是终止上一份借用，不会丢数据。
         let promotion = try promotionSnapshot(handle: handle, generation: decoded.generation)
-        return decoded.withDisplayPinyin(pinyin).withPromotionSnapshot(promotion)
+        // 辅助视图必须拿同一个 frame generation 查询，并在返回值里比对
+        // windowStart / rowCount；不匹配则由 ``withAuxiliaryView`` 整份丢弃。
+        let auxiliary = try auxiliaryView(handle: handle, generation: decoded.generation)
+        return decoded
+            .withDisplayPinyin(pinyin)
+            .withPromotionSnapshot(promotion)
+            .withAuxiliaryView(auxiliary)
     }
 
     /// 读取已安装投影快照并做严格解码；无投影 ⇒ `nil`，其余异常一律抛错。
@@ -1118,7 +1124,116 @@ extension RustFFIBackend {
         return accepted == 1
     }
 
-    /// 真实 `lx_host_clear_learning_statistics`：清统计 / 末词 / 短期上下文，
+    // MARK: - 辅助码 ABI
+
+    public func setAuxiliaryConfig(_ config: AuxiliaryConfig) throws -> FrameSnapshot? {
+        guard let handle else { throw Self.destroyed() }
+        let before = try Self.currentFrame(handle)
+        var raw = LxAuxiliaryConfig(
+            size: UInt32(MemoryLayout<LxAuxiliaryConfig>.size), version: 1,
+            enabled: config.enabled ? 1 : 0, trigger: UInt32(config.trigger),
+            show_annotations: config.showAnnotations ? 1 : 0,
+            keep_empty: config.keepEmpty ? 1 : 0, reserved0: 0, reserved1: 0
+        )
+        let status = UInt32(lx_host_set_auxiliary_config(handle, &raw))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        let after = try Self.currentFrame(handle)
+        return after.generation == before.generation ? nil : after
+    }
+
+    public func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        let bytes = Array(path.utf8)
+        return try bytes.withUnsafeBufferPointer { buffer in
+            var stats = LxAuxiliaryImportStats(size: UInt32(MemoryLayout<LxAuxiliaryImportStats>.size),
+                                               version: 1, read: 0, usable: 0, skipped: 0, reserved: 0)
+            let input = LxBytes(ptr: buffer.baseAddress, len: UInt32(buffer.count), _pad: 0)
+            let status = UInt32(lx_auxiliary_inspect_table(input, rule.rawValue, &stats))
+            guard status == LXStatusCode.ok else {
+                throw BridgeError.from(status: status, stage: BridgeStage.config)
+            }
+            return try Self.decodeAuxiliaryStats(stats)
+        }
+    }
+
+    public func loadAuxiliaryTable(path: String?, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        guard let handle else { throw Self.destroyed() }
+        let bytes = Array((path ?? "").utf8)
+        return try bytes.withUnsafeBufferPointer { buffer in
+            var stats = LxAuxiliaryImportStats(size: UInt32(MemoryLayout<LxAuxiliaryImportStats>.size),
+                                               version: 1, read: 0, usable: 0, skipped: 0, reserved: 0)
+            let input = LxBytes(ptr: buffer.baseAddress, len: UInt32(buffer.count), _pad: 0)
+            let status = UInt32(lx_host_load_auxiliary_table(handle, input, rule.rawValue, &stats))
+            guard status == LXStatusCode.ok else {
+                throw BridgeError.from(status: status, stage: BridgeStage.config)
+            }
+            return try Self.decodeAuxiliaryStats(stats)
+        }
+    }
+
+    public func auxiliaryView(expectedGeneration: UInt64) throws -> AuxiliaryView? {
+        guard let handle else { throw Self.destroyed() }
+        return try Self.auxiliaryView(handle: handle, generation: expectedGeneration)
+    }
+
+    /// 复制辅助视图（窗口起点 / 逐行注释 / 状态）。
+    ///
+    /// `staleResult` ⇒ `nil`（该 generation 已被取代，没有可用视图）；其余非 OK
+    /// 状态或非法布局一律抛错，绝不把可疑字节当成注释展示。
+    private static func auxiliaryView(
+        handle: OpaquePointer, generation: UInt64
+    ) throws -> AuxiliaryView? {
+        var raw = LxAuxiliaryView(size: UInt32(MemoryLayout<LxAuxiliaryView>.size), version: 1,
+                                  generation: 0, window_start: 0, row_count: 0, flags: 0,
+                                  trigger: 0, code: LxBytes(ptr: nil, len: 0, _pad: 0), annotations: nil)
+        let status = UInt32(lx_host_auxiliary_view(handle, generation, &raw))
+        if status == LXStatusCode.staleResult { return nil }
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard raw.size == UInt32(MemoryLayout<LxAuxiliaryView>.size), raw.version == 1,
+              raw.generation == generation, raw.code._pad == 0,
+              raw.trigger <= UInt32(UInt8.max), raw.flags & ~UInt32(0x1F) == 0
+        else { throw malformedABI() }
+        let code = try decodeAuxiliaryString(raw.code)
+        let count = Int(raw.row_count)
+        guard count <= 1024 else { throw malformedABI() }
+        guard count == 0 || raw.annotations != nil else { throw malformedABI() }
+        var annotations: [String] = []
+        annotations.reserveCapacity(count)
+        if let pointer = raw.annotations, count > 0 {
+            for item in UnsafeBufferPointer(start: pointer, count: count) {
+                guard item._pad == 0 else { throw malformedABI() }
+                annotations.append(try decodeAuxiliaryString(item))
+            }
+        }
+        return AuxiliaryView(generation: raw.generation, windowStart: raw.window_start,
+                             rowCount: raw.row_count, flags: AuxiliaryFlags(rawValue: raw.flags),
+                             trigger: UInt8(raw.trigger), code: code, annotations: annotations)
+    }
+
+    public var auxiliarySupported: Bool { handle != nil }
+
+    private static func decodeAuxiliaryStats(_ raw: LxAuxiliaryImportStats) throws -> AuxiliaryImportStats {
+        guard raw.size == UInt32(MemoryLayout<LxAuxiliaryImportStats>.size), raw.version == 1,
+              raw.reserved == 0 else { throw malformedABI() }
+        return AuxiliaryImportStats(read: raw.read, usable: raw.usable, skipped: raw.skipped)
+    }
+
+    private static func decodeAuxiliaryString(_ raw: LxBytes) throws -> String {
+        guard raw._pad == 0 else { throw malformedABI() }
+        guard let pointer = raw.ptr else {
+            guard raw.len == 0 else { throw malformedABI() }
+            return ""
+        }
+        guard raw.len <= 4096 else { throw malformedABI() }
+        let bytes = UnsafeBufferPointer(start: pointer, count: Int(raw.len))
+        guard let value = String(bytes: bytes, encoding: .utf8) else { throw malformedABI() }
+        return value
+    }
+
+
     /// **保留用户词条**（words）与 L1 / 学习开关配置。
     ///
     /// 组合进行中（active composition）→ Rust 返回 `INVALID_ARGUMENT` 且**不延迟执行**、

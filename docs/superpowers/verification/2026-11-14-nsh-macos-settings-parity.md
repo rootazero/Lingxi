@@ -2,7 +2,7 @@
 
 Date: 2026-11-14
 Worktree: `D:/Workspace/Lingxi/.worktrees/nsh-settings-parity`
-Fix-round-2 source: `68790bf92a8c8dcb4f85b0f90447bb10e9e02214` (`test(nsh): clarify paged selection descriptions`)
+Fix-round-3 evidence-integrity update; source package remains `68790bf92a8c8dcb4f85b0f90447bb10e9e02214` (`test(nsh): clarify paged selection descriptions`)
 Status: **IN PROGRESS / BLOCKED by one mandatory native Windows keyboard gate**
 
 This record covers the rebuilt Windows package and fresh native evidence after the reviewed Task4A source fixes. Task4A fixed page-local candidate rendering with absolute selection callbacks and removed Workbench key bindings while Preferences is open. No core, ABI, generated, dependency, framework or product changes were made in this fix round. The parent owns the final branch report.
@@ -48,17 +48,19 @@ The new release package identity is:
 | packaged `base.lx` | 53,270,120 | `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` |
 | packaged `domain.lx` | 38,329,568 | `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0` |
 
-The packaged dictionaries match the official `core/data/out/base.lx` and `core/data/out/domain.lx` byte-for-byte. Hash and size records are `task4-postfix-package-hashes-sha256.txt` and `task4-postfix-package-sizes.txt` under the evidence root.
+The packaged dictionaries match the official `core/data/out/base.lx` and `core/data/out/domain.lx` byte-for-byte. Machine-generated readback files are `task4-postfix-package-hashes-sha256.txt`, `task4-postfix-package-sizes.txt`, and `task4-round3-package-identity.json` under the evidence root. The identity manifest records source commit `68790bf92a8c8dcb4f85b0f90447bb10e9e02214`, package paths, byte sizes and full 64-hex SHA-256 values.
 
-## Isolation, layout and persistence
+## Round3 current-package native evidence
 
-All real package launches used `System.Diagnostics.ProcessStartInfo` with `UseShellExecute=false` and only the child environment entry `APPDATA=C:\Temp\lingxi-nsh-settings-parity-20261114\appdata`. No global environment or real-user configuration was changed. Screenshots were bounded to the package-owned HWND. The per-monitor-V2 thread context used 192 DPI and restored the previous context in `finally`; no display or system DPI setting changed.
+All round3 launches used `System.Diagnostics.ProcessStartInfo` with `UseShellExecute=false` and fresh child-only APPDATA paths. No global environment or real-user configuration was changed. Screenshots were bounded to the package-owned HWND. The per-monitor-V2 measurement thread used 192 DPI and restored the previous context in `finally`.
 
-The five fixed category IDs were opened in order: `general`, `candidateWindow`, `chineseInput`, `fuzzy`, `dictionary`. Fresh package captures cover both requested logical client sizes: 1000×800 → 2000×1600 physical pixels and 640×800 → 1280×1600 physical pixels. The wide layout uses the left category navigation; the narrow layout uses compact top navigation. Candidate orientation controls and the width slider remain visible at the narrow size. The corrected measurements are in `task4-native-corrected.json`; screenshots are under `screenshots/corrected-1000-*` and `screenshots/corrected-640-*`.
+Fresh five-page captures cover both requested logical client sizes: 1000×800 → 2000×1600 physical pixels and 640×800 → 1280×1600 physical pixels. The wide layout uses left category navigation; the narrow layout uses compact top navigation. Candidate orientation controls and the width slider remain visible. Machine-readable output is `task4-round3-native-corrected.json`; it contains ten captures, the current executable SHA-256 `9cbf4fa3d2341a54b9dd904256fa93e961c37b7e2c06a276780ed8ce5bb1efa1`, 66,035,200 bytes, launch timestamp and the fresh APPDATA path. Screenshots use `screenshots/round3-corrected-{1000,640}-*`.
 
-The package Preferences UI applied `selection_threshold` values 1, 2, 3 and 4 in sequence, reloaded configuration with 4 visible, and loaded 4 after closing and relaunching with the same isolated APPDATA. The full transition record remains in `native-preferences-pass2.json`. The typed-invalid config probe displayed the real configuration error and dictionary-unavailable state, and restored the valid config in `finally`.
+The round3 Preferences output is `task4-round3-native-preferences.json`. It opened all five categories, applied threshold values 1, 2, 3 and 4, reloaded with 4 visible, and restarted with the same isolated APPDATA with 4 visible. Its two launches and five page screenshots use the `round3-postfix-appdata` and `round3-native-*` paths. A fresh typed-invalid configuration probe against the same executable is `task4-round3-native-invalid-config.json` with screenshot `screenshots/round3-invalid-config.png`; it showed the configuration error and dictionary-unavailable state. The applied-but-unsaved result below is also fresh round3 evidence.
 
-A fresh copy of the new release directory was placed at `C:\Temp\lingxi-nsh-settings-parity-20261114\long-package\lingxi-installed-resources-with-a-deliberately-long-path-for-settings-parity-20261114`. At both sizes its dictionary page displayed the wrapped long `\\?...base.lx` path and 600,000 entries / 434,942 keys. Replacing its `config.json` with a directory and applying a threshold displayed the real warning `已生效但未保存：configuration I/O failed: 拒绝访问。 (os error 5)`. Evidence: `task4-native-long-corrected.json` and `screenshots/corrected-longpath-{1000,640}-{dictionary,real-error}.png`. Configuration and DPI context were restored in `finally`.
+The current release directory was copied to `C:\Temp\lingxi-nsh-settings-parity-20261114\round3-postfix-long-package\lingxi-installed-resources-with-a-deliberately-long-path-for-settings-parity-20261114`. The copied executable was hashed before launch and matches the current executable SHA-256 above; copied official `base.lx` and `domain.lx` also match the source hashes. At both sizes the dictionary page displayed the wrapped `\\?...base.lx` path and 600,000 entries / 434,942 keys. Replacing `config.json` with a directory and applying a threshold displayed `已生效但未保存：configuration I/O failed: 拒绝访问。 (os error 5)`. Machine-readable output is `task4-round3-native-long-corrected.json`; it has dictionary and real-error captures at both sizes, with screenshots `screenshots/round3-longpath-{1000,640}-{dictionary,real-error}.png`. Valid configuration and the per-thread DPI context were restored in `finally`.
+
+Earlier round2 JSON and screenshots remain preserved as historical records. They are not used as the current five-page, threshold, or long-path evidence.
 
 ## Native keyboard and candidate evidence
 
@@ -88,4 +90,4 @@ All generated native scripts, logs, JSON and screenshots are outside Git at:
 
 `C:/Temp/lingxi-nsh-settings-parity-20261114/`
 
-Relevant fix-round-2 artifacts include `task4-postfix-build-windows.log`, `task4-postfix-nsh-check.log`, `task4-postfix-nsh-test.log`, `task4-postfix-l1-perf.log`, `task4-postfix-preferences-focus.json`, `task4-postfix-preferences-candidate-focus.json`, `task4-native-fix-round1.json`, `task4-native-composition-navigation.json`, `task4-native-long-corrected.json`, the corrected layout/error screenshots, and the package hash/size files.
+The current-package fix-round-3 evidence index is `task4-round3-package-identity.json`, `task4-postfix-package-hashes-sha256.txt`, `task4-postfix-package-sizes.txt`, `task4-round3-native-corrected.json`, `task4-round3-native-preferences.json`, `task4-round3-native-invalid-config.json`, `task4-round3-native-long-corrected.json`, the four `task4-round3-native-*.log` files, and the `screenshots/round3-*` captures. Earlier round2 JSON and screenshots remain preserved as historical records and are not used as the fresh five-page, threshold, invalid-config or long-path evidence.

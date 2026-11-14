@@ -5,7 +5,8 @@ import UIKit
 final class SettingsViewController: UIViewController {
     private let model: SettingsModel
     private let voiceCoordinator: MainAppVoiceCoordinator?
-    let schemeControl = UISegmentedControl(items: IOSInputScheme.allCases.map(\.displayName))
+    let schemeControl = UISegmentedControl(items: IOSInputMethodFamily.allCases.map(\.displayName))
+    let shuangpinSchemeControl = UISegmentedControl(items: IOSShuangpinScheme.allCases.map(\.displayName))
     let exportButton = UIButton(type: .system)
     let voiceButton = UIButton(type: .system)
     let statusLabel = UILabel()
@@ -30,9 +31,13 @@ final class SettingsViewController: UIViewController {
         super.viewDidLoad()
         title = "灵犀输入设置"
         view.backgroundColor = .systemBackground
-        schemeControl.accessibilityLabel = "输入方案"
-        schemeControl.accessibilityIdentifier = "settings.scheme"
+        schemeControl.accessibilityLabel = "输入法类型"
+        schemeControl.accessibilityIdentifier = "settings.inputMethod"
+        schemeControl.setEnabled(false, forSegmentAt: IOSInputMethodFamily.allCases.firstIndex(of: .wubi) ?? 2)
         schemeControl.addTarget(self, action: #selector(schemeChanged), for: .valueChanged)
+        shuangpinSchemeControl.accessibilityLabel = "双拼方案"
+        shuangpinSchemeControl.accessibilityIdentifier = "settings.shuangpinScheme"
+        shuangpinSchemeControl.addTarget(self, action: #selector(shuangpinSchemeChanged), for: .valueChanged)
         exportButton.setTitle("导出共享设置", for: .normal)
         exportButton.accessibilityLabel = "导出共享设置"
         exportButton.accessibilityIdentifier = "settings.exportConfig"
@@ -63,8 +68,9 @@ final class SettingsViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
 
-        stack.addArrangedSubview(label("输入方案（快捷入口）", style: .headline))
+        stack.addArrangedSubview(label("输入法类型（快捷入口）", style: .headline))
         stack.addArrangedSubview(schemeControl)
+        stack.addArrangedSubview(shuangpinSchemeControl)
         stack.addArrangedSubview(label(
             "方案和输入设置使用不可变配置写入共享 config.json；键盘在下一次启用时读取。",
             style: .subheadline
@@ -125,9 +131,17 @@ final class SettingsViewController: UIViewController {
     }
 
     @objc private func schemeChanged() {
-        let index = max(0, min(schemeControl.selectedSegmentIndex, IOSInputScheme.allCases.count - 1))
-        let saved = model.selectScheme(IOSInputScheme.allCases[index])
-        if !saved { statusLabel.text = model.diagnostic }
+        let index = max(0, min(schemeControl.selectedSegmentIndex, IOSInputMethodFamily.allCases.count - 1))
+        let inputMethod = IOSInputMethodFamily.allCases[index]
+        if inputMethod.isSelectable {
+            _ = model.selectInputMethod(inputMethod)
+        }
+        refresh()
+    }
+
+    @objc private func shuangpinSchemeChanged() {
+        let index = max(0, min(shuangpinSchemeControl.selectedSegmentIndex, IOSShuangpinScheme.allCases.count - 1))
+        _ = model.selectShuangpinScheme(IOSShuangpinScheme.allCases[index])
         refresh()
     }
 
@@ -177,7 +191,10 @@ final class SettingsViewController: UIViewController {
     }
 
     private func refresh() {
-        schemeControl.selectedSegmentIndex = IOSInputScheme.allCases.firstIndex(of: model.configuration.scheme) ?? 0
+        let inputMethod = model.configuration.inputMethod ?? .quanpin
+        schemeControl.selectedSegmentIndex = IOSInputMethodFamily.allCases.firstIndex(of: inputMethod) ?? 0
+        shuangpinSchemeControl.selectedSegmentIndex = IOSShuangpinScheme.allCases.firstIndex(of: model.configuration.shuangpinScheme) ?? 0
+        shuangpinSchemeControl.isHidden = inputMethod != .shuangpin
         statusLabel.text = model.diagnostic
     }
 }

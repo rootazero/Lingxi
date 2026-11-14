@@ -356,8 +356,8 @@ struct SettingsTests {
             "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
             "dictionary", "statistics", "advanced", "about"
         ])
-        #expect(SettingsCategoryRegistry.allItemIDs.count == 82)
-        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 82)
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 76)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 76)
         #expect(SettingsCategory.dictionary.itemIDs.contains("auxiliaryDictionary"))
         #expect(SettingsItemDispositionRegistry.descriptor(for: "auxiliaryDictionary") != nil)
         #expect(SettingsCategory.chineseInput.itemIDs.contains("auxiliarySettings"))
@@ -374,7 +374,7 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
         let controller = SettingsViewController(model: model)
         controller.loadViewIfNeeded()
-        #expect(controller.schemeControl.numberOfSegments == IOSInputScheme.allCases.count)
+        #expect(controller.schemeControl.numberOfSegments == IOSInputMethodFamily.allCases.count)
         #expect(controller.schemeControl.superview != nil)
         #expect(controller.statusLabel.superview != nil)
         #expect(controller.exportButton.superview != nil)
@@ -668,12 +668,13 @@ struct SettingsTests {
 
         let chinese = SettingsCategoryViewController(category: .chineseInput, model: model)
         chinese.loadViewIfNeeded()
-        let xiaohe = allSubviews(of: chinese.view).compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" }
-        xiaohe?.sendActions(for: .touchUpInside)
-        let refreshedXiaohe = allSubviews(of: chinese.view).compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" }
-        #expect(refreshedXiaohe?.title(for: .normal) == "选择")
+        let inputMethod = allSubviews(of: chinese.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" }
+        inputMethod?.selectedSegmentIndex = 1
+        inputMethod?.sendActions(for: .valueChanged)
+        let refreshedInputMethod = allSubviews(of: chinese.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" }
+        #expect(refreshedInputMethod?.selectedSegmentIndex == 0)
 
         let cloud = SettingsCategoryViewController(category: .cloud, model: model)
         cloud.loadViewIfNeeded()
@@ -1052,11 +1053,16 @@ struct SettingsTests {
             .first { $0.accessibilityIdentifier == "jianpinEnabled" })
         jianpin.isOn = !jianpin.isOn
         jianpin.sendActions(for: .valueChanged)
-        let xiaohe = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" })
-        xiaohe.sendActions(for: .touchUpInside)
+        let inputMethod = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" })
+        inputMethod.selectedSegmentIndex = 1
+        inputMethod.sendActions(for: .valueChanged)
+        let shuangpinScheme = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "shuangpinScheme" })
+        shuangpinScheme.selectedSegmentIndex = 6
+        shuangpinScheme.sendActions(for: .valueChanged)
         let reopened = try store.load()
-        #expect(reopened.scheme == .xiaohe)
+        #expect(reopened.scheme == .ziguang)
         #expect(reopened.jianpinEnabled == jianpin.isOn)
         #expect(reopened.inputModeSwitchKey == "control")
         let json = try #require(JSONSerialization.jsonObject(

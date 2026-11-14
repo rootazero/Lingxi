@@ -107,8 +107,11 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
 
     public let schemaVersion: Int
     public private(set) var inputScheme: IOSInputScheme
+    private var persistedShuangpinScheme: IOSShuangpinScheme
     /// Source-compatible read access for existing iOS callers.
     public var scheme: IOSInputScheme { inputScheme }
+    public var inputMethod: IOSInputMethodFamily? { inputScheme.inputMethod }
+    public var shuangpinScheme: IOSShuangpinScheme { persistedShuangpinScheme }
     public private(set) var showPinyinInCandidates: Bool
     public private(set) var pageSize: Int
     public private(set) var jianpinEnabled: Bool
@@ -180,6 +183,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public init(scheme: IOSInputScheme = .quanpin, cloudApiKey: String? = nil) {
         schemaVersion = Self.currentSchemaVersion
         inputScheme = scheme
+        persistedShuangpinScheme = scheme.shuangpinScheme ?? .xiaohe
         showPinyinInCandidates = false
         pageSize = Self.defaultPageSize
         jianpinEnabled = true
@@ -315,9 +319,35 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         return copy
     }
 
+    public func withInputMethod(_ inputMethod: IOSInputMethodFamily) throws(IOSConfigurationStoreError) -> Self {
+        guard inputMethod.isSelectable else { throw .unsupportedScheme }
+        var copy = self
+        switch inputMethod {
+        case .quanpin:
+            copy.inputScheme = .quanpin
+        case .shuangpin:
+            copy.inputScheme = copy.persistedShuangpinScheme.runtimeScheme
+        case .wubi:
+            throw .unsupportedScheme
+        }
+        return copy
+    }
+
+    public func withShuangpinScheme(_ scheme: IOSShuangpinScheme) -> Self {
+        var copy = self
+        copy.persistedShuangpinScheme = scheme
+        if copy.inputMethod == .shuangpin {
+            copy.inputScheme = scheme.runtimeScheme
+        }
+        return copy
+    }
+
     public func withScheme(_ scheme: IOSInputScheme) -> Self {
         var copy = self
         copy.inputScheme = scheme
+        if let shuangpinScheme = scheme.shuangpinScheme {
+            copy.persistedShuangpinScheme = shuangpinScheme
+        }
         return copy
     }
 
@@ -348,7 +378,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, version, inputScheme, scheme, cloudApiKey, cloudEndpoint, cloudModel
+        case schemaVersion, version, inputScheme, scheme, inputMethod, shuangpinScheme, cloudApiKey, cloudEndpoint, cloudModel
         case showPinyinInCandidates, page_size, jianpinEnabled
         case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey, auxiliaryCode
         case chinesePunctuationMode, englishPunctuationMode, smartPunctuationEnabled
@@ -379,12 +409,35 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         } else {
             schemeKey = try values.decodeIfPresent(String.self, forKey: .inputScheme)
         }
-        guard let schemeKey, let decodedScheme = IOSInputScheme(protocolKey: schemeKey) else {
-            throw IOSConfigurationStoreError.unsupportedScheme
+        let decodedScheme: IOSInputScheme
+        let decodedShuangpinScheme: IOSShuangpinScheme
+        if let rawInputMethod = try values.decodeIfPresent(String.self, forKey: .inputMethod) {
+            guard let inputMethod = IOSInputMethodFamily(rawValue: rawInputMethod), inputMethod.isSelectable else {
+                throw IOSConfigurationStoreError.unsupportedScheme
+            }
+            switch inputMethod {
+            case .quanpin:
+                decodedScheme = .quanpin
+                decodedShuangpinScheme = try values.decodeIfPresent(IOSShuangpinScheme.self, forKey: .shuangpinScheme) ?? .xiaohe
+            case .shuangpin:
+                decodedShuangpinScheme = try values.decodeIfPresent(IOSShuangpinScheme.self, forKey: .shuangpinScheme) ?? .xiaohe
+                decodedScheme = decodedShuangpinScheme.runtimeScheme
+            case .wubi:
+                throw IOSConfigurationStoreError.unsupportedScheme
+            }
+        } else {
+            guard let schemeKey, let legacyScheme = IOSInputScheme(protocolKey: schemeKey) else {
+                throw IOSConfigurationStoreError.unsupportedScheme
+            }
+            decodedScheme = legacyScheme
+            decodedShuangpinScheme = try values.decodeIfPresent(IOSShuangpinScheme.self, forKey: .shuangpinScheme)
+                ?? legacyScheme.shuangpinScheme
+                ?? .xiaohe
         }
 
         schemaVersion = Self.currentSchemaVersion
         inputScheme = decodedScheme
+        persistedShuangpinScheme = decodedShuangpinScheme
         showPinyinInCandidates = try values.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
         pageSize = Self.normalizedPageSize(try values.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize)
         jianpinEnabled = try values.decodeIfPresent(Bool.self, forKey: .jianpinEnabled) ?? true
@@ -433,6 +486,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
         try values.encode(inputScheme.protocolKey, forKey: .inputScheme)
+        try values.encode(inputMethod?.rawValue, forKey: .inputMethod)
+        try values.encode(persistedShuangpinScheme, forKey: .shuangpinScheme)
         try values.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
         try values.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try values.encode(cloudModel, forKey: .cloudModel)

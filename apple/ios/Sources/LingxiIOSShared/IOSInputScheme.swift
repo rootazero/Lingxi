@@ -1,3 +1,56 @@
+public enum IOSInputMethodFamily: String, Codable, CaseIterable, Sendable {
+    case quanpin
+    case shuangpin
+    case wubi
+
+    public var displayName: String {
+        switch self {
+        case .quanpin: "全拼"
+        case .shuangpin: "双拼"
+        case .wubi: "五笔（暂未开放）"
+        }
+    }
+
+    public var isSelectable: Bool { self != .wubi }
+}
+
+public enum IOSShuangpinScheme: String, Codable, CaseIterable, Sendable {
+    case xiaohe
+    case ziranma
+    case microsoft
+    case sogou
+    case abc
+    case jiajia
+    case ziguang
+
+    public var displayName: String { runtimeScheme.displayName }
+
+    public var runtimeScheme: IOSInputScheme {
+        switch self {
+        case .xiaohe: .xiaohe
+        case .ziranma: .ziranma
+        case .microsoft: .microsoft
+        case .sogou: .sogou
+        case .abc: .abc
+        case .jiajia: .jiajia
+        case .ziguang: .ziguang
+        }
+    }
+
+    public init?(runtimeScheme: IOSInputScheme) {
+        switch runtimeScheme {
+        case .xiaohe: self = .xiaohe
+        case .ziranma: self = .ziranma
+        case .microsoft: self = .microsoft
+        case .sogou: self = .sogou
+        case .abc: self = .abc
+        case .jiajia: self = .jiajia
+        case .ziguang: self = .ziguang
+        default: return nil
+        }
+    }
+}
+
 public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
     case quanpin = 0
     case xiaohe = 1
@@ -8,6 +61,18 @@ public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
     case jiajia = 6
     case ziguang = 7
     case nineKey = 8
+
+    public var inputMethod: IOSInputMethodFamily? {
+        switch self {
+        case .quanpin: .quanpin
+        case .xiaohe, .ziranma, .microsoft, .sogou, .abc, .jiajia, .ziguang: .shuangpin
+        case .nineKey: nil
+        }
+    }
+
+    public var shuangpinScheme: IOSShuangpinScheme? {
+        IOSShuangpinScheme(runtimeScheme: self)
+    }
 
     public var protocolKey: String {
         switch self {

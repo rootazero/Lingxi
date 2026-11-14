@@ -363,6 +363,33 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(try store.load().l2AssociationEnabled, false)
     }
 
+    func testTwoLevelInputMethodSelectionPreservesDoublePinyinChoice() throws {
+        var configuration = LingxiConfiguration.default
+        configuration.inputScheme = "xiaohe"
+        XCTAssertEqual(configuration.inputMethod, .shuangpin)
+        XCTAssertEqual(configuration.shuangpinScheme, .xiaohe)
+
+        configuration = try configuration.withInputMethod(.quanpin)
+        configuration = configuration.withShuangpinScheme(.ziguang)
+        XCTAssertEqual(configuration.inputScheme, "quanpin")
+        XCTAssertEqual(configuration.shuangpinScheme, .ziguang)
+
+        configuration = try configuration.withInputMethod(.shuangpin)
+        XCTAssertEqual(configuration.inputScheme, "ziguang")
+        XCTAssertEqual(configuration.inputMethod, .shuangpin)
+        XCTAssertThrowsError(try configuration.withInputMethod(.wubi))
+    }
+
+    func testTwoLevelInputMethodFieldsDecodeAndRejectWubi() throws {
+        try writeRawJSON(#"{"version":1,"inputScheme":"ziguang"}"#)
+        let legacy = try store.load()
+        XCTAssertEqual(legacy.inputMethod, .shuangpin)
+        XCTAssertEqual(legacy.shuangpinScheme, .ziguang)
+
+        try writeRawJSON(#"{"version":1,"inputScheme":"quanpin","inputMethod":"wubi"}"#)
+        XCTAssertThrowsError(try store.load())
+    }
+
     // MARK: - decode 失败处理
 
     func testMalformedNonSecretFieldFailsDecode() throws {

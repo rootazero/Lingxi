@@ -180,8 +180,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pageViews: [PreferencesCategory: NSView] = [:]
     /// 侧栏选中状态（纯值模型，测试可独立驱动）。
     private var sidebarSelection = PreferencesSidebarSelection()
-    /// 输入方案 / 简拼控件（Task 8）；八套方案全部可选（含自然码与其余双拼）。
+    /// 输入法类型与双拼方案控件。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let shuangpinSchemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var shuangpinSchemeRow: NSView?
     private var pendingInputScheme: String?
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
     private let englishCandidatesCheckbox = NSButton(checkboxWithTitle: "英文候选", target: nil, action: nil)
@@ -863,13 +865,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         privacyStatusLabel.lineBreakMode = .byWordWrapping
         privacyStatusLabel.maximumNumberOfLines = 3
 
-        // 输入方案 / 简拼：七套双拼 + 全拼全部进入列表并可选择。
-        // 未核实的旧方案（国标 / 首道 / 小浪）不出现，避免伪装支持。
+        // 输入法类型 / 双拼方案：五笔只展示为禁用项，不进入运行时配置。
         schemePopup.removeAllItems()
-        for item in Self.schemePopupItems() {
-            schemePopup.addItem(withTitle: item.displayName)
-            schemePopup.lastItem?.representedObject = item.id
-            schemePopup.lastItem?.isEnabled = item.isSelectable
+        for inputMethod in InputMethodFamily.allCases {
+            schemePopup.addItem(withTitle: inputMethod.displayName)
+            schemePopup.lastItem?.representedObject = inputMethod.rawValue
+            schemePopup.lastItem?.isEnabled = inputMethod.isSelectable
+        }
+        shuangpinSchemePopup.removeAllItems()
+        for scheme in InputShuangpinScheme.allCases {
+            shuangpinSchemePopup.addItem(withTitle: scheme.displayName)
+            shuangpinSchemePopup.lastItem?.representedObject = scheme.rawValue
         }
         englishCandidatesCheckbox.target = self
         englishCandidatesCheckbox.action = #selector(candidateToggleChanged(_:))
@@ -902,7 +908,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         schemePopup.target = self
         schemePopup.action = #selector(inputSchemeSelected(_:))
-        schemePopup.setAccessibilityIdentifier("Preferences.scheme")
+        schemePopup.setAccessibilityIdentifier("Preferences.inputMethod")
+        shuangpinSchemePopup.target = self
+        shuangpinSchemePopup.action = #selector(shuangpinSchemeSelected(_:))
+        shuangpinSchemePopup.setAccessibilityIdentifier("Preferences.shuangpinScheme")
         jianpinCheckbox.setAccessibilityIdentifier("Preferences.scheme.jianpin")
         applyInputSettingsButton.setAccessibilityIdentifier("Preferences.scheme.apply")
         applyInputSettingsButton.target = self
@@ -1623,9 +1632,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Input scheme / jianpin
 
-    /// 输入方案与简拼（Task 8）：真实可编辑控件；八套方案均可选。
+    /// 输入法类型 / 双拼方案 / 简拼控件：五笔只展示为禁用项。
     private func makeInputSettingsStack() -> NSStackView {
-        let schemeRow = Self.formRow(label: "方案", field: schemePopup)
+        let schemeRow = Self.formRow(label: "输入法类型", field: schemePopup)
+        shuangpinSchemeRow = Self.formRow(label: "双拼方案", field: shuangpinSchemePopup)
         let hint = PreferencesRowFactory.hint(
             "双拼方案中，分号只在引擎确认的合法第二键位置进入编码，其余情况仍输入中文标点；Enter 直接上屏原始拼音。")
 
@@ -1636,6 +1646,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let schemeSection = PreferencesRowFactory.section(title: "输入方案", rows: [
             schemeRow,
+            shuangpinSchemeRow!,
             jianpinCheckbox,
             hint
         ])
@@ -1890,10 +1901,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         for (identifier, _, keyPath) in utilityToggleDefinitions {
             utilityToggleControls[identifier]?.state = stored[keyPath: keyPath] ? .on : .off
         }
-        let items = Self.schemePopupItems()
-        // 全部项都可选；未知历史值回落到全拼显示。
-        let index = items.firstIndex { $0.isSelectable && $0.id == fieldValues.inputScheme.id } ?? 0
-        schemePopup.selectItem(at: index)
+        let inputMethod = fieldValues.inputMethod ?? .quanpin
+        if let index = InputMethodFamily.allCases.firstIndex(of: inputMethod) {
+            schemePopup.selectItem(at: index)
+        }
+        if let index = InputShuangpinScheme.allCases.firstIndex(of: fieldValues.shuangpinScheme) {
+            shuangpinSchemePopup.selectItem(at: index)
+        }
+        shuangpinSchemeRow?.isHidden = inputMethod != .shuangpin
         pendingInputScheme = nil
         jianpinCheckbox.state = fieldValues.jianpinEnabled ? .on : .off
         englishCandidatesCheckbox.state = fieldValues.englishCandidatesEnabled ? .on : .off
@@ -2014,12 +2029,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return items[index]
     }
 
+    private func selectedInputMethod() -> InputMethodFamily {
+        guard let rawValue = schemePopup.selectedItem?.representedObject as? String,
+              let inputMethod = InputMethodFamily(rawValue: rawValue) else { return .quanpin }
+        return inputMethod
+    }
+
+    private func selectedShuangpinScheme() -> InputShuangpinScheme {
+        guard let rawValue = shuangpinSchemePopup.selectedItem?.representedObject as? String,
+              let scheme = InputShuangpinScheme(rawValue: rawValue) else { return .xiaohe }
+        return scheme
+    }
+
     private func selectedInputScheme() -> String {
-        schemePopup.selectedItem?.representedObject as? String
-            ?? SchemeCatalogItem.quanpin.id
+        switch selectedInputMethod() {
+        case .quanpin: return "quanpin"
+        case .shuangpin: return selectedShuangpinScheme().rawValue
+        case .wubi: return "wubi"
+        }
     }
 
     @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
+        let inputMethod = selectedInputMethod()
+        guard inputMethod.isSelectable else {
+            refreshInputSettingsControls()
+            return
+        }
+        pendingInputScheme = selectedInputScheme()
+    }
+
+    @objc private func shuangpinSchemeSelected(_ sender: NSPopUpButton) {
         pendingInputScheme = selectedInputScheme()
     }
 

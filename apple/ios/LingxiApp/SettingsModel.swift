@@ -212,6 +212,21 @@ final class SettingsModel {
     }
 
     @discardableResult
+    func selectInputMethod(_ inputMethod: IOSInputMethodFamily) -> Bool {
+        guard inputMethod.isSelectable else {
+            configurationDiagnostic = "五笔暂未开放；设置未保存。"
+            rebuildDiagnostic()
+            return false
+        }
+        return save({ try $0.withInputMethod(inputMethod) }, successMessage: "输入法类型已保存；键盘将在下次启用时读取。")
+    }
+
+    @discardableResult
+    func selectShuangpinScheme(_ scheme: IOSShuangpinScheme) -> Bool {
+        save({ $0.withShuangpinScheme(scheme) }, successMessage: "双拼方案已保存；键盘将在下次启用时读取。")
+    }
+
+    @discardableResult
     func selectScheme(_ scheme: IOSInputScheme) -> Bool {
         save({ $0.withScheme(scheme) }, successMessage: "输入方案已保存；键盘将在下次启用时读取。")
     }

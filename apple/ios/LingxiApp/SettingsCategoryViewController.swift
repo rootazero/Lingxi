@@ -150,8 +150,22 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: "当前画布跟随 iOS 系统浅色/深色外观；macOS 浮动窗口主题不在 iOS。")
         case "candidateWindowLayout":
             return row(title: descriptor.title, detail: "当前画布按 iPhone/iPad 尺寸自适应，并使用触控分页；没有 macOS 浮动窗口定位。")
-        case let id where id.hasPrefix("inputScheme."):
-            return schemeRow(id: id)
+        case "inputMethod":
+            let control = segmented(
+                id: descriptor.id,
+                items: IOSInputMethodFamily.allCases.map(\.displayName),
+                selected: IOSInputMethodFamily.allCases.firstIndex(of: model.configuration.inputMethod ?? .quanpin) ?? 0
+            )
+            control.setEnabled(false, forSegmentAt: IOSInputMethodFamily.allCases.firstIndex(of: .wubi) ?? 2)
+            return row(title: descriptor.title, detail: "五笔暂未开放。", control: control)
+        case "shuangpinScheme":
+            let row = row(title: descriptor.title, detail: "保存后键盘下次启用时使用。", control: segmented(
+                id: descriptor.id,
+                items: IOSShuangpinScheme.allCases.map(\.displayName),
+                selected: IOSShuangpinScheme.allCases.firstIndex(of: model.configuration.shuangpinScheme) ?? 0
+            ))
+            row.isHidden = model.configuration.inputMethod != .shuangpin
+            return row
         case "chinesePunctuationMode":
             return row(title: descriptor.title, control: punctuationControl(id: descriptor.id, selected: model.configuration.chinesePunctuationMode))
         case "englishPunctuationMode":
@@ -364,6 +378,10 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         let id = sender.accessibilityIdentifier ?? ""
         let saved: Bool
         switch id {
+        case "inputMethod":
+            saved = model.selectInputMethod(IOSInputMethodFamily.allCases[sender.selectedSegmentIndex])
+        case "shuangpinScheme":
+            saved = model.selectShuangpinScheme(IOSShuangpinScheme.allCases[sender.selectedSegmentIndex])
         case "pageSize": saved = model.updatePageSize(sender.selectedSegmentIndex + 5)
         case "chinesePunctuationMode": saved = model.updateInputPreferences(chinesePunctuation: sender.selectedSegmentIndex == 0 ? .fullwidth : .halfwidth)
         case "englishPunctuationMode": saved = model.updateInputPreferences(englishPunctuation: sender.selectedSegmentIndex == 0 ? .fullwidth : .halfwidth)

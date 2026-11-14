@@ -1,0 +1,250 @@
+use lingxi_windows::{
+    ConfigStore, DesktopConfig, DesktopKey, HostPaths, InputMode, InputPhase, ResourcePaths,
+    WindowsHost, WindowInput,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static REAL_ENGINE_TEST: Mutex<()> = Mutex::new(());
+static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let sequence = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "lingxi-host-input-{name}-{}-{sequence}",
+            std::process::id()
+        ));
+        if path.exists() {
+            fs::remove_dir_all(&path).unwrap();
+        }
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn learning_dir(&self) -> PathBuf {
+        let path = self.0.join("learning");
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn host(dir: &TestDir, config: DesktopConfig) -> WindowsHost {
+    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    WindowsHost::create(
+        config,
+        HostPaths {
+            resources: ResourcePaths::resolve_development(&repository_root).unwrap(),
+            learning_dir: dir.learning_dir(),
+            config: ConfigStore::at(dir.0.join("config.json")),
+        },
+    )
+}
+
+fn input(phase: InputPhase, key: &str, text: &str) -> WindowInput {
+    WindowInput {
+        phase,
+        logical_key: key.to_owned(),
+        decoded_text: text.to_owned(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        caps_lock: false,
+        alt_gr: false,
+        repeat: false,
+    }
+}
+
+fn text(key: &str, value: &str) -> WindowInput {
+    input(InputPhase::Text, key, value)
+}
+
+#[test]
+fn input_state_starts_chinese_and_isolated_shift_release_toggles_once() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("shift-toggle");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    assert_eq!(host.input_state().mode, InputMode::Chinese);
+    assert_eq!(host.input_state().punctuation_mode, "fullwidth");
+
+    host.process_input(input(InputPhase::KeyDown, "Shift", ""));
+    host.process_input(input(InputPhase::KeyUp, "Shift", ""));
+    assert_eq!(host.input_state().mode, InputMode::English);
+
+    host.process_input(input(InputPhase::KeyDown, "Shift", ""));
+    host.process_input(input(InputPhase::KeyDown, "A", "A"));
+    host.process_input(input(InputPhase::KeyUp, "A", ""));
+    host.process_input(input(InputPhase::KeyUp, "Shift", ""));
+    assert_eq!(host.input_state().mode, InputMode::English);
+}
+
+#[test]
+fn chinese_punctuation_commits_l1_candidate_once_and_pairs_quotes() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("punctuation");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    for character in "nihao".chars() {
+        host.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let before = host.snapshot();
+    let candidate = before.candidates[before.highlight as usize].text.clone();
+    let punctuation = host.process_input(text(",", ","));
+    assert_eq!(punctuation.commit, format!("{candidate}，"));
+    assert_eq!(host.consume_commit(), format!("{candidate}，"));
+    assert!(host.consume_commit().is_empty());
+
+    let left = host.process_input(text("\"", "\""));
+    assert_eq!(left.commit, "“");
+    assert_eq!(host.consume_commit(), "“");
+    let right = host.process_input(text("\"", "\""));
+    assert_eq!(right.commit, "”");
+}
+
+#[test]
+fn english_text_is_direct_and_temporary_shift_does_not_change_mode() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("english");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    host.set_input_mode(InputMode::English);
+    let direct = host.process_input(text("A", "A"));
+    assert_eq!(direct.commit, "A");
+    assert_eq!(host.consume_commit(), "A");
+    assert_eq!(host.input_state().punctuation_mode, "halfwidth");
+
+    host.set_input_mode(InputMode::Chinese);
+    let mut shifted = text("A", "A");
+    shifted.shift = true;
+    let uppercase = host.process_input(shifted);
+    assert_eq!(uppercase.commit, "A");
+    assert_eq!(host.consume_commit(), "A");
+    assert_eq!(host.input_state().mode, InputMode::Chinese);
+}
+
+#[test]
+fn focus_loss_clears_pending_shift_toggle() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("focus-loss");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    host.process_input(input(InputPhase::KeyDown, "Shift", ""));
+    host.process_input(input(InputPhase::FocusLost, "", ""));
+    host.process_input(input(InputPhase::KeyUp, "Shift", ""));
+    assert_eq!(host.input_state().mode, InputMode::Chinese);
+}
+
+#[test]
+fn old_process_key_still_does_not_fabricate_modifier_keyup() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("legacy-modifier");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    host.process_key(DesktopKey {
+        key: "Shift".to_owned(),
+        text: String::new(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+    });
+    assert_eq!(host.input_state().mode, InputMode::Chinese);
+}
+
+#[test]
+fn mode_flip_commits_raw_shuangpin_input_once() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("mode-flip-raw");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            input_scheme: "xiaohe".to_owned(),
+            ..DesktopConfig::default()
+        },
+    );
+
+    for character in "nihk".chars() {
+        host.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let snapshot = host.set_input_mode(InputMode::English);
+    assert_eq!(snapshot.commit, "nihk");
+    assert_eq!(host.consume_commit(), "nihk");
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn structured_ascii_stays_halfwidth_and_quote_state_ignores_english_quotes() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("structured-ascii");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            english_punctuation_mode: "fullwidth".to_owned(),
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    host.set_input_mode(InputMode::English);
+    for character in "https://example.com".chars() {
+        host.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    assert_eq!(host.consume_commit(), "https://example.com");
+
+    host.set_input_mode(InputMode::Chinese);
+    host.process_input(text("\"", "\""));
+    assert_eq!(host.consume_commit(), "“");
+}
+
+#[test]
+fn caps_lock_switch_and_repeated_shift_keep_modifier_semantics() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("modifier-sequences");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            input_mode_switch_key: "capsLock".to_owned(),
+            ..DesktopConfig::default()
+        },
+    );
+    host.process_input(input(InputPhase::KeyDown, "CapsLock", ""));
+    host.process_input(input(InputPhase::KeyUp, "CapsLock", ""));
+    assert_eq!(host.input_state().mode, InputMode::English);
+    host.process_input(input(InputPhase::KeyDown, "CapsLock", ""));
+    host.process_input(input(InputPhase::KeyUp, "CapsLock", ""));
+    assert_eq!(host.input_state().mode, InputMode::Chinese);
+
+    host.process_input(input(InputPhase::KeyDown, "Shift", ""));
+    host.process_input(WindowInput {
+        repeat: true,
+        ..input(InputPhase::KeyDown, "Shift", "")
+    });
+    host.process_input(input(InputPhase::KeyUp, "Shift", ""));
+    assert_eq!(host.input_state().mode, InputMode::Chinese);
+}
+
+#[test]
+fn failed_engine_does_not_publish_punctuation() {
+    let dir = TestDir::new("failed-engine");
+    let mut host = WindowsHost::failed(
+        DesktopConfig::default(),
+        Some(ConfigStore::at(dir.0.join("config.json"))),
+        "engineError",
+        "test engine failure".to_owned(),
+    );
+    let before = host.input_state();
+    let result = host.process_input(text(",", ","));
+    assert!(result.commit.is_empty());
+    assert!(host.consume_commit().is_empty());
+    assert_eq!(host.input_state(), before);
+}

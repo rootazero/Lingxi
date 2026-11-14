@@ -12,6 +12,51 @@ fn default_input_scheme() -> String {
     "quanpin".to_owned()
 }
 
+fn default_input_mode_switch_key() -> String {
+    "shift".to_owned()
+}
+
+fn default_chinese_punctuation_mode() -> String {
+    "fullwidth".to_owned()
+}
+
+fn default_english_punctuation_mode() -> String {
+    "halfwidth".to_owned()
+}
+
+fn normalize_input_mode_switch_key<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        "shift" | "control" | "capsLock" | "disabled" => value,
+        _ => default_input_mode_switch_key(),
+    })
+}
+
+fn normalize_punctuation_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        "fullwidth" | "halfwidth" => value,
+        _ => default_chinese_punctuation_mode(),
+    })
+}
+
+fn normalize_english_punctuation_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        "fullwidth" | "halfwidth" => value,
+        _ => default_english_punctuation_mode(),
+    })
+}
+
 fn default_true() -> bool {
     true
 }
@@ -39,8 +84,28 @@ pub struct DesktopConfig {
     pub version: u32,
     #[serde(rename = "inputScheme", default = "default_input_scheme")]
     pub input_scheme: String,
+    #[serde(
+        rename = "inputModeSwitchKey",
+        default = "default_input_mode_switch_key",
+        deserialize_with = "normalize_input_mode_switch_key"
+    )]
+    pub input_mode_switch_key: String,
+    #[serde(
+        rename = "chinesePunctuationMode",
+        default = "default_chinese_punctuation_mode",
+        deserialize_with = "normalize_punctuation_mode"
+    )]
+    pub chinese_punctuation_mode: String,
+    #[serde(
+        rename = "englishPunctuationMode",
+        default = "default_english_punctuation_mode",
+        deserialize_with = "normalize_english_punctuation_mode"
+    )]
+    pub english_punctuation_mode: String,
     #[serde(rename = "jianpinEnabled", default = "default_true")]
     pub jianpin_enabled: bool,
+    #[serde(rename = "smartPunctuationEnabled", default = "default_true")]
+    pub smart_punctuation_enabled: bool,
     #[serde(default = "default_page_size")]
     pub page_size: u8,
     #[serde(default = "default_selection_threshold")]
@@ -73,6 +138,10 @@ impl Default for DesktopConfig {
         Self {
             version: default_version(),
             input_scheme: default_input_scheme(),
+            input_mode_switch_key: default_input_mode_switch_key(),
+            chinese_punctuation_mode: default_chinese_punctuation_mode(),
+            english_punctuation_mode: default_english_punctuation_mode(),
+            smart_punctuation_enabled: true,
             jianpin_enabled: true,
             page_size: default_page_size(),
             selection_threshold: default_selection_threshold(),

@@ -2,12 +2,14 @@
 
 use crate::config::ConfigStore;
 use crate::ffi_host::{FfiHost, HostEvent};
+use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::resources::ResourcePaths;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot, SettingsResult,
     SupplementalSources,
 };
 use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
@@ -38,6 +40,11 @@ struct PendingSources {
     save: bool,
 }
 
+struct ModifierPress {
+    combined: bool,
+    repeated: bool,
+}
+
 pub struct WindowsHost {
     paths: Option<HostPaths>,
     sources: SupplementalSources,
@@ -53,6 +60,9 @@ pub struct WindowsHost {
     selection_navigated: bool,
     error: Option<String>,
     error_status: &'static str,
+    input_mode: InputMode,
+    modifier_presses: BTreeMap<String, ModifierPress>,
+    punctuation: PunctuationState,
 }
 
 impl WindowsHost {
@@ -79,6 +89,9 @@ impl WindowsHost {
                     selection_navigated: false,
                     error: None,
                     error_status: "engineError",
+                    input_mode: InputMode::Chinese,
+                    modifier_presses: BTreeMap::new(),
+                    punctuation: PunctuationState::default(),
                 }
             }
             Err(error) => Self {
@@ -96,6 +109,9 @@ impl WindowsHost {
                 selection_navigated: false,
                 error: Some(error.message),
                 error_status: error.status,
+                input_mode: InputMode::Chinese,
+                modifier_presses: BTreeMap::new(),
+                punctuation: PunctuationState::default(),
             },
         }
     }
@@ -121,23 +137,105 @@ impl WindowsHost {
             selection_navigated: false,
             error: Some(message),
             error_status: status,
+            input_mode: InputMode::Chinese,
+            modifier_presses: BTreeMap::new(),
+            punctuation: PunctuationState::default(),
         }
     }
 
     pub fn process_key(&mut self, key: DesktopKey) -> DesktopSnapshot {
-        if key.ctrl || key.alt {
+        self.process_input(WindowInput {
+            phase: InputPhase::KeyDown,
+            logical_key: key.key,
+            decoded_text: key.text,
+            shift: key.shift,
+            ctrl: key.ctrl,
+            alt: key.alt,
+            meta: false,
+            caps_lock: false,
+            alt_gr: false,
+            repeat: false,
+        })
+    }
+
+    pub fn process_input(&mut self, input: WindowInput) -> DesktopSnapshot {
+        match input.phase {
+            InputPhase::FocusLost => {
+                self.modifier_presses.clear();
+                self.punctuation.reset_session();
+                self.snapshot()
+            }
+            InputPhase::KeyDown => self.process_key_down(input),
+            InputPhase::KeyUp => self.process_key_up(input),
+            InputPhase::Text => {
+                self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
+                if input.ctrl || input.meta || (input.alt && !input.alt_gr) {
+                    self.snapshot()
+                } else {
+                    self.process_decoded_text(&input.decoded_text, input.shift)
+                }
+            }
+        }
+    }
+
+    pub fn input_state(&self) -> InputState {
+        InputState {
+            mode: self.input_mode,
+            punctuation_mode: self.punctuation_mode().to_owned(),
+        }
+    }
+
+    pub fn set_input_mode(&mut self, mode: InputMode) -> DesktopSnapshot {
+        if self.input_mode == mode {
             return self.snapshot();
         }
-        let event = match key.key.as_str() {
+        let committed = if !self.frame.raw_input.is_empty() {
+            let committed = self.process_event(HostEvent::Enter);
+            if committed.status == "engineError" {
+                return committed;
+            }
+            Some(committed)
+        } else {
+            None
+        };
+        self.input_mode = mode;
+        committed.unwrap_or_else(|| self.snapshot())
+    }
+
+    fn process_key_down(&mut self, input: WindowInput) -> DesktopSnapshot {
+        if is_modifier_key(&input.logical_key) {
+            if !self.modifier_presses.is_empty() {
+                for press in self.modifier_presses.values_mut() {
+                    press.combined = true;
+                }
+            }
+            let entry = self
+                .modifier_presses
+                .entry(input.logical_key.clone())
+                .or_insert(ModifierPress {
+                    combined: false,
+                    repeated: false,
+                });
+            entry.repeated |= input.repeat;
+            if input.repeat {
+                entry.combined = true;
+            }
+            return self.snapshot();
+        }
+        self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
+        if input.ctrl || input.meta || (input.alt && !input.alt_gr) {
+            return self.snapshot();
+        }
+        let event = match input.logical_key.as_str() {
             "Backspace" => Some(HostEvent::Backspace),
-            " " => Some(HostEvent::Space),
+            " " | "Space" => Some(HostEvent::Space),
             "Enter" => Some(HostEvent::Enter),
             "Escape" => Some(HostEvent::Escape),
             "ArrowLeft" => Some(HostEvent::MoveSelection(-1)),
             "ArrowRight" => Some(HostEvent::MoveSelection(1)),
             "ArrowUp" | "PageUp" => Some(HostEvent::MovePage(-1)),
             "ArrowDown" | "PageDown" => Some(HostEvent::MovePage(1)),
-            "Tab" if key.shift => Some(HostEvent::MoveSelection(-1)),
+            "Tab" if input.shift => Some(HostEvent::MoveSelection(-1)),
             "Tab" => Some(HostEvent::MoveSelection(1)),
             "-" | "[" => Some(HostEvent::MovePage(-1)),
             "=" | "]" => Some(HostEvent::MovePage(1)),
@@ -148,23 +246,130 @@ impl WindowsHost {
             {
                 digit_event(value, self.frame.window_start, self.frame.candidates.len())
             }
-            value if value.len() == 1 && value.as_bytes()[0].is_ascii_digit() => {
-                if self.frame.candidates.is_empty() {
-                    Some(HostEvent::Char(value.as_bytes()[0]))
-                } else {
-                    None
-                }
-            }
-            _ if key.text.len() == 1 && key.text.as_bytes()[0].is_ascii_graphic() => {
-                Some(HostEvent::Char(key.text.as_bytes()[0]))
-            }
             _ => None,
         };
-        match event {
-            Some(event) => self.process_event(event),
-            None => self.snapshot(),
+        if let Some(event) = event {
+            self.process_event(event)
+        } else if !input.decoded_text.is_empty() {
+            self.process_decoded_text(&input.decoded_text, input.shift)
+        } else {
+            self.snapshot()
         }
     }
+
+    fn process_key_up(&mut self, input: WindowInput) -> DesktopSnapshot {
+        if !is_modifier_key(&input.logical_key) {
+            return self.snapshot();
+        }
+        let press = self.modifier_presses.remove(&input.logical_key);
+        let isolated = press.is_some_and(|press| !press.combined && !press.repeated && !input.repeat)
+            && self.modifier_presses.is_empty();
+        if isolated && self.config.input_mode_switch_key == modifier_config_name(&input.logical_key) {
+            let mode = if self.input_mode == InputMode::Chinese {
+                InputMode::English
+            } else {
+                InputMode::Chinese
+            };
+            return self.set_input_mode(mode);
+        }
+        self.snapshot()
+    }
+
+    fn mark_combined(&mut self, logical_key: &str, has_text: bool) {
+        if !has_text && is_modifier_key(logical_key) {
+            return;
+        }
+        if !self.modifier_presses.is_empty() {
+            for press in self.modifier_presses.values_mut() {
+                press.combined = true;
+            }
+        }
+    }
+
+    fn process_decoded_text(&mut self, text: &str, temporary_shift: bool) -> DesktopSnapshot {
+        for character in text.chars() {
+            if self.input_mode == InputMode::English || temporary_shift || !character.is_ascii() {
+                if temporary_shift && self.input_mode == InputMode::Chinese && !self.frame.raw_input.is_empty() {
+                    let committed = self.process_event(HostEvent::Enter);
+                    if committed.status == "engineError" {
+                        return committed;
+                    }
+                }
+                if self.is_punctuation(character) {
+                    if !self.process_punctuation(&character.to_string()) {
+                        return self.current_snapshot();
+                    }
+                } else if !self.append_direct(&character.to_string()) {
+                    return self.current_snapshot();
+                }
+            } else if character.is_ascii_alphanumeric() || character == '\'' {
+                let event = if character.is_ascii() {
+                    HostEvent::Char(character as u8)
+                } else {
+                    continue;
+                };
+                if self.process_event(event).status == "engineError" {
+                    return self.current_snapshot();
+                }
+            } else if self.is_punctuation(character) {
+                if !self.process_punctuation(&character.to_string()) {
+                    return self.current_snapshot();
+                }
+            } else if !self.append_direct(&character.to_string()) {
+                return self.current_snapshot();
+            }
+        }
+        self.current_snapshot()
+    }
+
+    fn process_punctuation(&mut self, text: &str) -> bool {
+        if self.engine.is_none() {
+            return false;
+        }
+        if !self.frame.raw_input.is_empty() {
+            let committed = self.process_event(HostEvent::Space);
+            if committed.status == "engineError" || committed.commit.is_empty() {
+                return false;
+            }
+            self.punctuation.did_commit(&committed.commit);
+        }
+        let (converted, next) = self.punctuation.punctuation(
+            text,
+            self.punctuation_mode(),
+            self.config.smart_punctuation_enabled,
+        );
+        if !self.append_direct(&converted) {
+            return false;
+        }
+        self.punctuation = next;
+        true
+    }
+
+    fn append_direct(&mut self, text: &str) -> bool {
+        if self.engine.is_none() {
+            return false;
+        }
+        if self.frame.commit.is_empty() && !self.pending_commit.is_empty() {
+            self.frame.commit = self.pending_commit.clone();
+        }
+        self.frame.commit.push_str(text);
+        self.pending_commit.push_str(text);
+        self.punctuation.did_commit(text);
+        self.error = None;
+        true
+    }
+
+    fn is_punctuation(&self, character: char) -> bool {
+        ",.!?;:()[]{}@#$%^&*_+|~<>\\-=/'\"`，。！？；：（）【】「」＠＃％＆＊＿＋｜～《》－＝／".contains(character)
+    }
+
+    fn punctuation_mode(&self) -> &str {
+        match self.input_mode {
+            InputMode::Chinese => &self.config.chinese_punctuation_mode,
+            InputMode::English => &self.config.english_punctuation_mode,
+        }
+    }
+
 
     pub fn select(&mut self, index: u32) -> DesktopSnapshot {
         self.process_event(HostEvent::Select(index))
@@ -467,6 +672,18 @@ impl WindowsHost {
             snapshot.error = message.clone();
         }
         snapshot
+    }
+}
+
+fn is_modifier_key(key: &str) -> bool {
+    matches!(key, "Shift" | "ShiftLeft" | "ShiftRight" | "Control" | "ControlLeft" | "ControlRight" | "CapsLock")
+}
+
+fn modifier_config_name(key: &str) -> &'static str {
+    match key {
+        "Control" | "ControlLeft" | "ControlRight" => "control",
+        "CapsLock" => "capsLock",
+        _ => "shift",
     }
 }
 

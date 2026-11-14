@@ -354,6 +354,43 @@ fn paused_learning_survives_save_and_reload() {
     assert!(store.reload().unwrap().learning_paused);
 }
 
+#[test]
+fn mode_and_punctuation_settings_use_mac_defaults_and_normalize_unknown_enums() {
+    let dir = TestDir::new("mode-punctuation-defaults");
+    let (store, _) = store_with_json(
+        &dir,
+        r#"{"inputModeSwitchKey":"future","chinesePunctuationMode":"future","englishPunctuationMode":"future","smartPunctuationEnabled":false,"futureField":{"keep":true}}"#,
+    );
+    let config = store.load().unwrap();
+    assert_eq!(config.input_mode_switch_key, "shift");
+    assert_eq!(config.chinese_punctuation_mode, "fullwidth");
+    assert_eq!(config.english_punctuation_mode, "halfwidth");
+    assert!(!config.smart_punctuation_enabled);
+    assert_eq!(config.extra["futureField"]["keep"], json!(true));
+
+    let defaults = DesktopConfig::default();
+    assert_eq!(defaults.input_mode_switch_key, "shift");
+    assert_eq!(defaults.chinese_punctuation_mode, "fullwidth");
+    assert_eq!(defaults.english_punctuation_mode, "halfwidth");
+    assert!(defaults.smart_punctuation_enabled);
+}
+
+#[test]
+fn mode_and_punctuation_wrong_types_remain_configuration_errors() {
+    for (field, value) in [
+        ("inputModeSwitchKey", "null"),
+        ("chinesePunctuationMode", "1"),
+        ("englishPunctuationMode", "false"),
+        ("smartPunctuationEnabled", "\"true\""),
+    ] {
+        let dir = TestDir::new("mode-punctuation-malformed");
+        let original = format!("{{\"{field}\":{value}}}");
+        let (store, path) = store_with_json(&dir, &original);
+        assert!(store.load().is_err(), "{field} accepted {value}");
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn atomic_replace_failure_preserves_old_content_and_removes_temp_file() {

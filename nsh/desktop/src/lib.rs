@@ -1,3 +1,5 @@
+mod window_input;
+
 // Each desktop target supplies construction and path policy from platform-only.
 #[cfg(target_os = "windows")]
 use lingxi_windows::desktop as platform;
@@ -474,5 +476,6 @@ fn native(registry: &mut Registry) {
     registry
         .module::<Native>()
         .class::<DesktopHost>()
-        .register::<CandidateTextMeasurement>();
+        .register::<CandidateTextMeasurement>()
+        .register::<window_input::OwnedWindowInput>();
 }

@@ -683,7 +683,7 @@ typedef struct LxPinyinChoice {
  * `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
  * 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
  *
- * size = 120，align = 8。
+ * size = 136，align = 8。
  */
 typedef struct LxFrame {
     /**
@@ -763,8 +763,17 @@ typedef struct LxFrame {
      */
     uint32_t candidate_abi_version;
     uint32_t candidate_stride;
+    /**
+     * 偏移 120：九宫格拼音选择数组指针。
+     */
     const struct LxPinyinChoice *pinyin_choices_ptr;
+    /**
+     * 偏移 128：九宫格拼音选择数量。
+     */
     uint32_t pinyin_choices_count;
+    /**
+     * 偏移 132：九宫格拼音选择记录步长。
+     */
     uint32_t pinyin_choices_stride;
 } LxFrame;
 

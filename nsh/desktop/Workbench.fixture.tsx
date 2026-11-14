@@ -51,7 +51,10 @@ function snapshotOverrides(name: string): Partial<DesktopSnapshot> {
   return typeof value === "object" && value !== null ? value as Partial<DesktopSnapshot> : {};
 }
 
+let pendingCommit = "";
+
 function commitFrame(text: string): DesktopSnapshot {
+  pendingCommit = text;
   frame = {
     ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "",
     rawInput: "", candidates: [], windowStart: 0, highlight: 0, hasMore: false,
@@ -62,6 +65,11 @@ function commitFrame(text: string): DesktopSnapshot {
 
 const fakeHost: WorkbenchHost = {
   snapshot: () => ({ ...frame }),
+  consumeCommit: () => {
+    const commit = pendingCommit;
+    pendingCommit = "";
+    return commit;
+  },
   processKey: (key) => {
     if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
       sourceState = host.params.sourceAfterKey as SupplementalSources;

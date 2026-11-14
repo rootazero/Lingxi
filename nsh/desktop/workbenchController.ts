@@ -12,6 +12,7 @@ export type WorkbenchHost = {
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
+  consumeCommit(): string;
   info(): InfoResult;
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
@@ -30,7 +31,6 @@ export class WorkbenchController {
     persistenceError: string;
     supplementalSources: SupplementalSources;
   };
-  private committedGeneration = -1;
   private cancelPersist: (() => void) | null = null;
   private disposed = false;
 
@@ -101,12 +101,9 @@ export class WorkbenchController {
   private apply(snapshot: DesktopSnapshot): void {
     this.state.snapshot = snapshot;
     this.state.supplementalSources = this.host.supplementalSources();
-    if (
-      snapshot.commit &&
-      snapshot.generation !== this.committedGeneration
-    ) {
-      this.state.committedText += snapshot.commit;
-      this.committedGeneration = snapshot.generation;
+    const commit = this.host.consumeCommit();
+    if (commit) {
+      this.state.committedText += commit;
       this.schedulePersist();
     }
   }

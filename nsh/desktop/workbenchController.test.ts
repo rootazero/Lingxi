@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
+import { DesktopHost, developmentDictionaryPaths } from "./native";
 import type { DesktopKey, DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
@@ -28,7 +29,7 @@ class FakeHost implements WorkbenchHost {
   keys: DesktopKey[] = [];
   persists = 0;
   persistResult = "";
-  repeatedGeneration = false;
+  private pendingCommit = "";
   settings: DesktopSettings = {
     inputScheme: "quanpin",
     jianpinEnabled: true,
@@ -44,6 +45,11 @@ class FakeHost implements WorkbenchHost {
   };
 
   snapshot(): DesktopSnapshot { return { ...this.frame }; }
+  consumeCommit(): string {
+    const commit = this.pendingCommit;
+    this.pendingCommit = "";
+    return commit;
+  }
   applySettings(next: DesktopSettings) {
     this.settings = { ...next };
     return { settings: { ...this.settings }, snapshot: this.snapshot(), persistenceError: "" };
@@ -67,13 +73,14 @@ class FakeHost implements WorkbenchHost {
     };
   }
   select(index: number): DesktopSnapshot {
-    if (!this.repeatedGeneration) this.frame.generation += 1;
+    this.frame.generation += 1;
     this.frame.commit = this.frame.candidates[index - this.frame.windowStart]?.text ?? "";
+    this.pendingCommit = this.frame.commit;
     return this.snapshot();
   }
   processKey(key: DesktopKey): DesktopSnapshot {
     this.keys.push(key);
-    if (!this.repeatedGeneration) this.frame.generation += 1;
+    this.frame.generation += 1;
     this.frame.commit = "";
     if (key.key === "Escape") {
       this.frame.rawInput = "";
@@ -98,6 +105,7 @@ class FakeHost implements WorkbenchHost {
       this.frame.rawInput += key.text;
       this.frame.candidates = [];
     }
+    if (this.frame.commit) this.pendingCommit = this.frame.commit;
     return this.snapshot();
   }
 }
@@ -199,11 +207,13 @@ test("candidate click selects by absolute index and rejects out-of-bounds", () =
   expect(value.select(10)).toBe(false);
 });
 
-test("repeated commit in the same generation is appended once", () => {
-  const { host, value } = controller();
-  host.repeatedGeneration = true;
-  value.select(0); value.select(0);
+test("replayed commit snapshots are consumed once", () => {
+  const { value, timers } = controller();
+  value.select(0);
+  value.adoptSnapshot({ ...value.state.snapshot });
+  value.adoptSnapshot({ ...value.state.snapshot });
   expect(value.state.committedText).toBe("你好");
+  expect(timers.length).toBe(1);
 });
 
 test("commit persistence debounces and blur flushes immediately", () => {
@@ -228,13 +238,12 @@ test("persistence errors stay in controller state", () => {
 });
 
 test("clearing committed output does not clear the engine or allow duplicate commits", () => {
-  const { host, value } = controller();
-  host.repeatedGeneration = true;
+  const { value } = controller();
   value.select(0);
   value.clearCommitted();
   expect(value.state.committedText).toBe("");
   expect(value.state.snapshot.rawInput).toBe("nihao");
-  value.select(0);
+  value.adoptSnapshot({ ...value.state.snapshot });
   expect(value.state.committedText).toBe("");
 });
 
@@ -252,4 +261,75 @@ test("paging punctuation is literal without candidates", () => {
   expect(mapKeystroke("minus", false)?.key).toBe("char");
   expect(mapKeystroke("minus", true)?.key).toBe("-");
   expect(mapKeystroke("plus", true)?.key).toBe("=");
+});
+
+
+test("real source replacements preserve distinct commits with reused generations", () => {
+  const dictionaries = developmentDictionaryPaths();
+  const host = new DesktopHost({
+    inputScheme: "quanpin", jianpinEnabled: true, fuzzyMask: 0, pageSize: 8,
+    selectionThreshold: 1, learningPaused: true,
+    englishCandidatesEnabled: true, emojiCandidatesEnabled: true,
+    candidateOrientation: "horizontal", candidateHorizontalWidth: 398,
+    showPinyinInCandidates: true,
+  }, dictionaries.basePath, dictionaries.domainPath,
+  `${dictionaries.appPath}/.nsh/controller-commit-learning`,
+  `${dictionaries.appPath}/.nsh/controller-commit-config.json`);
+  const value = new WorkbenchController(host, () => () => {});
+  let retainedSettings = host.settings().settings;
+  const observed: { label: string; generation: number; commit: string; output: string }[] = [];
+  const capture = (label: string) => observed.push({
+    label,
+    generation: value.state.snapshot.generation,
+    commit: value.state.snapshot.commit,
+    output: value.state.committedText,
+  });
+  const sources = (englishCandidatesEnabled: boolean, emojiCandidatesEnabled: boolean) => {
+    const result = host.applySettings({
+      ...retainedSettings,
+      learningPaused: true,
+      englishCandidatesEnabled,
+      emojiCandidatesEnabled,
+    });
+    retainedSettings = result.settings;
+    value.adoptSnapshot(result.snapshot);
+  };
+  const typeChinese = () => {
+    value.key("Escape");
+    value.clearCommitted();
+    for (const letter of "nihao") value.key(letter);
+    expect(value.state.snapshot.candidates[0].text).toBe("你好");
+  };
+  try {
+    expect(value.state.startupError).toBe("");
+    sources(false, true);
+    typeChinese();
+    value.select(value.state.snapshot.windowStart);
+    capture("first-select");
+    value.adoptSnapshot({ ...value.state.snapshot });
+    capture("first-replayed-snapshot");
+    sources(true, true);
+    sources(true, false);
+    capture("first-after-idle-replacement");
+    typeChinese();
+    value.select(value.state.snapshot.windowStart);
+    capture("second-select");
+    sources(true, true);
+    capture("second-after-idle-replacement");
+    typeChinese();
+    sources(false, true);
+    sources(true, false);
+    value.key("1");
+    capture("pending-pair-commit");
+    value.adoptSnapshot({ ...value.state.snapshot });
+    capture("pending-replayed-snapshot");
+    console.log(JSON.stringify({ realHostCommitObservations: observed }));
+    expect(observed.map((item) => item.output)).toEqual(Array(observed.length).fill("你好"));
+    value.clearCommitted();
+    value.adoptSnapshot({ ...value.state.snapshot });
+    expect(value.state.committedText).toBe("");
+  } finally {
+    value.dispose();
+    host.dispose();
+  }
 });

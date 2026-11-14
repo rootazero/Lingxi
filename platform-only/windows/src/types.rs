@@ -46,6 +46,10 @@ pub struct DesktopConfig {
     #[serde(default = "default_selection_threshold")]
     pub selection_threshold: u32,
     pub learning_paused: bool,
+    #[serde(default = "default_true")]
+    pub english_candidates_enabled: bool,
+    #[serde(default = "default_true")]
+    pub emoji_candidates_enabled: bool,
     #[serde(rename = "showPinyinInCandidates")]
     pub show_pinyin_in_candidates: bool,
     #[serde(
@@ -73,6 +77,8 @@ impl Default for DesktopConfig {
             page_size: default_page_size(),
             selection_threshold: default_selection_threshold(),
             learning_paused: false,
+            english_candidates_enabled: true,
+            emoji_candidates_enabled: true,
             show_pinyin_in_candidates: false,
             candidate_orientation: default_candidate_orientation(),
             candidate_horizontal_width: default_candidate_horizontal_width(),
@@ -80,6 +86,22 @@ impl Default for DesktopConfig {
             extra: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupplementalSourceStatus {
+    pub available: bool,
+    pub enabled: bool,
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupplementalSources {
+    pub english: SupplementalSourceStatus,
+    pub emoji: SupplementalSourceStatus,
+    pub pending: bool,
+    pub pending_message: String,
 }
 
 pub type DesktopSettings = DesktopConfig;

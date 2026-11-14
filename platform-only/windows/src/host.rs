@@ -5,6 +5,7 @@ use crate::ffi_host::{FfiHost, HostEvent};
 use crate::resources::ResourcePaths;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot, SettingsResult,
+    SupplementalSources,
 };
 use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
 use std::error::Error;
@@ -31,7 +32,17 @@ impl fmt::Display for HostError {
 
 impl Error for HostError {}
 
+struct PendingSources {
+    english: bool,
+    emoji: bool,
+    save: bool,
+}
+
 pub struct WindowsHost {
+    paths: Option<HostPaths>,
+    sources: SupplementalSources,
+    pending_sources: Option<PendingSources>,
+    engine_epoch: u64,
     engine: Option<FfiHost>,
     config_store: Option<ConfigStore>,
     config: DesktopConfig,
@@ -45,22 +56,36 @@ pub struct WindowsHost {
 }
 
 impl WindowsHost {
-    pub fn create(config: DesktopConfig, paths: HostPaths) -> Self {
+    pub fn create(mut config: DesktopConfig, paths: HostPaths) -> Self {
+        let sources = FfiHost::supplemental_sources(&config, &paths.resources);
+        config.english_candidates_enabled = sources.english.enabled;
+        config.emoji_candidates_enabled = sources.emoji.enabled;
         let learning_enabled = !config.learning_paused;
         match FfiHost::create(&config, &paths.resources, &paths.learning_dir) {
-            Ok((engine, frame)) => Self {
-                engine: Some(engine),
-                config_store: Some(paths.config),
-                config,
-                learning_enabled,
-                learning_write_disabled: false,
-                frame,
-                pending_commit: String::new(),
-                selection_navigated: false,
-                error: None,
-                error_status: "engineError",
-            },
+            Ok((mut engine, frame)) => {
+                engine.set_learning_write_disabled(false);
+                Self {
+                    paths: Some(paths.clone()),
+                    sources,
+                    pending_sources: None,
+                    engine_epoch: 0,
+                    engine: Some(engine),
+                    config_store: Some(paths.config),
+                    config,
+                    learning_enabled,
+                    learning_write_disabled: false,
+                    frame,
+                    pending_commit: String::new(),
+                    selection_navigated: false,
+                    error: None,
+                    error_status: "engineError",
+                }
+            }
             Err(error) => Self {
+                paths: Some(paths.clone()),
+                sources,
+                pending_sources: None,
+                engine_epoch: 0,
                 engine: None,
                 config_store: Some(paths.config),
                 config,
@@ -82,6 +107,10 @@ impl WindowsHost {
         message: String,
     ) -> Self {
         Self {
+            paths: None,
+            sources: SupplementalSources::default(),
+            pending_sources: None,
+            engine_epoch: 0,
             engine: None,
             config_store,
             learning_enabled: !config.learning_paused,
@@ -212,17 +241,26 @@ impl WindowsHost {
         }
     }
 
-    fn apply_settings_inner(&mut self, next: DesktopSettings, save: bool) -> SettingsResult {
+    pub fn supplemental_sources(&self) -> SupplementalSources {
+        let mut sources = self.sources.clone();
+        sources.pending = self.pending_sources.is_some();
+        sources
+    }
+
+    pub fn engine_epoch(&self) -> u64 {
+        self.engine_epoch
+    }
+
+    fn apply_settings_inner(&mut self, mut next: DesktopSettings, save: bool) -> SettingsResult {
         let previous = self.config.clone();
         if self.engine.is_none() {
-            let persistence_error = self
-                .error
-                .clone()
-                .unwrap_or_else(|| "engine is unavailable".to_owned());
             return SettingsResult {
                 settings: previous,
                 snapshot: self.current_snapshot(),
-                persistence_error,
+                persistence_error: self
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "engine is unavailable".to_owned()),
             };
         }
         if let Err(error) = FfiHost::validate_settings(&next) {
@@ -234,59 +272,124 @@ impl WindowsHost {
                 persistence_error: String::new(),
             };
         }
-
-        let mut applied_frame = None;
-        if let Some(engine) = self.engine.as_mut() {
-            match engine.apply_settings(&next) {
-                Ok(frame) => applied_frame = frame,
-                Err(error) => {
-                    self.learning_enabled = !previous.learning_paused;
-                    self.error = Some(error.message);
-                    self.error_status = error.status;
-                    return SettingsResult {
-                        settings: previous,
-                        snapshot: self.current_snapshot(),
-                        persistence_error: String::new(),
-                    };
-                }
-            }
+        let source_change = next.english_candidates_enabled != previous.english_candidates_enabled
+            || next.emoji_candidates_enabled != previous.emoji_candidates_enabled;
+        let deferred = source_change && !self.frame.raw_input.is_empty();
+        if deferred {
+            self.pending_sources = Some(PendingSources {
+                english: next.english_candidates_enabled,
+                emoji: next.emoji_candidates_enabled,
+                save,
+            });
+            self.sources.pending_message = "补充来源将在当前组合结束后生效".to_owned();
+            next.english_candidates_enabled = previous.english_candidates_enabled;
+            next.emoji_candidates_enabled = previous.emoji_candidates_enabled;
+        } else {
+            self.pending_sources = None;
+            self.sources.pending_message.clear();
         }
-
+        let applied = if source_change && !deferred {
+            self.replace_sources(&mut next)
+        } else {
+            self.engine
+                .as_mut()
+                .expect("checked live engine")
+                .apply_settings(&next)
+                .map(|frame| {
+                    if let Some(frame) = frame {
+                        self.frame = frame;
+                        self.selection_navigated = false;
+                    }
+                })
+                .map_err(|error| error.message)
+        };
+        if let Err(error) = applied {
+            self.sources.pending_message = format!("未生效且未保存：{error}");
+            return SettingsResult {
+                settings: previous,
+                snapshot: self.current_snapshot(),
+                persistence_error: self.sources.pending_message.clone(),
+            };
+        }
         self.config = next;
         self.learning_enabled = !self.config.learning_paused;
-        if let Some(frame) = applied_frame {
-            self.frame = frame;
-            self.selection_navigated = false;
-        }
-        if self.engine.is_some() {
-            self.error = None;
-        }
-        let mut persistence_error = String::new();
-        if save {
-            let result = match self.config_store.as_ref() {
-                Some(store) => store.save(&self.config).map_err(|error| error.to_string()),
-                None => Err("configuration path is unavailable".to_owned()),
-            };
-            match result {
-                Ok(()) => {
-                    self.learning_write_disabled = false;
-                    if let Some(engine) = self.engine.as_mut() {
-                        engine.set_learning_write_disabled(false);
-                    }
-                }
-                Err(error) => {
-                    self.learning_write_disabled = true;
-                    if let Some(engine) = self.engine.as_mut() {
-                        engine.set_learning_write_disabled(true);
-                    }
-                    persistence_error = format!("已生效但未保存：{error}");
-                }
-            }
+        self.error = None;
+        // A source-only deferred request has applied nothing yet. Saving now could
+        // disable learning writes and prevent the eventual safe replacement.
+        let persistence_error = if save && (!deferred || self.config != previous) {
+            self.save_settings()
+        } else {
+            String::new()
+        };
+        if !persistence_error.is_empty() {
+            self.sources.pending_message = persistence_error.clone();
         }
         SettingsResult {
             settings: self.config.clone(),
             snapshot: self.current_snapshot(),
             persistence_error,
+        }
+    }
+
+    fn replace_sources(&mut self, next: &mut DesktopConfig) -> Result<(), String> {
+        let paths = self
+            .paths
+            .as_ref()
+            .ok_or_else(|| "host construction paths are unavailable".to_owned())?;
+        let sources = FfiHost::supplemental_sources(next, &paths.resources);
+        next.english_candidates_enabled = sources.english.enabled;
+        next.emoji_candidates_enabled = sources.emoji.enabled;
+        if self.learning_write_disabled {
+            return Err("learning writes are disabled until configuration is saved".to_owned());
+        }
+        // Persist even when learning is paused: the replacement must load all retained state.
+        self.engine
+            .as_mut()
+            .expect("checked live engine")
+            .persist()?;
+        let (mut replacement, mut frame) =
+            FfiHost::create(next, &paths.resources, &paths.learning_dir)
+                .map_err(|error| error.message)?;
+        replacement.set_learning_write_disabled(self.learning_write_disabled);
+        // Retire the previous writer before its Drop can publish a stale snapshot.
+        let mut old = self
+            .engine
+            .replace(replacement)
+            .expect("checked live engine");
+        old.set_learning_write_disabled(true);
+        drop(old);
+        frame.commit = self.frame.commit.clone();
+        self.frame = frame;
+        self.selection_navigated = false;
+        self.sources = sources;
+        self.engine_epoch += 1;
+        Ok(())
+    }
+
+    fn save_settings(&mut self) -> String {
+        let result = match self.config_store.as_ref() {
+            Some(store) => store.save(&self.config).map_err(|error| error.to_string()),
+            None => Err("configuration path is unavailable".to_owned()),
+        };
+        self.learning_write_disabled = result.is_err();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_learning_write_disabled(self.learning_write_disabled);
+        }
+        match result {
+            Ok(()) => String::new(),
+            Err(error) => format!("已生效但未保存：{error}"),
+        }
+    }
+
+    fn drain_pending_sources(&mut self) {
+        if !self.frame.raw_input.is_empty() {
+            return;
+        }
+        if let Some(pending) = self.pending_sources.take() {
+            let mut next = self.config.clone();
+            next.english_candidates_enabled = pending.english;
+            next.emoji_candidates_enabled = pending.emoji;
+            self.apply_settings_inner(next, pending.save);
         }
     }
 
@@ -350,6 +453,7 @@ impl WindowsHost {
                 self.error_status = "engineError";
             }
         }
+        self.drain_pending_sources();
         self.current_snapshot()
     }
 

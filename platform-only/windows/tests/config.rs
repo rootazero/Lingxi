@@ -422,3 +422,41 @@ fn atomic_replace_failure_preserves_old_content_and_removes_temp_file() {
         .collect();
     assert_eq!(leftovers, vec![path.file_name().unwrap()]);
 }
+
+#[test]
+fn supplemental_defaults_and_snake_case_round_trip_preserve_foreign_data() {
+    let dir = TestDir::new("supplemental-defaults");
+    let (store, path) = store_with_json(&dir, r#"{"foreign":{"macOS":[true,{"nested":7}]}}"#);
+    let defaults = serde_json::to_value(store.load().unwrap()).unwrap();
+    assert_eq!(defaults["english_candidates_enabled"], true);
+    assert_eq!(defaults["emoji_candidates_enabled"], true);
+    let mut changed = defaults.clone();
+    changed["english_candidates_enabled"] = json!(false);
+    store
+        .save(&serde_json::from_value(changed).unwrap())
+        .unwrap();
+    let disk: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(disk["english_candidates_enabled"], false);
+    assert_eq!(disk["emoji_candidates_enabled"], true);
+    assert_eq!(disk["foreign"], defaults["foreign"]);
+    assert_eq!(
+        serde_json::to_value(store.reload().unwrap()).unwrap()["english_candidates_enabled"],
+        false
+    );
+}
+
+#[test]
+fn malformed_supplemental_bools_are_rejected_without_rewriting() {
+    for (field, value) in [
+        ("english_candidates_enabled", "null"),
+        ("emoji_candidates_enabled", "1"),
+        ("english_candidates_enabled", "\"true\""),
+    ] {
+        let dir = TestDir::new("supplemental-malformed");
+        let original = format!("{{\"{field}\":{value},\"foreign\":{{\"retained\":true}}}}");
+        let (store, path) = store_with_json(&dir, &original);
+        assert!(store.load().is_err(), "{field} accepted {value}");
+        assert!(store.save(&DesktopConfig::default()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+}

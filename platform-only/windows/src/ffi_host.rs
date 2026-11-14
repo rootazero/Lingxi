@@ -1,5 +1,9 @@
-use crate::resources::ResourcePaths;
-use crate::types::{CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, PreeditItem};
+use crate::resources::{OptionalResourcePath, ResourcePaths};
+use crate::types::{
+    CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, PreeditItem,
+    SupplementalSourceStatus, SupplementalSources,
+};
+use engine::{EmojiIndex, EnglishIndex, MAX_EMOJI_FILE_BYTES, MAX_ENGLISH_FILE_BYTES};
 use ffi::abi::LX_CANDIDATE_ABI_VERSION;
 use ffi::ai_abi::lx_host_display_pinyin;
 use ffi::{
@@ -15,6 +19,8 @@ use ffi::{
     LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION,
     LX_SETTINGS_VERSION,
 };
+use std::fs::File;
+use std::io::Read;
 use std::mem::size_of;
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -86,6 +92,28 @@ impl FfiHost {
         };
         let base = resource_path(&resources.base)?;
         let domain = resource_path(&resources.domain)?;
+        // Own the path strings until lx_host_create_with_domain has consumed the config.
+        let english = resources
+            .english
+            .path
+            .as_deref()
+            .filter(|_| config.english_candidates_enabled)
+            .map(resource_path)
+            .transpose()?;
+        let emoji = resources
+            .emoji
+            .path
+            .as_deref()
+            .filter(|_| config.emoji_candidates_enabled)
+            .map(resource_path)
+            .transpose()?;
+        let optional_bytes = |path: &Option<String>| {
+            path.as_deref()
+                .map(borrowed_bytes)
+                .transpose()
+                .map(|bytes| bytes.unwrap_or_else(empty_bytes))
+                .map_err(|message| FfiHostError::new("resourceError", message))
+        };
         let learning_enabled = !config.learning_paused;
         let learning =
             path_text(learning_dir).map_err(|message| FfiHostError::new("engineError", message))?;
@@ -103,10 +131,10 @@ impl FfiHost {
             fuzzy_mask: fuzzy_mask(config),
             reserved0: 0,
             reserved1: 0,
-            english_path: empty_bytes(),
-            emoji_path: empty_bytes(),
-            english_candidates_enabled: 0,
-            emoji_candidates_enabled: 0,
+            english_path: optional_bytes(&english)?,
+            emoji_path: optional_bytes(&emoji)?,
+            english_candidates_enabled: u32::from(config.english_candidates_enabled),
+            emoji_candidates_enabled: u32::from(config.emoji_candidates_enabled),
         };
         let domain_bytes = borrowed_bytes(&domain)
             .map_err(|message| FfiHostError::new("resourceError", message))?;
@@ -144,14 +172,45 @@ impl FfiHost {
             handle,
             started: Instant::now(),
             learning_enabled,
-            learning_write_disabled: false,
+            // Rejected temporary handles must never publish learning on Drop.
+            learning_write_disabled: true,
             selection_threshold: config.selection_threshold,
         };
         host.set_selection_threshold(config.selection_threshold)?;
         let snapshot = host
             .current_frame()
             .map_err(|message| FfiHostError::new("engineError", message))?;
+        // The caller grants write ownership only after accepting this handle.
         Ok((host, snapshot))
+    }
+
+    pub(crate) fn supplemental_sources(
+        config: &DesktopConfig,
+        resources: &ResourcePaths,
+    ) -> SupplementalSources {
+        SupplementalSources {
+            english: source_status(
+                &resources.english,
+                config.english_candidates_enabled,
+                MAX_ENGLISH_FILE_BYTES,
+                |bytes| {
+                    EnglishIndex::from_bytes(bytes)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                },
+            ),
+            emoji: source_status(
+                &resources.emoji,
+                config.emoji_candidates_enabled,
+                MAX_EMOJI_FILE_BYTES,
+                |bytes| {
+                    EmojiIndex::parse_bytes(bytes)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                },
+            ),
+            ..SupplementalSources::default()
+        }
     }
 
     pub(crate) fn process(
@@ -485,6 +544,62 @@ impl Drop for FfiHost {
     }
 }
 
+fn source_status(
+    resource: &OptionalResourcePath,
+    requested: bool,
+    limit: usize,
+    validate: fn(&[u8]) -> Result<(), String>,
+) -> SupplementalSourceStatus {
+    let mut status = SupplementalSourceStatus {
+        path: resource
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        error: resource.error.clone(),
+        ..SupplementalSourceStatus::default()
+    };
+    let result = (|| {
+        let path = resource.path.as_ref().ok_or_else(|| {
+            if resource.error.is_empty() {
+                "resource is unavailable".to_owned()
+            } else {
+                resource.error.clone()
+            }
+        })?;
+        let text = path_text(path)?;
+        if !path.is_absolute() || text.contains('\0') {
+            return Err("resource path must be absolute UTF-8 without NUL".to_owned());
+        }
+        let file = File::open(path).map_err(|_| "resource could not be read".to_owned())?;
+        if file
+            .metadata()
+            .map_err(|_| "resource metadata is unavailable".to_owned())?
+            .len()
+            > limit as u64
+        {
+            return Err(format!("resource exceeds {limit}-byte limit"));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "resource could not be read".to_owned())?;
+        if bytes.len() > limit {
+            return Err(format!("resource exceeds {limit}-byte limit"));
+        }
+        validate(&bytes)
+    })();
+    match result {
+        Ok(()) => {
+            status.available = true;
+            status.enabled = requested;
+            status.error.clear();
+        }
+        Err(error) => status.error = error,
+    }
+    status
+}
+
 fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopSnapshot, String> {
     if frame.is_null() {
         return Err("FFI returned a null frame".to_owned());
@@ -692,4 +807,55 @@ fn fuzzy_mask(config: &DesktopConfig) -> u32 {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod source_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_provisional_handle_drop_cannot_publish_shared_learning() {
+        let directory = std::env::temp_dir().join(format!(
+            "lingxi-rejected-provisional-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        let config = DesktopConfig {
+            english_candidates_enabled: false,
+            emoji_candidates_enabled: false,
+            ..DesktopConfig::default()
+        };
+        let (mut active, _) = FfiHost::create(&config, &resources, &directory)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        active.set_learning_write_disabled(false);
+        for byte in b"nihao" {
+            active
+                .process(HostEvent::Char(*byte), ffi::LX_SELECTION_INTENT_PASSIVE)
+                .unwrap();
+        }
+        active
+            .process(HostEvent::Select(1), ffi::LX_SELECTION_INTENT_EXPLICIT)
+            .unwrap();
+        active.persist().unwrap();
+        let before = std::fs::read(directory.join("learning-current")).unwrap();
+        let (rejected, _) = FfiHost::create(&config, &resources, &directory)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        // A second real learner has read the shared state but has not acquired write ownership.
+        drop(rejected);
+        assert_eq!(
+            std::fs::read(directory.join("learning-current")).unwrap(),
+            before
+        );
+        active.set_learning_write_disabled(true);
+        drop(active);
+        assert_eq!(
+            std::fs::read(directory.join("learning-current")).unwrap(),
+            before
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

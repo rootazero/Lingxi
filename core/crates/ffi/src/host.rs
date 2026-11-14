@@ -3157,6 +3157,7 @@ mod tests {
     mod auxiliary;
     mod candidate_materialization;
     mod navigation_regressions;
+    mod nine_key;
     mod statistics_tests;
 
     use super::*;

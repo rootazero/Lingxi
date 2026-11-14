@@ -214,11 +214,12 @@ fn decode_char(arg0: u64, arg1: u64) -> Result<u8, FfiError> {
     Ok(arg0 as u8)
 }
 
+/// Decode the numeric ABI digit and convert it to the ASCII byte consumed by the engine.
 fn decode_digit(arg0: u64, arg1: u64) -> Result<u8, FfiError> {
     if arg1 != 0 || !(arg0 == 1 || (2..=9).contains(&arg0)) {
         return Err(FfiError::abi(LxStatus::InvalidEvent));
     }
-    Ok(arg0 as u8)
+    Ok(b'0' + arg0 as u8)
 }
 
 /// 无参数事件：`arg0` 与 `arg1` 必须都为 0（严格拒绝未使用 payload）。

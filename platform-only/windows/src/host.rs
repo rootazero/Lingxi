@@ -171,6 +171,37 @@ impl WindowsHost {
                 self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
                 if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
                     self.snapshot()
+                } else if self.input_mode == InputMode::Chinese
+                    && !input.alt_gr
+                    && input.decoded_text.chars().count() == 1
+                    && !self.frame.candidates.is_empty()
+                {
+                    match input.decoded_text.as_str() {
+                        value
+                            if value
+                                .as_bytes()
+                                .first()
+                                .is_some_and(|digit| (b'1'..=b'9').contains(digit)) =>
+                        {
+                            digit_event(
+                                &input.decoded_text,
+                                self.frame.window_start,
+                                self.frame.candidates.len(),
+                            )
+                            .map(|event| self.process_event(event))
+                            .unwrap_or_else(|| {
+                                self.process_decoded_text(&input.decoded_text, input.shift)
+                            })
+                        }
+                        "-" => {
+                            let delta = if self.frame.window_start == 0 { 1 } else { -1 };
+                            self.process_event(HostEvent::MovePage(delta))
+                        }
+                        "[" => self.process_event(HostEvent::MovePage(-1)),
+                        "=" | "]" => self.process_event(HostEvent::MovePage(1)),
+                        " " => self.process_event(HostEvent::Space),
+                        _ => self.process_decoded_text(&input.decoded_text, input.shift),
+                    }
                 } else {
                     self.process_decoded_text(&input.decoded_text, input.shift)
                 }
@@ -265,9 +296,11 @@ impl WindowsHost {
             return self.snapshot();
         }
         let press = self.modifier_presses.remove(&input.logical_key);
-        let isolated = press.is_some_and(|press| !press.combined && !press.repeated && !input.repeat)
+        let isolated = press
+            .is_some_and(|press| !press.combined && !press.repeated && !input.repeat)
             && self.modifier_presses.is_empty();
-        if isolated && self.config.input_mode_switch_key == modifier_config_name(&input.logical_key) {
+        if isolated && self.config.input_mode_switch_key == modifier_config_name(&input.logical_key)
+        {
             let mode = if self.input_mode == InputMode::Chinese {
                 InputMode::English
             } else {
@@ -292,7 +325,10 @@ impl WindowsHost {
     fn process_decoded_text(&mut self, text: &str, temporary_shift: bool) -> DesktopSnapshot {
         for character in text.chars() {
             if self.input_mode == InputMode::English || temporary_shift || !character.is_ascii() {
-                if temporary_shift && self.input_mode == InputMode::Chinese && !self.frame.raw_input.is_empty() {
+                if temporary_shift
+                    && self.input_mode == InputMode::Chinese
+                    && !self.frame.raw_input.is_empty()
+                {
                     let committed = self.process_event(HostEvent::Enter);
                     if committed.status == "engineError" {
                         return committed;
@@ -379,7 +415,8 @@ impl WindowsHost {
     }
 
     fn is_punctuation(&self, character: char) -> bool {
-        ",.!?;:()[]{}@#$%^&*_+|~<>\\-=/'\"`，。！？；：（）【】「」＠＃％＆＊＿＋｜～《》－＝／".contains(character)
+        ",.!?;:()[]{}@#$%^&*_+|~<>\\-=/'\"`，。！？；：（）【】「」＠＃％＆＊＿＋｜～《》－＝／"
+            .contains(character)
     }
 
     fn punctuation_mode(&self) -> &str {
@@ -388,7 +425,6 @@ impl WindowsHost {
             InputMode::English => &self.config.english_punctuation_mode,
         }
     }
-
 
     pub fn select(&mut self, index: u32) -> DesktopSnapshot {
         self.process_event(HostEvent::Select(index))
@@ -695,7 +731,16 @@ impl WindowsHost {
 }
 
 fn is_modifier_key(key: &str) -> bool {
-    matches!(key, "Shift" | "ShiftLeft" | "ShiftRight" | "Control" | "ControlLeft" | "ControlRight" | "CapsLock")
+    matches!(
+        key,
+        "Shift"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "Control"
+            | "ControlLeft"
+            | "ControlRight"
+            | "CapsLock"
+    )
 }
 
 fn modifier_config_name(key: &str) -> &'static str {

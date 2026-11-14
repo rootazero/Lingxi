@@ -79,6 +79,20 @@ test("chinese input exposes host-returned English and Emoji availability and sou
   expect(applied.length).toBe(1);
   expect(applied[0].data).toMatchObject({ settings: { emojiCandidatesEnabled: false } });
 });
+test("Chinese input exposes mode and punctuation controls", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("模式与标点");
+  expect(app.texts()).toContain("Shift");
+  expect(app.texts()).toContain("Control");
+  expect(app.texts()).toContain("全角");
+  expect(app.texts()).toContain("半角");
+  expect(app.texts()).toContain("智能标点");
+  expect(app.texts().join("\n")).toContain("Caps Lock 大小写由 Windows 保持");
+  await app.press("中英文切换键 Control");
+  const applied = calls(app, "applySettings");
+  expect(applied.at(-1)?.data).toMatchObject({ settings: { inputModeSwitchKey: "control" } });
+});
 test("supplemental pending status refreshes after an idle action without changing snapshot errors", async () => {
   const app = await openPreferences({
     supplementalSources: {

@@ -6,12 +6,13 @@ use lingxi_windows::desktop as platform;
 #[cfg(not(target_os = "windows"))]
 compile_error!("the NSH desktop platform adapter is currently implemented only for Windows");
 
+use lingxi_windows::input::{InputMode, InputState};
+use lingxi_windows::types::{SupplementalSourceStatus, SupplementalSources};
 use nsh_core::prelude::*;
 use platform::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, NativeHost,
     SettingsResult,
 };
-use lingxi_windows::types::{SupplementalSourceStatus, SupplementalSources};
 use std::path::Path;
 
 thread_local! {
@@ -25,7 +26,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "3".to_owned()
+        "4".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.
@@ -74,6 +75,10 @@ pub struct DictionaryPathsObject {
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopConfigObject {
+    pub input_mode_switch_key: String,
+    pub chinese_punctuation_mode: String,
+    pub english_punctuation_mode: String,
+    pub smart_punctuation_enabled: bool,
     pub input_scheme: String,
     pub jianpin_enabled: bool,
     pub fuzzy_mask: u32,
@@ -85,6 +90,45 @@ pub struct DesktopConfigObject {
     pub candidate_orientation: String,
     pub candidate_horizontal_width: u32,
     pub show_pinyin_in_candidates: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum InputModeObject {
+    Chinese,
+    English,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct InputStateObject {
+    pub mode: InputModeObject,
+    pub punctuation_mode: String,
+}
+
+impl From<InputModeObject> for InputMode {
+    fn from(mode: InputModeObject) -> Self {
+        match mode {
+            InputModeObject::Chinese => Self::Chinese,
+            InputModeObject::English => Self::English,
+        }
+    }
+}
+
+impl From<InputMode> for InputModeObject {
+    fn from(mode: InputMode) -> Self {
+        match mode {
+            InputMode::Chinese => Self::Chinese,
+            InputMode::English => Self::English,
+        }
+    }
+}
+
+impl From<InputState> for InputStateObject {
+    fn from(state: InputState) -> Self {
+        Self {
+            mode: state.mode.into(),
+            punctuation_mode: state.punctuation_mode,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -206,6 +250,27 @@ impl DesktopHost {
         self.host.process_key(key.into()).into()
     }
 
+    /// Processes one normalized native window input event.
+    pub fn process_input(
+        &mut self,
+        input: window_input::WindowInputObject,
+    ) -> DesktopSnapshotObject {
+        match lingxi_windows::WindowInput::try_from(input) {
+            Ok(input) => self.host.process_input(input).into(),
+            Err(_) => self.host.snapshot().into(),
+        }
+    }
+
+    /// Returns the native mode and effective punctuation policy.
+    pub fn input_state(&mut self) -> InputStateObject {
+        self.host.input_state().into()
+    }
+
+    /// Changes the native input mode using the host's raw-input commit boundary.
+    pub fn set_input_mode(&mut self, mode: InputModeObject) -> DesktopSnapshotObject {
+        self.host.set_input_mode(mode.into()).into()
+    }
+
     /// Selects an absolute candidate index.
     pub fn select(&mut self, index: u32) -> DesktopSnapshotObject {
         self.host.select(index).into()
@@ -274,6 +339,10 @@ impl DesktopHost {
 impl From<DesktopConfigObject> for DesktopConfig {
     fn from(config: DesktopConfigObject) -> Self {
         Self {
+            input_mode_switch_key: config.input_mode_switch_key,
+            chinese_punctuation_mode: config.chinese_punctuation_mode,
+            english_punctuation_mode: config.english_punctuation_mode,
+            smart_punctuation_enabled: config.smart_punctuation_enabled,
             input_scheme: config.input_scheme,
             jianpin_enabled: config.jianpin_enabled,
             fuzzy: fuzzy_config(config.fuzzy_mask),
@@ -293,6 +362,10 @@ impl From<DesktopConfigObject> for DesktopConfig {
 impl From<DesktopConfig> for DesktopConfigObject {
     fn from(config: DesktopConfig) -> Self {
         Self {
+            input_mode_switch_key: config.input_mode_switch_key,
+            chinese_punctuation_mode: config.chinese_punctuation_mode,
+            english_punctuation_mode: config.english_punctuation_mode,
+            smart_punctuation_enabled: config.smart_punctuation_enabled,
             input_scheme: config.input_scheme,
             jianpin_enabled: config.jianpin_enabled,
             fuzzy_mask: fuzzy_mask(&config.fuzzy),

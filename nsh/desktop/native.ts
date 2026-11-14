@@ -7,6 +7,7 @@ export {
   DesktopHost,
   developmentDictionaryPaths,
   measureCandidateText,
+  OwnedWindowInput,
 } from "lingxi-desktop/native";
 
 export type { DesktopStatus } from "lingxi-desktop/native";
@@ -39,7 +40,30 @@ export type DesktopSnapshot = {
   commit: string;
   error: string;
 };
+export type InputMode = "chinese" | "english";
+export type InputPhase = "key_down" | "key_up" | "text" | "focus_lost";
+export type WindowInput = {
+  phase: InputPhase;
+  logicalKey: string;
+  decodedText: string;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
+  capsLock: boolean;
+  altGr: boolean;
+  repeat: boolean;
+};
+export type InputState = {
+  mode: InputMode;
+  punctuationMode: string;
+};
+
 export type DesktopSettings = {
+  inputModeSwitchKey: string;
+  chinesePunctuationMode: string;
+  englishPunctuationMode: string;
+  smartPunctuationEnabled: boolean;
   inputScheme: string;
   jianpinEnabled: boolean;
   fuzzyMask: number;

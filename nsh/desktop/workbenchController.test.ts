@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import { DesktopHost, developmentDictionaryPaths } from "./native";
-import type { DesktopKey, DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
+import type { DesktopKey, DesktopSettings, DesktopSnapshot, InputMode, InputState, SupplementalSources, WindowInput } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -32,6 +32,10 @@ class FakeHost implements WorkbenchHost {
   private pendingCommit = "";
   settings: DesktopSettings = {
     inputScheme: "quanpin",
+    inputModeSwitchKey: "shift",
+    chinesePunctuationMode: "fullwidth",
+    englishPunctuationMode: "halfwidth",
+    smartPunctuationEnabled: true,
     jianpinEnabled: true,
     fuzzyMask: 0,
     pageSize: 8,
@@ -44,7 +48,15 @@ class FakeHost implements WorkbenchHost {
     showPinyinInCandidates: true,
   };
 
+  inputs: WindowInput[] = [];
+  mode: InputMode = "chinese";
   snapshot(): DesktopSnapshot { return { ...this.frame }; }
+  processInput(input: WindowInput): DesktopSnapshot {
+    this.inputs.push(input);
+    return this.processKey({ key: input.logicalKey || "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt });
+  }
+  inputState(): InputState { return { mode: this.mode, punctuationMode: this.mode === "chinese" ? "fullwidth" : "halfwidth" }; }
+  setInputMode(mode: InputMode): DesktopSnapshot { this.mode = mode; return this.snapshot(); }
   consumeCommit(): string {
     const commit = this.pendingCommit;
     this.pendingCommit = "";
@@ -247,6 +259,18 @@ test("clearing committed output does not clear the engine or allow duplicate com
   expect(value.state.committedText).toBe("");
 });
 
+test("normalized native input and explicit mode changes use the host boundary", () => {
+  const host = new FakeHost();
+  const controller = new WorkbenchController(host);
+  expect(controller.input({
+    phase: "text", logicalKey: "你", decodedText: "你", shift: false, ctrl: false,
+    alt: false, meta: false, capsLock: false, altGr: false, repeat: false,
+  })).toBe(true);
+  expect(host.inputs.length).toBe(1);
+  expect(controller.inputState().mode).toBe("chinese");
+  expect(controller.setInputMode("english")).toBe(true);
+  expect(controller.inputState().mode).toBe("english");
+});
 test("resource errors disable key and selection input", () => {
   const { host, value } = controller();
   host.frame.status = "resourceError";
@@ -268,6 +292,10 @@ test("real source replacements preserve distinct commits with reused generations
   const dictionaries = developmentDictionaryPaths();
   const host = new DesktopHost({
     inputScheme: "quanpin", jianpinEnabled: true, fuzzyMask: 0, pageSize: 8,
+    inputModeSwitchKey: "shift",
+    chinesePunctuationMode: "fullwidth",
+    englishPunctuationMode: "halfwidth",
+    smartPunctuationEnabled: true,
     selectionThreshold: 1, learningPaused: true,
     englishCandidatesEnabled: true, emojiCandidatesEnabled: true,
     candidateOrientation: "horizontal", candidateHorizontalWidth: 398,

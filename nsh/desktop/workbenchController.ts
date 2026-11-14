@@ -3,6 +3,9 @@ import type {
   DesktopKey,
   DesktopSettings,
   DesktopSnapshot,
+  InputMode,
+  InputState,
+  WindowInput,
   InfoResult,
   SettingsResult,
   SupplementalSources,
@@ -14,6 +17,9 @@ export type WorkbenchHost = {
   select(index: number): DesktopSnapshot;
   consumeCommit(): string;
   info(): InfoResult;
+  processInput(input: WindowInput): DesktopSnapshot;
+  inputState(): InputState;
+  setInputMode(mode: InputMode): DesktopSnapshot;
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
@@ -71,6 +77,22 @@ export class WorkbenchController {
     }
     this.apply(this.host.select(index));
     return true;
+  }
+
+  input(input: WindowInput): boolean {
+    if (this.disposed || this.state.snapshot.status === "resourceError") return false;
+    this.apply(this.host.processInput(input));
+    return true;
+  }
+
+  setInputMode(mode: InputMode): boolean {
+    if (this.disposed || this.state.snapshot.status === "resourceError") return false;
+    this.apply(this.host.setInputMode(mode));
+    return true;
+  }
+
+  inputState(): InputState {
+    return this.host.inputState();
   }
 
   clearCommitted(): void {

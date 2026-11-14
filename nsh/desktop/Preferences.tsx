@@ -253,6 +253,61 @@ export function Preferences(props: {
           </Switch>
           <Text style={secondaryStyle}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
         </View>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>模式与标点</Text>
+        <Text style={secondaryStyle}>中英文切换键：{props.settings.inputModeSwitchKey === "shift" ? "Shift" : props.settings.inputModeSwitchKey === "control" ? "Control" : props.settings.inputModeSwitchKey}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button
+            accessibilityLabel="中英文切换键 Shift"
+            selected={props.settings.inputModeSwitchKey === "shift"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, inputModeSwitchKey: "shift" })}
+          ><Text style={textStyle}>Shift</Text></Button>
+          <Button
+            accessibilityLabel="中英文切换键 Control"
+            selected={props.settings.inputModeSwitchKey === "control"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, inputModeSwitchKey: "control" })}
+          ><Text style={textStyle}>Control</Text></Button>
+        </View>
+        <Text style={secondaryStyle}>中文标点：{props.settings.chinesePunctuationMode}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button
+            accessibilityLabel="中文标点全角"
+            selected={props.settings.chinesePunctuationMode === "fullwidth"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, chinesePunctuationMode: "fullwidth" })}
+          ><Text style={textStyle}>全角</Text></Button>
+          <Button
+            accessibilityLabel="中文标点半角"
+            selected={props.settings.chinesePunctuationMode === "halfwidth"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, chinesePunctuationMode: "halfwidth" })}
+          ><Text style={textStyle}>半角</Text></Button>
+        </View>
+        <Text style={secondaryStyle}>英文标点：{props.settings.englishPunctuationMode}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button
+            accessibilityLabel="英文标点全角"
+            selected={props.settings.englishPunctuationMode === "fullwidth"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, englishPunctuationMode: "fullwidth" })}
+          ><Text style={textStyle}>全角</Text></Button>
+          <Button
+            accessibilityLabel="英文标点半角"
+            selected={props.settings.englishPunctuationMode === "halfwidth"}
+            selectedStyle={{ backgroundColor: theme.selectionBackground }}
+            onPress={() => props.onApply({ ...props.settings, englishPunctuationMode: "halfwidth" })}
+          ><Text style={textStyle}>半角</Text></Button>
+        </View>
+        <Switch
+          checked={props.settings.smartPunctuationEnabled}
+          accessibilityLabel="启用智能标点"
+          onChange={(event) => props.onApply({ ...props.settings, smartPunctuationEnabled: event.checked })}
+          trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
+          checkedStyle={{ backgroundColor: theme.selectionBackground }}
+          thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+        ><Text style={textStyle}>智能标点</Text></Switch>
+        <Text style={secondaryStyle}>Caps Lock 大小写由 Windows 保持；中文模式使用输入法标点策略，英文模式保留英文大小写与直接文本。</Text>
         {supplementalSwitch(
           "英文候选",
           props.supplementalSources.english,

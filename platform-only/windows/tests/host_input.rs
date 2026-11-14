@@ -1,6 +1,6 @@
 use lingxi_windows::{
     ConfigStore, DesktopConfig, DesktopKey, HostPaths, InputMode, InputPhase, ResourcePaths,
-    WindowsHost, WindowInput,
+    WindowInput, WindowsHost,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -266,6 +266,80 @@ fn altgr_decoded_text_survives_ctrl_alt_for_text_and_keydown_but_shortcuts_do_no
     assert!(host.consume_commit().is_empty());
 }
 
+#[test]
+fn decoded_text_digit_selects_page_local_candidate_once() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("decoded-digit-page-two");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            page_size: 3,
+            ..DesktopConfig::default()
+        },
+    );
+    for character in "nihao".chars() {
+        host.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let paged = host.process_input(input(InputPhase::KeyDown, "PageDown", ""));
+    assert!(paged.window_start > 0);
+    let expected = paged.candidates[0].text.clone();
+    let selected = host.process_input(text("1", "1"));
+    assert_eq!(selected.commit, expected);
+    assert_eq!(host.consume_commit(), expected);
+    assert!(host.consume_commit().is_empty());
+    assert!(host.snapshot().raw_input.is_empty());
+}
+
+#[test]
+fn decoded_text_paging_and_chinese_space_use_existing_host_commands_once() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("decoded-page-space");
+    let mut host = host(&dir, DesktopConfig::default());
+    for character in "nihao".chars() {
+        host.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let paged = host.process_input(text("]", "]"));
+    assert!(paged.window_start > 0);
+    assert!(paged.commit.is_empty());
+    let expected = paged.candidates[paged.highlight as usize - paged.window_start as usize]
+        .text
+        .clone();
+    let selected = host.process_input(text(" ", " "));
+    assert_eq!(selected.commit, expected);
+    assert_eq!(host.consume_commit(), expected);
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn decoded_text_dash_pages_without_committing_the_active_candidate() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("decoded-dash-page");
+    let mut host = host(&dir, DesktopConfig::default());
+    for character in "nihao".chars() {
+        host.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let paged = host.process_input(text("-", "-"));
+    assert!(paged.window_start > 0);
+    assert!(paged.commit.is_empty());
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn english_decoded_digits_punctuation_and_spaces_remain_direct_text() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("decoded-english-text");
+    let mut host = host(&dir, DesktopConfig::default());
+    host.set_input_mode(InputMode::English);
+    let result = host.process_input(text("1", "1"));
+    assert_eq!(result.commit, "1");
+    assert_eq!(host.consume_commit(), "1");
+    let result = host.process_input(text(" ", " "));
+    assert_eq!(result.commit, " ");
+    assert_eq!(host.consume_commit(), " ");
+    let result = host.process_input(text("-", "-"));
+    assert_eq!(result.commit, "-");
+    assert_eq!(host.consume_commit(), "-");
+}
 #[test]
 fn structure_start_delimiter_commits_pending_raw_input_before_punctuation() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();

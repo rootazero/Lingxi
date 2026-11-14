@@ -2,7 +2,7 @@ import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
+import type { DesktopSettings, DesktopSnapshot, InputMode, InputState, SupplementalSources, WindowInput } from "./native";
 
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
@@ -52,6 +52,19 @@ function snapshotOverrides(name: string): Partial<DesktopSnapshot> {
 }
 
 let pendingCommit = "";
+let inputMode: InputMode = "chinese";
+
+function fixtureInputKey(input: WindowInput) {
+  if (input.phase === "text") return { key: "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
+  const logical: Record<string, string> = {
+    Enter: "Enter", Backspace: "Backspace", Escape: "Escape", Tab: "Tab",
+    ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
+    PageUp: "PageUp", PageDown: "PageDown", " ": " ",
+  };
+  const key = logical[input.logicalKey] ?? input.decodedText;
+  return { key, text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
+}
+
 
 function commitFrame(text: string): DesktopSnapshot {
   pendingCommit = text;
@@ -110,6 +123,15 @@ const fakeHost: WorkbenchHost = {
     return { ...frame };
   },
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
+  processInput: (input) => {
+    if (input.phase === "focus_lost") return fakeHost.processKey({ key: "Escape", text: "", shift: false, ctrl: false, alt: false });
+    return fakeHost.processKey(fixtureInputKey(input));
+  },
+  inputState: () => ({ mode: inputMode, punctuationMode: inputMode === "chinese" ? "fullwidth" : "halfwidth" } as InputState),
+  setInputMode: (mode) => {
+    inputMode = mode;
+    return { ...frame };
+  },
   info: () => ({
     info: {
       dictionaryPath: typeof host.params.dictionaryPath === "string" ? host.params.dictionaryPath : "fixture.lx", entryCount: 10, keyCount: 2,
@@ -182,6 +204,10 @@ const fakeHost: WorkbenchHost = {
 
 let actualSettings: DesktopSettings = {
   inputScheme: "quanpin",
+  inputModeSwitchKey: "shift",
+  chinesePunctuationMode: "fullwidth",
+  englishPunctuationMode: "halfwidth",
+  smartPunctuationEnabled: true,
   jianpinEnabled: true,
   fuzzyMask: 0,
   pageSize: 8,

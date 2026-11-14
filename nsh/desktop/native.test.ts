@@ -5,6 +5,10 @@ import type { DesktopSettings } from "./native";
 test("DesktopHost types nihao and consumes the selected commit once", () => {
   const config: DesktopSettings = {
     inputScheme: "quanpin",
+    inputModeSwitchKey: "shift",
+    chinesePunctuationMode: "fullwidth",
+    englishPunctuationMode: "halfwidth",
+    smartPunctuationEnabled: true,
     jianpinEnabled: true,
     fuzzyMask: 0,
     pageSize: 8,
@@ -122,6 +126,10 @@ function contractHost(settings: Partial<DesktopSettings> = {}, configName = "nat
   return new DesktopHost(
     {
       inputScheme: "quanpin",
+      inputModeSwitchKey: "shift",
+      chinesePunctuationMode: "fullwidth",
+      englishPunctuationMode: "halfwidth",
+      smartPunctuationEnabled: true,
       jianpinEnabled: true,
       fuzzyMask: 0,
       pageSize: 3,
@@ -151,12 +159,16 @@ function contractType(host: DesktopHost, text: string) {
   return result;
 }
 
-test("native contract exposes version 3 and round-trips every selection threshold", () => {
-  expect(contractVersion()).toBe("3");
+test("native contract exposes version 4 and round-trips every selection threshold", () => {
+  expect(contractVersion()).toBe("4");
   for (const threshold of [1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
     const next: DesktopSettings = {
       inputScheme: "quanpin",
+      inputModeSwitchKey: "shift",
+      chinesePunctuationMode: "fullwidth",
+      englishPunctuationMode: "halfwidth",
+      smartPunctuationEnabled: true,
       jianpinEnabled: true,
       fuzzyMask: 0,
       pageSize: 8,
@@ -272,6 +284,10 @@ test("DesktopHost round-trips every public settings field through apply, setting
   const host = contractHost();
   const next: DesktopSettings = {
     inputScheme: "xiaohe",
+    inputModeSwitchKey: "shift",
+    chinesePunctuationMode: "fullwidth",
+    englishPunctuationMode: "halfwidth",
+    smartPunctuationEnabled: true,
     jianpinEnabled: false,
     fuzzyMask: 0x7ff,
     pageSize: 5,

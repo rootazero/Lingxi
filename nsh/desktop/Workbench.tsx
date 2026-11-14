@@ -2,12 +2,12 @@ import { effect, keymap, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
-import { CandidateTextMeasurement } from "./native";
+import { CandidateTextMeasurement, OwnedWindowInput } from "./native";
 import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
+import type { DesktopSettings, DesktopSnapshot, InputMode, SupplementalSources, WindowInput } from "./native";
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -36,6 +36,8 @@ export function Workbench(props: {
   const persistenceError = signal("");
   const settingsError = signal(props.initialPersistenceError ?? "");
   const preferencesOpen = signal(false);
+  const captureEnabled = signal(false);
+  const captureError = signal("");
   const controller = new WorkbenchController(host, (callback, delayMs) => {
     const timer = setTimeout(() => {
       callback();
@@ -43,6 +45,7 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
+  const inputState = signal(controller.inputState());
   const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   const windowRef = currentWindow();
   let focusInput: (() => void) | null = null;
@@ -52,6 +55,17 @@ export function Workbench(props: {
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
     supplementalSources.set(controller.state.supplementalSources);
+    inputState.set(controller.inputState());
+  }
+
+  function handleInput(input: { phase: string; logicalKey: string; decodedText: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean; capsLock: boolean; altGr: boolean; repeat: boolean }) {
+    controller.input({ ...input, phase: input.phase as WindowInput["phase"] });
+    synchronize();
+  }
+
+  function setMode(mode: InputMode) {
+    controller.setInputMode(mode);
+    synchronize();
   }
 
   function applySettings(next: DesktopSettings) {
@@ -71,7 +85,7 @@ export function Workbench(props: {
   }
 
   effect(() => {
-    if (preferencesOpen()) return;
+    if (preferencesOpen() || captureEnabled()) return;
     const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
       controller.key(event.keystroke);
       synchronize();
@@ -110,6 +124,17 @@ export function Workbench(props: {
       style={{ flex: 1, flexDirection: "column", padding: 12, backgroundColor: theme.panelBackground }}
     >
       <CandidateTextMeasurement />
+      <OwnedWindowInput
+        active={captureEnabled() && !preferencesOpen()}
+        onInput={({ input }) => handleInput(input)}
+        onStatus={({ status }) => {
+          captureError.set(status.error);
+          captureEnabled.set(status.available);
+        }}
+      />
+      <If when={captureError()}>
+        <Text style={{ color: theme.errorText }}>原生输入捕获不可用：{captureError()}；已回退到基础 L1 输入</Text>
+      </If>
       <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError()}>
         <Text style={{ color: theme.errorText }}>
           {[snapshot().error, controller.state.startupError, persistenceError(), settingsError()].filter((error) => error).join(" · ")}
@@ -132,6 +157,13 @@ export function Workbench(props: {
             <Button onPress={() => preferencesOpen.set(true)}><Text>设置</Text></Button>
           </View>
           <Button onPress={() => focusInput?.()}><Text>点击此处输入</Text></Button>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text style={{ color: theme.candidateSecondaryText }}>
+              输入模式：{inputState().mode === "chinese" ? "中文" : "英文"} · {inputState().punctuationMode}
+            </Text>
+            <Button onPress={() => setMode("chinese")}><Text>中文</Text></Button>
+            <Button onPress={() => setMode("english")}><Text>英文</Text></Button>
+          </View>
           <View style={{ height: 28 }}>
             <Text style={{ color: theme.candidateText }}>编码：{editingText(snapshot()) || "—"}</Text>
           </View>

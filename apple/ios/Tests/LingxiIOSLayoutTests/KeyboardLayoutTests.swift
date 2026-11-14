@@ -51,6 +51,41 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     }
 }
 
+@Test("Nine-key profile keeps digit composition in Rust and exposes verified choice identities")
+func nineKeyProfile() {
+    let choices = [
+        IOSPinyinChoice(text: "ni", keySpan: 2, generation: 4, sessionID: 9, stableID: 0),
+        IOSPinyinChoice(text: "ning", keySpan: 4, generation: 4, sessionID: 9, stableID: 1)
+    ]
+    let frame = IOSFrame(
+        generation: 4, sessionID: 9, preedit: [], candidates: [], pinyinChoices: choices,
+        windowStart: 0, highlight: 0, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil
+    )
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
+    #expect(layout.mode == .iPhoneNineKeyPortrait)
+    #expect(layout.rows.map(\.count) == [3, 3, 3, 4])
+    #expect(layout.rows.prefix(3).flatMap { $0 }.map(\.action) ==
+        [.digit(2), .digit(3), .digit(4), .digit(5), .digit(6), .digit(7), .digit(8), .digit(9), .digit(1)])
+    #expect(layout.rows[0].map(\.secondaryLegend) == ["abc", "def", "ghi"])
+    #expect(layout.pinyinChoiceKeys.map(\.action) == choices.map(KeyboardKeyAction.pinyinChoice))
+    #expect(layout.pinyinChoiceKeys.allSatisfy { layout.keys.contains($0) })
+    #expect(layout.pinyinChoiceKeys.allSatisfy { $0.visualFrame.x > layout.rows[0].last!.visualFrame.maxX })
+    #expect(KeyboardLayout.make(traits: layoutTraits(), frame: frame).mode == .iPhonePortrait)
+}
+
+@Test("Nine-key choice keys retain stable accessibility identities")
+func nineKeyChoiceAccessibility() {
+    let choices = (0..<3).map { index in
+        IOSPinyinChoice(text: ["ni", "ning", "nin"][index], keySpan: UInt32(index + 1), generation: 7, sessionID: 11, stableID: UInt64(index + 4))
+    }
+    let frame = IOSFrame(generation: 7, sessionID: 11, preedit: [], candidates: [], pinyinChoices: choices,
+        commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
+    #expect(layout.pinyinChoiceKeys.map(\.accessibilityIdentifier) == ["pinyin-choice-4", "pinyin-choice-5", "pinyin-choice-6"])
+    #expect(layout.pinyinChoiceKeys.map(\.accessibilityLabel) == ["ni", "ning", "nin"])
+    #expect(Set(layout.keys.map(\.accessibilityIdentifier)).count == layout.keys.count)
+}
+
 @Test("Canvas glyphs retain semantic labels and legends describe actual Shift output")
 func glyphPresentation() throws {
     let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame())

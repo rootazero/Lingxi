@@ -17,7 +17,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func languageKey(at point: CGPoint) -> KeyboardKeyLayout? {
         guard let layout = keyboardLayout else { return nil }
-        let schemeAction: KeyboardKeyAction = layout.mode == .iPhonePortrait ? .space : .switchToLatin
+        let schemeAction: KeyboardKeyAction = layout.mode == .iPhonePortrait || layout.mode == .iPhoneNineKeyPortrait ? .space : .switchToLatin
         return layout.keys.first { $0.action == schemeAction && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
     }
 

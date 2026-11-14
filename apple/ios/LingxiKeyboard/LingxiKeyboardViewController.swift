@@ -296,7 +296,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         let baseline = KeyboardLayout.make(traits: traits, frame: baselineFrame,
             candidateTextWidths: CandidateStripView.measuredWidths(frame: baselineFrame, traits: root.traitCollection),
             showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !baselineFrame.panelEchoText.isEmpty,
-            wideDiagnostic: status?.wide == true)
+            wideDiagnostic: status?.wide == true, scheme: effectiveConfiguration.scheme)
         if baseline.mode != .unsupported {
             session.ai?.measure(UInt32(baseline.candidateStrip.cells.filter { $0.hitFrame.width > 0 && $0.hitFrame.height > 0 }.count))
         }
@@ -308,7 +308,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             revealHighlight: router.revealHighlight, showsDiagnostic: root.statusMessage != nil,
             showsPanelEcho: !presentationFrame.panelEchoText.isEmpty, wideDiagnostic: status?.wide == true,
             candidateItems: items, candidateItemWidths: CandidateStripView.measuredWidths(items: items, traits: root.traitCollection),
-            spaceLabel: effectiveConfiguration.scheme == .quanpin ? "拼" : "双")
+            spaceLabel: effectiveConfiguration.scheme == .quanpin ? "拼" : "双", scheme: effectiveConfiguration.scheme)
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
             root.statusSummary = "请切换键盘"

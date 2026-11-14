@@ -12,7 +12,8 @@ struct IOSConfigurationTests {
             (4, "sogou", "搜狗双拼"),
             (5, "abc", "智能 ABC 双拼"),
             (6, "jiajia", "加加双拼"),
-            (7, "ziguang", "紫光双拼")
+            (7, "ziguang", "紫光双拼"),
+            (8, "ninekey", "九宫格")
         ]
         let actual = IOSInputScheme.allCases.map { ($0.rawValue, $0.protocolKey, $0.displayName) }
         #expect(actual.map(\.0) == expected.map(\.0))

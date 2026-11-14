@@ -144,6 +144,7 @@ fn runtime_prefers_packaged_executable_layouts_then_falls_back_to_development() 
         &packaged_dictionary(&secondary, "domain.lx"),
         b"secondary domain",
     );
+    write_required_runtime_manifest(&secondary, b"secondary base", b"secondary domain");
     let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
     assert_eq!(
         paths.base,
@@ -155,6 +156,7 @@ fn runtime_prefers_packaged_executable_layouts_then_falls_back_to_development() 
         &packaged_dictionary(&primary, "domain.lx"),
         b"primary domain",
     );
+    write_required_runtime_manifest(&primary, b"primary base", b"primary domain");
     let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
     assert_eq!(
         paths.base,
@@ -406,4 +408,231 @@ fn chinese_and_space_paths_resolve_and_validate() {
             .unwrap();
         assert!(paths.base.starts_with(fs::canonicalize(&dir).unwrap()));
     }
+}
+
+fn manifest_entry_json(name: &str, bytes: &[u8]) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "byteLength": bytes.len(),
+        "sha256": format!("{:x}", Sha256::digest(bytes))
+    })
+}
+
+fn write_required_runtime_manifest(root: &Path, base: &[u8], domain: &[u8]) {
+    let manifest = serde_json::json!({
+        "base": manifest_entry_json("base.lx", base),
+        "domain": manifest_entry_json("domain.lx", domain)
+    });
+    fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+fn manifest_json(base: &[u8], domain: &[u8], english: &[u8], emoji: &[u8]) -> serde_json::Value {
+    serde_json::json!({
+        "base": manifest_entry_json("base.lx", base),
+        "domain": manifest_entry_json("domain.lx", domain),
+        "english": manifest_entry_json("english-words.tsv", english),
+        "emoji": manifest_entry_json("emoji-annotations.tsv", emoji)
+    })
+}
+
+fn write_runtime_package(dir: &TestDir) -> (PathBuf, PathBuf, serde_json::Value) {
+    let root = dir.join("bin/nsh/assets/resources");
+    let english = valid_english();
+    let emoji = valid_emoji();
+    for (name, bytes) in [
+        ("base.lx", b"base".as_slice()),
+        ("domain.lx", b"domain".as_slice()),
+        ("english-words.tsv", english.as_slice()),
+        ("emoji-annotations.tsv", emoji.as_slice()),
+    ] {
+        write_dictionary(&packaged_dictionary(&root, name), bytes);
+    }
+    let manifest = manifest_json(b"base", b"domain", &english, &emoji);
+    fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+    (dir.join("bin/lingxi.exe"), root, manifest)
+}
+
+#[test]
+fn packaged_runtime_accepts_matching_manifest_and_formatted_resources() {
+    let dir = TestDir::new("runtime-manifest-matching");
+    let (executable, root, _) = write_runtime_package(&dir);
+    let paths = ResourcePaths::resolve_packaged_runtime(&executable).unwrap();
+    assert_eq!(
+        paths.base,
+        fs::canonicalize(packaged_dictionary(&root, "base.lx")).unwrap()
+    );
+    assert!(paths.english.path.is_some(), "{:?}", paths.english);
+    assert!(paths.emoji.path.is_some(), "{:?}", paths.emoji);
+}
+
+#[test]
+fn packaged_runtime_disables_only_parser_valid_same_length_hash_mismatch() {
+    for source in ["english", "emoji"] {
+        let dir = TestDir::new(source);
+        let (executable, root, _) = write_runtime_package(&dir);
+        let (name, changed) = if source == "english" {
+            (
+                "english-words.tsv",
+                String::from_utf8(valid_english())
+                    .unwrap()
+                    .replace("\tApp\t", "\tAPP\t")
+                    .into_bytes(),
+            )
+        } else {
+            (
+                "emoji-annotations.tsv",
+                String::from_utf8(valid_emoji())
+                    .unwrap()
+                    .replace('😀', "👋")
+                    .into_bytes(),
+            )
+        };
+        let path = packaged_dictionary(&root, name);
+        assert_eq!(fs::metadata(&path).unwrap().len(), changed.len() as u64);
+        fs::write(path, changed).unwrap();
+        let grammar_only = ResourcePaths::resolve_packaged(&root).unwrap();
+        assert!(grammar_only.english.path.is_some() && grammar_only.emoji.path.is_some());
+        let paths = ResourcePaths::resolve_packaged_runtime(&executable).unwrap();
+        let (invalid, valid) = if source == "english" {
+            (&paths.english, &paths.emoji)
+        } else {
+            (&paths.emoji, &paths.english)
+        };
+        assert!(
+            invalid.path.is_none(),
+            "hash-mismatched {source} was admitted: {invalid:?}"
+        );
+        assert!(invalid.error.contains("SHA256"), "{invalid:?}");
+        assert!(valid.path.is_some(), "{valid:?}");
+        assert!(paths.base.is_file() && paths.domain.is_file());
+    }
+}
+
+#[test]
+fn packaged_runtime_optional_metadata_and_missing_data_degrade_independently() {
+    for source in ["english", "emoji"] {
+        for fault in [
+            "missing-entry",
+            "malformed-entry",
+            "wrong-name",
+            "wrong-length",
+            "missing-data",
+            "oversized-data",
+        ] {
+            let dir = TestDir::new(&format!("runtime-{source}-{fault}"));
+            let (executable, root, mut manifest) = write_runtime_package(&dir);
+            match fault {
+                "missing-entry" => {
+                    manifest.as_object_mut().unwrap().remove(source);
+                }
+                "malformed-entry" => {
+                    manifest[source]["byteLength"] = serde_json::json!("invalid");
+                }
+                "wrong-name" => {
+                    manifest[source]["name"] = serde_json::json!("../other.tsv");
+                }
+                "wrong-length" => {
+                    manifest[source]["byteLength"] = serde_json::json!(1);
+                }
+                "oversized-data" => {
+                    let (name, limit) = if source == "english" {
+                        ("english-words.tsv", engine::MAX_ENGLISH_FILE_BYTES)
+                    } else {
+                        ("emoji-annotations.tsv", engine::MAX_EMOJI_FILE_BYTES)
+                    };
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(packaged_dictionary(&root, name))
+                        .unwrap()
+                        .set_len(limit as u64 + 1)
+                        .unwrap();
+                }
+                "missing-data" => {
+                    let name = if source == "english" {
+                        "english-words.tsv"
+                    } else {
+                        "emoji-annotations.tsv"
+                    };
+                    fs::remove_file(packaged_dictionary(&root, name)).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+            let paths = ResourcePaths::resolve_packaged_runtime(&executable).unwrap();
+            let (invalid, valid) = if source == "english" {
+                (&paths.english, &paths.emoji)
+            } else {
+                (&paths.emoji, &paths.english)
+            };
+            assert!(invalid.path.is_none(), "{source}/{fault}: {invalid:?}");
+            assert!(!invalid.error.is_empty(), "{source}/{fault}");
+            if fault == "malformed-entry" {
+                assert!(invalid.error.contains("invalid"), "{invalid:?}");
+            }
+            if fault == "oversized-data" {
+                assert!(invalid.error.contains("limit"), "{invalid:?}");
+            }
+            assert!(valid.path.is_some(), "{source}/{fault}: {valid:?}");
+            assert!(paths.base.is_file() && paths.domain.is_file());
+        }
+    }
+}
+
+#[test]
+fn packaged_runtime_requires_valid_manifest_and_strict_mandatory_entries() {
+    for fault in [
+        "missing",
+        "malformed",
+        "missing-base",
+        "malformed-domain",
+        "wrong-base-name",
+        "base-hash",
+        "domain-length",
+    ] {
+        let dir = TestDir::new(&format!("runtime-manifest-{fault}"));
+        let (executable, root, mut manifest) = write_runtime_package(&dir);
+        let path = root.join("manifest.json");
+        match fault {
+            "missing" => fs::remove_file(&path).unwrap(),
+            "malformed" => fs::write(&path, "{not JSON").unwrap(),
+            _ => {
+                match fault {
+                    "missing-base" => {
+                        manifest.as_object_mut().unwrap().remove("base");
+                    }
+                    "malformed-domain" => {
+                        manifest["domain"]["byteLength"] = serde_json::json!(false)
+                    }
+                    "wrong-base-name" => {
+                        manifest["base"]["name"] = serde_json::json!("../other.lx")
+                    }
+                    "base-hash" => manifest["base"]["sha256"] = serde_json::json!("0".repeat(64)),
+                    "domain-length" => manifest["domain"]["byteLength"] = serde_json::json!(123),
+                    _ => unreachable!(),
+                }
+                fs::write(&path, manifest.to_string()).unwrap();
+            }
+        }
+        assert!(
+            ResourcePaths::resolve_packaged_runtime(&executable).is_err(),
+            "mandatory manifest fault {fault} was accepted"
+        );
+    }
+}
+
+#[test]
+fn runtime_does_not_hide_packaged_manifest_failure_with_development_files() {
+    let dir = TestDir::new("runtime-invalid-package-no-dev-fallback");
+    let (executable, root, _) = write_runtime_package(&dir);
+    let development = dir.join("checkout");
+    write_dictionary(
+        &development_dictionary(&development, "base.lx"),
+        b"dev base",
+    );
+    write_dictionary(
+        &development_dictionary(&development, "domain.lx"),
+        b"dev domain",
+    );
+    fs::write(root.join("manifest.json"), "{not JSON").unwrap();
+    assert!(ResourcePaths::resolve_runtime(&executable, &development).is_err());
 }

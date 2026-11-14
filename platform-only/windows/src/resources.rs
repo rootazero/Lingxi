@@ -2,13 +2,15 @@ use engine::{
     EmojiIndex, EmojiResourceError, EnglishIndex, EnglishResourceError, MAX_EMOJI_FILE_BYTES,
     MAX_ENGLISH_FILE_BYTES,
 };
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResourceFileManifest {
     pub name: String,
     pub byte_length: u64,
@@ -71,6 +73,10 @@ pub enum ResourceError {
         expected: String,
         actual: String,
     },
+    InvalidManifest {
+        path: PathBuf,
+        message: String,
+    },
     Io {
         path: PathBuf,
         source: io::Error,
@@ -104,6 +110,11 @@ impl fmt::Display for ResourceError {
                 "dictionary resource SHA256 mismatch for {}: expected {expected}, got {actual}",
                 path.display()
             ),
+            Self::InvalidManifest { path, message } => write!(
+                formatter,
+                "resource manifest is invalid at {}: {message}",
+                path.display()
+            ),
             Self::Io { path, source } => write!(
                 formatter,
                 "could not read dictionary resource {}: {source}",
@@ -127,35 +138,78 @@ impl ResourcePaths {
         executable_path: &Path,
         development_root: &Path,
     ) -> Result<Self, ResourceError> {
-        let packaged = Self::resolve_packaged_runtime(executable_path);
-        if packaged.is_ok() || !cfg!(debug_assertions) {
-            return packaged;
+        let resource_root = packaged_resource_root(executable_path);
+        let dictionaries = resource_root.join("dictionaries");
+        // Development fallback is only for an absent package, never a rejected manifest.
+        if cfg!(debug_assertions)
+            && !(dictionaries.join("base.lx").is_file() && dictionaries.join("domain.lx").is_file())
+        {
+            return Self::resolve_development(development_root);
         }
-        Self::resolve_development(development_root)
+        Self::resolve_packaged_runtime(executable_path)
     }
 
     pub fn resolve_packaged_runtime(executable_path: &Path) -> Result<Self, ResourceError> {
-        let executable_dir = executable_path.parent().unwrap_or(Path::new(""));
-        for resource_root in [
-            executable_dir.join("nsh").join("assets").join("resources"),
-            executable_dir.join("resources"),
-        ] {
-            let dictionary_root = resource_root.join("dictionaries");
-            if dictionary_root.join("base.lx").is_file()
-                && dictionary_root.join("domain.lx").is_file()
-            {
-                return Self::resolve_packaged(&resource_root);
-            }
-        }
-        Self::resolve_packaged(&executable_dir.join("nsh").join("assets").join("resources"))
+        let resource_root = packaged_resource_root(executable_path);
+        let mut paths = Self::resolve_packaged(&resource_root)?;
+        paths.validate_packaged_manifest(&resource_root.join("manifest.json"))?;
+        Ok(paths)
     }
 
     pub fn resolve_development(repository_root: &Path) -> Result<Self, ResourceError> {
         Self::resolve(&repository_root.join("core").join("data").join("out"))
     }
 
+    /// Resolves files only; runtime package admission also requires its manifest.
     pub fn resolve_packaged(resource_root: &Path) -> Result<Self, ResourceError> {
         Self::resolve(&resource_root.join("dictionaries"))
+    }
+
+    fn validate_packaged_manifest(&mut self, path: &Path) -> Result<(), ResourceError> {
+        let bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| ResourceError::InvalidManifest {
+                path: path.to_owned(),
+                message: "manifest JSON is invalid".to_owned(),
+            })?;
+        let required = |field: &str, expected_name: &str| {
+            let entry = serde_json::from_value::<ResourceFileManifest>(value[field].clone())
+                .map_err(|_| ResourceError::InvalidManifest {
+                    path: path.to_owned(),
+                    message: format!("required entry is invalid for {expected_name}"),
+                })?;
+            if entry.name != expected_name {
+                return Err(ResourceError::InvalidManifest {
+                    path: path.to_owned(),
+                    message: format!("entry has unexpected name for {expected_name}"),
+                });
+            }
+            Ok(entry)
+        };
+        let optional = |field: &str, expected_name: &str| {
+            value
+                .get(field)
+                .map(|entry| {
+                    serde_json::from_value::<ResourceFileManifest>(entry.clone())
+                        .map_err(|_| format!("manifest entry is invalid for {expected_name}"))
+                })
+                .transpose()
+        };
+        let english = optional("english", "english-words.tsv");
+        let emoji = optional("emoji", "emoji-annotations.tsv");
+        self.validate(&ResourceManifest {
+            base: required("base", "base.lx")?,
+            domain: required("domain", "domain.lx")?,
+            english: english.as_ref().ok().cloned().flatten(),
+            emoji: emoji.as_ref().ok().cloned().flatten(),
+        })?;
+        if let Err(error) = english {
+            self.english = OptionalResourcePath::unavailable(error);
+        }
+        if let Err(error) = emoji {
+            self.emoji = OptionalResourcePath::unavailable(error);
+        }
+        Ok(())
     }
 
     pub fn validate(&mut self, manifest: &ResourceManifest) -> Result<(), ResourceError> {
@@ -204,6 +258,18 @@ fn resolve_file(path: &Path) -> Result<PathBuf, ResourceError> {
         });
     }
     fs::canonicalize(path).map_err(|source| io_error(path, source))
+}
+
+fn packaged_resource_root(executable_path: &Path) -> PathBuf {
+    let executable_dir = executable_path.parent().unwrap_or(Path::new(""));
+    let primary = executable_dir.join("nsh").join("assets").join("resources");
+    [primary.clone(), executable_dir.join("resources")]
+        .into_iter()
+        .find(|root| {
+            let dictionaries = root.join("dictionaries");
+            dictionaries.join("base.lx").is_file() && dictionaries.join("domain.lx").is_file()
+        })
+        .unwrap_or(primary)
 }
 
 fn validate_file(path: &Path, manifest: &ResourceFileManifest) -> Result<(), ResourceError> {
@@ -333,6 +399,7 @@ fn sanitize_optional_error(error: &ResourceError) -> String {
         ResourceError::Sha256Mismatch { .. } => {
             "resource SHA256 does not match manifest".to_owned()
         }
+        ResourceError::InvalidManifest { .. } => "resource manifest is invalid".to_owned(),
         ResourceError::Io { .. } => "resource could not be read".to_owned(),
     }
 }

@@ -1,10 +1,10 @@
 # Windows modes and platform keys verification — 2026-11-14
 
-Status: **fix-round-2 bounded evidence recorded; Milestone B remains incomplete at mandatory layout, physical keyboard F, accessibility, pixel, startup, and unresolved modifier/matrix gates**.
+Status: **fix-round-3 bounded I3/I4 evidence recorded; Milestone B remains incomplete at mandatory layout, physical keyboard F, accessibility, pixel, startup, and unresolved modifier/matrix gates**.
 
 ## Identity and reused validation
 
-Worktree: `D:/Workspace/Lingxi/.worktrees/nsh-settings-parity`. The package was built from source revision `b144a0227c3f5120a2e59a05ecabe3911bc72d04`; the docs fix head is `198d3cbb96e6d09f1d069699f971957fd04e7e71`.
+Worktree: `D:/Workspace/Lingxi/.worktrees/nsh-settings-parity`. The package was built from source revision `b144a0227c3f5120a2e59a05ecabe3911bc72d04`; the docs fix head is `1e139d29c03625265731c9a85e80ae0ec7739072`.
 
 EXE: 66,254,336 bytes, SHA-256 `969f94c5f1968c53e8688baf5a50e7614402aeb74609dc97155364c256074bbe`. UI bundle `nsh/bundle.nshc`: 35,073 bytes, SHA-256 `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`. ZIP: 76,490,696 bytes, SHA-256 `0e0a85034192cb84413b2c17eb0b660160757db86d9ff299dd1a97f87d65a0ff`; 11 non-directory payloads and 168,499,333 uncompressed bytes were hash checked. Identity: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-package-identity.json`; fix-round launch binding: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix1-binding-index.json`.
 
@@ -68,6 +68,18 @@ The I3 release helper used raw `keybd_event` synthetic input, owned foreground H
 The I4 data-driven punctuation helper was executed against the current package with fresh isolated APPDATA and restart-per-config. Record: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-punctuation-matrix/punctuation-matrix.json`; exit 2 with 2/9 narrow direct English punctuation assertions passing and 7/9 Chinese cases failing to observe the expected production token. The matrix records expected and actual UIA names for Chinese comma/period/question/exclamation, decimal, URL/email/date/path, quote/reset, English half/fullwidth modes, and smart punctuation variants. The observed Chinese first divergence was after `nihao` input, before punctuation: the release UI remained at `编码：—` and submitted only punctuation, so the matrix is retained as FAIL/incomplete rather than converted into a blanket PASS. The existing narrow `phase-a-rich` Chinese punctuation observation remains preserved separately. Synthetic `SendKeys`/`keybd_event` and PowerShell console encoding are harness constraints recorded in the JSON; no physical keyboard or OS layout translation is claimed.
 
 The fixed platform-key helper uses a streaming .NET SHA-256 file hash and asserts the 64-character digest; the prior whole-EXE `Get-Content -Encoding Byte` hex conversion is not used or rerun. Full round-2 evidence and residual gates are in `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md` and the authoritative agent output.
+
+## Fix-round-3 bounded I3/I4 evidence
+
+Round 3 ran from docs base `1e139d29c03625265731c9a85e80ae0ec7739072` against the unchanged package from source `b144a0227c3f5120a2e59a05ecabe3911bc72d04`. The authoritative output is `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-agent-output.60df7d7e.cde729d6.ab7eb340.7fedc08e.md`.
+
+The corrected I3 record `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix3-platform-keys/platform-keys.json` exited 2 with 6/8 cases passing. It uses actual Workbench `中文`/`英文` mode buttons, asserts live mode text before each case, invokes `点击此处输入`, and uses raw synthetic keybd_event. Shift symbol/repeat, disabled switch, Xiaohe raw `nihc`, Preferences cycles, and orderly close pass. Control-alone now reaches English, while raw Ctrl+A still leaves Chinese `编码：a` with no submitted output; Caps-selected still leaves live mode Chinese before and after despite disk `capsLock`. These remain FAIL with no source patch.
+
+A rebuilt external production-component fixture at `C:/Temp/lingxi-nsh-modes-keys-20261114/task3-fix2-production-fixture/` passed `nsh check .`, `nsh build .`, and foreground `nsh run .`; records are `C:/Temp/lingxi-nsh-modes-keys-20261114/task3-fix3-real-renderer.jsonl` and `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task3-fix3-summary.txt`. It confirms owned renderer and existing normalized Caps/ctrl/alt payload facts. The intended added Control+A marker was absent despite rebuild, so the configured host-policy trace did not complete and is retained as a concrete fixture limitation.
+
+The corrected I4 helper `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix3-punctuation-matrix/punctuation-matrix.json` exited 1 at the required single ordinary-`n` setup after explicit Chinese mode and input-button Invoke. The UI reported Chinese fullwidth mode but `编码：—` and `已提交：—`; equivalent nine-case repetition was stopped. The helper asserts committed-output labels rather than all UIA names and uses the corrected paired-quote/reset design, but no matrix case is promoted after setup divergence. The prior round-2 record remains preserved.
+
+Round-3 canonical commands were not rerun because source/package remained unchanged. Alternate layout, physical F, accessibility, historical pixel, startup I/O, unknown/dead/IME, and full punctuation remain open.
 
 ## Round-2 residual gates
 

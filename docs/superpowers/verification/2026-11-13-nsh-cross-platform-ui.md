@@ -130,6 +130,83 @@ C:/Users/zou/AppData/Local/nsh/bin/nsh.exe test D:/Workspace/Lingxi/nsh/desktop
 
 All passed: 1 library + 9 config + 15 host L1 + 7 resource tests and the example target (0 tests); NSH checked TypeScript/built the Rust crate and passed 52/52 tests. The Rust command ran in the implementation worktree's package directory. The mandated absolute NSH commands target the primary checkout, which is clean at the same application base; no alternate path is substituted for those checks. This follow-up changes only the Windows README and this report. Public contracts, timing scripts and application source remain unchanged; no generated artifact is included. The release and cross-platform gates below remain in force.
 
+## Presentation-boundary investigation (2026-11-13, `nsh-presentation`)
+
+This section closes Task 4 of the [presentation-boundary plan](../plans/2026-11-13-nsh-windows-presentation-boundary.md) using accepted Tasks 1–3. It is a separate investigation from the foundation and final latency-plan validation above; their source/package identities and timing rows remain historical. Outcome: **boundary characterized**, `DONE_WITH_CONCERNS`. No source experiment was justified or run, and the ≤20 ms P95 gate remains unmet.
+
+### Frozen package and environment
+
+Task 1 built the release package at initial HEAD `ce31d124f30f35bd722316a4c02c5fb8d0944f96` in `D:/Workspace/Lingxi/.worktrees/nsh-presentation`. Existing official main-checkout dictionaries were staged into the worktree's ignored inputs before the unchanged build script ran. No source, package or measurement-script change followed measurement; Task 3 made no experiment or rebuild.
+
+| Investigation input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` | 66,030,592 | `5640a93f7c04dc611d37a924600539c0cb3dc10c77f547fbe34a3b1d3eb46b23` |
+| Packaged `base.lx` | 53,270,120 | `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` |
+| Packaged `domain.lx` | 38,329,568 | `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0` |
+
+Environment recorded by Task 1:
+
+- Windows 11 Professional `10.0.28000`, build `28000`, 64-bit; QEMU `Standard PC (Q35 + ICH9, 2009)`, 21,452,304,384 bytes RAM.
+- PowerShell `5.1.28000.3365`; Cargo `1.99.1 (5f94df478 2026-08-27)`; Rust `1.99.1 (58cf8f9c3 2026-10-13)`.
+- Session `RDP-Tcp#0`, client `MacBook-Pro-M3`; RDP connection inferred from the session name and Remote Display Adapter.
+- Active Microsoft Remote Display Adapter, driver `10.0.28000.3365`; 3024×1898, 32 Hz, 200% scaling / window DPI 192.
+
+| Display environment | Resolution | Refresh | Scaling | Connection | Status |
+| --- | --- | ---: | --- | --- | --- |
+| Microsoft Remote Display Adapter | 3024×1898 | 32 Hz | 200% / 192 DPI | RDP | Three valid sequential runs |
+| Second display environment | unavailable | unavailable | unavailable | unavailable | `comparison_unavailable`: Intel(R) Iris(R) Xe Graphics was present without current resolution or refresh rate; no second environment was available without installing tools or changing the app |
+
+### Frozen timing contract and rows
+
+The unchanged `platform-only/windows/scripts/measure-ui-latency.ps1` measured the release package with 20 warmups and 201 samples per invocation. All three valid sequential runs observed the same fixed 1×1 GDI pixel `(158,435)`, selected inside the first candidate button. The stopwatch starts immediately before synchronous `SendWait('n')`; timing includes OS injection through the first RGB-distance change above 60. UI Automation locates the candidate outside the timed region. No run was excluded, no probe validity failure occurred, and no app restart was required.
+
+| Investigation run | Samples | Pixel | P50 | P95 | P99 | Max | Validity |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 201 | `(158,435)` | 61.8171 ms | 63.6063 ms | 64.3555 ms | 68.8274 ms | valid |
+| 2 | 201 | `(158,435)` | 31.3750 ms | 33.0539 ms | 33.4259 ms | 64.8238 ms | valid |
+| 3 | 201 | `(158,435)` | 31.2967 ms | 32.2648 ms | 33.0015 ms | 62.6000 ms | valid |
+
+The carried-forward direct release-host row is historical evidence from the earlier latency validation:
+
+| Historical measurement | P50 | P95 | P99 | Max | Scope |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Cloned input through `WindowsHost::process_key` and owned snapshot return | 1.3645 ms | 1.6172 ms | 1.8975 ms | 2.1076 ms | Host only; excludes OS injection, NSH rendering and screen presentation |
+
+That direct-host row used 20 warmups and 201 samples, but was not rerun against this investigation's frozen executable. Its P95 is 2.54% / 4.89% / 5.01% of the respective pixel P95 rows, below the prior 10% attribution threshold; these are host-only, cross-package comparisons. The earlier host/controller <3 ms and candidate measurement/layout <0.8 ms observations are also historical and cross-package. They corroborate the gap beyond measured repository stages, but do not establish a same-package end-to-end decomposition. None of these host/app timings measures the first visible pixel. The GDI observation is indirect and covers this package, input, display and window position only.
+
+### Supported boundary and explicit stop
+
+Accepted Task 2 outcome: `external_boundary_confirmed`. The input path synchronously processes `n`, copies the FFI frame into an owned snapshot, applies the controller snapshot and updates Workbench signals; candidate text measurement and bounded layout follow. Initial `n` has no commit, so it does not schedule commit persistence; settings reads occur at startup or explicit Preferences operations.
+
+The resolved `nsh-core` 0.5.0 `Core::commit()` returns `Option<MountBatch>` for the platform caller. Its batch contains ordered mount items to apply within a UI frame. This identifies the engine-to-runtime/platform handoff, without exposing a presentation-timing control to the application. No application-accessible supported frame scheduler, invalidation/refresh request, swap-chain, vsync, explicit present, refresh-rate or compositor control was identified in the inspected application, host and resolved engine contract. The inspection does not establish absence of internal runtime/platform scheduling or presentation mechanisms.
+
+The remaining timing is beyond the measured app/host stages for this tested package/input/display. Pixel bands alone and the historical timing comparisons do not identify a particular runtime, driver, OS or compositor cause. Task 3 explicitly stopped without source or test changes, a speculative experiment, a rebuild or new timing rounds.
+
+**Gate decision: boundary characterized; all three ≤20 ms P95 rows remain unmet (63.6063 / 33.0539 / 32.2648 ms).** A second display comparison is unavailable. Further optimization requires independently measured presentation evidence or an identified supported application-accessible control. This conclusion does not establish broader Windows performance support.
+
+### Task 4 checks and evidence scope
+
+On 2026-11-13, from the investigation worktree, the required commands were run exactly as follows:
+
+```text
+# Worktree package directory
+cd platform-only/windows && cargo test --all-targets
+
+# Worktree root; mandated absolute NSH targets
+C:/Users/zou/AppData/Local/nsh/bin/nsh.exe check D:/Workspace/Lingxi/nsh/desktop
+C:/Users/zou/AppData/Local/nsh/bin/nsh.exe test D:/Workspace/Lingxi/nsh/desktop
+```
+
+| Check | Exit | Result |
+| --- | ---: | --- |
+| Worktree Windows `cargo test --all-targets` | 0 | 32 passed: 1 library, 9 config, 15 host L1, 7 resources; example target passed with 0 tests |
+| Absolute NSH `check` | 0 | Checked `lingxi-desktop` and built its Rust crate |
+| Absolute NSH `test` | 0 | 52 tests: 52 passed, 0 failed |
+
+The NSH commands intentionally target the primary checkout `D:/Workspace/Lingxi/nsh/desktop`, as required by the plan; they are not a worktree-targeted check or a new validation of the frozen release executable. No alternate relative path was substituted. Tests were not added or updated because this task changes documentation only.
+
+Task 1 machine-readable evidence remains outside Git at `C:/Temp/lingxi-nsh-presentation-boundary-20261113/`: `identity-after.json`, `environment.json`, `run-1.json`, `run-2.json`, `run-3.json`, and `verification-final.json`. The probe emits aggregate percentile rows, not raw per-sample arrays. Accepted Tasks 1–3 and the Task 4 report are ignored under `.superpowers/sdd/2026-11-13-nsh-windows-presentation-boundary/`; Task 4 retains the unchanged measurement evidence and adds no external artifact. This follow-up edits only `platform-only/windows/README.md` and this verification report. It preserves historical validation sections, public contracts and the timing definition; no source, script, generated or packaged file is included. Fresh task and whole-branch independent review remain acceptance steps for the supervising session; this section claims documentation self-review only.
+
 ## Windows native behavior and visual artifacts
 
 The retained native QA directory is `C:\Temp\lingxi-native-qa-20261113`:

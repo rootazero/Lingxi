@@ -598,6 +598,7 @@ impl UtilitySession {
     fn calculator_input(&mut self, engine: &mut Engine, event: KeyEvent) -> Option<CommitPlan> {
         let mut raw = self.calculator_raw.take().unwrap_or_else(|| "v".to_owned());
         match event {
+            KeyEvent::Digit(_) | KeyEvent::SelectPinyin(_) => {}
             KeyEvent::Char(ch) => {
                 if raw.len() < 258 {
                     raw.push(char::from(ch));

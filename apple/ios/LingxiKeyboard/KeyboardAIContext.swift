@@ -83,7 +83,7 @@ import LingxiIOSShared
 
     func observe(_ event: IOSInputEvent) {
         switch event {
-        case .char, .backspace, .enter, .escape, .reset:
+        case .char, .digit, .selectPinyin, .backspace, .enter, .escape, .reset:
             acceptanceFailure = nil
             baselineFrame = session?.frame
         default: break

@@ -561,9 +561,22 @@ impl Engine {
         {
             self.clear_expression_memory();
         }
+        let nine = self.config.scheme == InputScheme::NineKey;
         let commit = match event {
+            KeyEvent::Digit(digit) => {
+                if nine && (pinyin::nine_key::is_key(digit) || digit == b'1') {
+                    self.push_key(if digit == b'1' { b'\'' } else { digit });
+                }
+                None
+            }
+            KeyEvent::SelectPinyin(index) => {
+                self.pin_pinyin(index);
+                None
+            }
             KeyEvent::Char(key) => {
-                self.push_key(key);
+                if !nine {
+                    self.push_key(key);
+                }
                 None
             }
             KeyEvent::Backspace => {
@@ -580,8 +593,19 @@ impl Engine {
                 }
                 None
             }
+            KeyEvent::Space if nine && !self.nine_key_has_covering_candidate() => None,
             KeyEvent::Space => self.select(0, intent),
             KeyEvent::Select(index) => self.select(index, intent),
+            KeyEvent::Enter
+                if nine
+                    && self
+                        .composition
+                        .keys
+                        .iter()
+                        .any(|k| pinyin::nine_key::is_key(*k)) =>
+            {
+                None
+            }
             KeyEvent::Enter => self.enter(),
         };
         let mut frame = self.frame_with_candidate_limit(limit);
@@ -623,7 +647,82 @@ impl Engine {
     /// 全拼返回原始组合键；双拼按方案解码成标准拼音（如小鹤 `uurufa` → `shurufa`）。
     /// 上屏仍走 `enter` / 选词，始终使用原始按键，**不**读这里的结果。
     pub fn display_pinyin(&self) -> String {
+        if self.config.scheme == InputScheme::NineKey && self.composition.pinyin_pins.is_empty() {
+            let (sentences, candidates) = self.candidate_list();
+            if let Some(sentence) = candidates.first().and_then(|candidate| {
+                sentences.iter().find(|s| {
+                    s.text == self.resolve(&candidate.text)
+                        && s.all_exact
+                        && !s.bounds.iter().any(|b| b.raw)
+                })
+            }) {
+                let lexicon = self.lexicon();
+                let mut syllables = Vec::new();
+                for part in &sentence.parts {
+                    if let crate::candidates::sentence::Part::Word(id) = part
+                        && let Some(ids) = lexicon.key_of(*id)
+                    {
+                        syllables.extend(ids.into_iter().filter_map(pinyin::syllable));
+                    }
+                }
+                if !syllables.is_empty() {
+                    return syllables.join("'");
+                }
+            }
+        }
         self.config.scheme.display_pinyin(&self.composition.keys)
+    }
+
+    fn pinyin_choices(&self) -> Vec<crate::types::PinyinChoice> {
+        if self.config.scheme != InputScheme::NineKey {
+            return Vec::new();
+        }
+        let keys = &self.composition.keys;
+        let start = keys
+            .iter()
+            .position(|k| pinyin::nine_key::is_key(*k))
+            .unwrap_or(keys.len());
+        pinyin::nine_key::choices(&keys[start..])
+            .into_iter()
+            .take(64)
+            .map(|(text, len)| crate::types::PinyinChoice {
+                text,
+                key_span: len as u16,
+            })
+            .collect()
+    }
+
+    fn pin_pinyin(&mut self, index: u32) {
+        let Some(choice) = self.pinyin_choices().get(index as usize).cloned() else {
+            return;
+        };
+        let keys = &mut self.composition.keys;
+        let Some(start) = keys.iter().position(|k| pinyin::nine_key::is_key(*k)) else {
+            return;
+        };
+        self.composition.pinyin_pins.push((
+            start,
+            keys[start..start + usize::from(choice.key_span)].to_vec(),
+            choice.text.len() + 1,
+        ));
+        keys.splice(
+            start..start + usize::from(choice.key_span),
+            choice.text.bytes().chain(std::iter::once(b'\'')),
+        );
+        self.advance_revision();
+        self.relattice();
+    }
+
+    fn nine_key_has_covering_candidate(&self) -> bool {
+        let (sentences, candidates) = self.candidate_list();
+        candidates.first().is_some_and(|c| {
+            usize::from(c.key_span) == self.composition.keys.len()
+                && !matches!(c.kind, CandidateKind::Raw | CandidateKind::English)
+                && sentences
+                    .iter()
+                    .find(|s| s.text == self.resolve(&c.text))
+                    .is_none_or(|s| !s.bounds.iter().any(|b| b.raw))
+        })
     }
 
     pub fn frame(&self) -> Frame {
@@ -665,6 +764,7 @@ impl Engine {
         let has_more = candidates.len() > limit;
         Frame {
             preedit,
+            pinyin_choices: self.pinyin_choices(),
             candidates: candidates.into_iter().take(limit).collect(),
             commit: None,
             confirmed_expression: None,
@@ -951,6 +1051,9 @@ impl Engine {
     /// 键确实解得出音节时才可接受：起始位置、已成完整键对（`m;`）之后再按、`quanpin` 与不用
     /// `;` 的方案（小鹤 / 自然码 / 智能 ABC / 拼音加加）一律 false。
     pub fn can_accept_input_key(&self, key: u8) -> bool {
+        if self.config.scheme == InputScheme::NineKey {
+            return pinyin::nine_key::is_key(key) || key == b'\'';
+        }
         if self.auxiliary.is_active() {
             return key.is_ascii_lowercase() || key == self.aux_config.trigger;
         }
@@ -985,6 +1088,14 @@ impl Engine {
     }
 
     fn backspace(&mut self) {
+        if self.config.scheme == InputScheme::NineKey
+            && let Some((start, digits, len)) = self.composition.pinyin_pins.pop()
+        {
+            self.composition.keys.splice(start..start + len, digits);
+            self.advance_revision();
+            self.relattice();
+            return;
+        }
         let was_active = self.auxiliary.is_active();
         if was_active {
             if self.auxiliary.backspace(self.aux_config.keep_empty) {
@@ -1013,6 +1124,7 @@ impl Engine {
         let (sentences, candidates) = self.candidate_list();
         let at = checked_index(index, candidates.len())?;
         let candidate = candidates.into_iter().nth(at)?;
+        self.composition.pinyin_pins.clear();
         let was_aux = self.auxiliary.is_active();
         let commit = self.select_candidate(candidate, &sentences, intent);
         if was_aux {

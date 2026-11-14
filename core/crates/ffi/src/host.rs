@@ -996,7 +996,7 @@ fn fuzzy_mask_bits(mask: FuzzyMask) -> u32 {
 ///
 /// 编码只是**展示顺序**的冻结下标，真正的方案解析仍由 pinyin 的协议名表决定
 /// （`InputScheme::by_name`），因此新增/改动方案不需要改这里的分支逻辑。
-const SCHEME_NAMES: [&str; 8] = [
+const SCHEME_NAMES: [&str; 9] = [
     "quanpin",
     "xiaohe",
     "ziranma",
@@ -1005,8 +1005,8 @@ const SCHEME_NAMES: [&str; 8] = [
     "abc",
     "jiajia",
     "ziguang",
+    "ninekey",
 ];
-
 fn scheme_from(code: u32) -> Result<InputScheme, LxStatus> {
     let name = usize::try_from(code)
         .ok()
@@ -1032,6 +1032,8 @@ fn scheme_code(scheme: InputScheme) -> u32 {
 fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
     match event {
         DecodedEvent::Char { ch, .. } => Some(KeyEvent::Char(ch)),
+        DecodedEvent::Digit { digit, .. } => Some(KeyEvent::Digit(digit)),
+        DecodedEvent::SelectPinyin { index, .. } => Some(KeyEvent::SelectPinyin(index)),
         DecodedEvent::Backspace { .. } => Some(KeyEvent::Backspace),
         DecodedEvent::Space { .. } => Some(KeyEvent::Space),
         DecodedEvent::Enter { .. } => Some(KeyEvent::Enter),
@@ -1047,6 +1049,8 @@ fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
 fn event_now_ms(event: &DecodedEvent) -> u64 {
     match event {
         DecodedEvent::Char { now_ms, .. }
+        | DecodedEvent::Digit { now_ms, .. }
+        | DecodedEvent::SelectPinyin { now_ms, .. }
         | DecodedEvent::Backspace { now_ms }
         | DecodedEvent::Space { now_ms }
         | DecodedEvent::Enter { now_ms }
@@ -1408,7 +1412,7 @@ fn process_decoded(
     if intent == engine::SelectionIntent::Explicit
         && !matches!(
             decoded,
-            DecodedEvent::Select { .. } | DecodedEvent::Space { .. }
+            DecodedEvent::Select { .. } | DecodedEvent::Space { .. } | DecodedEvent::SelectPinyin { .. }
         )
     {
         return Err(LxStatus::InvalidArgument);
@@ -1503,6 +1507,13 @@ fn process_decoded(
                         return inner.commit_target_with_intent(target, intent);
                     }
                     KeyEvent::Select(inner.base_index(index))
+                }
+                DecodedEvent::SelectPinyin { index, .. } => {
+                    let choice_count = unsafe { (*inner.store.current()).pinyin_choices_count };
+                    if index >= choice_count {
+                        return Err(LxStatus::InvalidArgument);
+                    }
+                    KeyEvent::SelectPinyin(index)
                 }
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
@@ -3019,6 +3030,8 @@ unsafe fn utilities_process_impl(
                 KeyEvent::Space => DecodedEvent::Space { now_ms },
                 KeyEvent::Enter => DecodedEvent::Enter { now_ms },
                 KeyEvent::Select(index) => DecodedEvent::Select { index, now_ms },
+                KeyEvent::Digit(digit) => DecodedEvent::Digit { digit, now_ms },
+                KeyEvent::SelectPinyin(index) => DecodedEvent::SelectPinyin { index, now_ms },
                 KeyEvent::Escape => DecodedEvent::Escape { now_ms },
             };
             Some((event, *selection_intent))
@@ -3144,6 +3157,7 @@ mod tests {
     mod auxiliary;
     mod candidate_materialization;
     mod navigation_regressions;
+    mod nine_key;
     mod statistics_tests;
 
     use super::*;
@@ -4243,12 +4257,12 @@ mod tests {
 
         assert_eq!(
             unsafe { lx_host_set_scheme(host, 8) },
-            LxStatus::InvalidArgument
+            LxStatus::Ok
         );
         assert_eq!(
             unsafe { lx_host_set_scheme(host, u32::MAX) },
             LxStatus::InvalidArgument,
-            "编码表只有 0–7，其余一律拒绝（2 现在是 ziranma，不再是非法值）"
+            "编码表只有 0–8，其余一律拒绝（2 现在是 ziranma，不再是非法值）"
         );
         assert_eq!(
             unsafe { lx_host_set_scheme(ptr::null_mut(), 1) },
@@ -4256,7 +4270,7 @@ mod tests {
         );
         assert_eq!(
             unsafe { engine_config(host) }.scheme.canonical_name(),
-            Some("xiaohe"),
+            Some("ninekey"),
             "失败调用不得改变已安装方案"
         );
         unsafe { lx_host_destroy(host) };
@@ -4298,9 +4312,10 @@ mod tests {
             core::str::from_utf8(bytes).unwrap().to_owned()
         }
 
-        // 编码表：0..=7 全部解析到真实 `InputScheme`，8 起一律非法。
+        // 编码表：0..=8 全部解析到真实 `InputScheme`，9 起一律非法。
         let mut expected = vec![(0u32, "quanpin")];
         expected.extend(SCHEMES);
+        expected.push((8, "ninekey"));
         for (code, name) in &expected {
             assert_eq!(
                 scheme_from(*code)
@@ -4309,7 +4324,7 @@ mod tests {
                 Some(*name)
             );
         }
-        for code in [8u32, 9, u32::MAX] {
+        for code in [9u32, u32::MAX] {
             assert_eq!(
                 scheme_from(code).err(),
                 Some(LxStatus::InvalidArgument),

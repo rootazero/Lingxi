@@ -244,6 +244,20 @@ final class KeyboardSession {
         guard !hasComposition else { throw .compositionNotSettled }
     }
 
+    func selectPinyin(_ choice: IOSPinyinChoice, nowMs: UInt64) throws(KeyboardSessionError) {
+        guard let currentFrame = frame, engine != nil, currentFrame.pinyinChoices.contains(choice) else { throw .staleCandidate }
+        try contextDidChange(nowMs: nowMs)
+        guard let latestFrame = frame, latestFrame.pinyinChoices.contains(choice), let engine,
+              let index = UInt32(exactly: choice.stableID) else { throw .staleCandidate }
+        inputPolicy.clear()
+        selectionNavigated = false
+        do {
+            try receive(engine.process(.selectPinyin(index: index, generation: choice.generation,
+                sessionID: choice.sessionID, nowMs: nowMs), selectionIntent: .explicit))
+        } catch { throw .engine(error) }
+        ai?.observe(.selectPinyin(index: index, generation: choice.generation, sessionID: choice.sessionID, nowMs: nowMs))
+    }
+
     func select(candidate: KeyboardCandidateToken, nowMs: UInt64) throws(KeyboardSessionError) {
         // Reject known stale clicks before even observing the proxy or touching Rust.
         guard isCurrent(candidate) else { throw .staleCandidate }
@@ -418,8 +432,8 @@ private struct ContextObservation {
 private extension IOSInputEvent {
     var nowMs: UInt64 {
         switch self {
-        case let .char(_, nowMs), let .backspace(nowMs), let .space(nowMs), let .enter(nowMs),
-             let .escape(nowMs), let .select(_, nowMs), let .moveSelection(_, nowMs),
+        case let .char(_, nowMs), let .digit(_, nowMs), let .backspace(nowMs), let .space(nowMs), let .enter(nowMs),
+             let .escape(nowMs), let .selectPinyin(_, _, _, nowMs), let .select(_, nowMs), let .moveSelection(_, nowMs),
              let .movePage(_, nowMs), let .reset(nowMs): nowMs
         }
     }

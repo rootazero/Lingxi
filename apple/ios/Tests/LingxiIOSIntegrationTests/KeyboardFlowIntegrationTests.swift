@@ -16,6 +16,34 @@ private final class FlowKeyboardController: LingxiKeyboardViewController {
 /// Cross-boundary tests, not installed-keyboard E2E. Text is synthetic original sample data.
 @MainActor
 struct KeyboardFlowIntegrationTests {
+    @Test func nineKeyCanvasRoutesDigitsChoicesAndRejectsStaleChoiceBindings() throws {
+        let flow = try CanvasFlowFixture(scheme: .nineKey)
+        defer { flow.close() }
+        for digit in [5, 2, 4, 3, 2] { try flow.tap(.digit(UInt8(digit))) }
+        #expect(flow.session.frame?.displayPinyin == "52432")
+        #expect(flow.session.frame?.candidates.isEmpty == false)
+        #expect(flow.session.frame?.pinyinChoices.isEmpty == false)
+        #expect(flow.engine.processed.contains { if case .digit = $0 { true } else { false } })
+
+        try flow.session.handle(.reset(nowMs: 100))
+        flow.render()
+        for digit in [6, 4, 4, 2, 2, 6] { try flow.tap(.digit(UInt8(digit))) }
+        #expect(flow.session.frame?.candidates.isEmpty == false)
+        let choice = try #require(flow.session.frame?.pinyinChoices.first)
+        try flow.tap(.pinyinChoice(choice))
+        #expect(flow.engine.processed.contains {
+            if case .selectPinyin(let index, let generation, let sessionID, _) = $0 {
+                return index == UInt32(choice.stableID) && generation == choice.generation && sessionID == choice.sessionID
+            }
+            return false
+        })
+
+        let stale = choice
+        try flow.tap(.digit(2))
+        #expect(!flow.router.activate(.key(.pinyinChoice(stale))))
+        #expect(flow.router.lastError == .staleCandidate)
+    }
+
     @Test(arguments: ["iphone", "ipadmini", "ipad11", "ipad13"], [false, true])
     func realCanvasCommitsDeletesAndResetsAcrossProfiles(_ profile: String, _ dark: Bool) throws {
         let flow = try CanvasFlowFixture(profile: profile, dark: dark)

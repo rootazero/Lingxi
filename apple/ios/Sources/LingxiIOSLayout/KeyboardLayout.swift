@@ -7,9 +7,10 @@ public struct KeyboardLayout: Equatable, Sendable {
     public let usableBounds: KeyboardRect
     public let rows: [[KeyboardKeyLayout]]
     public let bottomActions: [KeyboardKeyLayout]
+    public let pinyinChoiceKeys: [KeyboardKeyLayout]
     public let candidateStrip: CandidateStripLayout
     public var candidateStripFrame: KeyboardRect { candidateStrip.frame }
-    public var keys: [KeyboardKeyLayout] { rows.flatMap { $0 } + bottomActions }
+    public var keys: [KeyboardKeyLayout] { rows.flatMap { $0 } + bottomActions + pinyinChoiceKeys }
 
     public static func make(
         traits: KeyboardTraits, frame: IOSFrame, candidateScrollOffset: Double = 0,
@@ -17,20 +18,27 @@ public struct KeyboardLayout: Equatable, Sendable {
         inputState: KeyboardInputState = .init(), literalPolicy: KeyboardLiteralPolicySnapshot = .init(),
         textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false,
         wideDiagnostic: Bool = false, candidateItems: [IOSCandidatePresentation]? = nil,
-        candidateItemWidths: [Double]? = nil, spaceLabel: String = "拼"
+        candidateItemWidths: [Double]? = nil, spaceLabel: String = "拼",
+        scheme: IOSInputScheme = .quanpin
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
-        let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds)
-        let stripHeight = mode == .iPhonePortrait ? 44.0 : 54.0
+        let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds, scheme: scheme)
+        let stripHeight = mode == .iPhonePortrait || mode == .iPhoneNineKeyPortrait ? 44.0 : 54.0
+        let mainBounds = mode == .iPhoneNineKeyPortrait
+            ? KeyboardRect(x: bounds.x, y: bounds.y, width: max(0, bounds.width - 66), height: bounds.height)
+            : bounds
         let placed = KeyboardGeometry.place(KeyboardGeometry.presentedRows(
             mode: mode, width: bounds.width, action: traits.returnAction, state: inputState,
-            policy: literalPolicy, frame: frame), in: bounds, stripHeight: stripHeight)
+            policy: literalPolicy, frame: frame), in: mainBounds, stripHeight: stripHeight)
         let expanded = candidatesExpanded && !frame.candidates.isEmpty
         let panelHeight = expanded ? (placed.last?.first?.hitFrame.y ?? bounds.y) - bounds.y : stripHeight
         let stripBounds = mode == .unsupported ? .zero : KeyboardRect(
             x: bounds.x, y: bounds.y, width: bounds.width, height: panelHeight)
         let rows = expanded ? Array(placed.suffix(1)) : placed
         let bottom = systemActions(mode: mode, bounds: bounds)
+        let choiceKeys = mode == .iPhoneNineKeyPortrait
+            ? KeyboardGeometry.placePinyinChoices(frame.pinyinChoices, in: bounds, mainBounds: mainBounds, stripHeight: stripHeight)
+            : []
         let strip = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
             expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: candidateScrollOffset,
             showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic,
@@ -53,6 +61,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
             rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) } },
             bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) },
+            pinyinChoiceKeys: choiceKeys.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: false) },
             candidateStrip: revealed)
     }
 

@@ -74,4 +74,6 @@ pub use selection::{
     ActiveSelection, InvalidSelectionThreshold, SelectionContext, SelectionIntent,
     SelectionPreference, SelectionTarget, SelectionThreshold,
 };
-pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};
+pub use types::{
+    Candidate, CandidateKind, Frame, KeyEvent, PinyinChoice, PreeditKind, PreeditSegment, TextRef,
+};

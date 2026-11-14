@@ -74,6 +74,7 @@ mod tests {
         Composition {
             segments: Vec::new(),
             keys: keys.to_vec(),
+            pinyin_pins: Vec::new(),
             truncated: false,
             selection_threshold: None,
         }

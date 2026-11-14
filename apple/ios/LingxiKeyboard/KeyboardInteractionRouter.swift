@@ -166,6 +166,8 @@ final class KeyboardInteractionRouter {
         if inputState.shiftHeld { heldShiftUsed = true }
         let time = nowMs()
         switch action {
+        case .digit(let digit): try session.handle(.digit(digit, nowMs: time))
+        case .pinyinChoice(let choice): try session.selectPinyin(choice, nowMs: time)
         case .input(let text):
             // Pure layout emits only a single accepted lowercase byte or composition separator.
             if let byte = text.utf8.first { try session.handle(.char(byte, nowMs: time)) }
@@ -182,7 +184,7 @@ final class KeyboardInteractionRouter {
         case .page(let delta):
             try session.handle(.movePage(delta: delta, nowMs: time))
             candidateScrollOffset = 0; revealHighlight = true
-        case .candidateSlot: throw .candidateTokenRequired
+        case .candidateSlot, .pinyinChoice: throw .candidateTokenRequired
         default: break
         }
     }

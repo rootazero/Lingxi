@@ -2,6 +2,10 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyEvent {
     Char(u8),
+    /// ASCII digit 2..9; ASCII 1 inserts a spelling boundary. Other bytes are ignored.
+    Digit(u8),
+    /// Index in the current frame; host identity/generation validation belongs to FFI.
+    SelectPinyin(u32),
     Backspace,
     Space,
     Enter,
@@ -62,10 +66,17 @@ pub struct Candidate {
     pub kind: CandidateKind,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinyinChoice {
+    pub text: String,
+    pub key_span: u16,
+}
+
 /// 每次事件后按值返回的新快照。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
     pub preedit: Vec<PreeditSegment>,
+    pub pinyin_choices: Vec<PinyinChoice>,
     pub candidates: Vec<Candidate>,
     /// `Some` means this event emitted a host commit; `None` preserves the
     /// prepared candidate state for an explicit confirmation path.

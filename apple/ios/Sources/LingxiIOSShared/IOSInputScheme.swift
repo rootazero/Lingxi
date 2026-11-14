@@ -7,6 +7,7 @@ public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
     case abc = 5
     case jiajia = 6
     case ziguang = 7
+    case nineKey = 8
 
     public var protocolKey: String {
         switch self {
@@ -18,6 +19,7 @@ public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
         case .abc: "abc"
         case .jiajia: "jiajia"
         case .ziguang: "ziguang"
+        case .nineKey: "ninekey"
         }
     }
 
@@ -33,6 +35,7 @@ public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
         case .abc: "智能 ABC 双拼"
         case .jiajia: "加加双拼"
         case .ziguang: "紫光双拼"
+        case .nineKey: "九宫格"
         }
     }
 
@@ -46,6 +49,7 @@ public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
         case "abc": self = .abc
         case "jiajia": self = .jiajia
         case "ziguang": self = .ziguang
+        case "ninekey": self = .nineKey
         default: return nil
         }
     }

@@ -2,6 +2,8 @@ import LingxiIOSShared
 
 public enum KeyboardKeyAction: Equatable, Sendable {
     case input(String)
+    case digit(UInt8)
+    case pinyinChoice(IOSPinyinChoice)
     case literal(String, raw: Bool)
     case candidateSlot(Int)
     case page(Int16)

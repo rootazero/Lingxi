@@ -193,6 +193,8 @@ pub const LX_EV_MOVE_PAGE: u32 = 7;
 pub const LX_EV_ESCAPE: u32 = 8;
 /// 复位：清合成并清 `last_commit`（在 FFI 层路由到 `engine.reset()`）。
 pub const LX_EV_RESET: u32 = 9;
+pub const LX_EV_DIGIT: u32 = 10;
+pub const LX_EV_SELECT_PINYIN: u32 = 11;
 
 // === preedit kind（`lx_preedit.kind`）===
 /// 已上屏。
@@ -387,12 +389,20 @@ pub struct LxCandidate {
     pub flags: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxPinyinChoice {
+    pub text: LxBytes,
+    pub key_span: u32,
+    pub _pad: u32,
+}
+
 /// 调用期间有效的语义快照。
 ///
 /// `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
 /// 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
 ///
-/// size = 120，align = 8。
+/// size = 136，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxFrame {
@@ -434,8 +444,13 @@ pub struct LxFrame {
     pub error_detail: LxBytes,
     /// 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
     pub candidate_abi_version: u32,
-    /// 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
     pub candidate_stride: u32,
+    /// 偏移 120：九宫格拼音选择数组指针。
+    pub pinyin_choices_ptr: *const LxPinyinChoice,
+    /// 偏移 128：九宫格拼音选择数量。
+    pub pinyin_choices_count: u32,
+    /// 偏移 132：九宫格拼音选择记录步长。
+    pub pinyin_choices_stride: u32,
 }
 
 /// 旧版 frame 头（v1，112 字节）：保留用于有界兼容解码。

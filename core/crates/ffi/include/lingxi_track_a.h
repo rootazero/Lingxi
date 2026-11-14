@@ -274,6 +274,10 @@
  */
 #define LX_EV_RESET 9
 
+#define LX_EV_DIGIT 10
+
+#define LX_EV_SELECT_PINYIN 11
+
 /**
  * 已上屏。
  */
@@ -667,13 +671,19 @@ typedef struct LxCandidate {
     uint32_t flags;
 } LxCandidate;
 
+typedef struct LxPinyinChoice {
+    struct LxBytes text;
+    uint32_t key_span;
+    uint32_t _pad;
+} LxPinyinChoice;
+
 /**
  * 调用期间有效的语义快照。
  *
  * `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
  * 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
  *
- * size = 120，align = 8。
+ * size = 136，align = 8。
  */
 typedef struct LxFrame {
     /**
@@ -752,10 +762,19 @@ typedef struct LxFrame {
      * 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
      */
     uint32_t candidate_abi_version;
-    /**
-     * 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
-     */
     uint32_t candidate_stride;
+    /**
+     * 偏移 120：九宫格拼音选择数组指针。
+     */
+    const struct LxPinyinChoice *pinyin_choices_ptr;
+    /**
+     * 偏移 128：九宫格拼音选择数量。
+     */
+    uint32_t pinyin_choices_count;
+    /**
+     * 偏移 132：九宫格拼音选择记录步长。
+     */
+    uint32_t pinyin_choices_stride;
 } LxFrame;
 
 /**

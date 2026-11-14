@@ -156,11 +156,15 @@ pub enum InputScheme {
     #[default]
     QuanPin,
     DoublePinyin(DoublePinyinScheme),
+    NineKey,
 }
 
 impl InputScheme {
     /// 协议名 → 方案。`quanpin` 与全部内建双拼；未知名返回 `None`（不 panic）。
     pub fn by_name(name: &str) -> Option<InputScheme> {
+        if name == "ninekey" {
+            return Some(InputScheme::NineKey);
+        }
         if name == "quanpin" {
             return Some(InputScheme::QuanPin);
         }
@@ -173,6 +177,7 @@ impl InputScheme {
     pub fn canonical_name(&self) -> Option<&'static str> {
         match self {
             InputScheme::QuanPin => Some("quanpin"),
+            InputScheme::NineKey => Some("ninekey"),
             InputScheme::DoublePinyin(scheme) => scheme.canonical_name(),
         }
     }
@@ -181,6 +186,7 @@ impl InputScheme {
     pub fn protocol_key(&self) -> Cow<'static, str> {
         match self {
             InputScheme::QuanPin => Cow::Borrowed("quanpin"),
+            InputScheme::NineKey => Cow::Borrowed("ninekey"),
             InputScheme::DoublePinyin(scheme) => scheme.protocol_key(),
         }
     }
@@ -188,7 +194,8 @@ impl InputScheme {
     /// 两份方案是否等价（身份）。全拼只等于全拼，双拼按内建身份。
     pub fn same_behavior(&self, other: &Self) -> bool {
         match (self, other) {
-            (InputScheme::QuanPin, InputScheme::QuanPin) => true,
+            (InputScheme::QuanPin, InputScheme::QuanPin)
+            | (InputScheme::NineKey, InputScheme::NineKey) => true,
             (InputScheme::DoublePinyin(a), InputScheme::DoublePinyin(b)) => a.same_behavior(b),
             _ => false,
         }
@@ -197,6 +204,7 @@ impl InputScheme {
     pub fn edges_at(&self, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
         match self {
             InputScheme::QuanPin => quanpin::edges_at(keys, at, options),
+            InputScheme::NineKey => crate::nine_key::edges_at(keys, at, options),
             InputScheme::DoublePinyin(scheme) => scheme.edges_at(keys, at, options),
         }
     }
@@ -204,7 +212,7 @@ impl InputScheme {
     /// 双拼零中文候选回退取边；全拼不启用该回退。
     pub fn shuangpin_fallback_edges_at(&self, keys: &[u8], at: usize) -> Vec<Edge> {
         match self {
-            InputScheme::QuanPin => Vec::new(),
+            InputScheme::QuanPin | InputScheme::NineKey => Vec::new(),
             InputScheme::DoublePinyin(scheme) => {
                 shuangpin::fallback_edges_at(scheme.table(), keys, at)
             }
@@ -215,7 +223,9 @@ impl InputScheme {
     /// 全拼原样返回（输入即拼音）；双拼按 [`DoublePinyinScheme::display_pinyin`] 解码。
     pub fn display_pinyin(&self, keys: &[u8]) -> String {
         match self {
-            InputScheme::QuanPin => String::from_utf8_lossy(keys).into_owned(),
+            InputScheme::QuanPin | InputScheme::NineKey => {
+                String::from_utf8_lossy(keys).into_owned()
+            }
             InputScheme::DoublePinyin(scheme) => scheme.display_pinyin(keys),
         }
     }

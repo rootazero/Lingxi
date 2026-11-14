@@ -22,6 +22,8 @@ pub struct Composition {
     pub segments: Vec<Segment>,
     /// 剩余（未上屏）键。
     pub keys: Vec<u8>,
+    /// Previous spellings for undoing the most recently pinned syllable.
+    pub pinyin_pins: Vec<(usize, Vec<u8>, usize)>,
     /// 达到键数上限后有字符被丢弃。
     pub truncated: bool,
     /// Captured on the first accepted key; settings changes only affect a new composition.
@@ -140,6 +142,7 @@ impl Composition {
     }
 
     pub fn clear(&mut self) {
+        self.pinyin_pins.clear();
         self.segments.clear();
         self.keys.clear();
         self.truncated = false;

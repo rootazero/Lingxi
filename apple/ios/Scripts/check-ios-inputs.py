@@ -483,7 +483,7 @@ def verify_binary(executable: Path, app: Path, *, network: bool = False,
         visited.add(image)
         host_image = image in {executable.resolve(), executable.with_suffix(".debug.dylib").resolve()}
         if not host_image:
-            product = re.fullmatch(r"(\w+)_-[A-Fa-f0-9]+_PackageProduct", image.name)
+            product = re.fullmatch(r"(\w+)_-?[A-Fa-f0-9]+_PackageProduct", image.name)
             pure = SHARED_TARGETS | {"LingxiIOSShared", "LingxiIOSLayout"}
             if not product or product[1] not in pure or (product[1] == "LingxiDictionaryDistribution" and not network):
                 raise ValueError(f"unreviewed embedded binary product: {image.name}")

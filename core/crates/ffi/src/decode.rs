@@ -12,9 +12,9 @@
 use core::mem::size_of;
 
 use crate::abi::{
-    LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE,
-    LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SELECT, LX_EV_SPACE, LX_STAGE_ABI, LxEvent,
-    LxSliceRequest, LxStatus, LxViewRequest,
+    LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_DIGIT, LX_EV_ENTER, LX_EV_ESCAPE,
+    LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SELECT, LX_EV_SELECT_PINYIN,
+    LX_EV_SPACE, LX_STAGE_ABI, LxEvent, LxSliceRequest, LxStatus, LxViewRequest,
 };
 
 /// `LxSliceRequest` / `LxViewRequest` 共享的 `limit` 上界：spec §3.1 / §3.2。
@@ -35,23 +35,53 @@ const CHAR_MAX: u64 = 0x7e;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodedEvent {
     /// 无修饰可打印 ASCII 字符。
-    Char { ch: u8, now_ms: u64 },
+    Char {
+        ch: u8,
+        now_ms: u64,
+    },
     /// 退格。
-    Backspace { now_ms: u64 },
+    Backspace {
+        now_ms: u64,
+    },
     /// 空格（选中第 0 位候选）。
-    Space { now_ms: u64 },
+    Space {
+        now_ms: u64,
+    },
     /// 回车（上屏原始字母）。
-    Enter { now_ms: u64 },
+    Enter {
+        now_ms: u64,
+    },
     /// 绝对候选下标选择。
-    Select { index: u32, now_ms: u64 },
+    Select {
+        index: u32,
+        now_ms: u64,
+    },
+    Digit {
+        digit: u8,
+        now_ms: u64,
+    },
+    SelectPinyin {
+        index: u32,
+        now_ms: u64,
+    },
     /// 高亮按步移动（有符号增量）。
-    MoveSelection { delta: i16, now_ms: u64 },
+    MoveSelection {
+        delta: i16,
+        now_ms: u64,
+    },
     /// 候选翻页（有符号页增量）。
-    MovePage { delta: i16, now_ms: u64 },
+    MovePage {
+        delta: i16,
+        now_ms: u64,
+    },
     /// 取消未完成组合，保留 `last_commit` 记忆。
-    Escape { now_ms: u64 },
+    Escape {
+        now_ms: u64,
+    },
     /// 复位：清合成并清 `last_commit` 记忆。
-    Reset { now_ms: u64 },
+    Reset {
+        now_ms: u64,
+    },
 }
 
 /// FFI 边界错误。
@@ -148,6 +178,14 @@ pub unsafe fn decode_event(raw: *const LxEvent) -> Result<DecodedEvent, FfiError
             index: decode_select(ev.arg0, ev.arg1)?,
             now_ms,
         }),
+        LX_EV_DIGIT => Ok(DecodedEvent::Digit {
+            digit: decode_digit(ev.arg0, ev.arg1)?,
+            now_ms,
+        }),
+        LX_EV_SELECT_PINYIN => Ok(DecodedEvent::SelectPinyin {
+            index: decode_select(ev.arg0, ev.arg1)?,
+            now_ms,
+        }),
         LX_EV_MOVE_SELECTION => Ok(DecodedEvent::MoveSelection {
             delta: decode_delta(ev.arg0, ev.arg1)?,
             now_ms,
@@ -174,6 +212,14 @@ fn decode_char(arg0: u64, arg1: u64) -> Result<u8, FfiError> {
         return Err(FfiError::abi(LxStatus::InvalidEvent));
     }
     Ok(arg0 as u8)
+}
+
+/// Decode the numeric ABI digit and convert it to the ASCII byte consumed by the engine.
+fn decode_digit(arg0: u64, arg1: u64) -> Result<u8, FfiError> {
+    if arg1 != 0 || !(arg0 == 1 || (2..=9).contains(&arg0)) {
+        return Err(FfiError::abi(LxStatus::InvalidEvent));
+    }
+    Ok(b'0' + arg0 as u8)
 }
 
 /// 无参数事件：`arg0` 与 `arg1` 必须都为 0（严格拒绝未使用 payload）。

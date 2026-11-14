@@ -34,8 +34,6 @@ HEADER_REL="core/crates/ffi/include/lingxi_track_a.h"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 EXECUTABLE_NAME="LingxiHost"
-EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
-AUXILIARY_VALIDATOR="${DEFAULT_REPO_ROOT}/core/tools/auxiliary/verify_strokes.py"
 LOCAL_CONTEXT_PREPARER="${SCRIPT_DIR}/prepare-local-context-model.py"
 # 候选导航交付必需的 Rust 符号（T7-T9 导航契约锚点）；仅解析出 lx_* 是不够的，
 # 旧头文件或来源不明的头文件可能在 parse 时漏过这俩，从而让旧 archive / fake archive 滑过。
@@ -88,7 +86,6 @@ for tool in plutil nm lipo shasum strings git codesign; do
   command -v "${tool}" >/dev/null 2>&1 || blocked "缺少必需工具: ${tool}"
 done
 command -v python3 >/dev/null 2>&1 || blocked "缺少必需工具: python3"
-[[ -f "${EMOJI_VALIDATOR}" ]] || blocked "缺少 emoji 资源验证器: ${EMOJI_VALIDATOR}"
 
 [[ -n "${REPO_ROOT}" ]] || REPO_ROOT="${DEFAULT_REPO_ROOT}"
 [[ -n "${HEADER}" ]] || HEADER="${REPO_ROOT}/${HEADER_REL}"

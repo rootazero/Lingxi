@@ -364,7 +364,7 @@ extension InputController {
     /// 一次插入：复用会话 client 与 secure 检查；不做任何全局键鼠模拟。
     @MainActor
     func insertQuickReplyText(_ text: String) -> Bool {
-        guard !SecureInputState.isSecure() else { return false }
+        guard !secureInputProvider() else { return false }
         guard let client = hostContext.sync({ () -> (any IMKTextInput)? in
             guard let session, session.isActive else { return nil }
             return session.client
@@ -417,7 +417,7 @@ enum QuickReplyRuntime {
                                             clientToken: token)
                 }
             },
-            secureProvider: { SecureInputState.isSecure() },
+            secureProvider: { weakController?.secureInputProvider() ?? true },
             privacyAllowed: {
                 // 只读当前 source bundle + 最新配置做本地判定；不新增宿主读取 /
                 // 存储，也不读取输入文本。无活动会话（失焦）按未知处理。
@@ -429,7 +429,7 @@ enum QuickReplyRuntime {
                     let configuration = try? controller.configStore.load()
                     return QuickReplyPrivacyAssessment.allows(
                         configuration: configuration,
-                        isSecure: SecureInputState.isSecure(),
+                        isSecure: controller.secureInputProvider(),
                         bundleIdentifier: client?.bundleIdentifier())
                 }
             },

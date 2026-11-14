@@ -80,7 +80,6 @@ final class ExpressionBoundaryTests: XCTestCase {
         let clock: Clock
     }
     private func harness() throws -> Harness {
-        if SecureInputState.isSecure() { throw XCTSkip("OS secure input intentionally disables learning") }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-expression-boundary-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }

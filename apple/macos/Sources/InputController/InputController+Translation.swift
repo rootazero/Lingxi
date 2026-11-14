@@ -11,7 +11,7 @@ extension InputController {
     func setUtilityInputMode(_ mode: InputMode) {
         guard let client = hostContext.sync({ session?.client }), let bridge else { return }
         if mode == .translation {
-            guard !SecureInputState.isSecure() else { return }
+            guard !secureInputProvider() else { return }
             do {
                 let update = try bridge.utilities(.translationEnter, context: translationContext(client))
                 guard update.utility.mode == .translation else { NSSound.beep(); return }
@@ -48,18 +48,19 @@ extension InputController {
             && !settings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let configured = settings.provider == .cloud ? cloudConfigured
             : FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
+        let secureInputProvider = self.secureInputProvider
         translationExecutor = TranslationExecutor(run: { request, onPhase in
-            guard !SecureInputState.isSecure() else { throw CloudTranslationError.notConfigured }
+            guard !secureInputProvider() else { throw CloudTranslationError.notConfigured }
             if request.providerKind == .local {
                 return try await LocalTranslationService.shared.translate(request, onPhase: onPhase)
             }
             return try await CloudTranslationService().translate(request, endpoint: settings.cloudEndpoint,
                 approval: settings.translationEndpointApproval, model: settings.cloudModel, apiKey: settings.cloudApiKey,
-                enabled: settings.aiEnabled, secure: SecureInputState.isSecure())
+                enabled: settings.aiEnabled, secure: secureInputProvider())
         }, send: { [weak self] command in
             guard let self, self.inputMode == .translation,
                   let client = self.hostContext.sync({ self.session?.client }),
-                  self.translationTarget == self.utilityTargetToken(client), !SecureInputState.isSecure() else {
+                  self.translationTarget == self.utilityTargetToken(client), !self.secureInputProvider() else {
                 self?.translationExecutor?.cancelAll(); return
             }
             self.runTranslationCommand(command, client: client)
@@ -113,7 +114,7 @@ extension InputController {
     @MainActor
     func handleTranslationKey(_ event: NSEvent, client: (any IMKTextInput)?) -> Bool? {
         guard inputMode == .translation else { return nil }
-        guard let client, translationTarget == utilityTargetToken(client), !SecureInputState.isSecure() else {
+        guard let client, translationTarget == utilityTargetToken(client), !secureInputProvider() else {
             translationExecutor?.cancelAll(); translationPanel?.close()
             if let client { runTranslationCommand(.privacyChanged(true), client: client) }
             inputMode = .chinese
@@ -171,6 +172,6 @@ extension InputController {
     }
 
     private func translationContext(_ client: any IMKTextInput) -> UtilityContext {
-        .init(nowMs: Self.monotonicMilliseconds(), targetToken: utilityTargetToken(client), secure: SecureInputState.isSecure())
+        .init(nowMs: Self.monotonicMilliseconds(), targetToken: utilityTargetToken(client), secure: secureInputProvider())
     }
 }

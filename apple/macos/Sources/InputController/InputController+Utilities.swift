@@ -29,7 +29,7 @@ extension InputController {
         case .movePage(let delta, let time): command = .page(Int32(delta)); now = time
         default: return bridge.process(semantic, selectionIntent: selectionIntent)
         }
-        let context = UtilityContext(nowMs: now, targetToken: utilityTargetToken(client), secure: SecureInputState.isSecure())
+        let context = UtilityContext(nowMs: now, targetToken: utilityTargetToken(client), secure: secureInputProvider())
         do {
             if !context.secure {
                 let settings = (config.dateTimeCandidatesEnabled, config.vShortcutsEnabled)
@@ -79,7 +79,7 @@ extension InputController {
         if let plan = snapshot.commitPlan {
             // Consume locally before physical insertion as well as acknowledging Rust.
             hostContext.sync { utilityFrameSnapshot = nil }
-            let secure = SecureInputState.isSecure()
+            let secure = secureInputProvider()
             let target = hostContext.sync { utilityTargetToken(client) }
             let inserted = !secure && plan.targetToken == target
                 ? insertCommittedText(plan.text, client: client, secure: secure, origin: plan.origin,

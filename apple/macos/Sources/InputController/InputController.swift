@@ -106,6 +106,7 @@ public final class InputController: IMKInputController {
 
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
+    let secureInputProvider: @Sendable () -> Bool
     var bridge: RustHostBridge?
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
@@ -678,6 +679,7 @@ public final class InputController: IMKInputController {
         // Task 6：L2 用户偏好持久化器。`l2SettingsStore` 公开属性供 UI / 测试覆盖。
         self.l2SettingsStoreInternal = L2SettingsStore()
         self.configStore = .shared
+        self.secureInputProvider = { SecureInputState.isSecure() }
 
         // 创建失败**不得**吞掉：保留结构化错误，稍后向用户显示「词库不可用」。
         var bridge: RustHostBridge?
@@ -719,9 +721,10 @@ public final class InputController: IMKInputController {
         }
     }
 
-    /// 内部注入入口：测试保留真实控制器、面板与门禁，仅替换平台引擎/提供方。
+    /// 测试入口使用合成客户端与独立安全状态；生产入口始终实时查询系统。
     init(bridge: RustHostBridge, panel: CandidatePanelController, client: any IMKTextInput,
-         configStore: LingxiConfigurationStore = .shared) {
+         configStore: LingxiConfigurationStore = .shared,
+         secureInputProvider: @escaping @Sendable () -> Bool = { false }) {
         self.panel = panel
         self.bridge = bridge
         self.bridgeError = nil
@@ -729,6 +732,7 @@ public final class InputController: IMKInputController {
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
         self.l2SettingsStoreInternal = L2SettingsStore()
         self.configStore = configStore
+        self.secureInputProvider = secureInputProvider
         super.init(server: nil, delegate: nil, client: nil)
         preloadEnglishLexicon()
         // 与前一个初始化器一致：构造即装入配置镜像（测试注入的 store 同样走这条边界）。
@@ -943,7 +947,7 @@ public final class InputController: IMKInputController {
         let atomicClient = hostContext.sync { session?.client }
         guard IMKL3AtomicCapabilityProbe.probe(client: atomicClient) != .unavailable else { return }
         guard let trackC, let trackB else { return }
-        guard !SecureInputState.isSecure() else {
+        guard !secureInputProvider() else {
             showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
             return
         }
@@ -1058,7 +1062,7 @@ public final class InputController: IMKInputController {
             : client?.attributedSubstring(from: $0)?.string }
         let trackB = self.trackB
         let configRevision = MainActor.assumeIsolated { trackB?.configRevision ?? 0 }
-        return TrackCGateState(secure: SecureInputState.isSecure(), activation: max(activation, 1),
+        return TrackCGateState(secure: secureInputProvider(), activation: max(activation, 1),
                                client: client == nil ? 0 : currentClientToken, selection: selection,
                                selectedText: text, configRevision: configRevision, policy: policy)
     }
@@ -1148,7 +1152,7 @@ public final class InputController: IMKInputController {
         }
         guard let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client else { return }
         displayCandidates(frame: frame, client: client,
-            showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+            showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
     }
 
     /// 候选面板点击（payload，经通知桥）→ 与按键路径共用的消费管线。
@@ -1439,7 +1443,7 @@ public final class InputController: IMKInputController {
     }
 
     func l2FeedbackContext(client: any IMKTextInput) -> L2FeedbackContext? {
-        guard !SecureInputState.isSecure(), !lastSecureForTrackB else { return nil }
+        guard !secureInputProvider(), !lastSecureForTrackB else { return nil }
         return hostContext.sync {
             guard let session, session.client === client else { return nil }
             return L2FeedbackContext(activation: session.activationToken, clientToken: currentClientToken,
@@ -1751,7 +1755,7 @@ public final class InputController: IMKInputController {
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
         let historyEnabled = config.clipboardHistoryEnabled
-        let secureInput = SecureInputState.isSecure()
+        let secureInput = secureInputProvider()
         nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
             utilityController.adjacentTextTracker?.invalidate()
@@ -1796,7 +1800,7 @@ public final class InputController: IMKInputController {
         guard trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         #if DEBUG
         NSLog("[Lingxi DEBUG] activatePrediction: secure=%d", secure)
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
@@ -2112,7 +2116,7 @@ public final class InputController: IMKInputController {
            senderClient == nil || hostContext.sync({ session?.client !== senderClient }) || senderClient?.selectedRange() != NSRange(location: end, length: 0) {
             clearExpressionChain()
         }
-        if SecureInputState.isSecure() {
+        if secureInputProvider() {
             clearExpressionChain()
             l2Feedback.reset()
             l2PendingEdit = nil
@@ -2507,7 +2511,7 @@ public final class InputController: IMKInputController {
             }
             CandidatePanelDebugTrace.write("[directive.recovery] v2Rebind=failed fallback=displayCandidates")
             displayCandidates(frame: frame, client: client,
-                showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+                showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
             return true
         }
 
@@ -2592,7 +2596,7 @@ public final class InputController: IMKInputController {
             // 布局失效后只刷新候选，不重放本次选择 / 导航键。
             if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
                 displayCandidates(frame: frame, client: client,
-                    showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+                    showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
             }
             return true
         }
@@ -2636,7 +2640,7 @@ public final class InputController: IMKInputController {
         if current != measurement {
             if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
                 displayCandidates(frame: frame, client: client,
-                    showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+                    showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
             }
             return true
         }
@@ -2681,7 +2685,7 @@ public final class InputController: IMKInputController {
         guard accepted else { return false }
         let retainedL2 = retainedL2Supplements(for: frame)
         defer { restoreL2Supplements(retainedL2, for: frame) }
-        let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
+        let policy = SecureInputPolicy(isSecureEventInput: secureInputProvider())
         guard let client else { return false }
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
@@ -3007,7 +3011,7 @@ public final class InputController: IMKInputController {
             return
         }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let secureChanged = secure != lastSecureForTrackB
         lastSecureForTrackB = secure
         if secureChanged { l2Feedback.reset() }
@@ -3088,7 +3092,7 @@ public final class InputController: IMKInputController {
         }
         let text = accepted.publication.anchor.expected_commit + accepted.publication.suffix
         client.insertText(text, replacementRange: marked)
-        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: SecureInputState.isSecure())
+        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secureInputProvider())
         hostContext.sync {
             session?.updateMarkedRange(NSRange(location: 0, length: 0))
             _ = frameGate.shouldConsume(accepted.frame)
@@ -3168,7 +3172,7 @@ public final class InputController: IMKInputController {
     /// install 前几何预检（契约 §11.3：几何失败须在 install 前退出）：有客户端、仍在组成、
     /// 非安全输入；横排还须已有与当前面板一致的测量（全表条数不变，换序不改变测量输入）。
     fileprivate func trackBCanPublish() -> Bool {
-        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+        guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false) }) else {
             return false
         }
@@ -3190,7 +3194,7 @@ public final class InputController: IMKInputController {
     /// 已进入主投影的 token / 同字不得双显。
     fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
         guard currentLocalAIAllowed, !auxiliaryActive else { return false }
-        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+        guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
                   && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
         let applied = applyPendingL2Promotion(generation: overlay.frameGeneration)
@@ -3328,7 +3332,7 @@ public final class InputController: IMKInputController {
     /// 展示 install 后同 tuple 帧：只刷新候选显示，不调用 setMarkedText/insertText。
     fileprivate func trackBPublish(_ frame: FrameSnapshot) -> TrackBPublication? {
         // Provider 返回期间安全输入可独立变化；恢复路径也必须重新读策略，不能绕过预检。
-        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+        guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               let client = hostContext.sync({ session?.client }) else { return nil }
         let accepted = hostContext.sync { () -> Bool in
             guard frameGate.acceptDisplay(frame) else { return false }
@@ -3440,7 +3444,7 @@ public final class InputController: IMKInputController {
     ///    禁用列表），并取消在途请求、清当前 L2 投影；L1 输入不受影响；
     /// 3. 记住判定结果，供 `currentCloudPolicy()` 直接投影到 facts。
     func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let effectiveContext = context ?? privacyLocalContext()
         // 热路径（key / selection / apply）只读内存镜像，**不**读盘：
         // 逐键 `configStore.load()` 会把全量 Data + JSON 解码同步塞进输入延迟。
@@ -3661,7 +3665,7 @@ public final class InputController: IMKInputController {
     internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
         clearExpressionChain(closeSemanticSegment: false)
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
         guard let inserted = insertCommittedText(text, client: client, secure: secure, origin: "l1") else { return }
         // 标点状态只从实际上屏结果推进（成对引号 / 数字后小数点）。
@@ -3692,7 +3696,7 @@ public final class InputController: IMKInputController {
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
         if auxiliaryActive { trackBClearL2() }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         // 候选上下文先收紧后续输入的隐私闩门；实际提交文本在插入后只登记一次。
         updatePrivacyCandidateContext(from: frame)
@@ -3792,7 +3796,7 @@ public final class InputController: IMKInputController {
         }
     }
     internal func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
-        guard !SecureInputState.isSecure(),
+        guard !secureInputProvider(),
               lastPrivacyDecision?.learningAllowed == true,
               let bridge else { return }
         for index in indices {

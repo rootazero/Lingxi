@@ -30,7 +30,7 @@ extension InputController {
     }
 
     func v2GeometryIsCurrent(_ frozen: V2UIGeometry) -> Bool {
-        guard !SecureInputState.isSecure(),
+        guard !secureInputProvider(),
               hostContext.sync({ session?.isActive == true && session?.hasComposition == true
                   && currentActivation == frozen.activation
                   && session?.client.map({ ObjectIdentifier($0) }) == frozen.client }),
@@ -83,7 +83,7 @@ extension InputController {
 
     func trackBInitialV2PageCount() -> UInt32? {
         v2Geometry = nil
-        guard !SecureInputState.isSecure(),
+        guard !secureInputProvider(),
               let state = hostContext.sync({ () -> (UInt64, ObjectIdentifier, UInt64)? in
                   guard let session, session.isActive, session.hasComposition, let client = session.client else { return nil }
                   return (currentActivation, ObjectIdentifier(client), lastAppliedGeneration)

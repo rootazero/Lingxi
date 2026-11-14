@@ -8,13 +8,13 @@ extension InputController {
     func handleUtilityKey(_ event: NSEvent, client: (any IMKTextInput)?) -> Bool? {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers == .command, event.charactersIgnoringModifiers == "." {
-            guard let client, bridge != nil, !SecureInputState.isSecure() else { return false }
+            guard let client, bridge != nil, !secureInputProvider() else { return false }
             guard !hostContext.sync({ session?.hasComposition ?? false }) else { NSSound.beep(); return true }
             openUtilityPanel(.emoji, client: client)
             return true
         }
         guard utilityPanelController?.snapshot != nil else { return nil }
-        guard let client, utilityPanelTarget == utilityTargetToken(client), !SecureInputState.isSecure() else {
+        guard let client, utilityPanelTarget == utilityTargetToken(client), !secureInputProvider() else {
             dismissUtilityPanel()
             return nil
         }
@@ -47,7 +47,7 @@ extension InputController {
 
     @MainActor
     func openUtilityPanel(_ kind: UtilityKind, client: any IMKTextInput) {
-        guard !SecureInputState.isSecure() else { return }
+        guard !secureInputProvider() else { return }
         if utilityPanelController == nil {
             let panel = UtilityPanelController()
             panel.onCommand = { [weak self] command in
@@ -81,7 +81,7 @@ extension InputController {
     @MainActor
     func runUtilityCommand(_ command: UtilityCommand, client: any IMKTextInput) {
         guard let bridge else { return }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         do {
             let update = try bridge.utilities(command, context: .init(nowMs: Self.monotonicMilliseconds(),
                 targetToken: utilityTargetToken(client), secure: secure))
@@ -111,7 +111,7 @@ extension InputController {
                 guard let self = controller else { return }
                 guard self.config.dateTimeCandidatesEnabled, self.panel.visibleSnapshot != nil,
                       let client = self.hostContext.sync({ self.session?.isActive == true ? self.session?.client : nil }),
-                      !SecureInputState.isSecure() else {
+                      !self.secureInputProvider() else {
                     self.utilityRefreshTimer?.invalidate()
                     self.utilityRefreshTimer = nil
                     return
@@ -136,7 +136,7 @@ extension InputController {
     func searchUtilityCatalog(_ query: String, client: any IMKTextInput) {
         guard let kind = utilityPanelController?.kind else { return }
         if kind == .emoji || kind == .symbol { runUtilityCommand(.search(query), client: client); return }
-        guard !SecureInputState.isSecure() else { dismissUtilityPanel(); return }
+        guard !secureInputProvider() else { dismissUtilityPanel(); return }
         do {
             if kind == .clipboard {
                 utilityPanelItems = InputUtilityServices.clipboardHistory.items.map {

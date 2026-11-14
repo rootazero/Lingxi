@@ -285,10 +285,23 @@ fn structure_start_delimiter_commits_pending_raw_input_before_punctuation() {
     for character in "ni".chars() {
         second.process_input(text(&character.to_string(), &character.to_string()));
     }
+    let expected_candidate = second.snapshot().candidates[second.snapshot().highlight as usize]
+        .text
+        .clone();
     let colon = second.process_input(text(":", ":"));
-    assert_eq!(colon.commit, "ni:");
-    assert_eq!(second.consume_commit(), "ni:");
+    assert_eq!(colon.commit, format!("{expected_candidate}："));
+    assert_eq!(second.consume_commit(), format!("{expected_candidate}："));
     assert!(second.consume_commit().is_empty());
+
+    let scheme_dir = TestDir::new("raw-structure-scheme");
+    let mut scheme = host(&scheme_dir, DesktopConfig::default());
+    for character in "https".chars() {
+        scheme.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let scheme_colon = scheme.process_input(text(":", ":"));
+    assert_eq!(scheme_colon.commit, "https:");
+    assert_eq!(scheme.consume_commit(), "https:");
+    assert!(scheme.consume_commit().is_empty());
 }
 
 #[test]

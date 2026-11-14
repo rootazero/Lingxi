@@ -333,6 +333,7 @@ impl WindowsHost {
         if !self.frame.raw_input.is_empty() {
             raw_structure_start = self.punctuation.is_structure_start(
                 text,
+                &self.frame.raw_input,
                 self.config.smart_punctuation_enabled,
             );
             let committed = self.process_event(if raw_structure_start {

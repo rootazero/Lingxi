@@ -352,6 +352,45 @@ fn malformed_english_is_rejected_independently_of_valid_emoji() {
 }
 
 #[test]
+fn parser_rejected_english_shapes_are_unavailable_while_emoji_remains_available() {
+    let cases = [
+        (
+            "frequency",
+            "app\tApp\tnot-a-number\tmeasured\tesdb\tesdb-70",
+        ),
+        ("source", "app\tApp\t123\trank-fallback\tesdb\tesdb-70"),
+        ("key", "Bad_Key\tBad_Key\t-\trank-fallback\tesdb\tesdb-70"),
+        ("display", "app\tDifferent\t-\trank-fallback\tesdb\tesdb-70"),
+        ("token", "app\tApp\t-\trank-fallback\tesdb,esdb\tesdb-70"),
+    ];
+
+    for (name, row) in cases {
+        let dir = TestDir::new(&format!("parser-rejected-english-{name}"));
+        let english = format!("{ENGLISH_HEADER}\n{row}\n").into_bytes();
+        let emoji = valid_emoji();
+        write_required_and_optional(&dir, Some(&english), Some(&emoji));
+        let paths = ResourcePaths::resolve_development(&dir.0).unwrap();
+
+        assert!(paths.english.path.is_none(), "{name}: {:?}", paths.english);
+        assert!(!paths.english.error.is_empty(), "{name}: missing reason");
+        assert!(paths.emoji.path.is_some(), "{name}: {:?}", paths.emoji);
+    }
+}
+
+#[test]
+fn parser_rejected_emoji_sequence_is_unavailable_while_english_remains_available() {
+    let dir = TestDir::new("parser-rejected-emoji");
+    let english = valid_english();
+    let emoji = format!("{EMOJI_HEADER}\n你好\tnot-an-emoji\n").into_bytes();
+    write_required_and_optional(&dir, Some(&english), Some(&emoji));
+
+    let paths = ResourcePaths::resolve_development(&dir.0).unwrap();
+
+    assert!(paths.emoji.path.is_none(), "{:?}", paths.emoji);
+    assert!(!paths.emoji.error.is_empty());
+    assert!(paths.english.path.is_some(), "{:?}", paths.english);
+}
+#[test]
 fn chinese_and_space_paths_resolve_and_validate() {
     for name in ["中文路径", "path with spaces"] {
         let parent = TestDir::new("unicode-and-spaces");

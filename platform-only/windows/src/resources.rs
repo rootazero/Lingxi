@@ -1,3 +1,7 @@
+use engine::{
+    EmojiIndex, EmojiResourceError, EnglishIndex, EnglishResourceError, MAX_EMOJI_FILE_BYTES,
+    MAX_ENGLISH_FILE_BYTES,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, File};
@@ -161,12 +165,14 @@ impl ResourcePaths {
             &mut self.english,
             manifest.english.as_ref(),
             "english-words.tsv",
+            MAX_ENGLISH_FILE_BYTES,
             validate_english_resource,
         );
         validate_optional_manifest(
             &mut self.emoji,
             manifest.emoji.as_ref(),
             "emoji-annotations.tsv",
+            MAX_EMOJI_FILE_BYTES,
             validate_emoji_resource,
         );
         Ok(())
@@ -178,10 +184,12 @@ impl ResourcePaths {
             domain: resolve_file(&dictionary_root.join("domain.lx"))?,
             english: resolve_optional_file(
                 &dictionary_root.join("english-words.tsv"),
+                MAX_ENGLISH_FILE_BYTES,
                 validate_english_resource,
             ),
             emoji: resolve_optional_file(
                 &dictionary_root.join("emoji-annotations.tsv"),
+                MAX_EMOJI_FILE_BYTES,
                 validate_emoji_resource,
             ),
         })
@@ -239,39 +247,14 @@ fn validate_file(path: &Path, manifest: &ResourceFileManifest) -> Result<(), Res
     Ok(())
 }
 
-const ENGLISH_HEADER: &str =
-    "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories";
-const EMOJI_HEADER: &str = "# lingxi-emoji-resource-v1 word emoji";
-const MAX_ENGLISH_FILE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ENGLISH_ENTRIES: usize = 250_000;
-const MAX_ENGLISH_WORD_BYTES: usize = 128;
-const MAX_EMOJI_FILE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_EMOJI_ENTRIES: usize = 200_000;
-const MAX_EMOJI_WORD_BYTES: usize = 256;
-const MAX_EMOJI_BYTES: usize = 64;
-
 fn resolve_optional_file(
     path: &Path,
+    max_bytes: usize,
     validate: fn(&[u8]) -> Result<(), String>,
 ) -> OptionalResourcePath {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(source) => {
-            return OptionalResourcePath::unavailable(sanitize_optional_error(&io_error(
-                path, source,
-            )))
-        }
-    };
-    if metadata.len() == 0 {
-        return OptionalResourcePath::unavailable("resource is empty");
-    }
-    let bytes = match fs::read(path) {
+    let bytes = match read_optional_bytes(path, max_bytes) {
         Ok(bytes) => bytes,
-        Err(source) => {
-            return OptionalResourcePath::unavailable(sanitize_optional_error(&io_error(
-                path, source,
-            )))
-        }
+        Err(error) => return OptionalResourcePath::unavailable(error),
     };
     if let Err(error) = validate(&bytes) {
         return OptionalResourcePath::unavailable(error);
@@ -284,10 +267,33 @@ fn resolve_optional_file(
     }
 }
 
+fn read_optional_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let metadata =
+        fs::metadata(path).map_err(|source| sanitize_optional_error(&io_error(path, source)))?;
+    if metadata.len() == 0 {
+        return Err("resource is empty".to_owned());
+    }
+    if metadata.len() > max_bytes as u64 {
+        return Err(format!("resource exceeds {max_bytes}-byte limit"));
+    }
+
+    let file =
+        File::open(path).map_err(|source| sanitize_optional_error(&io_error(path, source)))?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| sanitize_optional_error(&io_error(path, source)))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("resource exceeds {max_bytes}-byte limit"));
+    }
+    Ok(bytes)
+}
+
 fn validate_optional_manifest(
     optional: &mut OptionalResourcePath,
     manifest: Option<&ResourceFileManifest>,
     expected_name: &str,
+    max_bytes: usize,
     validate: fn(&[u8]) -> Result<(), String>,
 ) {
     let Some(path) = optional.path.clone() else {
@@ -309,12 +315,10 @@ fn validate_optional_manifest(
         *optional = OptionalResourcePath::unavailable(sanitize_optional_error(&error));
         return;
     }
-    match fs::read(&path).and_then(|bytes| {
-        validate(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-    }) {
+    match read_optional_bytes(&path, max_bytes).and_then(|bytes| validate(&bytes)) {
         Ok(()) => {}
         Err(error) => {
-            *optional = OptionalResourcePath::unavailable(format!("resource is invalid: {error}"));
+            *optional = OptionalResourcePath::unavailable(error);
         }
     }
 }
@@ -334,97 +338,37 @@ fn sanitize_optional_error(error: &ResourceError) -> String {
 }
 
 fn validate_english_resource(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > MAX_ENGLISH_FILE_BYTES {
-        return Err(format!(
-            "resource exceeds {MAX_ENGLISH_FILE_BYTES}-byte limit"
-        ));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| "resource is not valid UTF-8".to_owned())?;
-    let mut lines = text.lines();
-    if lines.next() != Some(ENGLISH_HEADER) {
-        return Err("resource has an invalid version header".to_owned());
-    }
-    let mut entries = 0usize;
-    let mut previous: Option<&str> = None;
-    for (index, raw_line) in lines.enumerate() {
-        let line_number = index + 2;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() != 6 {
-            return Err(format!("line {line_number} has invalid columns"));
-        }
-        if fields[0].is_empty()
-            || fields[1].is_empty()
-            || fields[2].is_empty()
-            || fields[3].is_empty()
-            || fields[4].is_empty()
-            || fields[5].is_empty()
-        {
-            return Err(format!("line {line_number} has an empty field"));
-        }
-        if fields[0].len() > MAX_ENGLISH_WORD_BYTES || fields[1].len() > MAX_ENGLISH_WORD_BYTES {
-            return Err(format!("line {line_number} exceeds field byte limit"));
-        }
-        if let Some(previous) = previous {
-            if fields[0] <= previous {
-                return Err(format!("line {line_number} is not sorted uniquely"));
+    EnglishIndex::from_bytes(bytes)
+        .map(|_| ())
+        .map_err(|error| match error {
+            EnglishResourceError::FileTooLarge { limit, .. } => {
+                format!("resource exceeds {limit}-byte limit")
             }
-        }
-        previous = Some(fields[0]);
-        entries += 1;
-        if entries > MAX_ENGLISH_ENTRIES {
-            return Err(format!(
-                "resource exceeds {MAX_ENGLISH_ENTRIES}-entry limit"
-            ));
-        }
-    }
-    Ok(())
+            EnglishResourceError::MissingHeader { .. } => {
+                "resource has an invalid version header".to_owned()
+            }
+            EnglishResourceError::InvalidUtf8 => "resource is not valid UTF-8".to_owned(),
+            EnglishResourceError::InvalidColumns { .. } => {
+                "resource has invalid columns".to_owned()
+            }
+            _ => "resource failed shared English parser validation".to_owned(),
+        })
 }
 
 fn validate_emoji_resource(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > MAX_EMOJI_FILE_BYTES {
-        return Err(format!(
-            "resource exceeds {MAX_EMOJI_FILE_BYTES}-byte limit"
-        ));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| "resource is not valid UTF-8".to_owned())?;
-    let mut lines = text.lines();
-    if lines.next() != Some(EMOJI_HEADER) {
-        return Err("resource has an invalid version header".to_owned());
-    }
-    let mut entries = 0usize;
-    let mut previous: Option<&str> = None;
-    for (index, raw_line) in lines.enumerate() {
-        let line_number = index + 2;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() != 2 {
-            return Err(format!("line {line_number} has invalid columns"));
-        }
-        if fields[0].is_empty() || fields[1].is_empty() {
-            return Err(format!("line {line_number} has an empty field"));
-        }
-        if fields[0].len() > MAX_EMOJI_WORD_BYTES || fields[1].len() > MAX_EMOJI_BYTES {
-            return Err(format!("line {line_number} exceeds field byte limit"));
-        }
-        if let Some(previous) = previous {
-            if fields[0] <= previous {
-                return Err(format!("line {line_number} is not sorted uniquely"));
+    EmojiIndex::parse_bytes(bytes)
+        .map(|_| ())
+        .map_err(|error| match error {
+            EmojiResourceError::FileTooLarge { limit, .. } => {
+                format!("resource exceeds {limit}-byte limit")
             }
-        }
-        previous = Some(fields[0]);
-        entries += 1;
-        if entries > MAX_EMOJI_ENTRIES {
-            return Err(format!("resource exceeds {MAX_EMOJI_ENTRIES}-entry limit"));
-        }
-    }
-    Ok(())
+            EmojiResourceError::MissingHeader { .. } => {
+                "resource has an invalid version header".to_owned()
+            }
+            EmojiResourceError::InvalidUtf8 => "resource is not valid UTF-8".to_owned(),
+            EmojiResourceError::InvalidColumns { .. } => "resource has invalid columns".to_owned(),
+            _ => "resource failed shared Emoji parser validation".to_owned(),
+        })
 }
 
 fn io_error(path: &Path, source: io::Error) -> ResourceError {

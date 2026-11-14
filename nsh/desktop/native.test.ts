@@ -196,9 +196,20 @@ test("DesktopHost native input bridge preserves text commands, mode state and co
   const invalid = host.processInput(contractInput("invalid"));
   expect(invalid.generation).toBe(beforeInvalid.generation);
   expect(host.inputState().punctuationMode).toBe("fullwidth");
-  const applied = host.applySettings({ ...host.settings().settings, inputModeSwitchKey: "disabled", chinesePunctuationMode: "halfwidth" });
+  const applied = host.applySettings({
+    ...host.settings().settings,
+    inputModeSwitchKey: "disabled",
+    chinesePunctuationMode: "halfwidth",
+    englishPunctuationMode: "fullwidth",
+  });
   expect(applied.settings.inputModeSwitchKey).toBe("disabled");
   expect(applied.settings.chinesePunctuationMode).toBe("halfwidth");
+  expect(applied.settings.englishPunctuationMode).toBe("fullwidth");
+  host.setInputMode("english");
+  const punctuation = host.processInput(contractInput("text", ",", ","));
+  expect(punctuation.commit).toBe("，");
+  expect(host.consumeCommit()).toBe("，");
+  expect(host.consumeCommit()).toBe("");
   host.dispose();
 });
 test("native contract exposes version 4 and round-trips every selection threshold", () => {

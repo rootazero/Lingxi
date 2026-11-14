@@ -37,6 +37,8 @@ export function Workbench(props: {
   const settingsError = signal(props.initialPersistenceError ?? "");
   const preferencesOpen = signal(false);
   const captureEnabled = signal(false);
+  const captureRequested = signal(true);
+  let captureGeneration = 0;
   const captureError = signal("");
   const controller = new WorkbenchController(host, (callback, delayMs) => {
     const timer = setTimeout(() => {
@@ -45,6 +47,58 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
+  function requestNativeCapture() {
+    releaseKeymap();
+    if (captureError()) {
+      captureEnabled.set(false);
+      captureRequested.set(false);
+      bindFallbackKeymap();
+      return;
+    }
+    captureGeneration += 1;
+    captureRequested.set(true);
+  }
+
+  function releaseNativeCapture() {
+    releaseKeymap();
+    captureGeneration += 1;
+    captureEnabled.set(false);
+    captureRequested.set(false);
+  }
+
+  let releaseKeymap = () => {};
+  function bindFallbackKeymap() {
+    releaseKeymap();
+    if (preferencesOpen() || captureRequested() || captureEnabled()) return;
+    const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
+      controller.key(event.keystroke);
+      synchronize();
+    }, { when: "always" }));
+    releaseKeymap = () => {
+      unbind.forEach((remove) => remove());
+      releaseKeymap = () => {};
+    };
+  }
+
+  effect(() => {
+    const open = preferencesOpen();
+    const requested = captureRequested();
+    const enabled = captureEnabled();
+    releaseKeymap();
+    if (!open && !requested && !enabled) bindFallbackKeymap();
+    return () => releaseKeymap();
+  });
+
+  function handleCaptureStatus(session: number, status: { available: boolean; error: string }) {
+    if (session !== captureGeneration || !captureRequested()) return;
+    captureError.set(status.error);
+    if (status.available) {
+      captureEnabled.set(true);
+      return;
+    }
+    releaseNativeCapture();
+  }
+
   const inputState = signal(controller.inputState());
   const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   const windowRef = currentWindow();
@@ -84,15 +138,6 @@ export function Workbench(props: {
     settingsError.set(result.persistenceError);
   }
 
-  effect(() => {
-    if (preferencesOpen() || captureEnabled()) return;
-    const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
-      controller.key(event.keystroke);
-      synchronize();
-    }, { when: "always" }));
-    return () => unbind.forEach((remove) => remove());
-  });
-
   windowRef.on("focusChange", (event) => {
     if (!event.focused) {
       controller.blur();
@@ -113,6 +158,7 @@ export function Workbench(props: {
     };
   }
 
+  const captureSession = captureGeneration;
   const theme = activeTheme();
   return (
     <View
@@ -124,14 +170,13 @@ export function Workbench(props: {
       style={{ flex: 1, flexDirection: "column", padding: 12, backgroundColor: theme.panelBackground }}
     >
       <CandidateTextMeasurement />
-      <OwnedWindowInput
-        active={captureEnabled() && !preferencesOpen()}
-        onInput={({ input }) => handleInput(input)}
-        onStatus={({ status }) => {
-          captureError.set(status.error);
-          captureEnabled.set(status.available);
-        }}
-      />
+      <If when={captureRequested()}>
+        <OwnedWindowInput
+          active={captureRequested() && !preferencesOpen()}
+          onInput={({ input }) => handleInput(input)}
+          onStatus={({ status }) => handleCaptureStatus(captureSession, status)}
+        />
+      </If>
       <If when={captureError()}>
         <Text style={{ color: theme.errorText }}>原生输入捕获不可用：{captureError()}；已回退到基础 L1 输入</Text>
       </If>
@@ -147,14 +192,22 @@ export function Workbench(props: {
           supplementalSources={supplementalSources()}
           onApply={applySettings}
           onReload={reloadConfig}
-          onClose={() => preferencesOpen.set(false)}
+          onClose={() => {
+            preferencesOpen.set(false);
+            requestNativeCapture();
+          }}
         />
       </If>
       <If when={!preferencesOpen()}>
         <View style={{ flexDirection: "column", gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <Text style={{ minHeight: 32, fontSize: 18, color: theme.candidateText }}>灵犀 Windows L1 工作台</Text>
-            <Button onPress={() => preferencesOpen.set(true)}><Text>设置</Text></Button>
+            <Button onPress={() => {
+            if (!preferencesOpen()) {
+              releaseNativeCapture();
+              preferencesOpen.set(true);
+            }
+          }}><Text>设置</Text></Button>
           </View>
           <Button onPress={() => focusInput?.()}><Text>点击此处输入</Text></Button>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

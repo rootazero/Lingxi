@@ -112,6 +112,14 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   await app.press("点击此处输入");
   await app.keyboard.press("d");
   expect(app.texts()).toContain("processKey calls: 3");
+
+  await app.press("设置");
+  await app.keyboard.press("e");
+  expect(app.texts()).toContain("processKey calls: 3");
+  await app.press("返回工作台");
+  await app.press("点击此处输入");
+  await app.keyboard.press("f");
+  expect(app.texts()).toContain("processKey calls: 4");
 });
 
 test("resource errors lock real keyboard and candidate selection", async () => {

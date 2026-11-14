@@ -9,7 +9,8 @@ For the cross-platform boundary and target status, see [the platform architectur
 - Windows and PowerShell 5.1 or later.
 - Rust and Cargo on `PATH`.
 - NSH 0.5.0. Install with `irm https://nsh.dev/install.ps1 | iex`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
-- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent. The Windows scripts only stage these files; they never generate or download another dictionary set.
+- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent.
+- Formal `core/data/out/english-words.tsv`, `emoji-annotations.tsv`, `NOTICE-english.txt` and `NOTICE-emoji.txt`. The existing `nsh/desktop/scripts/prepare-supplemental-resources.ps1` acquires pinned sources and generates these assets. Reuse identical outputs; staging only copies and validates the official resource set.
 
 ## Reproducible validation and package
 
@@ -21,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\nsh\desktop\scripts\build-
 
 The script resolves the repository from its own location, so invoking it by absolute path works from any caller working directory. It fails on script errors and every nonzero external exit code, and runs these steps in order:
 
-1. Stage the official dictionaries and their SHA256 manifest.
+1. Stage the four official dictionaries, two NOTICE files and their SHA256 manifest.
 2. Run `cargo test --manifest-path platform-only/windows/Cargo.toml`.
 3. Run `nsh check` from `nsh/desktop`.
 4. Run `nsh test` from `nsh/desktop`.
@@ -39,25 +40,24 @@ Set-Location nsh\desktop
 nsh run
 ```
 
-If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly; packaged executables resolve staged resources beside the exe under `nsh/assets/resources`, with `resources` as the secondary packaged layout.
+If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly when no complete package layout exists. Packaged executables resolve staged resources beside the exe under `nsh/assets/resources`, with `resources` as the secondary packaged layout. A complete package must have a valid `manifest.json`: base/domain metadata and bytes are mandatory; each optional English/Emoji source degrades independently on missing, invalid, oversized or mismatching data/metadata. A rejected package manifest does not fall back to development files.
 
 ## Isolated APPDATA testing
 
-Use a disposable PowerShell window so the override cannot leak into later commands. From `nsh/desktop`:
+Launch the packaged exe with an override on the child process only. From the repository root:
 
 ```powershell
-$env:APPDATA = Join-Path $env:TEMP 'lingxi-nsh-isolated-appdata'
-New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
-nsh run
+$proofExe = (Resolve-Path '.\nsh\desktop\.nsh\out\lingxi-desktop\lingxi-desktop.exe').Path
+$proofData = Join-Path $env:TEMP ('lingxi-nsh-proof-' + [Guid]::NewGuid().ToString('N'))
+$start = New-Object System.Diagnostics.ProcessStartInfo
+$start.FileName = $proofExe
+$start.WorkingDirectory = Split-Path -Parent $proofExe
+$start.UseShellExecute = $false
+$start.EnvironmentVariables['APPDATA'] = $proofData
+$ownedProcess = [System.Diagnostics.Process]::Start($start)
 ```
 
-To test the directory package instead, replace `nsh run` with:
-
-```powershell
-& .\.nsh\out\lingxi-desktop\lingxi-desktop.exe
-```
-
-The child app inherits the isolated `APPDATA`; close that PowerShell window to discard the override.
+Close the launched app when finished. The parent environment and real user configuration are unchanged.
 
 ## Configuration
 
@@ -71,6 +71,8 @@ The user configuration is `%APPDATA%\Lingxi\config.json`; learning data is store
   "page_size": 8,
   "selection_threshold": 1,
   "learning_paused": false,
+  "english_candidates_enabled": true,
+  "emoji_candidates_enabled": true,
   "showPinyinInCandidates": false,
   "candidateOrientation": "horizontal",
   "candidateHorizontalWidth": 398,
@@ -92,9 +94,19 @@ A missing file uses defaults. Invalid JSON is reported in the UI rather than sil
 
 ## Official resource staging
 
-`nsh/desktop/scripts/stage-resources.ps1` copies only `core/data/out/base.lx` and `domain.lx` into `nsh/desktop/resources/dictionaries/` and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. `App.tsx` passes both `?url` imports to the native bootstrap so NSH retains them in `nsh/assets/resources/`; the build script fails if either packaged dictionary is absent. Generated dictionaries and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun the staging script alone whenever official core outputs change. See `nsh/desktop/resources/README.md` for the staging-only command.
+`nsh/desktop/scripts/stage-resources.ps1` copies `core/data/out/base.lx`, `domain.lx`, `english-words.tsv` and `emoji-annotations.tsv` into `nsh/desktop/resources/dictionaries/`, copies both NOTICE files into `resources/`, and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. `App.tsx` retains the resource, NOTICE and manifest `?url` imports so NSH includes them in `nsh/assets/resources/`; the build script checks that all are packaged. Runtime package admission hashes actual dictionary bytes against the manifest before engine admission, with strict base/domain errors and independent optional-source status/reasons. This adds startup I/O and no hashing to the key path. Generated assets and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun staging alone whenever official outputs change. See `nsh/desktop/resources/README.md` for the staging command.
 
-## Last reported evidence
+## English and Emoji verification (2026-11-14)
+
+The current milestone-A Task4 formal-package proof is complete, pending parent review. Canonical Windows all-targets passed **73 tests (3 + 13 + 21 + 19 + 17)**; the existing release build, NSH check and **69/69 NSH tests** exited 0. The native contract is **3**. See the [English/Emoji verification](../../docs/superpowers/verification/2026-11-14-nsh-english-emoji.md) for source provenance, complete identities, exact commands, current native captures and excluded harness attempts.
+
+The current package was built from `3557bd84cf91223a3847b44c64b181ac0bf6db51`. EXE: **66,098,176 bytes**, SHA-256 `73e91ba191abb8f1dec80a049512ff4aaea5f190c0a1c9ffec76da93ffc1f251`. ZIP: **76,418,031 bytes**, SHA-256 `6bf4cb804df1e66d3cc32e9acd3d0600560a5ed25ef53d40ec018206b6d7758c`. `task4-package-identity-v5.json` under `C:/Temp/lingxi-nsh-english-emoji-20261114/` verifies four dictionaries, both NOTICEs and the packaged manifest against staged files and ZIP entries. The native EXE is unchanged from the prior Rust-equivalent package; the separate UI bundle and fresh ZIP carry the controller correction and are additionally hashed/bound in `task4-package-payload-identity-v5.json` and `task4-native-package-bindings-v5.json`. Formal English has **187,093 entries / 10,464,985 bytes**; Emoji has **8,794 entries / 133,838 bytes**. Official base/domain hashes remain unchanged.
+
+Five current native runs provide **60 bounded screenshots across six owned launches** at 192 DPI. Real `hello → hello`, `applic → application` and `nihao → 👋` display/select correctly; a separate real-host helper proves English kind 1 **with flag 1** and Emoji kind 5. Independent source disable, missing/malformed/hash-mismatched optional package resources, active pending/latest-pair application and one-shot commit pass. A real threshold 2→1 transition produces provisional then established learning, preserves it across source host replacement without replaying an old commit or losing a new one, and retains actual candidate order after reload/restart. Logical clients 1000×800 and 640×800 measured 2000×1600 and 1280×1600 physical pixels on the current 3024×1898 desktop; real long-error text wraps at both widths. Child-only APPDATA and owned-window UIA/SendKeys were used throughout.
+
+Current direct-host release timing has 201 samples: P50 **1.228000 ms**, P95 **1.402700 ms**, P99 **2.083700 ms**, max **2.130700 ms**; NSH rendering is excluded. Historical first-pixel P95 **63.6063 / 33.0539 / 32.2648 ms**, `external_boundary_confirmed`, and the **unmet ≤20 ms gate** remain unchanged. Native Preferences Tab/Space/Enter remains intentionally **OPEN until final milestone F**; this UIA/composition proof does not close that gate. Milestones B–F and whole-milestone acceptance remain with the parent.
+
+## Historical validation evidence
 
 Historical foundation evidence (the smoke and package checks below predate the settings-parity package):
 
@@ -104,9 +116,9 @@ Historical foundation evidence (the smoke and package checks below predate the s
 - With packaged dictionaries removed, release displayed a missing-`base.lx` resource error instead of using development files. With malformed isolated `config.json`, release displayed the JSON error and left the file SHA256 unchanged.
 - Windows UI Automation invoked the real Preferences controls (coordinate mouse injection was not reliable). The app saved `xiaohe`, page size 6, vertical candidates and pinyin assistance; after restart UI Automation read all four values back. Real `nihc` input showed decoded composition `nihao`; commit records preserve the raw `nihc` input semantics, while vertical candidates included `你好`.
 
-Current settings-parity verification: **41 Rust tests passed (2 + 11 + 21 + 7), 64/64 NSH tests passed, `nsh check` and the build exited 0; the mandatory Windows Preferences keyboard gate remains blocked.** See the [2026-11-14 settings-parity verification](../../docs/superpowers/verification/2026-11-14-nsh-macos-settings-parity.md) for the current evidence and remaining gate.
+Earlier settings-parity verification: **41 Rust tests passed (2 + 11 + 21 + 7), 64/64 NSH tests passed, `nsh check` and the build exited 0; the mandatory Windows Preferences keyboard gate remained blocked.** See the [2026-11-14 settings-parity verification](../../docs/superpowers/verification/2026-11-14-nsh-macos-settings-parity.md) for that package's evidence and remaining gate.
 
-### Settings parity verification (2026-11-14)
+### Historical settings parity verification (2026-11-14)
 
 Task 4 fix round 3 updates the rebuilt Windows release package record with machine-verified evidence-integrity artifacts. Status is **in progress**: package, settings, resource, paging, composition, layout and persistence-error gates pass, while the mandatory native Windows Preferences keyboard gate remains blocked by the installed NSH runtime. The native contract version is **2**. Preferences exposes the fixed categories, in order: `general`, `candidateWindow`, `chineseInput`, `fuzzy`, `dictionary`. The disk field is `selection_threshold`, default `1`, with accepted values `1` through `4`.
 

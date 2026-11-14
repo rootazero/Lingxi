@@ -169,7 +169,7 @@ impl WindowsHost {
             InputPhase::KeyUp => self.process_key_up(input),
             InputPhase::Text => {
                 self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
-                if input.ctrl || input.meta || (input.alt && !input.alt_gr) {
+                if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
                     self.snapshot()
                 } else {
                     self.process_decoded_text(&input.decoded_text, input.shift)
@@ -223,8 +223,11 @@ impl WindowsHost {
             return self.snapshot();
         }
         self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
-        if input.ctrl || input.meta || (input.alt && !input.alt_gr) {
+        if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
             return self.snapshot();
+        }
+        if input.alt_gr && !input.decoded_text.is_empty() {
+            return self.process_decoded_text(&input.decoded_text, input.shift);
         }
         let event = match input.logical_key.as_str() {
             "Backspace" => Some(HostEvent::Backspace),
@@ -326,18 +329,33 @@ impl WindowsHost {
         if self.engine.is_none() {
             return false;
         }
+        let mut raw_structure_start = false;
         if !self.frame.raw_input.is_empty() {
-            let committed = self.process_event(HostEvent::Space);
+            raw_structure_start = self.punctuation.is_structure_start(
+                text,
+                self.config.smart_punctuation_enabled,
+            );
+            let committed = self.process_event(if raw_structure_start {
+                HostEvent::Enter
+            } else {
+                HostEvent::Space
+            });
             if committed.status == "engineError" || committed.commit.is_empty() {
                 return false;
             }
             self.punctuation.did_commit(&committed.commit);
         }
-        let (converted, next) = self.punctuation.punctuation(
-            text,
-            self.punctuation_mode(),
-            self.config.smart_punctuation_enabled,
-        );
+        let (converted, next) = if raw_structure_start {
+            let mut next = self.punctuation.clone();
+            next.did_commit(text);
+            (text.to_owned(), next)
+        } else {
+            self.punctuation.punctuation(
+                text,
+                self.punctuation_mode(),
+                self.config.smart_punctuation_enabled,
+            )
+        };
         if !self.append_direct(&converted) {
             return false;
         }

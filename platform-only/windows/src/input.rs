@@ -97,6 +97,17 @@ impl PunctuationState {
         (output, next)
     }
 
+    pub(crate) fn is_structure_start(&self, text: &str, smart_enabled: bool) -> bool {
+        if !smart_enabled {
+            return false;
+        }
+        let Some(character) = text.chars().next() else {
+            return false;
+        };
+        is_structural_boundary(&self.token, character)
+            || (self.token.is_empty() && matches!(character, '/' | ':' | '@' | '.'))
+    }
+
     fn track(&mut self, character: char) {
         if character.is_ascii() && !character.is_ascii_whitespace() && character >= '!' {
             if self.token.len() < 128 {

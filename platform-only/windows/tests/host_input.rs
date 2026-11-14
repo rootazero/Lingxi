@@ -234,6 +234,64 @@ fn caps_lock_switch_and_repeated_shift_keep_modifier_semantics() {
 }
 
 #[test]
+fn altgr_decoded_text_survives_ctrl_alt_for_text_and_keydown_but_shortcuts_do_not() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("altgr");
+    let mut host = host(&dir, DesktopConfig::default());
+    host.set_input_mode(InputMode::English);
+
+    let mut text_event = text("@", "@");
+    text_event.ctrl = true;
+    text_event.alt = true;
+    text_event.alt_gr = true;
+    assert_eq!(host.process_input(text_event).commit, "@");
+    assert_eq!(host.consume_commit(), "@");
+
+    let keydown_event = WindowInput {
+        phase: InputPhase::KeyDown,
+        logical_key: "@".to_owned(),
+        decoded_text: "@".to_owned(),
+        ctrl: true,
+        alt: true,
+        alt_gr: true,
+        ..input(InputPhase::KeyDown, "@", "")
+    };
+    assert_eq!(host.process_input(keydown_event).commit, "@");
+    assert_eq!(host.consume_commit(), "@");
+
+    let mut shortcut = text("@", "@");
+    shortcut.ctrl = true;
+    shortcut.alt = true;
+    assert!(host.process_input(shortcut).commit.is_empty());
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn structure_start_delimiter_commits_pending_raw_input_before_punctuation() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("raw-structure-start");
+    let mut first = host(&dir, DesktopConfig::default());
+    for character in "ni".chars() {
+        first.process_input(text(&character.to_string(), &character.to_string()));
+    }
+
+    let result = first.process_input(text("/", "/"));
+    assert_eq!(result.commit, "ni/");
+    assert_eq!(first.consume_commit(), "ni/");
+    assert!(first.consume_commit().is_empty());
+
+    let second_dir = TestDir::new("raw-structure-colon");
+    let mut second = host(&second_dir, DesktopConfig::default());
+    for character in "ni".chars() {
+        second.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let colon = second.process_input(text(":", ":"));
+    assert_eq!(colon.commit, "ni:");
+    assert_eq!(second.consume_commit(), "ni:");
+    assert!(second.consume_commit().is_empty());
+}
+
+#[test]
 fn failed_engine_does_not_publish_punctuation() {
     let dir = TestDir::new("failed-engine");
     let mut host = WindowsHost::failed(

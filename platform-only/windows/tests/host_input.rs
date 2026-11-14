@@ -339,6 +339,74 @@ fn decoded_text_dash_pages_without_committing_the_active_candidate() {
 }
 
 #[test]
+fn idle_digits_commit_directly_in_both_modes_without_changing_candidate_selection() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("idle-digits");
+    let mut chinese = host(&dir, DesktopConfig::default());
+
+    for value in ["0", "3"] {
+        let result = chinese.process_input(text(value, value));
+        assert_eq!(result.commit, value);
+        assert_eq!(chinese.consume_commit(), value);
+        assert!(chinese.consume_commit().is_empty());
+        assert!(chinese.snapshot().raw_input.is_empty());
+    }
+
+    chinese.set_input_mode(InputMode::English);
+    for value in ["0", "3"] {
+        let result = chinese.process_input(text(value, value));
+        assert_eq!(result.commit, value);
+        assert_eq!(chinese.consume_commit(), value);
+        assert!(chinese.consume_commit().is_empty());
+    }
+
+    let active_dir = TestDir::new("idle-digits-active-candidates");
+    let mut active = host(
+        &active_dir,
+        DesktopConfig {
+            page_size: 3,
+            ..DesktopConfig::default()
+        },
+    );
+    for character in "nihao".chars() {
+        active.process_input(text(&character.to_string(), &character.to_string()));
+    }
+    let paged = active.process_input(input(InputPhase::KeyDown, "PageDown", ""));
+    assert!(paged.window_start > 0);
+    let expected = paged.candidates[0].text.clone();
+    let selected = active.process_input(text("1", "1"));
+    assert_eq!(selected.commit, expected);
+    assert_eq!(active.consume_commit(), expected);
+    assert!(active.consume_commit().is_empty());
+    assert!(active.snapshot().raw_input.is_empty());
+}
+
+#[test]
+fn chinese_decimal_digits_stay_halfwidth_when_smart_punctuation_is_toggled() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    for smart_punctuation_enabled in [false, true] {
+        let dir = TestDir::new(if smart_punctuation_enabled {
+            "decimal-smart-on"
+        } else {
+            "decimal-smart-off"
+        });
+        let mut host = host(
+            &dir,
+            DesktopConfig {
+                smart_punctuation_enabled,
+                ..DesktopConfig::default()
+            },
+        );
+        for character in "3.14".chars() {
+            host.process_input(text(&character.to_string(), &character.to_string()));
+        }
+        assert_eq!(host.consume_commit(), "3.14");
+        assert!(host.consume_commit().is_empty());
+        assert!(host.snapshot().raw_input.is_empty());
+    }
+}
+
+#[test]
 fn english_decoded_digits_punctuation_and_spaces_remain_direct_text() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
     let dir = TestDir::new("decoded-english-text");

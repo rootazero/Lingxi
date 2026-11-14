@@ -341,6 +341,10 @@ impl WindowsHost {
                 } else if !self.append_direct(&character.to_string()) {
                     return self.current_snapshot();
                 }
+            } else if character.is_ascii_digit() && self.frame.raw_input.is_empty() {
+                if !self.append_direct(&character.to_string()) {
+                    return self.current_snapshot();
+                }
             } else if character.is_ascii_alphanumeric() || character == '\'' {
                 let event = if character.is_ascii() {
                     HostEvent::Char(character as u8)

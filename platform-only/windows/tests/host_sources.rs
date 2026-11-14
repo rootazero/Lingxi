@@ -553,3 +553,77 @@ fn source_only_deferral_does_not_save_before_apply_even_when_config_is_unwritabl
     assert_eq!(host.consume_commit(), before.candidates[0].text);
     assert_eq!(host.consume_commit(), "");
 }
+
+#[test]
+fn learning_persist_io_failure_rejects_replacement_and_preserves_old_engine_and_data() {
+    let f = Fixture::new("persist-io-rollback");
+    let mut host = f.host();
+    let established_target = establish(&mut host);
+    host.persist().unwrap();
+    let rows_before = preferences(&f.paths.learning_dir);
+    assert!(rows_before.iter().any(|row| row.contains("\tP\t")));
+    let manifest_before = fs::read(f.paths.learning_dir.join("learning-current")).unwrap();
+
+    // Leave a different explicit preference dirty so persist must publish real learning.
+    let dirty_target = establish(&mut host);
+    assert_ne!(dirty_target, established_target);
+    assert_eq!(preferences(&f.paths.learning_dir), rows_before);
+    let settings_before = host.settings();
+    let config_before = f.disk();
+    let epoch_before = host.engine_epoch();
+
+    // Preserve the published generation while making this learner's original directory
+    // path a regular file. This is an ordinary I/O failure, not an initial LoadBlocked state.
+    let preserved_learning = f.root.join("preserved-learning");
+    fs::rename(&f.paths.learning_dir, &preserved_learning).unwrap();
+    fs::write(&f.paths.learning_dir, b"isolated persistence blocker").unwrap();
+    let next = sources(&mut host, false, false);
+    let rejected = host.apply_settings(next);
+    assert!(rejected
+        .persistence_error
+        .contains("lx_host_persist returned Internal"));
+    assert_eq!(rejected.settings, settings_before);
+    assert_eq!(host.settings(), settings_before);
+    assert_eq!(host.engine_epoch(), epoch_before);
+    assert_eq!(f.disk(), config_before);
+    let status = host.supplemental_sources();
+    assert!(!status.pending && status.english.enabled && status.emoji.enabled);
+    assert!(status
+        .pending_message
+        .contains("lx_host_persist returned Internal"));
+    assert_eq!(
+        fs::read(&f.paths.learning_dir).unwrap(),
+        b"isolated persistence blocker"
+    );
+    assert_eq!(
+        fs::read(preserved_learning.join("learning-current")).unwrap(),
+        manifest_before
+    );
+    assert_eq!(preferences(&preserved_learning), rows_before);
+
+    assert_english(&type_text(&mut host, "app"), "App");
+    host.process_key(key("Escape"));
+    let chinese = type_text(&mut host, "nihao");
+    assert_eq!(chinese.status, "ready");
+    assert!(chinese
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "你好"));
+    assert_eq!(chinese.candidates[0].text, dirty_target);
+    host.process_key(key("Escape"));
+
+    fs::remove_file(&f.paths.learning_dir).unwrap();
+    fs::rename(&preserved_learning, &f.paths.learning_dir).unwrap();
+    assert_eq!(preferences(&f.paths.learning_dir), rows_before);
+    host.persist().unwrap();
+    let recovered_rows = preferences(&f.paths.learning_dir);
+    assert_ne!(recovered_rows, rows_before);
+    assert!(recovered_rows.iter().any(|row| row.contains("\tP\t")));
+    drop(host);
+    let mut restarted = f.host();
+    assert_eq!(preferences(&f.paths.learning_dir), recovered_rows);
+    assert_eq!(
+        type_text(&mut restarted, "nihao").candidates[0].text,
+        dirty_target
+    );
+}

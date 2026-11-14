@@ -1,6 +1,6 @@
 # Windows modes and platform keys verification — 2026-11-14
 
-Status: **fix-round-1 bounded evidence recorded; Milestone B remains incomplete at mandatory layout, physical keyboard F, accessibility, pixel, and startup gates**.
+Status: **fix-round-2 bounded evidence recorded; Milestone B remains incomplete at mandatory layout, physical keyboard F, accessibility, pixel, startup, and unresolved modifier/matrix gates**.
 
 ## Identity and reused validation
 
@@ -56,4 +56,21 @@ No `LoadKeyboardLayout`, `ActivateKeyboardLayout`, activation flags, profile edi
 - Mac C–F is unavailable in this Windows-only task and remains a future milestone gate.
 - Full smart punctuation matrix, unknown/dead-key/IME pass-through, and additional modifier conflict cases remain bounded follow-up work and are not promoted to PASS.
 
-Detailed report: `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md`. The immutable partial report remains preserved.
+
+## Fix-round-2 bounded evidence
+
+Round 2 reused the unchanged package and canonical validation listed above. No product source, core, C ABI, SDK, generated source, dependency, resource, layout, or global keyboard setting changed. The current EXE/UI identity remained `969f94c5f1968c53e8688baf5a50e7614402aeb74609dc97155364c256074bbe` / `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`.
+
+The I6 controls/width/error helper exited 0. Record: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-controls-width/controls-width.json`. It captured current production UIA rows, visible bounds and scroll positions for top and lower Preferences controls at logical 1000 and 640 widths, with six PNGs: `controls-1000-top.png`, `controls-1000-lower.png`, `controls-640-top.png`, `controls-640-lower.png`, `multiline-error-1000.png`, and `multiline-error-640.png`. Physical outer dimensions were 2026×1671 and 1306×1671 at 192 DPI. The multiline error used valid BOM-free JSON with a long invalid `selection_threshold` string and recorded the real production configuration error. This is bounded UI proof; it does not close Tab/Space/Enter accessibility.
+
+The I3 release helper used raw `keybd_event` synthetic input, owned foreground HWND, child-only `UseShellExecute=false`, isolated APPDATA, current package/source/UI bindings, and exact case assertions. Record: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-platform-keys/platform-keys.json`; exit 2 because two assertions remain concrete failures. Shift symbol/fullwidth without mode flip, repeated Shift suppression/fresh flip, disabled switch, Xiaohe `nihc` raw exact-once, Preferences two cycles/no stale input, and orderly owned-window close passed. Configured Control-alone remained Chinese after raw left-Control down/up (`disk inputModeSwitchKey=control`, encoding `abc`, no submitted `abc`); configured CapsLock similarly remained Chinese after raw CapsLock (`disk inputModeSwitchKey=capsLock`, encoding `a`, no submitted `A`). The pure host regression `caps_lock_switch_and_repeated_shift_keep_modifier_semantics` passed 1/1, so the release discrepancy remains localized to native/bridge event transport or live runtime/session state rather than promoted to an environment excuse. Investigation record: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-platform-keys/platform-keys-investigation.json`. Source inspection confirms `platform-only/windows/src/host.rs:236-255`, `platform-only/windows/src/host.rs:298-306`, and `platform-only/windows/src/host.rs:733-752` handle and map these modifiers; no source patch was authorized.
+
+The I4 data-driven punctuation helper was executed against the current package with fresh isolated APPDATA and restart-per-config. Record: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-punctuation-matrix/punctuation-matrix.json`; exit 2 with 2/9 narrow direct English punctuation assertions passing and 7/9 Chinese cases failing to observe the expected production token. The matrix records expected and actual UIA names for Chinese comma/period/question/exclamation, decimal, URL/email/date/path, quote/reset, English half/fullwidth modes, and smart punctuation variants. The observed Chinese first divergence was after `nihao` input, before punctuation: the release UI remained at `编码：—` and submitted only punctuation, so the matrix is retained as FAIL/incomplete rather than converted into a blanket PASS. The existing narrow `phase-a-rich` Chinese punctuation observation remains preserved separately. Synthetic `SendKeys`/`keybd_event` and PowerShell console encoding are harness constraints recorded in the JSON; no physical keyboard or OS layout translation is claimed.
+
+The fixed platform-key helper uses a streaming .NET SHA-256 file hash and asserts the 64-character digest; the prior whole-EXE `Get-Content -Encoding Byte` hex conversion is not used or rerun. Full round-2 evidence and residual gates are in `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md` and the authoritative agent output.
+
+## Round-2 residual gates
+
+- Control-alone and CapsLock release behavior require the authorized native-to-bridge-to-host event trace and first-drop diagnosis before any production change.
+- The full punctuation matrix remains incomplete because the current helper did not establish the required Chinese input observations.
+- Alternate layout, physical keyboard F, full accessibility navigation, historical pixel P95, and startup I/O remain open as stated above.

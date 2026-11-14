@@ -236,7 +236,16 @@ Fix-round settings evidence used BOM-free config writes, actual UI clickable poi
 
 Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed [Task 4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md).
 
-All automated key events were synthetic OS injection; physical keyboard F remains open. The alternate-layout proof remains blocked because only zh-CN HKL `0x8040804` was active and activating registered US/German layouts safely for one app thread was not approved. Historical renderer pixel P95 values remain above the ≤20 ms target, and startup I/O remains unmeasured. No product source was changed for this fix round.
+
+### Modes and platform-key verification (2026-11-15, fix round 2)
+
+Round 2 reused the same package and canonical Windows evidence; no product source changed. The controls/width helper passed with six current-release PNGs at logical 1000 and 640 widths, top/lower Preferences captures, UIA bounds/scroll records, and a multiline production configuration error from a valid BOM-free file with an invalid `selection_threshold` string. Evidence: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-controls-width/controls-width.json`.
+
+The platform-key helper retained exact synthetic raw-key assertions and exited 2. Shift symbol/repeat behavior, disabled switching, Xiaohe raw `nihc` exact-once, two Preferences cycles, and orderly close passed. Configured Control-alone and CapsLock did not flip the current release mode despite disk values `control` and `capsLock`; the pure host CapsLock regression passed 1/1. This remains an unresolved native/bridge/runtime discrepancy pending event-chain tracing. Evidence and source-boundary notes: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-platform-keys/platform-keys-investigation.json`.
+
+The punctuation matrix executed 9 data-driven cases over Chinese/English width settings and smart punctuation, including comma/period/question/exclamation, decimal, URL/email/date/path, and quotes. It exited 2: the current harness did not observe the expected Chinese composition after `nihao`, so Chinese cases remain FAIL/incomplete; two direct English cases passed. Evidence: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-punctuation-matrix/punctuation-matrix.json`. No physical keyboard or alternate layout claim is made.
+
+Physical keyboard F, alternate layout, full accessibility navigation, historical pixel P95, startup I/O, unresolved modifier transport, and complete punctuation semantics remain open.
 
 
 The final real-screen first-candidate P95 values remain above the 20 ms target: **62.5448 / 32.9194 / 63.5118 ms**. The direct host path is within its separate local budget, but it does not replace the real-screen measurement. Installer creation, installation under a separate Windows user, and code signing remain unverified; NSH produced an `.iss` description, not a signed installer. An independent gstack/design-builder review is also unverified, so this evidence does not claim that review.

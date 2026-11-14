@@ -418,8 +418,8 @@ private struct ContextObservation {
 private extension IOSInputEvent {
     var nowMs: UInt64 {
         switch self {
-        case let .char(_, nowMs), let .backspace(nowMs), let .space(nowMs), let .enter(nowMs),
-             let .escape(nowMs), let .select(_, nowMs), let .moveSelection(_, nowMs),
+        case let .char(_, nowMs), let .digit(_, nowMs), let .backspace(nowMs), let .space(nowMs), let .enter(nowMs),
+             let .escape(nowMs), let .selectPinyin(_, _, _, nowMs), let .select(_, nowMs), let .moveSelection(_, nowMs),
              let .movePage(_, nowMs), let .reset(nowMs): nowMs
         }
     }

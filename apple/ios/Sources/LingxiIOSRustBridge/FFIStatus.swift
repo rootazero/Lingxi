@@ -30,8 +30,20 @@ enum EventEncoder {
             raw.kind = UInt32(LX_EV_CHAR)
             raw.arg0 = UInt64(byte)
             raw.now_ms = nowMs
-        case .digit, .selectPinyin:
-            throw .invalidFrame("nine-key events require the Wave 2 FFI ABI")
+        case let .digit(digit, nowMs):
+            guard digit == 1 || (2...9).contains(Int(digit)) else {
+                throw .ffi(IOSFrameError(
+                    stage: UInt32(LX_STAGE_EVENT), code: InvalidEvent.rawValue,
+                    recoverable: true, userVisible: false, detail: ""
+                ))
+            }
+            raw.kind = UInt32(LX_EV_DIGIT)
+            raw.arg0 = UInt64(digit)
+            raw.now_ms = nowMs
+        case let .selectPinyin(index, _, _, nowMs):
+            raw.kind = UInt32(LX_EV_SELECT_PINYIN)
+            raw.arg0 = UInt64(index)
+            raw.now_ms = nowMs
         case let .select(index, nowMs):
             raw.kind = UInt32(LX_EV_SELECT)
             raw.arg0 = UInt64(index)

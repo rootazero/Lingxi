@@ -120,11 +120,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         try protect {
             try refreshContext(id: id)
             switch event {
-            case .char:
+            case .char, .digit:
                 try send(kind: 1, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(1) + IOSAIKeyboardWire.u64(id.generation)))
             case .backspace:
                 try send(kind: 2, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(1)))
-            case .space, .enter, .escape, .select, .moveSelection, .movePage, .reset:
+            case .selectPinyin, .space, .enter, .escape, .select, .moveSelection, .movePage, .reset:
                 // No keyboard-extension exact-range receipt exists; invalidate, never claim an L3 commit proof.
                 try send(kind: 19, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3)))
             }

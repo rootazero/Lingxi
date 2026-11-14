@@ -60,6 +60,50 @@ test("preferences categories are navigable", async () => {
   expect(text).not.toContain("剪贴板");
 });
 
+test("chinese input exposes host-returned English and Emoji availability and source toggles", async () => {
+  const app = await openPreferences({
+    supplementalSources: {
+      english: { available: false, enabled: false, path: "", error: "English resource is missing" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    },
+  });
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("英文候选");
+  expect(app.texts()).toContain("英文候选：不可用 · 已停用");
+  expect(app.texts()).toContain("English resource is missing");
+  expect(app.texts()).toContain("Emoji 候选：可用 · 已启用");
+  await app.press("Emoji 候选");
+  const applied = calls(app, "applySettings");
+  expect(applied.length).toBe(1);
+  expect(applied[0].data).toMatchObject({ settings: { emojiCandidatesEnabled: false } });
+});
+test("supplemental pending status refreshes after an idle action without changing snapshot errors", async () => {
+  const app = await openPreferences({
+    supplementalSources: {
+      english: { available: false, enabled: false, path: "", error: "等待空闲加载" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: true,
+      pendingMessage: "输入完成后加载英文词库",
+    },
+    sourceAfterKey: {
+      english: { available: true, enabled: true, path: "english-words.tsv", error: "" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    },
+  });
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("输入完成后加载英文词库");
+  await app.press("返回工作台");
+  await app.press("下一页");
+  await app.press("设置");
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("英文候选：可用 · 已启用");
+  expect(app.texts()).not.toContain("输入完成后加载英文词库");
+  expect(app.texts()).not.toContain("fixture resources unavailable");
+});
 test("only the active category is mounted and navigation has no host side effects", async () => {
   const app = await openPreferences();
   expect(app.shows("每页候选 5 个")).toBe(true);
@@ -132,10 +176,24 @@ test("preferences use a measured sidebar at wide width and a top navigation at n
 test("long dictionary paths and multiline info errors remain readable at both layouts", async () => {
   const dictionaryPath = "C:/Users/lingxi/Application Data/dictionaries/production/zh-Hans/domain-super-long-name.lx";
   const infoError = "词库校验失败：签名不匹配\n请重新安装词库后重试";
+  const sourceReason = "英文词库加载失败：路径过长且资源校验信息需要完整显示\n请检查安装目录后重试";
   for (const width of [1000, 640]) {
     const pathApp = await openPreferences({ width, height: 800, dictionaryPath });
     await pathApp.press("设置分类：词库");
     expect(pathApp.texts()).toContain(`词库路径：${dictionaryPath}`);
+
+    const sourceApp = await openPreferences({
+      width,
+      height: 800,
+      supplementalSources: {
+        english: { available: false, enabled: false, path: "", error: sourceReason },
+        emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+        pending: false,
+        pendingMessage: "",
+      },
+    });
+    await sourceApp.press("设置分类：中文输入");
+    expect(sourceApp.texts()).toContain(sourceReason);
 
     const errorApp = await openPreferences({ width, height: 800, infoError });
     await errorApp.press("设置分类：词库");

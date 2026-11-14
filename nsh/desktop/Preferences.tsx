@@ -2,7 +2,7 @@ import { Scroll, signal, Text, View } from "nsh";
 import { Button, Slider, Switch } from "nsh/base";
 import { windowState } from "nsh/desktop";
 import { activeTheme } from "./theme";
-import type { DesktopInfo, DesktopSettings } from "./native";
+import type { DesktopInfo, DesktopSettings, SupplementalSources } from "./native";
 
 const schemes = [
   { code: "quanpin", label: "全拼" },
@@ -45,6 +45,7 @@ const categories: readonly { id: PreferenceCategory; label: string }[] = [
 export function Preferences(props: {
   settings: DesktopSettings;
   dictionary: DesktopInfo | null;
+  supplementalSources: SupplementalSources;
   onApply: (settings: DesktopSettings) => void;
   onReload: () => void;
   onClose: () => void;
@@ -191,6 +192,35 @@ export function Preferences(props: {
     );
   }
 
+  function supplementalSwitch(
+    label: string,
+    source: SupplementalSources["english"] | SupplementalSources["emoji"],
+    onChange: (checked: boolean) => void,
+  ) {
+    return (
+      <View style={{ flexDirection: "column", gap: 4 }}>
+        <Switch
+          checked={source.enabled}
+          accessibilityLabel={label}
+          onChange={(event) => onChange(event.checked)}
+          trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
+          checkedStyle={{ backgroundColor: theme.selectionBackground }}
+          thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+        >
+          <Text style={textStyle}>{label}</Text>
+        </Switch>
+        <Text style={secondaryStyle}>
+          {label}：{source.available ? "可用" : "不可用"} · {source.enabled ? "已启用" : "已停用"}
+        </Text>
+        <If when={source.error.length > 0}>
+          <Text style={secondaryStyle}>{source.error}</Text>
+        </If>
+        <If when={props.supplementalSources.pending && props.supplementalSources.pendingMessage.length > 0}>
+          <Text style={secondaryStyle}>{props.supplementalSources.pendingMessage}</Text>
+        </If>
+      </View>
+    );
+  }
   function chineseInputPage() {
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
@@ -223,6 +253,16 @@ export function Preferences(props: {
           </Switch>
           <Text style={secondaryStyle}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
         </View>
+        {supplementalSwitch(
+          "英文候选",
+          props.supplementalSources.english,
+          (checked) => props.onApply({ ...props.settings, englishCandidatesEnabled: checked }),
+        )}
+        {supplementalSwitch(
+          "Emoji 候选",
+          props.supplementalSources.emoji,
+          (checked) => props.onApply({ ...props.settings, emojiCandidatesEnabled: checked }),
+        )}
       </View>
     );
   }

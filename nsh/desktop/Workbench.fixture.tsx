@@ -2,7 +2,7 @@ import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot } from "./native";
+import type { DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
 
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
@@ -26,6 +26,16 @@ let frame: DesktopSnapshot = {
     ? "fixture resources unavailable"
     : host.params.configError === true ? "fixture config invalid" : "",
 };
+let sourceState: SupplementalSources = {
+  english: { available: true, enabled: true, path: "english-words.tsv", error: "" },
+  emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+  pending: false,
+  pendingMessage: "",
+};
+const sourceOverride = host.params.supplementalSources;
+if (typeof sourceOverride === "object" && sourceOverride !== null) sourceState = sourceOverride as SupplementalSources;
+
+
 let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
@@ -53,6 +63,9 @@ function commitFrame(text: string): DesktopSnapshot {
 const fakeHost: WorkbenchHost = {
   snapshot: () => ({ ...frame }),
   processKey: (key) => {
+    if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
+      sourceState = host.params.sourceAfterKey as SupplementalSources;
+    }
     if (host.params.observeKeys === true) processKeyCount.update((count) => count + 1);
     if (key.ctrl || key.alt) return { ...frame };
     if (key.key === "=" || key.key === "]" || key.key === "PageDown") {
@@ -96,6 +109,12 @@ const fakeHost: WorkbenchHost = {
     },
     error: typeof host.params.infoError === "string" ? host.params.infoError : "",
   }),
+  supplementalSources: () => ({
+    english: { ...sourceState.english },
+    emoji: { ...sourceState.emoji },
+    pending: sourceState.pending,
+    pendingMessage: sourceState.pendingMessage,
+  }),
   persist: () => {
     persistCount += 1;
     if (host.params.observePersistence === true) host.post("persist", { count: persistCount });
@@ -110,7 +129,16 @@ const fakeHost: WorkbenchHost = {
         persistenceError: "fixture resources unavailable",
       };
     }
-    actualSettings = { ...next, ...settingOverrides("returnedSettings") };
+    if (typeof host.params.sourceAfterApply === "object" && host.params.sourceAfterApply !== null) {
+      sourceState = host.params.sourceAfterApply as SupplementalSources;
+    }
+    const returnedSettings = { ...next, ...settingOverrides("returnedSettings") };
+    const effectiveSettings: DesktopSettings = {
+      ...returnedSettings,
+      englishCandidatesEnabled: sourceState.english.available && returnedSettings.englishCandidatesEnabled,
+      emojiCandidatesEnabled: sourceState.emoji.available && returnedSettings.emojiCandidatesEnabled,
+    };
+    actualSettings = effectiveSettings;
     frame = {
       ...frame,
       generation: frame.generation + 1,
@@ -151,6 +179,8 @@ let actualSettings: DesktopSettings = {
   pageSize: 8,
   selectionThreshold: 1,
   learningPaused: true,
+  englishCandidatesEnabled: sourceState.english.enabled,
+  emojiCandidatesEnabled: sourceState.emoji.enabled,
   candidateOrientation: host.params.vertical === true ? "vertical" : "horizontal",
   candidateHorizontalWidth: typeof host.params.width === "number" ? host.params.width : 398,
   showPinyinInCandidates: true,

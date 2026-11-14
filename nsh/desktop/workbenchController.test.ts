@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopKey, DesktopSettings, DesktopSnapshot } from "./native";
+import type { DesktopKey, DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -36,6 +36,8 @@ class FakeHost implements WorkbenchHost {
     pageSize: 8,
     selectionThreshold: 1,
     learningPaused: true,
+    englishCandidatesEnabled: true,
+    emojiCandidatesEnabled: true,
     candidateOrientation: "horizontal",
     candidateHorizontalWidth: 398,
     showPinyinInCandidates: true,
@@ -56,6 +58,14 @@ class FakeHost implements WorkbenchHost {
     };
   }
   persist(): string { this.persists += 1; return this.persistResult; }
+  supplementalSources(): SupplementalSources {
+    return {
+      english: { available: true, enabled: this.settings.englishCandidatesEnabled, path: "english.tsv", error: "" },
+      emoji: { available: true, enabled: this.settings.emojiCandidatesEnabled, path: "emoji.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    };
+  }
   select(index: number): DesktopSnapshot {
     if (!this.repeatedGeneration) this.frame.generation += 1;
     this.frame.commit = this.frame.candidates[index - this.frame.windowStart]?.text ?? "";

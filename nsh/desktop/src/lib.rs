@@ -9,6 +9,7 @@ use platform::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, NativeHost,
     SettingsResult,
 };
+use lingxi_windows::types::{SupplementalSourceStatus, SupplementalSources};
 use std::path::Path;
 
 thread_local! {
@@ -22,7 +23,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "2".to_owned()
+        "3".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.
@@ -77,6 +78,8 @@ pub struct DesktopConfigObject {
     pub page_size: u32,
     pub selection_threshold: u32,
     pub learning_paused: bool,
+    pub english_candidates_enabled: bool,
+    pub emoji_candidates_enabled: bool,
     pub candidate_orientation: String,
     pub candidate_horizontal_width: u32,
     pub show_pinyin_in_candidates: bool,
@@ -134,6 +137,22 @@ pub struct SettingsResultObject {
     pub settings: DesktopConfigObject,
     pub snapshot: DesktopSnapshotObject,
     pub persistence_error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct SupplementalSourceStatusObject {
+    pub available: bool,
+    pub enabled: bool,
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct SupplementalSourcesObject {
+    pub english: SupplementalSourceStatusObject,
+    pub emoji: SupplementalSourceStatusObject,
+    pub pending: bool,
+    pub pending_message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -216,6 +235,11 @@ impl DesktopHost {
         self.host.reload_config().into()
     }
 
+    /// Returns the current supplemental source availability and replacement state.
+    pub fn supplemental_sources(&mut self) -> SupplementalSourcesObject {
+        self.host.supplemental_sources().into()
+    }
+
     /// Returns real dictionary and input-scheme information without throwing.
     pub fn info(&mut self) -> InfoResultObject {
         match self.host.info() {
@@ -254,6 +278,8 @@ impl From<DesktopConfigObject> for DesktopConfig {
             page_size: u8::try_from(config.page_size).unwrap_or(u8::MAX),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
+            english_candidates_enabled: config.english_candidates_enabled,
+            emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,
             candidate_horizontal_width: config.candidate_horizontal_width,
             show_pinyin_in_candidates: config.show_pinyin_in_candidates,
@@ -271,6 +297,8 @@ impl From<DesktopConfig> for DesktopConfigObject {
             page_size: u32::from(config.page_size),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
+            english_candidates_enabled: config.english_candidates_enabled,
+            emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,
             candidate_horizontal_width: config.candidate_horizontal_width,
             show_pinyin_in_candidates: config.show_pinyin_in_candidates,
@@ -370,6 +398,28 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
             has_more: snapshot.has_more,
             commit: snapshot.commit,
             error: snapshot.error,
+        }
+    }
+}
+
+impl From<SupplementalSourceStatus> for SupplementalSourceStatusObject {
+    fn from(status: SupplementalSourceStatus) -> Self {
+        Self {
+            available: status.available,
+            enabled: status.enabled,
+            path: status.path,
+            error: status.error,
+        }
+    }
+}
+
+impl From<SupplementalSources> for SupplementalSourcesObject {
+    fn from(sources: SupplementalSources) -> Self {
+        Self {
+            english: sources.english.into(),
+            emoji: sources.emoji.into(),
+            pending: sources.pending,
+            pending_message: sources.pending_message,
         }
     }
 }

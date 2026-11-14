@@ -46,6 +46,8 @@ export type DesktopSettings = {
   pageSize: number;
   selectionThreshold: number;
   learningPaused: boolean;
+  englishCandidatesEnabled: boolean;
+  emojiCandidatesEnabled: boolean;
   candidateOrientation: string;
   candidateHorizontalWidth: number;
   showPinyinInCandidates: boolean;
@@ -54,6 +56,18 @@ export type SettingsResult = {
   settings: DesktopSettings;
   snapshot: DesktopSnapshot;
   persistenceError: string;
+};
+export type SupplementalSourceStatus = {
+  available: boolean;
+  enabled: boolean;
+  path: string;
+  error: string;
+};
+export type SupplementalSources = {
+  english: SupplementalSourceStatus;
+  emoji: SupplementalSourceStatus;
+  pending: boolean;
+  pendingMessage: string;
 };
 export type DesktopInfo = {
   dictionaryPath: string;

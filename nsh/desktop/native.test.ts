@@ -12,6 +12,8 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
     // Native headless tests have no native fs/promises. Paused learning keeps
     // this integration test read-only; real persistence is covered in Rust.
     learningPaused: true,
+    englishCandidatesEnabled: true,
+    emojiCandidatesEnabled: true,
     candidateOrientation: "horizontal",
     candidateHorizontalWidth: 398,
     showPinyinInCandidates: false,
@@ -125,6 +127,8 @@ function contractHost(settings: Partial<DesktopSettings> = {}, configName = "nat
       pageSize: 3,
       selectionThreshold: 1,
       learningPaused: true,
+      englishCandidatesEnabled: true,
+      emojiCandidatesEnabled: true,
       candidateOrientation: "horizontal",
       candidateHorizontalWidth: 398,
       showPinyinInCandidates: false,
@@ -147,8 +151,8 @@ function contractType(host: DesktopHost, text: string) {
   return result;
 }
 
-test("native contract exposes version 2 and round-trips every selection threshold", () => {
-  expect(contractVersion()).toBe("2");
+test("native contract exposes version 3 and round-trips every selection threshold", () => {
+  expect(contractVersion()).toBe("3");
   for (const threshold of [1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
     const next: DesktopSettings = {
@@ -157,6 +161,8 @@ test("native contract exposes version 2 and round-trips every selection threshol
       fuzzyMask: 0,
       pageSize: 8,
       learningPaused: true,
+      englishCandidatesEnabled: true,
+      emojiCandidatesEnabled: true,
       candidateOrientation: "horizontal",
       candidateHorizontalWidth: 398,
       showPinyinInCandidates: false,
@@ -222,6 +228,46 @@ test("DesktopHost retains the previous valid snapshot on engine error and recove
   host.dispose();
 });
 
+test("DesktopHost exposes unavailable supplemental source reasons and effective flags", () => {
+  const host = contractHost({ englishCandidatesEnabled: true, emojiCandidatesEnabled: true });
+  const sources = host.supplementalSources();
+  expect(sources.pending).toBe(false);
+  expect(sources.english.available).toBe(false);
+  expect(sources.english.enabled).toBe(false);
+  expect(sources.english.error).toContain("not provided by explicit host constructor");
+  expect(sources.emoji.available).toBe(false);
+  expect(sources.emoji.enabled).toBe(false);
+  expect(sources.emoji.error).toContain("not provided by explicit host constructor");
+  expect(host.settings().settings.englishCandidatesEnabled).toBe(false);
+  expect(host.settings().settings.emojiCandidatesEnabled).toBe(false);
+  host.dispose();
+});
+test("DesktopHost reports deferred source replacement and drains it after composition becomes idle", () => {
+  const host = contractHost({ englishCandidatesEnabled: false, emojiCandidatesEnabled: false }, "native-supplemental-pending.json");
+  contractType(host, "nihao");
+  const baseline = host.settings().settings;
+  const applied = host.applySettings({
+    ...baseline,
+    selectionThreshold: 4,
+    englishCandidatesEnabled: true,
+    emojiCandidatesEnabled: true,
+  });
+  expect(applied.settings.selectionThreshold).toBe(4);
+  expect(applied.settings.englishCandidatesEnabled).toBe(false);
+  expect(applied.settings.emojiCandidatesEnabled).toBe(false);
+  expect(applied.persistenceError).toBe("");
+  expect(host.supplementalSources().pending).toBe(true);
+  expect(host.supplementalSources().pendingMessage).toContain("当前组合结束");
+  expect(host.snapshot().error).toBe("");
+
+  const idle = host.processKey(contractKey("Escape"));
+  expect(idle.rawInput).toBe("");
+  expect(host.supplementalSources().pending).toBe(false);
+  expect(host.settings().settings.selectionThreshold).toBe(4);
+  expect(host.settings().settings.englishCandidatesEnabled).toBe(false);
+  expect(host.settings().settings.emojiCandidatesEnabled).toBe(false);
+  host.dispose();
+});
 test("DesktopHost round-trips every public settings field through apply, settings and reload", () => {
   const host = contractHost();
   const next: DesktopSettings = {
@@ -230,6 +276,8 @@ test("DesktopHost round-trips every public settings field through apply, setting
     fuzzyMask: 0x7ff,
     pageSize: 5,
     learningPaused: true,
+    englishCandidatesEnabled: false,
+    emojiCandidatesEnabled: false,
     candidateOrientation: "vertical",
     candidateHorizontalWidth: 800,
     showPinyinInCandidates: true,

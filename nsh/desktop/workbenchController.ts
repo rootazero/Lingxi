@@ -5,6 +5,7 @@ import type {
   DesktopSnapshot,
   InfoResult,
   SettingsResult,
+  SupplementalSources,
 } from "./native";
 
 export type WorkbenchHost = {
@@ -15,6 +16,7 @@ export type WorkbenchHost = {
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
+  supplementalSources(): SupplementalSources;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
@@ -26,6 +28,7 @@ export class WorkbenchController {
     dictionary: DesktopInfo | null;
     startupError: string;
     persistenceError: string;
+    supplementalSources: SupplementalSources;
   };
   private committedGeneration = -1;
   private cancelPersist: (() => void) | null = null;
@@ -45,6 +48,7 @@ export class WorkbenchController {
       dictionary: info.error ? null : info.info,
       startupError: info.error,
       persistenceError: "",
+      supplementalSources: host.supplementalSources(),
     };
   }
 
@@ -96,6 +100,7 @@ export class WorkbenchController {
 
   private apply(snapshot: DesktopSnapshot): void {
     this.state.snapshot = snapshot;
+    this.state.supplementalSources = this.host.supplementalSources();
     if (
       snapshot.commit &&
       snapshot.generation !== this.committedGeneration

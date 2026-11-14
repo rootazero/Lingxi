@@ -7,7 +7,7 @@ import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot } from "./native";
+import type { DesktopSettings, DesktopSnapshot, SupplementalSources } from "./native";
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -43,6 +43,7 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
+  const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   const windowRef = currentWindow();
   let focusInput: (() => void) | null = null;
 
@@ -50,6 +51,7 @@ export function Workbench(props: {
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
+    supplementalSources.set(controller.state.supplementalSources);
   }
 
   function applySettings(next: DesktopSettings) {
@@ -117,6 +119,7 @@ export function Workbench(props: {
         <Preferences
           settings={settings()}
           dictionary={dictionaryInfo()}
+          supplementalSources={supplementalSources()}
           onApply={applySettings}
           onReload={reloadConfig}
           onClose={() => preferencesOpen.set(false)}

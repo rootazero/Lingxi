@@ -93,7 +93,7 @@ final class SettingsModel {
                 settings.wordRule = item.manifest.wordRule
                 return current.withAuxiliaryCode(settings)
             }
-            if !saved, let previous = before.activeTableID { try? library.select(previous) }
+            if !saved, let previous = before.activeTableID { _ = try? library.select(previous) }
             return saved
         } catch {
             advancedDiagnostic = "辅助词库切换失败：\(error.localizedDescription)"
@@ -119,7 +119,7 @@ final class SettingsModel {
                 settings.wordRule = .none
                 return current.withAuxiliaryCode(settings)
             }
-            if !saved, let previous = snapshot.activeTableID { try? library.select(previous) }
+            if !saved, let previous = snapshot.activeTableID { _ = try? library.select(previous) }
             return saved
         } catch {
             advancedDiagnostic = "辅助词库移除失败：\(error.localizedDescription)"

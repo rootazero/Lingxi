@@ -271,7 +271,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         default: detail = descriptor.disposition.explanation
         }
         let button = actionButton("打开主 App 语音控制", id: "voice.open.\(descriptor.id)", action: #selector(openVoice))
-        button.isEnabled = onVoiceEntry != nil || voiceCoordinator != nil
+        button.isEnabled = true
         return row(title: descriptor.title, detail: detail, control: button)
     }
 

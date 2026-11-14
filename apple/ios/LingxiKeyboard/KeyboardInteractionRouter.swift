@@ -184,7 +184,7 @@ final class KeyboardInteractionRouter {
         case .page(let delta):
             try session.handle(.movePage(delta: delta, nowMs: time))
             candidateScrollOffset = 0; revealHighlight = true
-        case .candidateSlot, .pinyinChoice: throw .candidateTokenRequired
+        case .candidateSlot: throw .candidateTokenRequired
         default: break
         }
     }

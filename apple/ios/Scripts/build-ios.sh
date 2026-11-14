@@ -63,12 +63,21 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$LANE" ]] || { usage >&2; exit 2; }
-if [[ "$LANE" == archive || -n "$DICTIONARY_CHANNEL" ]]; then
+if [[ "$LANE" == archive ]]; then
     python3 - "$DICTIONARY_CHANNEL" <<'PYCHANNEL' || fail "set a valid HTTPS LINGXI_DICTIONARY_CHANNEL_URL before packaging"
 import sys
 from urllib.parse import urlsplit
 u = urlsplit(sys.argv[1])
 assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
+PYCHANNEL
+elif [[ -n "$DICTIONARY_CHANNEL" ]]; then
+    python3 - "$DICTIONARY_CHANNEL" <<'PYCHANNEL' || fail "LINGXI_DICTIONARY_CHANNEL_URL must be a valid URL"
+import sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+assert u.scheme in ("https", "http") and u.hostname and not u.username and not u.password and not u.fragment
+if u.scheme == "http" and u.hostname not in ("127.0.0.1", "localhost", "::1"):
+    raise ValueError("HTTP channel URLs are only allowed for localhost development")
 PYCHANNEL
 fi
 if [[ "$LANE" == archive && ( -z "$SIGNING_IDENTITY" || -z "$TEAM_ID" ) ]]; then

@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Serve a development-only dictionary channel from core/data/out.
+
+This deliberately creates a temporary local release for simulator testing. It is
+not a publication tool and must not be used as the production dictionary channel.
+"""
+import argparse
+import hashlib
+import http.server
+import json
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+FILES = (
+    ("official-base", "base", "base.lx", ("dev-notice", "official-english", "official-emoji")),
+    ("official-domain", "extension", "domain.lx", ("dev-notice",)),
+    ("official-english", "english", "english-words.tsv", ("dev-notice",)),
+    ("official-emoji", "emoji", "emoji-annotations.tsv", ("dev-notice",)),
+    ("dev-notice", "license", "NOTICE-dev.txt", ()),
+)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def repository_revision(repo: Path) -> str:
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+
+def make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict:
+    source = repo / "core" / "data" / "out"
+    release = root / "releases" / release_id
+    release.mkdir(parents=True)
+    notice = release / "NOTICE-dev.txt"
+    notice.write_text(
+        "Development-only local simulator distribution.\n"
+        "Source files are copied from core/data/out and must not be published.\n",
+        encoding="utf-8",
+    )
+    copied = {}
+    for resource_id, kind, filename, dependencies in FILES:
+        destination = release / filename
+        if filename != "NOTICE-dev.txt":
+            source_file = source / filename
+            if not source_file.is_file():
+                raise FileNotFoundError(source_file)
+            shutil.copyfile(source_file, destination)
+        copied[resource_id] = (kind, filename, dependencies, destination)
+
+    revision = repository_revision(repo)
+    resources = []
+    for resource_id, (kind, filename, dependencies, path) in copied.items():
+        resources.append({
+            "id": resource_id,
+            "kind": kind,
+            "version": release_id,
+            "format_version": 1,
+            "dependencies": list(dependencies),
+            "license": "Development-only repository release; see NOTICE-dev.txt.",
+            "filename": filename,
+            "byte_length": path.stat().st_size,
+            "sha256": sha256(path),
+            "url": f"{base_url}/releases/{release_id}/{filename}",
+        })
+    manifest = {
+        "schema_version": 1,
+        "release_id": release_id,
+        "tool_revision": revision,
+        "source_revision": revision,
+        "capabilities": {"lx": 1, "english": 1, "emoji": 1},
+        "default_resource_ids": ["official-base", "official-domain", "official-english", "official-emoji"],
+        "resources": resources,
+    }
+    write_json(release / "manifest.json", manifest)
+    return manifest
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args()
+
+    root = args.root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    server = http.server.ThreadingHTTPServer((args.bind, args.port), http.server.SimpleHTTPRequestHandler)
+    server.RequestHandlerClass.directory = str(root)
+    # SimpleHTTPRequestHandler reads the class directory only when constructed;
+    # bind the directory through a small handler subclass for Python 3.11+.
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, request, client_address, server_instance):
+            super().__init__(request, client_address, server_instance, directory=str(root))
+
+    server.RequestHandlerClass = Handler
+    release_id = datetime.now(timezone.utc).strftime("%Y.%m.%d.1")
+    base_url = f"http://{args.bind}:{server.server_port}"
+    manifest = make_release(args.repo.resolve(), root, release_id, base_url)
+    release_path = root / "releases" / release_id / "manifest.json"
+    write_json(root / "channel.json", {
+        "schema_version": 1,
+        "releases": [{
+            "series": "dev-lx1",
+            "release_id": release_id,
+            "manifest_url": f"{base_url}/releases/{release_id}/manifest.json",
+            "manifest_sha256": sha256(release_path),
+            "capabilities": manifest["capabilities"],
+        }],
+        "withdrawn_release_ids": [],
+    })
+    print(f"LINGXI_LOCAL_CHANNEL_URL={base_url}/channel.json", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

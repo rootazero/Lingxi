@@ -115,10 +115,10 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     override func setNeedsDisplay() { super.setNeedsDisplay(); surface.setNeedsDisplay() }
 
     private func updateMaterial() {
-        material.isHidden = UIAccessibility.isReduceTransparencyEnabled
-        // Let the host's keyboard material show through. Reduce Transparency needs an opaque,
-        // system-provided fallback because the blur layer is intentionally hidden in that mode.
-        backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .systemBackground : .secondarySystemBackground
+        // Keep keyboard fully transparent; system backdrop shows through.
+        material.isHidden = true
+        backgroundColor = .clear
+        surface.backgroundColor = .clear
         setNeedsDisplay()
     }
 
@@ -144,6 +144,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func drawCanvas() {
         guard let layout = keyboardLayout else { return }
+        // Draw keys and candidates directly without filling background.
+        // System backdrop is visible through transparent keyboard.
         for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
             KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
@@ -153,6 +155,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             panelEchoText: panelEchoText)
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
             let message = visibleStatusText ?? ""
+            let keyAreaHeight = bounds.height - safeAreaInsets.bottom
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
         }

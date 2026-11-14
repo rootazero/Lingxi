@@ -79,20 +79,26 @@ test("chinese input exposes host-returned English and Emoji availability and sou
   expect(applied.length).toBe(1);
   expect(applied[0].data).toMatchObject({ settings: { emojiCandidatesEnabled: false } });
 });
-test("Chinese input exposes mode and punctuation controls", async () => {
-  const app = await openPreferences();
+test("Chinese input exposes all mode switch choices and returned settings", async () => {
+  const app = await openPreferences({
+    returnedSettings: { inputModeSwitchKey: "capsLock" },
+    reloadError: "配置暂不可用",
+    saveError: "磁盘只读",
+  });
   await app.press("设置分类：中文输入");
-  expect(app.texts()).toContain("模式与标点");
-  expect(app.texts()).toContain("Shift");
-  expect(app.texts()).toContain("Control");
-  expect(app.texts()).toContain("全角");
-  expect(app.texts()).toContain("半角");
-  expect(app.texts()).toContain("智能标点");
-  expect(app.texts().join("\n")).toContain("Caps Lock 大小写由 Windows 保持");
-  await app.press("中英文切换键 Control");
-  const applied = calls(app, "applySettings");
-  expect(applied.at(-1)?.data).toMatchObject({ settings: { inputModeSwitchKey: "control" } });
+  for (const label of ["Shift", "Control", "Caps Lock", "已禁用"]) expect(app.texts()).toContain(label);
+  expect(app.texts().join("\n")).toContain("Caps Lock 选择会同时切换中英文模式");
+  for (const [label, value] of [["Shift", "shift"], ["Control", "control"], ["Caps Lock", "capsLock"], ["已禁用", "disabled"]] as const) {
+    await app.press(`中英文切换键 ${label}`);
+    expect(calls(app, "applySettings").at(-1)?.data).toMatchObject({ settings: { inputModeSwitchKey: value } });
+    expect(app.texts()).toContain("中英文切换键：Caps Lock");
+    expect(app.texts().join("\n")).toContain("已生效但未保存：磁盘只读");
+  }
+  await app.press("重新读取配置");
+  expect(app.texts().join("\n")).toContain("配置加载失败：配置暂不可用");
+  expect(app.texts()).toContain("中英文切换键：Caps Lock");
 });
+
 test("supplemental pending status refreshes after an idle action without changing snapshot errors", async () => {
   const app = await openPreferences({
     supplementalSources: {

@@ -318,9 +318,23 @@ fn decoded_text_dash_pages_without_committing_the_active_candidate() {
     for character in "nihao".chars() {
         host.process_input(text(&character.to_string(), &character.to_string()));
     }
-    let paged = host.process_input(text("-", "-"));
+    let first_page = host.process_input(text("-", "-"));
+    assert_eq!(first_page.window_start, 0);
+    assert!(first_page.commit.is_empty());
+    assert!(host.consume_commit().is_empty());
+
+    let paged = host.process_input(input(InputPhase::KeyDown, "PageDown", ""));
     assert!(paged.window_start > 0);
-    assert!(paged.commit.is_empty());
+    let returned = host.process_input(text("-", "-"));
+    assert_eq!(returned.window_start, 0);
+    assert!(returned.commit.is_empty());
+    assert!(host.consume_commit().is_empty());
+
+    let later_page = host.process_input(text("]", "]"));
+    assert!(later_page.window_start > 0);
+    let back_again = host.process_input(text("-", "-"));
+    assert_eq!(back_again.window_start, 0);
+    assert!(back_again.commit.is_empty());
     assert!(host.consume_commit().is_empty());
 }
 

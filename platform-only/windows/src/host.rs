@@ -194,7 +194,7 @@ impl WindowsHost {
                             })
                         }
                         "-" => {
-                            let delta = if self.frame.window_start == 0 { 1 } else { -1 };
+                            let delta = -1;
                             self.process_event(HostEvent::MovePage(delta))
                         }
                         "[" => self.process_event(HostEvent::MovePage(-1)),

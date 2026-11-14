@@ -93,6 +93,7 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { observeKeys: true } },
   });
+  expect(app.texts()).toContain("原生输入捕获不可用：owned_window_candidate_count_0；已回退到基础 L1 输入");
   await app.press("设置");
   await app.keyboard.press("a");
   expect(app.texts()).toContain("processKey calls: 0");
@@ -103,6 +104,14 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 2");
   expect(app.texts()).toContain("编码：nihaoab");
+
+  await app.press("设置");
+  await app.keyboard.press("c");
+  expect(app.texts()).toContain("processKey calls: 2");
+  await app.press("返回工作台");
+  await app.press("点击此处输入");
+  await app.keyboard.press("d");
+  expect(app.texts()).toContain("processKey calls: 3");
 });
 
 test("resource errors lock real keyboard and candidate selection", async () => {

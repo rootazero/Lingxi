@@ -254,20 +254,19 @@ export function Preferences(props: {
           <Text style={secondaryStyle}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
         </View>
         <Text style={{ fontSize: 18, color: theme.candidateText }}>模式与标点</Text>
-        <Text style={secondaryStyle}>中英文切换键：{props.settings.inputModeSwitchKey === "shift" ? "Shift" : props.settings.inputModeSwitchKey === "control" ? "Control" : props.settings.inputModeSwitchKey}</Text>
+        <Text style={secondaryStyle}>中英文切换键：{props.settings.inputModeSwitchKey === "shift" ? "Shift" : props.settings.inputModeSwitchKey === "control" ? "Control" : props.settings.inputModeSwitchKey === "capsLock" ? "Caps Lock" : "已禁用"}</Text>
+        <Text style={secondaryStyle}>Caps Lock 选择会同时切换中英文模式；Windows 仍负责 Caps Lock 的字母大小写。禁用后不响应修饰键切换。</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Button
-            accessibilityLabel="中英文切换键 Shift"
-            selected={props.settings.inputModeSwitchKey === "shift"}
-            selectedStyle={{ backgroundColor: theme.selectionBackground }}
-            onPress={() => props.onApply({ ...props.settings, inputModeSwitchKey: "shift" })}
-          ><Text style={textStyle}>Shift</Text></Button>
-          <Button
-            accessibilityLabel="中英文切换键 Control"
-            selected={props.settings.inputModeSwitchKey === "control"}
-            selectedStyle={{ backgroundColor: theme.selectionBackground }}
-            onPress={() => props.onApply({ ...props.settings, inputModeSwitchKey: "control" })}
-          ><Text style={textStyle}>Control</Text></Button>
+          {([
+            ["shift", "Shift"], ["control", "Control"], ["capsLock", "Caps Lock"], ["disabled", "已禁用"],
+          ] as const).map(([value, label]) => (
+            <Button
+              accessibilityLabel={`中英文切换键 ${label}`}
+              selected={props.settings.inputModeSwitchKey === value}
+              selectedStyle={{ backgroundColor: theme.selectionBackground }}
+              onPress={() => props.onApply({ ...props.settings, inputModeSwitchKey: value })}
+            ><Text style={textStyle}>{label}</Text></Button>
+          ))}
         </View>
         <Text style={secondaryStyle}>中文标点：{props.settings.chinesePunctuationMode}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>

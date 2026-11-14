@@ -159,6 +159,48 @@ function contractType(host: DesktopHost, text: string) {
   return result;
 }
 
+function contractInput(phase: string, logicalKey = "", decodedText = "") {
+  return {
+    phase, logicalKey, decodedText, shift: false, ctrl: false, alt: false,
+    meta: false, capsLock: false, altGr: false, repeat: false,
+  };
+}
+
+test("DesktopHost native input bridge preserves text commands, mode state and commit-once", () => {
+  const host = contractHost({ pageSize: 3 }, "native-input-stream.json");
+  let typed = host.snapshot();
+  for (const character of "nihao") typed = host.processInput(contractInput("text", character, character));
+  expect(typed.rawInput).toBe("nihao");
+  expect(host.inputState().mode).toBe("chinese");
+
+  const selected = host.processInput(contractInput("text", "1", "1"));
+  expect(selected.commit).toBeTruthy();
+  expect(host.consumeCommit()).toBe(selected.commit);
+  expect(host.consumeCommit()).toBe("");
+
+  host.setInputMode("english");
+  expect(host.inputState().mode).toBe("english");
+  const direct = host.processInput(contractInput("text", "-", "-"));
+  expect(direct.commit).toBe("-");
+  expect(host.consumeCommit()).toBe("-");
+  expect(host.consumeCommit()).toBe("");
+
+  host.setInputMode("chinese");
+  for (const character of "ni") host.processInput(contractInput("text", character, character));
+  const entered = host.processInput(contractInput("key_down", "Enter"));
+  expect(entered.commit).toBeTruthy();
+  expect(host.consumeCommit()).toBe(entered.commit);
+  expect(host.consumeCommit()).toBe("");
+
+  const beforeInvalid = host.snapshot();
+  const invalid = host.processInput(contractInput("invalid"));
+  expect(invalid.generation).toBe(beforeInvalid.generation);
+  expect(host.inputState().punctuationMode).toBe("fullwidth");
+  const applied = host.applySettings({ ...host.settings().settings, inputModeSwitchKey: "disabled", chinesePunctuationMode: "halfwidth" });
+  expect(applied.settings.inputModeSwitchKey).toBe("disabled");
+  expect(applied.settings.chinesePunctuationMode).toBe("halfwidth");
+  host.dispose();
+});
 test("native contract exposes version 4 and round-trips every selection threshold", () => {
   expect(contractVersion()).toBe("4");
   for (const threshold of [1, 2, 3, 4]) {

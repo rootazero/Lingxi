@@ -68,11 +68,28 @@ public struct IOSCandidate: Equatable, Sendable {
     }
 }
 
+public struct IOSPinyinChoice: Equatable, Sendable {
+    public let text: String
+    public let keySpan: UInt32
+    public let generation: UInt64
+    public let sessionID: UInt64
+    public let stableID: UInt64
+
+    public init(text: String, keySpan: UInt32, generation: UInt64, sessionID: UInt64, stableID: UInt64) {
+        self.text = text
+        self.keySpan = keySpan
+        self.generation = generation
+        self.sessionID = sessionID
+        self.stableID = stableID
+    }
+}
+
 public struct IOSFrame: Equatable, Sendable {
     public let generation: UInt64
     public let sessionID: UInt64
     public let preedit: [IOSPreeditSegment]
     public let candidates: [IOSCandidate]
+    public let pinyinChoices: [IOSPinyinChoice]
     public let windowStart: UInt32
     public let highlight: UInt32
     public let displayPinyin: String?
@@ -104,6 +121,7 @@ public struct IOSFrame: Equatable, Sendable {
     public init(
         generation: UInt64, sessionID: UInt64,
         preedit: [IOSPreeditSegment], candidates: [IOSCandidate],
+        pinyinChoices: [IOSPinyinChoice] = [],
         windowStart: UInt32 = 0, highlight: UInt32 = 0, displayPinyin: String? = nil,
         commit: String?, hasMore: Bool, truncated: Bool, persistHint: UInt32,
         error: IOSFrameError?, auxiliary: IOSAuxiliaryState = IOSAuxiliaryState()
@@ -112,6 +130,7 @@ public struct IOSFrame: Equatable, Sendable {
         self.sessionID = sessionID
         self.preedit = preedit
         self.candidates = candidates
+        self.pinyinChoices = pinyinChoices
         self.windowStart = windowStart
         self.highlight = highlight
         self.displayPinyin = displayPinyin
@@ -127,6 +146,7 @@ public struct IOSFrame: Equatable, Sendable {
     public func withDisplayPinyin(_ value: String) -> IOSFrame {
         IOSFrame(
             generation: generation, sessionID: sessionID, preedit: preedit, candidates: candidates,
+            pinyinChoices: pinyinChoices,
             windowStart: windowStart, highlight: highlight, displayPinyin: value,
             commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
             auxiliary: auxiliary
@@ -141,6 +161,7 @@ public struct IOSFrame: Equatable, Sendable {
                     source: candidate.source, flags: candidate.flags, identity: candidate.identity,
                     auxiliaryCode: code.isEmpty ? nil : code)
             },
+            pinyinChoices: pinyinChoices,
             windowStart: windowStart, highlight: highlight, displayPinyin: displayPinyin,
             commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
             auxiliary: state

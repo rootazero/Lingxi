@@ -11,8 +11,12 @@ New-Item -ItemType Directory -Path $dictionaryRoot -Force | Out-Null
 
 $token = [Guid]::NewGuid().ToString('N')
 $items = @(
-    [ordered]@{ Name = 'base.lx'; Source = Join-Path $sourceRoot 'base.lx' },
-    [ordered]@{ Name = 'domain.lx'; Source = Join-Path $sourceRoot 'domain.lx' }
+    [ordered]@{ Name = 'base.lx'; Source = Join-Path $sourceRoot 'base.lx'; DestinationRoot = $dictionaryRoot; Manifest = $true },
+    [ordered]@{ Name = 'domain.lx'; Source = Join-Path $sourceRoot 'domain.lx'; DestinationRoot = $dictionaryRoot; Manifest = $true },
+    [ordered]@{ Name = 'english-words.tsv'; Source = Join-Path $sourceRoot 'english-words.tsv'; DestinationRoot = $dictionaryRoot; Manifest = $true },
+    [ordered]@{ Name = 'emoji-annotations.tsv'; Source = Join-Path $sourceRoot 'emoji-annotations.tsv'; DestinationRoot = $dictionaryRoot; Manifest = $true },
+    [ordered]@{ Name = 'NOTICE-english.txt'; Source = Join-Path $sourceRoot 'NOTICE-english.txt'; DestinationRoot = $resourceRoot; Manifest = $false },
+    [ordered]@{ Name = 'NOTICE-emoji.txt'; Source = Join-Path $sourceRoot 'NOTICE-emoji.txt'; DestinationRoot = $resourceRoot; Manifest = $false }
 )
 $tempPaths = @()
 
@@ -37,7 +41,7 @@ try {
             throw "Official dictionary is empty: $source"
         }
 
-        $tempPath = Join-Path $dictionaryRoot ('.' + $item.Name + '.' + $token + '.tmp')
+        $tempPath = Join-Path $item.DestinationRoot ('.' + $item.Name + '.' + $token + '.tmp')
         $tempPaths += $tempPath
         Copy-Item -LiteralPath $source -Destination $tempPath
         $copiedLength = (Get-Item -LiteralPath $tempPath).Length
@@ -54,16 +58,20 @@ try {
             $hasher.Dispose()
         }
         $sha256 = [System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant()
-        $manifestFiles += [ordered]@{
-            name = $item.Name
-            byteLength = $copiedLength
-            sha256 = $sha256
+        if ($item.Manifest) {
+            $manifestFiles += [ordered]@{
+                name = $item.Name
+                byteLength = $copiedLength
+                sha256 = $sha256
+            }
         }
     }
 
     $manifest = [ordered]@{
         base = $manifestFiles[0]
         domain = $manifestFiles[1]
+        english = $manifestFiles[2]
+        emoji = $manifestFiles[3]
     }
     $manifestTemp = Join-Path $resourceRoot ('.manifest.json.' + $token + '.tmp')
     $tempPaths += $manifestTemp
@@ -72,8 +80,8 @@ try {
     [System.IO.File]::WriteAllText($manifestTemp, $json + [Environment]::NewLine, $utf8NoBom)
 
     foreach ($item in $items) {
-        $tempPath = Join-Path $dictionaryRoot ('.' + $item.Name + '.' + $token + '.tmp')
-        Move-TempToDestination -TempPath $tempPath -Destination (Join-Path $dictionaryRoot $item.Name)
+        $tempPath = Join-Path $item.DestinationRoot ('.' + $item.Name + '.' + $token + '.tmp')
+        Move-TempToDestination -TempPath $tempPath -Destination (Join-Path $item.DestinationRoot $item.Name)
     }
     Move-TempToDestination -TempPath $manifestTemp -Destination $manifestPath
 

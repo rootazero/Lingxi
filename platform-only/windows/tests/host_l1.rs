@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use lingxi_windows::{
-    ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths, ResourcePaths,
-    WindowsHost,
+    ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot, FuzzyConfig, HostPaths,
+    OptionalResourcePath, ResourcePaths, WindowsHost,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -152,6 +152,14 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
             ResourcePaths {
                 base: dir.0.join("missing-base.lx"),
                 domain: dir.0.join("missing-domain.lx"),
+                english: OptionalResourcePath {
+                    path: None,
+                    error: "test unavailable".to_owned(),
+                },
+                emoji: OptionalResourcePath {
+                    path: None,
+                    error: "test unavailable".to_owned(),
+                },
             },
             dir.config_path(),
         ),
@@ -168,6 +176,14 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
             ResourcePaths {
                 base: invalid_base,
                 domain: invalid_domain,
+                english: OptionalResourcePath {
+                    path: None,
+                    error: "test unavailable".to_owned(),
+                },
+                emoji: OptionalResourcePath {
+                    path: None,
+                    error: "test unavailable".to_owned(),
+                },
             },
             dir.config_path(),
         ),

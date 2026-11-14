@@ -46,10 +46,17 @@ fn file_manifest(name: &str, bytes: &[u8]) -> ResourceFileManifest {
     }
 }
 
-fn manifest(base: &[u8], domain: &[u8]) -> ResourceManifest {
+fn manifest(
+    base: &[u8],
+    domain: &[u8],
+    english: Option<&[u8]>,
+    emoji: Option<&[u8]>,
+) -> ResourceManifest {
     ResourceManifest {
         base: file_manifest("base.lx", base),
         domain: file_manifest("domain.lx", domain),
+        english: english.map(|bytes| file_manifest("english-words.tsv", bytes)),
+        emoji: emoji.map(|bytes| file_manifest("emoji-annotations.tsv", bytes)),
     }
 }
 
@@ -70,7 +77,7 @@ fn development_resolves_only_core_output_and_validates_real_files() {
     write_dictionary(&development_dictionary(&dir.0, "domain.lx"), domain);
     write_dictionary(&dir.join("dictionaries/base.lx"), b"wrong layout");
 
-    let paths = ResourcePaths::resolve_development(&dir.0).unwrap();
+    let mut paths = ResourcePaths::resolve_development(&dir.0).unwrap();
 
     assert!(paths.base.is_absolute());
     assert!(paths.domain.is_absolute());
@@ -82,7 +89,7 @@ fn development_resolves_only_core_output_and_validates_real_files() {
         paths.domain,
         fs::canonicalize(development_dictionary(&dir.0, "domain.lx")).unwrap()
     );
-    paths.validate(&manifest(base, domain)).unwrap();
+    paths.validate(&manifest(base, domain, None, None)).unwrap();
 }
 
 #[test]
@@ -94,7 +101,7 @@ fn packaged_resolves_only_dictionaries_below_the_supplied_resource_root() {
     write_dictionary(&packaged_dictionary(&dir.0, "domain.lx"), domain);
     write_dictionary(&development_dictionary(&dir.0, "base.lx"), b"wrong layout");
 
-    let paths = ResourcePaths::resolve_packaged(&dir.0).unwrap();
+    let mut paths = ResourcePaths::resolve_packaged(&dir.0).unwrap();
 
     assert_eq!(
         paths.base,
@@ -104,7 +111,7 @@ fn packaged_resolves_only_dictionaries_below_the_supplied_resource_root() {
         paths.domain,
         fs::canonicalize(packaged_dictionary(&dir.0, "domain.lx")).unwrap()
     );
-    paths.validate(&manifest(base, domain)).unwrap();
+    paths.validate(&manifest(base, domain, None, None)).unwrap();
 }
 
 #[test]
@@ -200,8 +207,8 @@ fn validation_rejects_missing_empty_length_and_sha256_mismatches() {
     let domain = b"domain contents";
     write_dictionary(&packaged_dictionary(&dir.0, "base.lx"), base);
     write_dictionary(&packaged_dictionary(&dir.0, "domain.lx"), domain);
-    let paths = ResourcePaths::resolve_packaged(&dir.0).unwrap();
-    let expected = manifest(base, domain);
+    let mut paths = ResourcePaths::resolve_packaged(&dir.0).unwrap();
+    let expected = manifest(base, domain, None, None);
 
     fs::remove_file(&paths.base).unwrap();
     assert!(matches!(
@@ -217,19 +224,131 @@ fn validation_rejects_missing_empty_length_and_sha256_mismatches() {
     ));
     fs::write(&paths.domain, domain).unwrap();
 
-    let mut wrong_length = manifest(base, domain);
+    let mut wrong_length = manifest(base, domain, None, None);
     wrong_length.base.byte_length += 1;
     assert!(matches!(
         paths.validate(&wrong_length),
         Err(ResourceError::LengthMismatch { .. })
     ));
 
-    let mut wrong_hash = manifest(base, domain);
+    let mut wrong_hash = manifest(base, domain, None, None);
     wrong_hash.domain.sha256 = "0".repeat(64);
     assert!(matches!(
         paths.validate(&wrong_hash),
         Err(ResourceError::Sha256Mismatch { .. })
     ));
+}
+
+const ENGLISH_HEADER: &str =
+    "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories";
+const EMOJI_HEADER: &str = "# lingxi-emoji-resource-v1 word emoji";
+
+fn valid_english() -> Vec<u8> {
+    format!("{ENGLISH_HEADER}\napp\tApp\t-\trank-fallback\tesdb\tesdb-70\n").into_bytes()
+}
+
+fn valid_emoji() -> Vec<u8> {
+    format!("{EMOJI_HEADER}\nsmile\t😀\n").into_bytes()
+}
+
+fn write_required_and_optional(dir: &TestDir, english: Option<&[u8]>, emoji: Option<&[u8]>) {
+    write_dictionary(&development_dictionary(&dir.0, "base.lx"), b"base");
+    write_dictionary(&development_dictionary(&dir.0, "domain.lx"), b"domain");
+    if let Some(bytes) = english {
+        write_dictionary(&development_dictionary(&dir.0, "english-words.tsv"), bytes);
+    }
+    if let Some(bytes) = emoji {
+        write_dictionary(
+            &development_dictionary(&dir.0, "emoji-annotations.tsv"),
+            bytes,
+        );
+    }
+}
+
+#[test]
+fn missing_english_keeps_strict_chinese_and_valid_emoji_available() {
+    let dir = TestDir::new("optional-english-missing");
+    let emoji = valid_emoji();
+    write_required_and_optional(&dir, None, Some(&emoji));
+
+    let mut paths = ResourcePaths::resolve_development(&dir.0).unwrap();
+
+    assert!(paths.base.is_absolute());
+    assert!(paths.domain.is_absolute());
+    assert!(paths.english.path.is_none());
+    assert!(!paths.english.error.is_empty());
+    assert_eq!(
+        paths.emoji.path,
+        Some(fs::canonicalize(development_dictionary(&dir.0, "emoji-annotations.tsv")).unwrap())
+    );
+    paths
+        .validate(&manifest(b"base", b"domain", None, Some(&emoji)))
+        .unwrap();
+}
+
+#[test]
+fn corrupt_emoji_degrades_only_emoji_after_manifest_validation() {
+    let dir = TestDir::new("optional-emoji-corrupt");
+    let english = valid_english();
+    let emoji = valid_emoji();
+    write_required_and_optional(&dir, Some(&english), Some(&emoji));
+    let mut paths = ResourcePaths::resolve_development(&dir.0).unwrap();
+    let mut expected = manifest(b"base", b"domain", Some(&english), Some(&emoji));
+    expected.emoji.as_mut().unwrap().sha256 = "0".repeat(64);
+
+    paths.validate(&expected).unwrap();
+
+    assert!(paths.english.path.is_some());
+    assert!(paths.emoji.path.is_none());
+    assert!(paths.emoji.error.contains("SHA256"));
+}
+
+#[test]
+fn malformed_english_is_rejected_independently_of_valid_emoji() {
+    let cases: [(&str, Vec<u8>, &str); 4] = [
+        (
+            "version",
+            b"# wrong\napp\tApp\t-\trank-fallback\tesdb\tesdb-70\n".to_vec(),
+            "header",
+        ),
+        (
+            "columns",
+            format!("{ENGLISH_HEADER}\napp\tApp\n").into_bytes(),
+            "columns",
+        ),
+        (
+            "utf8",
+            {
+                let mut bytes = valid_english();
+                bytes.extend_from_slice(&[0xff]);
+                bytes
+            },
+            "UTF-8",
+        ),
+        (
+            "size",
+            {
+                let mut bytes = valid_english();
+                bytes.extend(std::iter::repeat_n(b'x', 16 * 1024 * 1024));
+                bytes
+            },
+            "limit",
+        ),
+    ];
+
+    for (name, english, reason) in cases {
+        let dir = TestDir::new(&format!("malformed-english-{name}"));
+        let emoji = valid_emoji();
+        write_required_and_optional(&dir, Some(&english), Some(&emoji));
+        let paths = ResourcePaths::resolve_development(&dir.0).unwrap();
+        assert!(paths.english.path.is_none(), "{name}: {:?}", paths.english);
+        assert!(
+            paths.english.error.contains(reason),
+            "{name}: {}",
+            paths.english.error
+        );
+        assert!(paths.emoji.path.is_some(), "{name}: {:?}", paths.emoji);
+    }
 }
 
 #[test]
@@ -242,9 +361,9 @@ fn chinese_and_space_paths_resolve_and_validate() {
         write_dictionary(&packaged_dictionary(&dir, "base.lx"), base.as_bytes());
         write_dictionary(&packaged_dictionary(&dir, "domain.lx"), domain.as_bytes());
 
-        let paths = ResourcePaths::resolve_packaged(&dir).unwrap();
+        let mut paths = ResourcePaths::resolve_packaged(&dir).unwrap();
         paths
-            .validate(&manifest(base.as_bytes(), domain.as_bytes()))
+            .validate(&manifest(base.as_bytes(), domain.as_bytes(), None, None))
             .unwrap();
         assert!(paths.base.starts_with(fs::canonicalize(&dir).unwrap()));
     }

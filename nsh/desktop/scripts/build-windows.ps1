@@ -62,11 +62,22 @@ if (-not (Test-Path -LiteralPath $expectedExecutable -PathType Leaf)) {
 }
 
 $packagedDictionaryRoot = Join-Path $packageDirectory 'nsh\assets\resources\dictionaries'
-foreach ($dictionary in @('base.lx', 'domain.lx')) {
+foreach ($dictionary in @('base.lx', 'domain.lx', 'english-words.tsv', 'emoji-annotations.tsv')) {
     $packagedDictionary = Join-Path $packagedDictionaryRoot $dictionary
     if (-not (Test-Path -LiteralPath $packagedDictionary -PathType Leaf)) {
         throw "Packaging completed but the required dictionary is absent: $packagedDictionary"
     }
+}
+
+foreach ($notice in @('NOTICE-english.txt', 'NOTICE-emoji.txt')) {
+    $packagedNotice = Join-Path $packageDirectory "nsh\assets\resources\$notice"
+    if (-not (Test-Path -LiteralPath $packagedNotice -PathType Leaf)) {
+        throw "Packaging completed but the supplemental resource notice is absent: $packagedNotice"
+    }
+}
+$packagedManifest = Join-Path $packageDirectory 'nsh\assets\resources\manifest.json'
+if (-not (Test-Path -LiteralPath $packagedManifest -PathType Leaf)) {
+    throw "Packaging completed but the resource manifest is absent: $packagedManifest"
 }
 
 $packageExecutable = Get-Item -LiteralPath $expectedExecutable

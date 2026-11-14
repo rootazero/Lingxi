@@ -1,7 +1,7 @@
 //! Windows construction and path policy for the shared NSH desktop module.
 //! The existing WindowsHost remains the sole owner of engine and commit state.
 
-use crate::{ConfigStore, HostPaths, ResourcePaths};
+use crate::{ConfigStore, HostPaths, OptionalResourcePath, ResourcePaths};
 pub use crate::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, SettingsResult,
     WindowsHost as NativeHost,
@@ -80,6 +80,14 @@ pub fn create_host(
         resources: ResourcePaths {
             base: PathBuf::from(base_path),
             domain: PathBuf::from(domain_path),
+            english: OptionalResourcePath {
+                path: None,
+                error: "not provided by explicit host constructor".to_owned(),
+            },
+            emoji: OptionalResourcePath {
+                path: None,
+                error: "not provided by explicit host constructor".to_owned(),
+            },
         },
         learning_dir: PathBuf::from(learning_dir),
         config: ConfigStore::at(PathBuf::from(config_path)),

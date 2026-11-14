@@ -212,6 +212,18 @@ test("DesktopHost native input bridge preserves text commands, mode state and co
   expect(host.consumeCommit()).toBe("");
   host.dispose();
 });
+test("DesktopHost bridge preserves decoded non-US English text and consumes each commit once", () => {
+  const host = contractHost({}, "native-input-non-us.json");
+  host.setInputMode("english");
+  for (const decodedText of ["é", "🙂"]) {
+    const result = host.processInput(contractInput("text", decodedText, decodedText));
+    expect(result.commit).toBe(decodedText);
+    expect(result.rawInput).toBe("");
+    expect(host.consumeCommit()).toBe(decodedText);
+    expect(host.consumeCommit()).toBe("");
+  }
+  host.dispose();
+});
 test("native contract exposes version 4 and round-trips every selection threshold", () => {
   expect(contractVersion()).toBe("4");
   for (const threshold of [1, 2, 3, 4]) {

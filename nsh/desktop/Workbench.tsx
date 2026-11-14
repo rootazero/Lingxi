@@ -28,6 +28,8 @@ export function Workbench(props: {
   host: WorkbenchHost;
   settings: DesktopSettings;
   initialPersistenceError?: string;
+  /** Test-controlled capture seam; production defaults to the native owned component. */
+  capture?: typeof OwnedWindowInput;
 }) {
   const host = props.host;
   const settings = signal(props.settings);
@@ -89,8 +91,8 @@ export function Workbench(props: {
     return () => releaseKeymap();
   });
 
-  function handleCaptureStatus(session: number, status: { available: boolean; error: string }) {
-    if (session !== captureGeneration || !captureRequested()) return;
+  function handleCaptureStatus(status: { session: number; available: boolean; error: string }) {
+    if (status.session !== captureGeneration || !captureRequested()) return;
     captureError.set(status.error);
     if (status.available) {
       captureEnabled.set(true);
@@ -158,8 +160,8 @@ export function Workbench(props: {
     };
   }
 
-  const captureSession = captureGeneration;
   const theme = activeTheme();
+  const Capture = props.capture ?? OwnedWindowInput;
   return (
     <View
       focusable
@@ -171,10 +173,14 @@ export function Workbench(props: {
     >
       <CandidateTextMeasurement />
       <If when={captureRequested()}>
-        <OwnedWindowInput
+        <Capture
           active={captureRequested() && !preferencesOpen()}
-          onInput={({ input }) => handleInput(input)}
-          onStatus={({ status }) => handleCaptureStatus(captureSession, status)}
+          session={captureGeneration}
+          onInput={({ input }) => {
+            if (input.session !== captureGeneration || !captureRequested()) return;
+            handleInput(input.input);
+          }}
+          onStatus={({ status }) => handleCaptureStatus(status)}
         />
       </If>
       <If when={captureError()}>

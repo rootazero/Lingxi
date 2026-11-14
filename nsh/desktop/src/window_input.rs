@@ -299,7 +299,14 @@ impl Future for NextInput {
 mod tests;
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct OwnedWindowInputPayload {
+    pub session: u64,
+    pub input: WindowInputObject,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct WindowInputStatusObject {
+    pub session: u64,
     pub available: bool,
     pub error: String,
 }
@@ -309,13 +316,16 @@ pub struct OwnedWindowInputProps {
     /// Enable only after Workbench has released its old keymap. False in Preferences.
     #[prop(default)]
     pub active: Prop<bool>,
+    /// Identity of the current capture mount. Changes restart the owned capture task.
+    #[prop(default)]
+    pub session: Prop<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Event)]
 pub enum OwnedWindowInputEvent {
-    /// An owned normalized value, delivered on the engine thread.
+    /// An owned normalized value, delivered on the engine thread with its mount identity.
     #[args(input)]
-    Input(WindowInputObject),
+    Input(OwnedWindowInputPayload),
     /// Whether the renderer could be proved and its capture installed.
     #[args(status)]
     Status(WindowInputStatusObject),
@@ -327,35 +337,68 @@ pub fn OwnedWindowInput(
     props: OwnedWindowInputProps,
     cx: Scope<OwnedWindowInputEvent>,
 ) -> impl IntoElement {
-    let inbox = Arc::new(Inbox::default());
-    let gate = inbox.clone();
-    effect(move || gate.set_active(props.active.get()));
-    // run_on_main_thread tasks survive dropped awaits. Closing synchronously prevents a
-    // late install, and an unconditional UI dispatch also removes an install that won the race.
-    let lifetime = CaptureLifetime(inbox.clone());
-    cleanup(move || drop(lifetime));
-    spawn(async move {
-        let capture = inbox.clone();
-        let status = match run_on_main_thread(move || native::install(capture)).await {
-            Ok(result) => result,
-            Err(error) => Err(format!("main_thread_dispatch: {error:?}")),
-        };
-        let available = status.is_ok();
-        cx.emit(OwnedWindowInputEvent::Status(WindowInputStatusObject {
-            available,
-            error: status.err().unwrap_or_default(),
-        }));
-        if !available {
-            inbox.close();
-            return;
+    let current = Arc::new(Mutex::new(None::<Arc<Inbox>>));
+    let session_current = current.clone();
+    effect(move || {
+        let session = props.session.get();
+        let inbox = Arc::new(Inbox::default());
+        let previous = session_current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(inbox.clone());
+        if let Some(previous) = previous {
+            drop(CaptureLifetime(previous));
         }
-        while let Some(event) = inbox.next().await {
-            cx.emit(OwnedWindowInputEvent::Input(event));
+        let cx = cx.clone();
+        spawn(async move {
+            let capture = inbox.clone();
+            let status = match run_on_main_thread(move || native::install(capture)).await {
+                Ok(result) => result,
+                Err(error) => Err(format!("main_thread_dispatch: {error:?}")),
+            };
+            let available = status.is_ok();
+            cx.emit(OwnedWindowInputEvent::Status(WindowInputStatusObject {
+                session,
+                available,
+                error: status.err().unwrap_or_default(),
+            }));
+            if !available {
+                inbox.close();
+                return;
+            }
+            while let Some(event) = inbox.next().await {
+                cx.emit(OwnedWindowInputEvent::Input(OwnedWindowInputPayload {
+                    session,
+                    input: event,
+                }));
+            }
+            cx.emit(OwnedWindowInputEvent::Status(WindowInputStatusObject {
+                session,
+                available: false,
+                error: "owned_window_closed".into(),
+            }));
+        });
+    });
+    let active_current = current.clone();
+    effect(move || {
+        let active = props.active.get();
+        if let Some(inbox) = active_current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            inbox.set_active(active);
         }
-        cx.emit(OwnedWindowInputEvent::Status(WindowInputStatusObject {
-            available: false,
-            error: "owned_window_closed".into(),
-        }));
+    });
+    let cleanup_current = current.clone();
+    cleanup(move || {
+        if let Some(inbox) = cleanup_current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            drop(CaptureLifetime(inbox));
+        }
     });
     view()
 }

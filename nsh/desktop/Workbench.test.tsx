@@ -122,6 +122,47 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   expect(app.texts()).toContain("processKey calls: 4");
 });
 
+test("production capture sessions reject stale callbacks and accept each fresh Preferences remount", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { controlledCapture: true, observeKeys: true } },
+  });
+  expect(app.texts()).toContain("processKey calls: 0");
+  expect(app.texts()).not.toContain("STALE");
+
+  await app.press("设置");
+  await app.press("返回工作台");
+  await app.press("点击此处输入");
+  await app.keyboard.press("a");
+  expect(app.texts()).toContain("processKey calls: 0");
+  expect(app.texts()).not.toContain("STALE");
+
+  await app.press("设置");
+  await app.press("返回工作台");
+  await app.press("点击此处输入");
+  await app.keyboard.press("b");
+  expect(app.texts()).toContain("processKey calls: 0");
+  expect(app.texts()).not.toContain("STALE");
+});
+
+test("production capture unavailable remount shows one error and fallback remains single bound", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [2] } },
+  });
+  await app.press("设置");
+  await app.press("返回工作台");
+  expect(app.texts()).toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
+  expect(app.texts().filter((text) => text === "原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入").length).toBe(1);
+
+  await app.press("点击此处输入");
+  await app.keyboard.press("a");
+  await app.press("设置");
+  await app.press("返回工作台");
+  await app.press("点击此处输入");
+  await app.keyboard.press("b");
+  expect(app.texts()).toContain("processKey calls: 2");
+});
 test("resource errors lock real keyboard and candidate selection", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { resourceError: true } },

@@ -1,8 +1,41 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
-import { CandidateTextMeasurement } from "./native";
+import { CandidateTextMeasurement, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
 import type { DesktopSettings, DesktopSnapshot, InputMode, InputState, SupplementalSources, WindowInput } from "./native";
+
+type CaptureStatus = { session: number; available: boolean; error: string };
+type CaptureInput = { session: number; input: WindowInput };
+type ControlledCaptureProps = {
+  active: boolean;
+  session: number;
+  onInput: (event: { input: CaptureInput }) => void;
+  onStatus: (event: { status: CaptureStatus }) => void;
+};
+
+let controlledCaptureSession: number | null = null;
+function ControlledCapture(props: ControlledCaptureProps) {
+  const previous = controlledCaptureSession;
+  if (previous !== props.session) {
+    if (previous !== null) {
+      props.onInput({ input: { session: previous, input: {
+        phase: "text", logicalKey: "", decodedText: "STALE", shift: false, ctrl: false,
+        alt: false, meta: false, capsLock: false, altGr: false, repeat: false,
+      } } });
+      props.onStatus({ status: { session: previous, available: false, error: "stale_capture" } });
+    }
+    const unavailable = Array.isArray(host.params.unavailableCaptureSessions)
+      && (host.params.unavailableCaptureSessions as unknown[]).includes(props.session);
+    props.onStatus({ status: {
+      session: props.session,
+      available: !unavailable,
+      error: unavailable ? "fixture_capture_unavailable" : "",
+    } });
+    controlledCaptureSession = props.session;
+  }
+  return <View />;
+}
+const controlledCapture = ControlledCapture as unknown as typeof OwnedWindowInput;
 
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
@@ -202,6 +235,9 @@ const fakeHost: WorkbenchHost = {
   },
 };
 
+const useControlledCapture = host.params.controlledCapture === true;
+const captureComponent = useControlledCapture ? controlledCapture : undefined;
+
 let actualSettings: DesktopSettings = {
   inputScheme: "quanpin",
   inputModeSwitchKey: "shift",
@@ -225,7 +261,7 @@ mount(() => (
   <View>
     <CandidateTextMeasurement />
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

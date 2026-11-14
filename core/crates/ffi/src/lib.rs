@@ -43,7 +43,7 @@ pub use abi::{
     LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT,
     LX_STAGE_EVENT, LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE,
     LX_STAGE_PERSIST, LX_STATISTICS_VERSION, LxBytes, LxCandidate, LxDictionaryInfo, LxEvent,
-    LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics, LxPreedit, LxSchemeInfo,
+    LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics, LxPinyinChoice, LxPreedit, LxSchemeInfo,
     LxSliceRequest, LxSliceResult, LxStatisticsSummary, LxStatus, LxUsageCounts, LxUsageSummary,
     LxViewRequest, LxVocabularyLevel, LxVocabularySummary,
 };

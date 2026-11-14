@@ -274,6 +274,10 @@
  */
 #define LX_EV_RESET 9
 
+#define LX_EV_DIGIT 10
+
+#define LX_EV_SELECT_PINYIN 11
+
 /**
  * 已上屏。
  */
@@ -667,6 +671,12 @@ typedef struct LxCandidate {
     uint32_t flags;
 } LxCandidate;
 
+typedef struct LxPinyinChoice {
+    struct LxBytes text;
+    uint32_t key_span;
+    uint32_t _pad;
+} LxPinyinChoice;
+
 /**
  * 调用期间有效的语义快照。
  *
@@ -752,10 +762,10 @@ typedef struct LxFrame {
      * 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
      */
     uint32_t candidate_abi_version;
-    /**
-     * 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
-     */
     uint32_t candidate_stride;
+    const struct LxPinyinChoice *pinyin_choices_ptr;
+    uint32_t pinyin_choices_count;
+    uint32_t pinyin_choices_stride;
 } LxFrame;
 
 /**

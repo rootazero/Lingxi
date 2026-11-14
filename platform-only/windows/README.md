@@ -228,7 +228,16 @@ Screenshots and the machine-readable result are retained outside the repository 
 - [x] Narrow/wide candidate widths, light/dark switching and resize in the real native visual runtime; screenshots and report retained outside the repository.
 - [ ] Installer creation/signing and installation under a separate Windows user account. Inno Setup is not installed; NSH emitted an `.iss` file but no installer.
 
-## Release limitations and cross-platform gates
+### Modes and platform-key verification (2026-11-15, fix round 1)
+
+The current packaged Windows release was built from source `b144a0227c3f5120a2e59a05ecabe3911bc72d04` and verified against EXE SHA-256 `969f94c5f1968c53e8688baf5a50e7614402aeb74609dc97155364c256074bbe`, UI bundle `nsh/bundle.nshc` SHA-256 `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`, and package ZIP SHA-256 `0e0a85034192cb84413b2c17eb0b660160757db86d9ff299dd1a97f87d65a0ff`. Full package identity and payload hashes are recorded outside Git at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-package-identity.json`.
+
+Fix-round settings evidence used BOM-free config writes, actual UI clickable points, isolated child `APPDATA`, and owned HWND checks. It asserted UI and disk values for Shift/Control/Caps Lock/disabled, Chinese and English punctuation widths, and smart punctuation; restart/reload, wrong-type JSON, and applied-unsaved save-error behavior all passed. The machine record is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix1-settings-pass3/settings.json`.
+
+Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed [Task 4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md).
+
+All automated key events were synthetic OS injection; physical keyboard F remains open. The alternate-layout proof remains blocked because only zh-CN HKL `0x8040804` was active and activating registered US/German layouts safely for one app thread was not approved. Historical renderer pixel P95 values remain above the ≤20 ms target, and startup I/O remains unmeasured. No product source was changed for this fix round.
+
 
 The final real-screen first-candidate P95 values remain above the 20 ms target: **62.5448 / 32.9194 / 63.5118 ms**. The direct host path is within its separate local budget, but it does not replace the real-screen measurement. Installer creation, installation under a separate Windows user, and code signing remain unverified; NSH produced an `.iss` description, not a signed installer. An independent gstack/design-builder review is also unverified, so this evidence does not claim that review.
 

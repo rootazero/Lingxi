@@ -285,8 +285,11 @@ impl WindowsHost {
             next.english_candidates_enabled = previous.english_candidates_enabled;
             next.emoji_candidates_enabled = previous.emoji_candidates_enabled;
         } else {
-            self.pending_sources = None;
-            self.sources.pending_message.clear();
+            // An unrelated settings update must not cancel a queued source pair.
+            if source_change || self.pending_sources.is_none() {
+                self.pending_sources = None;
+                self.sources.pending_message.clear();
+            }
         }
         let applied = if source_change && !deferred {
             self.replace_sources(&mut next)

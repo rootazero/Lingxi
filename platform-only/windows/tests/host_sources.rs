@@ -219,6 +219,40 @@ fn composition_defers_latest_source_pair_preserves_full_frame_and_commits_once()
 }
 
 #[test]
+fn pending_sources_survive_unrelated_settings_and_apply_once_at_idle() {
+    let f = Fixture::new("pending-unrelated");
+    let mut host = f.host();
+    let before = type_text(&mut host, "nihao");
+    let queued = sources(&mut host, false, false);
+    let queued_result = host.apply_settings(queued);
+    assert_eq!(queued_result.snapshot, before);
+    assert!(host.supplemental_sources().pending);
+    assert_eq!(host.engine_epoch(), 0);
+
+    // Model the UI's unrelated update from the host-returned effective settings.
+    let mut unrelated = queued_result.settings;
+    unrelated.selection_threshold = 2;
+    let unrelated_result = host.apply_settings(unrelated);
+    assert_eq!(unrelated_result.settings.selection_threshold, 2);
+    assert!(host.supplemental_sources().pending);
+    assert_eq!(host.engine_epoch(), 0);
+
+    let expected = before.candidates[0].text.clone();
+    let selected = host.select(0);
+    assert_eq!(selected.commit, expected);
+    assert_eq!(host.consume_commit(), expected);
+    assert_eq!(host.consume_commit(), "");
+    assert!(!host.supplemental_sources().pending);
+    assert_eq!(host.engine_epoch(), 1);
+    assert_eq!(f.disk()["english_candidates_enabled"], false);
+    assert_eq!(f.disk()["emoji_candidates_enabled"], false);
+    assert_eq!(f.disk()["selection_threshold"], 2);
+    assert_eq!(host.engine_epoch(), 1);
+    let frame = type_text(&mut host, "app");
+    assert!(!frame.candidates.iter().any(|candidate| candidate.text == "App"));
+}
+
+#[test]
 fn replacement_creation_failure_rolls_back_and_keeps_original_engine_usable() {
     let f = Fixture::new("rollback");
     let mut host = f.host();
@@ -339,26 +373,26 @@ fn status_reports_availability_effective_flags_pending_and_successful_epoch_only
     let pending = host.supplemental_sources();
     assert!(pending.pending && !pending.pending_message.is_empty());
     assert!(pending.english.enabled && pending.emoji.enabled);
-    // The newest request cancels the first request when it returns to the applied pair.
+    // Equal effective source fields carry no new cancellation intent.
     let cancel = sources(&mut host, true, true);
     host.apply_settings(cancel);
-    assert!(!host.supplemental_sources().pending);
+    assert!(host.supplemental_sources().pending);
     host.process_key(key("Escape"));
-    assert_eq!(host.engine_epoch(), initial_epoch);
+    assert_eq!(host.engine_epoch(), initial_epoch + 1);
     type_text(&mut host, "nihao");
     let next = sources(&mut host, false, false);
     host.apply_settings(next);
     let next = sources(&mut host, true, false);
     host.apply_settings(next);
     host.process_key(key("Escape"));
-    assert_eq!(host.engine_epoch(), initial_epoch + 1);
+    assert_eq!(host.engine_epoch(), initial_epoch + 2);
     let status = host.supplemental_sources();
     assert!(!status.pending && status.pending_message.is_empty());
     assert!(status.english.available && status.english.enabled);
     assert!(status.emoji.available && !status.emoji.enabled);
     host.move_selection(1);
     host.snapshot();
-    assert_eq!(host.engine_epoch(), initial_epoch + 1);
+    assert_eq!(host.engine_epoch(), initial_epoch + 2);
 }
 
 #[test]

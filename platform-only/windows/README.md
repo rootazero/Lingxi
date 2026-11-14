@@ -96,13 +96,15 @@ A missing file uses defaults. Invalid JSON is reported in the UI rather than sil
 
 ## Last reported evidence
 
-Current controller evidence:
+Historical foundation evidence (the smoke and package checks below predate the settings-parity package):
 
 - Rust tests: **1 + 9 + 15 + 7 passed** (library, config, host L1, resources); NSH tests: **52/52 passed**. `nsh check` passed.
 - A real native Windows Workbench smoke test typed `nihao`, produced real candidates, paged with `=`/`-`, and committed `你好` with digit `1`.
 - The production directory package and ZIP were built. The directory was copied to `C:\Temp\lingxi-independent`, launched from a neutral working directory with isolated `APPDATA`, and committed `你好` from the real 600,000-entry dictionary. Packaged base/domain SHA256 values matched `core/data/out`; no checkout fallback was needed.
 - With packaged dictionaries removed, release displayed a missing-`base.lx` resource error instead of using development files. With malformed isolated `config.json`, release displayed the JSON error and left the file SHA256 unchanged.
 - Windows UI Automation invoked the real Preferences controls (coordinate mouse injection was not reliable). The app saved `xiaohe`, page size 6, vertical candidates and pinyin assistance; after restart UI Automation read all four values back. Real `nihc` input showed decoded composition `nihao`; commit records preserve the raw `nihc` input semantics, while vertical candidates included `你好`.
+
+Current settings-parity verification: **41 Rust tests passed (2 + 11 + 21 + 7), 64/64 NSH tests passed, `nsh check` and the build exited 0; the mandatory Windows Preferences keyboard gate remains blocked.** See the [2026-11-14 settings-parity verification](../../docs/superpowers/verification/2026-11-14-nsh-macos-settings-parity.md) for the current evidence and remaining gate.
 
 ### Settings parity verification (2026-11-14)
 

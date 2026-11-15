@@ -1,0 +1,145 @@
+{
+  "date": "2026-11-15",
+  "platform": "iOS 27.2 Simulator",
+  "device": "iPhone 18 Pro",
+  "udid": "CE492DAC-44A0-4953-A567-795F4AA405FF",
+  "screenPoints": [
+    402,
+    874
+  ],
+  "scale": 3,
+  "host": "com.apple.DocumentsApp (Files search)",
+  "lingxiSourceCommit": "1df7bb2bb5246f4ab443d77504d4ae01980a836e",
+  "scope": "Manual transition samples; not an exhaustive native specification or performance measurement. Original screenshots retained at full screen coordinates.",
+  "excludedEvidence": [
+    "native-composition-to-numbers.png: wrong keyboard after menu selection; does not establish native composition/numeric behavior."
+  ],
+  "files": [
+    {
+      "file": "native-nine-numbers.png",
+      "sha256": "34166c09d19c53d7147e575f04a50c559339c279207349fdfbf6bc55b36e50b1",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native nine-key -> 123: dedicated numeric grid, bottom punctuation/0/space."
+    },
+    {
+      "file": "native-nine-number-more.png",
+      "sha256": "5ef0d33532ed403b5a400342f40a486f4d01406012d7a1eb1845e99951d65096",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native numeric More: secondary numeric symbols."
+    },
+    {
+      "file": "native-nine-emoji.png",
+      "sha256": "a26c44204b9e68a8bd2835a29532bb990b0963b9253b490039a465d599b4f201",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native emoji entered from numeric secondary page: full system emoji panel."
+    },
+    {
+      "file": "native-emoji-return.png",
+      "sha256": "eb672e6a1864027713a3f7a11cf71db1d1c5de3589b300795e0a91bbd1c29cdf",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native emoji return: Chinese nine-key alphabet, not previous numeric page."
+    },
+    {
+      "file": "native-nine-latin.png",
+      "sha256": "f126e33ee0f19b8717aab18a2495c115ac2ac8228ff7c1fe265a67a5d8da75b8",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native ABC: system English (US), not a Lingxi internal-language transition."
+    },
+    {
+      "file": "native-marked.png",
+      "sha256": "15a44b400dce05d70f9d446e2dc413f91dde893d43293a058c341d88200a570f",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native initial mi marked composition."
+    },
+    {
+      "file": "native-marked-numbers.png",
+      "sha256": "82b251de74240d459e058c8d1c71f543115ac599c3ea7b99489b96185ccb12e3",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native entering 123 retains mi marked composition."
+    },
+    {
+      "file": "native-number-after-mark.png",
+      "sha256": "05b69c8e62ddb7c262c5101835ca0967b063c9a2e62f8bc20fc7397fb9b3de92",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native numeric key 1: mi1 remains marked, candidate 米1."
+    },
+    {
+      "file": "native-marked-emoji.png",
+      "sha256": "7ffa5385c9cabec4bbffba6d51c93190ac72f36dc4633a7282ac89889660c6b7",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native entering emoji commits 米1 before selecting any emoji."
+    },
+    {
+      "file": "lingxi-marked.png",
+      "sha256": "69a453c45444168bc84f562b978d6e63decbb96ab51cc3ee3bf4a19eab4841ea",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Lingxi ni marked composition."
+    },
+    {
+      "file": "lingxi-marked-numbers.png",
+      "sha256": "c6e46d0502bad7ab438c46e4d2a46c3588348647b2364cf28ce8f4a107b107bc",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Lingxi entering 123 retains ni marked composition."
+    },
+    {
+      "file": "lingxi-marked-emoji.png",
+      "sha256": "da5b2e7b15c1141c39c9b6152e18e7e6aa81d9dc791eb21b72bd98c8e1e926df",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Lingxi entering emoji retains ni marked and candidates; current nine-item panel."
+    },
+    {
+      "file": "native-symbols.png",
+      "sha256": "16d116d51586eeb0f18242f5eae4cc8f3143f3a780024ba3ba11fb77cbf68268",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native #@¥: full symbol keyboard rather than nine-key literal grid."
+    },
+    {
+      "file": "native-punctuation.png",
+      "sha256": "24c5813cf7cddf184c58a0c5c040697625985b48263e470df21901a9098a6e38",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "observation": "Native idle punctuation shortcut: inserts comma and shows horizontal punctuation choices while keeping nine-key alphabet."
+    }
+  ]
+}

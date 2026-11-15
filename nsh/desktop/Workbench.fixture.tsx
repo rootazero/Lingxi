@@ -27,10 +27,11 @@ type FixtureLibraryDialogProps = {
     error: string;
   } }) => void;
 };
-const scheduledLibraryDialogTokens = new Set<number>();
+const scheduledLibraryDialogKeys = new Set<string>();
 function DelayedLibraryDialog(props: FixtureLibraryDialogProps) {
-  if (!scheduledLibraryDialogTokens.has(props.token)) {
-    scheduledLibraryDialogTokens.add(props.token);
+  const key = `${String(host.params.delayedLibraryDialogKey ?? "default")}:${props.token}:${props.operation}`;
+  if (!scheduledLibraryDialogKeys.has(key)) {
+    scheduledLibraryDialogKeys.add(key);
     setTimeout(() => {
       props.onResult({ result: {
       token: props.token,
@@ -145,6 +146,8 @@ let learningStatisticsState: LearningStatistics = typeof host.params.learningSta
 let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
+const dictionaryImportCount = signal(0);
+const dictionaryExportCount = signal(0);
 const processKeyCount = signal(0);
 const focusLostCount = signal(0);
 
@@ -262,6 +265,7 @@ const fakeHost: WorkbenchHost = {
   },
   dictionaryLibrary: () => ({ ...dictionaryLibraryState, entries: dictionaryLibraryState.entries.map((entry) => ({ ...entry })) }),
   importDictionary: (role: DictionaryRole, source: string): DictionaryOperationResult => {
+    dictionaryImportCount.update((count) => count + 1);
     const entry = { ...dictionaryLibraryState.entries[role === "base" ? 0 : 1], id: `${role.toLowerCase()}-imported`, role, path: source, bundled: false };
     dictionaryLibraryState = { ...dictionaryLibraryState, entries: [...dictionaryLibraryState.entries, entry] };
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry, applied: true, saved: true, cancelled: false, error: null };
@@ -276,6 +280,7 @@ const fakeHost: WorkbenchHost = {
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: true, saved: true, cancelled: false, error: null };
   },
   exportDictionary: (id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult => {
+    dictionaryExportCount.update((count) => count + 1);
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: overwriteConfirmed, saved: overwriteConfirmed, cancelled: !overwriteConfirmed, error: overwriteConfirmed ? null : "overwrite confirmation required" };
   },
   learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false, error: null }),
@@ -364,6 +369,10 @@ const ready = signal(false);
 mount(() => (
   <View>
     <CandidateTextMeasurement />
+    <If when={host.params.observeDictionaryOperations === true}>
+      <Text>dictionary import calls: {dictionaryImportCount()}</Text>
+      <Text>dictionary export calls: {dictionaryExportCount()}</Text>
+    </If>
     <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>

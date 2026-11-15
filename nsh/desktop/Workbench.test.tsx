@@ -3,7 +3,7 @@ import { expect, open, test } from "nsh/test";
 test("dictionary picker ignores a delayed result after selection changes context", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,
-    host: { params: { delayedLibraryDialog: true } },
+    host: { params: { delayedLibraryDialog: true, delayedLibraryDialogKey: "selection" } },
   });
   await app.press("设置");
   await app.press("设置分类：词库");
@@ -11,6 +11,47 @@ test("dictionary picker ignores a delayed result after selection changes context
   expect(app.texts()).toContain("fixture-dialog-open");
   await app.press("选择基础词库 bundled-base");
   await new Promise((resolve) => setTimeout(resolve, 1100));
+  expect(app.texts()).not.toContain("stale-import.lx");
+});
+
+test("dictionary picker ignores a delayed import result after reloadConfig", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: {
+      delayedLibraryDialog: true,
+      delayedLibraryDialogKey: "reload",
+      observeDictionaryOperations: true,
+    } },
+  });
+  await app.press("设置");
+  await app.press("设置分类：词库");
+  await app.press("导入基础词库");
+  expect(app.texts()).toContain("fixture-dialog-open");
+  await app.press("重新读取配置");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  expect(app.texts()).toContain("dictionary import calls: 0");
+  expect(app.texts()).toContain("dictionary export calls: 0");
+  expect(app.texts()).not.toContain("stale-import.lx");
+});
+
+test("dictionary picker ignores a delayed export result after applySettings", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: {
+      delayedLibraryDialog: true,
+      delayedLibraryDialogKey: "apply",
+      observeDictionaryOperations: true,
+    } },
+  });
+  await app.press("设置");
+  await app.press("设置分类：词库");
+  await app.press("导出词库 bundled-base");
+  expect(app.texts()).toContain("fixture-dialog-open");
+  await app.press("设置分类：通用");
+  await app.press("每页候选 5 个");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  expect(app.texts()).toContain("dictionary import calls: 0");
+  expect(app.texts()).toContain("dictionary export calls: 0");
   expect(app.texts()).not.toContain("stale-import.lx");
 });
 

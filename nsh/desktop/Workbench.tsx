@@ -228,6 +228,7 @@ export function Workbench(props: {
 
 
   function applySettings(next: DesktopSettings) {
+    invalidatePickerContext();
     const result = host.applySettings(next);
     settings.set(result.settings);
     controller.adoptSnapshot(result.snapshot);
@@ -237,6 +238,7 @@ export function Workbench(props: {
   }
 
   function reloadConfig() {
+    invalidatePickerContext();
     const result = host.reloadConfig();
     settings.set(result.settings);
     controller.adoptSnapshot(result.snapshot);

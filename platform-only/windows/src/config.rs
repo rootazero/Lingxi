@@ -72,6 +72,10 @@ impl ConfigStore {
         self.path.with_file_name("learning")
     }
 
+    pub fn library_dir(&self) -> PathBuf {
+        self.path.with_file_name("dictionaries")
+    }
+
     pub fn load(&self) -> Result<DesktopConfig, ConfigError> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
@@ -156,7 +160,7 @@ fn create_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 #[cfg(windows)]
-fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
     use std::iter;
     use std::os::windows::ffi::OsStrExt;
 
@@ -193,6 +197,6 @@ fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(temp_path, destination)
 }

@@ -1,5 +1,6 @@
 pub mod config;
 pub mod desktop;
+pub mod dictionary_library;
 mod ffi_host;
 pub mod host;
 pub mod input;
@@ -7,6 +8,10 @@ pub mod resources;
 pub mod types;
 
 pub use config::{ConfigError, ConfigStore};
+pub use dictionary_library::{
+    DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
+    DictionaryLibrarySnapshot, DictionaryRole,
+};
 pub use host::{HostError, HostPaths, WindowsHost};
 pub use input::{InputMode, InputPhase, InputState, WindowInput};
 pub use resources::{

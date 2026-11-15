@@ -154,10 +154,18 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             let control = segmented(
                 id: descriptor.id,
                 items: IOSInputMethodFamily.allCases.map(\.displayName),
-                selected: IOSInputMethodFamily.allCases.firstIndex(of: model.configuration.inputMethod ?? .quanpin) ?? 0
+                selected: IOSInputMethodFamily.allCases.firstIndex(of: model.configuration.inputMethod) ?? 0
             )
             control.setEnabled(false, forSegmentAt: IOSInputMethodFamily.allCases.firstIndex(of: .wubi) ?? 2)
             return row(title: descriptor.title, detail: "五笔暂未开放。", control: control)
+        case "keyboardLayout":
+            let row = row(title: descriptor.title, control: segmented(
+                id: descriptor.id,
+                items: IOSKeyboardLayout.allCases.map(\.displayName),
+                selected: IOSKeyboardLayout.allCases.firstIndex(of: model.configuration.keyboardLayout) ?? 0
+            ))
+            row.isHidden = model.configuration.inputMethod != .quanpin
+            return row
         case "shuangpinScheme":
             let row = row(title: descriptor.title, detail: "保存后键盘下次启用时使用。", control: segmented(
                 id: descriptor.id,
@@ -380,6 +388,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         switch id {
         case "inputMethod":
             saved = model.selectInputMethod(IOSInputMethodFamily.allCases[sender.selectedSegmentIndex])
+        case "keyboardLayout":
+            saved = model.selectKeyboardLayout(IOSKeyboardLayout.allCases[sender.selectedSegmentIndex])
         case "shuangpinScheme":
             saved = model.selectShuangpinScheme(IOSShuangpinScheme.allCases[sender.selectedSegmentIndex])
         case "pageSize": saved = model.updatePageSize(sender.selectedSegmentIndex + 5)

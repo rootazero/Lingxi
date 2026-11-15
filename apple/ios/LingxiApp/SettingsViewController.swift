@@ -191,7 +191,7 @@ final class SettingsViewController: UIViewController {
     }
 
     private func refresh() {
-        let inputMethod = model.configuration.inputMethod ?? .quanpin
+        let inputMethod = model.configuration.inputMethod
         schemeControl.selectedSegmentIndex = IOSInputMethodFamily.allCases.firstIndex(of: inputMethod) ?? 0
         shuangpinSchemeControl.selectedSegmentIndex = IOSShuangpinScheme.allCases.firstIndex(of: model.configuration.shuangpinScheme) ?? 0
         shuangpinSchemeControl.isHidden = inputMethod != .shuangpin

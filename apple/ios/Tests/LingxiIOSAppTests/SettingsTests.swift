@@ -246,7 +246,8 @@ struct SettingsTests {
         #expect(original.scheme == .quanpin)
         #expect(model.configuration.scheme == .xiaohe)
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["inputScheme"] as? String == "xiaohe")
+        #expect(json["inputMethod"] as? String == "shuangpin")
+        #expect(json["keyboardLayout"] as? String == "qwerty26")
         #expect(json["schemaVersion"] as? Int == IOSConfiguration.currentSchemaVersion)
         #expect(json["scheme"] == nil)
         #expect((json["futureSetting"] as? [String: Bool])?["keep"] == true)
@@ -356,8 +357,8 @@ struct SettingsTests {
             "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
             "dictionary", "statistics", "advanced", "about"
         ])
-        #expect(SettingsCategoryRegistry.allItemIDs.count == 76)
-        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 76)
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 77)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 77)
         #expect(SettingsCategory.dictionary.itemIDs.contains("auxiliaryDictionary"))
         #expect(SettingsItemDispositionRegistry.descriptor(for: "auxiliaryDictionary") != nil)
         #expect(SettingsCategory.chineseInput.itemIDs.contains("auxiliarySettings"))
@@ -368,6 +369,76 @@ struct SettingsTests {
         #expect(SettingsCategoryRegistry.categories.allSatisfy { category in
             category.itemIDs.allSatisfy { SettingsItemDispositionRegistry.disposition(for: $0) != nil }
         })
+    }
+
+    @Test func chineseInputLayoutSelectorIsRegisteredAndPersistsAcrossReload() throws {
+        let items = SettingsCategory.chineseInput.itemIDs
+        let inputMethodIndex = try #require(items.firstIndex(of: "inputMethod"))
+        let layoutIndex = try #require(items.firstIndex(of: "keyboardLayout"))
+        let shuangpinIndex = try #require(items.firstIndex(of: "shuangpinScheme"))
+        #expect(layoutIndex == inputMethodIndex + 1)
+        #expect(shuangpinIndex == layoutIndex + 1)
+        #expect(SettingsItemDispositionRegistry.descriptor(for: "keyboardLayout")?.title == "键盘布局")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let model = SettingsModel(store: store)
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let layout = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" })
+        #expect(layout.accessibilityLabel == "键盘布局")
+        #expect(layout.numberOfSegments == 2)
+        #expect(layout.titleForSegment(at: 0) == "26 键")
+        #expect(layout.titleForSegment(at: 1) == "九宫格")
+        #expect(layout.selectedSegmentIndex == 0)
+
+        layout.selectedSegmentIndex = 1
+        layout.sendActions(for: .valueChanged)
+        #expect(model.configuration.keyboardLayout == .nineKey)
+        #expect(model.configuration.inputScheme == .nineKey)
+        #expect(try store.load().keyboardLayout == .nineKey)
+
+        let inputMethod = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" })
+        inputMethod.selectedSegmentIndex = 1
+        inputMethod.sendActions(for: .valueChanged)
+        let row = allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "settings.item.keyboardLayout" }
+        #expect(row?.isHidden == true)
+        #expect(model.configuration.inputScheme == .xiaohe)
+        inputMethod.selectedSegmentIndex = 0
+        inputMethod.sendActions(for: .valueChanged)
+        let restored = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" })
+        let restoredRow = allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "settings.item.keyboardLayout" }
+        #expect(restoredRow?.isHidden == false)
+        #expect(restored.selectedSegmentIndex == 1)
+    }
+
+    @Test func failedLayoutSaveRestoresTheStoredSegment() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = IOSConfiguration().withKeyboardLayout(.nineKey)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(configuration)
+        let owner = SettingsRuntimeOwner(configuration: configuration)
+        owner.shouldSave = false
+        let model = SettingsModel(store: store, runtimeOwner: owner)
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let layout = allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" }
+        #expect(layout?.selectedSegmentIndex == 1)
+        layout?.selectedSegmentIndex = 0
+        layout?.sendActions(for: .valueChanged)
+        let restored = allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" }
+        #expect(restored?.selectedSegmentIndex == 1)
+        #expect(model.configuration.keyboardLayout == .nineKey)
+        #expect(!model.diagnostic.contains("已保存"))
     }
 
     @Test func task7RootKeepsHooksVisibleAndNavigatesAllCategories() {

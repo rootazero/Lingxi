@@ -36,7 +36,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
         case .candidateWindow:
             ["showPinyinInCandidates", "candidateWindowTheme", "candidateWindowLayout"]
         case .chineseInput:
-            ["inputMethod", "shuangpinScheme",
+            ["inputMethod", "keyboardLayout", "shuangpinScheme",
              "inputModeSwitchKey", "chinesePunctuationMode", "englishPunctuationMode", "jianpinEnabled",
              "smartPunctuationEnabled", "englishCandidatesEnabled", "emojiCandidatesEnabled", "auxiliarySettings",
              "inputSettingsApply", "pageKeyMapping"]
@@ -112,6 +112,7 @@ enum SettingsItemDispositionRegistry {
         "candidateWindowTheme": equivalent("UIKit traitCollection 的动态浅色/深色画布"),
         "candidateWindowLayout": equivalent("iPhone/iPad 自适应候选画布与触控分页"),
         "inputMethod": runtime("IOSConfiguration.inputMethod / IOSConfiguration.inputScheme"),
+        "keyboardLayout": runtime("IOSConfiguration.keyboardLayout / IOSConfiguration.inputScheme"),
         "shuangpinScheme": runtime("IOSConfiguration.shuangpinScheme / IOSConfiguration.inputScheme"),
         "inputModeSwitchKey": equivalent("键盘“中/英”键切换灵犀的中文/英文输入，先结清当前原始输入；地球键仅切换系统键盘。macOS 硬件切换键设置会保留，iOS 尚未应用，硬件事件交付尚未验证。"),
         "chinesePunctuationMode": runtime("IOSConfiguration.chinesePunctuationMode / KeyboardInputState"),
@@ -193,7 +194,8 @@ enum SettingsItemDispositionRegistry {
             "aiDisabledBundleIDs": "禁用 AI 的宿主列表", "learningDisabledBundleIDs": "禁用学习的宿主列表",
             "historyDisabledBundleIDs": "禁用历史的宿主列表", "learningStatisticsClear": "清除学习统计",
             "showPinyinInCandidates": "候选显示拼音", "candidateWindowTheme": "候选画布主题",
-            "candidateWindowLayout": "候选画布布局", "inputMethod": "输入法类型", "shuangpinScheme": "双拼方案", "inputModeSwitchKey": "中/英切换",
+            "candidateWindowLayout": "候选画布布局", "inputMethod": "输入法类型", "keyboardLayout": "键盘布局",
+            "shuangpinScheme": "双拼方案", "inputModeSwitchKey": "中/英切换",
             "chinesePunctuationMode": "中文标点", "englishPunctuationMode": "英文标点",
             "jianpinEnabled": "简拼", "smartPunctuationEnabled": "智能标点",
             "englishCandidatesEnabled": "英文候选", "emojiCandidatesEnabled": "Emoji 候选",

@@ -191,6 +191,7 @@ final class SettingsModel {
         do {
             if let runtimeOwner {
                 guard runtimeOwner.persist(mutation) else {
+                    configuration = runtimeOwner.configuration
                     configurationDiagnostic = runtimeOwner.diagnostic.isEmpty
                         ? "设置未保存；运行时准入已关闭。"
                         : runtimeOwner.diagnostic
@@ -219,6 +220,11 @@ final class SettingsModel {
             return false
         }
         return save({ try $0.withInputMethod(inputMethod) }, successMessage: "输入法类型已保存；键盘将在下次启用时读取。")
+    }
+
+    @discardableResult
+    func selectKeyboardLayout(_ layout: IOSKeyboardLayout) -> Bool {
+        save({ $0.withKeyboardLayout(layout) }, successMessage: "键盘布局已保存；键盘将在下次启用时读取。")
     }
 
     @discardableResult

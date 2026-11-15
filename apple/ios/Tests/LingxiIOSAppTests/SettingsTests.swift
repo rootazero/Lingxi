@@ -225,8 +225,12 @@ struct SettingsTests {
         let controller = SettingsViewController(model: model)
         controller.loadViewIfNeeded()
         #expect(controller.exportButton.accessibilityIdentifier == "settings.exportConfig")
-        #expect(controller.statusLabel.text?.contains("/bundle/Dictionaries/base.lx") == true)
-        #expect(controller.statusLabel.text?.contains("学习存储=不可用") == true)
+        #expect(controller.statusLabel.text?.contains("内置") == true)
+        #expect(controller.statusLabel.text?.contains("基础词库") == true)
+        #expect(controller.statusLabel.text?.contains("领域词库未提供") == true)
+        #expect(controller.statusLabel.text?.contains("学习存储不可用") == true)
+        #expect(controller.statusLabel.text?.contains("CEFR 数据未提供") == true)
+        #expect(controller.statusLabel.text?.contains("/bundle/Dictionaries") == false)
     }
 
     @Test func actualSchemeControlPersistsNewValueAndPreservesUnrelatedJSON() throws {
@@ -252,7 +256,7 @@ struct SettingsTests {
         #expect(json["scheme"] == nil)
         #expect((json["futureSetting"] as? [String: Bool])?["keep"] == true)
         #expect(controller.statusLabel.text == model.diagnostic)
-        #expect(model.diagnostic.contains("已保存"))
+        #expect(model.diagnostic.hasPrefix("已保存\n"))
         #expect(try files.contentsOfDirectory(atPath: directory.path).sorted() == [".lingxi-config.lock", "config.json"])
         // A fresh controller must observe disk, not the first model's mutable state.
         let reopened = SettingsViewController(model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory)))
@@ -279,8 +283,8 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil),
                                    statisticsHostFactory: { _ in host })
         model.clearLearning()
-        #expect(model.learningDiagnostic.contains("清除学习统计与上下文"))
-        #expect(model.learningDiagnostic.contains("用户词条已保留"))
+        #expect(model.learningDiagnostic == "已清除学习统计；用户词条已保留")
+
 
         host.clearError = .ffi(IOSFrameError(stage: 4, code: 9, recoverable: false,
                                              userVisible: true, detail: "learner"))
@@ -579,7 +583,8 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), runtimeOwner: owner)
         #expect(model.updateCloudSettings(endpoint: "https://api.deepseek.com/v1/chat/completions",
                                           model: "deepseek-chat", apiKey: "not-saved"))
-        #expect(model.diagnostic.contains("下次启用"))
+        #expect(model.diagnostic.hasPrefix("云端设置已保存\n"))
+        #expect(!model.diagnostic.contains("下次启用"))
         #expect(!model.diagnostic.contains("已有准入已关闭"))
     }
 
@@ -808,17 +813,19 @@ struct SettingsTests {
         #expect(!model.learningDiagnostic.contains("已清除"))
     }
 
-    @Test func task7DictionaryPageDisplaysTypedRustOwnerProjection() {
+    @Test func dictionaryPageShowsResourceAvailabilityWithoutRuntimeInternals() {
+
         let host = SettingsStatisticsHost()
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
         let controller = SettingsCategoryViewController(category: .dictionary, model: model)
         controller.loadViewIfNeeded()
         let labels = allSubviews(of: controller.view).compactMap { ($0 as? UILabel)?.text }
-        #expect(labels.contains { $0.contains("entries=9") })
-        #expect(labels.contains { $0.contains("LM=有") })
-        #expect(labels.contains { $0.contains("Rust path=/rust/base.lx") })
+        #expect(labels.contains { $0.contains("基础词库") })
+        #expect(labels.contains { $0.contains("Rust path=") } == false)
+        #expect(labels.contains { $0.contains("entries=") } == false)
+        #expect(labels.contains { $0.contains("/rust/") } == false)
         #expect(host.dictionaryInfoCalls > 0)
-        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+        #expect(model.dictionaryDiagnostic == "词库状态已更新")
     }
 
     @Test func task7AboutNoticeActionReflectsPackagedResourceAvailability() {
@@ -899,7 +906,7 @@ struct SettingsTests {
         }
     }
 
-    @Test func task7PartialNoticeReportsMissingPackagedName() throws {
+    @Test func task7PartialNoticeReportsShortSummaryWithoutMissingName() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let dictionaries = root.appendingPathComponent("Dictionaries")
@@ -917,7 +924,25 @@ struct SettingsTests {
         for text in ["base notice", "emoji attribution", "level attribution", "English license"] {
             #expect(model.noticeContent?.contains(text) == true)
         }
-        #expect(model.noticeDiagnostic.contains("NOTICE-domain.txt"))
+        #expect(model.noticeDiagnostic == "部分许可证信息已就绪")
+        #expect(!model.noticeDiagnostic.contains("NOTICE-domain.txt"))
+    }
+
+    @Test func unavailableNoticeUsesShortSummaryWithoutMissingFileNames() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let info = try PropertyListSerialization.data(fromPropertyList: [
+            "CFBundleIdentifier": "test.notice.empty", "CFBundlePackageType": "BNDL"
+        ], format: .xml, options: 0)
+        try info.write(to: root.appendingPathComponent("Info.plist"))
+        let bundle = try #require(Bundle(url: root))
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), noticeBundle: bundle)
+        #expect(model.noticeContent == nil)
+        #expect(model.noticeDiagnostic == "许可证信息暂不可用")
+        #expect(!model.noticeDiagnostic.contains("NOTICE-"))
+        #expect(!model.noticeDiagnostic.contains(root.path))
     }
 
     @Test func task7DictionaryDiagnosticRefreshesWithStatisticsOwner() {
@@ -925,10 +950,11 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
         host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
         model.refreshDictionary()
-        #expect(model.dictionaryDiagnostic.contains("读取失败"))
+        #expect(model.dictionaryDiagnostic == "词库状态暂不可用")
+        #expect(!model.dictionaryDiagnostic.contains("read"))
         host.readError = nil
         model.refreshStatistics()
-        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+        #expect(model.dictionaryDiagnostic == "词库状态已更新")
     }
 
     @Test func task7SuccessfulClearReplacesStaleDictionaryFailureDiagnostic() {
@@ -936,11 +962,11 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
         host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
         model.refreshDictionary()
-        #expect(model.dictionaryDiagnostic.contains("读取失败"))
+        #expect(model.dictionaryDiagnostic == "词库状态暂不可用")
+        #expect(!model.dictionaryDiagnostic.contains("读取失败"))
         host.readError = nil
         model.clearLearning()
-        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
-        #expect(!model.dictionaryDiagnostic.contains("读取失败"))
+        #expect(model.dictionaryDiagnostic == "词库状态已更新")
     }
 
     @Test func task7CloudKeyExportWarningResetsAfterClearingKey() throws {
@@ -1182,14 +1208,14 @@ struct SettingsTests {
         controller.loadViewIfNeeded()
         let row = try #require(allSubviews(of: controller.view)
             .first { $0.accessibilityIdentifier == "settings.item.inputSettingsApply" })
-        #expect(allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }.prefix(2) == [
-            "重新读取设置",
-            "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。"
-        ])
+        let labels = allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }
+        #expect(labels == ["重新读取设置", "重新读取设置"])
         let apply = try #require(allSubviews(of: row).compactMap { $0 as? UIButton }
             .first { $0.accessibilityIdentifier == "inputSettingsApply" })
         #expect(apply.title(for: .normal) == "重新读取设置")
         #expect(apply.accessibilityLabel == "重新读取设置")
+
+
         #expect(SettingsItemDispositionRegistry.disposition(for: "inputSettingsApply")
             == .runtimeControl(owner: "SettingsModel.reload / 只读 config.json"))
         apply.sendActions(for: .touchUpInside)
@@ -1197,7 +1223,8 @@ struct SettingsTests {
         #expect(model.configuration.behaviorRevision == changed.behaviorRevision)
         #expect(try store.load().behaviorRevision == changed.behaviorRevision)
         #expect(try Data(contentsOf: url) == beforeReload)
-        #expect(model.diagnostic.contains("无需重复写入"))
+        #expect(model.diagnostic.hasPrefix("设置已读取\n"))
+
     }
 
     @Test func nativePhoneMenuNavigatesToEveryFunctionalCategory() throws {

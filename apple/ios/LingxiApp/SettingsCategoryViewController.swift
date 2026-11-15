@@ -143,7 +143,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "learningStatisticsClear":
             let button = actionButton("清除统计（保留用户词条）", id: descriptor.id, action: #selector(clearLearning))
             button.isEnabled = model.hasStatisticsHost
-            return row(title: descriptor.title, detail: model.hasStatisticsHost ? "调用当前 Rust 统计宿主并在成功后持久化。" : "当前场景没有 Rust 统计宿主；未提供伪造清除按钮。", control: button)
+            return row(title: descriptor.title, detail: model.hasStatisticsHost ? nil : "统计暂不可用", control: button)
         case "showPinyinInCandidates":
             return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.showPinyinInCandidates))
         case "candidateWindowTheme":
@@ -167,7 +167,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             row.isHidden = model.configuration.inputMethod != .quanpin
             return row
         case "shuangpinScheme":
-            let row = row(title: descriptor.title, detail: "保存后键盘下次启用时使用。", control: segmented(
+            let row = row(title: descriptor.title, control: segmented(
                 id: descriptor.id,
                 items: IOSShuangpinScheme.allCases.map(\.displayName),
                 selected: IOSShuangpinScheme.allCases.firstIndex(of: model.configuration.shuangpinScheme) ?? 0
@@ -190,8 +190,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: "显式辅助段、内置笔画与自定义码表。",
                        control: actionButton("设置…", id: descriptor.id, action: #selector(openAuxiliarySettings)))
         case "inputSettingsApply":
-            return row(title: descriptor.title, detail: "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。",
-                       control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
+            return row(title: descriptor.title, control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
         case "inputModeSwitchKey", "pageKeyMapping":
             return row(title: descriptor.title, detail: descriptor.disposition.explanation)
         case let id where id.hasPrefix("fuzzy."):
@@ -289,7 +288,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         }
         let button = actionButton(model.configuration.scheme == scheme ? "当前方案" : "选择", id: id, action: #selector(selectScheme(_:)))
         button.tag = Int(scheme.rawValue)
-        return row(title: scheme.displayName, detail: "保存后键盘下次启用时使用。", control: button)
+        return row(title: scheme.displayName, control: button)
     }
 
     private func toggle(_ id: String, _ isOn: Bool) -> UISwitch {
@@ -555,7 +554,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     @objc private func applyCurrentSettings() {
-        model.reload(successMessage: "当前设置已从共享配置刷新；无需重复写入。")
+        model.reload(successMessage: "设置已读取")
         refresh()
     }
 
@@ -670,39 +669,38 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     private func dictionaryDetails() -> String {
-        var details: [String] = []
-        if let resource = model.resourceDiagnostics {
-            details.append("基础=\(resource.dictionaryPath)")
-            details.append("领域=\(resource.domainPath ?? "未提供")")
-            details.append("学习=\(resource.learningStorageAvailable ? (resource.learningDirectoryPath ?? "可用") : "不可用")")
+        let resource = model.resourceDiagnostics
+        let source = switch resource?.dictionarySource {
+        case .bundled: "内置词库"
+        case .downloaded: "官方下载"
+        case nil: "词库来源暂不可用"
         }
-        if let info = model.dictionaryInfoSnapshot {
-            details.append("Rust path=\(info.path)")
-            details.append("entries=\(info.entryCount), keys=\(info.keyCount), LM=\(info.hasLanguageModel ? "有" : "无"), learner=\(info.hasLearner ? "有" : "无")")
-        } else {
-            details.append("Rust dictionaryInfo 不可用；未显示伪造计数。")
-        }
-        return details.joined(separator: "；")
+        let base = resource == nil ? "基础词库状态暂不可用" : "基础词库可用"
+        let domain = resource?.domainPath == nil ? "领域词库未提供" : "领域词库可用"
+        let learning = resource?.learningStorageAvailable == true ? "学习存储可用" : "学习存储不可用"
+        let levels = resource?.levelsPath == nil ? "CEFR 数据未提供" : "CEFR 数据可用"
+        let engine = model.dictionaryInfoSnapshot == nil ? "词库状态暂不可用" : "词库状态可用"
+        return [source, base, domain, learning, levels, engine].joined(separator: " · ")
     }
 
     private func statisticsSummary() -> String {
-        guard let snapshot = model.statisticsSnapshot else { return "当前 Rust 统计宿主不可用；不显示伪造的零值。" }
+        guard let snapshot = model.statisticsSnapshot else { return "统计暂不可用" }
         return "今日提交 \(snapshot.usage.today.commits)，累计提交 \(snapshot.usage.total.commits)，活跃天数 \(snapshot.usage.activeDays)。"
     }
 
     private func usageSummary() -> String {
-        guard let usage = model.statisticsSnapshot?.usage else { return "暂无真实 Rust usage snapshot。" }
+        guard let usage = model.statisticsSnapshot?.usage else { return "用量统计暂不可用" }
         return "汉字 \(usage.total.hanzi)，中文词 \(usage.total.chineseWords)，英文词 \(usage.total.englishWords)。"
     }
 
     private func vocabularySummary() -> String {
-        guard let vocabulary = model.statisticsSnapshot?.vocabulary else { return "暂无真实 Rust vocabulary snapshot。" }
+        guard let vocabulary = model.statisticsSnapshot?.vocabulary else { return "词汇统计暂不可用" }
         return "见过 \(vocabulary.seen)，熟悉 \(vocabulary.familiar)，提交 \(vocabulary.committed)，本周新增 \(vocabulary.newThisWeek)。"
     }
 
     private func cefrSummary() -> String {
         guard let levels = model.statisticsSnapshot?.vocabulary.levels, !levels.isEmpty else {
-            return "当前词库未提供 CEFR 分层；不伪造分层数据。"
+            return "CEFR 数据未提供"
         }
         return levels.map { "\($0.level): \($0.committed)" }.joined(separator: "；")
     }

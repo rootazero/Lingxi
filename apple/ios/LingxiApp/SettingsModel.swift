@@ -175,10 +175,10 @@ final class SettingsModel {
     func reload(successMessage: String? = nil) {
         do {
             configuration = try store.load()
-            configurationDiagnostic = successMessage ?? "已读取本机共享设置。键盘在下次启用时读取；此处不检测键盘是否启用或完全访问状态。"
+            configurationDiagnostic = successMessage ?? "设置已读取"
         } catch {
             configuration = IOSConfiguration()
-            configurationDiagnostic = error.localizedDescription
+            configurationDiagnostic = "设置读取失败"
         }
         rebuildDiagnostic()
     }
@@ -186,7 +186,7 @@ final class SettingsModel {
     @discardableResult
     func save(
         _ mutation: (IOSConfiguration) throws -> IOSConfiguration,
-        successMessage: String = "设置已保存；键盘将在下次启用时读取。"
+        successMessage: String = "已保存"
     ) -> Bool {
         do {
             if let runtimeOwner {
@@ -219,22 +219,22 @@ final class SettingsModel {
             rebuildDiagnostic()
             return false
         }
-        return save({ try $0.withInputMethod(inputMethod) }, successMessage: "输入法类型已保存；键盘将在下次启用时读取。")
+        return save({ try $0.withInputMethod(inputMethod) }, successMessage: "已保存")
     }
 
     @discardableResult
     func selectKeyboardLayout(_ layout: IOSKeyboardLayout) -> Bool {
-        save({ $0.withKeyboardLayout(layout) }, successMessage: "键盘布局已保存；键盘将在下次启用时读取。")
+        save({ $0.withKeyboardLayout(layout) }, successMessage: "已保存")
     }
 
     @discardableResult
     func selectShuangpinScheme(_ scheme: IOSShuangpinScheme) -> Bool {
-        save({ $0.withShuangpinScheme(scheme) }, successMessage: "双拼方案已保存；键盘将在下次启用时读取。")
+        save({ $0.withShuangpinScheme(scheme) }, successMessage: "已保存")
     }
 
     @discardableResult
     func selectScheme(_ scheme: IOSInputScheme) -> Bool {
-        save({ $0.withScheme(scheme) }, successMessage: "输入方案已保存；键盘将在下次启用时读取。")
+        save({ $0.withScheme(scheme) }, successMessage: "已保存")
     }
 
     @discardableResult
@@ -244,12 +244,12 @@ final class SettingsModel {
 
     @discardableResult
     func updatePrivacyMode(_ enabled: Bool) -> Bool {
-        save({ $0.withPrivacyMode(enabled) }, successMessage: "隐私模式已保存；云端 AI 与学习行为按此配置执行。")
+        save({ $0.withPrivacyMode(enabled) }, successMessage: "隐私模式已保存")
     }
 
     @discardableResult
     func updateLearningPaused(_ paused: Bool) -> Bool {
-        save({ $0.withLearningPaused(paused) }, successMessage: "学习设置已保存；键盘将在下次启用时读取。")
+        save({ $0.withLearningPaused(paused) }, successMessage: "已保存")
     }
 
     @discardableResult
@@ -269,7 +269,7 @@ final class SettingsModel {
 
     @discardableResult
     func updateFuzzy(_ rule: IOSFuzzyRule, enabled: Bool) -> Bool {
-        save({ $0.withFuzzy(rule, enabled: enabled) }, successMessage: "模糊音设置已保存；键盘将在下次启用时读取。")
+        save({ $0.withFuzzy(rule, enabled: enabled) }, successMessage: "已保存")
     }
 
     @discardableResult
@@ -318,7 +318,7 @@ final class SettingsModel {
     private func saveCloudSettings(
         _ mutation: (IOSConfiguration) throws -> IOSConfiguration
     ) -> Bool {
-        let saved = save(mutation, successMessage: "云端设置已保存；键盘将在下次启用时重新校验云端准入。")
+        let saved = save(mutation, successMessage: "云端设置已保存")
         if saved {
             // Export recomputes the warning from the current bytes; do not retain a prior key warning.
             exportRequiresConfirmation = false
@@ -344,12 +344,12 @@ final class SettingsModel {
                 origin: settings.origin, policyRevision: revision,
                 fieldScope: IOSL2Consent.requiredFieldScope, granted: true
             ))
-        }, successMessage: "云端 L2 已明确授权；发送仍受安全输入、隐私与准入检查约束。")
+        }, successMessage: "云端 L2 已授权")
     }
 
     @discardableResult
     func revokeL2Consent() -> Bool {
-        save({ $0.withL2Consent(nil) }, successMessage: "云端 L2 授权已撤销；不会因保存 API key 自动恢复。")
+        save({ $0.withL2Consent(nil) }, successMessage: "云端 L2 授权已撤销")
     }
 
     @discardableResult
@@ -363,12 +363,12 @@ final class SettingsModel {
                 _ = try host.clearLearningStatistics()
                 try host.persist()
                 try readStatistics(using: host)
-                dictionaryDiagnostic = "词库状态来自当前 Rust dictionaryInfo owner。"
-                learningDiagnostic = "已清除学习统计与上下文；用户词条已保留。"
+                dictionaryDiagnostic = dictionaryInfoSnapshot == nil ? "词库状态暂不可用" : "词库状态已更新"
+                learningDiagnostic = "已清除学习统计；用户词条已保留"
             }
         } catch {
             clearStatisticsSnapshots()
-            learningDiagnostic = "清除失败：\(error.localizedDescription)"
+            learningDiagnostic = "学习统计清除失败"
         }
         rebuildDiagnostic()
     }
@@ -377,13 +377,13 @@ final class SettingsModel {
         do {
             try withStatisticsHost { (host: any IOSRustStatisticsHost) throws(IOSHostError) -> Void in
                 try readStatistics(using: host)
-                learningDiagnostic = "统计来自当前 Rust 宿主；日期由 iOS 宿主注入。"
-                dictionaryDiagnostic = "词库状态来自当前 Rust dictionaryInfo owner。"
+                learningDiagnostic = "统计已更新"
+                dictionaryDiagnostic = dictionaryInfoSnapshot == nil ? "词库状态暂不可用" : "词库状态已更新"
             }
         } catch {
             clearStatisticsSnapshots()
-            learningDiagnostic = "统计读取失败：\(error.localizedDescription)"
-            dictionaryDiagnostic = "词库状态读取失败：\(error.localizedDescription)"
+            learningDiagnostic = "统计暂不可用"
+            dictionaryDiagnostic = "词库状态暂不可用"
         }
         rebuildDiagnostic()
     }
@@ -392,11 +392,11 @@ final class SettingsModel {
         do {
             try withStatisticsHost { (host: any IOSRustStatisticsHost) throws(IOSHostError) -> Void in
                 dictionaryInfoSnapshot = try host.dictionaryInfo()
-                dictionaryDiagnostic = "词库状态来自当前 Rust dictionaryInfo owner。"
+                dictionaryDiagnostic = dictionaryInfoSnapshot == nil ? "词库状态暂不可用" : "词库状态已更新"
             }
         } catch {
             dictionaryInfoSnapshot = nil
-            dictionaryDiagnostic = "词库状态读取失败：\(error.localizedDescription)"
+            dictionaryDiagnostic = "词库状态暂不可用"
         }
         rebuildDiagnostic()
     }
@@ -467,37 +467,32 @@ final class SettingsModel {
     var optionalCandidateResourceExplanation: String {
         let english = Self.packagingStatus(resourceDiagnostics?.englishPath)
         let emoji = Self.packagingStatus(resourceDiagnostics?.emojiPath)
-        return "随包资源：English \(english)，Emoji \(emoji)。随包不代表解析成功或已启用；偏好将在键盘下次启用时读取。"
+        return "English \(english) · Emoji \(emoji)"
     }
 
     private func loadNoticeDiagnostics(bundle: Bundle?) {
         guard let resolvedBundle = bundle ?? IOSResourcePaths.embeddedKeyboardBundle() else {
-            noticeDiagnostic = "未找到已打包的 LingxiKeyboard NOTICE 资源。"
+            noticeDiagnostic = "许可证信息暂不可用"
             return
         }
         let names = ["NOTICE-base", "NOTICE-domain", "NOTICE-emoji", "NOTICE-levels-en",
                      "LICENSE-esdb", "LICENSE-cspell-software-terms", "LICENSE-typos"]
         var contents: [String] = []
-        var missing: [String] = []
+        var isPartial = false
         for name in names {
             guard let url = resolvedBundle.url(forResource: name, withExtension: "txt", subdirectory: "Dictionaries"),
                   let content = try? String(contentsOf: url, encoding: .utf8) else {
-                missing.append("\(name).txt")
+                isPartial = true
                 continue
             }
             contents.append(content)
         }
         guard !contents.isEmpty else {
-            noticeDiagnostic = "已找到键盘 bundle，但没有可读的随包 NOTICE 或许可证。"
+            noticeDiagnostic = "许可证信息暂不可用"
             return
         }
         noticeContent = contents.joined(separator: "\n\n")
-        if missing.isEmpty {
-            noticeDiagnostic = "已读取已打包 NOTICE（\(contents.count) 个文件）；内容为只读展示。"
-        } else {
-            let missingNames = missing.joined(separator: ", ")
-            noticeDiagnostic = "已读取部分已打包 NOTICE（\(contents.count) 个文件）；缺少 \(missingNames)。"
-        }
+        noticeDiagnostic = isPartial ? "部分许可证信息已就绪" : "许可证信息已就绪"
     }
 
     private func loadResourceDiagnostics() {
@@ -507,7 +502,7 @@ final class SettingsModel {
             resourceDiagnostic = Self.resourceMessage(paths.diagnostics)
         } catch {
             resourceDiagnostics = nil
-            resourceDiagnostic = "内置词库诊断不可用：\(error.localizedDescription)"
+            resourceDiagnostic = "词库资源暂不可用"
         }
     }
 
@@ -533,12 +528,10 @@ final class SettingsModel {
         case .bundled: "内置"
         case .downloaded: "官方下载"
         }
-        let domain = diagnostics.domainPath ?? "未提供（兼容词库）"
-        let learning = diagnostics.learningStorageAvailable
-            ? (diagnostics.learningDirectoryPath ?? "可用但未返回路径")
-            : "不可用"
-        let levels = packagingStatus(diagnostics.levelsPath)
-        return "词库诊断：来源=\(source)；基础词库=\(diagnostics.dictionaryPath)；领域词库=\(domain)；学习存储=\(learning)。CEFR \(levels)；等级统计以 Rust 实际读取结果为准。"
+        let domain = diagnostics.domainPath == nil ? "领域词库未提供" : "领域词库可用"
+        let learning = diagnostics.learningStorageAvailable ? "学习存储可用" : "学习存储不可用"
+        let levels = diagnostics.levelsPath == nil ? "CEFR 数据未提供" : "CEFR 数据可用"
+        return "\(source) · 基础词库可用 · \(domain) · \(learning) · \(levels)"
     }
 }
 

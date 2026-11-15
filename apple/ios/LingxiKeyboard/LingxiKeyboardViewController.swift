@@ -53,6 +53,13 @@ class LingxiKeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         inputView?.allowsSelfSizing = true
+        // Control keyboard height at the view level so the system respects allowsSelfSizing.
+        // A constraint on a subview (root) cannot propagate its height up to UIKit's keyboard
+        // measurement; the constraint must live on self.view / self.inputView directly.
+        let viewHeight = view.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
+        viewHeight.priority = .required
+        viewHeight.isActive = true
+        viewHeightConstraint = viewHeight
         activateSession()
     }
 
@@ -63,13 +70,19 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if heightConstraint?.constant != preferredKeyboardHeight { heightConstraint?.constant = preferredKeyboardHeight }
+        let target = preferredKeyboardHeight
+        if viewHeightConstraint?.constant != target { viewHeightConstraint?.constant = target }
+        if heightConstraint?.constant != target { heightConstraint?.constant = target }
         refreshKeyboard()
     }
 
+    // View-level height constraint (on self.view / inputView) for allowsSelfSizing keyboard height.
+    private var viewHeightConstraint: NSLayoutConstraint?
     private var preferredKeyboardHeight: CGFloat {
-        // Measured portrait budgets. Unsupported shapes are not promoted to supported layouts.
-        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 348
+        // Total keyboard view heights measured against iOS 27.2 native keyboard on iPhone 18 Pro at 3x.
+        // Native: 328pt total (294pt usable after 34pt safe-area bottom).
+        // iPad budgets are unchanged.
+        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 328
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -198,8 +211,10 @@ class LingxiKeyboardViewController: UIInputViewController {
         rootView = root
         interactionRouter = router
         view.addSubview(root)
-        // Size the hosted canvas, not the system-owned input view. A complete content
-        // constraint chain lets UIKit observe fitting-size changes and resize the remote host.
+        // Drive keyboard height through the hosted canvas, not the system-owned input view.
+        // root fills the view exactly (required top+bottom+leading+trailing) so root.bounds
+        // always matches view.bounds and key drawing lands in the correct screen position.
+        // Height is controlled via the view-level viewHeightConstraint set in viewDidLoad.
         let height = root.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
         height.priority = .init(999)
         NSLayoutConstraint.activate([
@@ -230,19 +245,22 @@ class LingxiKeyboardViewController: UIInputViewController {
         // Use this view's screen, never a process-global screen or an invented viewport.
         let size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size
             ?? view.window?.screen.bounds.size ?? .zero
+        let insets = view.safeAreaInsets
         os_log(.info, log: OSLog(subsystem: "com.lingxi.app.keyboard", category: "layout"),
                "refreshKeyboard viewport=(%g,%g), canvas=(%g,%g), view=(%g,%g)",
                size.width, size.height, root.bounds.width, root.bounds.height, view.bounds.width, view.bounds.height)
-        let insets = view.safeAreaInsets
         let idiom: KeyboardTraits.Idiom = switch traitCollection.userInterfaceIdiom {
         case .phone: .phone; case .pad: .pad; default: .other
         }
         let category = traitCollection.preferredContentSizeCategory
         let contentSize: KeyboardTraits.ContentSize = category.isAccessibilityCategory ? .accessibility :
             ([UIContentSizeCategory.extraSmall, .small, .medium].contains(category) ? .small : .large)
+        // Fall back to preferredKeyboardHeight on the first render before AutoLayout resolves root.bounds.
+        let availableHeight = root.bounds.height > 0 ? root.bounds.height : preferredKeyboardHeight
+        let canvasWidth = root.bounds.width > 0 ? root.bounds.width : view.bounds.width
         let traits = KeyboardTraits(idiom: idiom,
             hostViewport: .init(width: size.width, height: size.height),
-            canvasWidth: root.bounds.width, availableHeight: root.bounds.height,
+            canvasWidth: canvasWidth, availableHeight: availableHeight,
             safeArea: .init(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right),
             appearance: traitCollection.userInterfaceStyle == .dark ? .dark : .light,
             contrast: traitCollection.accessibilityContrast == .high ? .high : .normal,

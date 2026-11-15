@@ -120,11 +120,11 @@ struct KeyboardLifecycleTests {
             let height = try #require(root.constraints.first {
                 $0.isActive && $0.firstItem === root && $0.firstAttribute == .height && $0.secondItem == nil
             })
-            #expect(height.constant == 348)
+            #expect(height.constant == 328)
             #expect(height.priority == UILayoutPriority(999))
             let fitting = controller.view.systemLayoutSizeFitting(CGSize(width: 402, height: 0),
                 withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-            #expect(fitting.width == 402 && fitting.height == 348)
+            #expect(fitting.width == 402 && fitting.height == 328)
             if let previousRoot {
                 #expect(previousRoot !== root && previousRoot.superview == nil)
                 #expect(previousHeight?.isActive == false)

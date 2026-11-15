@@ -38,7 +38,7 @@ enum KeyboardGeometry {
 
         // These support envelopes and breakpoints are project calibration, not Apple thresholds.
         switch traits.idiom {
-        case .phone where (320...500).contains(bounds.width) && (314...400).contains(bounds.height):
+        case .phone where (320...500).contains(bounds.width) && (266...400).contains(bounds.height):
             return scheme == .nineKey ? .iPhoneNineKeyPortrait : .iPhonePortrait
         case .pad where (700..<950).contains(bounds.width) && (320...430).contains(bounds.height):
             return .iPadCompactPortrait
@@ -288,7 +288,7 @@ enum KeyboardGeometry {
             let unit = (bounds.width - row.left - row.right - row.gaps.reduce(0, +)) /
                 row.keys.reduce(0) { $0 + $1.weight }
             let top = rowIndex == 0 ? stripHeight : (rows[rowIndex - 1].y + rows[rowIndex - 1].height + row.y) / 2
-            let bottom = rowIndex == rows.count - 1 ? row.y + row.height + 4 : (row.y + row.height + rows[rowIndex + 1].y) / 2
+            let bottom = rowIndex == rows.count - 1 ? min(row.y + row.height + 4, bounds.height) : (row.y + row.height + rows[rowIndex + 1].y) / 2
             return row.keys.enumerated().map { column, key in
                 let prefix = row.keys.prefix(column).reduce(0) { $0 + $1.weight }
                 let x = bounds.x + row.left + unit * prefix + row.gaps.prefix(column).reduce(0, +)

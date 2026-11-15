@@ -155,7 +155,6 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             panelEchoText: panelEchoText)
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
             let message = visibleStatusText ?? ""
-            let keyAreaHeight = bounds.height - safeAreaInsets.bottom
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
         }

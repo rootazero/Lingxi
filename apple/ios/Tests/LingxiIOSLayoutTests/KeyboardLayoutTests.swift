@@ -51,6 +51,17 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     }
 }
 
+@Test("Phone canvas budget ends at the visible bottom row")
+func phoneCanvasBudget() {
+    // preferredKeyboardHeight=328, safeArea.bottom=34 → usable=294.
+    // Key rows end at y=266 (geometry constant); hit frames extend to usable bottom (294).
+    let layout = KeyboardLayout.make(traits: layoutTraits(height: 328, safeArea: KeyboardInsets(bottom: 34)), frame: layoutFrame())
+    #expect(layout.mode == .iPhonePortrait)
+    #expect(layout.usableBounds.height == 294)
+    #expect(layout.rows.last?.last?.visualFrame.maxY == 266)
+    #expect(layout.rows.last?.allSatisfy { $0.hitFrame.maxY <= 294 } == true)
+}
+
 @Test("Nine-key profile keeps digit composition in Rust and exposes verified choice identities")
 func nineKeyProfile() {
     let choices = [
@@ -238,7 +249,7 @@ func returnStates(_ sample: (KeyboardReturnAction, String, Bool)) {
 @Test("Unsupported host/canvas/context combinations expose no active geometry", arguments: [
     layoutTraits(width: 319), layoutTraits(width: 501, viewport: KeyboardSize(width: 600, height: 1000)),
     layoutTraits(height: 216, safeArea: KeyboardInsets()), layoutTraits(height: 226, safeArea: KeyboardInsets()),
-    layoutTraits(height: 280), layoutTraits(height: 347), layoutTraits(viewport: KeyboardSize(width: 956, height: 440)),
+    layoutTraits(height: 280), layoutTraits(height: 265), layoutTraits(viewport: KeyboardSize(width: 956, height: 440)),
     layoutTraits(viewport: KeyboardSize(width: 0, height: 0)),
     layoutTraits(viewport: KeyboardSize(width: 300, height: 1000)),
     layoutTraits(idiom: .pad, width: 440), layoutTraits(idiom: .other),

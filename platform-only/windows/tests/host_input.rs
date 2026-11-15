@@ -523,6 +523,79 @@ fn structured_ascii_continuations_remain_direct_after_positive_prefixes() {
 }
 
 #[test]
+fn real_shift_prefix_preserves_structured_ascii_continuations() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    for (name, punctuation_mode, input_text, expected) in [
+        (
+            "url-halfwidth",
+            "halfwidth",
+            "https://a.com",
+            "https://a.com",
+        ),
+        (
+            "url-fullwidth",
+            "fullwidth",
+            "https://a.com",
+            "https://a.com",
+        ),
+        ("email-halfwidth", "halfwidth", "x@y.com", "x@y.com"),
+        ("email-fullwidth", "fullwidth", "x@y.com", "x@y.com"),
+    ] {
+        let dir = TestDir::new(name);
+        let mut host = host(
+            &dir,
+            DesktopConfig {
+                chinese_punctuation_mode: punctuation_mode.to_owned(),
+                smart_punctuation_enabled: true,
+                ..DesktopConfig::default()
+            },
+        );
+        let mut aggregate = String::new();
+        let process = |host: &mut WindowsHost, aggregate: &mut String, event: WindowInput| {
+            let _before = host.snapshot();
+            host.process_input(event);
+            aggregate.push_str(&host.consume_commit());
+            assert!(host.consume_commit().is_empty());
+        };
+        let shifted = |key: &str, value: &str| {
+            let mut event = text(key, value);
+            event.shift = true;
+            event
+        };
+        let (prefix, shifted_key, shifted_value, suffix) = if input_text.contains('@') {
+            ("x", "@", "@", "y.com")
+        } else {
+            ("https", ":", ":", "//a.com")
+        };
+        for character in prefix.chars() {
+            let value = character.to_string();
+            process(&mut host, &mut aggregate, text(&value, &value));
+        }
+        process(
+            &mut host,
+            &mut aggregate,
+            input(InputPhase::KeyDown, "ShiftLeft", ""),
+        );
+        process(
+            &mut host,
+            &mut aggregate,
+            shifted(shifted_key, shifted_value),
+        );
+        process(
+            &mut host,
+            &mut aggregate,
+            input(InputPhase::KeyUp, "ShiftLeft", ""),
+        );
+        for character in suffix.chars() {
+            let value = character.to_string();
+            process(&mut host, &mut aggregate, text(&value, &value));
+        }
+        assert_eq!(aggregate, expected);
+        assert!(host.snapshot().raw_input.is_empty());
+    }
+}
+
+#[test]
 fn structured_ascii_context_resets_on_whitespace_non_ascii_and_focus_loss() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
     for (name, reset) in [("whitespace", " "), ("non-ascii", "中"), ("focus-loss", "")] {

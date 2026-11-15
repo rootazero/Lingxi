@@ -333,6 +333,7 @@ impl WindowsHost {
                     if committed.status == "engineError" {
                         return committed;
                     }
+                    self.punctuation.did_commit(&committed.commit);
                 }
                 if self.is_punctuation(character) {
                     if !self.process_punctuation(&character.to_string()) {

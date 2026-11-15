@@ -142,6 +142,7 @@ test("production capture sessions reject stale callbacks and accept each fresh P
   });
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
+  expect(app.texts()).toContain("capture session: 0 active: true");
 
   await app.press("设置");
   await app.press("返回工作台");
@@ -156,6 +157,7 @@ test("production capture sessions reject stale callbacks and accept each fresh P
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
+  expect(app.texts()).toContain("capture session: 4 active: true");
 });
 
 test("production capture unavailable remount shows one error and fallback remains single bound", async () => {

@@ -14,6 +14,8 @@ type ControlledCaptureProps = {
 };
 
 let controlledCaptureSession: number | null = null;
+const observedCaptureSession = signal(-1);
+const observedCaptureActive = signal(false);
 function ControlledCapture(props: ControlledCaptureProps) {
   const previous = controlledCaptureSession;
   if (previous !== props.session) {
@@ -31,6 +33,8 @@ function ControlledCapture(props: ControlledCaptureProps) {
       available: !unavailable,
       error: unavailable ? "fixture_capture_unavailable" : "",
     } });
+    observedCaptureSession.set(props.session);
+    observedCaptureActive.set(props.active);
     controlledCaptureSession = props.session;
   }
   return <View />;
@@ -266,6 +270,7 @@ mount(() => (
     <CandidateTextMeasurement />
     <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
+    <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
     <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} /></If>
   </View>
 ));

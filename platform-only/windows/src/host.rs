@@ -171,7 +171,9 @@ impl WindowsHost {
                 self.snapshot()
             }
             InputPhase::KeyDown => {
-                self.last_candidate_repeat = None;
+                if !input.repeat || input.logical_key != "Unidentified" {
+                    self.last_candidate_repeat = None;
+                }
                 self.process_key_down(input)
             }
             InputPhase::KeyUp => {

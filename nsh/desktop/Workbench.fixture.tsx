@@ -247,7 +247,7 @@ const fakeHost: WorkbenchHost = {
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: true, saved: true, cancelled: false, error: null };
   },
   exportDictionary: (id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult => {
-    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: false, saved: false, cancelled: false, error: overwriteConfirmed ? null : "overwrite confirmation required" };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: overwriteConfirmed, saved: overwriteConfirmed, cancelled: !overwriteConfirmed, error: overwriteConfirmed ? null : "overwrite confirmation required" };
   },
   learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false, error: null }),
   clearLearningStatistics: (): LearningOperationResult => {
@@ -255,7 +255,6 @@ const fakeHost: WorkbenchHost = {
     return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
   },
   clearPersonalExpressions: (): LearningOperationResult => {
-    learningStatisticsState = { ...learningStatisticsState, userWords: 0 };
     return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
   },
   applySettings: (next) => {

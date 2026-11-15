@@ -8,7 +8,12 @@ async function openPreferences(params: Record<string, unknown> = {}) {
     height: Number(height),
     host: {
       params: hostParams,
-      handlers: { applySettings: null, reloadConfig: null },
+      handlers: {
+        applySettings: null,
+        reloadConfig: null,
+        clearLearningStatistics: null,
+        clearPersonalExpressions: null,
+      },
     },
   });
   await app.press("设置");
@@ -38,14 +43,26 @@ test("dictionary maintenance controls use actual library values and separate lea
   await app.press("清除学习统计");
   expect(app.texts().join("\n")).toContain("确认清除学习统计？");
   await app.press("取消清除学习统计");
-  expect(calls(app, "clearLearningStatistics").length).toBe(0);
-  await app.press("清除学习统计");
-  await app.press("确认清除学习统计");
-  expect(app.texts()).toContain("用户词：3 · 计数：0 · n-gram：0 · tick：0");
   await app.press("清除个人表达");
   expect(app.texts().join("\n")).toContain("确认清除个人表达？");
   await app.press("确认清除个人表达");
-  expect(app.texts()).toContain("用户词：0 · 计数：0 · n-gram：0 · tick：0");
+  expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
+  await app.press("清除学习统计");
+  await app.press("确认清除学习统计");
+  expect(app.texts()).toContain("用户词：3 · 计数：0 · n-gram：0 · tick：0");
+});
+test("destructive confirmations expire after navigation or unrelated settings", async () => {
+  const app = await openPreferences();
+  await app.press("清除学习统计");
+  expect(app.texts().join("\n")).toContain("确认清除学习统计？");
+  await app.press("每页候选 6 个");
+  expect(app.texts().join("\n")).not.toContain("确认清除学习统计？");
+
+  await app.press("清除个人表达");
+  await app.press("设置分类：词库");
+  await app.press("设置分类：通用");
+  expect(app.texts().join("\n")).not.toContain("确认清除个人表达？");
+  expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
 });
 test("preferences categories are navigable", async () => {
   const app = await openPreferences();

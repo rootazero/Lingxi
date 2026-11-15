@@ -59,12 +59,8 @@ export function Workbench(props: {
   });
   function requestNativeCapture() {
     releaseKeymap();
-    if (captureError()) {
-      captureEnabled.set(false);
-      captureRequested.set(false);
-      bindFallbackKeymap();
-      return;
-    }
+    captureError.set("");
+    captureEnabled.set(false);
     captureGeneration += 1;
     captureRequested.set(true);
   }
@@ -102,11 +98,12 @@ export function Workbench(props: {
 
   function handleCaptureStatus(status: { session: number; available: boolean; error: string }) {
     if (status.session !== captureGeneration || !captureRequested()) return;
-    captureError.set(status.error);
     if (status.available) {
+      captureError.set("");
       captureEnabled.set(true);
       return;
     }
+    captureError.set(status.error);
     releaseNativeCapture();
   }
 
@@ -174,11 +171,15 @@ export function Workbench(props: {
       return;
     }
     if (request.operation === "export" && request.id) {
-      const token = request.token;
       const preview = host.exportDictionary(request.id, result.path, false);
-      if (preview.error) maintenanceError.set(preview.error);
-      pendingExport.set({ token, id: request.id, destination: result.path });
+      controller.applyDictionaryResult(preview);
       synchronize();
+      if (preview.cancelled) {
+        pendingExport.set({ token: request.token, id: request.id, destination: result.path });
+      } else {
+        pendingExport.set(null);
+      }
+      return;
     }
   }
 

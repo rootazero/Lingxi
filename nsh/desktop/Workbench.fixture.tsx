@@ -1,6 +1,6 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
-import { CandidateTextMeasurement, OwnedWindowInput } from "./native";
+import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
 import type {
   DesktopSettings,
@@ -15,6 +15,35 @@ import type {
   SupplementalSources,
   WindowInput,
 } from "./native";
+
+type FixtureLibraryDialogProps = {
+  token: number;
+  operation: "import" | "export";
+  onResult: (event: { result: {
+    token: number;
+    operation: "import" | "export";
+    path: string;
+    cancelled: boolean;
+    error: string;
+  } }) => void;
+};
+const scheduledLibraryDialogTokens = new Set<number>();
+function DelayedLibraryDialog(props: FixtureLibraryDialogProps) {
+  if (!scheduledLibraryDialogTokens.has(props.token)) {
+    scheduledLibraryDialogTokens.add(props.token);
+    setTimeout(() => {
+      props.onResult({ result: {
+      token: props.token,
+      operation: props.operation,
+      path: "stale-import.lx",
+      cancelled: false,
+      error: "",
+    } });
+    }, 1000);
+  }
+  return <Text>fixture-dialog-open</Text>;
+}
+const delayedLibraryDialog = DelayedLibraryDialog as unknown as typeof LibraryDialog;
 
 type CaptureStatus = { session: number; available: boolean; error: string };
 type CaptureInput = { session: number; input: WindowInput };
@@ -311,6 +340,7 @@ const fakeHost: WorkbenchHost = {
 
 const useControlledCapture = host.params.controlledCapture === true;
 const captureComponent = useControlledCapture ? controlledCapture : undefined;
+const dialogComponent = host.params.delayedLibraryDialog === true ? delayedLibraryDialog : undefined;
 
 let actualSettings: DesktopSettings = {
   inputScheme: "quanpin",
@@ -337,7 +367,7 @@ mount(() => (
     <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

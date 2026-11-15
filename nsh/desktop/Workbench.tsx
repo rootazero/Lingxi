@@ -38,6 +38,8 @@ export function Workbench(props: {
   initialPersistenceError?: string;
   /** Test-controlled capture seam; production defaults to the native owned component. */
   capture?: typeof OwnedWindowInput;
+  /** Test-controlled dialog seam; production defaults to the native owned component. */
+  libraryDialog?: typeof LibraryDialog;
 }) {
   const host = props.host;
   const settings = signal(props.settings);
@@ -150,6 +152,12 @@ export function Workbench(props: {
   }
 
 
+  function invalidatePickerContext() {
+    nextPickerToken += 1;
+    picker.set(null);
+    pendingExport.set(null);
+  }
+
   function startPicker(operation: "import" | "export", details: { role?: DictionaryRole; id?: string } = {}) {
     nextPickerToken += 1;
     pendingExport.set(null);
@@ -197,13 +205,13 @@ export function Workbench(props: {
   }
 
   function selectBase(id: string) {
-    pendingExport.set(null);
+    invalidatePickerContext();
     controller.applyDictionaryResult(host.selectBaseDictionary(id));
     synchronize();
   }
 
   function toggleExtension(id: string, enabled: boolean) {
-    pendingExport.set(null);
+    invalidatePickerContext();
     controller.applyDictionaryResult(host.setExtensionEnabled(id, enabled));
     synchronize();
   }
@@ -259,6 +267,7 @@ export function Workbench(props: {
 
   const theme = activeTheme();
   const Capture = props.capture ?? OwnedWindowInput;
+  const Dialog = props.libraryDialog ?? LibraryDialog;
   return (
     <View
       focusable
@@ -310,14 +319,13 @@ export function Workbench(props: {
           onApply={applySettings}
           onReload={reloadConfig}
           onClose={() => {
-            picker.set(null);
-            pendingExport.set(null);
+            invalidatePickerContext();
             preferencesOpen.set(false);
             requestNativeCapture();
           }}
         />
         <If when={picker() !== null}>
-          <LibraryDialog
+          <Dialog
             token={picker()?.token ?? 0}
             operation={picker()?.operation === "export" ? "export" : "import"}
             onResult={({ result }) => handleLibraryDialog(result as LibraryDialogResult)}

@@ -1,5 +1,19 @@
 import { expect, open, test } from "nsh/test";
 
+test("dictionary picker ignores a delayed result after selection changes context", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { delayedLibraryDialog: true } },
+  });
+  await app.press("设置");
+  await app.press("设置分类：词库");
+  await app.press("导入基础词库");
+  expect(app.texts()).toContain("fixture-dialog-open");
+  await app.press("选择基础词库 bundled-base");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  expect(app.texts()).not.toContain("stale-import.lx");
+});
+
 test("real Workbench renders prerecorded input, candidates, commit, paging and settings", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 800 });
   expect(app.texts()).toContain("编码：nihao");

@@ -10,6 +10,21 @@ private func layerFrame(count: Int) -> IOSFrame {
 }
 
 struct KeyboardLayerTests {
+    @Test(arguments: [KeyboardInputState.Layer.numbersMore, .emoji, .emoticons])
+    func everyPanelExposesNavigationAndRealContent(_ layer: KeyboardInputState.Layer) {
+        let state = KeyboardInputState(layer: layer)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        #expect(!layout.rows.isEmpty)
+        #expect(layout.keys.contains { $0.action == .alphabet })
+        #expect(layout.keys.contains { if case .literal = $0.action { true } else { false } })
+        if layer == .emoji || layer == .emoticons {
+            #expect(layout.keys.contains { key in
+                if case .literal(let value, _) = key.action { return value.unicodeScalars.count > 1 || layer == .emoticons }
+                return false
+            })
+        }
+    }
+
     @Test(arguments: [KeyboardInputState.Language.chinese, .latin],
           [KeyboardInputState.Layer.numbers, .symbols])
     func symbolPagesHaveRealGlyphsWidthControlAndSharedGeometry(_ language: KeyboardInputState.Language,

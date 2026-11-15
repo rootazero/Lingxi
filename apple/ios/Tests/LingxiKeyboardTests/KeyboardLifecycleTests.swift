@@ -435,8 +435,15 @@ struct KeyboardLifecycleTests {
         controller.engineFactory = { _ in engine }
         controller.loadViewIfNeeded()
         defer { controller.viewWillDisappear(false) }
+        let router = try #require(controller.interactionRouter)
+        router.activate(.toggle)
+        router.scroll(by: 120)
+        #expect(router.activate(.key(.emoji)))
+        #expect(router.inputState.layer == .emoji)
 
         #expect(controller.selectScheme(.nineKey))
+        #expect(router.inputState == KeyboardInputState())
+        #expect(router.candidatesExpanded == false && router.candidateScrollOffset == 0)
         #expect(engine.schemes == [.nineKey])
         #expect(controller.effectiveConfiguration.inputMethod == .quanpin)
         #expect(controller.effectiveConfiguration.keyboardLayout == .nineKey)

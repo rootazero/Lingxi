@@ -71,7 +71,8 @@ final class KeyboardInteractionRouter {
         }
         do throws(KeyboardSessionError) {
             try session.validateContact(epoch: epoch, nowMs: nowMs())
-            guard state.language == inputState.language, state.layer == inputState.layer else { throw KeyboardSessionError.staleContact }
+            guard state.language == inputState.language, state.layer == inputState.layer,
+                  state.panelPage == inputState.panelPage else { throw KeyboardSessionError.staleContact }
         } catch let error {
             lastError = error; onChange(); return false
         }
@@ -147,26 +148,61 @@ final class KeyboardInteractionRouter {
         }
         switch action {
         case .shift: tapShift()
-        case .numbers: inputState = inputState.replacing(layer: .numbers)
-        case .symbols: inputState = inputState.replacing(layer: .symbols)
-        case .punctuation: inputState = inputState.replacing(layer: .punctuation)
-        case .emoji: inputState = inputState.replacing(layer: .emoji)
-        case .emoticons: inputState = inputState.replacing(layer: .emoticons)
+        case .numbers: try transition(to: .numbers)
+        case .numbersMore: try transition(to: .numbersMore)
+        case .symbols: try transition(to: .symbols)
+        case .punctuation: try transition(to: .punctuation)
+        case .emoji:
+            try transition(to: .emoji, settlingCandidate: true)
+        case .emoticons:
+            try transition(to: .emoticons, settlingCandidate: true)
+        case .panelPage(let delta):
+            let pageCount = KeyboardPanelCatalog.pageCount(for: inputState.layer, pageSize: 9)
+            let page = min(max(0, inputState.panelPage + Int(delta)), max(0, pageCount - 1))
+            inputState = inputState.replacing(panelPage: page)
+            candidateScrollOffset = 0
+            revealHighlight = false
         case .choosePinyin:
             guard let choice = session.frame?.pinyinChoices.first else { return }
             try session.selectPinyin(choice, nowMs: nowMs())
             pinyinScrollOffset = 0
-        case .alphabet: inputState = inputState.replacing(layer: .alphabet)
+        case .alphabet: try transition(to: .alphabet)
         case .width(let width):
             let next: KeyboardInputState.Width = switch width { case .auto: .half; case .half: .full; case .full: .auto }
             inputState = inputState.replacing(width: next)
         case .switchToLatin:
+            let heldShiftWasUsed = heldShiftUsed
             try session.perform(.settleRaw, nowMs: nowMs())
             inputState = inputState.replacing(language: inputState.language == .chinese ? .latin : .chinese,
-                                             layer: .alphabet, letterCase: .lower, shiftHeld: false)
-            lastShiftTap = nil
+                                             layer: .alphabet, letterCase: .lower, shiftHeld: false, panelPage: 0)
+            resetTransientPresentation()
+            heldShiftUsed = heldShiftWasUsed
         default: try textAction(action)
         }
+    }
+
+    private func transition(to layer: KeyboardInputState.Layer, settlingCandidate: Bool = false) throws(KeyboardSessionError) {
+        if settlingCandidate { try session.perform(.settleCandidate, nowMs: nowMs()) }
+        let heldShiftWasUsed = heldShiftUsed
+        inputState = inputState.replacing(layer: layer, letterCase: inputState.letterCase == .caps ? .caps : .lower,
+                                          shiftHeld: false, panelPage: 0)
+        resetTransientPresentation()
+        heldShiftUsed = heldShiftWasUsed
+    }
+
+    private func resetTransientPresentation() {
+        candidatesExpanded = false
+        candidateScrollOffset = 0
+        pinyinScrollOffset = 0
+        revealHighlight = false
+        lastShiftTap = nil
+        heldShiftUsed = false
+    }
+
+    func resetForSchemeChange() {
+        inputState = KeyboardInputState()
+        resetTransientPresentation()
+        onChange()
     }
 
     private func textAction(_ action: KeyboardKeyAction) throws(KeyboardSessionError) {

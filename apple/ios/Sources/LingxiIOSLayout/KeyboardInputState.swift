@@ -3,7 +3,7 @@ import LingxiIOSShared
 
 public struct KeyboardInputState: Equatable, Sendable {
     public enum Language: Equatable, Sendable { case chinese, latin }
-    public enum Layer: Equatable, Sendable { case alphabet, numbers, symbols, punctuation, emoji, emoticons }
+    public enum Layer: Equatable, Sendable { case alphabet, numbers, numbersMore, symbols, punctuation, emoji, emoticons }
     public enum LetterCase: Equatable, Sendable { case lower, upper, caps }
     public enum Width: String, CaseIterable, Sendable { case auto, half, full }
 
@@ -12,22 +12,25 @@ public struct KeyboardInputState: Equatable, Sendable {
     public let letterCase: LetterCase
     public let width: Width
     public let shiftHeld: Bool
+    public let panelPage: Int
 
     public init(language: Language = .chinese, layer: Layer = .alphabet,
-                letterCase: LetterCase = .lower, width: Width = .auto, shiftHeld: Bool = false) {
+                letterCase: LetterCase = .lower, width: Width = .auto, shiftHeld: Bool = false,
+                panelPage: Int = 0) {
         self.language = language
         self.layer = layer
         self.letterCase = letterCase
         self.width = width
         self.shiftHeld = shiftHeld
+        self.panelPage = max(0, panelPage)
     }
 
     public func replacing(language: Language? = nil, layer: Layer? = nil,
                           letterCase: LetterCase? = nil, width: Width? = nil,
-                          shiftHeld: Bool? = nil) -> Self {
+                          shiftHeld: Bool? = nil, panelPage: Int? = nil) -> Self {
         Self(language: language ?? self.language, layer: layer ?? self.layer,
              letterCase: letterCase ?? self.letterCase, width: width ?? self.width,
-             shiftHeld: shiftHeld ?? self.shiftHeld)
+             shiftHeld: shiftHeld ?? self.shiftHeld, panelPage: panelPage ?? self.panelPage)
     }
 
     public var widthLabel: String {

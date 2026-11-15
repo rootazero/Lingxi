@@ -88,29 +88,45 @@ enum KeyboardGeometry {
         let unit = (width - 2 * edge - 24) / 5
         let alphabet = state.layer == .alphabet
         let confirmation: KeyboardKeyAction = composing ? .confirmCandidate : .returnAction(action)
-        let glyphs: [[String]] = switch state.layer {
-        case .numbers: [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
-        case .symbols: [["[", "]", "{"], ["}", "#", "%"], ["+", "=", "*"]]
-        case .punctuation: [[",", ".", "?"], ["!", "、", ":"], [";", "…", "—"]]
-        case .emoji: [["😀", "😂", "🥰"], ["👍", "🙏", "❤️"], ["🎉", "😊", "😭"]]
-        case .emoticons: [["^_^", "^o^", "(笑)"], ["T_T", ">_<", "-_-"], ["•‿•", "(._.)", "♡"]]
+        let glyphValues: [String] = switch state.layer {
+        case .numbers: Array("123456789").map(String.init)
         case .alphabet: []
+        default: KeyboardPanelCatalog.items(for: state.layer, page: state.panelPage, pageSize: 9).map(\.value)
         }
+        let panelValues = (0..<3).map { index in Array(glyphValues.dropFirst(index * 3).prefix(3)) }
         let values: [[Key]] = alphabet ? [
             [key(.punctuation), key(.digit(2)), key(.digit(3))],
             [key(.digit(4)), key(.digit(5)), key(.digit(6))],
             [key(.digit(7)), key(.digit(8)), key(.digit(9))]
-        ] : glyphs.map { $0.map { key(state.literal($0, policy: policy)) } }
+        ] : panelValues.map { row in row.map { key(state.literal($0, policy: policy)) } }
+        let firstAction: KeyboardKeyAction = state.panelPage > 0 ? .panelPage(-1) : panelBackAction(for: state.layer)
+        let secondAction: KeyboardKeyAction = switch state.layer {
+        case .numbers: .numbersMore
+        case .numbersMore: .numbers
+        default: .numbers
+        }
+        let pageCount = KeyboardPanelCatalog.pageCount(for: state.layer, pageSize: 9)
+        let lastAction: KeyboardKeyAction = state.panelPage + 1 < pageCount ? .panelPage(1) : (composing ? .input("'") : .emoticons)
+        let bottomSecond: KeyboardKeyAction = alphabet ? .choosePinyin :
+            (state.layer == .numbers ? state.literal("0", policy: policy) : .alphabet)
         return [
-            Row(keys: [key(alphabet ? .numbers : .alphabet)] + values[0] + [key(.delete)],
+            Row(keys: [key(firstAction)] + values[0] + [key(.delete)],
                 y: metrics.top, height: metrics.height, left: edge, right: edge, gap: 6),
-            Row(keys: [key(.symbols)] + values[1] + [key(composing ? .input("'") : .emoticons)],
+            Row(keys: [key(secondAction)] + values[1] + [key(lastAction)],
                 y: metrics.top + pitch, height: metrics.height, left: edge, right: edge, gap: 6),
             Row(keys: [key(.switchToLatin)] + values[2] + [key(confirmation)],
                 y: metrics.top + 2 * pitch, height: metrics.height, left: edge, right: edge, gap: 6),
-            Row(keys: [key(.emoji), key(state.layer == .numbers ? state.literal("0", policy: policy) : .choosePinyin), key(.space, 2 + 6 / unit), key(confirmation)],
+            Row(keys: [key(.emoji), key(bottomSecond), key(.space, 2 + 6 / unit), key(confirmation)],
                 y: metrics.top + 3 * pitch, height: metrics.height, left: edge, right: edge, gap: 6)
         ]
+    }
+
+    private static func panelBackAction(for layer: KeyboardInputState.Layer) -> KeyboardKeyAction {
+        switch layer {
+        case .numbersMore: .numbers
+        case .alphabet, .numbers: .alphabet
+        case .symbols, .punctuation, .emoji, .emoticons: .alphabet
+        }
     }
 
     static func placeNineKey(_ rows: [Row], in bounds: KeyboardRect, stripHeight: Double) -> [[KeyboardKeyLayout]] {
@@ -190,12 +206,12 @@ enum KeyboardGeometry {
                     return Row(keys: keys, y: row.y + 44, height: row.height, left: row.left,
                         right: row.right, gap: row.gaps.count > 1 ? row.gaps[1] : 6, outerGap: row.gaps.first)
                 }
-                return state.layer == .alphabet ? latin : symbolRows(base: latin, state: state, policy: policy)
+                return state.layer == .alphabet ? latin : panelRows(base: latin, state: state, policy: policy, action: action)
             }
             return nineKeyRows(width: width, action: action, state: state, policy: policy,
                 composing: !frame.preedit.isEmpty)
         }
-        if state.layer != .alphabet { return symbolRows(base: base, state: state, policy: policy) }
+        if state.layer != .alphabet { return panelRows(base: base, state: state, policy: policy, action: action) }
         let composing = frame.preedit.contains { !$0.text.isEmpty }
         return base.enumerated().map { rowIndex, row in
             let keys = row.keys.enumerated().map { column, key -> Key in
@@ -236,24 +252,40 @@ enum KeyboardGeometry {
         return state.literal(ascii, policy: policy)
     }
 
-    private static func symbolRows(base: [Row], state: KeyboardInputState,
-                                   policy: KeyboardLiteralPolicySnapshot) -> [Row] {
-        let glyphs = state.layer == .numbers ? ["1234567890", "-/:;()¥&@\"", ".,?!'"] :
-            ["[]{}#%^*+=", "_\\|~<>$€£•", ".,?!'"]
+    private static func panelRows(base: [Row], state: KeyboardInputState,
+                                  policy: KeyboardLiteralPolicySnapshot,
+                                  action: KeyboardReturnAction) -> [Row] {
         let main = Array(base.dropLast())
-        let first = main[0], last = main[main.count - 1]
-        let result = glyphs.enumerated().map { index, text in
-            let glyphKeys = text.map { key(state.literal(String($0), policy: policy)) }
-            let keys = index == 2 ? [key(state.layer == .numbers ? .symbols : .numbers, 1.4), key(.width(state.width), 1.4)] +
-                glyphKeys + [key(.delete, 1.4)] : glyphKeys
-            let y = first.y + (last.y - first.y) * Double(index) / 2
-            return Row(keys: keys, y: y, height: main[min(index, main.count - 1)].height,
-                       left: first.left, right: first.right, gap: first.gaps.first ?? 6)
+        let values: [Key] = state.layer == .numbers
+            ? "1234567890-/:;()¥&@\".,?!'".map { key(state.literal(String($0), policy: policy)) }
+            : KeyboardPanelCatalog.items(for: state.layer, page: state.panelPage, pageSize: 28)
+                .map { key(state.literal($0.value, policy: policy)) }
+        let sizes = Array(main.prefix(3)).map { $0.keys.count }
+        func chunk(_ offset: Int, _ count: Int) -> [Key] {
+            Array(values.dropFirst(offset).prefix(count))
         }
-        let bottom = base[base.count - 1]
-        return result + [Row(keys: bottom.keys.map { value in
-            Key(action: value.action == .numbers ? .alphabet : value.action, weight: value.weight)
-        }, y: bottom.y, height: bottom.height, left: bottom.left, right: bottom.right, gap: bottom.gaps.first ?? 6)]
+        func nonEmpty(_ keys: [Key]) -> [Key] { keys.isEmpty ? [key(.alphabet)] : keys }
+        let firstRow = nonEmpty(chunk(0, sizes[0]))
+        let secondRow = nonEmpty(chunk(sizes[0], sizes[1]))
+        let thirdRow = nonEmpty(chunk(sizes[0] + sizes[1], sizes[2]))
+        let pageCount = KeyboardPanelCatalog.pageCount(for: state.layer, pageSize: 28)
+        let pageControls = pageCount > 1 ? [key(.panelPage(-1)), key(.panelPage(1))] : []
+        let returnKey = key(.returnAction(action))
+        let widthAction: KeyboardKeyAction = .width(state.width)
+        let bottom: [Key] = switch state.layer {
+        case .numbers: [key(.alphabet), key(.numbersMore), key(.symbols), key(widthAction), key(.space, 2), returnKey]
+        case .numbersMore, .symbols, .punctuation: [key(.alphabet), key(.numbers), key(widthAction), key(.space, 2), returnKey]
+        case .emoji, .emoticons: [key(.alphabet)] + pageControls + [key(.numbers), key(.space, 2), returnKey]
+        case .alphabet: [key(.numbers), key(.space, 2), returnKey]
+        }
+        let rows = [firstRow, secondRow, thirdRow]
+        return rows.enumerated().map { index, keys in
+            let row = main[index]
+            return Row(keys: keys, y: row.y, height: row.height, left: row.left, right: row.right,
+                       gap: row.gaps.first ?? 6)
+        } + [Row(keys: bottom, y: base[base.count - 1].y, height: base[base.count - 1].height,
+                 left: base[base.count - 1].left, right: base[base.count - 1].right,
+                 gap: base[base.count - 1].gaps.first ?? 6)]
     }
 
     static func decorate(_ key: KeyboardKeyLayout, state: KeyboardInputState,
@@ -286,6 +318,9 @@ enum KeyboardGeometry {
             label = state.letterCase == .caps ? "大写锁定" : (state.letterCase == .upper || state.shiftHeld ? "单次大写" : "大写")
             available = true
         case .candidateSlot(let slot): label = key.label; available = slot < (candidateCount ?? frame.candidates.count)
+        case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; available = true
+        case .panelPage(let delta): label = delta < 0 ? "上一组" : "下一组"; available = true
+        case .numbersMore: label = "更多"; available = true
         case .tab:
             label = frame.preedit.isEmpty ? "制表" : (state.shiftHeld ? "上一个候选" : "下一个候选")
             available = frame.preedit.isEmpty || !frame.candidates.isEmpty
@@ -319,6 +354,7 @@ enum KeyboardGeometry {
         case .tab: "arrow.right.to.line"
         case .hideKeyboard: "keyboard.chevron.compact.down"
         case .page(let delta): delta < 0 ? "chevron.left" : "chevron.right"
+        case .panelPage(let delta): delta < 0 ? "chevron.left.2" : "chevron.right.2"
         default: nil
         }
     }
@@ -391,6 +427,8 @@ enum KeyboardGeometry {
         case .emoticons: label = "颜文字"; enabled = true
         case .candidateSlot(let slot): label = slot == 9 ? "0" : String(slot + 1); enabled = true
         case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; enabled = true
+        case .panelPage(let delta): label = delta < 0 ? "上一组" : "下一组"; enabled = true
+        case .numbersMore: label = "更多"; enabled = true
         case .alphabet: label = "ABC"; enabled = true
         case .symbols: label = "#+="; enabled = true
         case .width(let value):

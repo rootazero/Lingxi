@@ -13,7 +13,8 @@ public struct KeyboardLayout: Equatable, Sendable {
     public var keys: [KeyboardKeyLayout] { rows.flatMap { $0 } + bottomActions + pinyinChoiceKeys }
 
     /// Only the extension's content, excluding UIKit's backdrop and globe/dictation footer.
-    public static func phoneContentHeight(canvasWidth: Double, scheme: IOSInputScheme = .quanpin) -> Double {
+    public static func phoneContentHeight(canvasWidth: Double, scheme: IOSInputScheme = .quanpin,
+                                         inputState: KeyboardInputState = .init()) -> Double {
         KeyboardGeometry.phoneMetrics(width: canvasWidth, nineKey: scheme == .nineKey).contentHeight
     }
 

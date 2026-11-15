@@ -11,6 +11,7 @@ public enum KeyboardKeyAction: Equatable, Sendable {
     case literal(String, raw: Bool)
     case candidateSlot(Int)
     case page(Int16)
+    case panelPage(Int16)
     case alphabet
     case symbols
     case width(KeyboardInputState.Width)
@@ -19,6 +20,7 @@ public enum KeyboardKeyAction: Equatable, Sendable {
     case tab
     case switchToLatin
     case numbers
+    case numbersMore
     case globe
     case space
     case confirmCandidate

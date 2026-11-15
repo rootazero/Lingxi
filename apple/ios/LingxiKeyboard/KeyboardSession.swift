@@ -225,6 +225,8 @@ final class KeyboardSession {
         case .settleRaw:
             try settle(.raw, engine: engine, nowMs: nowMs)
             inputPolicy.clear()
+        case .settleCandidate:
+            try settle(.candidate, engine: engine, nowMs: nowMs)
         case .literal(let text, let settlement):
             if frame?.auxiliary.active == true {
                 try process(.escape(nowMs: nowMs), engine: engine)

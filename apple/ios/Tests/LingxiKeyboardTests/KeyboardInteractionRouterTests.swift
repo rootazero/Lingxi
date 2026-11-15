@@ -5,6 +5,56 @@ import UIKit
 
 @MainActor
 struct KeyboardInteractionRouterTests {
+    @Test(arguments: [KeyboardInputState.Layer.emoji, .emoticons])
+    func panelEntrySettlesCandidateBeforeChangingLayer(_ layer: KeyboardInputState.Layer) throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        #expect(router.activate(.key(.input("n"))))
+        let action: KeyboardKeyAction = layer == .emoji ? .emoji : .emoticons
+        #expect(router.activate(.key(action)))
+        #expect(router.inputState.layer == layer)
+        #expect(host.textView.text == "你")
+        #expect(host.textView.markedTextRange == nil)
+        #expect(engine.events.last == .space(nowMs: 0))
+        try session.deactivate()
+    }
+
+    @Test func numbersMoreAndPanelPagesReturnWithoutSettlingComposition() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "hc", display: "hao")]
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        #expect(router.activate(.key(.input("h"))))
+        #expect(router.activate(.key(.numbers)))
+        #expect(router.activate(.key(.numbersMore)))
+        #expect(router.inputState.layer == .numbersMore)
+        #expect(router.activate(.key(.panelPage(1))))
+        #expect(router.inputState.panelPage == 1)
+        #expect(router.activate(.key(.numbers)))
+        #expect(router.inputState.layer == .numbers && router.inputState.panelPage == 0)
+        #expect(host.writes.count == 1)
+        #expect(session.hasComposition)
+        try session.deactivate()
+    }
+
+    @Test func panelTransitionClearsPresentationAndRejectsOldTouchState() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let oldState = router.inputState
+        router.activate(.toggle)
+        router.scroll(by: 120)
+        #expect(router.activate(.key(.numbersMore)))
+        #expect(router.candidatesExpanded == false && router.candidateScrollOffset == 0)
+        #expect(!router.activateContact(.key(.literal("1", raw: true)), epoch: session.engineEpoch, state: oldState))
+        #expect(router.lastError == .staleContact)
+        router.resetForSchemeChange()
+        #expect(router.inputState == KeyboardInputState())
+        #expect(router.pinyinScrollOffset == 0 && router.candidateScrollOffset == 0)
+        try session.deactivate()
+    }
     @Test func nineKeyConfirmationSelectsCandidateWhileReturnStillCommitsRawInput() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)

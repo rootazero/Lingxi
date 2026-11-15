@@ -79,7 +79,8 @@ class LingxiKeyboardViewController: UIInputViewController {
     private var viewHeightConstraint: NSLayoutConstraint?
     private var preferredKeyboardHeight: CGFloat {
         traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) :
-            KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width, scheme: effectiveConfiguration.scheme)
+            KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width, scheme: effectiveConfiguration.scheme,
+                inputState: interactionRouter?.inputState ?? .init())
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -163,6 +164,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         do { try session.setScheme(scheme, nowMs: monotonicMilliseconds()) }
         catch { sessionError = error; refreshKeyboard(); return false }
         effectiveConfiguration = effectiveConfiguration.withScheme(scheme)
+        interactionRouter?.resetForSchemeChange()
         do {
             guard let effectiveStore else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
             _ = try effectiveStore.mutate { $0.withScheme(scheme) }

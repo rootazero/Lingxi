@@ -1,12 +1,13 @@
 import { expect, test } from "nsh/test";
-import * as nativeWrapper from "./native";
-import { DesktopHost, developmentDictionaryPaths } from "./native";
-import { contractVersion } from "lingxi-desktop/native";
+import { DesktopHost, contractVersion, developmentDictionaryPaths } from "./native";
 import type { DesktopSettings } from "./native";
 
-test("native and wrapper contract versions agree at version 5", () => {
+const wrapperContractVersion = contractVersion;
+
+test("native and wrapper contract versions agree at version 5", async () => {
+  const { contractVersion } = await import("lingxi-desktop/native");
   expect(contractVersion()).toBe("5");
-  expect(nativeWrapper.contractVersion()).toBe(contractVersion());
+  expect(wrapperContractVersion()).toBe(contractVersion());
 });
 
 test("DesktopHost types nihao and consumes the selected commit once", () => {

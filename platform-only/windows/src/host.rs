@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
 use crate::config::ConfigStore;
+use crate::dictionary_library::{
+    DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
+    DictionaryLibrarySnapshot, DictionaryRole,
+};
 use crate::ffi_host::{FfiHost, HostEvent};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::resources::ResourcePaths;
 use crate::types::{
-    DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot, SettingsResult,
-    SupplementalSources,
+    DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
+    DictionaryOperationResult, LearningOperationResult, SettingsResult, SupplementalSources,
 };
 use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
 use std::collections::BTreeMap;
@@ -49,7 +53,13 @@ pub struct WindowsHost {
     paths: Option<HostPaths>,
     sources: SupplementalSources,
     pending_sources: Option<PendingSources>,
+    dictionary_library: Option<DictionaryLibrary>,
+    active_base_id: String,
+    active_extension_ids: Vec<String>,
+    pending_catalog: Option<(String, Vec<String>)>,
     engine_epoch: u64,
+    library_write_disabled: bool,
+    library_save_pending: bool,
     engine: Option<FfiHost>,
     config_store: Option<ConfigStore>,
     config: DesktopConfig,
@@ -72,14 +82,62 @@ impl WindowsHost {
         config.english_candidates_enabled = sources.english.enabled;
         config.emoji_candidates_enabled = sources.emoji.enabled;
         let learning_enabled = !config.learning_paused;
-        match FfiHost::create(&config, &paths.resources, &paths.learning_dir) {
+        let opened_library = DictionaryLibrary::open(&paths.config, paths.resources.clone());
+        let (library, catalog, active_base_id, active_extension_ids, startup_error) =
+            match opened_library {
+                Ok(library) => {
+                    let state = library.snapshot();
+                    let prepared = library
+                        .prepare_selection(&state.effective_base_id, &state.enabled_extension_ids)
+                        .map_err(|error| error.to_string());
+                    match prepared {
+                        Ok(catalog) => (
+                            Some(library),
+                            catalog,
+                            state.effective_base_id,
+                            state.enabled_extension_ids,
+                            state.library_error,
+                        ),
+                        Err(error) => (
+                            Some(library),
+                            DictionaryCatalog {
+                                base: paths.resources.base.clone(),
+                                extensions: vec![paths.resources.domain.clone()],
+                            },
+                            "bundled-base".to_owned(),
+                            vec!["bundled-domain".to_owned()],
+                            Some(error),
+                        ),
+                    }
+                }
+                Err(error) => (
+                    None,
+                    DictionaryCatalog {
+                        base: paths.resources.base.clone(),
+                        extensions: vec![paths.resources.domain.clone()],
+                    },
+                    "bundled-base".to_owned(),
+                    vec!["bundled-domain".to_owned()],
+                    Some(error.to_string()),
+                ),
+            };
+        let opened =
+            FfiHost::create_with_catalog(&config, &paths.resources, &paths.learning_dir, &catalog);
+        match opened {
             Ok((mut engine, frame)) => {
-                engine.set_learning_write_disabled(false);
+                let library_write_disabled = startup_error.is_some();
+                engine.set_learning_write_disabled(library_write_disabled);
                 Self {
                     paths: Some(paths.clone()),
                     sources,
                     pending_sources: None,
+                    dictionary_library: library,
+                    active_base_id,
+                    active_extension_ids,
+                    pending_catalog: None,
                     engine_epoch: 0,
+                    library_write_disabled,
+                    library_save_pending: false,
                     engine: Some(engine),
                     config_store: Some(paths.config),
                     config,
@@ -88,8 +146,8 @@ impl WindowsHost {
                     frame,
                     pending_commit: String::new(),
                     selection_navigated: false,
-                    error: None,
-                    error_status: "engineError",
+                    error: startup_error,
+                    error_status: "libraryError",
                     input_mode: InputMode::Chinese,
                     modifier_presses: BTreeMap::new(),
                     punctuation: PunctuationState::default(),
@@ -100,7 +158,13 @@ impl WindowsHost {
                 paths: Some(paths.clone()),
                 sources,
                 pending_sources: None,
+                dictionary_library: library,
+                active_base_id,
+                active_extension_ids,
+                pending_catalog: None,
                 engine_epoch: 0,
+                library_write_disabled: startup_error.is_some(),
+                library_save_pending: false,
                 engine: None,
                 config_store: Some(paths.config),
                 config,
@@ -109,7 +173,7 @@ impl WindowsHost {
                 frame: DesktopSnapshot::default(),
                 pending_commit: String::new(),
                 selection_navigated: false,
-                error: Some(error.message),
+                error: startup_error.or(Some(error.message)),
                 error_status: error.status,
                 input_mode: InputMode::Chinese,
                 modifier_presses: BTreeMap::new(),
@@ -129,7 +193,13 @@ impl WindowsHost {
             paths: None,
             sources: SupplementalSources::default(),
             pending_sources: None,
+            dictionary_library: None,
+            active_base_id: "bundled-base".to_owned(),
+            active_extension_ids: vec!["bundled-domain".to_owned()],
+            pending_catalog: None,
             engine_epoch: 0,
+            library_write_disabled: true,
+            library_save_pending: false,
             engine: None,
             config_store,
             learning_enabled: !config.learning_paused,
@@ -486,7 +556,11 @@ impl WindowsHost {
 
     pub fn persist(&mut self) -> Result<(), HostError> {
         match self.engine.as_mut() {
-            Some(engine) if self.learning_enabled && !self.learning_write_disabled => {
+            Some(engine)
+                if self.learning_enabled
+                    && !self.learning_write_disabled
+                    && !self.library_write_disabled =>
+            {
                 engine.persist().map_err(host_error)
             }
             _ => Ok(()),
@@ -539,6 +613,355 @@ impl WindowsHost {
                     .clone()
                     .unwrap_or_else(|| "engine is unavailable".to_owned()),
             )),
+        }
+    }
+
+    pub fn dictionary_library(&self) -> DictionaryLibrarySnapshot {
+        self.library_snapshot()
+    }
+
+    pub fn import_dictionary(
+        &mut self,
+        role: DictionaryRole,
+        source: &std::path::Path,
+    ) -> DictionaryOperationResult {
+        if self.library_write_disabled {
+            return self.dictionary_result(
+                None,
+                false,
+                false,
+                false,
+                Some("dictionary state is write-protected".to_owned()),
+            );
+        }
+        let entry = self
+            .dictionary_library
+            .as_mut()
+            .ok_or_else(|| "dictionary library is unavailable".to_owned())
+            .and_then(|library| {
+                library
+                    .import_dictionary(role, source)
+                    .map_err(|e| e.to_string())
+            });
+        match entry {
+            Ok(entry) => self.dictionary_result(Some(entry), true, true, false, None),
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn select_base_dictionary(&mut self, id: &str) -> DictionaryOperationResult {
+        let (_, mut extensions) = self.pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        let result = self.select_dictionary_catalog(id, &mut extensions);
+        match result {
+            Ok((applied, saved, error)) => {
+                self.dictionary_result(None, applied, saved, false, error)
+            }
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn set_extension_enabled(&mut self, id: &str, enabled: bool) -> DictionaryOperationResult {
+        let (base, mut extensions) = self.pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        if enabled {
+            if !extensions.iter().any(|value| value == id) {
+                extensions.push(id.to_owned());
+            }
+        } else {
+            extensions.retain(|value| value != id);
+        }
+        let result = self.select_dictionary_catalog(&base, &mut extensions);
+        match result {
+            Ok((applied, saved, error)) => {
+                self.dictionary_result(None, applied, saved, false, error)
+            }
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn export_dictionary(
+        &mut self,
+        id: &str,
+        destination: &std::path::Path,
+        overwrite_confirmed: bool,
+    ) -> DictionaryOperationResult {
+        let result = match self.dictionary_library.as_ref() {
+            Some(library) => library.export_dictionary(id, destination, overwrite_confirmed),
+            None => Err(DictionaryLibraryError::InvalidInput(
+                "dictionary library is unavailable".to_owned(),
+            )),
+        };
+        match result {
+            Ok(()) => self.dictionary_result(None, true, true, false, None),
+            Err(error) => {
+                let cancelled = matches!(error, DictionaryLibraryError::OverwriteRequired(_));
+                self.dictionary_result(None, false, false, cancelled, Some(error.to_string()))
+            }
+        }
+    }
+
+    pub fn learning_statistics(&mut self) -> LearningOperationResult {
+        match self.engine.as_mut() {
+            Some(engine) => match engine.learning_statistics() {
+                Ok(statistics) => LearningOperationResult {
+                    statistics,
+                    snapshot: self.current_snapshot(),
+                    applied: true,
+                    error: None,
+                },
+                Err(error) => self.learning_result(false, Some(error)),
+            },
+            None => self.learning_result(false, Some("engine is unavailable".to_owned())),
+        }
+    }
+
+    pub fn clear_learning_statistics(&mut self) -> LearningOperationResult {
+        self.clear_learning(false)
+    }
+
+    pub fn clear_personal_expressions(&mut self) -> LearningOperationResult {
+        self.clear_learning(true)
+    }
+
+    fn clear_learning(&mut self, expressions: bool) -> LearningOperationResult {
+        if !self.frame.raw_input.is_empty() {
+            return self.learning_result(
+                false,
+                Some("cannot clear learning during composition".to_owned()),
+            );
+        }
+        if self.learning_write_disabled || self.library_write_disabled {
+            return self.learning_result(false, Some("learning writes are disabled".to_owned()));
+        }
+        let blocked = self
+            .engine
+            .as_mut()
+            .and_then(|engine| engine.learning_statistics().ok())
+            .is_some_and(|statistics| statistics.blocked_files > 0);
+        if blocked {
+            return self
+                .learning_result(false, Some("learning storage is load-blocked".to_owned()));
+        }
+        let result = match self.engine.as_mut() {
+            Some(engine) if expressions => engine.clear_personal_expressions(),
+            Some(engine) => engine.clear_learning_statistics(),
+            None => Err("engine is unavailable".to_owned()),
+        };
+        match result {
+            Ok((statistics, snapshot)) => {
+                self.frame = snapshot.clone();
+                LearningOperationResult {
+                    statistics,
+                    snapshot,
+                    applied: true,
+                    error: None,
+                }
+            }
+            Err(error) => {
+                let statistics = self
+                    .engine
+                    .as_mut()
+                    .and_then(|engine| engine.learning_statistics().ok())
+                    .unwrap_or_default();
+                LearningOperationResult {
+                    statistics,
+                    snapshot: self.current_snapshot(),
+                    applied: false,
+                    error: Some(error),
+                }
+            }
+        }
+    }
+
+    fn learning_result(&mut self, applied: bool, error: Option<String>) -> LearningOperationResult {
+        let statistics = self
+            .engine
+            .as_mut()
+            .and_then(|engine| engine.learning_statistics().ok())
+            .unwrap_or_default();
+        LearningOperationResult {
+            statistics,
+            snapshot: self.current_snapshot(),
+            applied,
+            error,
+        }
+    }
+
+    fn library_snapshot(&self) -> DictionaryLibrarySnapshot {
+        let mut snapshot = self
+            .dictionary_library
+            .as_ref()
+            .map(DictionaryLibrary::snapshot)
+            .unwrap_or_else(|| DictionaryLibrarySnapshot {
+                entries: Vec::new(),
+                effective_base_id: self.active_base_id.clone(),
+                enabled_extension_ids: self.active_extension_ids.clone(),
+                pending_desired_base_id: None,
+                pending_enabled_extension_ids: Vec::new(),
+                pending_message: None,
+                library_error: Some("dictionary library is unavailable".to_owned()),
+            });
+        snapshot.effective_base_id = self.active_base_id.clone();
+        snapshot.enabled_extension_ids = self.active_extension_ids.clone();
+        if self.library_save_pending {
+            snapshot.library_error =
+                Some("dictionary selection is applied but not saved".to_owned());
+        }
+        if let Some((base, extensions)) = self.pending_catalog.clone() {
+            snapshot.pending_desired_base_id = Some(base);
+            snapshot.pending_enabled_extension_ids = extensions;
+            snapshot.pending_message =
+                Some("dictionary selection is deferred until composition ends".to_owned());
+        }
+        snapshot
+    }
+
+    fn dictionary_result(
+        &self,
+        entry: Option<DictionaryEntry>,
+        applied: bool,
+        saved: bool,
+        cancelled: bool,
+        error: Option<String>,
+    ) -> DictionaryOperationResult {
+        DictionaryOperationResult {
+            library: self.library_snapshot(),
+            snapshot: self.current_snapshot(),
+            entry,
+            applied,
+            saved,
+            cancelled,
+            error,
+        }
+    }
+
+    fn select_dictionary_catalog(
+        &mut self,
+        base_id: &str,
+        extensions: &mut Vec<String>,
+    ) -> Result<(bool, bool, Option<String>), String> {
+        if self.library_save_pending
+            && base_id == self.active_base_id
+            && extensions.as_slice() == self.active_extension_ids.as_slice()
+        {
+            let result = self
+                .dictionary_library
+                .as_mut()
+                .ok_or_else(|| "dictionary library unavailable".to_owned())?
+                .save_accepted_selection(base_id, extensions)
+                .map_err(|error| error.to_string());
+            return match result {
+                Ok(()) => {
+                    self.library_save_pending = false;
+                    self.library_write_disabled = false;
+                    self.set_learning_write_gate();
+                    Ok((false, true, None))
+                }
+                Err(error) => Err(error),
+            };
+        }
+        if self.library_write_disabled
+            && (base_id != self.active_base_id
+                || extensions.as_slice() != self.active_extension_ids.as_slice())
+        {
+            return Err("dictionary state is write-protected".to_owned());
+        }
+        let library = self
+            .dictionary_library
+            .as_ref()
+            .ok_or("dictionary library unavailable")?;
+        extensions.sort_by(|left, right| {
+            let left_bundled = left == "bundled-domain";
+            let right_bundled = right == "bundled-domain";
+            right_bundled
+                .cmp(&left_bundled)
+                .then_with(|| left.cmp(right))
+        });
+        let catalog = library
+            .prepare_selection(base_id, extensions)
+            .map_err(|error| error.to_string())?;
+        if !self.frame.raw_input.is_empty() {
+            self.pending_catalog = Some((base_id.to_owned(), extensions.clone()));
+            return Ok((false, false, None));
+        }
+        self.adopt_catalog(base_id, extensions, &catalog)?;
+        let saved = self
+            .dictionary_library
+            .as_mut()
+            .expect("library checked above")
+            .save_accepted_selection(base_id, extensions)
+            .map_err(|error| {
+                self.library_write_disabled = true;
+                self.library_save_pending = true;
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.set_learning_write_disabled(true);
+                }
+                error.to_string()
+            });
+        match saved {
+            Ok(()) => {
+                self.library_write_disabled = false;
+                self.library_save_pending = false;
+                self.set_learning_write_gate();
+                Ok((true, true, None))
+            }
+            Err(error) => Ok((true, false, Some(format!("已生效但未保存：{error}")))),
+        }
+    }
+
+    fn adopt_catalog(
+        &mut self,
+        base_id: &str,
+        extensions: &[String],
+        catalog: &DictionaryCatalog,
+    ) -> Result<(), String> {
+        if self.learning_write_disabled || self.library_write_disabled {
+            return Err("learning writes are disabled until outstanding state is saved".to_owned());
+        }
+        let paths = self.paths.as_ref().ok_or("host paths unavailable")?;
+        let next = self.config.clone();
+        self.engine
+            .as_mut()
+            .ok_or("engine unavailable")?
+            .persist()?;
+        let (mut replacement, mut frame) =
+            FfiHost::create_with_catalog(&next, &paths.resources, &paths.learning_dir, catalog)
+                .map_err(|error| error.message)?;
+        replacement.set_learning_write_disabled(true);
+        let mut old = self
+            .engine
+            .replace(replacement)
+            .ok_or("engine unavailable")?;
+        old.set_learning_write_disabled(true);
+        drop(old);
+        frame.commit = self.frame.commit.clone();
+        self.frame = frame;
+        self.active_base_id = base_id.to_owned();
+        self.active_extension_ids = extensions.to_vec();
+        self.engine_epoch += 1;
+        self.selection_navigated = false;
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_learning_write_disabled(
+                self.learning_write_disabled || self.library_write_disabled,
+            );
+        }
+        Ok(())
+    }
+
+    fn set_learning_write_gate(&mut self) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_learning_write_disabled(
+                self.learning_write_disabled || self.library_write_disabled,
+            );
         }
     }
 
@@ -636,6 +1059,33 @@ impl WindowsHost {
     }
 
     fn replace_sources(&mut self, next: &mut DesktopConfig) -> Result<(), String> {
+        // Keep established learner state durable even if replacement catalog validation fails.
+        self.engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?
+            .persist()?;
+        let (base_id, extension_ids) = self.pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        let catalog = self
+            .dictionary_library
+            .as_ref()
+            .ok_or_else(|| "dictionary library is unavailable".to_owned())?
+            .prepare_selection(&base_id, &extension_ids)
+            .map_err(|error| error.to_string())?;
+        self.replace_runtime(next, &catalog, &base_id, &extension_ids)
+    }
+
+    fn replace_runtime(
+        &mut self,
+        next: &mut DesktopConfig,
+        catalog: &DictionaryCatalog,
+        base_id: &str,
+        extension_ids: &[String],
+    ) -> Result<(), String> {
         let paths = self
             .paths
             .as_ref()
@@ -643,19 +1093,13 @@ impl WindowsHost {
         let sources = FfiHost::supplemental_sources(next, &paths.resources);
         next.english_candidates_enabled = sources.english.enabled;
         next.emoji_candidates_enabled = sources.emoji.enabled;
-        if self.learning_write_disabled {
-            return Err("learning writes are disabled until configuration is saved".to_owned());
+        if self.learning_write_disabled || self.library_write_disabled {
+            return Err("learning writes are disabled until outstanding state is saved".to_owned());
         }
-        // Persist even when learning is paused: the replacement must load all retained state.
-        self.engine
-            .as_mut()
-            .expect("checked live engine")
-            .persist()?;
         let (mut replacement, mut frame) =
-            FfiHost::create(next, &paths.resources, &paths.learning_dir)
+            FfiHost::create_with_catalog(next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
-        replacement.set_learning_write_disabled(self.learning_write_disabled);
-        // Retire the previous writer before its Drop can publish a stale snapshot.
+        replacement.set_learning_write_disabled(true);
         let mut old = self
             .engine
             .replace(replacement)
@@ -666,7 +1110,10 @@ impl WindowsHost {
         self.frame = frame;
         self.selection_navigated = false;
         self.sources = sources;
+        self.active_base_id = base_id.to_owned();
+        self.active_extension_ids = extension_ids.to_vec();
         self.engine_epoch += 1;
+        self.set_learning_write_gate();
         Ok(())
     }
 
@@ -676,9 +1123,7 @@ impl WindowsHost {
             None => Err("configuration path is unavailable".to_owned()),
         };
         self.learning_write_disabled = result.is_err();
-        if let Some(engine) = self.engine.as_mut() {
-            engine.set_learning_write_disabled(self.learning_write_disabled);
-        }
+        self.set_learning_write_gate();
         match result {
             Ok(()) => String::new(),
             Err(error) => format!("已生效但未保存：{error}"),
@@ -686,14 +1131,83 @@ impl WindowsHost {
     }
 
     fn drain_pending_sources(&mut self) {
-        if !self.frame.raw_input.is_empty() {
+        if !self.frame.raw_input.is_empty()
+            || (self.pending_sources.is_none() && self.pending_catalog.is_none())
+        {
             return;
         }
-        if let Some(pending) = self.pending_sources.take() {
-            let mut next = self.config.clone();
+        let pending_sources = self.pending_sources.take();
+        let pending_catalog = self.pending_catalog.clone();
+        let mut next = self.config.clone();
+        if let Some(pending) = &pending_sources {
             next.english_candidates_enabled = pending.english;
             next.emoji_candidates_enabled = pending.emoji;
-            self.apply_settings_inner(next, pending.save);
+        }
+        let (base_id, extension_ids) = pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        let prepared = self
+            .dictionary_library
+            .as_ref()
+            .ok_or_else(|| "dictionary library unavailable".to_owned())
+            .and_then(|library| {
+                library
+                    .prepare_selection(&base_id, &extension_ids)
+                    .map_err(|error| error.to_string())
+            });
+        let result = prepared.and_then(|catalog| {
+            if pending_sources.is_some() || pending_catalog.is_some() {
+                self.engine
+                    .as_mut()
+                    .ok_or_else(|| "engine is unavailable".to_owned())?
+                    .persist()?;
+                self.replace_runtime(&mut next, &catalog, &base_id, &extension_ids)?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.config = next;
+                self.pending_catalog = None;
+                if pending_catalog.is_some() {
+                    match self
+                        .dictionary_library
+                        .as_mut()
+                        .unwrap()
+                        .save_accepted_selection(&base_id, &extension_ids)
+                    {
+                        Ok(()) => {
+                            self.library_write_disabled = false;
+                            self.library_save_pending = false;
+                            self.set_learning_write_gate();
+                        }
+                        Err(error) => {
+                            self.library_write_disabled = true;
+                            self.library_save_pending = true;
+                            self.set_learning_write_gate();
+                            self.error = Some(format!("已生效但未保存：{error}"));
+                            self.error_status = "libraryError";
+                        }
+                    }
+                }
+                if pending_sources.is_some_and(|pending| pending.save) {
+                    let error = self.save_settings();
+                    if !error.is_empty() {
+                        self.sources.pending_message = error.clone();
+                        self.error = Some(error);
+                        self.error_status = "configError";
+                    }
+                }
+            }
+            Err(error) => {
+                self.pending_catalog = None;
+                self.sources.pending_message = format!("未生效且未保存：{error}");
+                self.error = Some(self.sources.pending_message.clone());
+                self.error_status = "engineError";
+            }
         }
     }
 

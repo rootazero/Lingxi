@@ -1,23 +1,25 @@
+use crate::dictionary_library::DictionaryCatalog;
 use crate::resources::{OptionalResourcePath, ResourcePaths};
 use crate::types::{
-    CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, PreeditItem,
+    CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, LearningStatistics, PreeditItem,
     SupplementalSourceStatus, SupplementalSources,
 };
 use engine::{EmojiIndex, EnglishIndex, MAX_EMOJI_FILE_BYTES, MAX_ENGLISH_FILE_BYTES};
-use ffi::abi::LX_CANDIDATE_ABI_VERSION;
+use ffi::abi::{LX_CANDIDATE_ABI_VERSION, LX_LEARNING_STATISTICS_VERSION};
 use ffi::ai_abi::lx_host_display_pinyin;
+use ffi::host::{lx_host_clear_learning_statistics, lx_host_clear_personal_expressions};
 use ffi::{
-    lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
+    LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER,
+    LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SELECT, LX_EV_SPACE,
+    LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H, LX_FUZZY_IAN_IANG,
+    LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH, LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH,
+    LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION,
+    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig,
+    LxHostSettings, LxLearningStatistics, LxSchemeInfo, LxStatus, lx_host_create_with_domain,
+    lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info, lx_host_learning_statistics,
     lx_host_persist, lx_host_process_with_selection_intent, lx_host_scheme_info,
     lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
     lx_host_set_page_size, lx_host_set_scheme, lx_host_set_selection_threshold, lx_host_settings,
-    LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig, LxHostSettings,
-    LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_EV_BACKSPACE,
-    LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SELECT,
-    LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H, LX_FUZZY_IAN_IANG,
-    LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH, LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH,
-    LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION,
-    LX_SETTINGS_VERSION,
 };
 use std::fs::File;
 use std::io::Read;
@@ -57,10 +59,28 @@ impl FfiHostError {
 }
 
 impl FfiHost {
+    #[cfg(test)]
     pub(crate) fn create(
         config: &DesktopConfig,
         resources: &ResourcePaths,
         learning_dir: &Path,
+    ) -> Result<(Self, DesktopSnapshot), FfiHostError> {
+        Self::create_with_catalog(
+            config,
+            resources,
+            learning_dir,
+            &DictionaryCatalog {
+                base: resources.base.clone(),
+                extensions: vec![resources.domain.clone()],
+            },
+        )
+    }
+
+    pub(crate) fn create_with_catalog(
+        config: &DesktopConfig,
+        resources: &ResourcePaths,
+        learning_dir: &Path,
+        catalog: &DictionaryCatalog,
     ) -> Result<(Self, DesktopSnapshot), FfiHostError> {
         if !(1..=64).contains(&config.page_size) {
             return Err(FfiHostError::new(
@@ -79,7 +99,16 @@ impl FfiHost {
         }
         let scheme = scheme_code(&config.input_scheme)
             .map_err(|message| FfiHostError::new("configError", message))?;
-        for path in [&resources.base, &resources.domain] {
+        if !catalog.base.is_file() {
+            return Err(FfiHostError::new(
+                "resourceError",
+                format!(
+                    "dictionary resource is not a file: {}",
+                    catalog.base.display()
+                ),
+            ));
+        }
+        for path in &catalog.extensions {
             if !path.is_file() {
                 return Err(FfiHostError::new(
                     "resourceError",
@@ -90,8 +119,14 @@ impl FfiHost {
         let resource_path = |path: &Path| {
             path_text(path).map_err(|message| FfiHostError::new("resourceError", message))
         };
-        let base = resource_path(&resources.base)?;
-        let domain = resource_path(&resources.domain)?;
+        let base = resource_path(&catalog.base)?;
+        // The FFI domain contract uses newline-separated owned paths; bundled domain identity stays separate.
+        let domain = catalog
+            .extensions
+            .iter()
+            .map(|path| resource_path(path))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n");
         // Own the path strings until lx_host_create_with_domain has consumed the config.
         let english = resources
             .english
@@ -274,6 +309,62 @@ impl FfiHost {
         } else {
             Err(format!("lx_host_persist returned {status:?}"))
         }
+    }
+
+    pub(crate) fn learning_statistics(&mut self) -> Result<LearningStatistics, String> {
+        let mut raw = LxLearningStatistics {
+            size: size_of::<LxLearningStatistics>() as u32,
+            version: LX_LEARNING_STATISTICS_VERSION,
+            learning_enabled: 0,
+            statistics_clear_pending: 0,
+            user_words: 0,
+            counts: 0,
+            ngrams: 0,
+            tick: 0,
+            dropped_entries: 0,
+            skipped_lines: 0,
+            blocked_files: 0,
+            corrupt_files: 0,
+        };
+        // SAFETY: the handle is live and raw has the required initialized versioned header.
+        let status = unsafe { lx_host_learning_statistics(self.handle.as_ptr(), &mut raw) };
+        if status != LxStatus::Ok {
+            return Err(format!("lx_host_learning_statistics returned {status:?}"));
+        }
+        Ok(learning_statistics(raw))
+    }
+
+    pub(crate) fn clear_learning_statistics(
+        &mut self,
+    ) -> Result<(LearningStatistics, DesktopSnapshot), String> {
+        let mut frame = ptr::null();
+        // SAFETY: the handle is live and frame is writable.
+        let status = unsafe { lx_host_clear_learning_statistics(self.handle.as_ptr(), &mut frame) };
+        if status != LxStatus::Ok {
+            return Err(format!(
+                "lx_host_clear_learning_statistics returned {status:?}"
+            ));
+        }
+        let snapshot = copy_frame(self.handle, frame)?;
+        let statistics = self.learning_statistics()?;
+        Ok((statistics, snapshot))
+    }
+
+    pub(crate) fn clear_personal_expressions(
+        &mut self,
+    ) -> Result<(LearningStatistics, DesktopSnapshot), String> {
+        let mut frame = ptr::null();
+        // SAFETY: the handle is live and frame is writable.
+        let status =
+            unsafe { lx_host_clear_personal_expressions(self.handle.as_ptr(), &mut frame) };
+        if status != LxStatus::Ok {
+            return Err(format!(
+                "lx_host_clear_personal_expressions returned {status:?}"
+            ));
+        }
+        let snapshot = copy_frame(self.handle, frame)?;
+        let statistics = self.learning_statistics()?;
+        Ok((statistics, snapshot))
     }
 
     pub(crate) fn validate_settings(config: &DesktopConfig) -> Result<u32, FfiHostError> {
@@ -600,6 +691,21 @@ fn source_status(
     status
 }
 
+fn learning_statistics(raw: LxLearningStatistics) -> LearningStatistics {
+    LearningStatistics {
+        learning_enabled: raw.learning_enabled != 0,
+        statistics_clear_pending: raw.statistics_clear_pending != 0,
+        user_words: raw.user_words,
+        counts: raw.counts,
+        ngrams: raw.ngrams,
+        tick: raw.tick,
+        dropped_entries: raw.dropped_entries,
+        skipped_lines: raw.skipped_lines,
+        blocked_files: raw.blocked_files,
+        corrupt_files: raw.corrupt_files,
+    }
+}
+
 fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopSnapshot, String> {
     if frame.is_null() {
         return Err("FFI returned a null frame".to_owned());
@@ -800,11 +906,7 @@ fn fuzzy_mask(config: &DesktopConfig) -> u32 {
     .fold(
         0,
         |mask, (enabled, bit)| {
-            if enabled {
-                mask | bit
-            } else {
-                mask
-            }
+            if enabled { mask | bit } else { mask }
         },
     )
 }

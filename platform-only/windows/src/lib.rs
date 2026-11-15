@@ -19,5 +19,6 @@ pub use resources::{
 };
 pub use types::{
     CandidateItem, DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
-    FuzzyConfig, PreeditItem, SettingsResult, SupplementalSourceStatus, SupplementalSources,
+    DictionaryOperationResult, FuzzyConfig, LearningOperationResult, LearningStatistics,
+    PreeditItem, SettingsResult, SupplementalSourceStatus, SupplementalSources,
 };

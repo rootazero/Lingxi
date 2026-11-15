@@ -182,6 +182,39 @@ pub struct SettingsResult {
     pub persistence_error: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LearningStatistics {
+    pub learning_enabled: bool,
+    pub statistics_clear_pending: bool,
+    pub user_words: u32,
+    pub counts: u32,
+    pub ngrams: u32,
+    pub tick: u32,
+    pub dropped_entries: u32,
+    pub skipped_lines: u32,
+    pub blocked_files: u32,
+    pub corrupt_files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DictionaryOperationResult {
+    pub library: crate::dictionary_library::DictionaryLibrarySnapshot,
+    pub snapshot: DesktopSnapshot,
+    pub entry: Option<crate::dictionary_library::DictionaryEntry>,
+    pub applied: bool,
+    pub saved: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LearningOperationResult {
+    pub statistics: LearningStatistics,
+    pub snapshot: DesktopSnapshot,
+    pub applied: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopInfo {
     pub dictionary_path: String,

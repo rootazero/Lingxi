@@ -1,6 +1,7 @@
 import type { DesktopStatus } from "lingxi-desktop/native";
 import {
   CandidateTextMeasurement,
+  contractVersion,
   createUserHost,
   DesktopHost,
   developmentDictionaryPaths,
@@ -12,6 +13,7 @@ import type { LibraryDialogOperation } from "lingxi-desktop/native";
 
 export {
   CandidateTextMeasurement,
+  contractVersion,
   createUserHost,
   DesktopHost,
   developmentDictionaryPaths,
@@ -20,11 +22,6 @@ export {
   OwnedWindowInput,
 };
 export type { LibraryDialogOperation };
-
-/** Task 4 exposes the additive dictionary and learning values in contract 5. */
-export function contractVersion(): string {
-  return "5";
-}
 
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {

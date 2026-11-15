@@ -1,6 +1,13 @@
 import { expect, test } from "nsh/test";
-import { DesktopHost, contractVersion, developmentDictionaryPaths } from "./native";
+import * as nativeWrapper from "./native";
+import { DesktopHost, developmentDictionaryPaths } from "./native";
+import { contractVersion } from "lingxi-desktop/native";
 import type { DesktopSettings } from "./native";
+
+test("native and wrapper contract versions agree at version 5", () => {
+  expect(contractVersion()).toBe("5");
+  expect(nativeWrapper.contractVersion()).toBe(contractVersion());
+});
 
 test("DesktopHost types nihao and consumes the selected commit once", () => {
   const config: DesktopSettings = {

@@ -31,7 +31,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "4".to_owned()
+        "5".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.

@@ -1,6 +1,6 @@
 # Windows modes and platform keys verification — 2026-11-14
 
-Status: **fix-round-3 bounded I3/I4 evidence recorded; Milestone B remains incomplete at mandatory layout, physical keyboard F, accessibility, pixel, startup, and unresolved modifier/matrix gates**.
+Status: **fix-round-4 Shift-prefix correction validated; current package URL/email punctuation matrix is 12/12 PASS; Milestone B remains incomplete at mandatory layout, physical keyboard F, accessibility, pixel, startup, and unresolved broader input gates**.
 
 ## Identity and reused validation
 
@@ -99,3 +99,23 @@ A separate source-only fixture at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/
 This is a concrete current production runtime RED that rules out the earlier smart-off fixture mismatch and distinguishes the real component/shared/host boundary from the direct host predicate tests. It does not yet identify whether structured state is lost in event ordering, shared-to-host session state, or another lifecycle detail. No production patch was made.
 
 The existing package build record remains authoritative: `build-windows.exit` is 0, Windows groups 3 + 15 + 22 + 21 + 20 + 17 passed (98 total), and the NSH suite passed 88/88. Existing host release performance remains 201 samples, P50/P95/P99/max `1.207300/1.358200/1.808400/1.882100 ms`, excluding NSH rendering. The real-screen ≤20 ms gate, physical F, alternate layout, startup I/O, full Preferences keyboard accessibility, unknown/dead/IME, and full punctuation gates remain open. Milestone B is incomplete.
+
+---
+
+### Fix-round-4 source correction and current package validation (2026-11-15)
+
+The f9 package and pre-fix URL/email runtime RED above remain preserved historical records. The parent-approved Shift-prefix scope localized the first drop to `platform-only/windows/src/host.rs:325-342`: after `self.process_event(HostEvent::Enter)`, the temporary Shift raw-commit path checked only `engineError` and omitted `PunctuationState::did_commit`, unlike the successful punctuation Enter/Space path. This supersedes the earlier unobserved lifecycle/context hypothesis.
+
+The source-only fixture `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-production-host-trace-round4-shift-prefix/` exercised actual ShiftLeft down → shifted `:`/`@` text → ShiftLeft up for URL/email in Chinese halfwidth and fullwidth modes with smart punctuation enabled. Its authoritative pre-fix trace has 430 lines/102,018 bytes, no FocusLost, four host initializations, and aggregates `https://啊.com`, `https://啊.com`, `x＠月。com`, and `x＠月。com`; duplicate consume was empty. The first thread-local aggregate trace/log remain preserved separately.
+
+Commit `5f1073147357de6a9d429fce88f9cda889324e8e` adds exactly `self.punctuation.did_commit(&committed.commit);` at host.rs line 336 and a focused regression at `platform-only/windows/tests/host_input.rs:526`. The regression uses per-message snapshots and consume-once checks and passes URL/email in both Chinese punctuation widths. The focused host_input suite passed **23/23**; targeted rustfmt and `git diff --check` passed. The repository-wide Cargo format check still reports only pre-existing `platform-only/windows/src/input.rs` formatting; input.rs was unchanged.
+
+The corrected canonical build log is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-build-5f107314-process-target.log`; it used process-local `CARGO_TARGET_DIR=C:\Temp\lingxi-nsh-english-emoji-20261114\proof\target` and exited 0. Windows groups passed **3 + 15 + 23 + 21 + 20 + 17 = 99**, NSH passed **88/88**, and package/resource validation completed. The first shell-misquoted build log is retained as a non-authoritative duplicate; no third build was run.
+
+Current package identity is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-package-identity-5f107314.json`: EXE 66,255,872 bytes / `bf9007d006ea376b827cc79f1a0830ad73ac4feccb327c554a459029e13b2271`; UI bundle 35,073 bytes / `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`; ZIP 76,491,642 bytes / `6d089a7661546e0ea52688383f1404a6ad1573bb5154a990ef755f910ad5466f`; manifest 899 bytes / `d87077fc64117a11f305d7a76ca90ed8fc0b86c2ee658d280c0b633c60ec9588`. All 11 ZIP payloads and all four manifest resources match their expected hashes. The current package is bound to source `5f1073147357de6a9d429fce88f9cda889324e8e`.
+
+The fresh current-package owned-window/UIA matrix is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-release-punctuation-o/punctuation-matrix.json`. It uses child-only APPDATA and synthetic SendKeys/keybd_event input, records `capsInitial=false` and `capsRestored=true`, and passes **12/12**. `cn-url` commits `https://a.com`; `cn-email` commits `x@y.com`; both match on the two observed reads.
+
+Current-source release host timing is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-host-perf-5f107314.log`: 201 samples, `WindowsHost::process_key` plus owned snapshot excluding NSH rendering, P50/P95/P99/max **1.206500/1.319600/1.883300/2.030600 ms**. This does not close the historical real-screen ≤20 ms P95 gate, whose preserved values remain **63.6063 / 33.0539 / 32.2648 ms**.
+
+Physical keyboard F, alternate layout, full Preferences keyboard accessibility, startup I/O, unknown/dead/IME, broader modifier/punctuation coverage, installer/signing, and non-Windows targets remain open. Milestone B remains incomplete.

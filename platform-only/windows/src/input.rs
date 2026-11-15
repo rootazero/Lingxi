@@ -71,9 +71,8 @@ impl PunctuationState {
         let fullwidth = mode == "fullwidth";
         let mut output = String::new();
         for character in text.chars() {
-            let structural = smart_enabled
-                && fullwidth
-                && is_structural_boundary(&next.token, character);
+            let structural =
+                smart_enabled && fullwidth && is_structural_boundary(&next.token, character);
             let converted = if character == '"' && fullwidth {
                 let result = if next.double_quote_open { '”' } else { '“' };
                 next.double_quote_open = !next.double_quote_open;
@@ -113,6 +112,13 @@ impl PunctuationState {
         is_structural_boundary(&self.token, character)
             || (character == '/' && self.token.is_empty())
             || is_structural_boundary(&pending_prefix, character)
+    }
+
+    pub(crate) fn is_structured_ascii_continuation(&self, smart_enabled: bool) -> bool {
+        smart_enabled
+            && !self.token.is_empty()
+            && self.token.len() < 128
+            && (is_url(&self.token) || is_email_prefix(&self.token) || is_path_prefix(&self.token))
     }
 
     fn track(&mut self, character: char) {
@@ -258,6 +264,13 @@ fn is_email_local(token: &str) -> bool {
         && token.chars().all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c))
         && token.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         && token.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+fn is_email_prefix(token: &str) -> bool {
+    let Some((local, _)) = token.split_once('@') else {
+        return false;
+    };
+    is_email_local(local) && is_email(&format!("{token}a.com"))
 }
 
 fn is_email(token: &str) -> bool {

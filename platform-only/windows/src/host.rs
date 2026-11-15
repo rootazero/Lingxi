@@ -341,6 +341,14 @@ impl WindowsHost {
                 } else if !self.append_direct(&character.to_string()) {
                     return self.current_snapshot();
                 }
+            } else if (character.is_ascii_alphanumeric() || character == '\'')
+                && self
+                    .punctuation
+                    .is_structured_ascii_continuation(self.config.smart_punctuation_enabled)
+            {
+                if !self.append_direct(&character.to_string()) {
+                    return self.current_snapshot();
+                }
             } else if character.is_ascii_digit() && self.frame.raw_input.is_empty() {
                 if !self.append_direct(&character.to_string()) {
                     return self.current_snapshot();

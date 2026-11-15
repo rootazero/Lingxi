@@ -70,6 +70,13 @@ fn text(key: &str, value: &str) -> WindowInput {
     input(InputPhase::Text, key, value)
 }
 
+fn feed_text(host: &mut WindowsHost, value: &str) {
+    for character in value.chars() {
+        let value = character.to_string();
+        host.process_input(text(&value, &value));
+    }
+}
+
 #[test]
 fn input_state_starts_chinese_and_isolated_shift_release_toggles_once() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
@@ -458,6 +465,157 @@ fn structure_start_delimiter_commits_pending_raw_input_before_punctuation() {
     assert_eq!(scheme_colon.commit, "https:");
     assert_eq!(scheme.consume_commit(), "https:");
     assert!(scheme.consume_commit().is_empty());
+}
+
+#[test]
+fn structured_ascii_continuations_remain_direct_after_positive_prefixes() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let url_dir = TestDir::new("structured-url-continuation");
+    let mut url = host(
+        &url_dir,
+        DesktopConfig {
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    feed_text(&mut url, "https://a.com");
+    assert_eq!(url.consume_commit(), "https://a.com");
+    assert!(url.consume_commit().is_empty());
+
+    let email_dir = TestDir::new("structured-email-continuation");
+    let mut email = host(
+        &email_dir,
+        DesktopConfig {
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    feed_text(&mut email, "x@y.com");
+    assert_eq!(email.consume_commit(), "x@y.com");
+    assert!(email.consume_commit().is_empty());
+
+    let posix_dir = TestDir::new("structured-posix-path-continuation");
+    let mut posix = host(
+        &posix_dir,
+        DesktopConfig {
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    feed_text(&mut posix, "/tmp/a");
+    assert_eq!(posix.consume_commit(), "/tmp/a");
+    assert!(posix.consume_commit().is_empty());
+
+    let drive_dir = TestDir::new("structured-windows-path-continuation");
+    let mut drive = host(
+        &drive_dir,
+        DesktopConfig {
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    drive.set_input_mode(InputMode::English);
+    feed_text(&mut drive, "C:/");
+    drive.set_input_mode(InputMode::Chinese);
+    feed_text(&mut drive, "tmp/a");
+    assert_eq!(drive.consume_commit(), "C:/tmp/a");
+    assert!(drive.consume_commit().is_empty());
+}
+
+#[test]
+fn structured_ascii_context_resets_on_whitespace_non_ascii_and_focus_loss() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    for (name, reset) in [("whitespace", " "), ("non-ascii", "中"), ("focus-loss", "")] {
+        let dir = TestDir::new(&format!("structured-reset-{name}"));
+        let mut host = host(
+            &dir,
+            DesktopConfig {
+                smart_punctuation_enabled: true,
+                ..DesktopConfig::default()
+            },
+        );
+        host.set_input_mode(InputMode::English);
+        feed_text(&mut host, "https://");
+        host.set_input_mode(InputMode::Chinese);
+        if name == "focus-loss" {
+            host.process_input(input(InputPhase::FocusLost, "", ""));
+        } else {
+            feed_text(&mut host, reset);
+        }
+        feed_text(&mut host, "nihao");
+        assert_eq!(
+            host.snapshot().raw_input,
+            "nihao",
+            "{name} retained structured context"
+        );
+    }
+}
+
+#[test]
+fn structured_ascii_smart_off_does_not_direct_latin_continuations() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("structured-smart-off");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            smart_punctuation_enabled: false,
+            ..DesktopConfig::default()
+        },
+    );
+    host.set_input_mode(InputMode::English);
+    feed_text(&mut host, "https://");
+    assert_eq!(host.consume_commit(), "https://");
+    host.set_input_mode(InputMode::Chinese);
+    feed_text(&mut host, "a");
+    assert_eq!(host.snapshot().raw_input, "a");
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn structured_ascii_reset_restores_candidate_navigation_and_consume_once() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("structured-reset-candidate-navigation");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            page_size: 3,
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    host.set_input_mode(InputMode::English);
+    feed_text(&mut host, "https://");
+    host.set_input_mode(InputMode::Chinese);
+    host.process_input(input(InputPhase::FocusLost, "", ""));
+    feed_text(&mut host, "nihao");
+    assert_eq!(host.snapshot().raw_input, "nihao");
+    let paged = host.process_input(input(InputPhase::KeyDown, "PageDown", ""));
+    assert!(paged.window_start > 0);
+    let expected = paged.candidates[0].text.clone();
+    let selected = host.process_input(text("1", "1"));
+    assert_eq!(selected.commit, expected);
+    assert_eq!(host.consume_commit(), expected);
+    assert!(host.consume_commit().is_empty());
+}
+#[test]
+fn structured_ascii_context_stops_at_128_bytes() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("structured-context-bound");
+    let mut host = host(
+        &dir,
+        DesktopConfig {
+            smart_punctuation_enabled: true,
+            ..DesktopConfig::default()
+        },
+    );
+    host.set_input_mode(InputMode::English);
+    feed_text(&mut host, "https://");
+    host.set_input_mode(InputMode::Chinese);
+    feed_text(&mut host, &"a".repeat(120));
+    let committed_prefix = host.consume_commit();
+    assert_eq!(committed_prefix, format!("https://{}", "a".repeat(120)));
+    feed_text(&mut host, "a");
+    assert_eq!(host.snapshot().raw_input, "a");
 }
 
 #[test]

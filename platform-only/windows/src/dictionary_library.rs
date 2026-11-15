@@ -239,20 +239,20 @@ impl DictionaryLibrary {
             }
         };
         let id = format!("{}-{}", role.prefix(), sha256);
-        if let Some(existing) = self
-            .entries
-            .iter()
-            .find(|entry| entry.id == id && entry.available)
-        {
-            let existing = existing.clone();
-            let _ = fs::remove_file(&temp);
-            return Ok(existing);
-        }
         let existing_state = self
             .state
             .as_ref()
             .and_then(|state| state.entries.iter().find(|entry| entry.id == id))
             .cloned();
+        if let Some(existing) = self.entries.iter().find(|entry| entry.id == id) {
+            if let Some(existing_state) = &existing_state {
+                if self.private_entry_is_current(existing_state) {
+                    let existing = existing.clone();
+                    let _ = fs::remove_file(&temp);
+                    return Ok(existing);
+                }
+            }
+        }
         let destination = files_dir.join(format!("{id}.lx"));
         if destination.exists() {
             let _ = fs::remove_file(&temp);
@@ -261,7 +261,10 @@ impl DictionaryLibrary {
                 destination.display()
             )));
         }
-        replace_file(&temp, &destination)?;
+        if let Err(error) = replace_file(&temp, &destination) {
+            let _ = fs::remove_file(&temp);
+            return Err(error.into());
+        }
         if existing_state.is_some() {
             self.entries = self.build_entries();
             return Ok(self
@@ -316,15 +319,10 @@ impl DictionaryLibrary {
         enabled_extension_ids: &[String],
     ) -> Result<DictionaryCatalog, DictionaryLibraryError> {
         let base = self.available_entry(base_id, DictionaryRole::Base)?;
-        let mut extensions = Vec::with_capacity(enabled_extension_ids.len());
-        let mut seen = std::collections::BTreeSet::new();
-        for id in enabled_extension_ids {
-            if !seen.insert(id) {
-                return Err(DictionaryLibraryError::InvalidInput(format!(
-                    "extension is selected more than once: {id}"
-                )));
-            }
-            let entry = self.available_entry(id, DictionaryRole::Extension)?;
+        let normalized_ids = self.normalize_extension_ids(enabled_extension_ids)?;
+        let mut extensions = Vec::with_capacity(normalized_ids.len());
+        for id in normalized_ids {
+            let entry = self.available_entry(&id, DictionaryRole::Extension)?;
             extensions.push(entry.path.clone());
         }
         validate_dictionary_catalog(&base.path, &extensions)?;
@@ -340,10 +338,11 @@ impl DictionaryLibrary {
         enabled_extension_ids: &[String],
     ) -> Result<(), DictionaryLibraryError> {
         self.ensure_writable_state()?;
-        self.prepare_selection(base_id, enabled_extension_ids)?;
+        let normalized_ids = self.normalize_extension_ids(enabled_extension_ids)?;
+        self.prepare_selection(base_id, &normalized_ids)?;
         let mut state = self.state.clone().expect("state checked above");
         state.base = base_id.to_owned();
-        state.extensions = enabled_extension_ids.to_vec();
+        state.extensions = normalized_ids;
         self.write_state(&state)?;
         self.state = Some(state);
         self.entries = self.build_entries();
@@ -380,8 +379,8 @@ impl DictionaryLibrary {
                 "metadata changed for {id}"
             )));
         }
-        if same_path(&source.path, destination) {
-            return Err(DictionaryLibraryError::ProtectedSource(source.path.clone()));
+        if let Some(protected_source) = self.is_library_source(destination) {
+            return Err(DictionaryLibraryError::ProtectedSource(protected_source));
         }
         if destination.exists() && !overwrite_confirmed {
             return Err(DictionaryLibraryError::OverwriteRequired(
@@ -405,6 +404,49 @@ impl DictionaryLibrary {
         Ok(())
     }
 
+    fn normalize_extension_ids(
+        &self,
+        enabled_extension_ids: &[String],
+    ) -> Result<Vec<String>, DictionaryLibraryError> {
+        let mut normalized = enabled_extension_ids.to_vec();
+        let mut seen = std::collections::BTreeSet::new();
+        for id in &normalized {
+            if !seen.insert(id) {
+                return Err(DictionaryLibraryError::InvalidInput(format!(
+                    "extension is selected more than once: {id}"
+                )));
+            }
+            self.available_entry(id, DictionaryRole::Extension)?;
+        }
+        normalized.sort_by(|left, right| {
+            let left_bundled = left == "bundled-domain";
+            let right_bundled = right == "bundled-domain";
+            right_bundled
+                .cmp(&left_bundled)
+                .then_with(|| left.cmp(right))
+        });
+        Ok(normalized)
+    }
+
+    fn is_library_source(&self, destination: &Path) -> Option<PathBuf> {
+        self.entries
+            .iter()
+            .find(|entry| same_path(&entry.path, destination))
+            .map(|entry| entry.path.clone())
+    }
+
+    fn private_entry_is_current(&self, entry: &DiskEntry) -> bool {
+        let path = self.root.join(&entry.path);
+        metadata_for_file(&path, entry.role)
+            .map(|metadata| {
+                metadata.0 == entry.byte_length
+                    && metadata.1.eq_ignore_ascii_case(&entry.sha256)
+                    && metadata.2 == entry.entry_count
+                    && metadata.3 == entry.key_count
+            })
+            .unwrap_or(false)
+    }
+
     fn ensure_writable_state(&self) -> Result<(), DictionaryLibraryError> {
         if let Some(error) = &self.state_error {
             return Err(DictionaryLibraryError::StateWriteProtected(error.clone()));
@@ -413,7 +455,8 @@ impl DictionaryLibrary {
     }
 
     fn write_state(&self, state: &DiskState) -> Result<(), DictionaryLibraryError> {
-        let bytes = serde_json::to_vec_pretty(state)?;
+        let mut bytes = serde_json::to_vec_pretty(state)?;
+        bytes.push(b'\n');
         if bytes.len() > MAX_STATE_BYTES {
             return Err(DictionaryLibraryError::InvalidInput(format!(
                 "dictionary state exceeds {MAX_STATE_BYTES} bytes"
@@ -427,7 +470,6 @@ impl DictionaryLibrary {
                 .create_new(true)
                 .open(&temp)?;
             file.write_all(&bytes)?;
-            file.write_all(b"\n")?;
             file.sync_all()?;
             replace_file(&temp, &self.state_path)?;
             Ok::<(), io::Error>(())
@@ -587,7 +629,15 @@ impl DictionaryLibrary {
         if !base_ok {
             error = Some(format!("active base is unavailable: {}", state.base));
         }
-        for id in &state.extensions {
+        let mut selected_extensions = state.extensions.clone();
+        selected_extensions.sort_by(|left, right| {
+            let left_bundled = left == "bundled-domain";
+            let right_bundled = right == "bundled-domain";
+            right_bundled
+                .cmp(&left_bundled)
+                .then_with(|| left.cmp(right))
+        });
+        for id in &selected_extensions {
             if self.entries.iter().any(|entry| {
                 entry.id == *id && entry.role == DictionaryRole::Extension && entry.available
             }) {
@@ -697,6 +747,17 @@ fn validate_state(state: &DiskState) -> Result<(), DictionaryLibraryError> {
     if state.base.is_empty() || state.extensions.iter().any(String::is_empty) {
         return Err(DictionaryLibraryError::InvalidInput(
             "state contains an empty dictionary id".to_owned(),
+        ));
+    }
+    if state
+        .extensions
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        != state.extensions.len()
+    {
+        return Err(DictionaryLibraryError::InvalidInput(
+            "state contains duplicate extension ids".to_owned(),
         ));
     }
     let mut ids = std::collections::BTreeSet::new();

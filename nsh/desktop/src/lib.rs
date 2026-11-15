@@ -1,3 +1,4 @@
+mod library_dialog;
 mod window_input;
 
 // Each desktop target supplies construction and path policy from platform-only.
@@ -8,6 +9,10 @@ compile_error!("the NSH desktop platform adapter is currently implemented only f
 
 use lingxi_windows::input::{InputMode, InputState};
 use lingxi_windows::types::{SupplementalSourceStatus, SupplementalSources};
+use lingxi_windows::{
+    DictionaryEntry, DictionaryLibrarySnapshot, DictionaryOperationResult, DictionaryRole,
+    LearningOperationResult, LearningStatistics,
+};
 use nsh_core::prelude::*;
 use platform::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSnapshot, FuzzyConfig, NativeHost,
@@ -73,6 +78,162 @@ pub struct DictionaryPathsObject {
     pub app_path: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum DictionaryRoleObject {
+    Base,
+    Extension,
+}
+
+impl From<DictionaryRoleObject> for DictionaryRole {
+    fn from(role: DictionaryRoleObject) -> Self {
+        match role {
+            DictionaryRoleObject::Base => Self::Base,
+            DictionaryRoleObject::Extension => Self::Extension,
+        }
+    }
+}
+
+impl From<DictionaryRole> for DictionaryRoleObject {
+    fn from(role: DictionaryRole) -> Self {
+        match role {
+            DictionaryRole::Base => Self::Base,
+            DictionaryRole::Extension => Self::Extension,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct DictionaryEntryObject {
+    pub id: String,
+    pub role: DictionaryRoleObject,
+    pub display_name: String,
+    pub path: String,
+    pub byte_length: u64,
+    pub sha256: String,
+    pub entry_count: u64,
+    pub key_count: u64,
+    pub bundled: bool,
+    pub available: bool,
+    pub error: Option<String>,
+}
+
+impl From<DictionaryEntry> for DictionaryEntryObject {
+    fn from(entry: DictionaryEntry) -> Self {
+        Self {
+            id: entry.id,
+            role: entry.role.into(),
+            display_name: entry.display_name,
+            path: entry.path.to_string_lossy().into_owned(),
+            byte_length: entry.byte_length,
+            sha256: entry.sha256,
+            entry_count: entry.entry_count as u64,
+            key_count: entry.key_count as u64,
+            bundled: entry.bundled,
+            available: entry.available,
+            error: entry.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct DictionaryLibrarySnapshotObject {
+    pub entries: Vec<DictionaryEntryObject>,
+    pub effective_base_id: String,
+    pub enabled_extension_ids: Vec<String>,
+    pub pending_desired_base_id: Option<String>,
+    pub pending_enabled_extension_ids: Vec<String>,
+    pub pending_message: Option<String>,
+    pub library_error: Option<String>,
+}
+
+impl From<DictionaryLibrarySnapshot> for DictionaryLibrarySnapshotObject {
+    fn from(snapshot: DictionaryLibrarySnapshot) -> Self {
+        Self {
+            entries: snapshot.entries.into_iter().map(Into::into).collect(),
+            effective_base_id: snapshot.effective_base_id,
+            enabled_extension_ids: snapshot.enabled_extension_ids,
+            pending_desired_base_id: snapshot.pending_desired_base_id,
+            pending_enabled_extension_ids: snapshot.pending_enabled_extension_ids,
+            pending_message: snapshot.pending_message,
+            library_error: snapshot.library_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct DictionaryOperationResultObject {
+    pub library: DictionaryLibrarySnapshotObject,
+    pub snapshot: DesktopSnapshotObject,
+    pub entry: Option<DictionaryEntryObject>,
+    pub applied: bool,
+    pub saved: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
+
+impl From<DictionaryOperationResult> for DictionaryOperationResultObject {
+    fn from(result: DictionaryOperationResult) -> Self {
+        Self {
+            library: result.library.into(),
+            snapshot: result.snapshot.into(),
+            entry: result.entry.map(Into::into),
+            applied: result.applied,
+            saved: result.saved,
+            cancelled: result.cancelled,
+            error: result.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct LearningStatisticsObject {
+    pub learning_enabled: bool,
+    pub statistics_clear_pending: bool,
+    pub user_words: u32,
+    pub counts: u32,
+    pub ngrams: u32,
+    pub tick: u32,
+    pub dropped_entries: u32,
+    pub skipped_lines: u32,
+    pub blocked_files: u32,
+    pub corrupt_files: u32,
+}
+
+impl From<LearningStatistics> for LearningStatisticsObject {
+    fn from(statistics: LearningStatistics) -> Self {
+        Self {
+            learning_enabled: statistics.learning_enabled,
+            statistics_clear_pending: statistics.statistics_clear_pending,
+            user_words: statistics.user_words,
+            counts: statistics.counts,
+            ngrams: statistics.ngrams,
+            tick: statistics.tick,
+            dropped_entries: statistics.dropped_entries,
+            skipped_lines: statistics.skipped_lines,
+            blocked_files: statistics.blocked_files,
+            corrupt_files: statistics.corrupt_files,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct LearningOperationResultObject {
+    pub statistics: LearningStatisticsObject,
+    pub snapshot: DesktopSnapshotObject,
+    pub applied: bool,
+    pub error: Option<String>,
+}
+
+impl From<LearningOperationResult> for LearningOperationResultObject {
+    fn from(result: LearningOperationResult) -> Self {
+        Self {
+            statistics: result.statistics.into(),
+            snapshot: result.snapshot.into(),
+            applied: result.applied,
+            error: result.error,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopConfigObject {
     pub input_mode_switch_key: String,
@@ -321,6 +482,63 @@ impl DesktopHost {
         }
     }
 
+    /// Returns the current typed dictionary library snapshot.
+    pub fn dictionary_library(&mut self) -> DictionaryLibrarySnapshotObject {
+        self.host.dictionary_library().into()
+    }
+
+    /// Imports one dictionary selected by the native path dialog.
+    pub fn import_dictionary(
+        &mut self,
+        role: DictionaryRoleObject,
+        source: String,
+    ) -> DictionaryOperationResultObject {
+        self.host
+            .import_dictionary(role.into(), Path::new(&source))
+            .into()
+    }
+
+    /// Requests a new effective base dictionary by stable library id.
+    pub fn select_base_dictionary(&mut self, id: String) -> DictionaryOperationResultObject {
+        self.host.select_base_dictionary(&id).into()
+    }
+
+    /// Enables or disables an extension by stable library id.
+    pub fn set_extension_enabled(
+        &mut self,
+        id: String,
+        enabled: bool,
+    ) -> DictionaryOperationResultObject {
+        self.host.set_extension_enabled(&id, enabled).into()
+    }
+
+    /// Exports a dictionary after the UI explicitly confirms overwrite when needed.
+    pub fn export_dictionary(
+        &mut self,
+        id: String,
+        destination: String,
+        overwrite_confirmed: bool,
+    ) -> DictionaryOperationResultObject {
+        self.host
+            .export_dictionary(&id, Path::new(&destination), overwrite_confirmed)
+            .into()
+    }
+
+    /// Returns typed learning statistics and the current desktop snapshot.
+    pub fn learning_statistics(&mut self) -> LearningOperationResultObject {
+        self.host.learning_statistics().into()
+    }
+
+    /// Clears learning statistics through the serial host owner context.
+    pub fn clear_learning_statistics(&mut self) -> LearningOperationResultObject {
+        self.host.clear_learning_statistics().into()
+    }
+
+    /// Clears personal expressions through the serial host owner context.
+    pub fn clear_personal_expressions(&mut self) -> LearningOperationResultObject {
+        self.host.clear_personal_expressions().into()
+    }
+
     /// Consumes the pending commit at most once.
     pub fn consume_commit(&mut self) -> String {
         self.host.consume_commit()
@@ -550,5 +768,6 @@ fn native(registry: &mut Registry) {
         .module::<Native>()
         .class::<DesktopHost>()
         .register::<CandidateTextMeasurement>()
+        .register::<library_dialog::LibraryDialog>()
         .register::<window_input::OwnedWindowInput>();
 }

@@ -75,6 +75,62 @@ func measuredCandidateWidths() {
     #expect(strip.cells.map(\.candidate.absoluteIndex) == [7, 9, 10])
 }
 
+@Test("Phone candidate rows fit native single-character spacing without dropping identities")
+func phoneCandidateSpacing() {
+    let source = (7..<16).map { candidate(UInt32($0)) }
+    let layout = KeyboardLayout.make(
+        traits: layoutTraits(width: 402, height: 254, safeArea: KeyboardInsets()),
+        frame: layoutFrame(candidates: source, hasMore: true, highlight: 7),
+        candidateTextWidths: Dictionary(uniqueKeysWithValues: source.map { ($0.absoluteIndex, 20.0) })
+    )
+    let strip = layout.candidateStrip
+    #expect(strip.cells.map(\.candidate.absoluteIndex) == source.map(\.absoluteIndex))
+    #expect(strip.isPhoneRow)
+    #expect(strip.cells.allSatisfy { $0.textFrame.width == 41 })
+    #expect(strip.cells[0].highlightFrame == KeyboardRect(x: 7, y: 3.5, width: 29, height: 37))
+    #expect(strip.contentWidth == 369)
+    #expect(strip.cells.filter { $0.hitFrame.width > 0 }.count == 9)
+    #expect(strip.cells.last?.hitFrame.width == 30)
+    #expect(strip.cells.allSatisfy { $0.hitFrame == $0.accessibilityFrame && strip.contentFrame.contains($0.hitFrame) })
+}
+
+@Test("Phone long words and larger type retain measured text width")
+func phoneCandidateTextSizing() {
+    let layout = KeyboardLayout.make(
+        traits: layoutTraits(width: 402, height: 254, safeArea: KeyboardInsets()),
+        frame: layoutFrame(), candidateTextWidths: [7: 20, 9: 40, 10: 64]
+    )
+    #expect(layout.candidateStrip.cells.map(\.textFrame.width) == [41, 61, 85])
+    #expect(layout.candidateStrip.cells.map(\.highlightFrame.width) == [29, 49, 73])
+}
+
+@Test("Phone selection keeps its full geometry while the candidate viewport clips scrolling")
+func phoneCandidateSelectionScroll() {
+    let source = (7..<16).map { candidate(UInt32($0)) }
+    let strip = CandidateStripLayout.make(
+        frame: layoutFrame(candidates: source, hasMore: true, highlight: 7),
+        bounds: KeyboardRect(x: 0, y: 0, width: 402, height: 44),
+        measuredTextWidths: Dictionary(uniqueKeysWithValues: source.map { ($0.absoluteIndex, 20.0) }),
+        scrollOffset: 11, phone: true
+    )
+    #expect(strip.scrollOffset == 11)
+    #expect(strip.cells[0].textFrame.x == -11)
+    #expect(strip.cells[0].highlightFrame == KeyboardRect(x: -4, y: 3.5, width: 29, height: 37))
+    #expect(strip.cells[0].hitFrame == KeyboardRect(x: 0, y: 0, width: 30, height: 44))
+    #expect(strip.cells[0].hitFrame == strip.cells[0].accessibilityFrame)
+}
+
+@Test("Expanded panels and accessibility sizing retain their existing larger targets")
+func candidateLargerTargets() {
+    let expanded = CandidateStripLayout.make(frame: layoutFrame(), bounds: stripBounds,
+        expanded: true, measuredTextWidths: [7: 20, 9: 40, 10: 64], phone: true)
+    #expect(!expanded.isPhoneRow)
+    #expect(expanded.cells.map(\.textFrame.width) == [64, 64, 88])
+    let large = CandidateStripLayout.make(frame: layoutFrame(), bounds: stripBounds,
+        contentSize: .accessibility, measuredTextWidths: [7: 32, 9: 64, 10: 96], phone: true)
+    #expect(large.cells.map(\.textFrame.width) == [64, 85, 117])
+}
+
 @Test("Large content size increases candidate sizing but not strip height", arguments: [
     (KeyboardTraits.ContentSize.small, 120.0), (.large, 136.0), (.accessibility, 184.0)
 ])

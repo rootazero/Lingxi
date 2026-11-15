@@ -766,11 +766,12 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     @Test func followUpWithdrawalRevokesHeldTouchAndOldVoiceOverBeforeSecondBackend() async throws {
         let rig = try AIRig(changes: ["showPinyinInCandidates": true]); defer { rig.close() }
         rig.controller.fixtureTraits = keyboardTraits(width: 320)
-        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+        // Keep the supplement outside the visible L1 prefix so native deduplication retains it.
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"毫","pinyin":"hao","type":"exact","confidence":0.9}]}"#
         rig.type("hao"); try await rig.publish()
         let old = try rig.aiCell()
         let point = CGPoint(x: old.hitFrame.x + 2, y: old.hitFrame.y + 2)
-        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "浩，AI 建议" })
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "毫，AI 建议" })
         rig.root.beginTouch(id: 7, at: point)
         let before = try #require(rig.native).learningStatistics()
         rig.local.suspended = true

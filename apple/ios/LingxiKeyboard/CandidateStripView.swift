@@ -66,8 +66,11 @@ enum CandidateStripView {
         context.clip(to: strip.contentFrame.cgRect)
         for cell in strip.cells where cell.visualFrame.width > 0 && cell.visualFrame.height > 0 {
             if cell.isHighlighted {
-                UIColor.tertiarySystemFill.setFill()
-                UIBezierPath(roundedRect: cell.visualFrame.cgRect.insetBy(dx: 2, dy: 3), cornerRadius: 5).fill()
+                let fill = strip.isPhoneRow
+                    ? UIColor.secondarySystemGroupedBackground.withAlphaComponent(0.75) : .tertiarySystemFill
+                fill.setFill()
+                UIBezierPath(roundedRect: cell.highlightFrame.cgRect,
+                    cornerRadius: strip.isPhoneRow ? 10 : 5).fill()
             }
             var textFrame = cell.textFrame.cgRect
             if cell.candidate.isAI {

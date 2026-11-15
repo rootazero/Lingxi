@@ -6,6 +6,7 @@ public struct CandidateStripLayout: Equatable, Sendable {
         public let candidate: IOSCandidatePresentation
         public let textFrame: KeyboardRect
         public let visualFrame: KeyboardRect
+        public let highlightFrame: KeyboardRect
         public let hitFrame: KeyboardRect
         public let accessibilityFrame: KeyboardRect
         public let isHighlighted: Bool
@@ -18,6 +19,7 @@ public struct CandidateStripLayout: Equatable, Sendable {
         public let accessibilityFrame: KeyboardRect
     }
     public let frame: KeyboardRect
+    public let isPhoneRow: Bool
     public let contentFrame: KeyboardRect
     public let diagnosticFrame: KeyboardRect?
     public let panelEchoFrame: KeyboardRect?
@@ -32,12 +34,13 @@ public struct CandidateStripLayout: Equatable, Sendable {
         frame: IOSFrame, bounds: KeyboardRect, contentSize: KeyboardTraits.ContentSize = .large,
         expanded: Bool = false, measuredTextWidths: [UInt32: Double] = [:], scrollOffset: Double = 0,
         showsDiagnostic: Bool = false, showsPanelEcho: Bool = false, wideDiagnostic: Bool = false,
-        items: [IOSCandidatePresentation]? = nil, itemTextWidths: [Double]? = nil
+        items: [IOSCandidatePresentation]? = nil, itemTextWidths: [Double]? = nil, phone: Bool = false
     ) -> CandidateStripLayout {
+        let phoneRow = phone && !expanded
         guard [bounds.x, bounds.y, bounds.width, bounds.height].allSatisfy(\.isFinite),
               bounds.width >= 44, bounds.height > 0, scrollOffset.isFinite,
               measuredTextWidths.values.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
-            return CandidateStripLayout(frame: .zero, contentFrame: .zero, diagnosticFrame: nil, panelEchoFrame: nil, contentWidth: 0,
+            return CandidateStripLayout(frame: .zero, isPhoneRow: phoneRow, contentFrame: .zero, diagnosticFrame: nil, panelEchoFrame: nil, contentWidth: 0,
                 contentHeight: 0, scrollOffset: 0, cells: [], toggle: nil, pageControls: [])
         }
         let fallback: Double = switch contentSize { case .small: 120; case .large: 136; case .accessibility: 184 }
@@ -45,7 +48,9 @@ public struct CandidateStripLayout: Equatable, Sendable {
         let widths = candidates.enumerated().map { index, item in
             let measured = itemTextWidths.flatMap { $0.indices.contains(index) ? $0[index] : nil }
                 ?? item.absoluteIndex.flatMap { measuredTextWidths[$0] }
-            return measured.map { max(64, $0 + 24) } ?? fallback
+            // Measured iPhone row: 20pt CJK text occupies a 41pt cell. Expanded
+            // panels and iPad retain their existing sizing until measured separately.
+            return measured.map { max(phoneRow && contentSize != .accessibility ? 41 : 64, $0 + (phoneRow ? 21 : 24)) } ?? fallback
         }
         let total = widths.reduce(0, +)
         // Up to two lines of bounded host summaries. Combined states use eight 18pt
@@ -83,10 +88,16 @@ public struct CandidateStripLayout: Equatable, Sendable {
             let text = KeyboardRect(x: content.x + rect.x - (expanded ? 0 : offset),
                 y: content.y + rect.y - (expanded ? offset : 0), width: rect.width, height: rect.height)
             let clipped = intersection(text, content)
+            let highlight = phoneRow ? text : clipped
+            let highlightFrame = KeyboardRect(
+                x: highlight.x + (phoneRow ? 7 : 2), y: highlight.y + (phoneRow ? 3.5 : 3),
+                width: max(0, highlight.width - (phoneRow ? 12 : 4)),
+                height: max(0, highlight.height - (phoneRow ? 7 : 6))
+            )
             let highlighted: Bool
             if case .promotion = candidate.target { highlighted = UInt64(frame.windowStart) + UInt64(index) == UInt64(frame.highlight) }
             else { highlighted = candidate.absoluteIndex == frame.highlight }
-            return Cell(candidate: candidate, textFrame: text, visualFrame: clipped,
+            return Cell(candidate: candidate, textFrame: text, visualFrame: clipped, highlightFrame: highlightFrame,
                 hitFrame: clipped, accessibilityFrame: clipped, isHighlighted: highlighted)
         }
         let control = KeyboardRect(x: content.maxX, y: bounds.y, width: 44, height: min(54, bounds.height))
@@ -96,7 +107,7 @@ public struct CandidateStripLayout: Equatable, Sendable {
             let rect = KeyboardRect(x: content.maxX, y: bounds.y + 54 + Double(index) * 44, width: 44, height: 44)
             return Toggle(action: action, visualFrame: rect, hitFrame: rect, accessibilityFrame: rect)
         } : []
-        return CandidateStripLayout(frame: bounds, contentFrame: content, diagnosticFrame: diagnosticFrame, panelEchoFrame: panelEchoFrame,
+        return CandidateStripLayout(frame: bounds, isPhoneRow: phoneRow, contentFrame: content, diagnosticFrame: diagnosticFrame, panelEchoFrame: panelEchoFrame,
             contentWidth: expanded ? content.width : total,
             contentHeight: contentHeight, scrollOffset: offset, cells: cells, toggle: toggle, pageControls: pages)
     }

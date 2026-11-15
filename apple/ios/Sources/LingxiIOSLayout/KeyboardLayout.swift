@@ -28,7 +28,8 @@ public struct KeyboardLayout: Equatable, Sendable {
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
         let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds, scheme: scheme)
-        let stripHeight = mode == .iPhonePortrait || mode == .iPhoneNineKeyPortrait ? 44.0 : 54.0
+        let phone = mode == .iPhonePortrait || mode == .iPhoneNineKeyPortrait
+        let stripHeight = phone ? 44.0 : 54.0
         let mainBounds = mode == .iPhoneNineKeyPortrait
             ? KeyboardRect(x: bounds.x, y: bounds.y, width: max(0, bounds.width - 66), height: bounds.height)
             : bounds
@@ -47,7 +48,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         let strip = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
             expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: candidateScrollOffset,
             showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic,
-            items: candidateItems, itemTextWidths: candidateItemWidths)
+            items: candidateItems, itemTextWidths: candidateItemWidths, phone: phone)
         let revealed: CandidateStripLayout
         if revealHighlight, let cell = strip.cells.first(where: { $0.isHighlighted }) {
             let delta: Double
@@ -61,7 +62,7 @@ public struct KeyboardLayout: Equatable, Sendable {
             revealed = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
                 expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: strip.scrollOffset + delta,
                 showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic,
-            items: candidateItems, itemTextWidths: candidateItemWidths)
+                items: candidateItems, itemTextWidths: candidateItemWidths, phone: phone)
         } else { revealed = strip }
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
             rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) } },

@@ -79,7 +79,7 @@ class LingxiKeyboardViewController: UIInputViewController {
     private var viewHeightConstraint: NSLayoutConstraint?
     private var preferredKeyboardHeight: CGFloat {
         traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) :
-            KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width)
+            KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width, scheme: effectiveConfiguration.scheme)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -229,6 +229,10 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     private func refreshKeyboard() {
+        if viewHeightConstraint?.constant != preferredKeyboardHeight {
+            viewHeightConstraint?.constant = preferredKeyboardHeight
+            view.setNeedsLayout()
+        }
         guard let root = rootView else { return }
         // An extension's hosted window need not belong to UIApplication.connectedScenes.
         // Use this view's screen, never a process-global screen or an invented viewport.
@@ -315,7 +319,8 @@ class LingxiKeyboardViewController: UIInputViewController {
             revealHighlight: router.revealHighlight, showsDiagnostic: root.statusMessage != nil,
             showsPanelEcho: !presentationFrame.panelEchoText.isEmpty, wideDiagnostic: status?.wide == true,
             candidateItems: items, candidateItemWidths: CandidateStripView.measuredWidths(items: items, traits: root.traitCollection),
-            spaceLabel: effectiveConfiguration.scheme == .quanpin ? "拼" : "双", scheme: effectiveConfiguration.scheme)
+            spaceLabel: effectiveConfiguration.scheme.inputMethod == .quanpin ? "拼" : "双", scheme: effectiveConfiguration.scheme,
+            pinyinScrollOffset: router.pinyinScrollOffset)
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
             root.statusSummary = "请切换键盘"

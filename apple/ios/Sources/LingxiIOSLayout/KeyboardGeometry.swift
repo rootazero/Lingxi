@@ -39,7 +39,7 @@ enum KeyboardGeometry {
         // These support envelopes and breakpoints are project calibration, not Apple thresholds.
         switch traits.idiom {
         case .phone where (320...500).contains(bounds.width) &&
-            (phoneMetrics(width: bounds.width).contentHeight...400).contains(bounds.height):
+            (phoneMetrics(width: bounds.width, nineKey: scheme == .nineKey).contentHeight...400).contains(bounds.height):
             return scheme == .nineKey ? .iPhoneNineKeyPortrait : .iPhonePortrait
         case .pad where (700..<950).contains(bounds.width) && (320...430).contains(bounds.height):
             return .iPadCompactPortrait
@@ -68,26 +68,63 @@ enum KeyboardGeometry {
         values.map { key(.input(String($0))) }
     }
 
-    static func phoneMetrics(width: Double) -> (top: Double, height: Double, contentHeight: Double) {
+    static func phoneMetrics(width: Double, nineKey: Bool = false) -> (top: Double, height: Double, contentHeight: Double) {
         // 402pt: measured hosted content=254, key height=43. 440pt: measured keys=45.
         // Interpolate between these samples; the content must stop at the last visible row.
         // The 402pt native key surfaces extend 4pt farther into the system footer; keep
         // our keys inside the extension so drawing, touch and accessibility stay aligned.
         let fraction = min(1, max(0, (width - 402) / 38))
-        return (49 + 4 * fraction, 43 + 2 * fraction, 254 + 12 * fraction)
+        return (49 + 4 * fraction + (nineKey ? 40 : 0),
+                43 + 2 * fraction + (nineKey ? 4 : 0),
+                254 + 12 * fraction + (nineKey ? 44 : 0))
     }
 
-    private static func nineKeyRows(width: Double, action: KeyboardReturnAction) -> [Row] {
-        // Project calibration pending native measurement; Rust owns the numeric composition.
-        let metrics = phoneMetrics(width: width)
-        let pitch = metrics.height + 11
+    private static func nineKeyRows(width: Double, action: KeyboardReturnAction,
+                                    state: KeyboardInputState = .init(), policy: KeyboardLiteralPolicySnapshot = .init(),
+                                    composing: Bool = false) -> [Row] {
+        let metrics = phoneMetrics(width: width, nineKey: true)
+        let pitch = metrics.height + 7
+        let edge = 23.0 / 3
+        let unit = (width - 2 * edge - 24) / 5
+        let alphabet = state.layer == .alphabet
+        let confirmation: KeyboardKeyAction = composing ? .confirmCandidate : .returnAction(action)
+        let glyphs: [[String]] = switch state.layer {
+        case .numbers: [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
+        case .symbols: [["[", "]", "{"], ["}", "#", "%"], ["+", "=", "*"]]
+        case .punctuation: [[",", ".", "?"], ["!", "、", ":"], [";", "…", "—"]]
+        case .emoji: [["😀", "😂", "🥰"], ["👍", "🙏", "❤️"], ["🎉", "😊", "😭"]]
+        case .emoticons: [["^_^", "^o^", "(笑)"], ["T_T", ">_<", "-_-"], ["•‿•", "(._.)", "♡"]]
+        case .alphabet: []
+        }
+        let values: [[Key]] = alphabet ? [
+            [key(.punctuation), key(.digit(2)), key(.digit(3))],
+            [key(.digit(4)), key(.digit(5)), key(.digit(6))],
+            [key(.digit(7)), key(.digit(8)), key(.digit(9))]
+        ] : glyphs.map { $0.map { key(state.literal($0, policy: policy)) } }
         return [
-            Row(keys: [key(.digit(2)), key(.digit(3)), key(.digit(4))], y: metrics.top, height: metrics.height, left: 7, right: 7, gap: 6),
-            Row(keys: [key(.digit(5)), key(.digit(6)), key(.digit(7))], y: metrics.top + pitch, height: metrics.height, left: 7, right: 7, gap: 6),
-            Row(keys: [key(.digit(8)), key(.digit(9)), key(.digit(1))], y: metrics.top + 2 * pitch, height: metrics.height, left: 7, right: 7, gap: 6),
-            Row(keys: [key(.numbers, 48), key(.space, 210), key(.returnAction(action), 102), key(.delete, 48)],
-                y: metrics.top + 3 * pitch, height: metrics.height, left: 7, right: 7, gap: 6)
+            Row(keys: [key(alphabet ? .numbers : .alphabet)] + values[0] + [key(.delete)],
+                y: metrics.top, height: metrics.height, left: edge, right: edge, gap: 6),
+            Row(keys: [key(.symbols)] + values[1] + [key(composing ? .input("'") : .emoticons)],
+                y: metrics.top + pitch, height: metrics.height, left: edge, right: edge, gap: 6),
+            Row(keys: [key(.switchToLatin)] + values[2] + [key(confirmation)],
+                y: metrics.top + 2 * pitch, height: metrics.height, left: edge, right: edge, gap: 6),
+            Row(keys: [key(.emoji), key(state.layer == .numbers ? state.literal("0", policy: policy) : .choosePinyin), key(.space, 2 + 6 / unit), key(confirmation)],
+                y: metrics.top + 3 * pitch, height: metrics.height, left: edge, right: edge, gap: 6)
         ]
+    }
+
+    static func placeNineKey(_ rows: [Row], in bounds: KeyboardRect, stripHeight: Double) -> [[KeyboardKeyLayout]] {
+        var placed = place(rows, in: bounds, stripHeight: stripHeight)
+        guard placed.count == 4, let upper = placed[2].last, let lower = placed[3].last else { return placed }
+        // One surface and one target cover both rows; never draw a second return underneath.
+        let visual = KeyboardRect(x: upper.visualFrame.x, y: upper.visualFrame.y,
+            width: upper.visualFrame.width, height: lower.visualFrame.maxY - upper.visualFrame.y)
+        let hit = KeyboardRect(x: upper.hitFrame.x, y: upper.hitFrame.y,
+            width: upper.hitFrame.width, height: lower.hitFrame.maxY - upper.hitFrame.y)
+        placed[2][placed[2].count - 1] = makeKey(action: upper.action, visual: visual, hit: hit,
+            identifier: upper.accessibilityIdentifier)
+        placed[3].removeLast()
+        return placed
     }
 
     private static func phoneRows(width: Double, action: KeyboardReturnAction) -> [Row] {
@@ -143,7 +180,21 @@ enum KeyboardGeometry {
                               frame: IOSFrame) -> [Row] {
         let base = rows(mode: mode, width: width, action: action)
         guard !base.isEmpty else { return [] }
-        if mode == .iPhoneNineKeyPortrait { return base }
+        if mode == .iPhoneNineKeyPortrait {
+            if state.language == .latin {
+                let latin = phoneRows(width: width, action: action).enumerated().map { index, row in
+                    let keys = index == 3 ? [key(.numbers, 48), key(.switchToLatin, 48), key(.space, 216.667), key(.returnAction(action), 102.333)] : row.keys.map {
+                        if case .input(let text) = $0.action { return key(state.letterAction(text, policy: policy), $0.weight) }
+                        return $0
+                    }
+                    return Row(keys: keys, y: row.y + 44, height: row.height, left: row.left,
+                        right: row.right, gap: row.gaps.count > 1 ? row.gaps[1] : 6, outerGap: row.gaps.first)
+                }
+                return state.layer == .alphabet ? latin : symbolRows(base: latin, state: state, policy: policy)
+            }
+            return nineKeyRows(width: width, action: action, state: state, policy: policy,
+                composing: !frame.preedit.isEmpty)
+        }
         if state.layer != .alphabet { return symbolRows(base: base, state: state, policy: policy) }
         let composing = frame.preedit.contains { !$0.text.isEmpty }
         return base.enumerated().map { rowIndex, row in
@@ -210,17 +261,26 @@ enum KeyboardGeometry {
                          candidateCount: Int? = nil, spaceLabel: String = "拼", auxiliaryAdmissible: Bool = false) -> KeyboardKeyLayout {
         let label: String
         let available: Bool
+        let nineKey = mode == .iPhoneNineKeyPortrait && state.language == .chinese
+        let composing = frame.preedit.contains { !$0.text.isEmpty }
         switch key.action {
         case .pinyinChoice(let choice):
             label = choice.text
             available = choice.keySpan > 0
         case .digit(let value):
-            label = String(value)
+            label = [2: "A B C", 3: "D E F", 4: "G H I", 5: "J K L", 6: "M N O", 7: "P Q R S", 8: "T U V", 9: "W X Y Z"][Int(value)] ?? String(value)
             available = true
+        case .choosePinyin: label = "选拼音"; available = true
+        case .punctuation: label = "，。?!"; available = true
+        case .emoji: label = "表情"; available = true
+        case .emoticons: label = "^_^"; available = true
+        case .symbols where nineKey: label = "#@¥"; available = true
+        case .input("'") where nineKey: label = "分 隔"; available = composing
+        case .confirmCandidate: label = "确 认"; available = composing && !frame.candidates.isEmpty
         case .input(let text) where frame.auxiliary.enabled && frame.auxiliary.available && text == frame.auxiliary.trigger:
             label = "辅"; available = auxiliaryAdmissible
-        case .switchToLatin: label = state.language == .chinese ? "abc" : "拼音"; available = true
-        case .space: label = spaceLabel; available = true
+        case .switchToLatin: label = state.language == .chinese ? (nineKey ? "ABC" : "abc") : "拼音"; available = true
+        case .space: label = nineKey ? (composing ? "选 定" : "空 格") : spaceLabel; available = true
         case .alphabet: label = state.language == .chinese ? "拼音" : "ABC"; available = true
         case .shift:
             label = state.letterCase == .caps ? "大写锁定" : (state.letterCase == .upper || state.shiftHeld ? "单次大写" : "大写")
@@ -232,16 +292,22 @@ enum KeyboardGeometry {
         default: label = key.label; available = true
         }
         let system = key.action == .globe || key.action == .hideKeyboard
+        let glyph: String? = switch key.action {
+        case .returnAction where nineKey && composing: nil
+        default: symbol(key.action, state: state)
+        }
         return KeyboardKeyLayout(action: key.action, visualFrame: key.visualFrame, hitFrame: key.hitFrame,
             accessibilityFrame: key.accessibilityFrame, label: label, accessibilityLabel: label,
             isEnabled: key.isEnabled && available && (system || textEnabled), accessibilityIdentifier: key.accessibilityIdentifier,
-            symbolName: symbol(key.action, state: state), secondaryLegend: secondaryLegend(key, state: state, mode: mode))
+            symbolName: glyph,
+            secondaryLegend: secondaryLegend(key, state: state, mode: mode), usesNineKeyStyle: nineKey)
     }
 
     private static func symbol(_ action: KeyboardKeyAction, state: KeyboardInputState) -> String? {
         switch action {
-        case .digit(let value):
-            ["2": "abc", "3": "def", "4": "ghi", "5": "jkl", "6": "mno", "7": "pqrs", "8": "tuv", "9": "wxyz", "1": "·"][String(value)]
+        case .digit: nil
+        case .emoji: "face.smiling"
+        case .emoticons: nil
         case .pinyinChoice: nil
         case .returnAction(.return): "return"
         case .returnAction(.search): "magnifyingglass"
@@ -258,9 +324,7 @@ enum KeyboardGeometry {
     }
 
     private static func secondaryLegend(_ key: KeyboardKeyLayout, state: KeyboardInputState, mode: KeyboardLayoutMode) -> String? {
-        if mode == .iPhoneNineKeyPortrait, case .digit(let value) = key.action {
-            return ["2": "abc", "3": "def", "4": "ghi", "5": "jkl", "6": "mno", "7": "pqrs", "8": "tuv", "9": "wxyz"][String(value)]
-        }
+        if mode == .iPhoneNineKeyPortrait { return nil }
         guard state.layer == .alphabet, !state.shiftHeld else { return nil }
         if mode == .iPadCompactPortrait {
             return compactSecondaryLegends[key.label]
@@ -283,16 +347,15 @@ enum KeyboardGeometry {
     ]
 
     static func placePinyinChoices(_ choices: [IOSPinyinChoice], in bounds: KeyboardRect,
-                                   mainBounds: KeyboardRect, stripHeight: Double) -> [KeyboardKeyLayout] {
-        guard !choices.isEmpty else { return [] }
-        let x = mainBounds.maxX + 4
-        let width = max(0, bounds.maxX - x - 4)
-        let gap = 4.0
-        let top = bounds.y + stripHeight + 4
-        let height = min(44.0, max(0, (bounds.maxY - top - gap * Double(choices.count - 1)) / Double(choices.count)))
-        return choices.enumerated().map { index, choice in
-            let y = top + Double(index) * (height + gap)
-            let rect = KeyboardRect(x: x, y: y, width: width, height: height)
+                                   scrollOffset: Double = 0) -> [KeyboardKeyLayout] {
+        let widths = choices.map { max(41, Double($0.text.count) * 9 + 20) }
+        let offset = min(max(0, scrollOffset), max(0, widths.reduce(0, +) - bounds.width))
+        return choices.enumerated().compactMap { index, choice in
+            let x = bounds.x + widths.prefix(index).reduce(0, +) - offset
+            let left = max(bounds.x, x)
+            let right = min(bounds.maxX, x + widths[index])
+            guard right > left else { return nil }
+            let rect = KeyboardRect(x: left, y: bounds.y, width: right - left, height: 38)
             return makeKey(action: .pinyinChoice(choice), visual: rect, hit: rect, identifier: "pinyin-choice-\(choice.stableID)")
         }
     }
@@ -322,6 +385,10 @@ enum KeyboardGeometry {
         case .input(let value), .literal(let value, _): label = value; enabled = true
         case .digit(let value): label = String(value); enabled = true
         case .pinyinChoice(let choice): label = choice.text; enabled = true
+        case .choosePinyin: label = "选拼音"; enabled = true
+        case .punctuation: label = "，。?!"; enabled = true
+        case .emoji: label = "表情"; enabled = true
+        case .emoticons: label = "颜文字"; enabled = true
         case .candidateSlot(let slot): label = slot == 9 ? "0" : String(slot + 1); enabled = true
         case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; enabled = true
         case .alphabet: label = "ABC"; enabled = true
@@ -336,6 +403,7 @@ enum KeyboardGeometry {
         case .globe: label = "切换键盘"; enabled = true
         case .space: label = "空格"; enabled = true
         case .hideKeyboard: label = "隐藏键盘"; enabled = true
+        case .confirmCandidate: label = "确认候选"; enabled = true
         case .returnAction(.return): label = "换行"; enabled = true
         case .returnAction(.search(let allowed)): label = "搜索"; enabled = allowed
         case .returnAction(.go(let allowed)): label = "前往"; enabled = allowed

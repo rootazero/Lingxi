@@ -146,6 +146,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         guard let layout = keyboardLayout else { return }
         // Draw keys and candidates directly without filling background.
         // System backdrop is visible through transparent keyboard.
+        if layout.mode == .iPhoneNineKeyPortrait {
+            UIColor.separator.setFill()
+            UIBezierPath(rect: CGRect(x: layout.usableBounds.x, y: layout.candidateStripFrame.y,
+                width: layout.usableBounds.width, height: 1 / max(1, contentScaleFactor))).fill()
+        }
         for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
             KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
@@ -216,7 +221,22 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             }
             contact.last = point; contacts[id] = contact; setNeedsDisplay(); return
         }
-        if case .candidate = contact.target {
+        if case .key(.key(.pinyinChoice)) = contact.target, let layout = keyboardLayout {
+            let distance = point.x - contact.start.x
+            let insideHeader = point.y >= layout.usableBounds.y && point.y < layout.candidateStripFrame.y
+                && point.x >= layout.usableBounds.x && point.x < layout.usableBounds.maxX
+            if abs(point.y - contact.start.y) > 8 && !insideHeader {
+                contact.candidateEscaped = true
+            }
+            if !contact.candidateEscaped && (abs(distance) > 8 || contact.scrolling) {
+                contact.scrolling = true
+                let delta = contact.last.x - point.x
+                contact.last = point
+                contacts[id] = contact
+                router.scrollPinyin(by: delta, width: layout.usableBounds.width)
+                return
+            }
+        } else if case .candidate = contact.target {
             let vertical = router.candidatesExpanded
             let distance = vertical ? point.y - contact.start.y : point.x - contact.start.x
             let offAxis = vertical ? point.x - contact.start.x : point.y - contact.start.y
@@ -264,7 +284,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             switch contact.target {
             case .shift:
                 if !contacts.values.contains(where: { $0.key?.action == .shift }) { router.endShift() }
-            case .key(let activation): _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
+            case .key(let activation):
+                if case .key(.pinyinChoice) = activation, contact.candidateEscaped { break }
+                _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
             case .candidate(let activation, let frame):
                 guard !contact.candidateEscaped, frame.cgRect.contains(point),
                       let current = keyboardLayout?.candidateStrip.cells.first(where: {

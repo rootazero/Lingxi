@@ -45,6 +45,7 @@ final class KeyboardInteractionRouter {
     private(set) var inputState = KeyboardInputState()
     private(set) var candidatesExpanded = false
     private(set) var candidateScrollOffset = 0.0
+    private(set) var pinyinScrollOffset = 0.0
     private(set) var revealHighlight = false
     private(set) var lastError: KeyboardSessionError?
     private var lastShiftTap: UInt64?
@@ -148,6 +149,13 @@ final class KeyboardInteractionRouter {
         case .shift: tapShift()
         case .numbers: inputState = inputState.replacing(layer: .numbers)
         case .symbols: inputState = inputState.replacing(layer: .symbols)
+        case .punctuation: inputState = inputState.replacing(layer: .punctuation)
+        case .emoji: inputState = inputState.replacing(layer: .emoji)
+        case .emoticons: inputState = inputState.replacing(layer: .emoticons)
+        case .choosePinyin:
+            guard let choice = session.frame?.pinyinChoices.first else { return }
+            try session.selectPinyin(choice, nowMs: nowMs())
+            pinyinScrollOffset = 0
         case .alphabet: inputState = inputState.replacing(layer: .alphabet)
         case .width(let width):
             let next: KeyboardInputState.Width = switch width { case .auto: .half; case .half: .full; case .full: .auto }
@@ -166,8 +174,12 @@ final class KeyboardInteractionRouter {
         if inputState.shiftHeld { heldShiftUsed = true }
         let time = nowMs()
         switch action {
-        case .digit(let digit): try session.handle(.digit(digit, nowMs: time))
-        case .pinyinChoice(let choice): try session.selectPinyin(choice, nowMs: time)
+        case .digit(let digit):
+            pinyinScrollOffset = 0
+            try session.handle(.digit(digit, nowMs: time))
+        case .pinyinChoice(let choice):
+            try session.selectPinyin(choice, nowMs: time)
+            pinyinScrollOffset = 0
         case .input(let text):
             // Pure layout emits only a single accepted lowercase byte or composition separator.
             if let byte = text.utf8.first { try session.handle(.char(byte, nowMs: time)) }
@@ -176,7 +188,7 @@ final class KeyboardInteractionRouter {
             try session.perform(.literal(text, settlement: raw ? .raw : .candidate), nowMs: time)
             consumeUppercase()
         case .delete: try session.handle(.backspace(nowMs: time))
-        case .space: try session.handle(.space(nowMs: time))
+        case .space, .confirmCandidate: try session.handle(.space(nowMs: time))
         case .returnAction: try session.handle(.enter(nowMs: time))
         case .tab:
             try session.perform(.tab(reverse: inputState.shiftHeld || inputState.letterCase == .upper), nowMs: time)
@@ -224,6 +236,12 @@ final class KeyboardInteractionRouter {
         guard isActive else { return }
         inputState = inputState.replacing(shiftHeld: false)
         if !heldShiftUsed && !cancelled { tapShift() }
+        onChange()
+    }
+
+    func scrollPinyin(by delta: Double, width: Double) {
+        let contentWidth = session.frame?.pinyinChoices.reduce(0.0) { $0 + max(41, Double($1.text.count) * 9 + 20) } ?? 0
+        pinyinScrollOffset = min(max(0, pinyinScrollOffset + delta), max(0, contentWidth - width))
         onChange()
     }
 

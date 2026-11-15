@@ -3,7 +3,7 @@ import LingxiIOSShared
 
 public struct KeyboardInputState: Equatable, Sendable {
     public enum Language: Equatable, Sendable { case chinese, latin }
-    public enum Layer: Equatable, Sendable { case alphabet, numbers, symbols }
+    public enum Layer: Equatable, Sendable { case alphabet, numbers, symbols, punctuation, emoji, emoticons }
     public enum LetterCase: Equatable, Sendable { case lower, upper, caps }
     public enum Width: String, CaseIterable, Sendable { case auto, half, full }
 

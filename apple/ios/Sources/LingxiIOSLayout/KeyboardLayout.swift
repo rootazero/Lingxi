@@ -13,8 +13,8 @@ public struct KeyboardLayout: Equatable, Sendable {
     public var keys: [KeyboardKeyLayout] { rows.flatMap { $0 } + bottomActions + pinyinChoiceKeys }
 
     /// Only the extension's content, excluding UIKit's backdrop and globe/dictation footer.
-    public static func phoneContentHeight(canvasWidth: Double) -> Double {
-        KeyboardGeometry.phoneMetrics(width: canvasWidth).contentHeight
+    public static func phoneContentHeight(canvasWidth: Double, scheme: IOSInputScheme = .quanpin) -> Double {
+        KeyboardGeometry.phoneMetrics(width: canvasWidth, nineKey: scheme == .nineKey).contentHeight
     }
 
     public static func make(
@@ -24,26 +24,37 @@ public struct KeyboardLayout: Equatable, Sendable {
         textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false,
         wideDiagnostic: Bool = false, candidateItems: [IOSCandidatePresentation]? = nil,
         candidateItemWidths: [Double]? = nil, spaceLabel: String = "拼",
-        scheme: IOSInputScheme = .quanpin
+        scheme: IOSInputScheme = .quanpin, pinyinScrollOffset: Double = 0
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
         let mode = KeyboardGeometry.mode(traits: traits, bounds: bounds, scheme: scheme)
         let phone = mode == .iPhonePortrait || mode == .iPhoneNineKeyPortrait
+        let nineKey = mode == .iPhoneNineKeyPortrait
+        let pinyinHeight = nineKey ? 38.0 : 0
         let stripHeight = phone ? 44.0 : 54.0
-        let mainBounds = mode == .iPhoneNineKeyPortrait
-            ? KeyboardRect(x: bounds.x, y: bounds.y, width: max(0, bounds.width - 66), height: bounds.height)
-            : bounds
-        let placed = KeyboardGeometry.place(KeyboardGeometry.presentedRows(
+        let presented = KeyboardGeometry.presentedRows(
             mode: mode, width: bounds.width, action: traits.returnAction, state: inputState,
-            policy: literalPolicy, frame: frame), in: mainBounds, stripHeight: stripHeight)
+            policy: literalPolicy, frame: frame)
+        let placed = nineKey && inputState.language == .chinese
+            ? KeyboardGeometry.placeNineKey(presented, in: bounds, stripHeight: stripHeight + pinyinHeight)
+            : KeyboardGeometry.place(presented, in: bounds, stripHeight: stripHeight + pinyinHeight)
         let expanded = candidatesExpanded && !frame.candidates.isEmpty
-        let panelHeight = expanded ? (placed.last?.first?.hitFrame.y ?? bounds.y) - bounds.y : stripHeight
+        let panelHeight = expanded ? (placed.last?.first?.hitFrame.y ?? bounds.y) - bounds.y - pinyinHeight : stripHeight
         let stripBounds = mode == .unsupported ? .zero : KeyboardRect(
-            x: bounds.x, y: bounds.y, width: bounds.width, height: panelHeight)
-        let rows = expanded ? Array(placed.suffix(1)) : placed
+            x: bounds.x, y: bounds.y + pinyinHeight, width: bounds.width, height: panelHeight)
+        let rows: [[KeyboardKeyLayout]]
+        if expanded, nineKey, inputState.language == .chinese,
+           let returnKey = placed[2].last, let bottom = placed.last, let first = bottom.first {
+            let visual = KeyboardRect(x: returnKey.visualFrame.x, y: first.visualFrame.y,
+                width: returnKey.visualFrame.width, height: first.visualFrame.height)
+            let hit = KeyboardRect(x: returnKey.hitFrame.x, y: first.hitFrame.y,
+                width: returnKey.hitFrame.width, height: first.hitFrame.height)
+            rows = [bottom + [KeyboardGeometry.makeKey(action: returnKey.action, visual: visual, hit: hit,
+                identifier: returnKey.accessibilityIdentifier)]]
+        } else { rows = expanded ? Array(placed.suffix(1)) : placed }
         let bottom = systemActions(mode: mode, bounds: bounds)
-        let choiceKeys = mode == .iPhoneNineKeyPortrait
-            ? KeyboardGeometry.placePinyinChoices(frame.pinyinChoices, in: bounds, mainBounds: mainBounds, stripHeight: stripHeight)
+        let choiceKeys = nineKey && inputState.language == .chinese
+            ? KeyboardGeometry.placePinyinChoices(frame.pinyinChoices, in: bounds, scrollOffset: pinyinScrollOffset)
             : []
         let strip = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
             expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: candidateScrollOffset,

@@ -193,7 +193,7 @@ enum SettingsItemDispositionRegistry {
             "pageSize": "每页候选数", "privacyMode": "隐私模式", "learningPaused": "暂停学习",
             "aiDisabledBundleIDs": "禁用 AI 的宿主列表", "learningDisabledBundleIDs": "禁用学习的宿主列表",
             "historyDisabledBundleIDs": "禁用历史的宿主列表", "learningStatisticsClear": "清除学习统计",
-            "showPinyinInCandidates": "候选显示拼音", "candidateWindowTheme": "候选画布主题",
+            "showPinyinInCandidates": "候选栏显示输入字母", "candidateWindowTheme": "候选画布主题",
             "candidateWindowLayout": "候选画布布局", "inputMethod": "输入法类型", "keyboardLayout": "键盘布局",
             "shuangpinScheme": "双拼方案", "inputModeSwitchKey": "中/英切换",
             "chinesePunctuationMode": "中文标点", "englishPunctuationMode": "英文标点",

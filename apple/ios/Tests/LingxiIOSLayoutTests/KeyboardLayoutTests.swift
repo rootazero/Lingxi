@@ -67,7 +67,7 @@ func phoneCanvasBudget() {
     (440.0, 266.0, 53.0, 45.0, 56.0)
 ])
 func phoneHostedContent(_ sample: (Double, Double, Double, Double, Double)) throws {
-    for scheme in [IOSInputScheme.quanpin, .nineKey] {
+    for scheme in [IOSInputScheme.quanpin] {
         let layout = KeyboardLayout.make(traits: layoutTraits(
             width: sample.0, height: sample.1,
             viewport: .init(width: sample.0, height: 956), safeArea: .init()
@@ -102,14 +102,66 @@ func nineKeyProfile() {
     )
     let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
     #expect(layout.mode == .iPhoneNineKeyPortrait)
-    #expect(layout.rows.map(\.count) == [3, 3, 3, 4])
-    #expect(layout.rows.prefix(3).flatMap { $0 }.map(\.action) ==
-        [.digit(2), .digit(3), .digit(4), .digit(5), .digit(6), .digit(7), .digit(8), .digit(9), .digit(1)])
-    #expect(layout.rows[0].map(\.secondaryLegend) == ["abc", "def", "ghi"])
+    #expect(layout.rows.map(\.count) == [5, 5, 5, 3])
+    #expect(layout.rows.flatMap { $0 }.compactMap { key -> UInt8? in
+        if case .digit(let value) = key.action { return value }
+        return nil
+    } == [2, 3, 4, 5, 6, 7, 8, 9])
+    #expect(layout.rows[0].filter { if case .digit = $0.action { return true }; return false }.map(\.label) == ["A B C", "D E F"])
+    #expect(layout.keys.allSatisfy { $0.secondaryLegend == nil })
     #expect(layout.pinyinChoiceKeys.map(\.action) == choices.map(KeyboardKeyAction.pinyinChoice))
     #expect(layout.pinyinChoiceKeys.allSatisfy { layout.keys.contains($0) })
-    #expect(layout.pinyinChoiceKeys.allSatisfy { $0.visualFrame.x > layout.rows[0].last!.visualFrame.maxX })
+    #expect(layout.pinyinChoiceKeys.allSatisfy { $0.visualFrame.maxY <= layout.candidateStripFrame.y })
     #expect(KeyboardLayout.make(traits: layoutTraits(), frame: frame).mode == .iPhonePortrait)
+}
+
+@Test("Nine-key return occupies one target across two rows and confirms candidates", arguments: [402.0, 440.0])
+func nineKeyConfirmationGeometry(_ width: Double) throws {
+    let frame = layoutFrame(preedit: [IOSPreeditSegment(text: "ni", kind: .pending)])
+    let traits = layoutTraits(width: width,
+        height: KeyboardLayout.phoneContentHeight(canvasWidth: width, scheme: .nineKey),
+        safeArea: .init(), returnAction: .search(enabled: true))
+    let layout = KeyboardLayout.make(traits: traits, frame: frame, scheme: .nineKey)
+    let confirmation = try #require(layout.keys.first { $0.action == .confirmCandidate })
+    #expect(layout.keys.filter { $0.action == .confirmCandidate }.count == 1)
+    #expect(!layout.keys.contains { if case .returnAction = $0.action { return true }; return false })
+    #expect(confirmation.visualFrame.height == layout.rows[0][0].visualFrame.height * 2 + 7)
+    #expect(confirmation.visualFrame.maxY == layout.rows[3][0].visualFrame.maxY)
+    #expect(confirmation.accessibilityFrame == confirmation.hitFrame)
+    #expect(confirmation.label == "确 认" && confirmation.symbolName == nil && confirmation.isEnabled)
+    #expect(confirmation.hitFrame.y < layout.rows[3][0].hitFrame.y)
+    #expect(confirmation.hitFrame.maxY == layout.rows[3][0].hitFrame.maxY)
+    let expanded = KeyboardLayout.make(traits: traits, frame: frame, candidatesExpanded: true, scheme: .nineKey)
+    #expect(expanded.keys.filter { $0.action == .confirmCandidate }.count == 1)
+    #expect(expanded.rows[0].allSatisfy { $0.hitFrame.y >= expanded.candidateStripFrame.maxY })
+}
+
+@Test("Nine-key layers retain zero, a Chinese return path and literal emoji actions")
+func nineKeyLayers() {
+    let numbers = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(),
+        inputState: .init(layer: .numbers), scheme: .nineKey)
+    #expect(numbers.keys.contains { $0.action == .literal("0", raw: true) })
+    #expect(numbers.keys.contains { $0.action == .alphabet })
+    let latin = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(),
+        inputState: .init(language: .latin), scheme: .nineKey)
+    #expect(latin.keys.contains { $0.action == .switchToLatin })
+    #expect(latin.keys.contains { $0.action == .literal("q", raw: true) })
+    let emoji = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(),
+        inputState: .init(layer: .emoji), scheme: .nineKey)
+    #expect(emoji.keys.contains { $0.action == .literal("😀", raw: false) })
+    #expect(!emoji.keys.contains { if case .digit = $0.action { return true }; return false })
+}
+
+@Test("Nine-key pinyin scroll reveals later choices without occupying the candidate row")
+func nineKeyPinyinScrolling() {
+    let choices = (0..<20).map { IOSPinyinChoice(text: "pin\($0)", keySpan: 3, generation: 7, sessionID: 11, stableID: UInt64($0)) }
+    let frame = IOSFrame(generation: 7, sessionID: 11, preedit: [], candidates: [], pinyinChoices: choices,
+        commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+    let first = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
+    let last = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey, pinyinScrollOffset: 10_000)
+    #expect(first.pinyinChoiceKeys.first?.action == .pinyinChoice(choices[0]))
+    #expect(last.pinyinChoiceKeys.last?.action == .pinyinChoice(choices[19]))
+    #expect(last.pinyinChoiceKeys.allSatisfy { $0.hitFrame.y >= 0 && $0.hitFrame.maxY <= last.candidateStripFrame.y })
 }
 
 @Test("Nine-key choice keys retain stable accessibility identities")

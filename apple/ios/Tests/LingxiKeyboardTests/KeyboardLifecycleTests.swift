@@ -136,13 +136,15 @@ struct KeyboardLifecycleTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func candidatePinyinVisibilityControlsGeometryAndAccessibilityWithoutChangingMarkedText(_ enabled: Bool) throws {
+    @Test(arguments: [false, true], [IOSInputScheme.quanpin, .xiaohe, .nineKey])
+    func candidatePinyinVisibilityControlsGeometryAndAccessibilityWithoutChangingMarkedText(_ enabled: Bool, _ scheme: IOSInputScheme) throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: directory) }
-        let json = enabled ? #"{"version":1,"inputScheme":"quanpin","showPinyinInCandidates":true}"# : #"{"version":1,"inputScheme":"quanpin"}"#
+        let json = enabled
+            ? #"{"version":1,"inputScheme":"\#(scheme.protocolKey)","showPinyinInCandidates":true}"#
+            : #"{"version":1,"inputScheme":"\#(scheme.protocolKey)"}"#
         try Data(json.utf8).write(to: directory.appendingPathComponent("config.json"))
         let controller = OfflineKeyboardController(), engine = ScriptedEngine()
         engine.frames = [testFrame(1, pending: "hc", display: "hao", indices: [0])]

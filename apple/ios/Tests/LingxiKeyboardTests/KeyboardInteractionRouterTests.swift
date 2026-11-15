@@ -5,6 +5,23 @@ import UIKit
 
 @MainActor
 struct KeyboardInteractionRouterTests {
+    @Test func nineKeyConfirmationSelectsCandidateWhileReturnStillCommitsRawInput() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        engine.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        router.activate(.key(.digit(6)))
+        #expect(router.activate(.key(.confirmCandidate)))
+        #expect(host.textView.text == "你")
+        #expect(engine.events.last == .space(nowMs: 0))
+        engine.frames = [testFrame(3, pending: "ni", indices: [0]), testFrame(4, commit: "ni")]
+        router.activate(.key(.digit(6)))
+        #expect(router.activate(.key(.returnAction(.return))))
+        #expect(host.textView.text == "你ni")
+        #expect(engine.events.last == .enter(nowMs: 0))
+        try session.deactivate()
+    }
+
     @Test(arguments: [false, true])
     func confirmationIsActiveOnlyAfterChangedNavigationAndRevealsHighlight(_ changed: Bool) throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()

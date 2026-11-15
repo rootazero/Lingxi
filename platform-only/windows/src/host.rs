@@ -63,6 +63,7 @@ pub struct WindowsHost {
     input_mode: InputMode,
     modifier_presses: BTreeMap<String, ModifierPress>,
     punctuation: PunctuationState,
+    last_candidate_repeat: Option<String>,
 }
 
 impl WindowsHost {
@@ -92,6 +93,7 @@ impl WindowsHost {
                     input_mode: InputMode::Chinese,
                     modifier_presses: BTreeMap::new(),
                     punctuation: PunctuationState::default(),
+                    last_candidate_repeat: None,
                 }
             }
             Err(error) => Self {
@@ -112,6 +114,7 @@ impl WindowsHost {
                 input_mode: InputMode::Chinese,
                 modifier_presses: BTreeMap::new(),
                 punctuation: PunctuationState::default(),
+                last_candidate_repeat: None,
             },
         }
     }
@@ -140,6 +143,7 @@ impl WindowsHost {
             input_mode: InputMode::Chinese,
             modifier_presses: BTreeMap::new(),
             punctuation: PunctuationState::default(),
+            last_candidate_repeat: None,
         }
     }
 
@@ -163,11 +167,26 @@ impl WindowsHost {
             InputPhase::FocusLost => {
                 self.modifier_presses.clear();
                 self.punctuation.reset_session();
+                self.last_candidate_repeat = None;
                 self.snapshot()
             }
-            InputPhase::KeyDown => self.process_key_down(input),
-            InputPhase::KeyUp => self.process_key_up(input),
+            InputPhase::KeyDown => {
+                self.last_candidate_repeat = None;
+                self.process_key_down(input)
+            }
+            InputPhase::KeyUp => {
+                self.last_candidate_repeat = None;
+                self.process_key_up(input)
+            }
             InputPhase::Text => {
+                if input.repeat
+                    && self.last_candidate_repeat.as_deref() == Some(input.decoded_text.as_str())
+                {
+                    return self.snapshot();
+                }
+                if !input.repeat {
+                    self.last_candidate_repeat = None;
+                }
                 self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
                 if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
                     self.snapshot()
@@ -183,15 +202,16 @@ impl WindowsHost {
                                 .first()
                                 .is_some_and(|digit| (b'1'..=b'9').contains(digit)) =>
                         {
-                            digit_event(
+                            if let Some(event) = digit_event(
                                 &input.decoded_text,
                                 self.frame.window_start,
                                 self.frame.candidates.len(),
-                            )
-                            .map(|event| self.process_event(event))
-                            .unwrap_or_else(|| {
+                            ) {
+                                self.last_candidate_repeat = Some(input.decoded_text.clone());
+                                self.process_event(event)
+                            } else {
                                 self.process_decoded_text(&input.decoded_text, input.shift)
-                            })
+                            }
                         }
                         "-" => {
                             let delta = -1;
@@ -199,7 +219,10 @@ impl WindowsHost {
                         }
                         "[" => self.process_event(HostEvent::MovePage(-1)),
                         "=" | "]" => self.process_event(HostEvent::MovePage(1)),
-                        " " => self.process_event(HostEvent::Space),
+                        " " => {
+                            self.last_candidate_repeat = Some(input.decoded_text.clone());
+                            self.process_event(HostEvent::Space)
+                        }
                         _ => self.process_decoded_text(&input.decoded_text, input.shift),
                     }
                 } else {
@@ -440,14 +463,17 @@ impl WindowsHost {
     }
 
     pub fn select(&mut self, index: u32) -> DesktopSnapshot {
+        self.last_candidate_repeat = None;
         self.process_event(HostEvent::Select(index))
     }
 
     pub fn move_selection(&mut self, delta: i16) -> DesktopSnapshot {
+        self.last_candidate_repeat = None;
         self.process_event(HostEvent::MoveSelection(delta))
     }
 
     pub fn move_page(&mut self, delta: i16) -> DesktopSnapshot {
+        self.last_candidate_repeat = None;
         self.process_event(HostEvent::MovePage(delta))
     }
 

@@ -103,6 +103,22 @@ export class WorkbenchController {
     this.apply(snapshot);
   }
 
+  focusLost(): void {
+    if (this.disposed) return;
+    this.apply(this.host.processInput({
+      phase: "focus_lost",
+      logicalKey: "",
+      decodedText: "",
+      shift: false,
+      ctrl: false,
+      alt: false,
+      meta: false,
+      capsLock: false,
+      altGr: false,
+      repeat: false,
+    }));
+  }
+
   blur(): void {
     if (this.disposed) return;
     this.apply(this.host.processKey(namedKey("Escape")));

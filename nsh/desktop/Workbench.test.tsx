@@ -122,6 +122,19 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   expect(app.texts()).toContain("processKey calls: 4");
 });
 
+test("capture release sends a typed focus boundary before Preferences remount", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { controlledCapture: true, observeFocusLost: true } },
+  });
+  expect(app.texts()).toContain("focusLost calls: 0");
+  await app.press("设置");
+  expect(app.texts()).toContain("focusLost calls: 1");
+  await app.press("返回工作台");
+  await app.press("设置");
+  expect(app.texts()).toContain("focusLost calls: 2");
+});
+
 test("production capture sessions reject stale callbacks and accept each fresh Preferences remount", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,

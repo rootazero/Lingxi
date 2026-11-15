@@ -62,6 +62,7 @@ export function Workbench(props: {
   }
 
   function releaseNativeCapture() {
+    controller.focusLost();
     releaseKeymap();
     captureGeneration += 1;
     captureEnabled.set(false);

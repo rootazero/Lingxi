@@ -318,6 +318,68 @@ fn decoded_text_paging_and_chinese_space_use_existing_host_commands_once() {
 }
 
 #[test]
+fn repeated_candidate_digit_and_space_do_not_emit_extra_text_after_selection() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let digit_dir = TestDir::new("repeat-candidate-digit");
+    let mut digit = host(
+        &digit_dir,
+        DesktopConfig {
+            page_size: 3,
+            ..DesktopConfig::default()
+        },
+    );
+    feed_text(&mut digit, "nihao");
+    let expected_digit = digit.snapshot().candidates[0].text.clone();
+    let selected_digit = digit.process_input(text("1", "1"));
+    assert_eq!(selected_digit.commit, expected_digit);
+    assert_eq!(digit.consume_commit(), expected_digit);
+    let mut repeated_digit = text("1", "1");
+    repeated_digit.repeat = true;
+    let repeated_digit = digit.process_input(repeated_digit);
+    assert!(repeated_digit.commit.is_empty());
+    assert!(digit.consume_commit().is_empty());
+    assert!(digit.snapshot().raw_input.is_empty());
+
+    let space_dir = TestDir::new("repeat-candidate-space");
+    let mut space = host(&space_dir, DesktopConfig::default());
+    feed_text(&mut space, "nihao");
+    let expected_space = space.snapshot().candidates[0].text.clone();
+    let selected_space = space.process_input(text(" ", " "));
+    assert_eq!(selected_space.commit, expected_space);
+    assert_eq!(space.consume_commit(), expected_space);
+    let mut repeated_space = text(" ", " ");
+    repeated_space.repeat = true;
+    let repeated_space = space.process_input(repeated_space);
+    assert!(repeated_space.commit.is_empty());
+    assert!(space.consume_commit().is_empty());
+    assert!(space.snapshot().raw_input.is_empty());
+}
+
+#[test]
+fn repeated_idle_digit_and_english_text_remain_direct_commits() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("repeat-idle-text");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    let initial_digit = host.process_input(text("3", "3"));
+    assert_eq!(initial_digit.commit, "3");
+    assert_eq!(host.consume_commit(), "3");
+    let mut repeated_digit = text("3", "3");
+    repeated_digit.repeat = true;
+    assert_eq!(host.process_input(repeated_digit).commit, "3");
+    assert_eq!(host.consume_commit(), "3");
+
+    host.set_input_mode(InputMode::English);
+    let initial_text = host.process_input(text("a", "a"));
+    assert_eq!(initial_text.commit, "a");
+    assert_eq!(host.consume_commit(), "a");
+    let mut repeated_text = text("a", "a");
+    repeated_text.repeat = true;
+    assert_eq!(host.process_input(repeated_text).commit, "a");
+    assert_eq!(host.consume_commit(), "a");
+}
+
+#[test]
 fn decoded_text_dash_pages_without_committing_the_active_candidate() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
     let dir = TestDir::new("decoded-dash-page");

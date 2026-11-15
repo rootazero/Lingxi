@@ -73,6 +73,7 @@ let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
 const processKeyCount = signal(0);
+const focusLostCount = signal(0);
 
 function settingOverrides(name: string): Partial<DesktopSettings> {
   const value = host.params[name];
@@ -157,7 +158,10 @@ const fakeHost: WorkbenchHost = {
   },
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
   processInput: (input) => {
-    if (input.phase === "focus_lost") return fakeHost.processKey({ key: "Escape", text: "", shift: false, ctrl: false, alt: false });
+    if (input.phase === "focus_lost") {
+      if (host.params.observeFocusLost === true) focusLostCount.update((count) => count + 1);
+      return { ...frame };
+    }
     return fakeHost.processKey(fixtureInputKey(input));
   },
   inputState: () => ({ mode: inputMode, punctuationMode: inputMode === "chinese" ? "fullwidth" : "halfwidth" } as InputState),
@@ -260,6 +264,7 @@ const ready = signal(false);
 mount(() => (
   <View>
     <CandidateTextMeasurement />
+    <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} /></If>
   </View>

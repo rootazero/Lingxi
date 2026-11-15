@@ -21,10 +21,17 @@ fn window_input_decodes_utf16_pair_and_actual_char_repeat_count() {
         .message(CHAR, 'é' as usize, (1 << 30) | 3, Modifiers::default())
         .1;
     assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|event| event.repeat));
+    let events = input.message(CHAR, 'x' as usize, 3, Modifiers::default()).1;
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events.iter().map(|event| event.repeat).collect::<Vec<_>>(),
+        [false, true, true]
+    );
     assert!(
         events
             .iter()
-            .all(|event| event.repeat && event.phase == "text" && event.decoded_text == "é")
+            .all(|event| event.phase == "text" && event.decoded_text == "x")
     );
 }
 
@@ -72,16 +79,23 @@ fn window_input_modifiers_keep_side_keyup_caps_and_repeat_facts() {
         !events[0].repeat,
         "key-up bit 30 is always set; it is not repeat evidence"
     );
+    let (_, events) = input.message(DOWN, 0x14, 3, Modifiers::default());
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events.iter().map(|event| event.repeat).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+
     let (_, events) = input.message(
         DOWN,
         0x14,
-        (1 << 30) | 1,
+        (1 << 30) | 3,
         Modifiers {
             caps_lock: true,
             ..Modifiers::default()
         },
     );
-    assert!(events[0].repeat && events[0].caps_lock);
+    assert!(events.iter().all(|event| event.repeat && event.caps_lock));
 }
 
 #[test]

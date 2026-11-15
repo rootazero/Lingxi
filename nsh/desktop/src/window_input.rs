@@ -95,14 +95,17 @@ impl Normalizer {
             if consume && matches!(key, 0x08 | 0x09 | 0x0d | 0x1b) {
                 self.command_char = Some(key as u16);
             }
-            let event = modifiers.event(
-                if down { "key_down" } else { "key_up" },
-                logical,
-                String::new(),
-                repeat,
-                false,
+            return (
+                consume,
+                modifiers.events(
+                    if down { "key_down" } else { "key_up" },
+                    logical,
+                    String::new(),
+                    repeat,
+                    false,
+                    if down { count } else { 1 },
+                ),
             );
-            return (consume, vec![event; if down { count } else { 1 }]);
         }
         if message != 0x102 {
             if matches!(message, 0x103..=0x107 | 0x10d..=0x10f) {
@@ -142,8 +145,10 @@ impl Normalizer {
             return (false, Vec::new());
         };
         let text = character.to_string();
-        let event = modifiers.event("text", &text, text.clone(), repeat, alt_gr);
-        (true, vec![event; count])
+        (
+            true,
+            modifiers.events("text", &text, text.clone(), repeat, alt_gr, count),
+        )
     }
 
     fn clear(&mut self) {
@@ -153,6 +158,20 @@ impl Normalizer {
 }
 
 impl Modifiers {
+    fn events(
+        self,
+        phase: &str,
+        key: &str,
+        text: String,
+        repeat: bool,
+        alt_gr: bool,
+        count: usize,
+    ) -> Vec<WindowInputObject> {
+        (0..count)
+            .map(|index| self.event(phase, key, text.clone(), repeat || index > 0, alt_gr))
+            .collect()
+    }
+
     fn event(
         self,
         phase: &str,
@@ -177,9 +196,11 @@ impl Modifiers {
 }
 
 use std::{
+    cell::Cell,
     collections::VecDeque,
     future::Future,
     pin::Pin,
+    rc::Rc,
     sync::{Arc, Mutex, MutexGuard},
     task::{Context, Poll, Waker},
 };
@@ -198,6 +219,13 @@ struct InboxState {
 struct Inbox(Mutex<InboxState>);
 
 impl Inbox {
+    fn with_active(active: bool) -> Self {
+        Self(Mutex::new(InboxState {
+            active,
+            ..InboxState::default()
+        }))
+    }
+
     fn lock(&self) -> MutexGuard<'_, InboxState> {
         self.0
             .lock()
@@ -338,10 +366,12 @@ pub fn OwnedWindowInput(
     cx: Scope<OwnedWindowInputEvent>,
 ) -> impl IntoElement {
     let current = Arc::new(Mutex::new(None::<Arc<Inbox>>));
+    let current_active = Rc::new(Cell::new(props.active.get()));
     let session_current = current.clone();
+    let session_active = current_active.clone();
     effect(move || {
         let session = props.session.get();
-        let inbox = Arc::new(Inbox::default());
+        let inbox = Arc::new(Inbox::with_active(session_active.get()));
         let previous = session_current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -380,8 +410,10 @@ pub fn OwnedWindowInput(
         });
     });
     let active_current = current.clone();
+    let active_state = current_active.clone();
     effect(move || {
         let active = props.active.get();
+        active_state.set(active);
         if let Some(inbox) = active_current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

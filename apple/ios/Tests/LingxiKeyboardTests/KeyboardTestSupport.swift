@@ -70,6 +70,7 @@ final class ScriptedEngine: IOSRustEngine {
     private(set) var maintainCount = 0
     private(set) var destroyCount = 0
     private(set) var selectionIntents: [IOSSelectionIntent] = []
+    private(set) var schemes: [IOSInputScheme] = []
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
         selectionIntents.append(selectionIntent)
@@ -77,7 +78,10 @@ final class ScriptedEngine: IOSRustEngine {
         if case .reset = event { return testFrame(0) }
         return frames.removeFirst()
     }
-    func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { testFrame(0) }
+    func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame {
+        schemes.append(scheme)
+        return testFrame(0)
+    }
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? {
         maintainCount += 1
         if let failure { throw failure }

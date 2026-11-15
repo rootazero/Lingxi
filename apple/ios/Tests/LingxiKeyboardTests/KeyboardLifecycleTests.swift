@@ -421,6 +421,40 @@ struct KeyboardLifecycleTests {
         controller.viewWillDisappear(false)
     }
 
+    @Test func quickSchemeSelectionKeepsRuntimeAndPersistedFamilyLayoutInSync() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.configurationStore = store
+        controller.resourcePaths = { paths }
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+
+        #expect(controller.selectScheme(.nineKey))
+        #expect(engine.schemes == [.nineKey])
+        #expect(controller.effectiveConfiguration.inputMethod == .quanpin)
+        #expect(controller.effectiveConfiguration.keyboardLayout == .nineKey)
+        #expect(controller.effectiveConfiguration.inputScheme == .nineKey)
+        let nineKey = try store.load()
+        #expect(nineKey.inputMethod == .quanpin)
+        #expect(nineKey.keyboardLayout == .nineKey)
+        #expect(nineKey.inputScheme == .nineKey)
+
+        #expect(controller.selectScheme(.xiaohe))
+        #expect(engine.schemes == [.nineKey, .xiaohe])
+        #expect(controller.effectiveConfiguration.inputMethod == .shuangpin)
+        #expect(controller.effectiveConfiguration.keyboardLayout == .nineKey)
+        #expect(controller.effectiveConfiguration.inputScheme == .xiaohe)
+        let shuangpin = try store.load()
+        #expect(shuangpin.inputMethod == .shuangpin)
+        #expect(shuangpin.keyboardLayout == .nineKey)
+        #expect(shuangpin.inputScheme == .xiaohe)
+    }
+
     @Test(arguments: [false, true])
     func schemeSaveUsesEffectiveFallbackAndDoesNotOverwriteCorruptSharedFile(_ corrupt: Bool) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

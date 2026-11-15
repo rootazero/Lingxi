@@ -137,7 +137,8 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     init(changes: [String: Any] = [:], failRestoration: Bool = false, fallback: Bool = false) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values: [String: Any] = ["schemaVersion": IOSConfiguration.currentSchemaVersion, "inputScheme": "quanpin",
+        var values: [String: Any] = ["schemaVersion": IOSConfiguration.currentSchemaVersion,
+                                    "inputMethod": "quanpin", "keyboardLayout": "qwerty26",
                                     "provider": "local", "ai_master_enabled": true, "l2_enabled": true,
                                     "behavior_revision": 19, "page_size": 9]
         values.merge(changes) { _, new in new }

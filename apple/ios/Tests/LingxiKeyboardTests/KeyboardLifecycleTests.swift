@@ -104,7 +104,6 @@ struct KeyboardLifecycleTests {
         defer { controller.viewWillDisappear(false) }
 
         var previousRoot: KeyboardRootView?
-        var previousHeight: NSLayoutConstraint?
         for _ in 0..<2 {
             let root = try #require(controller.rootView)
             #expect(root.superview === controller.view)
@@ -117,20 +116,21 @@ struct KeyboardLifecycleTests {
                     $0.relation == .equal && $0.constant == 0
                 })
             }
-            let height = try #require(root.constraints.first {
+            #expect(controller.inputView?.inputViewStyle == .keyboard,
+                    "The keyboard style uses UIKit’s keyboard backdrop without the default-style top extension")
+            #expect(controller.inputView?.allowsSelfSizing == false,
+                    "UIKit owns the outer keyboard sizing; self-sizing adds a second host inset")
+            #expect(!root.constraints.contains {
                 $0.isActive && $0.firstItem === root && $0.firstAttribute == .height && $0.secondItem == nil
-            })
-            #expect(height.constant == 328)
-            #expect(height.priority == UILayoutPriority(999))
+            }, "The canvas must follow its input view without requesting a second height")
             let fitting = controller.view.systemLayoutSizeFitting(CGSize(width: 402, height: 0),
                 withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-            #expect(fitting.width == 402 && fitting.height == 328)
+            #expect(fitting.width == 402 && fitting.height == 254,
+                    "254pt is the measured extension content area, excluding UIKit's footer and backdrop")
             if let previousRoot {
                 #expect(previousRoot !== root && previousRoot.superview == nil)
-                #expect(previousHeight?.isActive == false)
             }
             previousRoot = root
-            previousHeight = height
             controller.viewWillDisappear(false)
             controller.viewWillAppear(false)
         }

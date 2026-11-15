@@ -12,6 +12,11 @@ public struct KeyboardLayout: Equatable, Sendable {
     public var candidateStripFrame: KeyboardRect { candidateStrip.frame }
     public var keys: [KeyboardKeyLayout] { rows.flatMap { $0 } + bottomActions + pinyinChoiceKeys }
 
+    /// Only the extension's content, excluding UIKit's backdrop and globe/dictation footer.
+    public static func phoneContentHeight(canvasWidth: Double) -> Double {
+        KeyboardGeometry.phoneMetrics(width: canvasWidth).contentHeight
+    }
+
     public static func make(
         traits: KeyboardTraits, frame: IOSFrame, candidateScrollOffset: Double = 0,
         candidateTextWidths: [UInt32: Double] = [:], candidatesExpanded: Bool = false,

@@ -62,6 +62,34 @@ func phoneCanvasBudget() {
     #expect(layout.rows.last?.allSatisfy { $0.hitFrame.maxY <= 294 } == true)
 }
 
+@Test("Phone content excludes the system footer and keeps every key drawable and tappable", arguments: [
+    (402.0, 254.0, 49.0, 43.0, 54.0),
+    (440.0, 266.0, 53.0, 45.0, 56.0)
+])
+func phoneHostedContent(_ sample: (Double, Double, Double, Double, Double)) throws {
+    for scheme in [IOSInputScheme.quanpin, .nineKey] {
+        let layout = KeyboardLayout.make(traits: layoutTraits(
+            width: sample.0, height: sample.1,
+            viewport: .init(width: sample.0, height: 956), safeArea: .init()
+        ), frame: layoutFrame(), scheme: scheme)
+        #expect(layout.mode == (scheme == .nineKey ? .iPhoneNineKeyPortrait : .iPhonePortrait))
+        let first = try #require(layout.rows.first?.first)
+        #expect(first.visualFrame.y == sample.2)
+        #expect(first.visualFrame.height == sample.3)
+        for (index, row) in layout.rows.enumerated() {
+            #expect(row.first?.visualFrame.y == sample.2 + Double(index) * sample.4)
+            #expect(row.allSatisfy {
+                $0.visualFrame.maxY <= layout.usableBounds.maxY &&
+                $0.hitFrame.maxY <= layout.usableBounds.maxY &&
+                $0.hitFrame.y <= $0.visualFrame.y && $0.hitFrame.maxY >= $0.visualFrame.maxY &&
+                $0.accessibilityFrame == $0.hitFrame
+            })
+        }
+        #expect(layout.rows.last?.last?.visualFrame.maxY == sample.1)
+        #expect(layout.bottomActions.isEmpty, "UIKit renders the globe and microphone outside this canvas")
+    }
+}
+
 @Test("Nine-key profile keeps digit composition in Rust and exposes verified choice identities")
 func nineKeyProfile() {
     let choices = [

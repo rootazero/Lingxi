@@ -38,7 +38,8 @@ enum KeyboardGeometry {
 
         // These support envelopes and breakpoints are project calibration, not Apple thresholds.
         switch traits.idiom {
-        case .phone where (320...500).contains(bounds.width) && (266...400).contains(bounds.height):
+        case .phone where (320...500).contains(bounds.width) &&
+            (phoneMetrics(width: bounds.width).contentHeight...400).contains(bounds.height):
             return scheme == .nineKey ? .iPhoneNineKeyPortrait : .iPhonePortrait
         case .pad where (700..<950).contains(bounds.width) && (320...430).contains(bounds.height):
             return .iPadCompactPortrait
@@ -51,8 +52,8 @@ enum KeyboardGeometry {
 
     static func rows(mode: KeyboardLayoutMode, width: Double, action: KeyboardReturnAction) -> [Row] {
         switch mode {
-        case .iPhonePortrait: return phoneRows(action: action)
-        case .iPhoneNineKeyPortrait: return nineKeyRows(action: action)
+        case .iPhonePortrait: return phoneRows(width: width, action: action)
+        case .iPhoneNineKeyPortrait: return nineKeyRows(width: width, action: action)
         case .iPadCompactPortrait: return compactRows(wide: width >= 795, action: action)
         case .iPadFullPortrait: return fullRows(action: action)
         case .unsupported: return []
@@ -67,26 +68,39 @@ enum KeyboardGeometry {
         values.map { key(.input(String($0))) }
     }
 
-    private static func nineKeyRows(action: KeyboardReturnAction) -> [Row] {
+    static func phoneMetrics(width: Double) -> (top: Double, height: Double, contentHeight: Double) {
+        // 402pt: measured hosted content=254, key height=43. 440pt: measured keys=45.
+        // Interpolate between these samples; the content must stop at the last visible row.
+        // The 402pt native key surfaces extend 4pt farther into the system footer; keep
+        // our keys inside the extension so drawing, touch and accessibility stay aligned.
+        let fraction = min(1, max(0, (width - 402) / 38))
+        return (49 + 4 * fraction, 43 + 2 * fraction, 254 + 12 * fraction)
+    }
+
+    private static func nineKeyRows(width: Double, action: KeyboardReturnAction) -> [Row] {
         // Project calibration pending native measurement; Rust owns the numeric composition.
-        [
-            Row(keys: [key(.digit(2)), key(.digit(3)), key(.digit(4))], y: 53, height: 45, left: 7, right: 7, gap: 6),
-            Row(keys: [key(.digit(5)), key(.digit(6)), key(.digit(7))], y: 109, height: 45, left: 7, right: 7, gap: 6),
-            Row(keys: [key(.digit(8)), key(.digit(9)), key(.digit(1))], y: 165, height: 45, left: 7, right: 7, gap: 6),
+        let metrics = phoneMetrics(width: width)
+        let pitch = metrics.height + 11
+        return [
+            Row(keys: [key(.digit(2)), key(.digit(3)), key(.digit(4))], y: metrics.top, height: metrics.height, left: 7, right: 7, gap: 6),
+            Row(keys: [key(.digit(5)), key(.digit(6)), key(.digit(7))], y: metrics.top + pitch, height: metrics.height, left: 7, right: 7, gap: 6),
+            Row(keys: [key(.digit(8)), key(.digit(9)), key(.digit(1))], y: metrics.top + 2 * pitch, height: metrics.height, left: 7, right: 7, gap: 6),
             Row(keys: [key(.numbers, 48), key(.space, 210), key(.returnAction(action), 102), key(.delete, 48)],
-                y: 221, height: 45, left: 7, right: 7, gap: 6)
+                y: metrics.top + 3 * pitch, height: metrics.height, left: 7, right: 7, gap: 6)
         ]
     }
 
-    private static func phoneRows(action: KeyboardReturnAction) -> [Row] {
+    private static func phoneRows(width: Double, action: KeyboardReturnAction) -> [Row] {
         let edge = 20.0 / 3
+        let metrics = phoneMetrics(width: width)
+        let pitch = metrics.height + 11
         return [
-            Row(keys: text("qwertyuiop"), y: 53, height: 45, left: edge, right: edge, gap: 6),
-            Row(keys: text("asdfghjkl"), y: 109, height: 45, left: 28, right: 28, gap: 6),
+            Row(keys: text("qwertyuiop"), y: metrics.top, height: metrics.height, left: edge, right: edge, gap: 6),
+            Row(keys: text("asdfghjkl"), y: metrics.top + pitch, height: metrics.height, left: 28, right: 28, gap: 6),
             Row(keys: [key(.shift, 50.0 / (112.0 / 3))] + text("zxcvbnm") + [key(.delete, 151.0 / 112)],
-                y: 165, height: 45, left: edge, right: edge, gap: 6, outerGap: 44.0 / 3),
+                y: metrics.top + 2 * pitch, height: metrics.height, left: edge, right: edge, gap: 6, outerGap: 44.0 / 3),
             Row(keys: [key(.numbers, 48), key(.space, 264.667), key(.returnAction(action), 102.333)],
-                y: 221, height: 45, left: edge, right: edge, gap: 6)
+                y: metrics.top + 3 * pitch, height: metrics.height, left: edge, right: edge, gap: 6)
         ]
     }
 

@@ -43,19 +43,20 @@ class LingxiKeyboardViewController: UIInputViewController {
     private var maintenanceDiagnostic: String?
     private var idleTask: Task<Void, Never>?
     private var idleTaskEpoch: UInt64?
-    private var heightConstraint: NSLayoutConstraint?
-
     var inputModeActions: KeyboardInputModeActions {
         KeyboardInputModeActions(advance: { [weak self] in self?.advanceToNextInputMode() },
             showList: { [weak self] view, event in self?.handleInputModeList(from: view, with: event) })
     }
 
+    override func loadView() {
+        // The default style adds a top backdrop extension on iOS 27.2.
+        inputView = UIInputView(frame: .zero, inputViewStyle: .keyboard)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        inputView?.allowsSelfSizing = true
-        // Control keyboard height at the view level so the system respects allowsSelfSizing.
-        // A constraint on a subview (root) cannot propagate its height up to UIKit's keyboard
-        // measurement; the constraint must live on self.view / self.inputView directly.
+        // UIKit owns the backdrop and footer; constrain only the extension's content.
+        inputView?.allowsSelfSizing = false
         let viewHeight = view.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
         viewHeight.priority = .required
         viewHeight.isActive = true
@@ -72,17 +73,13 @@ class LingxiKeyboardViewController: UIInputViewController {
         super.viewDidLayoutSubviews()
         let target = preferredKeyboardHeight
         if viewHeightConstraint?.constant != target { viewHeightConstraint?.constant = target }
-        if heightConstraint?.constant != target { heightConstraint?.constant = target }
         refreshKeyboard()
     }
 
-    // View-level height constraint (on self.view / inputView) for allowsSelfSizing keyboard height.
     private var viewHeightConstraint: NSLayoutConstraint?
     private var preferredKeyboardHeight: CGFloat {
-        // Total keyboard view heights measured against iOS 27.2 native keyboard on iPhone 18 Pro at 3x.
-        // Native: 328pt total (294pt usable after 34pt safe-area bottom).
-        // iPad budgets are unchanged.
-        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 328
+        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) :
+            KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -200,7 +197,6 @@ class LingxiKeyboardViewController: UIInputViewController {
         guard let session else { return }
         interactionRouter?.deactivate()
         rootView?.cancelTouches()
-        heightConstraint?.isActive = false
         rootView?.removeFromSuperview()
         let router = KeyboardInteractionRouter(session: session, inputModeActions: inputModeActions,
             hide: { [weak self] in self?.dismissKeyboard() }, nowMs: { [weak self] in self?.monotonicMilliseconds() ?? 0 })
@@ -211,20 +207,13 @@ class LingxiKeyboardViewController: UIInputViewController {
         rootView = root
         interactionRouter = router
         view.addSubview(root)
-        // Drive keyboard height through the hosted canvas, not the system-owned input view.
-        // root fills the view exactly (required top+bottom+leading+trailing) so root.bounds
-        // always matches view.bounds and key drawing lands in the correct screen position.
-        // Height is controlled via the view-level viewHeightConstraint set in viewDidLoad.
-        let height = root.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
-        height.priority = .init(999)
+        // The controller requests content height once; the canvas follows the host's bounds.
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             root.topAnchor.constraint(equalTo: view.topAnchor),
-            root.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            height
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        heightConstraint = height
         router.onChange = { [weak self, weak router] in
             guard let self, let router, self.interactionRouter === router else { return }
             self.sessionError = router.lastError

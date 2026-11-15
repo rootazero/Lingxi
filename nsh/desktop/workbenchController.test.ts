@@ -378,3 +378,52 @@ test("real source replacements preserve distinct commits with reused generations
     host.dispose();
   }
 });
+
+
+test("real pending catalog adoption refreshes maintenance after key2 reaches idle", () => {
+  const dictionaries = developmentDictionaryPaths();
+  const root = `${dictionaries.appPath}/.nsh/controller-maintenance-${Date.now()}`;
+  const createHost = () => new DesktopHost({
+    inputScheme: "quanpin", jianpinEnabled: true, fuzzyMask: 0, pageSize: 8,
+    inputModeSwitchKey: "shift", chinesePunctuationMode: "fullwidth",
+    englishPunctuationMode: "halfwidth", smartPunctuationEnabled: true,
+    selectionThreshold: 1, learningPaused: false,
+    englishCandidatesEnabled: true, emojiCandidatesEnabled: true,
+    candidateOrientation: "horizontal", candidateHorizontalWidth: 398,
+    showPinyinInCandidates: true,
+  }, dictionaries.basePath, dictionaries.domainPath, `${root}/learning`, `${root}/config.json`);
+  const host = createHost();
+  const value = new WorkbenchController(host, () => () => {});
+  try {
+    const imported = host.importDictionary("base", dictionaries.basePath);
+    expect(imported.error).toBe(null);
+    const importedId = imported.entry!.id;
+    value.applyDictionaryResult(imported);
+    for (const letter of "ni") value.key(letter);
+    value.applyDictionaryResult(host.selectBaseDictionary(importedId));
+    expect(value.state.dictionaryLibrary.effectiveBaseId).toBe("bundled-base");
+    expect(value.state.dictionaryLibrary.pendingDesiredBaseId).toBe(importedId);
+    const settings = host.applySettings({ ...host.settings().settings, englishCandidatesEnabled: false, selectionThreshold: 2 });
+    value.adoptSnapshot(settings.snapshot);
+    value.refreshMaintenance();
+    expect(value.state.snapshot.rawInput).toBe("ni");
+    expect(value.state.dictionaryLibrary.pendingDesiredBaseId).toBe(importedId);
+    value.key("2");
+    expect(value.state.committedText.length).toBeGreaterThan(0);
+    expect(value.state.snapshot.rawInput).toBe("");
+    expect(host.dictionaryLibrary().effectiveBaseId).toBe(importedId);
+    expect(value.state.dictionaryLibrary.effectiveBaseId).toBe(importedId);
+    expect(value.state.dictionaryLibrary.pendingDesiredBaseId).toBe(null);
+    expect(value.state.learning).toEqual(host.learningStatistics().statistics);
+    expect(value.state.learning.counts).toBeGreaterThan(0);
+    value.flushPersistence();
+    const restarted = createHost();
+    try {
+      expect(restarted.dictionaryLibrary().effectiveBaseId).toBe(importedId);
+      expect(restarted.dictionaryLibrary().pendingDesiredBaseId).toBe(null);
+    } finally { restarted.dispose(); }
+  } finally {
+    value.dispose();
+    host.dispose();
+  }
+});

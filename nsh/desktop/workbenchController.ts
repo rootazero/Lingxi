@@ -189,8 +189,13 @@ export class WorkbenchController {
   }
 
   private apply(snapshot: DesktopSnapshot): void {
+    const becameIdle = this.state.snapshot.rawInput.length > 0 && snapshot.rawInput.length === 0;
     this.state.snapshot = snapshot;
     this.state.supplementalSources = this.host.supplementalSources();
+    if (becameIdle) {
+      this.state.dictionaryLibrary = this.host.dictionaryLibrary();
+      this.state.learning = this.host.learningStatistics().statistics;
+    }
     const commit = this.host.consumeCommit();
     if (commit) {
       this.state.committedText += commit;

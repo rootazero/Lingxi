@@ -177,6 +177,12 @@ function fixtureInputKey(input: WindowInput) {
 
 
 function commitFrame(text: string): DesktopSnapshot {
+  if (typeof host.params.dictionaryAfterCommit === "object" && host.params.dictionaryAfterCommit !== null) {
+    dictionaryLibraryState = host.params.dictionaryAfterCommit as DictionaryLibrarySnapshot;
+  }
+  if (typeof host.params.learningAfterCommit === "object" && host.params.learningAfterCommit !== null) {
+    learningStatisticsState = host.params.learningAfterCommit as LearningStatistics;
+  }
   pendingCommit = text;
   frame = {
     ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "",

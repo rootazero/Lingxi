@@ -285,3 +285,40 @@ test("vertical candidates render at narrow and wide panel widths", async () => {
   expect(wide.texts()).toContain("你好");
   expect(wide.texts()).toContain("妮好");
 });
+
+
+test("idle adoption updates visible catalog and learning after unrelated settings", async () => {
+  const library = {
+    entries: [], effectiveBaseId: "old-base", enabledExtensionIds: [],
+    pendingDesiredBaseId: "new-base", pendingEnabledExtensionIds: [],
+    pendingMessage: "dictionary selection is deferred until composition ends", libraryError: null,
+  };
+  const learning = {
+    learningEnabled: true, statisticsClearPending: false, userWords: 0, counts: 0,
+    ngrams: 0, tick: 0, droppedEntries: 0, skippedLines: 0, blockedFiles: 0, corruptFiles: 0,
+  };
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700, host: { params: {
+      dictionaryLibrary: library,
+      dictionaryAfterCommit: { ...library, effectiveBaseId: "new-base", pendingDesiredBaseId: null, pendingMessage: null },
+      learningStatistics: learning,
+      learningAfterCommit: { ...learning, counts: 1, ngrams: 1, tick: 1 },
+    } },
+  });
+  await app.press("设置");
+  await app.press("设置分类：通用");
+  await app.press("主动选词调频次数 2 次");
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("当前基础词库：old-base");
+  expect(app.texts().some((text) => text.includes("待应用：基础 new-base"))).toBe(true);
+  await app.press("返回工作台");
+  expect(app.texts()).toContain("编码：nihao");
+  await app.press("你号");
+  expect(app.texts()).toContain("已提交：你号");
+  await app.press("设置");
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("当前基础词库：new-base");
+  expect(app.texts().some((text) => text.includes("待应用：基础"))).toBe(false);
+  await app.press("设置分类：通用");
+  expect(app.texts()).toContain("用户词：0 · 计数：1 · n-gram：1 · tick：1");
+});

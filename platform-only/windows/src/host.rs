@@ -38,6 +38,7 @@ impl fmt::Display for HostError {
 
 impl Error for HostError {}
 
+#[derive(Clone, Copy)]
 struct PendingSources {
     english: bool,
     emoji: bool,
@@ -57,6 +58,7 @@ pub struct WindowsHost {
     active_base_id: String,
     active_extension_ids: Vec<String>,
     pending_catalog: Option<(String, Vec<String>)>,
+    pending_adoption_failed: bool,
     engine_epoch: u64,
     library_write_disabled: bool,
     library_save_pending: bool,
@@ -135,6 +137,7 @@ impl WindowsHost {
                     active_base_id,
                     active_extension_ids,
                     pending_catalog: None,
+                    pending_adoption_failed: false,
                     engine_epoch: 0,
                     library_write_disabled,
                     library_save_pending: false,
@@ -162,6 +165,7 @@ impl WindowsHost {
                 active_base_id,
                 active_extension_ids,
                 pending_catalog: None,
+                pending_adoption_failed: false,
                 engine_epoch: 0,
                 library_write_disabled: startup_error.is_some(),
                 library_save_pending: false,
@@ -197,6 +201,7 @@ impl WindowsHost {
             active_base_id: "bundled-base".to_owned(),
             active_extension_ids: vec!["bundled-domain".to_owned()],
             pending_catalog: None,
+            pending_adoption_failed: false,
             engine_epoch: 0,
             library_write_disabled: true,
             library_save_pending: false,
@@ -822,6 +827,9 @@ impl WindowsHost {
             snapshot.pending_message =
                 Some("dictionary selection is deferred until composition ends".to_owned());
         }
+        if self.pending_adoption_failed && !self.sources.pending_message.is_empty() {
+            snapshot.pending_message = Some(self.sources.pending_message.clone());
+        }
         snapshot
     }
 
@@ -999,21 +1007,42 @@ impl WindowsHost {
         let source_change = next.english_candidates_enabled != previous.english_candidates_enabled
             || next.emoji_candidates_enabled != previous.emoji_candidates_enabled;
         let deferred = source_change && !self.frame.raw_input.is_empty();
+        if self.pending_adoption_failed && source_change && !deferred {
+            self.pending_sources = Some(PendingSources {
+                english: next.english_candidates_enabled,
+                emoji: next.emoji_candidates_enabled,
+                save,
+            });
+            self.error = None;
+            self.drain_pending_sources_with_settings(Some(next));
+            let persistence_error = if self.pending_adoption_failed {
+                self.sources.pending_message.clone()
+            } else {
+                self.error.clone().unwrap_or_default()
+            };
+            return SettingsResult {
+                settings: self.config.clone(),
+                snapshot: self.current_snapshot(),
+                persistence_error,
+            };
+        }
+        let pending_failure = (!source_change && self.pending_adoption_failed)
+            .then(|| self.sources.pending_message.clone());
         if deferred {
             self.pending_sources = Some(PendingSources {
                 english: next.english_candidates_enabled,
                 emoji: next.emoji_candidates_enabled,
                 save,
             });
+            self.pending_adoption_failed = false;
             self.sources.pending_message = "补充来源将在当前组合结束后生效".to_owned();
             next.english_candidates_enabled = previous.english_candidates_enabled;
             next.emoji_candidates_enabled = previous.emoji_candidates_enabled;
-        } else {
-            // An unrelated settings update must not cancel a queued source pair.
-            if source_change || self.pending_sources.is_none() {
-                self.pending_sources = None;
-                self.sources.pending_message.clear();
-            }
+        } else if source_change
+            || (self.pending_sources.is_none() && self.pending_catalog.is_none())
+        {
+            self.pending_sources = None;
+            self.sources.pending_message.clear();
         }
         let applied = if source_change && !deferred {
             self.replace_sources(&mut next)
@@ -1041,6 +1070,10 @@ impl WindowsHost {
         self.config = next;
         self.learning_enabled = !self.config.learning_paused;
         self.error = None;
+        if let Some(message) = pending_failure {
+            self.error = Some(message);
+            self.error_status = "engineError";
+        }
         // A source-only deferred request has applied nothing yet. Saving now could
         // disable learning writes and prevent the eventual safe replacement.
         let persistence_error = if save && (!deferred || self.config != previous) {
@@ -1131,15 +1164,20 @@ impl WindowsHost {
     }
 
     fn drain_pending_sources(&mut self) {
+        self.drain_pending_sources_with_settings(None);
+    }
+
+    fn drain_pending_sources_with_settings(&mut self, requested: Option<DesktopConfig>) {
         if !self.frame.raw_input.is_empty()
             || (self.pending_sources.is_none() && self.pending_catalog.is_none())
+            || (self.pending_adoption_failed && requested.is_none())
         {
             return;
         }
-        let pending_sources = self.pending_sources.take();
+        let pending_sources = self.pending_sources;
         let pending_catalog = self.pending_catalog.clone();
-        let mut next = self.config.clone();
-        if let Some(pending) = &pending_sources {
+        let mut next = requested.unwrap_or_else(|| self.config.clone());
+        if let Some(pending) = pending_sources {
             next.english_candidates_enabled = pending.english;
             next.emoji_candidates_enabled = pending.emoji;
         }
@@ -1172,6 +1210,10 @@ impl WindowsHost {
             Ok(()) => {
                 self.config = next;
                 self.pending_catalog = None;
+                self.pending_sources = None;
+                self.pending_adoption_failed = false;
+                self.sources.pending_message.clear();
+                self.error = None;
                 if pending_catalog.is_some() {
                     match self
                         .dictionary_library
@@ -1197,13 +1239,15 @@ impl WindowsHost {
                     let error = self.save_settings();
                     if !error.is_empty() {
                         self.sources.pending_message = error.clone();
-                        self.error = Some(error);
-                        self.error_status = "configError";
                     }
                 }
             }
             Err(error) => {
-                self.pending_catalog = None;
+                if pending_catalog.is_some() {
+                    self.pending_adoption_failed = true;
+                } else {
+                    self.pending_sources = None;
+                }
                 self.sources.pending_message = format!("未生效且未保存：{error}");
                 self.error = Some(self.sources.pending_message.clone());
                 self.error_status = "engineError";
@@ -1261,7 +1305,9 @@ impl WindowsHost {
                     self.pending_commit = frame.commit.clone();
                 }
                 self.frame = frame;
-                self.error = None;
+                if !self.pending_adoption_failed {
+                    self.error = None;
+                }
             }
             Err(message) => {
                 if is_navigation {

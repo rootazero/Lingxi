@@ -816,9 +816,16 @@ fn copy_bytes(bytes: LxBytes) -> Result<String, String> {
 }
 
 fn path_text(path: &Path) -> Result<String, String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("path is not UTF-8: {}", path.display()))
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("path is not UTF-8: {}", path.display()))?;
+    if text.contains('\0') || text.contains('\n') {
+        return Err(format!(
+            "path contains unsupported NUL or newline: {}",
+            path.display()
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 fn borrowed_bytes(text: &str) -> Result<LxBytes, String> {
@@ -914,6 +921,16 @@ fn fuzzy_mask(config: &DesktopConfig) -> u32 {
 #[cfg(test)]
 mod source_ownership_tests {
     use super::*;
+
+    #[test]
+    fn path_text_rejects_newline_delimiter() {
+        assert!(path_text(Path::new("dictionary\nextension.lx")).is_err());
+    }
+
+    #[test]
+    fn path_text_rejects_nul_delimiter() {
+        assert!(path_text(Path::new("dictionary\0extension.lx")).is_err());
+    }
 
     #[test]
     fn rejected_provisional_handle_drop_cannot_publish_shared_learning() {

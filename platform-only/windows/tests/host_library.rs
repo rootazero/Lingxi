@@ -229,6 +229,30 @@ fn config_write_failure_protects_learning_until_a_successful_config_retry() {
 }
 
 #[test]
+fn paused_learning_remains_write_blocked_when_config_adapter_save_fails() {
+    let fixture = Fixture::new();
+    let mut host = fixture.host();
+    let mut paused = host.settings();
+    paused.learning_paused = true;
+    assert!(host.apply_settings(paused).persistence_error.is_empty());
+
+    let config_path = fixture.root.join("config.json");
+    fs::remove_file(&config_path).unwrap();
+    fs::create_dir(&config_path).unwrap();
+    let mut settings = host.settings();
+    settings.selection_threshold = if settings.selection_threshold == 4 {
+        3
+    } else {
+        4
+    };
+    assert!(!host.apply_settings(settings).persistence_error.is_empty());
+
+    let clear = host.clear_learning_statistics();
+    assert!(!clear.applied);
+    assert!(clear.error.unwrap().contains("writes are disabled"));
+}
+
+#[test]
 fn accepted_library_save_failure_keeps_independent_writer_gate_until_retry() {
     let fixture = Fixture::new();
     let mut host = fixture.host();
@@ -306,6 +330,98 @@ fn corrupt_library_state_falls_back_and_preserves_bytes_with_writes_blocked() {
             .is_some()
     );
     assert_eq!(fs::read(&state).unwrap(), corrupt);
+}
+
+#[test]
+fn failed_deferred_combined_adoption_retains_intent_until_explicit_source_retry() {
+    let fixture = Fixture::new();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let official = ResourcePaths::resolve_development(&repository).unwrap();
+    let english = official
+        .english
+        .path
+        .as_ref()
+        .expect("bundled English source");
+    let english_target = fixture.root.join("core/data/out/english-words.tsv");
+    fs::copy(english, &english_target).unwrap();
+    let resources = ResourcePaths::resolve_development(&fixture.root).unwrap();
+    let paths = HostPaths {
+        resources,
+        learning_dir: fixture.paths.learning_dir.clone(),
+        config: fixture.paths.config.clone(),
+    };
+    let mut host = WindowsHost::create(fixture.paths.config.load().unwrap(), paths);
+    let source = fixture.import_copy(&fixture.paths.resources.base, "retry-base.lx");
+    let replacement = host
+        .import_dictionary(DictionaryRole::Base, &source)
+        .entry
+        .unwrap();
+
+    host.process_key(key("n"));
+    let committed = host.process_key(key(" ")).commit;
+    assert!(!committed.is_empty());
+    let initial_epoch = host.engine_epoch();
+    host.process_key(key("n"));
+    let mut desired_settings = host.settings();
+    desired_settings.english_candidates_enabled = false;
+    let desired_sources = (
+        desired_settings.english_candidates_enabled,
+        desired_settings.emoji_candidates_enabled,
+    );
+    host.apply_settings(desired_settings.clone());
+    let deferred = host.select_base_dictionary(&replacement.id);
+    assert!(!deferred.applied);
+
+    fs::remove_dir_all(&fixture.paths.learning_dir).unwrap();
+    fs::write(&fixture.paths.learning_dir, b"blocked learner persistence").unwrap();
+    let failed = host.process_key(key("Escape"));
+
+    assert_eq!(failed.status, "engineError");
+    assert!(failed.error.contains("persist"), "{failed:?}");
+    assert_eq!(host.engine_epoch(), initial_epoch);
+    assert_eq!(host.dictionary_library().effective_base_id, "bundled-base");
+    assert_eq!(
+        host.dictionary_library().pending_desired_base_id.as_deref(),
+        Some(replacement.id.as_str())
+    );
+    assert!(host.supplemental_sources().pending);
+    assert_eq!(
+        (
+            host.settings().english_candidates_enabled,
+            host.settings().emoji_candidates_enabled
+        ),
+        (!desired_sources.0, desired_sources.1)
+    );
+    assert_eq!(host.consume_commit(), committed);
+    assert!(host.consume_commit().is_empty());
+
+    let mut unrelated = host.settings();
+    unrelated.selection_threshold = if unrelated.selection_threshold == 4 {
+        3
+    } else {
+        4
+    };
+    host.apply_settings(unrelated);
+    assert_eq!(host.engine_epoch(), initial_epoch);
+    assert_eq!(
+        host.dictionary_library().pending_desired_base_id.as_deref(),
+        Some(replacement.id.as_str())
+    );
+    assert!(host.supplemental_sources().pending);
+    assert_eq!(host.snapshot().status, "engineError");
+
+    fs::remove_file(&fixture.paths.learning_dir).unwrap();
+    fs::create_dir(&fixture.paths.learning_dir).unwrap();
+    let retried = host.apply_settings(desired_settings);
+    assert!(retried.persistence_error.is_empty(), "{retried:?}");
+    assert_eq!(host.engine_epoch(), initial_epoch + 1);
+    assert_eq!(host.dictionary_library().effective_base_id, replacement.id);
+    assert!(!host.supplemental_sources().pending);
+    assert_eq!(
+        host.settings().english_candidates_enabled,
+        desired_sources.0
+    );
+    assert!(host.consume_commit().is_empty());
 }
 
 #[test]

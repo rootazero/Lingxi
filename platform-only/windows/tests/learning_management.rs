@@ -73,6 +73,15 @@ fn establish_real_learning(host: &mut WindowsHost) {
     assert_eq!(host.consume_commit(), selected);
 }
 
+fn create_pending_commit(host: &mut WindowsHost) -> String {
+    let frame = host.process_key(key("n"));
+    assert!(!frame.candidates.is_empty());
+    let selected = frame.candidates[0].text.clone();
+    let committed = host.process_key(key(" ")).commit;
+    assert_eq!(committed, selected);
+    committed
+}
+
 #[test]
 fn learning_statistics_read_real_persisted_counts_without_changing_epoch_or_commit() {
     let fixture = Fixture::new();
@@ -86,6 +95,36 @@ fn learning_statistics_read_real_persisted_counts_without_changing_epoch_or_comm
     assert!(before.statistics.counts > 0 || before.statistics.user_words > 0);
     assert_eq!(host.engine_epoch(), epoch);
     assert_eq!(host.snapshot().raw_input, pending.raw_input);
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn successful_clears_preserve_pending_commit_for_single_consumption() {
+    let fixture = Fixture::new();
+    let mut host = fixture.host();
+
+    let statistics_commit = create_pending_commit(&mut host);
+    assert!(host.clear_learning_statistics().applied);
+    assert_eq!(host.consume_commit(), statistics_commit);
+    assert!(host.consume_commit().is_empty());
+
+    let expressions_commit = create_pending_commit(&mut host);
+    assert!(host.clear_personal_expressions().applied);
+    assert_eq!(host.consume_commit(), expressions_commit);
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
+fn clear_error_preserves_pending_commit_for_single_consumption() {
+    let fixture = Fixture::new();
+    let mut host = fixture.host();
+    let committed = create_pending_commit(&mut host);
+    fs::create_dir(fixture.paths.learning_dir.join("statistics.clear")).unwrap();
+
+    let result = host.clear_learning_statistics();
+
+    assert!(!result.applied);
+    assert_eq!(host.consume_commit(), committed);
     assert!(host.consume_commit().is_empty());
 }
 

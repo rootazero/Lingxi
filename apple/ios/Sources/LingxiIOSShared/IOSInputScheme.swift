@@ -51,6 +51,18 @@ public enum IOSShuangpinScheme: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum IOSKeyboardLayout: String, Codable, CaseIterable, Sendable {
+    case qwerty26
+    case nineKey
+
+    public var displayName: String {
+        switch self {
+        case .qwerty26: "26 键"
+        case .nineKey: "九宫格"
+        }
+    }
+}
+
 public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
     case quanpin = 0
     case xiaohe = 1
@@ -66,7 +78,7 @@ public enum IOSInputScheme: UInt32, Codable, CaseIterable, Sendable {
         switch self {
         case .quanpin: .quanpin
         case .xiaohe, .ziranma, .microsoft, .sogou, .abc, .jiajia, .ziguang: .shuangpin
-        case .nineKey: nil
+        case .nineKey: .quanpin
         }
     }
 

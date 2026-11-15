@@ -234,6 +234,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             object["cloudApiKey"] = configuration.cloudApiKey
             object["l2Consent"] = owned["l2Consent"]
             object["voiceCloudConsent"] = owned["voiceCloudConsent"]
+            object.removeValue(forKey: "inputScheme") // Legacy runtime projection is no longer persisted.
             object.removeValue(forKey: "scheme") // schema-1 alias is decode-only.
             let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
             try writePrivately(data, to: url, directory: directory)

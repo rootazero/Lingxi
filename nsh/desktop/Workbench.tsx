@@ -2,12 +2,20 @@ import { effect, keymap, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
-import { CandidateTextMeasurement, OwnedWindowInput } from "./native";
+import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot, InputMode, SupplementalSources, WindowInput } from "./native";
+import type {
+  DesktopSettings,
+  DesktopSnapshot,
+  DictionaryRole,
+  LibraryDialogResult,
+  InputMode,
+  SupplementalSources,
+  WindowInput,
+} from "./native";
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -105,6 +113,15 @@ export function Workbench(props: {
   const inputState = signal(controller.inputState());
   const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   const windowRef = currentWindow();
+  const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
+  const dictionaryOperation = signal(controller.state.dictionaryOperation);
+  const learning = signal(controller.state.learning);
+  const learningOperation = signal(controller.state.learningOperation);
+  const maintenanceError = signal(controller.state.maintenanceError);
+  const picker = signal<{ token: number; operation: "import" | "export"; role?: DictionaryRole; id?: string } | null>(null);
+  const pendingExport = signal<{ token: number; id: string; destination: string } | null>(null);
+  let nextPickerToken = 0;
+
   let focusInput: (() => void) | null = null;
 
   function synchronize() {
@@ -112,6 +129,11 @@ export function Workbench(props: {
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
     supplementalSources.set(controller.state.supplementalSources);
+    dictionaryLibrary.set(controller.state.dictionaryLibrary);
+    dictionaryOperation.set(controller.state.dictionaryOperation);
+    learning.set(controller.state.learning);
+    learningOperation.set(controller.state.learningOperation);
+    maintenanceError.set(controller.state.maintenanceError);
     inputState.set(controller.inputState());
   }
 
@@ -120,10 +142,81 @@ export function Workbench(props: {
     synchronize();
   }
 
+  function refreshMaintenance() {
+    controller.refreshMaintenance();
+    synchronize();
+  }
+
   function setMode(mode: InputMode) {
     controller.setInputMode(mode);
     synchronize();
   }
+
+
+  function startPicker(operation: "import" | "export", details: { role?: DictionaryRole; id?: string } = {}) {
+    nextPickerToken += 1;
+    pendingExport.set(null);
+    picker.set({ token: nextPickerToken, operation, ...details });
+  }
+
+  function handleLibraryDialog(result: LibraryDialogResult) {
+    const request = picker();
+    if (!request || request.token !== result.token || request.operation !== result.operation) return;
+    picker.set(null);
+    if (result.cancelled) return;
+    if (result.error) {
+      maintenanceError.set(result.error);
+      return;
+    }
+    if (request.operation === "import" && request.role) {
+      controller.applyDictionaryResult(host.importDictionary(request.role, result.path));
+      synchronize();
+      return;
+    }
+    if (request.operation === "export" && request.id) {
+      const token = request.token;
+      const preview = host.exportDictionary(request.id, result.path, false);
+      if (preview.error) maintenanceError.set(preview.error);
+      pendingExport.set({ token, id: request.id, destination: result.path });
+      synchronize();
+    }
+  }
+
+  function confirmExport() {
+    const pending = pendingExport();
+    if (!pending) return;
+    const result = host.exportDictionary(pending.id, pending.destination, true);
+    pendingExport.set(null);
+    controller.applyDictionaryResult(result);
+    synchronize();
+  }
+
+  function cancelExport() {
+    pendingExport.set(null);
+  }
+
+  function selectBase(id: string) {
+    pendingExport.set(null);
+    controller.applyDictionaryResult(host.selectBaseDictionary(id));
+    synchronize();
+  }
+
+  function toggleExtension(id: string, enabled: boolean) {
+    pendingExport.set(null);
+    controller.applyDictionaryResult(host.setExtensionEnabled(id, enabled));
+    synchronize();
+  }
+
+  function clearStatistics() {
+    controller.applyLearningResult(host.clearLearningStatistics());
+    synchronize();
+  }
+
+  function clearExpressions() {
+    controller.applyLearningResult(host.clearPersonalExpressions());
+    synchronize();
+  }
+
 
   function applySettings(next: DesktopSettings) {
     const result = host.applySettings(next);
@@ -131,6 +224,7 @@ export function Workbench(props: {
     controller.adoptSnapshot(result.snapshot);
     synchronize();
     settingsError.set(result.persistenceError);
+    refreshMaintenance();
   }
 
   function reloadConfig() {
@@ -139,6 +233,7 @@ export function Workbench(props: {
     controller.adoptSnapshot(result.snapshot);
     synchronize();
     settingsError.set(result.persistenceError);
+    refreshMaintenance();
   }
 
   windowRef.on("focusChange", (event) => {
@@ -187,9 +282,9 @@ export function Workbench(props: {
       <If when={captureError()}>
         <Text style={{ color: theme.errorText }}>原生输入捕获不可用：{captureError()}；已回退到基础 L1 输入</Text>
       </If>
-      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError()}>
+      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError()}>
         <Text style={{ color: theme.errorText }}>
-          {[snapshot().error, controller.state.startupError, persistenceError(), settingsError()].filter((error) => error).join(" · ")}
+          {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError()].filter((error) => error).join(" · ")}
         </Text>
       </If>
       <If when={preferencesOpen()}>
@@ -197,13 +292,36 @@ export function Workbench(props: {
           settings={settings()}
           dictionary={dictionaryInfo()}
           supplementalSources={supplementalSources()}
+          dictionaryLibrary={dictionaryLibrary()}
+          learning={learning()}
+          dictionaryOperation={dictionaryOperation()}
+          learningOperation={learningOperation()}
+          maintenanceError={maintenanceError()}
+          pendingExport={pendingExport()}
+          onImport={(role) => startPicker("import", { role })}
+          onSelectBase={selectBase}
+          onToggleExtension={toggleExtension}
+          onExport={(id) => startPicker("export", { id })}
+          onConfirmExport={confirmExport}
+          onCancelExport={cancelExport}
+          onClearStatistics={clearStatistics}
+          onClearPersonalExpressions={clearExpressions}
           onApply={applySettings}
           onReload={reloadConfig}
           onClose={() => {
+            picker.set(null);
+            pendingExport.set(null);
             preferencesOpen.set(false);
             requestNativeCapture();
           }}
         />
+        <If when={picker() !== null}>
+          <LibraryDialog
+            token={picker()?.token ?? 0}
+            operation={picker()?.operation === "export" ? "export" : "import"}
+            onResult={({ result }) => handleLibraryDialog(result as LibraryDialogResult)}
+          />
+        </If>
       </If>
       <If when={!preferencesOpen()}>
         <View style={{ flexDirection: "column", gap: 8 }}>

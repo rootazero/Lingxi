@@ -2,7 +2,19 @@ import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot, InputMode, InputState, SupplementalSources, WindowInput } from "./native";
+import type {
+  DesktopSettings,
+  DesktopSnapshot,
+  DictionaryLibrarySnapshot,
+  DictionaryOperationResult,
+  DictionaryRole,
+  InputMode,
+  InputState,
+  LearningOperationResult,
+  LearningStatistics,
+  SupplementalSources,
+  WindowInput,
+} from "./native";
 
 type CaptureStatus = { session: number; available: boolean; error: string };
 type CaptureInput = { session: number; input: WindowInput };
@@ -63,16 +75,44 @@ let frame: DesktopSnapshot = {
     ? "fixture resources unavailable"
     : host.params.configError === true ? "fixture config invalid" : "",
 };
-let sourceState: SupplementalSources = {
-  english: { available: true, enabled: true, path: "english-words.tsv", error: "" },
-  emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
-  pending: false,
-  pendingMessage: "",
+let sourceState: SupplementalSources = typeof host.params.supplementalSources === "object" && host.params.supplementalSources !== null
+  ? host.params.supplementalSources as SupplementalSources
+  : {
+      english: { available: true, enabled: true, path: "english-words.tsv", error: "" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    };
+const defaultDictionaryLibrary: DictionaryLibrarySnapshot = {
+  entries: [
+    { id: "bundled-base", role: "base", displayName: "Bundled base", path: "fixture-base.lx", byteLength: 1024, sha256: "fixture-base-sha", entryCount: 10, keyCount: 2, bundled: true, available: true, error: null },
+    { id: "bundled-domain", role: "extension", displayName: "Bundled domain", path: "fixture-domain.lx", byteLength: 512, sha256: "fixture-domain-sha", entryCount: 4, keyCount: 1, bundled: true, available: true, error: null },
+  ],
+  effectiveBaseId: "bundled-base",
+  enabledExtensionIds: ["bundled-domain"],
+  pendingDesiredBaseId: null,
+  pendingEnabledExtensionIds: [],
+  pendingMessage: null,
+  libraryError: null,
 };
-const sourceOverride = host.params.supplementalSources;
-if (typeof sourceOverride === "object" && sourceOverride !== null) sourceState = sourceOverride as SupplementalSources;
-
-
+const defaultLearningStatistics: LearningStatistics = {
+  learningEnabled: true,
+  statisticsClearPending: false,
+  userWords: 3,
+  counts: 8,
+  ngrams: 2,
+  tick: 4,
+  droppedEntries: 0,
+  skippedLines: 0,
+  blockedFiles: 0,
+  corruptFiles: 0,
+};
+let dictionaryLibraryState: DictionaryLibrarySnapshot = typeof host.params.dictionaryLibrary === "object" && host.params.dictionaryLibrary !== null
+  ? host.params.dictionaryLibrary as DictionaryLibrarySnapshot
+  : defaultDictionaryLibrary;
+let learningStatisticsState: LearningStatistics = typeof host.params.learningStatistics === "object" && host.params.learningStatistics !== null
+  ? host.params.learningStatistics as LearningStatistics
+  : defaultLearningStatistics;
 let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
@@ -190,6 +230,33 @@ const fakeHost: WorkbenchHost = {
     persistCount += 1;
     if (host.params.observePersistence === true) host.post("persist", { count: persistCount });
     return "";
+  },
+  dictionaryLibrary: () => ({ ...dictionaryLibraryState, entries: dictionaryLibraryState.entries.map((entry) => ({ ...entry })) }),
+  importDictionary: (role: DictionaryRole, source: string): DictionaryOperationResult => {
+    const entry = { ...dictionaryLibraryState.entries[role === "base" ? 0 : 1], id: `${role.toLowerCase()}-imported`, role, path: source, bundled: false };
+    dictionaryLibraryState = { ...dictionaryLibraryState, entries: [...dictionaryLibraryState.entries, entry] };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry, applied: true, saved: true, cancelled: false, error: null };
+  },
+  selectBaseDictionary: (id: string): DictionaryOperationResult => {
+    dictionaryLibraryState = { ...dictionaryLibraryState, effectiveBaseId: id };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: true, saved: host.params.dictionaryOperationUnsaved !== true, cancelled: false, error: null };
+  },
+  setExtensionEnabled: (id: string, enabled: boolean): DictionaryOperationResult => {
+    const ids = dictionaryLibraryState.enabledExtensionIds.filter((entryId) => entryId !== id);
+    dictionaryLibraryState = { ...dictionaryLibraryState, enabledExtensionIds: enabled ? [...ids, id] : ids };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: true, saved: true, cancelled: false, error: null };
+  },
+  exportDictionary: (id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult => {
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: false, saved: false, cancelled: false, error: overwriteConfirmed ? null : "overwrite confirmation required" };
+  },
+  learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false, error: null }),
+  clearLearningStatistics: (): LearningOperationResult => {
+    learningStatisticsState = { ...learningStatisticsState, counts: 0, ngrams: 0, tick: 0 };
+    return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
+  },
+  clearPersonalExpressions: (): LearningOperationResult => {
+    learningStatisticsState = { ...learningStatisticsState, userWords: 0 };
+    return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
   },
   applySettings: (next) => {
     applyCount += 1;

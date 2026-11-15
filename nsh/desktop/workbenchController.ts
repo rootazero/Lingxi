@@ -6,6 +6,13 @@ import type {
   InputMode,
   InputState,
   WindowInput,
+  LearningOperationResult,
+  LearningOperationStatus,
+  LearningStatistics,
+  DictionaryLibrarySnapshot,
+  DictionaryOperationResult,
+  DictionaryOperationStatus,
+  DictionaryRole,
   InfoResult,
   SettingsResult,
   SupplementalSources,
@@ -24,6 +31,14 @@ export type WorkbenchHost = {
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
   supplementalSources(): SupplementalSources;
+  dictionaryLibrary(): DictionaryLibrarySnapshot;
+  importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;
+  selectBaseDictionary(id: string): DictionaryOperationResult;
+  setExtensionEnabled(id: string, enabled: boolean): DictionaryOperationResult;
+  exportDictionary(id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult;
+  learningStatistics(): LearningOperationResult;
+  clearLearningStatistics(): LearningOperationResult;
+  clearPersonalExpressions(): LearningOperationResult;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
@@ -36,6 +51,11 @@ export class WorkbenchController {
     startupError: string;
     persistenceError: string;
     supplementalSources: SupplementalSources;
+    dictionaryLibrary: DictionaryLibrarySnapshot;
+    dictionaryOperation: DictionaryOperationStatus | null;
+    learning: LearningStatistics;
+    learningOperation: LearningOperationStatus | null;
+    maintenanceError: string;
   };
   private cancelPersist: (() => void) | null = null;
   private disposed = false;
@@ -55,10 +75,42 @@ export class WorkbenchController {
       startupError: info.error,
       persistenceError: "",
       supplementalSources: host.supplementalSources(),
+      dictionaryLibrary: host.dictionaryLibrary(),
+      dictionaryOperation: null,
+      learning: host.learningStatistics().statistics,
+      learningOperation: null,
+      maintenanceError: "",
     };
   }
 
+  refreshMaintenance(): void {
+    if (this.disposed) return;
+    const library = this.host.dictionaryLibrary();
+    const learning = this.host.learningStatistics();
+    this.state.dictionaryLibrary = library;
+    this.state.learning = learning.statistics;
+    this.state.maintenanceError = [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
+    this.apply(learning.snapshot);
+  }
+
+  applyDictionaryResult(result: DictionaryOperationResult): void {
+    if (this.disposed) return;
+    this.state.dictionaryLibrary = result.library;
+    this.state.dictionaryOperation = { applied: result.applied, saved: result.saved, cancelled: result.cancelled, error: result.error };
+    this.state.maintenanceError = result.error ?? result.library.libraryError ?? "";
+    this.apply(result.snapshot);
+  }
+
+  applyLearningResult(result: LearningOperationResult): void {
+    if (this.disposed) return;
+    this.state.learning = result.statistics;
+    this.state.learningOperation = { applied: result.applied, error: result.error };
+    this.state.maintenanceError = result.error ?? "";
+    this.apply(result.snapshot);
+  }
+
   key(keystroke: string): boolean {
+
     const mapped = mapKeystroke(keystroke, this.state.snapshot.candidates.length > 0);
     if (!mapped || this.disposed || this.state.snapshot.status === "resourceError") return false;
     this.apply(this.host.processKey(mapped));

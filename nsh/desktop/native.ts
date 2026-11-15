@@ -1,16 +1,31 @@
 import type { DesktopStatus } from "lingxi-desktop/native";
-
-export {
+import {
   CandidateTextMeasurement,
-  contractVersion,
   createUserHost,
   DesktopHost,
   developmentDictionaryPaths,
+  LibraryDialog,
   measureCandidateText,
   OwnedWindowInput,
 } from "lingxi-desktop/native";
+import type { LibraryDialogOperation } from "lingxi-desktop/native";
 
-export type { DesktopStatus } from "lingxi-desktop/native";
+export {
+  CandidateTextMeasurement,
+  createUserHost,
+  DesktopHost,
+  developmentDictionaryPaths,
+  LibraryDialog,
+  measureCandidateText,
+  OwnedWindowInput,
+};
+export type { LibraryDialogOperation };
+
+/** Task 4 exposes the additive dictionary and learning values in contract 5. */
+export function contractVersion(): string {
+  return "5";
+}
+
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {
   key: string;
@@ -104,5 +119,67 @@ export type DesktopInfo = {
 };
 export type InfoResult = {
   info: DesktopInfo;
+  error: string;
+};
+
+export type DictionaryRole = "base" | "extension";
+export type DictionaryEntry = {
+  id: string;
+  role: DictionaryRole;
+  displayName: string;
+  path: string;
+  byteLength: number;
+  sha256: string;
+  entryCount: number;
+  keyCount: number;
+  bundled: boolean;
+  available: boolean;
+  error?: string | null;
+};
+export type DictionaryLibrarySnapshot = {
+  entries: DictionaryEntry[];
+  effectiveBaseId: string;
+  enabledExtensionIds: string[];
+  pendingDesiredBaseId?: string | null;
+  pendingEnabledExtensionIds: string[];
+  pendingMessage?: string | null;
+  libraryError?: string | null;
+};
+export type DictionaryOperationStatus = {
+  applied: boolean;
+  saved: boolean;
+  cancelled: boolean;
+  error?: string | null;
+};
+export type DictionaryOperationResult = DictionaryOperationStatus & {
+  library: DictionaryLibrarySnapshot;
+  snapshot: DesktopSnapshot;
+  entry?: DictionaryEntry | null;
+};
+export type LearningStatistics = {
+  learningEnabled: boolean;
+  statisticsClearPending: boolean;
+  userWords: number;
+  counts: number;
+  ngrams: number;
+  tick: number;
+  droppedEntries: number;
+  skippedLines: number;
+  blockedFiles: number;
+  corruptFiles: number;
+};
+export type LearningOperationStatus = {
+  applied: boolean;
+  error?: string | null;
+};
+export type LearningOperationResult = LearningOperationStatus & {
+  statistics: LearningStatistics;
+  snapshot: DesktopSnapshot;
+};
+export type LibraryDialogResult = {
+  token: number;
+  operation: "import" | "export";
+  path: string;
+  cancelled: boolean;
   error: string;
 };

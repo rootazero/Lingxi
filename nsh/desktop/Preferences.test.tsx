@@ -19,6 +19,34 @@ function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
 
+test("dictionary maintenance controls use actual library values and separate learning confirmations", async () => {
+  const app = await openPreferences({ width: 640, height: 800, dictionaryOperationUnsaved: true });
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  expect(app.texts()).toContain("Bundled base · base · bundled-base");
+  expect(app.texts()).toContain("大小：1024 bytes · SHA-256：fixture-base-sha");
+  expect(app.texts()).toContain("Bundled domain · extension · bundled-domain");
+  await app.press("选择基础词库 bundled-base");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  expect(app.texts()).toContain("词库操作：已生效但未保存");
+  await app.press("启用扩展词库 bundled-domain");
+  expect(app.texts()).toContain("当前扩展词库：无");
+  expect(app.texts()).toContain("导出");
+
+  await app.press("设置分类：通用");
+  expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
+  await app.press("清除学习统计");
+  expect(app.texts().join("\n")).toContain("确认清除学习统计？");
+  await app.press("取消清除学习统计");
+  expect(calls(app, "clearLearningStatistics").length).toBe(0);
+  await app.press("清除学习统计");
+  await app.press("确认清除学习统计");
+  expect(app.texts()).toContain("用户词：3 · 计数：0 · n-gram：0 · tick：0");
+  await app.press("清除个人表达");
+  expect(app.texts().join("\n")).toContain("确认清除个人表达？");
+  await app.press("确认清除个人表达");
+  expect(app.texts()).toContain("用户词：0 · 计数：0 · n-gram：0 · tick：0");
+});
 test("preferences categories are navigable", async () => {
   const app = await openPreferences();
   for (const category of [
@@ -193,6 +221,30 @@ test("preferences use a measured sidebar at wide width and a top navigation at n
   expect(narrow.shows("词库路径：fixture.lx")).toBe(true);
 });
 
+test("dictionary list keeps long identities and many entries in the production page", async () => {
+  const entries = [
+    { id: "base-long-identity", role: "base" as const, displayName: "Base long identity", path: "C:/dictionaries/base-long-identity.lx", byteLength: 12, sha256: "base-sha", entryCount: 1, keyCount: 1, bundled: false, available: true, error: null },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      id: `extension-${index}-with-a-long-stable-identity`, role: "extension" as const,
+      displayName: `Extension ${index} with a long display name`,
+      path: `C:/Users/lingxi/Application Data/dictionaries/private/extension-${index}-with-a-long-path.lx`,
+      byteLength: 100 + index, sha256: `sha-${index}`, entryCount: index + 1, keyCount: 1,
+      bundled: false, available: true, error: null,
+    })),
+  ];
+  const app = await openPreferences({ width: 640, height: 800, dictionaryLibrary: {
+    entries, effectiveBaseId: entries[0].id, enabledExtensionIds: entries.slice(1, 4).map((entry) => entry.id),
+    pendingDesiredBaseId: null, pendingEnabledExtensionIds: [], pendingMessage: "等待空闲应用", libraryError: "词库校验失败：状态文件不可用\n请稍后重试",
+  }});
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("Base long identity · base · base-long-identity");
+  expect(app.texts()).toContain("Extension 11 with a long display name · extension · extension-11-with-a-long-stable-identity");
+  expect(app.texts().join("\n")).toContain("C:/Users/lingxi/Application Data/dictionaries/private/extension-11-with-a-long-path.lx");
+  expect(app.texts().join("\n")).toContain("词库校验失败：状态文件不可用\n请稍后重试");
+  await app.press("设置分类：通用");
+  await app.press("设置分类：词库");
+  expect(app.texts().join("\n")).toContain("词库校验失败：状态文件不可用\n请稍后重试");
+});
 test("long dictionary paths and multiline info errors remain readable at both layouts", async () => {
   const dictionaryPath = "C:/Users/lingxi/Application Data/dictionaries/production/zh-Hans/domain-super-long-name.lx";
   const infoError = "词库校验失败：签名不匹配\n请重新安装词库后重试";

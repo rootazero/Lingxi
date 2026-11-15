@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import { DesktopHost, developmentDictionaryPaths } from "./native";
-import type { DesktopKey, DesktopSettings, DesktopSnapshot, InputMode, InputState, SupplementalSources, WindowInput } from "./native";
+import type { DesktopKey, DesktopSettings, DesktopSnapshot, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, SupplementalSources, WindowInput } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -29,7 +29,15 @@ class FakeHost implements WorkbenchHost {
   keys: DesktopKey[] = [];
   persists = 0;
   persistResult = "";
+  dictionary: DictionaryLibrarySnapshot = {
+    entries: [], effectiveBaseId: "base", enabledExtensionIds: [], pendingDesiredBaseId: null,
+    pendingEnabledExtensionIds: [], pendingMessage: null, libraryError: null,
+  };
   private pendingCommit = "";
+  learning: LearningStatistics = {
+    learningEnabled: true, statisticsClearPending: false, userWords: 0, counts: 0, ngrams: 0,
+    tick: 0, droppedEntries: 0, skippedLines: 0, blockedFiles: 0, corruptFiles: 0,
+  };
   settings: DesktopSettings = {
     inputScheme: "quanpin",
     inputModeSwitchKey: "shift",
@@ -84,6 +92,15 @@ class FakeHost implements WorkbenchHost {
       pendingMessage: "",
     };
   }
+  dictionaryLibrary(): DictionaryLibrarySnapshot { return { ...this.dictionary, entries: this.dictionary.entries.map((entry) => ({ ...entry })) }; }
+  private dictionaryResult(): DictionaryOperationResult { return { library: this.dictionaryLibrary(), snapshot: this.snapshot(), entry: null, applied: true, saved: true, cancelled: false, error: null }; }
+  importDictionary(): DictionaryOperationResult { return this.dictionaryResult(); }
+  selectBaseDictionary(id: string): DictionaryOperationResult { this.dictionary.effectiveBaseId = id; return this.dictionaryResult(); }
+  setExtensionEnabled(id: string, enabled: boolean): DictionaryOperationResult { this.dictionary.enabledExtensionIds = enabled ? [...this.dictionary.enabledExtensionIds, id] : this.dictionary.enabledExtensionIds.filter((value) => value !== id); return this.dictionaryResult(); }
+  exportDictionary(): DictionaryOperationResult { return this.dictionaryResult(); }
+  learningStatistics(): LearningOperationResult { return { statistics: { ...this.learning }, snapshot: this.snapshot(), applied: true, error: null }; }
+  clearLearningStatistics(): LearningOperationResult { this.learning = { ...this.learning, counts: 0, ngrams: 0 }; return { statistics: { ...this.learning }, snapshot: this.snapshot(), applied: true, error: null }; }
+  clearPersonalExpressions(): LearningOperationResult { this.learning = { ...this.learning, userWords: 0 }; return { statistics: { ...this.learning }, snapshot: this.snapshot(), applied: true, error: null }; }
   select(index: number): DesktopSnapshot {
     this.frame.generation += 1;
     this.frame.commit = this.frame.candidates[index - this.frame.windowStart]?.text ?? "";

@@ -224,8 +224,8 @@ test("DesktopHost bridge preserves decoded non-US English text and consumes each
   }
   host.dispose();
 });
-test("native contract exposes version 4 and round-trips every selection threshold", () => {
-  expect(contractVersion()).toBe("4");
+test("native contract exposes version 5 and round-trips every selection threshold", () => {
+  expect(contractVersion()).toBe("5");
   for (const threshold of [1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
     const next: DesktopSettings = {
@@ -257,6 +257,54 @@ test("native contract exposes version 4 and round-trips every selection threshol
   }
 });
 
+
+test("DesktopHost exposes typed dictionary and learning maintenance values from the real bridge", () => {
+  const host = contractHost({}, "native-task4-maintenance.json");
+  const library = host.dictionaryLibrary();
+  expect(library.entries.length).toBeGreaterThanOrEqual(2);
+  expect(library.entries.some((entry) => entry.role === "base")).toBe(true);
+  expect(library.entries.some((entry) => entry.bundled)).toBe(true);
+  expect(library.effectiveBaseId).toBeTruthy();
+  const statistics = host.learningStatistics();
+  expect(typeof statistics.statistics.learningEnabled).toBe("boolean");
+  expect(statistics.error ?? "").toBe("");
+  const selected = host.selectBaseDictionary(library.effectiveBaseId);
+  expect(selected.library.effectiveBaseId).toBe(library.effectiveBaseId);
+  expect(selected.cancelled).toBe(false);
+  const clearStatistics = host.clearLearningStatistics();
+  expect(typeof clearStatistics.applied).toBe("boolean");
+  expect(clearStatistics.statistics).toBeTruthy();
+  const clearExpressions = host.clearPersonalExpressions();
+  expect(typeof clearExpressions.applied).toBe("boolean");
+  expect(clearExpressions.statistics).toBeTruthy();
+  host.dispose();
+});
+
+test("DesktopHost returns production operation conversions for overwrite, applied and learning outcomes", () => {
+  const host = contractHost({}, "native-task4-operation-results.json");
+  const library = host.dictionaryLibrary();
+  const entry = library.entries[0];
+  const overwrite = host.exportDictionary(entry.id, entry.path, false);
+  expect(typeof overwrite.applied).toBe("boolean");
+  expect(typeof overwrite.saved).toBe("boolean");
+  expect(typeof overwrite.cancelled).toBe("boolean");
+  expect(overwrite.error ?? "").toBeTruthy();
+  const selected = host.selectBaseDictionary(library.effectiveBaseId);
+  expect(selected.library.entries.length).toBeGreaterThanOrEqual(2);
+  expect(typeof selected.applied).toBe("boolean");
+  expect(typeof selected.saved).toBe("boolean");
+  expect(selected.cancelled).toBe(false);
+  const statistics = host.learningStatistics();
+  expect(typeof statistics.statistics.userWords).toBe("number");
+  expect(typeof statistics.applied).toBe("boolean");
+  expect(typeof (statistics.error ?? "")).toBe("string");
+  const cleared = host.clearLearningStatistics();
+  expect(typeof cleared.statistics.counts).toBe("number");
+  expect(typeof cleared.statistics.ngrams).toBe("number");
+  expect(typeof cleared.applied).toBe("boolean");
+  expect(typeof (cleared.error ?? "")).toBe("string");
+  host.dispose();
+});
 test("DesktopHost snapshots own nested values across mutations and later calls", () => {
   const host = contractHost();
   const old = contractType(host, "ni");
@@ -270,6 +318,7 @@ test("DesktopHost snapshots own nested values across mutations and later calls",
   expect(JSON.stringify(old)).toBe(saved);
   host.dispose();
 });
+
 
 test("DesktopHost selects absolute indices after paging and consumes each commit once", () => {
   const host = contractHost();

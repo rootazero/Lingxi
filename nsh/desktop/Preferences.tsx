@@ -2,7 +2,17 @@ import { Scroll, signal, Text, View } from "nsh";
 import { Button, Slider, Switch } from "nsh/base";
 import { windowState } from "nsh/desktop";
 import { activeTheme } from "./theme";
-import type { DesktopInfo, DesktopSettings, SupplementalSources } from "./native";
+import type {
+  DesktopInfo,
+  DesktopSettings,
+  DictionaryEntry,
+  DictionaryLibrarySnapshot,
+  DictionaryOperationStatus,
+  DictionaryRole,
+  LearningOperationStatus,
+  LearningStatistics,
+  SupplementalSources,
+} from "./native";
 
 const schemes = [
   { code: "quanpin", label: "全拼" },
@@ -46,15 +56,46 @@ export function Preferences(props: {
   settings: DesktopSettings;
   dictionary: DesktopInfo | null;
   supplementalSources: SupplementalSources;
+  dictionaryLibrary: DictionaryLibrarySnapshot;
+  learning: LearningStatistics;
+  dictionaryOperation: DictionaryOperationStatus | null;
+  learningOperation: LearningOperationStatus | null;
+  maintenanceError: string;
+  pendingExport: { token: number; id: string; destination: string } | null;
+  onImport: (role: DictionaryRole) => void;
+  onSelectBase: (id: string) => void;
+  onToggleExtension: (id: string, enabled: boolean) => void;
+  onExport: (id: string) => void;
+  onConfirmExport: () => void;
+  onCancelExport: () => void;
+  onClearStatistics: () => void;
+  onClearPersonalExpressions: () => void;
   onApply: (settings: DesktopSettings) => void;
+
   onReload: () => void;
   onClose: () => void;
 }) {
   const theme = activeTheme();
   const category = signal<PreferenceCategory>("general");
   const compactLayout = () => (windowState()?.contentBounds.size.width ?? 1000) < 760;
+  const confirmStatistics = signal(false);
+  const confirmExpressions = signal(false);
   const textStyle = { color: theme.candidateText };
   const secondaryStyle = { color: theme.candidateSecondaryText };
+
+  function dictionaryOperationText() {
+    const operation = props.dictionaryOperation;
+    if (!operation) return "";
+    if (operation.cancelled) return "词库操作：已取消";
+    if (!operation.applied) return `词库操作：未应用${operation.error ? ` · ${operation.error}` : ""}`;
+    return `词库操作：${operation.saved ? "已应用且已保存" : "已生效但未保存"}${operation.error ? ` · ${operation.error}` : ""}`;
+  }
+
+  function learningOperationText() {
+    const operation = props.learningOperation;
+    if (!operation) return "";
+    return `学习操作：${operation.applied ? "已应用" : "未应用"}${operation.error ? ` · ${operation.error}` : ""}`;
+  }
 
   function fuzzySwitches(items: readonly { label: string; bit: number }[]) {
     return (
@@ -118,6 +159,7 @@ export function Preferences(props: {
           <Text style={secondaryStyle}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
         </View>
         <Text style={secondaryStyle}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
+
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Each of={[1, 2, 3, 4]} key={(threshold) => threshold}>
             {(threshold) => (
@@ -132,7 +174,42 @@ export function Preferences(props: {
             )}
           </Each>
         </View>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>学习维护</Text>
+        <Text style={secondaryStyle}>学习状态：{props.learning.learningEnabled ? "已启用" : "已停用"}</Text>
+        <Text style={secondaryStyle}>用户词：{props.learning.userWords} · 计数：{props.learning.counts} · n-gram：{props.learning.ngrams} · tick：{props.learning.tick}</Text>
+        <Text style={secondaryStyle}>丢弃：{props.learning.droppedEntries} · 跳过：{props.learning.skippedLines} · 阻止文件：{props.learning.blockedFiles} · 损坏文件：{props.learning.corruptFiles}</Text>
+        <If when={props.learning.statisticsClearPending}>
+          <Text style={secondaryStyle}>统计清理：等待学习器确认</Text>
+        </If>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button accessibilityLabel="清除学习统计" onPress={() => confirmStatistics.set(true)}><Text style={textStyle}>清除学习统计</Text></Button>
+          <Button accessibilityLabel="清除个人表达" onPress={() => confirmExpressions.set(true)}><Text style={textStyle}>清除个人表达</Text></Button>
+        </View>
         <Text style={secondaryStyle}>修改后从下一次组合开始生效</Text>
+        <If when={confirmStatistics()}>
+          <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme.divider }}>
+            <Text style={secondaryStyle}>确认清除学习统计？用户词内容保留，计数、n-gram 与表达统计会清除。</Text>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <Button accessibilityLabel="确认清除学习统计" onPress={() => { confirmStatistics.set(false); props.onClearStatistics(); }}><Text style={textStyle}>确认清除统计</Text></Button>
+              <Button accessibilityLabel="取消清除学习统计" onPress={() => confirmStatistics.set(false)}><Text style={textStyle}>取消</Text></Button>
+            </View>
+          </View>
+        </If>
+        <If when={confirmExpressions()}>
+          <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme.divider }}>
+            <Text style={secondaryStyle}>确认清除个人表达？表达词条与读音会删除，用户词与其他统计保留。</Text>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <Button accessibilityLabel="确认清除个人表达" onPress={() => { confirmExpressions.set(false); props.onClearPersonalExpressions(); }}><Text style={textStyle}>确认清除个人表达</Text></Button>
+              <Button accessibilityLabel="取消清除个人表达" onPress={() => confirmExpressions.set(false)}><Text style={textStyle}>取消</Text></Button>
+            </View>
+          </View>
+        </If>
+        <If when={props.learningOperation !== null}>
+          <Text style={secondaryStyle}>{learningOperationText()}</Text>
+        </If>
+        <If when={props.maintenanceError.length > 0}>
+          <Text style={secondaryStyle}>{props.maintenanceError}</Text>
+        </If>
       </View>
     );
   }
@@ -333,17 +410,72 @@ export function Preferences(props: {
   }
 
   function dictionaryPage() {
+    const activeExtensions = props.dictionaryLibrary.enabledExtensionIds;
+    const pendingBase = props.dictionaryLibrary.pendingDesiredBaseId;
+    const pendingExtensions = props.dictionaryLibrary.pendingEnabledExtensionIds;
+    function entryLine(entry: DictionaryEntry) {
+      const active = entry.id === props.dictionaryLibrary.effectiveBaseId || activeExtensions.includes(entry.id);
+      const pending = entry.id === pendingBase || pendingExtensions.includes(entry.id);
+      return (
+        <View style={{ flexDirection: "column", gap: 3, padding: 8, borderWidth: 1, borderColor: theme.divider }}>
+          <Text style={textStyle}>{entry.displayName} · {entry.role} · {entry.id}</Text>
+          <Text style={secondaryStyle}>路径：{entry.path}</Text>
+          <Text style={secondaryStyle}>大小：{entry.byteLength} bytes · SHA-256：{entry.sha256}</Text>
+          <Text style={secondaryStyle}>词条：{entry.entryCount} · 键数：{entry.keyCount} · {entry.bundled ? "bundled" : "private"} · {entry.available ? "可用" : "不可用"}</Text>
+          <Text style={secondaryStyle}>状态：{active ? "已生效" : "未启用"}{pending ? " · 待应用" : ""}</Text>
+          <If when={Boolean(entry.error)}>
+            <Text style={secondaryStyle}>{entry.error ?? ""}</Text>
+          </If>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <If when={entry.role === "base"}>
+              <Button accessibilityLabel={`选择基础词库 ${entry.id}`} selected={entry.id === props.dictionaryLibrary.effectiveBaseId} onPress={() => props.onSelectBase(entry.id)}><Text style={textStyle}>选择基础词库</Text></Button>
+            </If>
+            <If when={entry.role === "extension"}>
+              <Switch checked={activeExtensions.includes(entry.id)} accessibilityLabel={`启用扩展词库 ${entry.id}`} onChange={(event) => props.onToggleExtension(entry.id, event.checked)} trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }} checkedStyle={{ backgroundColor: theme.selectionBackground }} thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}><Text style={textStyle}>启用扩展</Text></Switch>
+            </If>
+            <Button accessibilityLabel={`导出词库 ${entry.id}`} onPress={() => props.onExport(entry.id)}><Text style={textStyle}>导出</Text></Button>
+          </View>
+          <If when={props.pendingExport?.id === entry.id}>
+            <View style={{ flexDirection: "column", gap: 4 }}>
+              <Text style={secondaryStyle}>目标已存在或需要覆盖确认：{props.pendingExport?.destination}</Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Button accessibilityLabel={`确认覆盖导出 ${entry.id}`} onPress={props.onConfirmExport}><Text style={textStyle}>确认覆盖导出</Text></Button>
+                <Button accessibilityLabel={`取消导出 ${entry.id}`} onPress={props.onCancelExport}><Text style={textStyle}>取消导出</Text></Button>
+              </View>
+            </View>
+          </If>
+        </View>
+      );
+    }
     return (
-      <View style={{ flexDirection: "column", gap: 4 }}>
-        <Text style={{ fontSize: 18, color: theme.candidateText }}>词库与方案（只读）</Text>
+      <View style={{ flexDirection: "column", gap: 6 }}>
+        <Text style={{ fontSize: 18, color: theme.candidateText }}>词库与方案</Text>
         <If when={props.dictionary !== null}>
           <Text style={secondaryStyle}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
           <Text style={secondaryStyle}>方案信息：{props.dictionary?.scheme ?? ""} ({props.dictionary?.schemeCode ?? 0})</Text>
           <Text style={secondaryStyle}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
-          <Text style={secondaryStyle}>
-            语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}
-          </Text>
+          <Text style={secondaryStyle}>语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}</Text>
         </If>
+
+        <Text style={secondaryStyle}>当前基础词库：{props.dictionaryLibrary.effectiveBaseId}</Text>
+        <Text style={secondaryStyle}>当前扩展词库：{activeExtensions.length ? activeExtensions.join("、") : "无"}</Text>
+
+        <If when={(pendingBase !== null && pendingBase !== undefined) || pendingExtensions.length > 0 || Boolean(props.dictionaryLibrary.pendingMessage)}>
+          <Text style={secondaryStyle}>待应用：基础 {pendingBase ?? "—"} · 扩展 {pendingExtensions.join("、") || "无"} · {props.dictionaryLibrary.pendingMessage ?? "等待空闲应用"}</Text>
+        </If>
+        <If when={props.dictionaryOperation !== null}>
+          <Text style={secondaryStyle}>{dictionaryOperationText()}</Text>
+        </If>
+        <If when={Boolean(props.dictionaryLibrary.libraryError)}>
+          <Text style={secondaryStyle}>{props.dictionaryLibrary.libraryError ?? ""}</Text>
+        </If>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button accessibilityLabel="导入基础词库" onPress={() => props.onImport("base")}><Text style={textStyle}>导入基础词库</Text></Button>
+          <Button accessibilityLabel="导入扩展词库" onPress={() => props.onImport("extension")}><Text style={textStyle}>导入扩展词库</Text></Button>
+        </View>
+        <Each of={props.dictionaryLibrary.entries} key={(entry) => entry.id}>
+          {(entry) => entryLine(entry())}
+        </Each>
         <If when={props.dictionary === null}>
           <Text style={secondaryStyle}>词库信息不可用</Text>
         </If>

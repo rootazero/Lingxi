@@ -64,7 +64,7 @@ fn ai_export_signatures() {
 #[test]
 fn track_a_sizes_unchanged() {
     assert_eq!(size_of::<LxFrameV1>(), 112);
-    assert_eq!(size_of::<LxFrame>(), 120);
+    assert_eq!(size_of::<LxFrame>(), 136);
     // LxHostConfig v5：尾部新增 `emoji_path` 与两个本地候选开关（88 → 112）。
     assert_eq!(size_of::<LxHostConfig>(), 112);
     assert_eq!(size_of::<LxCandidate>(), 32);

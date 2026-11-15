@@ -44,6 +44,46 @@ struct KeyboardFlowIntegrationTests {
         #expect(flow.router.lastError == .staleCandidate)
     }
 
+    @Test func nineKeyPinsMiKeepsMarkedInputAndClearsTheSelectedChoices() throws {
+        let flow = try CanvasFlowFixture(scheme: .nineKey)
+        defer { flow.close() }
+        try flow.tap(.digit(6))
+        try flow.tap(.digit(4))
+        let before = try #require(flow.session.frame)
+        let choice = try #require(before.pinyinChoices.first { $0.text == "mi" })
+        #expect(!before.markedText.isEmpty)
+        #expect(flow.host.textView.markedTextRange != nil)
+        #expect(!flow.host.writes.contains("insert"))
+        try flow.tap(.pinyinChoice(choice))
+        let after = try #require(flow.session.frame)
+        #expect(after.markedText == "mi'")
+        #expect(after.displayPinyin == "mi'")
+        #expect(after.pinyinChoices.isEmpty)
+        #expect(flow.host.textView.markedTextRange != nil)
+        #expect(!flow.host.writes.contains("insert"))
+    }
+
+
+    @Test(arguments: [IOSInputScheme.quanpin, .xiaohe, .ziranma, .microsoft, .sogou, .abc, .jiajia, .ziguang, .nineKey])
+    func panelNavigationKeepsVoiceOverElementsBoundToVisibleProductionKeys(_ scheme: IOSInputScheme) throws {
+        let flow = try CanvasFlowFixture(scheme: scheme)
+        defer { flow.close() }
+        try flow.tap(.numbers)
+        try flow.tap(.emoji)
+        for _ in 0..<10 where flow.root.keyboardLayout?.keys.contains(where: { $0.action == .panelPage(1) }) == true {
+            try flow.tap(.panelPage(1))
+        }
+        try flow.tap(.emoticons)
+        let elements = try #require(flow.root.accessibilityElements as? [UIAccessibilityElement])
+        let identifiers = elements.compactMap { $0.accessibilityIdentifier }
+        #expect(!elements.isEmpty)
+        #expect(Set(identifiers).count == identifiers.count)
+        #expect(elements.allSatisfy { !($0.accessibilityLabel ?? "").isEmpty })
+        let bounds = flow.root.bounds.insetBy(dx: -1, dy: -1)
+        #expect(elements.allSatisfy { bounds.contains($0.accessibilityFrameInContainerSpace) })
+    }
+
+
     @Test(arguments: ["iphone", "ipadmini", "ipad11", "ipad13"], [false, true])
     func realCanvasCommitsDeletesAndResetsAcrossProfiles(_ profile: String, _ dark: Bool) throws {
         let flow = try CanvasFlowFixture(profile: profile, dark: dark)

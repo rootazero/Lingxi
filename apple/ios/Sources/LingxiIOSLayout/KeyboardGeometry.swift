@@ -273,9 +273,11 @@ enum KeyboardGeometry {
         let returnKey = key(.returnAction(action))
         let widthAction: KeyboardKeyAction = .width(state.width)
         let bottom: [Key] = switch state.layer {
-        case .numbers: [key(.alphabet), key(.numbersMore), key(.symbols), key(widthAction), key(.space, 2), returnKey]
-        case .numbersMore, .symbols, .punctuation: [key(.alphabet), key(.numbers), key(widthAction), key(.space, 2), returnKey]
-        case .emoji, .emoticons: [key(.alphabet)] + pageControls + [key(.numbers), key(.space, 2), returnKey]
+        case .numbers: [key(.alphabet), key(.numbersMore), key(.symbols), key(widthAction), key(.emoji), key(.space, 2), returnKey]
+        case .numbersMore: [key(.alphabet), key(.numbers), key(.symbols), key(widthAction), key(.emoji), key(.space, 2), returnKey]
+        case .symbols, .punctuation: [key(.alphabet), key(.numbers), key(widthAction), key(.emoji), key(.space, 2), returnKey]
+        case .emoji: [key(.alphabet)] + pageControls + [key(.emoticons), key(.numbers), key(.space, 2), returnKey]
+        case .emoticons: [key(.alphabet)] + pageControls + [key(.emoji), key(.numbers), key(.space, 2), returnKey]
         case .alphabet: [key(.numbers), key(.space, 2), returnKey]
         }
         let rows = [firstRow, secondRow, thirdRow]

@@ -514,7 +514,7 @@ pub struct LxHostConfig {
     /// 偏移 40：分页大小，默认 9，有效范围 1..=64。
     pub page_size: u32,
     /// 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-    /// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值非法。
+    /// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值非法。
     pub scheme: u32,
     /// 偏移 48：简拼开关，`0 = 关`、`1 = 开`（v2 起）。v1 不读取该字段，按 1 处理。
     pub jianpin_enabled: u32,
@@ -655,7 +655,7 @@ pub struct LxHostSettings {
     pub size: u32,
     /// 偏移 4：[`LX_SETTINGS_VERSION`]。
     pub version: u32,
-    /// 偏移 8：当前输入方案编码（0..=7）。
+    /// 偏移 8：当前输入方案编码（0..=8）。
     pub scheme: u32,
     /// 偏移 12：简拼开关，0 / 1。
     pub jianpin_enabled: u32,
@@ -755,7 +755,7 @@ pub struct LxSchemeInfo {
     pub size: u32,
     /// 偏移 4：[`LX_SCHEME_INFO_VERSION`]。
     pub version: u32,
-    /// 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=7）。
+    /// 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=8）。
     pub code: u32,
     /// 偏移 12：保留字段，恒为 0。
     pub reserved0: u32,

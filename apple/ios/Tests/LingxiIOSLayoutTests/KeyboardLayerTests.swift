@@ -10,6 +10,20 @@ private func layerFrame(count: Int) -> IOSFrame {
 }
 
 struct KeyboardLayerTests {
+    @Test(arguments: [KeyboardInputState.Layer.numbers, .numbersMore, .symbols, .emoji, .emoticons])
+    func phonePanelsExposeEmojiAndEmoticonNavigation(_ layer: KeyboardInputState.Layer) {
+        let state = KeyboardInputState(layer: layer)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        if layer == .emoji {
+            #expect(layout.keys.contains { $0.action == .emoticons })
+        } else if layer == .emoticons {
+            #expect(layout.keys.contains { $0.action == .emoji })
+        } else {
+            #expect(layout.keys.contains { $0.action == .emoji })
+        }
+    }
+
+
     @Test(arguments: [KeyboardInputState.Layer.numbersMore, .emoji, .emoticons])
     func everyPanelExposesNavigationAndRealContent(_ layer: KeyboardInputState.Layer) {
         let state = KeyboardInputState(layer: layer)

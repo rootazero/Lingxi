@@ -50,6 +50,7 @@ final class CanvasFlowFixture {
     var hides: Int { ledger.hides }
 
     init(profile: String = "iphone", dark: Bool = false, search: Bool = false,
+         contrast: KeyboardTraits.Contrast = .normal,
          scheme: IOSInputScheme = .quanpin, scripted: ScriptedEngine? = nil) throws {
         self.profile = profile
         self.scheme = scheme
@@ -64,7 +65,7 @@ final class CanvasFlowFixture {
         scale = try #require(native["scale"] as? Double)
         traits = KeyboardTraits(idiom: profile == "iphone" ? .phone : .pad,
             hostViewport: .init(width: screen[0], height: screen[1]), canvasWidth: size[0], availableHeight: size[1],
-            safeArea: .init(bottom: safeArea[1]), appearance: dark ? .dark : .light, contrast: .normal,
+            safeArea: .init(bottom: safeArea[1]), appearance: dark ? .dark : .light, contrast: contrast,
             contentSize: .large, inputContext: .text, returnAction: search ? .search(enabled: true) : .return)
         let host = self.host, ledger = EngineLedger()
         host.returnKeyType = search ? .search : .default

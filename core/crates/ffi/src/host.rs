@@ -992,7 +992,7 @@ fn fuzzy_mask_bits(mask: FuzzyMask) -> u32 {
 
 /// `scheme` 编码（spec §3.4，与 settings UI 的固定顺序一致）：
 /// `0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、`4 = sogou`、
-/// `5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回 `InvalidArgument`。
+/// `5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回 `InvalidArgument`。
 ///
 /// 编码只是**展示顺序**的冻结下标，真正的方案解析仍由 pinyin 的协议名表决定
 /// （`InputScheme::by_name`），因此新增/改动方案不需要改这里的分支逻辑。
@@ -1779,7 +1779,7 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
 /// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
 ///
 /// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回
+/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
 /// [`LxStatus::InvalidArgument`]。
 /// 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
 /// 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -2203,7 +2203,7 @@ pub unsafe extern "C" fn lx_host_dictionary_info(
 
 /// 读某个输入方案的静态元数据（settings UI Task 6 的多输入法支持）。只读、幂等。
 ///
-/// `code` 必须是 `0..=7`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
+/// `code` 必须是 `0..=8`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
 /// [`LxStatus::InvalidArgument`]。`out_info.protocol_key` 指向静态字节，存活期与进程一致，
 /// 宿主可长期保存；`size` / `version` 必须为 `sizeof(LxSchemeInfo)`（32）/
 /// `LX_SCHEME_INFO_VERSION`。

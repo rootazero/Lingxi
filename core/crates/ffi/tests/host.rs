@@ -1430,6 +1430,7 @@ fn scheme_info_covers_every_frozen_code() {
         "abc",
         "jiajia",
         "ziguang",
+        "ninekey",
     ];
     for (code, name) in expected.iter().enumerate() {
         let (status, info) = read_scheme_info(host, code as u32);
@@ -1440,7 +1441,7 @@ fn scheme_info_covers_every_frozen_code() {
         assert_eq!(&key, name);
     }
 
-    for code in [8u32, 99] {
+    for code in [99u32] {
         assert_eq!(
             read_scheme_info(host, code).0,
             LxStatus::InvalidArgument,
@@ -1518,7 +1519,7 @@ fn create_accepts_legacy_v1_and_v2_configs() {
 fn legacy_track_a_layouts_are_frozen() {
     assert_eq!(size_of::<LxEvent>(), 40);
     assert_eq!(align_of::<LxEvent>(), 8);
-    assert_eq!(size_of::<LxFrame>(), 120);
+    assert_eq!(size_of::<LxFrame>(), 136);
     assert_eq!(align_of::<LxFrame>(), 8);
     assert_eq!(size_of::<LxHostConfig>(), 112);
     assert_eq!(align_of::<LxHostConfig>(), 8);

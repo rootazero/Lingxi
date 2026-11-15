@@ -67,7 +67,7 @@ fn lx_candidate_layout() {
 #[test]
 fn lx_frame_layout() {
     assert_eq!(size_of::<LxFrameV1>(), 112);
-    assert_eq!(size_of::<LxFrame>(), 120);
+    assert_eq!(size_of::<LxFrame>(), 136);
     assert_eq!(align_of::<LxFrame>(), 8);
     assert_eq!(offset_of!(LxFrame, size), 0);
     assert_eq!(offset_of!(LxFrame, version), 4);

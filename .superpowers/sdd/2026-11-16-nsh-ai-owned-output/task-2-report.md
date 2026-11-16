@@ -53,4 +53,8 @@ The production diff is 505 insertions and 122 deletions in `platform-only/window
 
 ## Commit
 
-The fix commit is created after this report and the final checks using the conventional message `fix(windows): harden async transport callback lifetime`.
+The source fix is commit `37574d4f6ec2fcf2f0e178614e10b75e3ad5541f` (`fix(windows): harden async transport callback lifetime`). Coordinator verified this SHA after the implementer committed.
+
+## Independent acceptance and evidence limits
+
+Fresh review `task-2-fix-review-output.md` accepted all three findings with notes. Deterministic tests exercise the production registry, owner, callback and API-frame paths. They do not force every native WinHTTP scheduling order or prove real cloud/model behavior. The canonical final suite passed 169 tests across 11 groups with terminal exit 0. Coordinator preserved its actual log, terminal excerpt and source/log hashes in `C:/Temp/lingxi-nsh-ai-20261116/transport-fix/`. This acceptance covers the bounded local transport unit only; AI config gates, actual L2/L3 integration, cloud TLS/auth, UI, speech and final keyboard acceptance remain later work.

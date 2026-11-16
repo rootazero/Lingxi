@@ -690,6 +690,9 @@ impl WindowsHost {
 
     fn invalidate_ai_input_context(&mut self) {
         let identity_advanced = self.close_ai_admission();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.invalidate_l2();
+        }
         let requests_signalled = match self.signal_ai_requests() {
             Ok(()) => true,
             Err(error) => {
@@ -769,7 +772,80 @@ impl WindowsHost {
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
         self.ai_admission_open = true;
+        if let Some(engine) = self.engine.as_mut() {
+            if let Err(error) = engine.configure_l2(
+                next_config_revision,
+                self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
+                self.frame.generation,
+                self.ai_preferences.replacement_slots,
+            ) {
+                self.ai_admission_open = false;
+                self.error = Some(error.clone());
+                self.error_status = "aiError";
+                return Err(error);
+            }
+        }
         Ok(self.ai_preferences.view())
+    }
+
+    pub fn pending_l2_wake(&self) -> Option<(u64, u64, u64)> {
+        self.engine
+            .as_ref()
+            .and_then(FfiHost::pending_l2_wake)
+            .map(|wake| (wake.generation, wake.deadline_ms, wake.timer_token))
+    }
+
+    pub fn pending_l2_request(&self) -> Option<ffi::ai_wire::L2RequestEnvelope> {
+        self.engine.as_ref().and_then(FfiHost::pending_l2_request)
+    }
+
+    pub fn fire_l2_wake(&mut self, now_ms: u64) -> Result<DesktopSnapshot, String> {
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?;
+        engine.fire_l2_wake(now_ms)?;
+        Ok(self.snapshot())
+    }
+
+    pub fn deliver_l2_result(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<DesktopSnapshot, String> {
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?;
+        engine.deliver_l2_result(payload, now_ms)?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_l2_first_row_count(&mut self, generation: u64, count: u32) -> Result<(), String> {
+        self.engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?
+            .set_l2_first_row_count(generation, count)
+    }
+
+    pub fn select_l2_candidate(
+        &mut self,
+        token_id: u64,
+        generation: u64,
+    ) -> Result<DesktopSnapshot, String> {
+        let frame = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?
+            .select_l2(token_id, generation)?;
+        let commit = frame.commit.clone();
+        let mut frame = frame;
+        frame.commit.clear();
+        self.frame = frame;
+        if !commit.is_empty() {
+            self.append_host_output(&commit, OutputSource::UnverifiedCandidate, false);
+        }
+        Ok(self.snapshot())
     }
 
     pub fn ai_admission_identity(&self) -> AdmissionIdentity {
@@ -1681,6 +1757,10 @@ impl WindowsHost {
             Some(engine) => engine.process(event, selection_intent),
             None => return self.current_snapshot(),
         };
+        let schedule_l2 = matches!(
+            event,
+            HostEvent::Char(_) | HostEvent::Backspace | HostEvent::Space
+        );
         match result {
             Ok(frame) => {
                 if !self.pending_adoption_failed {
@@ -1747,6 +1827,14 @@ impl WindowsHost {
                     self.partial_expression_admitted = true;
                 }
                 self.frame = frame;
+                if schedule_l2 {
+                    if let Some(engine) = self.engine.as_mut() {
+                        if let Err(message) = engine.process_l2_key(self.frame.generation) {
+                            self.error = Some(message);
+                            self.error_status = "aiError";
+                        }
+                    }
+                }
             }
             Err(message) => {
                 self.invalidate_output_context();

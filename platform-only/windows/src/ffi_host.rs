@@ -1,27 +1,30 @@
 use crate::dictionary_library::DictionaryCatalog;
+use crate::l2::{self, L2Adapter, OwnedL2Wake};
 use crate::resources::{OptionalResourcePath, ResourcePaths};
 use crate::types::{
     CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, LearningStatistics, PreeditItem,
     SupplementalSourceStatus, SupplementalSources,
 };
+use ai::L2ProviderMode;
 use engine::{EmojiIndex, EnglishIndex, MAX_EMOJI_FILE_BYTES, MAX_ENGLISH_FILE_BYTES};
 use ffi::abi::{LX_CANDIDATE_ABI_VERSION, LX_LEARNING_STATISTICS_VERSION};
+use ffi::ai_abi::lx_host_set_first_row_count;
 use ffi::ai_abi::{
     lx_host_clear_expression_memory, lx_host_display_pinyin, lx_host_observe_expression_output,
 };
 use ffi::host::{lx_host_clear_learning_statistics, lx_host_clear_personal_expressions};
 use ffi::{
-    LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER,
-    LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SELECT, LX_EV_SPACE,
-    LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H, LX_FUZZY_IAN_IANG,
-    LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH, LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH,
-    LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION,
-    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig,
-    LxHostSettings, LxLearningStatistics, LxSchemeInfo, LxStatus, lx_host_create_with_domain,
-    lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info, lx_host_learning_statistics,
-    lx_host_persist, lx_host_process_with_selection_intent, lx_host_scheme_info,
-    lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
+    lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
+    lx_host_learning_statistics, lx_host_persist, lx_host_process_with_selection_intent,
+    lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
     lx_host_set_page_size, lx_host_set_scheme, lx_host_set_selection_threshold, lx_host_settings,
+    LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig, LxHostSettings,
+    LxLearningStatistics, LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION,
+    LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION,
+    LX_EV_SELECT, LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H,
+    LX_FUZZY_IAN_IANG, LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH,
+    LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT,
+    LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION, LX_SETTINGS_VERSION,
 };
 use std::fs::File;
 use std::io::Read;
@@ -48,6 +51,7 @@ pub(crate) struct FfiHost {
     learning_enabled: bool,
     learning_write_disabled: bool,
     selection_threshold: u32,
+    l2: L2Adapter,
 }
 
 pub(crate) struct FfiHostError {
@@ -213,6 +217,7 @@ impl FfiHost {
             // Rejected temporary handles must never publish learning on Drop.
             learning_write_disabled: true,
             selection_threshold: config.selection_threshold,
+            l2: L2Adapter::new(),
         };
         host.set_selection_threshold(config.selection_threshold)?;
         let snapshot = host
@@ -249,6 +254,133 @@ impl FfiHost {
             ),
             ..SupplementalSources::default()
         }
+    }
+
+    pub(crate) fn configure_l2(
+        &mut self,
+        config_revision: u64,
+        enabled: bool,
+        generation: u64,
+        replacement_slots: u8,
+    ) -> Result<(), String> {
+        self.l2.configure(config_revision, enabled);
+        let identity = self.l2.identity(generation);
+        let activate = l2::encode_activate(identity);
+        let effects = l2::process_event(
+            self.handle.as_ptr(),
+            identity,
+            l2::ACTIVATE_KIND,
+            self.now_ms(),
+            &activate,
+        )?;
+        self.l2.remember_effects(&effects);
+        let config = ai::L2ConfigV2 {
+            config_revision: config_revision.max(1),
+            capability_revision: 1,
+            ai_enabled: enabled,
+            mode: L2ProviderMode::Local,
+            continuation_enabled: false,
+            tail_slots: u32::from(replacement_slots.clamp(1, 2)),
+            cloud_policy: 1,
+            consent_revision: 1,
+            cloud_ready: false,
+            local_model_identity: None,
+        };
+        let payload =
+            ffi::ai_wire::encode_track_b_event_v2(&ai::TrackBEventV2::ConfigChanged(config))
+                .map_err(|error| format!("L2 config encoding failed: {error:?}"))?;
+        let effects =
+            l2::process_event(self.handle.as_ptr(), identity, 21, self.now_ms(), &payload)?;
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn invalidate_l2(&mut self) {
+        self.l2.invalidate();
+    }
+
+    pub(crate) fn process_l2_key(&mut self, generation: u64) -> Result<(), String> {
+        if !self.l2.enabled() {
+            return Ok(());
+        }
+        let identity = self.l2.next_input_identity(generation);
+        let payload = l2::encode_key_input(identity.generation);
+        let effects = l2::process_event(
+            self.handle.as_ptr(),
+            identity,
+            l2::KEY_INPUT_KIND,
+            self.now_ms(),
+            &payload,
+        )?;
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn pending_l2_wake(&self) -> Option<OwnedL2Wake> {
+        self.l2.pending_wake()
+    }
+
+    pub(crate) fn fire_l2_wake(&mut self, now_ms: u64) -> Result<(), String> {
+        let wake = self
+            .l2
+            .pending_wake()
+            .ok_or_else(|| "no L2 wake is pending".to_owned())?;
+        if now_ms < wake.deadline_ms {
+            return Err("L2 wake is early".to_owned());
+        }
+        let payload = l2::encode_timer(wake.deadline_ms, wake.timer_token);
+        let effects = l2::process_event(
+            self.handle.as_ptr(),
+            wake.identity,
+            l2::TIMER_KIND,
+            now_ms,
+            &payload,
+        )?;
+        self.l2.clear_wake();
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn pending_l2_request(&self) -> Option<ffi::ai_wire::L2RequestEnvelope> {
+        self.l2.request()
+    }
+
+    pub(crate) fn deliver_l2_result(&mut self, payload: &[u8], now_ms: u64) -> Result<(), String> {
+        let identity = self
+            .l2
+            .current_request_identity()
+            .ok_or_else(|| "no L2 request is pending".to_owned())?;
+        let effects = l2::deliver_result(self.handle.as_ptr(), identity, now_ms, payload)?;
+        self.l2.clear_request();
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn set_l2_first_row_count(
+        &mut self,
+        generation: u64,
+        count: u32,
+    ) -> Result<(), String> {
+        let status =
+            unsafe { lx_host_set_first_row_count(self.handle.as_ptr(), generation, count) };
+        if status == LxStatus::Ok {
+            Ok(())
+        } else {
+            Err(format!("lx_host_set_first_row_count returned {status:?}"))
+        }
+    }
+
+    pub(crate) fn select_l2(
+        &mut self,
+        token_id: u64,
+        generation: u64,
+    ) -> Result<DesktopSnapshot, String> {
+        let frame = l2::select_l2(self.handle.as_ptr(), token_id, generation)?;
+        copy_frame(self.handle, frame)
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     pub(crate) fn process(
@@ -953,7 +1085,11 @@ fn fuzzy_mask(config: &DesktopConfig) -> u32 {
     .fold(
         0,
         |mask, (enabled, bit)| {
-            if enabled { mask | bit } else { mask }
+            if enabled {
+                mask | bit
+            } else {
+                mask
+            }
         },
     )
 }

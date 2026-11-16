@@ -118,10 +118,42 @@ impl From<EndpointError> for TransportError {
 pub struct AsyncRequest {
     command_tx: Sender<OwnerMessage>,
     result_rx: Receiver<Result<HttpResponse, TransportError>>,
+    owner_done: Arc<Mutex<Receiver<()>>>,
     join: Option<JoinHandle<()>>,
 }
 
+#[derive(Clone)]
+pub struct AsyncCancellation {
+    command_tx: Sender<OwnerMessage>,
+    owner_done: Arc<Mutex<Receiver<()>>>,
+}
+
+impl AsyncCancellation {
+    pub fn cancel_and_wait(&self) -> Result<(), TransportError> {
+        let _ = self.command_tx.send(OwnerMessage::Cancel);
+        self.owner_done
+            .lock()
+            .map_err(|_| TransportError::OwnerDisconnected)?
+            .recv()
+            .map_err(|_| TransportError::OwnerDisconnected)
+    }
+}
+
+impl crate::ai::AiRequestCancellation for AsyncCancellation {
+    fn cancel_and_wait(&self) -> Result<(), String> {
+        AsyncCancellation::cancel_and_wait(self)
+            .map_err(|_| "request cancellation failed".to_owned())
+    }
+}
+
 impl AsyncRequest {
+    pub fn cancellation_handle(&self) -> AsyncCancellation {
+        AsyncCancellation {
+            command_tx: self.command_tx.clone(),
+            owner_done: self.owner_done.clone(),
+        }
+    }
+
     pub fn cancel(&self) -> Result<(), TransportError> {
         self.command_tx
             .send(OwnerMessage::Cancel)
@@ -154,14 +186,19 @@ pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, Transport
     let body = body.to_vec();
     let (command_tx, command_rx) = mpsc::channel();
     let (result_tx, result_rx) = mpsc::channel();
+    let (owner_done_tx, owner_done_rx) = mpsc::channel();
     let owner_message_tx = command_tx.clone();
     let join = thread::Builder::new()
         .name("lingxi-winhttp-owner".to_owned())
-        .spawn(move || run_owner(endpoint, body, owner_message_tx, command_rx, result_tx))
+        .spawn(move || {
+            run_owner(endpoint, body, owner_message_tx, command_rx, result_tx);
+            let _ = owner_done_tx.send(());
+        })
         .map_err(|_| TransportError::OwnerDisconnected)?;
     Ok(AsyncRequest {
         command_tx,
         result_rx,
+        owner_done: Arc::new(Mutex::new(owner_done_rx)),
         join: Some(join),
     })
 }
@@ -1190,13 +1227,11 @@ mod tests {
         );
         let request =
             start_post(&format!("http://127.0.0.1:{port}/blocked"), b"{}").expect("start");
+        let cancellation = request.cancellation_handle();
         std::thread::sleep(Duration::from_millis(50));
-        let cancel_result = request.cancel();
+        let cancel_result = cancellation.cancel_and_wait();
+        assert!(cancel_result.is_ok(), "owner completion: {cancel_result:?}");
         let result = request.wait();
-        assert!(
-            cancel_result.is_ok(),
-            "cancel result: {cancel_result:?}; final result: {result:?}"
-        );
         assert_eq!(result, Err(TransportError::Cancelled));
         let _ = server.join().expect("server thread");
     }

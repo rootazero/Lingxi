@@ -1,13 +1,14 @@
+pub mod ai;
 pub mod config;
 pub mod desktop;
 pub mod dictionary_library;
 mod ffi_host;
-#[cfg(windows)]
-pub mod transport;
 pub mod host;
 pub mod input;
 mod output;
 pub mod resources;
+#[cfg(windows)]
+pub mod transport;
 pub mod types;
 
 pub use config::{ConfigError, ConfigStore};

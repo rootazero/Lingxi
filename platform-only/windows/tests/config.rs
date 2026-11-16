@@ -75,6 +75,65 @@ fn update_app_data(value: Option<&OsStr>) {
 }
 
 #[test]
+fn ordinary_save_preserves_new_ai_values_without_exposing_secret_in_config() {
+    let dir = TestDir::new("ai-save-merge");
+    let (store, path) = store_with_json(
+        &dir,
+        r#"{"ai_master_enabled":true,"cloudApiKey":"fixture-marker-secret","foreignField":{"kept":true}}"#,
+    );
+    let desktop = store.load().unwrap();
+    assert!(!format!("{desktop:?}").contains("fixture-marker-secret"));
+    assert!(!desktop.extra.contains_key("cloudApiKey"));
+
+    fs::write(
+        &path,
+        r#"{"ai_master_enabled":true,"cloudApiKey":"new-secret-marker","foreignField":{"kept":true}}"#,
+    ).unwrap();
+    store.save(&DesktopConfig::default()).unwrap();
+
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(document["cloudApiKey"], "new-secret-marker");
+    assert_eq!(document["foreignField"]["kept"], true);
+    assert!(!format!("{:?}", store.load().unwrap()).contains("new-secret-marker"));
+}
+
+#[test]
+fn invalid_ai_update_does_not_write_partial_configuration() {
+    let dir = TestDir::new("ai-invalid-write");
+    let (store, path) = store_with_json(&dir, r#"{"untouched":7,"l2_replacement_slots":2}"#);
+    let before = fs::read(&path).unwrap();
+    let mut ai = store.load_ai().unwrap();
+    ai.replacement_slots = 3;
+    assert!(store.save_ai(&ai).is_err());
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn unknown_platform_fields_survive_ai_write() {
+    let dir = TestDir::new("ai-unknown-preserved");
+    let (store, path) = store_with_json(
+        &dir,
+        r#"{"l3_auto_sentence_correction":true,"l3_auto_consent":{"granted":true},"platformOnly":{"value":9}}"#,
+    );
+    store.save_ai(&store.load_ai().unwrap()).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(document["l3_auto_sentence_correction"], true);
+    assert_eq!(document["l3_auto_consent"]["granted"], true);
+    assert_eq!(document["platformOnly"]["value"], 9);
+}
+
+#[test]
+fn missing_fields_default_ai_off_and_key_only_never_grants_consent() {
+    let dir = TestDir::new("ai-defaults");
+    let (store, _) = store_with_json(&dir, r#"{"cloudApiKey":"fixture-only"}"#);
+    let ai = store.load_ai().unwrap();
+    assert!(!ai.master_enabled);
+    assert!(!ai.l2_enabled);
+    assert_eq!(ai.replacement_slots, 2);
+    assert!(ai.cloud_consent.is_none());
+}
+
+#[test]
 fn user_default_uses_app_data_and_reports_missing_app_data() {
     let dir = TestDir::new("user-default");
     let app_data = AppDataGuard::new();

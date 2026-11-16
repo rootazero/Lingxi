@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+use crate::ai::{
+    AdmissionIdentity, AdmissionPermit, AdmissionRequest, AiPreferences, AiPreferencesView,
+    AiRequestCancellation, AiSettingsUpdate, DenialReason,
+};
 use crate::config::ConfigStore;
 use crate::dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
@@ -52,6 +56,10 @@ struct ModifierPress {
     repeated: bool,
 }
 
+fn store_ai_preferences(store: &ConfigStore) -> AiPreferences {
+    store.load_ai().unwrap_or_default()
+}
+
 pub struct WindowsHost {
     paths: Option<HostPaths>,
     sources: SupplementalSources,
@@ -67,6 +75,12 @@ pub struct WindowsHost {
     engine: Option<FfiHost>,
     config_store: Option<ConfigStore>,
     config: DesktopConfig,
+    ai_preferences: AiPreferences,
+    ai_config_revision: u64,
+    ai_output_epoch: u64,
+    ai_admission_open: bool,
+    ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>)>,
+    next_ai_request_id: u64,
     learning_enabled: bool,
     learning_write_disabled: bool,
     frame: DesktopSnapshot,
@@ -85,6 +99,9 @@ pub struct WindowsHost {
 
 impl WindowsHost {
     pub fn create(mut config: DesktopConfig, paths: HostPaths) -> Self {
+        config
+            .extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
         let sources = FfiHost::supplemental_sources(&config, &paths.resources);
         config.english_candidates_enabled = sources.english.enabled;
         config.emoji_candidates_enabled = sources.emoji.enabled;
@@ -147,7 +164,13 @@ impl WindowsHost {
                     library_write_disabled,
                     library_save_pending: false,
                     engine: Some(engine),
-                    config_store: Some(paths.config),
+                    config_store: Some(paths.config.clone()),
+                    ai_preferences: store_ai_preferences(&paths.config),
+                    ai_config_revision: 0,
+                    ai_output_epoch: 0,
+                    ai_admission_open: false,
+                    ai_cancellations: Vec::new(),
+                    next_ai_request_id: 0,
                     config,
                     learning_enabled,
                     learning_write_disabled: false,
@@ -178,7 +201,13 @@ impl WindowsHost {
                 library_write_disabled: startup_error.is_some(),
                 library_save_pending: false,
                 engine: None,
-                config_store: Some(paths.config),
+                config_store: Some(paths.config.clone()),
+                ai_preferences: store_ai_preferences(&paths.config),
+                ai_config_revision: 0,
+                ai_output_epoch: 0,
+                ai_admission_open: false,
+                ai_cancellations: Vec::new(),
+                next_ai_request_id: 0,
                 config,
                 learning_enabled,
                 learning_write_disabled: false,
@@ -199,11 +228,14 @@ impl WindowsHost {
     }
 
     pub fn failed(
-        config: DesktopConfig,
+        mut config: DesktopConfig,
         config_store: Option<ConfigStore>,
         status: &'static str,
         message: String,
     ) -> Self {
+        config
+            .extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
         Self {
             paths: None,
             sources: SupplementalSources::default(),
@@ -217,7 +249,16 @@ impl WindowsHost {
             library_write_disabled: true,
             library_save_pending: false,
             engine: None,
-            config_store,
+            config_store: config_store.clone(),
+            ai_preferences: config_store
+                .as_ref()
+                .map(store_ai_preferences)
+                .unwrap_or_default(),
+            ai_config_revision: 0,
+            ai_output_epoch: 0,
+            ai_admission_open: false,
+            ai_cancellations: Vec::new(),
+            next_ai_request_id: 0,
             learning_enabled: !config.learning_paused,
             learning_write_disabled: true,
             config,
@@ -261,16 +302,19 @@ impl WindowsHost {
                 self.snapshot()
             }
             InputPhase::KeyDown => {
+                self.invalidate_ai_input_context();
                 if !input.repeat || input.logical_key != "Unidentified" {
                     self.last_candidate_repeat = None;
                 }
                 self.process_key_down(input)
             }
             InputPhase::KeyUp => {
+                self.invalidate_ai_input_context();
                 self.last_candidate_repeat = None;
                 self.process_key_up(input)
             }
             InputPhase::Text => {
+                self.invalidate_ai_input_context();
                 if input.repeat
                     && self.last_candidate_repeat.as_deref() == Some(input.decoded_text.as_str())
                 {
@@ -615,7 +659,30 @@ impl WindowsHost {
         true
     }
 
+    fn invalidate_ai_input_context(&mut self) {
+        let identity_advanced = self.close_ai_admission();
+        let requests_cancelled = match self.cancel_ai_requests() {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error);
+                self.error_status = "aiCancellationError";
+                false
+            }
+        };
+        self.ai_admission_open = identity_advanced && requests_cancelled;
+    }
+
     fn invalidate_output_context(&mut self) {
+        self.ai_admission_open = false;
+        let identity_advanced = self.close_ai_admission();
+        if let Err(error) = self.cancel_ai_requests() {
+            self.error = Some(error);
+            self.error_status = "aiCancellationError";
+        }
+        if !identity_advanced {
+            self.error = Some("AI output revision exhausted".to_owned());
+            self.error_status = "aiRevisionError";
+        }
         self.output.invalidate();
         self.partial_output_trusted = self.frame.raw_input.is_empty();
         self.partial_expression_admitted = self.frame.raw_input.is_empty();
@@ -645,6 +712,96 @@ impl WindowsHost {
         }
     }
 
+    pub fn ai_preferences(&self) -> AiPreferencesView {
+        self.ai_preferences.view()
+    }
+
+    pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
+        let identity_advanced = self.close_ai_admission();
+        self.cancel_ai_requests()?;
+        if !identity_advanced {
+            return Err("AI output revision exhausted".to_owned());
+        }
+        let mut next = self.ai_preferences.clone();
+        update
+            .apply(&mut next)
+            .map_err(|_| "AI settings are invalid".to_owned())?;
+        let next_config_revision = self
+            .ai_config_revision
+            .checked_add(1)
+            .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
+        let store = self
+            .config_store
+            .as_ref()
+            .ok_or_else(|| "configuration path is unavailable".to_owned())?;
+        store
+            .save_ai(&next)
+            .map_err(|_| "AI settings were not saved".to_owned())?;
+        self.ai_preferences = next;
+        self.ai_config_revision = next_config_revision;
+        self.ai_admission_open = true;
+        Ok(self.ai_preferences.view())
+    }
+
+    pub fn ai_admission_identity(&self) -> AdmissionIdentity {
+        AdmissionIdentity {
+            config_revision: self.ai_config_revision,
+            host_epoch: self.engine_epoch,
+            output_epoch: self.ai_output_epoch,
+            local_transport_available: false,
+        }
+    }
+
+    pub fn admit_ai_request(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<AdmissionPermit, DenialReason> {
+        if !self.ai_admission_open {
+            return Err(DenialReason::AdmissionClosed);
+        }
+        let identity = self.ai_admission_identity();
+        self.ai_preferences.admit(request, &identity)
+    }
+
+    pub fn register_ai_cancellation(
+        &mut self,
+        cancellation: Box<dyn AiRequestCancellation>,
+    ) -> Result<u64, String> {
+        let id = self.next_ai_request_id;
+        self.next_ai_request_id = id
+            .checked_add(1)
+            .ok_or_else(|| "AI request identity exhausted".to_owned())?;
+        self.ai_cancellations.push((id, cancellation));
+        Ok(id)
+    }
+
+    pub fn finish_ai_request(&mut self, id: u64) -> bool {
+        let previous_len = self.ai_cancellations.len();
+        self.ai_cancellations
+            .retain(|(request_id, _)| *request_id != id);
+        previous_len != self.ai_cancellations.len()
+    }
+
+    fn close_ai_admission(&mut self) -> bool {
+        self.ai_admission_open = false;
+        let Some(next_epoch) = self.ai_output_epoch.checked_add(1) else {
+            return false;
+        };
+        self.ai_output_epoch = next_epoch;
+        true
+    }
+
+    fn cancel_ai_requests(&mut self) -> Result<(), String> {
+        let requests = std::mem::take(&mut self.ai_cancellations);
+        let mut first_error = None;
+        for (_, cancellation) in requests {
+            if let Err(error) = cancellation.cancel_and_wait() {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     pub fn apply_settings(&mut self, mut next: DesktopSettings) -> SettingsResult {
         next.clamp_limits();
         for (key, value) in &self.config.extra {
@@ -669,12 +826,68 @@ impl WindowsHost {
     }
 
     pub fn reload_config(&mut self) -> SettingsResult {
+        let identity_advanced = self.close_ai_admission();
+        if let Err(error) = self.cancel_ai_requests() {
+            return SettingsResult {
+                settings: self.settings(),
+                snapshot: self.current_snapshot(),
+                persistence_error: format!("AI request cancellation failed: {error}"),
+            };
+        }
+        if !identity_advanced {
+            return SettingsResult {
+                settings: self.settings(),
+                snapshot: self.current_snapshot(),
+                persistence_error: "AI output revision exhausted".to_owned(),
+            };
+        }
         let result = match self.config_store.as_ref() {
             Some(store) => store.reload().map_err(|error| error.to_string()),
             None => Err("configuration path is unavailable".to_owned()),
         };
         match result {
-            Ok(config) => self.apply_settings_inner(config, false),
+            Ok(config) => {
+                let ai = self
+                    .config_store
+                    .as_ref()
+                    .ok_or_else(|| "configuration path is unavailable".to_owned())
+                    .and_then(|store| {
+                        store
+                            .load_ai()
+                            .map_err(|_| "AI configuration is invalid".to_owned())
+                    });
+                match ai {
+                    Ok(ai) => {
+                        if let Err(error) = FfiHost::validate_settings(&config) {
+                            return SettingsResult {
+                                settings: self.settings(),
+                                snapshot: self.current_snapshot(),
+                                persistence_error: error.message,
+                            };
+                        }
+                        let Some(next_revision) = self.ai_config_revision.checked_add(1) else {
+                            return SettingsResult {
+                                settings: self.settings(),
+                                snapshot: self.current_snapshot(),
+                                persistence_error: "AI configuration revision exhausted".to_owned(),
+                            };
+                        };
+                        let mut applied = self.apply_settings_inner(config, false);
+                        if applied.persistence_error.is_empty() {
+                            self.ai_preferences = ai;
+                            self.ai_config_revision = next_revision;
+                            self.ai_admission_open = true;
+                            applied.settings = self.config.clone();
+                        }
+                        applied
+                    }
+                    Err(error) => SettingsResult {
+                        settings: self.settings(),
+                        snapshot: self.current_snapshot(),
+                        persistence_error: error,
+                    },
+                }
+            }
             Err(error) => SettingsResult {
                 settings: self.settings(),
                 snapshot: self.current_snapshot(),
@@ -1062,6 +1275,8 @@ impl WindowsHost {
     }
 
     fn apply_settings_inner(&mut self, mut next: DesktopSettings, save: bool) -> SettingsResult {
+        next.extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
         let previous = self.config.clone();
         if self.engine.is_none() {
             return SettingsResult {

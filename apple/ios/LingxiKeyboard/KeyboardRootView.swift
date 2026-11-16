@@ -163,11 +163,20 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             UIBezierPath(rect: CGRect(x: layout.usableBounds.x, y: layout.candidateStripFrame.y,
                 width: layout.usableBounds.width, height: 1 / max(1, contentScaleFactor))).fill()
         }
+        let emojiPanel = router.inputState.layer == .emoji
+        if emojiPanel { drawEmojiHeader(in: layout.candidateStrip.frame.cgRect) }
         for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
-            KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+            if emojiPanel, case .literal(let value, _) = key.action {
+                drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
+            } else {
+                KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+            }
         }
         let panelEchoText = layout.candidateStrip.panelEchoFrame == nil ? "" : renderedFrame?.panelEchoText ?? ""
+        if emojiPanel {
+            return
+        }
         CandidateStripView.draw(layout.candidateStrip, traits: traitCollection, statusMessage: visibleStatusText,
             panelEchoText: panelEchoText)
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
@@ -175,6 +184,25 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
         }
+    }
+
+    private func drawEmojiHeader(in frame: CGRect) {
+        let search = frame.insetBy(dx: 8, dy: 4)
+        UIColor.systemBackground.setFill()
+        UIBezierPath(roundedRect: search, cornerRadius: min(10, search.height / 2)).fill()
+        KeyboardKeyView.drawSymbol("magnifyingglass", in: CGRect(x: search.minX + 8, y: search.minY,
+            width: 24, height: search.height), pointSize: 17, color: .secondaryLabel)
+        KeyboardKeyView.drawText("Search Emoji", in: CGRect(x: search.minX + 34, y: search.minY,
+            width: search.width - 42, height: search.height), font: .systemFont(ofSize: 16), color: .secondaryLabel)
+    }
+
+    private func drawEmojiItem(_ value: String, in frame: CGRect, pressed: Bool) {
+        if pressed {
+            UIColor.tertiarySystemFill.setFill()
+            UIBezierPath(roundedRect: frame.insetBy(dx: 3, dy: 3), cornerRadius: 10).fill()
+        }
+        KeyboardKeyView.drawText(value, in: frame.insetBy(dx: 2, dy: 1),
+            font: .systemFont(ofSize: 28), color: .label)
     }
 
     /// Shared value-touch path used by UIKit callbacks; no synthesized UIKit events or controls.

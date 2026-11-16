@@ -15,7 +15,7 @@ This follow-up records Release Simulator evidence from the real Files host after
 
 The user supplied same-host native/Lingxi screenshots showing hard-coded white keys and dark outlines in the recent Lingxi build. Git history identified the regression in `76c8cfd0`, which replaced the earlier system colors and ordinary five-point radius from `86b7df32`.
 
-The only source change in this worktree is `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardKeyView.swift`:
+The source changes in this worktree are `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardKeyView.swift` and `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardRootView.swift`:
 
 - ordinary keys use radius `5`; nine-key keys retain radius `11`;
 - ordinary key fill uses `.systemBackground`;
@@ -105,3 +105,17 @@ The follow-up asset manifest contains SHA-256 entries for the key evidence files
 - Full `xcodebuild -project LingxiIOS.xcodeproj -scheme LingxiIOS ... test` after preparing the repository-local FFI fixture: 154 tests in 10 suites passed, `** TEST SUCCEEDED **`.
 - Receipt-aware `Scripts/run-ios-gates.sh --simulator` after regenerating a worktree receipt: prerequisites, tooling, package, simulator, results, bundle, and receipt-after passed. Its existing visual comparison step remains failed because `iphone-light-return-idle.json` is missing; this is an evidence-capture prerequisite, not a test assertion failure.
 - `git diff --check` passed.
+
+## Additional 123 / #+= / emoji alignment decision
+
+The supplied native 123 reference `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.09.04 PM.png` and current real Files capture `assets/2026-11-16-keyboard-gui-followup/numeric-current-try2.png` have identical pixels throughout the keyboard region (`y >= 1450`): mean absolute difference `0.0`, with zero pixels above difference 20. The corresponding native `#+=` reference `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.10.06 PM.png` and `symbol-postfix-current.png` also have keyboard-region mean difference `0.0`. No numeric or symbol layout change is justified.
+
+A custom keyboard extension cannot select Apple’s native emoji keyboard as a targeted destination. Lingxi currently uses `advanceToNextInputMode()` for the Globe/input-mode action, which advances the system input-mode chain and does not expose a public “open native emoji keyboard and return to this extension” operation. Even if the system emoji mode is reachable in a particular keyboard order, its return/input-mode state is owned by UIKit and cannot be bound to Lingxi’s current scheme/session. The native emoji screenshot is therefore a visual reference only; the safe product path is to keep an extension-owned emoji panel and align its layout/data within the extension’s offline boundary, rather than pretending to invoke the system emoji keyboard.
+
+The native emoji reference is `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png`. The current local panel remains structurally different because `KeyboardPanelCatalog` intentionally has no system emoji database, search, history, or network. That gap remains open for a separately scoped native-like local panel implementation.
+
+## Native-like local emoji panel implementation
+
+The extension now presents its local emoji catalog with a native-style search header and unboxed color emoji glyphs. `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardRootView.swift` draws `Search Emoji` in the candidate strip when the emoji layer is active, draws local emoji values without the ordinary white key surfaces, and keeps the existing bottom controls, touch bindings, accessibility elements, and offline catalog unchanged. This is a presentation alignment inside Lingxi; it does not invoke or proxy Apple’s emoji keyboard.
+
+The Release build and all 154 Xcode tests passed after this change. A fresh host screenshot after reinstall showed `引擎停用`, so the simulator’s current app-group/dictionary activation state prevented a valid post-change emoji interaction capture. That screenshot is excluded from acceptance evidence; the code is compiled and the behavior remains pending real-host visual verification after resources/full access are restored.

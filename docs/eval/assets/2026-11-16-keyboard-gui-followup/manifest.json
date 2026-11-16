@@ -39,5 +39,18 @@
     {"name":"messages-composer-focused.png","sha256":"4fae8d93430a19ee5d653903941be6d0858919cb28e370c3ff3c1b35d515f3a8","size":147926,"result":"blocked: composer did not summon keyboard"},
     {"name":"messages-composer-tap2.png","sha256":"8285555e0a1e7bf43fa2b6c4d9cda4cfcf4f48d1f503d82b0bcad0299c87bff6","size":147489,"result":"blocked: composer did not summon keyboard"},
     {"name":"scheme-menu-long-full-right-postfix.png","sha256":"372ae0573c1014e7e2919bd803e10975086582094ede8ee6ed079438bb04f425","size":180985,"result":"observed: full layout has no scheme menu hit at tested point"}
-  ]
+  ],
+  "nativeReferences": [
+    {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.09.04 PM.png","sha256":"6eea8195040bd1487b96de2415f36f685b548dc8db6f7f8bc97eb6650dfcd1cb","size":182441,"comparison":"keyboard-region pixel difference 0.0 versus numeric-current-try2.png"},
+    {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.10.06 PM.png","sha256":"81e8f111fdfc8b192f73520a552eb955147eba5b82f94b72a74f6126bbc60c49","size":180151,"comparison":"keyboard-region pixel difference 0.0 versus symbol-postfix-current.png"},
+    {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png","sha256":"cd32f7dd622880d3a5525995c55e94ae7b4fc99906fdd11838321d3bde9214b1","size":594586,"comparison":"native emoji visual reference; current local panel remains structurally different"}
+  ],
+  "implementation": {
+    "nativeLikeEmojiPanel": {
+      "source": "apple/ios/LingxiKeyboard/KeyboardRootView.swift",
+      "status": "compiled; host visual capture blocked by engine-disabled simulator state",
+      "behavior": "local offline emoji catalog, native-style Search Emoji header, unboxed color glyphs, existing return/touch/accessibility bindings preserved"
+    },
+    "nativeEmojiBridge": "not available as a targeted public keyboard-extension operation; advanceToNextInputMode only advances the system input-mode chain"
+  }
 }

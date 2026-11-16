@@ -83,3 +83,7 @@ iPad 和新 440pt simulator 仅补入缺失的本地词库文件，未复制凭�
 ## 持久化证据
 
 [manifest.json](assets/2026-11-16-keyboard-gui/manifest.json) 列出 47 个产物的说明与 SHA-256，包含有效 GUI 截图、状态和几何 JSON、最终测试 summary 与更新后的最终性能 JSON。未归档失败点击、引擎停用画面或未完成的 numeric-literal GUI 重放作为成功证据。VoiceOver 截图明确仅作焦点调查证据。
+
+## 后续任务
+
+下一会话从 main 继续，优先补完真实 Files 数字 literal、VoiceOver 手势激活与同宿主几何复测：[下一任务 prompt](../superpowers/plans/2026-11-16-ios-keyboard-validation-followup-prompt.md)。

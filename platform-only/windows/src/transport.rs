@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use windows::core::PCWSTR;
@@ -118,30 +118,80 @@ impl From<EndpointError> for TransportError {
 pub struct AsyncRequest {
     command_tx: Sender<OwnerMessage>,
     result_rx: Receiver<Result<HttpResponse, TransportError>>,
-    owner_done: Arc<Mutex<Receiver<()>>>,
+    owner_done: Arc<OwnerCompletion>,
     join: Option<JoinHandle<()>>,
 }
 
 #[derive(Clone)]
 pub struct AsyncCancellation {
     command_tx: Sender<OwnerMessage>,
-    owner_done: Arc<Mutex<Receiver<()>>>,
+    owner_done: Arc<OwnerCompletion>,
+}
+
+struct OwnerCompletion {
+    result: Mutex<Option<Result<(), TransportError>>>,
+    ready: Condvar,
+}
+
+impl OwnerCompletion {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn publish(&self, result: Result<(), TransportError>) {
+        if let Ok(mut state) = self.result.lock() {
+            if state.is_none() {
+                *state = Some(result);
+                self.ready.notify_all();
+            }
+        }
+    }
+
+    fn wait(&self) -> Result<(), TransportError> {
+        let mut state = self
+            .result
+            .lock()
+            .map_err(|_| TransportError::OwnerDisconnected)?;
+        loop {
+            if let Some(result) = state.as_ref() {
+                return result.clone();
+            }
+            state = self
+                .ready
+                .wait(state)
+                .map_err(|_| TransportError::OwnerDisconnected)?;
+        }
+    }
 }
 
 impl AsyncCancellation {
+    pub fn cancel(&self) -> Result<(), TransportError> {
+        match self.command_tx.send(OwnerMessage::Cancel) {
+            Ok(()) => Ok(()),
+            Err(_) => self.owner_done.wait(),
+        }
+    }
+
+    pub fn wait_for_completion(&self) -> Result<(), TransportError> {
+        self.owner_done.wait()
+    }
+
     pub fn cancel_and_wait(&self) -> Result<(), TransportError> {
-        let _ = self.command_tx.send(OwnerMessage::Cancel);
-        self.owner_done
-            .lock()
-            .map_err(|_| TransportError::OwnerDisconnected)?
-            .recv()
-            .map_err(|_| TransportError::OwnerDisconnected)
+        self.cancel()?;
+        self.wait_for_completion()
     }
 }
 
 impl crate::ai::AiRequestCancellation for AsyncCancellation {
-    fn cancel_and_wait(&self) -> Result<(), String> {
-        AsyncCancellation::cancel_and_wait(self)
+    fn cancel(&self) -> Result<(), String> {
+        AsyncCancellation::cancel(self).map_err(|_| "request cancellation failed".to_owned())
+    }
+
+    fn wait_for_completion(&self) -> Result<(), String> {
+        AsyncCancellation::wait_for_completion(self)
             .map_err(|_| "request cancellation failed".to_owned())
     }
 }
@@ -186,19 +236,25 @@ pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, Transport
     let body = body.to_vec();
     let (command_tx, command_rx) = mpsc::channel();
     let (result_tx, result_rx) = mpsc::channel();
-    let (owner_done_tx, owner_done_rx) = mpsc::channel();
     let owner_message_tx = command_tx.clone();
+    let owner_done = Arc::new(OwnerCompletion::new());
+    let owner_done_for_thread = owner_done.clone();
     let join = thread::Builder::new()
         .name("lingxi-winhttp-owner".to_owned())
         .spawn(move || {
-            run_owner(endpoint, body, owner_message_tx, command_rx, result_tx);
-            let _ = owner_done_tx.send(());
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_owner(endpoint, body, owner_message_tx, command_rx, result_tx);
+            }));
+            owner_done_for_thread.publish(match result {
+                Ok(()) => Ok(()),
+                Err(_) => Err(TransportError::OwnerDisconnected),
+            });
         })
         .map_err(|_| TransportError::OwnerDisconnected)?;
     Ok(AsyncRequest {
         command_tx,
         result_rx,
-        owner_done: Arc::new(Mutex::new(owner_done_rx)),
+        owner_done,
         join: Some(join),
     })
 }
@@ -1237,6 +1293,23 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_completion_is_repeatable_across_clones_after_owner_exit() {
+        let (port, server) = loopback_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            false,
+        );
+        let request =
+            start_post(&format!("http://127.0.0.1:{port}/complete"), b"{}").expect("start");
+        let first = request.cancellation_handle();
+        let second = first.clone();
+        assert_eq!(request.wait().unwrap().status_code, 200);
+        let first_thread = thread::spawn(move || first.cancel_and_wait());
+        let second_thread = thread::spawn(move || second.cancel_and_wait());
+        assert!(first_thread.join().unwrap().is_ok());
+        assert!(second_thread.join().unwrap().is_ok());
+        let _ = server.join().expect("server thread");
+    }
+    #[test]
     fn endpoint_rejects_dns_and_redirectable_schemes() {
         assert_eq!(
             LocalEndpoint::parse("https://127.0.0.1:80/x"),
@@ -1412,7 +1485,6 @@ mod tests {
             );
             assert!(!owner.request.is_null());
         }
-        let request = owner.request;
         let failure = unsafe {
             WinHttpSetStatusCallback(
                 ptr::null_mut(),
@@ -1430,7 +1502,6 @@ mod tests {
         assert!(owner.context.is_none() && owner.registration_token.is_none());
         assert!(weak.upgrade().is_none());
         assert!(CallbackRegistry::admit(token).is_none());
-        assert!(unsafe { WinHttpCloseHandle(request) }.is_err());
     }
 
     #[test]

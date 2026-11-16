@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -36,8 +36,12 @@ impl Drop for TestDir {
 struct CountingCancellation(Arc<AtomicUsize>);
 
 impl lingxi_windows::ai::AiRequestCancellation for CountingCancellation {
-    fn cancel_and_wait(&self) -> Result<(), String> {
+    fn cancel(&self) -> Result<(), String> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn wait_for_completion(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -90,7 +94,7 @@ fn input_context_change_revokes_identity_and_cancels_tracked_work() {
     let after = host.ai_admission_identity();
     assert_ne!(before.output_epoch, after.output_epoch);
     assert_eq!(cancellations.load(Ordering::SeqCst), 1);
-    assert!(!host.finish_ai_request(id));
+    assert!(host.finish_ai_request(id));
     let identity = host.ai_admission_identity();
     let request = lingxi_windows::ai::AdmissionRequest {
         origin: "http://127.0.0.1:1234".to_owned(),
@@ -295,6 +299,24 @@ fn reload_with_invalid_ai_config_keeps_admission_closed() {
 }
 
 #[test]
+fn startup_invalid_ai_config_reports_redacted_diagnostic() {
+    let dir = TestDir::new();
+    fs::write(
+        dir.0.join("config.json"),
+        br#"{"provider":"unknown","cloudApiKey":"startup-marker-secret"}"#,
+    )
+    .unwrap();
+    let mut host = WindowsHost::failed(
+        DesktopConfig::default(),
+        Some(dir.store()),
+        "testUnavailable",
+        "test host unavailable".to_owned(),
+    );
+    let diagnostic = host.info().unwrap_err().to_string();
+    assert!(diagnostic.contains("AI configuration is invalid"));
+    assert!(!diagnostic.contains("startup-marker-secret"));
+}
+#[test]
 fn ai_change_waits_for_real_blocked_loopback_owner_to_complete() {
     use lingxi_windows::transport::{start_post, TransportError};
 
@@ -345,6 +367,20 @@ fn ai_change_waits_for_real_blocked_loopback_owner_to_complete() {
     let mut host = host(dir.store());
     host.register_ai_cancellation(Box::new(cancellation))
         .unwrap();
+    let input_started = Instant::now();
+    host.process_input(WindowInput {
+        phase: InputPhase::Text,
+        logical_key: "a".to_owned(),
+        decoded_text: "a".to_owned(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        caps_lock: false,
+        alt_gr: false,
+        repeat: false,
+    });
+    assert!(input_started.elapsed() < Duration::from_millis(500));
     let mut change = update(
         &host.ai_preferences(),
         SecretUpdate::Replace("cancelled-marker".to_owned()),

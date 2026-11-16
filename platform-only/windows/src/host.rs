@@ -4,7 +4,7 @@ use crate::ai::{
     AdmissionIdentity, AdmissionPermit, AdmissionRequest, AiPreferences, AiPreferencesView,
     AiRequestCancellation, AiSettingsUpdate, DenialReason,
 };
-use crate::config::ConfigStore;
+use crate::config::{ConfigError, ConfigStore};
 use crate::dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
     DictionaryLibrarySnapshot, DictionaryRole,
@@ -56,8 +56,18 @@ struct ModifierPress {
     repeated: bool,
 }
 
-fn store_ai_preferences(store: &ConfigStore) -> AiPreferences {
-    store.load_ai().unwrap_or_default()
+fn store_ai_preferences(store: &ConfigStore) -> (AiPreferences, Option<String>) {
+    match store.load_ai() {
+        Ok(preferences) => (preferences, None),
+        Err(ConfigError::Json(_)) => (
+            AiPreferences::default(),
+            Some("AI configuration is invalid".to_owned()),
+        ),
+        Err(_) => (
+            AiPreferences::default(),
+            Some("AI configuration could not be loaded".to_owned()),
+        ),
+    }
 }
 
 pub struct WindowsHost {
@@ -147,9 +157,17 @@ impl WindowsHost {
             };
         let opened =
             FfiHost::create_with_catalog(&config, &paths.resources, &paths.learning_dir, &catalog);
+        let (ai_preferences, ai_error) = store_ai_preferences(&paths.config);
+        let library_startup_error = startup_error;
+        let startup_error = ai_error.clone().or(library_startup_error.clone());
+        let startup_error_status = if ai_error.is_some() {
+            "aiConfigError"
+        } else {
+            "libraryError"
+        };
         match opened {
             Ok((mut engine, frame)) => {
-                let library_write_disabled = startup_error.is_some();
+                let library_write_disabled = library_startup_error.is_some();
                 engine.set_learning_write_disabled(library_write_disabled);
                 Self {
                     paths: Some(paths.clone()),
@@ -165,7 +183,7 @@ impl WindowsHost {
                     library_save_pending: false,
                     engine: Some(engine),
                     config_store: Some(paths.config.clone()),
-                    ai_preferences: store_ai_preferences(&paths.config),
+                    ai_preferences,
                     ai_config_revision: 0,
                     ai_output_epoch: 0,
                     ai_admission_open: false,
@@ -181,7 +199,7 @@ impl WindowsHost {
                     partial_expression_admitted: true,
                     selection_navigated: false,
                     error: startup_error,
-                    error_status: "libraryError",
+                    error_status: startup_error_status,
                     input_mode: InputMode::Chinese,
                     modifier_presses: BTreeMap::new(),
                     punctuation: PunctuationState::default(),
@@ -198,11 +216,11 @@ impl WindowsHost {
                 pending_catalog: None,
                 pending_adoption_failed: false,
                 engine_epoch: 0,
-                library_write_disabled: startup_error.is_some(),
+                library_write_disabled: library_startup_error.is_some(),
                 library_save_pending: false,
                 engine: None,
                 config_store: Some(paths.config.clone()),
-                ai_preferences: store_ai_preferences(&paths.config),
+                ai_preferences,
                 ai_config_revision: 0,
                 ai_output_epoch: 0,
                 ai_admission_open: false,
@@ -217,8 +235,12 @@ impl WindowsHost {
                 partial_output_trusted: true,
                 partial_expression_admitted: true,
                 selection_navigated: false,
-                error: startup_error.or(Some(error.message)),
-                error_status: error.status,
+                error: startup_error.clone().or(Some(error.message)),
+                error_status: if ai_error.is_some() {
+                    startup_error_status
+                } else {
+                    error.status
+                },
                 input_mode: InputMode::Chinese,
                 modifier_presses: BTreeMap::new(),
                 punctuation: PunctuationState::default(),
@@ -236,6 +258,16 @@ impl WindowsHost {
         config
             .extra
             .retain(|key, _| !AiPreferences::is_owned_key(key));
+        let (ai_preferences, ai_error) = config_store
+            .as_ref()
+            .map(store_ai_preferences)
+            .unwrap_or_else(|| (AiPreferences::default(), None));
+        let error_status = if ai_error.is_some() {
+            "aiConfigError"
+        } else {
+            status
+        };
+        let error = ai_error.or(Some(message));
         Self {
             paths: None,
             sources: SupplementalSources::default(),
@@ -250,10 +282,7 @@ impl WindowsHost {
             library_save_pending: false,
             engine: None,
             config_store: config_store.clone(),
-            ai_preferences: config_store
-                .as_ref()
-                .map(store_ai_preferences)
-                .unwrap_or_default(),
+            ai_preferences,
             ai_config_revision: 0,
             ai_output_epoch: 0,
             ai_admission_open: false,
@@ -268,8 +297,8 @@ impl WindowsHost {
             partial_output_trusted: true,
             partial_expression_admitted: true,
             selection_navigated: false,
-            error: Some(message),
-            error_status: status,
+            error,
+            error_status,
             input_mode: InputMode::Chinese,
             modifier_presses: BTreeMap::new(),
             punctuation: PunctuationState::default(),
@@ -661,7 +690,7 @@ impl WindowsHost {
 
     fn invalidate_ai_input_context(&mut self) {
         let identity_advanced = self.close_ai_admission();
-        let requests_cancelled = match self.cancel_ai_requests() {
+        let requests_signalled = match self.signal_ai_requests() {
             Ok(()) => true,
             Err(error) => {
                 self.error = Some(error);
@@ -669,13 +698,13 @@ impl WindowsHost {
                 false
             }
         };
-        self.ai_admission_open = identity_advanced && requests_cancelled;
+        self.ai_admission_open = identity_advanced && requests_signalled;
     }
 
     fn invalidate_output_context(&mut self) {
         self.ai_admission_open = false;
         let identity_advanced = self.close_ai_admission();
-        if let Err(error) = self.cancel_ai_requests() {
+        if let Err(error) = self.signal_ai_requests() {
             self.error = Some(error);
             self.error_status = "aiCancellationError";
         }
@@ -718,7 +747,7 @@ impl WindowsHost {
 
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
         let identity_advanced = self.close_ai_admission();
-        self.cancel_ai_requests()?;
+        self.cancel_ai_requests_and_wait()?;
         if !identity_advanced {
             return Err("AI output revision exhausted".to_owned());
         }
@@ -791,15 +820,29 @@ impl WindowsHost {
         true
     }
 
-    fn cancel_ai_requests(&mut self) -> Result<(), String> {
-        let requests = std::mem::take(&mut self.ai_cancellations);
+    fn signal_ai_requests(&self) -> Result<(), String> {
         let mut first_error = None;
-        for (_, cancellation) in requests {
-            if let Err(error) = cancellation.cancel_and_wait() {
+        for (_, cancellation) in &self.ai_cancellations {
+            if let Err(error) = cancellation.cancel() {
                 first_error.get_or_insert(error);
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    fn cancel_ai_requests_and_wait(&mut self) -> Result<(), String> {
+        self.signal_ai_requests()?;
+        let mut first_error = None;
+        for (_, cancellation) in &self.ai_cancellations {
+            if let Err(error) = cancellation.wait_for_completion() {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        self.ai_cancellations.clear();
+        Ok(())
     }
 
     pub fn apply_settings(&mut self, mut next: DesktopSettings) -> SettingsResult {
@@ -827,7 +870,7 @@ impl WindowsHost {
 
     pub fn reload_config(&mut self) -> SettingsResult {
         let identity_advanced = self.close_ai_admission();
-        if let Err(error) = self.cancel_ai_requests() {
+        if let Err(error) = self.cancel_ai_requests_and_wait() {
             return SettingsResult {
                 settings: self.settings(),
                 snapshot: self.current_snapshot(),

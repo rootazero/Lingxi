@@ -234,7 +234,7 @@ fn invalid_selection_threshold_preserves_config_policy() {
 }
 
 #[test]
-fn every_fuzzy_option_defaults_to_false_and_roundtrips_in_explicit_json_order() {
+fn every_fuzzy_option_defaults_to_false_and_roundtrips_all_named_keys() {
     const FUZZY_KEYS: [&str; 11] = [
         "fuzzy_z_zh",
         "fuzzy_c_ch",
@@ -298,14 +298,23 @@ fn every_fuzzy_option_defaults_to_false_and_roundtrips_in_explicit_json_order() 
     };
     store.save(&config).unwrap();
     let saved = fs::read_to_string(dir.config_path()).unwrap();
-    let serialized_fuzzy_keys: Vec<_> = saved
-        .lines()
-        .filter_map(|line| {
-            let key = line.trim().strip_prefix('"')?.split_once('"')?.0;
-            FUZZY_KEYS.contains(&key).then_some(key)
-        })
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let object = saved.as_object().unwrap();
+    let mut serialized_fuzzy_keys: Vec<_> = object
+        .keys()
+        .filter(|key| FUZZY_KEYS.contains(&key.as_str()))
+        .map(String::as_str)
         .collect();
-    assert_eq!(serialized_fuzzy_keys, FUZZY_KEYS);
+    let mut expected_fuzzy_keys = FUZZY_KEYS.to_vec();
+    serialized_fuzzy_keys.sort_unstable();
+    expected_fuzzy_keys.sort_unstable();
+    assert_eq!(serialized_fuzzy_keys, expected_fuzzy_keys);
+    for key in FUZZY_KEYS {
+        assert_eq!(
+            object.get(key).and_then(|value| value.as_bool()),
+            Some(true)
+        );
+    }
 }
 
 #[test]

@@ -248,7 +248,8 @@ impl AiPreferences {
 }
 
 pub trait AiRequestCancellation: Send + Sync {
-    fn cancel_and_wait(&self) -> Result<(), String>;
+    fn cancel(&self) -> Result<(), String>;
+    fn wait_for_completion(&self) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

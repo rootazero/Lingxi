@@ -936,7 +936,7 @@ fn bounded_hash(path: &Path) -> Result<(u64, String), DictionaryLibraryError> {
     let mut input = File::open(path)?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         let read = input.read(&mut buffer)?;
         if read == 0 {

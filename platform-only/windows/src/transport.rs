@@ -169,10 +169,8 @@ impl OwnerCompletion {
 
 impl AsyncCancellation {
     pub fn cancel(&self) -> Result<(), TransportError> {
-        match self.command_tx.send(OwnerMessage::Cancel) {
-            Ok(()) => Ok(()),
-            Err(_) => self.owner_done.wait(),
-        }
+        let _ = self.command_tx.send(OwnerMessage::Cancel);
+        Ok(())
     }
 
     pub fn wait_for_completion(&self) -> Result<(), TransportError> {
@@ -1290,6 +1288,40 @@ mod tests {
         let result = request.wait();
         assert_eq!(result, Err(TransportError::Cancelled));
         let _ = server.join().expect("server thread");
+    }
+
+    #[test]
+    fn cancellation_signal_returns_after_receiver_drop_before_completion_publication() {
+        let (command_tx, command_rx) = mpsc::channel();
+        drop(command_rx);
+        let owner_done = Arc::new(OwnerCompletion::new());
+        let cancellation = AsyncCancellation {
+            command_tx,
+            owner_done: owner_done.clone(),
+        };
+        let (returned_tx, returned_rx) = mpsc::channel();
+        let cancel_thread = thread::spawn(move || {
+            let result = cancellation.cancel();
+            returned_tx
+                .send(result)
+                .expect("report cancellation result");
+        });
+
+        let result = match returned_rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(result) => {
+                owner_done.publish(Ok(()));
+                cancel_thread.join().expect("join cancellation thread");
+                result
+            }
+            Err(error) => {
+                owner_done.publish(Err(TransportError::OwnerDisconnected));
+                let _ = cancel_thread.join();
+                panic!("cancellation did not return before completion publication: {error}");
+            }
+        };
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(owner_done.wait(), Ok(()));
     }
 
     #[test]

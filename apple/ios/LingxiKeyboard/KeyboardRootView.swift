@@ -33,7 +33,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     @objc private func languageLongPress(_ press: UILongPressGestureRecognizer) {
         if press.state == .began { showSchemeChoices(at: press.location(in: self)) }
     }
-    private enum Target { case shift, inputModeList, key(KeyboardActivation), candidate(KeyboardActivation, KeyboardRect) }
+    private enum Target { case shift, inputModeList, emojiGrid, key(KeyboardActivation), candidate(KeyboardActivation, KeyboardRect) }
     private struct Contact {
         let start: CGPoint
         var last: CGPoint
@@ -164,11 +164,18 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 width: layout.usableBounds.width, height: 1 / max(1, contentScaleFactor))).fill()
         }
         let emojiPanel = router.inputState.layer == .emoji
-        if emojiPanel { drawEmojiHeader(in: layout.candidateStrip.frame.cgRect) }
+        if emojiPanel {
+            drawEmojiHeader(in: layout.candidateStrip.frame.cgRect)
+            drawEmojiTitle(in: layout)
+        }
         for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
-            if emojiPanel, case .literal(let value, _) = key.action {
-                drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
+            if emojiPanel {
+                switch key.action {
+                case .literal(let value, _): drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
+                case .emojiCategory, .alphabet, .delete: drawEmojiFooterKey(key, pressed: pressed)
+                default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+                }
             } else {
                 KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
             }
@@ -187,13 +194,57 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func drawEmojiHeader(in frame: CGRect) {
-        let search = frame.insetBy(dx: 8, dy: 4)
+        let search = frame.insetBy(dx: 8, dy: 2)
+        let searchHeight = min(28, search.height - 14)
+        let searchFrame = CGRect(x: search.minX, y: search.minY, width: search.width, height: searchHeight)
         UIColor.systemBackground.setFill()
-        UIBezierPath(roundedRect: search, cornerRadius: min(10, search.height / 2)).fill()
-        KeyboardKeyView.drawSymbol("magnifyingglass", in: CGRect(x: search.minX + 8, y: search.minY,
-            width: 24, height: search.height), pointSize: 17, color: .secondaryLabel)
-        KeyboardKeyView.drawText("Search Emoji", in: CGRect(x: search.minX + 34, y: search.minY,
-            width: search.width - 42, height: search.height), font: .systemFont(ofSize: 16), color: .secondaryLabel)
+        UIBezierPath(roundedRect: searchFrame, cornerRadius: min(10, searchFrame.height / 2)).fill()
+        KeyboardKeyView.drawSymbol("magnifyingglass", in: CGRect(x: searchFrame.minX + 8, y: searchFrame.minY,
+            width: 24, height: searchFrame.height), pointSize: 17, color: .secondaryLabel)
+        KeyboardKeyView.drawText("Search Emoji", in: CGRect(x: searchFrame.minX + 34, y: searchFrame.minY,
+            width: searchFrame.width - 42, height: searchFrame.height), font: .systemFont(ofSize: 15), color: .secondaryLabel)
+    }
+
+    private func drawEmojiTitle(in layout: KeyboardLayout) {
+        let emojiKeys = layout.keys.filter { if case .literal = $0.action { true } else { false } }
+        guard let first = emojiKeys.min(by: { $0.visualFrame.y < $1.visualFrame.y }) else { return }
+        let frame = CGRect(x: layout.usableBounds.x + 12, y: first.visualFrame.y - 18,
+                           width: layout.usableBounds.width - 24, height: 18)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: UIColor.secondaryLabel,
+            .paragraphStyle: paragraph
+        ]
+        (router.inputState.emojiCategory.title.uppercased() as NSString).draw(in: frame, withAttributes: attributes)
+    }
+
+    private func drawEmojiFooterKey(_ key: KeyboardKeyLayout, pressed: Bool) {
+        let frame = key.visualFrame.cgRect
+        if pressed {
+            UIColor.tertiarySystemFill.setFill()
+            UIBezierPath(roundedRect: frame.insetBy(dx: 2, dy: 3), cornerRadius: 8).fill()
+        }
+        switch key.action {
+        case .emojiCategory(let rawValue):
+            guard let category = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue)) else { return }
+            let selected = category == router.inputState.emojiCategory
+            if selected {
+                UIColor.tertiarySystemFill.setFill()
+                let diameter = min(frame.width, frame.height) - 6
+                UIBezierPath(ovalIn: CGRect(x: frame.midX - diameter / 2, y: frame.midY - diameter / 2,
+                                            width: diameter, height: diameter)).fill()
+            }
+            KeyboardKeyView.drawSymbol(category.symbolName, in: frame, pointSize: 19,
+                                       color: selected ? .label : .secondaryLabel)
+        case .alphabet:
+            KeyboardKeyView.drawText(key.label, in: frame, font: .systemFont(ofSize: 15), color: .label)
+        case .delete:
+            KeyboardKeyView.drawSymbol("delete.left", in: frame, pointSize: 22, color: .label)
+        default:
+            break
+        }
     }
 
     private func drawEmojiItem(_ value: String, in frame: CGRect, pressed: Bool) {
@@ -260,6 +311,17 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 contact.key = nil; contact.target = nil // Leaving cannot restart on re-entry.
             }
             contact.last = point; contacts[id] = contact; setNeedsDisplay(); return
+        }
+        if case .emojiGrid = contact.target {
+            let delta = point.y - contact.start.y
+            if abs(delta) > 8 && abs(delta) > abs(point.x - contact.start.x), !contact.scrolling {
+                contact.scrolling = true
+                router.activate(.key(.panelPage(delta < 0 ? 1 : -1)))
+            }
+            contact.last = point
+            contacts[id] = contact
+            setNeedsDisplay()
+            return
         }
         if case .key(.key(.pinyinChoice)) = contact.target, let layout = keyboardLayout {
             let distance = point.x - contact.start.x
@@ -335,6 +397,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                       current.hitFrame.width > 0, current.hitFrame.height > 0,
                       current.hitFrame.cgRect.contains(point) else { router.rejectStaleCandidate(); break }
                 router.activate(activation) // Retain the original token; current geometry only revokes eligibility.
+            case .emojiGrid:
+                guard !contact.scrolling, let key = contact.key,
+                      let binding = KeyboardActivation.bind(key.action, tokens: tokens,
+                          items: keyboardLayout?.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch) else { break }
+                _ = router.activate(binding)
             case .inputModeList, nil: break
             }
         }
@@ -371,6 +438,13 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func target(at point: CGPoint) -> (Target?, KeyboardKeyLayout?) {
         guard let layout = keyboardLayout else { return (nil, nil) }
+        if case .emoji = router.inputState.layer,
+           let key = layout.keys.first(where: { key in
+               guard case .literal = key.action else { return false }
+               return key.hitFrame.cgRect.contains(point)
+           }) {
+            return (.emojiGrid, key)
+        }
         for control in (layout.candidateStrip.toggle.map { [$0] } ?? []) + layout.candidateStrip.pageControls {
             if control.hitFrame.cgRect.contains(point) && router.acceptsText {
                 return (.key(CandidateStripView.activation(control.action)), nil)

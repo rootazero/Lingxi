@@ -86,12 +86,28 @@ enum KeyboardGeometry {
         let pitch = metrics.height + 7
         let edge = 23.0 / 3
         let unit = (width - 2 * edge - 24) / 5
+        if state.layer == .emoji {
+            let values = KeyboardPanelCatalog.items(for: state.layer, category: state.emojiCategory,
+                                                    page: state.panelPage, pageSize: 28)
+                .map { key(state.literal($0.value, policy: policy)) }
+            let rows = (0..<4).map { index in
+                Row(keys: Array(values.dropFirst(index * 7).prefix(7)),
+                    y: 89 + Double(index) * 41, height: 38, left: edge, right: edge, gap: 4)
+            }
+            let footer = Row(
+                keys: [key(.alphabet, 1.5)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+                    key(.emojiCategory(Int16($0.rawValue)))
+                } + [key(.delete, 1.2)],
+                y: 255, height: 35, left: edge, right: edge, gap: 2)
+            return rows + [footer]
+        }
         let alphabet = state.layer == .alphabet
         let confirmation: KeyboardKeyAction = composing ? .confirmCandidate : .returnAction(action)
         let glyphValues: [String] = switch state.layer {
         case .numbers: Array("123456789").map(String.init)
         case .alphabet: []
-        default: KeyboardPanelCatalog.items(for: state.layer, page: state.panelPage, pageSize: 9).map(\.value)
+        default: KeyboardPanelCatalog.items(for: state.layer, category: state.emojiCategory,
+                                            page: state.panelPage, pageSize: 9).map(\.value)
         }
         let panelValues = (0..<3).map { index in Array(glyphValues.dropFirst(index * 3).prefix(3)) }
         let values: [[Key]] = alphabet ? [
@@ -105,7 +121,8 @@ enum KeyboardGeometry {
         case .numbersMore: .numbers
         default: .numbers
         }
-        let pageCount = KeyboardPanelCatalog.pageCount(for: state.layer, pageSize: 9)
+        let pageSize = state.layer == .emoji ? 28 : 9
+        let pageCount = KeyboardPanelCatalog.pageCount(for: state.layer, category: state.emojiCategory, pageSize: pageSize)
         let lastAction: KeyboardKeyAction = state.panelPage + 1 < pageCount ? .panelPage(1) : (composing ? .input("'") : .emoticons)
         let bottomSecond: KeyboardKeyAction = alphabet ? .choosePinyin :
             (state.layer == .numbers ? state.literal("0", policy: policy) : .alphabet)
@@ -255,10 +272,27 @@ enum KeyboardGeometry {
     private static func panelRows(base: [Row], state: KeyboardInputState,
                                   policy: KeyboardLiteralPolicySnapshot,
                                   action: KeyboardReturnAction) -> [Row] {
+        if state.layer == .emoji && base.count == 4 {
+            let values = KeyboardPanelCatalog.items(for: state.layer, category: state.emojiCategory,
+                                                    page: state.panelPage, pageSize: 28)
+                .map { key(state.literal($0.value, policy: policy)) }
+            let rows = (0..<4).map { index in
+                Row(keys: Array(values.dropFirst(index * 7).prefix(7)),
+                    y: 48 + Double(index) * 38, height: 35, left: 8, right: 8, gap: 4)
+            }
+            let footer = Row(
+                keys: [key(.alphabet, 1.5)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+                    key(.emojiCategory(Int16($0.rawValue)))
+                } + [key(.delete, 1.2)],
+                y: 205, height: 37, left: 8, right: 8, gap: 2)
+            return rows + [footer]
+        }
         let main = Array(base.dropLast())
+        let panelPageSize = state.layer == .emoji ? 28 : 9
         let values: [Key] = state.layer == .numbers
             ? "1234567890-/:;()¥&@\".,?!'".map { key(state.literal(String($0), policy: policy)) }
-            : KeyboardPanelCatalog.items(for: state.layer, page: state.panelPage, pageSize: 28)
+            : KeyboardPanelCatalog.items(for: state.layer, category: state.emojiCategory,
+                                          page: state.panelPage, pageSize: panelPageSize)
                 .map { key(state.literal($0.value, policy: policy)) }
         let sizes = Array(main.prefix(3)).map { $0.keys.count }
         func chunk(_ offset: Int, _ count: Int) -> [Key] {
@@ -268,7 +302,7 @@ enum KeyboardGeometry {
         let firstRow = nonEmpty(chunk(0, sizes[0]))
         let secondRow = nonEmpty(chunk(sizes[0], sizes[1]))
         let thirdRow = nonEmpty(chunk(sizes[0] + sizes[1], sizes[2]))
-        let pageCount = KeyboardPanelCatalog.pageCount(for: state.layer, pageSize: 28)
+        let pageCount = KeyboardPanelCatalog.pageCount(for: state.layer, category: state.emojiCategory, pageSize: panelPageSize)
         let pageControls = pageCount > 1 ? [key(.panelPage(-1)), key(.panelPage(1))] : []
         let returnKey = key(.returnAction(action))
         let widthAction: KeyboardKeyAction = .width(state.width)
@@ -276,7 +310,8 @@ enum KeyboardGeometry {
         case .numbers: [key(.alphabet), key(.numbersMore), key(.symbols), key(widthAction), key(.emoji), key(.space, 2), returnKey]
         case .numbersMore: [key(.alphabet), key(.numbers), key(.symbols), key(widthAction), key(.emoji), key(.space, 2), returnKey]
         case .symbols, .punctuation: [key(.alphabet), key(.numbers), key(widthAction), key(.emoji), key(.space, 2), returnKey]
-        case .emoji: [key(.alphabet)] + pageControls + [key(.emoticons), key(.numbers), key(.space, 2), returnKey]
+        case .emoji:
+            [key(.alphabet, 1.5)] + KeyboardPanelCatalog.EmojiCategory.allCases.map { key(.emojiCategory(Int16($0.rawValue))) } + [key(.delete, 1.2)]
         case .emoticons: [key(.alphabet)] + pageControls + [key(.emoji), key(.numbers), key(.space, 2), returnKey]
         case .alphabet: [key(.numbers), key(.space, 2), returnKey]
         }
@@ -322,6 +357,9 @@ enum KeyboardGeometry {
         case .candidateSlot(let slot): label = key.label; available = slot < (candidateCount ?? frame.candidates.count)
         case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; available = true
         case .panelPage(let delta): label = delta < 0 ? "上一组" : "下一组"; available = true
+        case .emojiCategory(let category):
+            label = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(category))?.footerLabel ?? "表情分类"
+            available = true
         case .numbersMore: label = "更多"; available = true
         case .tab:
             label = frame.preedit.isEmpty ? "制表" : (state.shiftHeld ? "上一个候选" : "下一个候选")
@@ -356,7 +394,8 @@ enum KeyboardGeometry {
         case .tab: "arrow.right.to.line"
         case .hideKeyboard: "keyboard.chevron.compact.down"
         case .page(let delta): delta < 0 ? "chevron.left" : "chevron.right"
-        case .panelPage(let delta): delta < 0 ? "chevron.left.2" : "chevron.right.2"
+        case .emojiCategory(let rawValue): KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue))?.symbolName
+        case .panelPage: nil
         default: nil
         }
     }
@@ -430,6 +469,9 @@ enum KeyboardGeometry {
         case .candidateSlot(let slot): label = slot == 9 ? "0" : String(slot + 1); enabled = true
         case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; enabled = true
         case .panelPage(let delta): label = delta < 0 ? "上一组" : "下一组"; enabled = true
+        case .emojiCategory(let category):
+            label = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(category))?.footerLabel ?? "表情分类"
+            enabled = true
         case .numbersMore: label = "更多"; enabled = true
         case .alphabet: label = "ABC"; enabled = true
         case .symbols: label = "#+="; enabled = true

@@ -72,7 +72,7 @@ final class KeyboardInteractionRouter {
         do throws(KeyboardSessionError) {
             try session.validateContact(epoch: epoch, nowMs: nowMs())
             guard state.language == inputState.language, state.layer == inputState.layer,
-                  state.panelPage == inputState.panelPage else { throw KeyboardSessionError.staleContact }
+                  state.panelPage == inputState.panelPage, state.emojiCategory == inputState.emojiCategory else { throw KeyboardSessionError.staleContact }
         } catch let error {
             lastError = error; onChange(); return false
         }
@@ -157,9 +157,17 @@ final class KeyboardInteractionRouter {
         case .emoticons:
             try transition(to: .emoticons, settlingCandidate: true)
         case .panelPage(let delta):
-            let pageCount = KeyboardPanelCatalog.pageCount(for: inputState.layer, pageSize: 9)
+            let pageSize = inputState.layer == .emoji ? 28 : 9
+            let pageCount = KeyboardPanelCatalog.pageCount(for: inputState.layer,
+                                                            category: inputState.emojiCategory, pageSize: pageSize)
             let page = min(max(0, inputState.panelPage + Int(delta)), max(0, pageCount - 1))
             inputState = inputState.replacing(panelPage: page)
+            candidateScrollOffset = 0
+            revealHighlight = false
+        case .emojiCategory(let rawValue):
+            guard inputState.layer == .emoji,
+                  let category = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue)) else { return }
+            inputState = inputState.replacing(panelPage: 0, emojiCategory: category)
             candidateScrollOffset = 0
             revealHighlight = false
         case .choosePinyin:
@@ -174,7 +182,8 @@ final class KeyboardInteractionRouter {
             let heldShiftWasUsed = heldShiftUsed
             try session.perform(.settleRaw, nowMs: nowMs())
             inputState = inputState.replacing(language: inputState.language == .chinese ? .latin : .chinese,
-                                             layer: .alphabet, letterCase: .lower, shiftHeld: false, panelPage: 0)
+                                             layer: .alphabet, letterCase: .lower, shiftHeld: false,
+                                             panelPage: 0, emojiCategory: .frequentlyUsed)
             resetTransientPresentation()
             heldShiftUsed = heldShiftWasUsed
         default: try textAction(action)
@@ -185,7 +194,7 @@ final class KeyboardInteractionRouter {
         if settlingCandidate { try session.perform(.settleCandidate, nowMs: nowMs()) }
         let heldShiftWasUsed = heldShiftUsed
         inputState = inputState.replacing(layer: layer, letterCase: inputState.letterCase == .caps ? .caps : .lower,
-                                          shiftHeld: false, panelPage: 0)
+                                          shiftHeld: false, panelPage: 0, emojiCategory: .frequentlyUsed)
         resetTransientPresentation()
         heldShiftUsed = heldShiftWasUsed
     }

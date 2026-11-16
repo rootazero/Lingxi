@@ -80,11 +80,11 @@
 - [x] Real Files full-pinyin path completed: marked `ni`, numeric layer, marked `ni1` with `你1`, candidate commit, emoji insertion, emoji deletion, numeric deletion, and numeric reinput.
 - [x] Numeric and `#+=` screenshots match the supplied same-host native layouts closely.
 - [ ] Natural-code double Files path remains open: after `ni → 123 → 1`, the installed host showed raw `ni1` and lost the marked/candidate state. The synthetic production test passes all schemes, so no code change is justified until the live-host discrepancy is isolated.
-- [ ] Native-like emoji parity remains open. Current `KeyboardPanelCatalog` intentionally provides a bounded offline panel without system search/history/category data; the native screenshot therefore records a product-scope gap rather than a coordinate failure.
+- [x] Native-like local emoji panel now follows the supplied native structure in real Files: Search Emoji header, left-aligned category title, 7×4/28-item grid, category footer, category selection, and vertical page swipe. Catalog data comes from Unicode Emoji 18.0 and remains static/offline; 19 Emoji 18.0 sequences that rendered as missing glyphs on iOS 27.2 were filtered from the shipped catalog. Exact native search/history ordering remains outside scope.
 - [ ] Ordinary Return was not verified in a system-host field. Files exposes search; Messages did not summon the keyboard through the attempted DeviceHub taps. The synthetic raw-return test remains separate evidence.
 - [ ] VoiceOver true gesture activation remains unverified. The simulator reported `VoiceOverTouchEnabled = 0` during this pass, and DeviceHub did not provide a verifiable normal gesture path; no direct `accessibilityActivate()` call was used.
 - [ ] Complete fresh geometry matrix remains open. Fresh 402pt DeviceHub/screenshot bounds are recorded, but the 440pt device was unavailable and the referenced 6:46 native pair was not present at its path during this pass.
-- [x] Follow-up report and evidence manifest were added at `docs/eval/2026-11-16-ios-keyboard-gui-followup.md` and `docs/eval/assets/2026-11-16-keyboard-gui-followup/manifest.json`.
+- [x] Follow-up report and evidence manifest were updated at `docs/eval/2026-11-16-ios-keyboard-gui-followup.md` and `docs/eval/assets/2026-11-16-keyboard-gui-followup/manifest.json`, including the Unicode source, compatibility filter, 7×4 screenshots, category selection, and page-swipe evidence.
 
 ## 完成定义
 

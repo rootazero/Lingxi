@@ -64,12 +64,21 @@ The current numeric and `#+=` captures match the supplied same-host native layou
 
 The native numeric reference supplied by the user is `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.09.04 PM.png`; the native `#+=` reference is `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.10.06 PM.png`.
 
-### Emoji panel boundary
+### Emoji panel organization
 
-The native reference `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png` shows `Search Emoji`, frequency and category headings, a large grouped grid, and a full category footer. The current Lingxi double-scheme capture is a compact three-row local grid. This is a structural difference, not a tap-coordinate error.
+The native reference `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png` shows a `Search Emoji` pill, one category title, a 7-column × 4-row grid of 28 emoji, and an unboxed category footer. The local panel now follows that structure inside the extension:
 
-`/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/Sources/LingxiIOSLayout/KeyboardPanelCatalog.swift` explicitly defines a small offline extension-owned catalog with no system emoji database, search, history, or network and only a bounded set of emoji values. Native-like emoji search/history/category parity therefore needs a separate product and implementation decision. It was not silently expanded in this validation fix.
+- the header remains `Search Emoji`;
+- the active category title is left-aligned below the header;
+- the iPhone layout presents 28 values as four rows of seven, with vertical swipe advancing or reversing the 28-item page;
+- the footer exposes `拼音`, recently used, `Smileys & People`, `Animals & Nature`, `Food & Drink`, `Travel & Places`, `Activities`, `Objects`, `Symbols`, `Flags`, and delete through local category buttons;
+- selecting a category resets to its first page, updates the title, changes the grid, and highlights the selected footer icon;
+- local emoji are rendered as unboxed color glyphs, while `拼音` and delete remain available for returning to Lingxi and editing;
+- category buttons participate in the extension’s accessibility elements and activate through the same router path as touch.
 
+The catalog is generated from Unicode Emoji 18.0 `emoji-test.txt` (`https://www.unicode.org/Public/emoji/latest/emoji-test.txt`, dated 2026-04-30) using fully-qualified sequences. Unicode’s `Smileys & Emotion` and `People & Body` groups are presented together as the native-style `Smileys & People` category. The source contains 3,963 fully-qualified sequences; 19 `E18.0` sequences were removed from the static catalog after the iOS 27.2 simulator rendered at least one as a missing-glyph box. The compatibility filter keeps the extension offline and avoids shipping visibly unsupported glyphs on the validated runtime.
+
+The real Files captures `emoji-native-7x4-frequency.png`, `emoji-native-7x4-smileys.png`, and `emoji-native-7x4-smileys-page2.png` validate the first page, category selection, selected footer state, and vertical paging. Native search/history semantics and Apple’s exact frequently-used ordering remain outside this local catalog. The header is a native-style presentation affordance; it is not a network-backed emoji search field.
 ## Geometry and tool limits
 
 Fresh host geometry was recorded for this run as the DeviceHub display group `(632,126)` / `297x647` against `1206x2622` simulator pixels. The keyboard key rows and numeric/symbol placement were re-read from current screenshots before taps. This run does not provide a complete fresh native/Lingxi 26-key and nine-key geometry matrix: the older 6:46 native desktop pair was not present at its referenced path during this pass, the 440pt device was unavailable, and no geometry correction was justified from the available evidence. Existing measurements therefore remain constraints, not a claim of full same-device geometry parity.
@@ -87,12 +96,13 @@ Passed:
 - Same-host palette correction for ordinary keys and removal of the heavy outline.
 - Full-pinyin Files mixed numeric, candidate, emoji, delete, and reinput path.
 - Files numeric and `#+=` panel visual comparison.
+- Native-like local emoji layout in real Files: 7×4 grid, category selection, footer state, and vertical page swipe.
 - Settings selection and live activation of natural-code double scheme.
 
 Open or blocked:
 
 - Natural-code double mixed-literal behavior in the installed Files host.
-- Native-like emoji panel parity, which exceeds the current intentional offline catalog boundary.
+- Exact native emoji search/history behavior and Apple’s frequently-used ordering; the local 7×4 categorized panel is validated within its offline boundary.
 - Ordinary Return system-host replay.
 - Genuine VoiceOver gesture activation.
 - Complete fresh geometry matrix, especially 440pt and fresh 402pt native 26-key comparison.
@@ -101,7 +111,7 @@ The follow-up asset manifest contains SHA-256 entries for the key evidence files
 
 ## Automated verification
 
-- `cd apple/ios && swift test`: passed, with test runs of 46 tests in 2 suites and 36 tests in 3 suites.
+- `cd apple/ios && swift test`: passed after the 7×4 geometry, footer, and compatibility-filter changes, with test runs of 46 tests in 2 suites and 36 tests in 3 suites.
 - Full `xcodebuild -project LingxiIOS.xcodeproj -scheme LingxiIOS ... test` after preparing the repository-local FFI fixture: 154 tests in 10 suites passed, `** TEST SUCCEEDED **`.
 - Receipt-aware `Scripts/run-ios-gates.sh --simulator` after regenerating a worktree receipt: prerequisites, tooling, package, simulator, results, bundle, and receipt-after passed. Its existing visual comparison step remains failed because `iphone-light-return-idle.json` is missing; this is an evidence-capture prerequisite, not a test assertion failure.
 - `git diff --check` passed.
@@ -112,10 +122,16 @@ The supplied native 123 reference `/Users/zouguojun/Desktop/Screenshot iPhone 18
 
 A custom keyboard extension cannot select Apple’s native emoji keyboard as a targeted destination. Lingxi currently uses `advanceToNextInputMode()` for the Globe/input-mode action, which advances the system input-mode chain and does not expose a public “open native emoji keyboard and return to this extension” operation. Even if the system emoji mode is reachable in a particular keyboard order, its return/input-mode state is owned by UIKit and cannot be bound to Lingxi’s current scheme/session. The native emoji screenshot is therefore a visual reference only; the safe product path is to keep an extension-owned emoji panel and align its layout/data within the extension’s offline boundary, rather than pretending to invoke the system emoji keyboard.
 
-The native emoji reference is `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png`. The current local panel remains structurally different because `KeyboardPanelCatalog` intentionally has no system emoji database, search, history, or network. That gap remains open for a separately scoped native-like local panel implementation.
+The native emoji reference is `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png`. The current local panel now matches its validated structure—Search Emoji header, 7×4 grid, category footer, category selection, and paging—while remaining extension-owned. It intentionally does not provide Apple’s native search database, history synchronization, or exact frequently-used ordering.
 
 ## Native-like local emoji panel implementation
 
 The extension now presents its local emoji catalog with a native-style search header and unboxed color emoji glyphs. `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardRootView.swift` draws `Search Emoji` in the candidate strip when the emoji layer is active, draws local emoji values without the ordinary white key surfaces, and keeps the existing bottom controls, touch bindings, accessibility elements, and offline catalog unchanged. This is a presentation alignment inside Lingxi; it does not invoke or proxy Apple’s emoji keyboard.
 
-The Release build and all 154 Xcode tests passed after this change. A fresh host screenshot after reinstall showed `引擎停用`, so the simulator’s current app-group/dictionary activation state prevented a valid post-change emoji interaction capture. That screenshot is excluded from acceptance evidence; the code is compiled and the behavior remains pending real-host visual verification after resources/full access are restored.
+## Live resource initialization used for validation
+
+The first post-merge install correctly contained no bundled dictionaries, but the simulator had no active App Group release and therefore displayed `引擎停用`. This is the expected independent-distribution failure state, not an emoji rendering failure. For the live check, the existing development-only channel `/Volumes/TBU/Workspace/Lingxi/distribution/dev_local_channel.py` was served locally, the Release app was rebuilt with its loopback channel URL, and the host App checked and activated release `2026.11.16.1`. The App Group then contained verified `base.lx`, `domain.lx`, `english-words.tsv`, and `emoji-annotations.tsv`; the Settings page reported `词库已就绪` and Files reloaded an engine-enabled Lingxi keyboard.
+
+The valid post-initialization screenshot is `assets/2026-11-16-keyboard-gui-followup/local-emoji-panel-engine-ready.png`. It shows the local `Search Emoji` header, color emoji glyphs without ordinary white key surfaces, and the bottom controls that return to Lingxi. The first tap at the old coordinate opened Files search and is excluded; the second tap was recalibrated from the current screenshot and produced this valid panel capture. The loopback channel was used only for simulator validation and is not a production configuration.
+
+The Release build and all 154 Xcode tests passed after this change. This validates the new panel in the real Files host with locally initialized dictionaries. Native emoji database/search/history parity, ordinary Return, natural-code double mixed-literal behavior, VoiceOver activation, and the complete geometry matrix remain open.

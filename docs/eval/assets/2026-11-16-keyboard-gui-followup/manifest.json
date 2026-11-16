@@ -21,6 +21,10 @@
     {"name":"fullpinyin-ni1-postfix.png","sha256":"3c4b5d7e65a096239478143ecfac29b7a4f50b22289cc072510083c1e7c004a1","size":196867,"result":"pass: ni1 marked and candidate"},
     {"name":"fullpinyin-candidate-commit-postfix.png","sha256":"ec1a014d6cdad3fa49ea274b9b5d4ceba49619cda279986073bc5738a888c456","size":192150,"result":"pass: candidate commits ni1"},
     {"name":"fullpinyin-emoji-panel-postfix.png","sha256":"f3d50e5b2c3c8dcbade47de2b8278d5412e6145fab5a07887d4356df45308ccf","size":596649,"result":"observed: local emoji panel"},
+    {"name":"local-emoji-panel-engine-ready.png","sha256":"c4385e15f6adb07887be35356b13baa92dc563fbee5624a4805803f756f2e48c","size":399769,"result":"pass: local native-like panel in Files after App Group dictionary activation"},
+    {"name":"emoji-native-7x4-frequency.png","sha256":"9d1792ce89ec5aa13f4bbc7d6f8e2c5ee284dabd107e6f06baab4010b8189912","size":477169,"result":"pass: real Files native-style emoji layout, 7 columns x 4 rows, frequently used footer"},
+    {"name":"emoji-native-7x4-smileys.png","sha256":"759992a79ec9b193cef2f163147b976e2c60f30bdf614b1dbc5f2c19c2865385","size":494836,"result":"pass: real Files smileys category selection and 7 columns x 4 rows"},
+    {"name":"emoji-native-7x4-smileys-page2.png","sha256":"36b5d1cdc3b23951a1c21de8377767289433484cf1df5a1db99d4ca14a2dbf66","size":485422,"result":"pass: real Files vertical swipe advances the smileys category page"},
     {"name":"fullpinyin-emoji-inserted-postfix.png","sha256":"df74dd01caa3c01f6d3b74f38ce3f18b98f8a40b6c4924c8d59e45bacc93b45e","size":612163,"result":"pass: emoji insertion"},
     {"name":"fullpinyin-delete-emoji-postfix.png","sha256":"9f8fe55b07794236c9e0db6f1ae470d822c93f29c0d948411146bd1ab27aa971","size":595539,"result":"pass: emoji deletion"},
     {"name":"fullpinyin-delete-number-postfix.png","sha256":"6850462602870cfcb12b1cbaba2d63e8934248965a349fa7e5c0bcc74766afe9","size":595252,"result":"pass: numeric literal deletion"},
@@ -43,13 +47,15 @@
   "nativeReferences": [
     {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.09.04 PM.png","sha256":"6eea8195040bd1487b96de2415f36f685b548dc8db6f7f8bc97eb6650dfcd1cb","size":182441,"comparison":"keyboard-region pixel difference 0.0 versus numeric-current-try2.png"},
     {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.10.06 PM.png","sha256":"81e8f111fdfc8b192f73520a552eb955147eba5b82f94b72a74f6126bbc60c49","size":180151,"comparison":"keyboard-region pixel difference 0.0 versus symbol-postfix-current.png"},
-    {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png","sha256":"cd32f7dd622880d3a5525995c55e94ae7b4fc99906fdd11838321d3bde9214b1","size":594586,"comparison":"native emoji visual reference; current local panel remains structurally different"}
+    {"path":"/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-2026 at 7.29.53 PM.png","sha256":"cd32f7dd622880d3a5525995c55e94ae7b4fc99906fdd11838321d3bde9214b1","size":594586,"comparison":"native emoji visual reference for Search Emoji, 7x4 grid, category footer; local panel now follows this structure within offline limits"}
   ],
   "implementation": {
     "nativeLikeEmojiPanel": {
       "source": "apple/ios/LingxiKeyboard/KeyboardRootView.swift",
-      "status": "compiled; host visual capture blocked by engine-disabled simulator state",
-      "behavior": "local offline emoji catalog, native-style Search Emoji header, unboxed color glyphs, existing return/touch/accessibility bindings preserved"
+      "status": "validated in real Files host after local App Group dictionary activation",
+      "behavior": "local offline emoji catalog, native-style Search Emoji header, unboxed color glyphs, existing return/touch/accessibility bindings preserved",
+      "validation": "emoji-native-7x4-frequency.png; emoji-native-7x4-smileys.png; emoji-native-7x4-smileys-page2.png; development-only loopback channel activated release 2026.11.16.1",
+      "dataSource": "Unicode Emoji 18.0 emoji-test.txt, 2026-04-30; 19 E18.0 fully-qualified sequences filtered after missing-glyph evidence on iOS 27.2 simulator"
     },
     "nativeEmojiBridge": "not available as a targeted public keyboard-extension operation; advanceToNextInputMode only advances the system input-mode chain"
   }

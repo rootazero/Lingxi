@@ -31,11 +31,14 @@ struct KeyboardLayerTests {
     }
 
     @Test(arguments: [KeyboardInputState.Layer.numbers, .numbersMore, .symbols, .emoji, .emoticons])
-    func phonePanelsExposeEmojiAndEmoticonNavigation(_ layer: KeyboardInputState.Layer) {
+    func phonePanelsExposeEmojiCategoryAndEmoticonNavigation(_ layer: KeyboardInputState.Layer) {
         let state = KeyboardInputState(layer: layer)
         let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
         if layer == .emoji {
-            #expect(layout.keys.contains { $0.action == .emoticons })
+            for category in KeyboardPanelCatalog.EmojiCategory.allCases {
+                #expect(layout.keys.contains { $0.action == .emojiCategory(Int16(category.rawValue)) })
+            }
+            #expect(layout.keys.contains { $0.action == .delete })
         } else if layer == .emoticons {
             #expect(layout.keys.contains { $0.action == .emoji })
         } else {

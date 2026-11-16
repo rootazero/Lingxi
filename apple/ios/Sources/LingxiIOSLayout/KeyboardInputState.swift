@@ -13,24 +13,28 @@ public struct KeyboardInputState: Equatable, Sendable {
     public let width: Width
     public let shiftHeld: Bool
     public let panelPage: Int
+    public let emojiCategory: KeyboardPanelCatalog.EmojiCategory
 
     public init(language: Language = .chinese, layer: Layer = .alphabet,
                 letterCase: LetterCase = .lower, width: Width = .auto, shiftHeld: Bool = false,
-                panelPage: Int = 0) {
+                panelPage: Int = 0, emojiCategory: KeyboardPanelCatalog.EmojiCategory = .frequentlyUsed) {
         self.language = language
         self.layer = layer
         self.letterCase = letterCase
         self.width = width
         self.shiftHeld = shiftHeld
         self.panelPage = max(0, panelPage)
+        self.emojiCategory = emojiCategory
     }
 
     public func replacing(language: Language? = nil, layer: Layer? = nil,
                           letterCase: LetterCase? = nil, width: Width? = nil,
-                          shiftHeld: Bool? = nil, panelPage: Int? = nil) -> Self {
+                          shiftHeld: Bool? = nil, panelPage: Int? = nil,
+                          emojiCategory: KeyboardPanelCatalog.EmojiCategory? = nil) -> Self {
         Self(language: language ?? self.language, layer: layer ?? self.layer,
              letterCase: letterCase ?? self.letterCase, width: width ?? self.width,
-             shiftHeld: shiftHeld ?? self.shiftHeld, panelPage: panelPage ?? self.panelPage)
+             shiftHeld: shiftHeld ?? self.shiftHeld, panelPage: panelPage ?? self.panelPage,
+             emojiCategory: emojiCategory ?? self.emojiCategory)
     }
 
     public var widthLabel: String {

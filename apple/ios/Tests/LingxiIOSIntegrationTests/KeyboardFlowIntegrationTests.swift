@@ -114,7 +114,7 @@ struct KeyboardFlowIntegrationTests {
         for _ in 0..<10 where flow.root.keyboardLayout?.keys.contains(where: { $0.action == .panelPage(1) }) == true {
             try flow.tap(.panelPage(1))
         }
-        try flow.tap(.emoticons)
+        try flow.tap(.emojiCategory(Int16(KeyboardPanelCatalog.EmojiCategory.smileysAndPeople.rawValue)))
         let elements = try #require(flow.root.accessibilityElements as? [UIAccessibilityElement])
         let identifiers = elements.compactMap { $0.accessibilityIdentifier }
         #expect(!elements.isEmpty)

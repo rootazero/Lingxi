@@ -1395,7 +1395,6 @@ impl WindowsHost {
                     )
                 )
         });
-        // OWNED describes storage; its sentence may contain Raw arcs.
         let candidate_trusted = candidate_admitted
             && candidate.as_ref().is_some_and(|candidate| {
                 candidate.source == ffi::abi::LX_CAND_SOURCE_STATIC

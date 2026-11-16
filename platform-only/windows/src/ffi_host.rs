@@ -311,7 +311,6 @@ impl FfiHost {
         field_scope: u64,
     ) -> Result<(), String> {
         let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        // SAFETY: this originating handle is live and all frame data has been copied.
         let status = unsafe {
             lx_host_observe_expression_output(
                 self.handle.as_ptr(),
@@ -332,7 +331,6 @@ impl FfiHost {
     }
 
     pub(crate) fn clear_expression_memory(&mut self) -> Result<(), String> {
-        // SAFETY: the handle is live and serially accessed through &mut self.
         let status = unsafe { lx_host_clear_expression_memory(self.handle.as_ptr()) };
         if status == LxStatus::Ok {
             Ok(())

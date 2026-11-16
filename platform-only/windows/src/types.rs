@@ -257,6 +257,35 @@ pub struct PreeditItem {
     pub kind: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputSource {
+    L1Candidate,
+    UnverifiedCandidate,
+    Raw,
+    Direct,
+    Punctuation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSpan {
+    pub start_utf16: u32,
+    pub end_utf16: u32,
+    pub source: OutputSource,
+    pub trusted: bool,
+    pub engine_epoch: u64,
+    pub generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSnapshot {
+    pub text: String,
+    pub revision: u64,
+    pub digest: [u8; 32],
+    pub utf16_len: u32,
+    pub can_undo: bool,
+    pub spans: Vec<OutputSpan>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateItem {
     pub text: String,

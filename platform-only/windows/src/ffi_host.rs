@@ -6,7 +6,9 @@ use crate::types::{
 };
 use engine::{EmojiIndex, EnglishIndex, MAX_EMOJI_FILE_BYTES, MAX_ENGLISH_FILE_BYTES};
 use ffi::abi::{LX_CANDIDATE_ABI_VERSION, LX_LEARNING_STATISTICS_VERSION};
-use ffi::ai_abi::lx_host_display_pinyin;
+use ffi::ai_abi::{
+    lx_host_clear_expression_memory, lx_host_display_pinyin, lx_host_observe_expression_output,
+};
 use ffi::host::{lx_host_clear_learning_statistics, lx_host_clear_personal_expressions};
 use ffi::{
     LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER,
@@ -28,6 +30,7 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Instant;
 
+#[derive(Clone, Copy)]
 pub(crate) enum HostEvent {
     Char(u8),
     Backspace,
@@ -299,6 +302,45 @@ impl FfiHost {
             return Err(format!("lx_host_current_frame returned {status:?}"));
         }
         copy_frame(self.handle, frame)
+    }
+
+    pub(crate) fn observe_expression_output(
+        &mut self,
+        receipt_id: u64,
+        generation: u64,
+        field_scope: u64,
+    ) -> Result<(), String> {
+        let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // SAFETY: this originating handle is live and all frame data has been copied.
+        let status = unsafe {
+            lx_host_observe_expression_output(
+                self.handle.as_ptr(),
+                receipt_id,
+                generation,
+                field_scope,
+                now_ms,
+                1,
+            )
+        };
+        if status == LxStatus::Ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "lx_host_observe_expression_output returned {status:?}"
+            ))
+        }
+    }
+
+    pub(crate) fn clear_expression_memory(&mut self) -> Result<(), String> {
+        // SAFETY: the handle is live and serially accessed through &mut self.
+        let status = unsafe { lx_host_clear_expression_memory(self.handle.as_ptr()) };
+        if status == LxStatus::Ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "lx_host_clear_expression_memory returned {status:?}"
+            ))
+        }
     }
 
     pub(crate) fn persist(&mut self) -> Result<(), String> {

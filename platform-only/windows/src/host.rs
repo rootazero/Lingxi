@@ -7,10 +7,12 @@ use crate::dictionary_library::{
 };
 use crate::ffi_host::{FfiHost, HostEvent};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
+use crate::output::OutputDocument;
 use crate::resources::ResourcePaths;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
-    DictionaryOperationResult, LearningOperationResult, SettingsResult, SupplementalSources,
+    DictionaryOperationResult, LearningOperationResult, OutputSnapshot, OutputSource,
+    SettingsResult, SupplementalSources,
 };
 use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
 use std::collections::BTreeMap;
@@ -69,6 +71,9 @@ pub struct WindowsHost {
     learning_write_disabled: bool,
     frame: DesktopSnapshot,
     pending_commit: String,
+    output: OutputDocument,
+    partial_output_trusted: bool,
+    partial_expression_admitted: bool,
     selection_navigated: bool,
     error: Option<String>,
     error_status: &'static str,
@@ -148,6 +153,9 @@ impl WindowsHost {
                     learning_write_disabled: false,
                     frame,
                     pending_commit: String::new(),
+                    output: OutputDocument::default(),
+                    partial_output_trusted: true,
+                    partial_expression_admitted: true,
                     selection_navigated: false,
                     error: startup_error,
                     error_status: "libraryError",
@@ -176,6 +184,9 @@ impl WindowsHost {
                 learning_write_disabled: false,
                 frame: DesktopSnapshot::default(),
                 pending_commit: String::new(),
+                output: OutputDocument::default(),
+                partial_output_trusted: true,
+                partial_expression_admitted: true,
                 selection_navigated: false,
                 error: startup_error.or(Some(error.message)),
                 error_status: error.status,
@@ -212,6 +223,9 @@ impl WindowsHost {
             config,
             frame: DesktopSnapshot::default(),
             pending_commit: String::new(),
+            output: OutputDocument::default(),
+            partial_output_trusted: true,
+            partial_expression_admitted: true,
             selection_navigated: false,
             error: Some(message),
             error_status: status,
@@ -240,6 +254,7 @@ impl WindowsHost {
     pub fn process_input(&mut self, input: WindowInput) -> DesktopSnapshot {
         match input.phase {
             InputPhase::FocusLost => {
+                self.invalidate_output_context();
                 self.modifier_presses.clear();
                 self.punctuation.reset_session();
                 self.last_candidate_repeat = None;
@@ -329,6 +344,7 @@ impl WindowsHost {
         } else {
             None
         };
+        self.invalidate_output_context();
         self.input_mode = mode;
         committed.unwrap_or_else(|| self.snapshot())
     }
@@ -506,7 +522,13 @@ impl WindowsHost {
                 self.config.smart_punctuation_enabled,
             )
         };
-        if !self.append_direct(&converted) {
+        let trusted = !raw_structure_start
+            && self.input_mode == InputMode::Chinese
+            && self.output.can_extend_l1(self.engine_epoch)
+            && converted
+                .chars()
+                .all(|ch| "，。！？；：（）【】「」“”‘’、".contains(ch));
+        if !self.append_host_output(&converted, OutputSource::Punctuation, trusted) {
             return false;
         }
         self.punctuation = next;
@@ -514,11 +536,30 @@ impl WindowsHost {
     }
 
     fn append_direct(&mut self, text: &str) -> bool {
+        self.append_host_output(text, OutputSource::Direct, false)
+    }
+
+    fn append_host_output(&mut self, text: &str, source: OutputSource, trusted: bool) -> bool {
         if self.engine.is_none() {
             return false;
         }
+        if text.is_empty() {
+            return true;
+        }
         if self.frame.commit.is_empty() && !self.pending_commit.is_empty() {
             self.frame.commit = self.pending_commit.clone();
+        }
+        if !trusted {
+            self.invalidate_output_context();
+        }
+        if self
+            .output
+            .append(text, source, trusted, self.engine_epoch, None)
+            .is_none()
+        {
+            self.error = Some("native output capacity exhausted".to_owned());
+            self.error_status = "engineError";
+            return false;
         }
         self.frame.commit.push_str(text);
         self.pending_commit.push_str(text);
@@ -552,6 +593,38 @@ impl WindowsHost {
     pub fn move_page(&mut self, delta: i16) -> DesktopSnapshot {
         self.last_candidate_repeat = None;
         self.process_event(HostEvent::MovePage(delta))
+    }
+
+    pub fn output_snapshot(&self) -> OutputSnapshot {
+        self.output.snapshot()
+    }
+
+    pub fn clear_output(&mut self) -> OutputSnapshot {
+        self.invalidate_output_context();
+        self.output.clear();
+        self.snapshot();
+        self.output.snapshot()
+    }
+
+    pub fn undo_output(&mut self, expected_revision: u64) -> bool {
+        if !self.output.undo(expected_revision) {
+            return false;
+        }
+        self.invalidate_output_context();
+        self.snapshot();
+        true
+    }
+
+    fn invalidate_output_context(&mut self) {
+        self.output.invalidate();
+        self.partial_output_trusted = self.frame.raw_input.is_empty();
+        self.partial_expression_admitted = self.frame.raw_input.is_empty();
+        if let Some(engine) = self.engine.as_mut() {
+            if let Err(message) = engine.clear_expression_memory() {
+                self.error = Some(message);
+                self.error_status = "engineError";
+            }
+        }
     }
 
     pub fn consume_commit(&mut self) -> String {
@@ -932,6 +1005,10 @@ impl WindowsHost {
         extensions: &[String],
         catalog: &DictionaryCatalog,
     ) -> Result<(), String> {
+        let next_epoch = self
+            .engine_epoch
+            .checked_add(1)
+            .ok_or("engine epoch exhausted")?;
         if self.learning_write_disabled || self.library_write_disabled {
             return Err("learning writes are disabled until outstanding state is saved".to_owned());
         }
@@ -955,7 +1032,8 @@ impl WindowsHost {
         self.frame = frame;
         self.active_base_id = base_id.to_owned();
         self.active_extension_ids = extensions.to_vec();
-        self.engine_epoch += 1;
+        self.engine_epoch = next_epoch;
+        self.invalidate_output_context();
         self.selection_navigated = false;
         if let Some(engine) = self.engine.as_mut() {
             engine.set_learning_write_disabled(
@@ -1119,6 +1197,10 @@ impl WindowsHost {
         base_id: &str,
         extension_ids: &[String],
     ) -> Result<(), String> {
+        let next_epoch = self
+            .engine_epoch
+            .checked_add(1)
+            .ok_or("engine epoch exhausted")?;
         let paths = self
             .paths
             .as_ref()
@@ -1145,7 +1227,8 @@ impl WindowsHost {
         self.sources = sources;
         self.active_base_id = base_id.to_owned();
         self.active_extension_ids = extension_ids.to_vec();
-        self.engine_epoch += 1;
+        self.engine_epoch = next_epoch;
+        self.invalidate_output_context();
         self.set_learning_write_gate();
         Ok(())
     }
@@ -1272,7 +1355,52 @@ impl WindowsHost {
     }
 
     fn process_event(&mut self, event: HostEvent) -> DesktopSnapshot {
+        if matches!(event, HostEvent::Space | HostEvent::Select(_)) {
+            if let Some(engine) = self.engine.as_mut() {
+                match engine.current_frame() {
+                    Ok(frame) => self.frame = frame,
+                    Err(message) => {
+                        self.invalidate_output_context();
+                        self.error = Some(message);
+                        self.error_status = "engineError";
+                        return self.current_snapshot();
+                    }
+                }
+            }
+        }
         self.frame.commit.clear();
+        let selected_index = match event {
+            HostEvent::Space => Some(self.frame.highlight),
+            HostEvent::Select(index) => Some(index),
+            _ => None,
+        };
+        let candidate = selected_index
+            .and_then(|index| index.checked_sub(self.frame.window_start))
+            .and_then(|index| self.frame.candidates.get(index as usize))
+            .cloned();
+        let candidate_admitted = candidate.as_ref().is_some_and(|candidate| {
+            candidate.flags == 0
+                && matches!(
+                    (candidate.source, candidate.kind),
+                    (
+                        ffi::abi::LX_CAND_SOURCE_STATIC,
+                        ffi::abi::LX_CAND_KIND_SENTENCE
+                            | ffi::abi::LX_CAND_KIND_WORD
+                            | ffi::abi::LX_CAND_KIND_CHAR
+                            | ffi::abi::LX_CAND_KIND_COMPLETION
+                    ) | (
+                        ffi::abi::LX_CAND_SOURCE_OWNED,
+                        ffi::abi::LX_CAND_KIND_SENTENCE
+                            | ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION
+                    )
+                )
+        });
+        // OWNED describes storage; its sentence may contain Raw arcs.
+        let candidate_trusted = candidate_admitted
+            && candidate.as_ref().is_some_and(|candidate| {
+                candidate.source == ffi::abi::LX_CAND_SOURCE_STATIC
+                    && candidate.kind != ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION
+            });
         let selection_intent = match &event {
             HostEvent::Select(_) => LX_SELECTION_INTENT_EXPLICIT,
             HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
@@ -1298,18 +1426,73 @@ impl WindowsHost {
         };
         match result {
             Ok(frame) => {
+                if !self.pending_adoption_failed {
+                    self.error = None;
+                }
                 if is_navigation {
                     self.selection_navigated = had_candidates && !frame.candidates.is_empty();
                 }
                 if !frame.commit.is_empty() {
                     self.pending_commit = frame.commit.clone();
+                    let trusted = candidate_trusted && self.partial_output_trusted;
+                    let source = if trusted {
+                        OutputSource::L1Candidate
+                    } else if selected_index.is_some() {
+                        OutputSource::UnverifiedCandidate
+                    } else {
+                        OutputSource::Raw
+                    };
+                    let receipt = self.output.append(
+                        &frame.commit,
+                        source,
+                        trusted,
+                        self.engine_epoch,
+                        Some(frame.generation),
+                    );
+                    let recorded = receipt.is_some();
+                    let verified = receipt.as_ref().is_some_and(|receipt| {
+                        receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
+                    });
+                    if candidate_admitted && self.partial_expression_admitted && verified {
+                        if let (Some(engine), Some(receipt)) = (self.engine.as_mut(), receipt) {
+                            if let Err(message) = engine.observe_expression_output(
+                                receipt.id,
+                                frame.generation,
+                                receipt.field_scope,
+                            ) {
+                                self.output.invalidate();
+                                self.error = Some(message);
+                                self.error_status = "engineError";
+                            }
+                        }
+                    } else {
+                        self.invalidate_output_context();
+                    }
+                    if !recorded {
+                        self.error = Some("native output capacity exhausted".to_owned());
+                        self.error_status = "engineError";
+                    }
+                } else if selected_index.is_some() && !frame.raw_input.is_empty() {
+                    self.partial_output_trusted &= candidate_trusted;
+                    self.partial_expression_admitted &= candidate_admitted;
+                } else if matches!(event, HostEvent::Backspace)
+                    && self
+                        .frame
+                        .preedit
+                        .iter()
+                        .any(|item| item.kind == ffi::abi::LX_PREEDIT_KIND_COMMITTED)
+                {
+                    self.partial_output_trusted = false;
+                    self.partial_expression_admitted = false;
+                }
+                if frame.raw_input.is_empty() {
+                    self.partial_output_trusted = true;
+                    self.partial_expression_admitted = true;
                 }
                 self.frame = frame;
-                if !self.pending_adoption_failed {
-                    self.error = None;
-                }
             }
             Err(message) => {
+                self.invalidate_output_context();
                 if is_navigation {
                     self.selection_navigated = false;
                 }

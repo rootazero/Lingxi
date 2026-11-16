@@ -4,6 +4,7 @@ pub mod dictionary_library;
 mod ffi_host;
 pub mod host;
 pub mod input;
+mod output;
 pub mod resources;
 pub mod types;
 
@@ -20,5 +21,6 @@ pub use resources::{
 pub use types::{
     CandidateItem, DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
     DictionaryOperationResult, FuzzyConfig, LearningOperationResult, LearningStatistics,
-    PreeditItem, SettingsResult, SupplementalSourceStatus, SupplementalSources,
+    OutputSnapshot, OutputSource, OutputSpan, PreeditItem, SettingsResult,
+    SupplementalSourceStatus, SupplementalSources,
 };

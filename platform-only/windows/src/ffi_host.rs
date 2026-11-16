@@ -1,3 +1,4 @@
+use crate::ai::{AiPreferences, ProviderPreference, CLOUD_L2_FIELD_SCOPE};
 use crate::dictionary_library::DictionaryCatalog;
 use crate::l2::{self, L2Adapter, OwnedL2Wake};
 use crate::resources::{OptionalResourcePath, ResourcePaths};
@@ -261,7 +262,7 @@ impl FfiHost {
         config_revision: u64,
         enabled: bool,
         generation: u64,
-        replacement_slots: u8,
+        preferences: &AiPreferences,
     ) -> Result<(), String> {
         self.l2.configure(config_revision, enabled);
         let identity = self.l2.identity(generation);
@@ -274,15 +275,34 @@ impl FfiHost {
             &activate,
         )?;
         self.l2.remember_effects(&effects);
+        let mode = match preferences.provider {
+            ProviderPreference::Local => L2ProviderMode::Local,
+            ProviderPreference::Cloud => L2ProviderMode::Cloud,
+        };
+        let cloud_policy = match preferences.provider {
+            ProviderPreference::Local => 1,
+            ProviderPreference::Cloud => preferences
+                .cloud_consent
+                .as_ref()
+                .filter(|consent| consent.granted && consent.field_scope == CLOUD_L2_FIELD_SCOPE)
+                .map_or(0, |_| 2),
+        };
+        let consent_revision = match preferences.provider {
+            ProviderPreference::Local => 1,
+            ProviderPreference::Cloud => preferences
+                .cloud_consent
+                .as_ref()
+                .map_or(0, |consent| consent.policy_revision.max(1)),
+        };
         let config = ai::L2ConfigV2 {
             config_revision: config_revision.max(1),
             capability_revision: 1,
             ai_enabled: enabled,
-            mode: L2ProviderMode::Local,
+            mode,
             continuation_enabled: false,
-            tail_slots: u32::from(replacement_slots.clamp(1, 2)),
-            cloud_policy: 1,
-            consent_revision: 1,
+            tail_slots: u32::from(preferences.replacement_slots.clamp(1, 2)),
+            cloud_policy,
+            consent_revision,
             cloud_ready: false,
             local_model_identity: None,
         };
@@ -370,12 +390,17 @@ impl FfiHost {
         }
     }
 
+    pub(crate) fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
+        self.l2.overlay()
+    }
+
     pub(crate) fn select_l2(
         &mut self,
         token_id: u64,
         generation: u64,
     ) -> Result<DesktopSnapshot, String> {
         let frame = l2::select_l2(self.handle.as_ptr(), token_id, generation)?;
+        self.l2.clear_overlay();
         copy_frame(self.handle, frame)
     }
 

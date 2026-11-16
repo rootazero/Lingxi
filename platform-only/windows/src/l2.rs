@@ -3,7 +3,8 @@ use ffi::ai_abi::{
     LxAiEffect, LxAiEvent, LxAiIdentity, LxAiResult,
 };
 use ffi::ai_wire::l2_codec::{decode_l2_request, L2_RESULT_KIND};
-use ffi::ai_wire::L2RequestEnvelope as SharedL2Request;
+use ffi::ai_wire::l2_overlay::{decode_l2_overlay, L2OverlayView, L2_OVERLAY_KIND};
+use ffi::ai_wire::L2RequestEnvelope;
 use ffi::{LxBytes, LxFrame, LxHost, LxStatus};
 use std::mem::size_of;
 use std::ptr;
@@ -42,7 +43,8 @@ pub(crate) struct L2Adapter {
     config_revision: u64,
     enabled: bool,
     wake: Option<OwnedL2Wake>,
-    request: Option<(LxAiIdentity, SharedL2Request)>,
+    request: Option<(LxAiIdentity, L2RequestEnvelope)>,
+    overlay: Option<L2OverlayView>,
 }
 
 impl L2Adapter {
@@ -56,6 +58,7 @@ impl L2Adapter {
             enabled: false,
             wake: None,
             request: None,
+            overlay: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl L2Adapter {
         self.input_epoch = self.input_epoch.saturating_add(1).max(1);
         self.wake = None;
         self.request = None;
+        self.overlay = None;
     }
 
     pub(crate) fn configure(&mut self, config_revision: u64, enabled: bool) {
@@ -70,6 +74,7 @@ impl L2Adapter {
         self.enabled = enabled;
         self.wake = None;
         self.request = None;
+        self.overlay = None;
     }
 
     pub(crate) fn identity(&self, generation: u64) -> LxAiIdentity {
@@ -111,6 +116,11 @@ impl L2Adapter {
                     timer_token,
                 });
             }
+            if effect.kind == L2_OVERLAY_KIND {
+                if let Ok(view) = decode_l2_overlay(&effect.payload) {
+                    self.overlay = Some(view);
+                }
+            }
             if effect.kind == ffi::ai_wire::l2_codec::L2_REQUEST_KIND {
                 if let Ok(request) = decode_l2_request(&effect.payload) {
                     self.request = Some((effect.identity, request));
@@ -119,11 +129,19 @@ impl L2Adapter {
         }
     }
 
+    pub(crate) fn overlay(&self) -> Option<L2OverlayView> {
+        self.overlay.clone()
+    }
+
+    pub(crate) fn clear_overlay(&mut self) {
+        self.overlay = None;
+    }
+
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
     }
 
-    pub(crate) fn request(&self) -> Option<SharedL2Request> {
+    pub(crate) fn request(&self) -> Option<L2RequestEnvelope> {
         self.request.as_ref().map(|(_, request)| request.clone())
     }
 

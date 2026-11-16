@@ -165,7 +165,7 @@ impl WindowsHost {
         } else {
             "libraryError"
         };
-        match opened {
+        let mut host = match opened {
             Ok((mut engine, frame)) => {
                 let library_write_disabled = library_startup_error.is_some();
                 engine.set_learning_write_disabled(library_write_disabled);
@@ -246,7 +246,24 @@ impl WindowsHost {
                 punctuation: PunctuationState::default(),
                 last_candidate_repeat: None,
             },
+        };
+        host.ai_config_revision = 1;
+        host.ai_admission_open =
+            host.ai_preferences.master_enabled && host.ai_preferences.l2_enabled;
+        if let Some(engine) = host.engine.as_mut() {
+            let enabled = host.ai_preferences.master_enabled && host.ai_preferences.l2_enabled;
+            if let Err(error) = engine.configure_l2(
+                host.ai_config_revision,
+                enabled,
+                host.frame.generation,
+                &host.ai_preferences,
+            ) {
+                host.ai_admission_open = false;
+                host.error = Some(error);
+                host.error_status = "aiError";
+            }
         }
+        host
     }
 
     pub fn failed(
@@ -777,7 +794,7 @@ impl WindowsHost {
                 next_config_revision,
                 self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
                 self.frame.generation,
-                self.ai_preferences.replacement_slots,
+                &self.ai_preferences,
             ) {
                 self.ai_admission_open = false;
                 self.error = Some(error.clone());
@@ -818,6 +835,7 @@ impl WindowsHost {
             .as_mut()
             .ok_or_else(|| "engine is unavailable".to_owned())?;
         engine.deliver_l2_result(payload, now_ms)?;
+        self.frame = engine.current_frame()?;
         Ok(self.snapshot())
     }
 
@@ -826,6 +844,10 @@ impl WindowsHost {
             .as_mut()
             .ok_or_else(|| "engine is unavailable".to_owned())?
             .set_l2_first_row_count(generation, count)
+    }
+
+    pub fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
+        self.engine.as_ref().and_then(FfiHost::l2_overlay)
     }
 
     pub fn select_l2_candidate(
@@ -842,8 +864,10 @@ impl WindowsHost {
         let mut frame = frame;
         frame.commit.clear();
         self.frame = frame;
-        if !commit.is_empty() {
-            self.append_host_output(&commit, OutputSource::UnverifiedCandidate, false);
+        if !commit.is_empty()
+            && !self.append_host_output(&commit, OutputSource::UnverifiedCandidate, false)
+        {
+            return Err("L2 candidate output was rejected".to_owned());
         }
         Ok(self.snapshot())
     }
@@ -995,6 +1019,23 @@ impl WindowsHost {
                         if applied.persistence_error.is_empty() {
                             self.ai_preferences = ai;
                             self.ai_config_revision = next_revision;
+                            let enabled = self.ai_preferences.master_enabled
+                                && self.ai_preferences.l2_enabled;
+                            if let Some(engine) = self.engine.as_mut() {
+                                if let Err(error) = engine.configure_l2(
+                                    next_revision,
+                                    enabled,
+                                    self.frame.generation,
+                                    &self.ai_preferences,
+                                ) {
+                                    self.ai_admission_open = false;
+                                    applied.persistence_error = error.clone();
+                                    self.error = Some(error);
+                                    self.error_status = "aiError";
+                                }
+                            }
+                        }
+                        if applied.persistence_error.is_empty() {
                             self.ai_admission_open = true;
                             applied.settings = self.config.clone();
                         }
@@ -1549,6 +1590,13 @@ impl WindowsHost {
             FfiHost::create_with_catalog(next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
+        let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
+        replacement.configure_l2(
+            self.ai_config_revision,
+            enabled,
+            frame.generation,
+            &self.ai_preferences,
+        )?;
         let mut old = self
             .engine
             .replace(replacement)

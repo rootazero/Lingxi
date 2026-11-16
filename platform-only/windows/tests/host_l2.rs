@@ -1,8 +1,13 @@
 #![forbid(unsafe_code)]
 
-use lingxi_windows::ai::{AiSettingsUpdate, ProviderPreference, SecretUpdate};
+use ai::L2Result;
+use ffi::ai_wire::l2_codec::encode_l2_result;
+use format::ai_contract::{
+    ByteSpan, CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate,
+};
+use lingxi_windows::ai::{AiPreferences, AiSettingsUpdate, ProviderPreference, SecretUpdate};
 use lingxi_windows::{
-    ConfigStore, DesktopConfig, DesktopKey, HostPaths, ResourcePaths, WindowsHost,
+    ConfigStore, DesktopConfig, DesktopKey, HostPaths, OutputSource, ResourcePaths, WindowsHost,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +71,54 @@ fn key(value: &str) -> DesktopKey {
     }
 }
 
+fn encode_claim_result(host: &WindowsHost, mut claim: L2CandidateClaim) -> Vec<u8> {
+    let request = host.pending_l2_request().unwrap().clone();
+    let stamp = request.stamp;
+    let registration = stamp.registration_stamp();
+    claim.proof_digest = claim.digest_for(&registration);
+    let candidate = ValidatedL2Candidate::from_wire(claim).unwrap();
+    encode_l2_result(&L2Result {
+        schema_version: 1,
+        request: stamp,
+        replacement_candidates: vec![candidate],
+        associations: vec![],
+        sentence_candidate: None,
+        decision: None,
+    })
+    .unwrap()
+}
+
+fn valid_result(host: &WindowsHost, text: &str, reading: &str) -> Vec<u8> {
+    let request = host.pending_l2_request().unwrap().clone();
+    let stamp = request.stamp;
+    let (typed_syllables, normalized_syllables, continuation_syllables, proof_kind) =
+        if text == "你妮" {
+            (
+                vec![reading.to_owned()],
+                vec![reading.to_owned(), reading.to_owned()],
+                vec![reading.to_owned()],
+                ProofKind::BoundedContinuation,
+            )
+        } else {
+            (
+                vec![reading.to_owned()],
+                vec![reading.to_owned()],
+                vec![],
+                ProofKind::Exact,
+            )
+        };
+    let claim = L2CandidateClaim {
+        text: text.to_owned(),
+        typed_syllables,
+        normalized_syllables,
+        continuation_syllables,
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind,
+        source: CandidateSource::L2Candidate,
+    };
+    encode_claim_result(host, claim)
+}
 fn enable_l2(host: &mut WindowsHost, slots: u8) {
     let view = host.ai_preferences();
     host.configure_ai(AiSettingsUpdate {
@@ -83,6 +136,187 @@ fn enable_l2(host: &mut WindowsHost, slots: u8) {
     .unwrap();
 }
 
+#[test]
+fn persisted_provider_is_applied_on_create_and_reload_without_fallback() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut preferences = AiPreferences::default();
+    preferences.master_enabled = true;
+    preferences.l2_enabled = true;
+    preferences.provider = ProviderPreference::Cloud;
+    dir.config().save_ai(&preferences).unwrap();
+
+    let mut host = host(&dir);
+    host.process_key(key("ni"));
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+
+    preferences.provider = ProviderPreference::Local;
+    dir.config().save_ai(&preferences).unwrap();
+    let result = host.reload_config();
+    assert!(result.persistence_error.is_empty(), "{result:?}");
+    host.process_key(key("hao"));
+    assert!(host.pending_l2_wake().is_some());
+}
+
+#[test]
+fn reload_disable_closes_live_l2_runtime() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    host.process_key(key("ni"));
+    assert!(host.pending_l2_wake().is_some());
+
+    let mut preferences = dir.config().load_ai().unwrap();
+    preferences.master_enabled = false;
+    preferences.l2_enabled = false;
+    dir.config().save_ai(&preferences).unwrap();
+    let result = host.reload_config();
+    assert!(result.persistence_error.is_empty(), "{result:?}");
+
+    host.process_key(key("hao"));
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+}
+
+#[test]
+fn valid_public_result_is_published_selected_committed_and_learned() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    let frame = host.process_key(key("ni"));
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    host.fire_l2_wake(deadline).unwrap();
+    let result = valid_result(&host, "你妮", "ni");
+    let request_deadline = host.pending_l2_request().unwrap().deadline_ms;
+    let _view = host
+        .deliver_l2_result(&result, request_deadline.saturating_sub(1))
+        .unwrap();
+    let overlay = host.l2_overlay().expect("publication effect is retained");
+    assert_eq!(overlay.result.replacement_candidates.len(), 1);
+    assert_eq!(overlay.result.replacement_candidates[0].text, "你妮");
+    assert_eq!(overlay.token_ids.len(), 1);
+    let token_id = overlay.token_ids[0];
+    let frame_generation = overlay.frame_generation;
+    let committed = host
+        .select_l2_candidate(token_id, frame_generation)
+        .unwrap();
+    assert!(committed.preedit.is_empty());
+    let output = host.output_snapshot();
+    assert_eq!(output.text, "你妮");
+    assert_eq!(output.spans.len(), 1);
+    assert_eq!(output.spans[0].source, OutputSource::UnverifiedCandidate);
+    assert!(!output.spans[0].trusted);
+    assert!(host.l2_overlay().is_none());
+    assert!(host
+        .select_l2_candidate(token_id, frame_generation)
+        .is_err());
+}
+#[test]
+fn public_result_rejections_keep_output_and_overlay_empty() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    for rejection in ["reading", "span"] {
+        let dir = TestDir::new();
+        let mut host = host(&dir);
+        enable_l2(&mut host, 2);
+        let frame = host.process_key(key("ni"));
+        let (_, wake_deadline, _) = host.pending_l2_wake().unwrap();
+        host.set_l2_first_row_count(frame.generation, 2).unwrap();
+        host.fire_l2_wake(wake_deadline).unwrap();
+        let request = host.pending_l2_request().unwrap().clone();
+        let mut claim = L2CandidateClaim {
+            text: "你".to_owned(),
+            typed_syllables: vec![if rejection == "reading" {
+                "hao".to_owned()
+            } else {
+                "ni".to_owned()
+            }],
+            normalized_syllables: vec![if rejection == "reading" {
+                "hao".to_owned()
+            } else {
+                "ni".to_owned()
+            }],
+            continuation_syllables: vec![],
+            key_span: request.stamp.remaining_key_span,
+            proof_digest: [0; 32],
+            proof_kind: ProofKind::Exact,
+            source: CandidateSource::L2Candidate,
+        };
+        if rejection == "span" {
+            claim.key_span = ByteSpan {
+                start: request.stamp.remaining_key_span.start,
+                end: request.stamp.remaining_key_span.end.saturating_add(1),
+            };
+        }
+        let payload = encode_claim_result(&host, claim);
+        let output_before = host.output_snapshot();
+        host.deliver_l2_result(&payload, request.deadline_ms.saturating_sub(1))
+            .unwrap();
+        assert_eq!(host.output_snapshot(), output_before);
+        let overlay = host.l2_overlay().expect("publication outcome is retained");
+        assert!(
+            overlay.token_ids.is_empty(),
+            "{rejection} claim minted a token"
+        );
+    }
+
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    let frame = host.process_key(key("ni"));
+    let (_, wake_deadline, _) = host.pending_l2_wake().unwrap();
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    host.fire_l2_wake(wake_deadline).unwrap();
+    let request = host.pending_l2_request().unwrap().clone();
+    let payload = valid_result(&host, "你妮", "ni");
+    host.process_key(key("hao"));
+    assert!(host
+        .deliver_l2_result(&payload, request.deadline_ms.saturating_sub(1))
+        .is_err());
+    assert!(host.l2_overlay().is_none());
+}
+#[test]
+fn malformed_result_is_rejected_without_changing_l1() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("ni"));
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    host.fire_l2_wake(deadline).unwrap();
+    assert!(host.pending_l2_request().is_some());
+
+    let output_before = host.output_snapshot();
+    assert!(host.deliver_l2_result(&[4, 0, 0, 0], deadline).is_err());
+    assert_eq!(host.output_snapshot(), output_before);
+    assert!(host.pending_l2_request().is_some());
+}
+#[test]
+fn configure_ai_preserves_cloud_selection_without_local_fallback() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    let view = host.ai_preferences();
+    host.configure_ai(AiSettingsUpdate {
+        master_enabled: true,
+        l2_enabled: true,
+        provider: ProviderPreference::Cloud,
+        replacement_slots: 1,
+        local_endpoint: view.local_endpoint,
+        local_model: view.local_model,
+        cloud_endpoint: view.cloud_endpoint,
+        cloud_model: view.cloud_model,
+        cloud_consent: view.cloud_consent,
+        cloud_key: SecretUpdate::Keep,
+    })
+    .unwrap();
+    host.process_key(key("ni"));
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+}
 #[test]
 fn real_host_routes_key_through_shared_scheduler_and_copies_request() {
     let _guard = TEST_LOCK.lock().unwrap();

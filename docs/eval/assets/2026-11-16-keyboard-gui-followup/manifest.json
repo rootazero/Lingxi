@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "run": "2026-11-16-ios-keyboard-gui-followup",
+  "device": {
+    "udid": "CE492DAC-44A0-4953-A567-795F4AA405FF",
+    "model": "iPhone 18 Pro Simulator",
+    "os": "iOS 27.2",
+    "screenshotPixels": [1206, 2622],
+    "deviceHubPhoneGroup": {"x": 632, "y": 126, "width": 297, "height": 647}
+  },
+  "excluded": [
+    "natural-double-ni1-try570.png"
+  ],
+  "files": [
+    {"name":"palette-postfix-system-background.png","sha256":"ff283f967a1081dcf233477bb3de2f3c717c2c6d52103a3b707b8c951304f8d6","size":184979,"result":"pass: palette and outline comparison"},
+    {"name":"numeric-postfix-current.png","sha256":"2e198d2ecb1f2999766bcd85524dba7c107df3842a8d75a5ea8a91914d780f75","size":181773,"result":"pass: numeric layout comparison"},
+    {"name":"symbol-postfix-current.png","sha256":"dadfc4322f33b31bbe96f8830c2041ba6980e69617cebf6ae875f6473964b8a0","size":180359,"result":"pass: symbols layout comparison"},
+    {"name":"fullpinyin-n-postfix.png","sha256":"908c256a3a1ae956ace4243ce61b6e3a6f39084b1a029409660feabf3e14ed64","size":295968,"result":"pass: marked ni begins"},
+    {"name":"fullpinyin-ni-postfix.png","sha256":"d7bdb1befc454a5c8aa08e31bf8ec405ca6312af54667b04aecc2c2804ade449","size":198336,"result":"pass: full pinyin candidates"},
+    {"name":"fullpinyin-ni-numeric-postfix.png","sha256":"a2f4a0f7a28c47d46506be2993defc9c10dde9e26554c5fe23ce999467fabd4f","size":198037,"result":"pass: marked composition survives numeric layer"},
+    {"name":"fullpinyin-ni1-postfix.png","sha256":"3c4b5d7e65a096239478143ecfac29b7a4f50b22289cc072510083c1e7c004a1","size":196867,"result":"pass: ni1 marked and candidate"},
+    {"name":"fullpinyin-candidate-commit-postfix.png","sha256":"ec1a014d6cdad3fa49ea274b9b5d4ceba49619cda279986073bc5738a888c456","size":192150,"result":"pass: candidate commits ni1"},
+    {"name":"fullpinyin-emoji-panel-postfix.png","sha256":"f3d50e5b2c3c8dcbade47de2b8278d5412e6145fab5a07887d4356df45308ccf","size":596649,"result":"observed: local emoji panel"},
+    {"name":"fullpinyin-emoji-inserted-postfix.png","sha256":"df74dd01caa3c01f6d3b74f38ce3f18b98f8a40b6c4924c8d59e45bacc93b45e","size":612163,"result":"pass: emoji insertion"},
+    {"name":"fullpinyin-delete-emoji-postfix.png","sha256":"9f8fe55b07794236c9e0db6f1ae470d822c93f29c0d948411146bd1ab27aa971","size":595539,"result":"pass: emoji deletion"},
+    {"name":"fullpinyin-delete-number-postfix.png","sha256":"6850462602870cfcb12b1cbaba2d63e8934248965a349fa7e5c0bcc74766afe9","size":595252,"result":"pass: numeric literal deletion"},
+    {"name":"fullpinyin-reinput-one-postfix.png","sha256":"8809518dac3ad9558ea2d4c9b5434f7036c099d48d9a0b067ab56dbb1d1c0f6f","size":191452,"result":"pass: numeric literal reinput"},
+    {"name":"app-settings-current.png","sha256":"82ee7cd4a80b8e940e4ea282f65ee75b0e5468418c659b2296511de47d6af505","size":138813,"result":"pass: app settings navigation"},
+    {"name":"app-chinese-input-current.png","sha256":"f980ad8eac145a9011cf8d5333719f1772821007bb118cb0d33afa9f278f0609","size":304901,"result":"pass: double input mode"},
+    {"name":"app-ziran-current.png","sha256":"4e5f9f11f8d58b1015013f7dbdde561d7034e84ea8fbfd657d4b5df87c503bfd","size":314651,"result":"pass: natural-code selection"},
+    {"name":"double-natural-idle.png","sha256":"35b2ba6abf330fccbc79f02dfd3ccf454d9d78c413146e0297bb7186b39aabf6","size":181167,"result":"pass: double scheme active in Files"},
+    {"name":"natural-double-ni-postfix.png","sha256":"cfef9562e205c90049f76f666e7a8103612cd8224a0434a687bddbbfe49324da","size":199704,"result":"pass: double ni marked candidates"},
+    {"name":"natural-double-ni-numeric-postfix.png","sha256":"34c9c0cf8e674ef6681eff938396b18708a2ee90ab043a92c2ca3be36b237ef6","size":189848,"result":"pass: double ni survives layer switch"},
+    {"name":"natural-double-ni1-postfix.png","sha256":"fa209023b017aad8aed61d06708bbfb6bec6153f9935f95955965de555f12d28","size":188581,"result":"fail: raw ni1, marked/candidate state lost"},
+    {"name":"natural-double-candidate-postfix.png","sha256":"0b8111dae9d598c461767614c8779f580f6c707fc35c7c76d98bdd30f17ab00d","size":188377,"result":"fail: candidate tap does not commit"},
+    {"name":"natural-double-emoji-postfix.png","sha256":"87483af50b6318ebd00f223e85ad939f4216c63d7c44c36da356d1a6629b3be9","size":368093,"result":"observed: compact offline panel differs from native"},
+    {"name":"messages-launch.png","sha256":"2a27b8ed5073f9620f08b99c6741fc50264ca0d84fe27742ad98764d8adc23e0","size":147224,"result":"blocked: host opened"},
+    {"name":"messages-thread.png","sha256":"838ee63f5c77b1ae9cce3e9a6e835388d546834120347a30b6d5e61d9f7a95d0","size":147745,"result":"blocked: thread opened"},
+    {"name":"messages-composer-focused.png","sha256":"4fae8d93430a19ee5d653903941be6d0858919cb28e370c3ff3c1b35d515f3a8","size":147926,"result":"blocked: composer did not summon keyboard"},
+    {"name":"messages-composer-tap2.png","sha256":"8285555e0a1e7bf43fa2b6c4d9cda4cfcf4f48d1f503d82b0bcad0299c87bff6","size":147489,"result":"blocked: composer did not summon keyboard"},
+    {"name":"scheme-menu-long-full-right-postfix.png","sha256":"372ae0573c1014e7e2919bd803e10975086582094ede8ee6ed079438bb04f425","size":180985,"result":"observed: full layout has no scheme menu hit at tested point"}
+  ]
+}

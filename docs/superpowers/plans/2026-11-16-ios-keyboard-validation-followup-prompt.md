@@ -73,6 +73,19 @@
 - 结束时列出通过项、失败/阻塞边界、未验证项。不要声称完全原生一致，不要关闭仍未确认的 VoiceOver 或 GUI todo。
 - 在本任务独立分支提交，先确认 main 未变化，再 `git merge --ff-only` 本地合入 main；不 push，不 reset，不清理其他 worktree。
 
+## 2026-11-16 follow-up status
+
+- [x] Release Simulator app/extension was rebuilt from the expected Rust receipt and installed on `CE492DAC-44A0-4953-A567-795F4AA405FF`.
+- [x] Same-host ordinary-key palette regression was traced to `76c8cfd0` and fixed in `apple/ios/LingxiKeyboard/KeyboardKeyView.swift`; `.systemBackground` surfaces, no normal heavy outline, ordinary radius 5, and nine-key radius 11 are now used.
+- [x] Real Files full-pinyin path completed: marked `ni`, numeric layer, marked `ni1` with `你1`, candidate commit, emoji insertion, emoji deletion, numeric deletion, and numeric reinput.
+- [x] Numeric and `#+=` screenshots match the supplied same-host native layouts closely.
+- [ ] Natural-code double Files path remains open: after `ni → 123 → 1`, the installed host showed raw `ni1` and lost the marked/candidate state. The synthetic production test passes all schemes, so no code change is justified until the live-host discrepancy is isolated.
+- [ ] Native-like emoji parity remains open. Current `KeyboardPanelCatalog` intentionally provides a bounded offline panel without system search/history/category data; the native screenshot therefore records a product-scope gap rather than a coordinate failure.
+- [ ] Ordinary Return was not verified in a system-host field. Files exposes search; Messages did not summon the keyboard through the attempted DeviceHub taps. The synthetic raw-return test remains separate evidence.
+- [ ] VoiceOver true gesture activation remains unverified. The simulator reported `VoiceOverTouchEnabled = 0` during this pass, and DeviceHub did not provide a verifiable normal gesture path; no direct `accessibilityActivate()` call was used.
+- [ ] Complete fresh geometry matrix remains open. Fresh 402pt DeviceHub/screenshot bounds are recorded, but the 440pt device was unavailable and the referenced 6:46 native pair was not present at its path during this pass.
+- [x] Follow-up report and evidence manifest were added at `docs/eval/2026-11-16-ios-keyboard-gui-followup.md` and `docs/eval/assets/2026-11-16-keyboard-gui-followup/manifest.json`.
+
 ## 完成定义
 
 - Latest archive 的 Files 数字 literal 路径有真实可审计结果，或明确记录复现的外部阻塞边界。

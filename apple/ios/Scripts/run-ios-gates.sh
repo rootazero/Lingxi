@@ -74,11 +74,15 @@ if [[ $selection == --simulator ]]; then
     if ! run_check visual-marker touch "$IOS_ROOT/.build/final-fix/visual-evidence-run"; then
         pending; exit "$first_failure"
     fi
-    if run_check simulator xcodebuild -project "$IOS_ROOT/LingxiIOS.xcodeproj" -scheme LingxiIOS \
-        -destination "platform=iOS Simulator,id=$DESTINATION" \
-        -derivedDataPath "$RUN/derived" -resultBundlePath "$RUN/simulator.xcresult" \
-        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
-        -enableCodeCoverage YES "${SELECTORS[@]}" test CODE_SIGNING_ALLOWED=NO; then
+    xcode_args=(
+        -project "$IOS_ROOT/LingxiIOS.xcodeproj" -scheme LingxiIOS
+        -destination "platform=iOS Simulator,id=$DESTINATION"
+        -derivedDataPath "$RUN/derived" -resultBundlePath "$RUN/simulator.xcresult"
+        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile
+        -enableCodeCoverage YES
+    )
+    if ((${#SELECTORS[@]})); then xcode_args+=("${SELECTORS[@]}"); fi
+    if run_check simulator xcodebuild "${xcode_args[@]}" test CODE_SIGNING_ALLOWED=NO; then
         if run_check results python3 -I "$SCRIPT_DIR/check-ios-inputs.py" results "$RUN/simulator.xcresult"; then
             run_check bundle python3 -I "$SCRIPT_DIR/check-ios-inputs.py" bundle \
                 "$RUN/derived/Build/Products/Debug-iphonesimulator/Lingxi.app" || true

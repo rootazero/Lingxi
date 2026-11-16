@@ -45,22 +45,18 @@ enum KeyboardKeyView {
             drawText(key.label, in: rect, font: .systemFont(ofSize: 16), color: .label)
             return
         }
-        let path = UIBezierPath(roundedRect: rect, cornerRadius: key.usesNineKeyStyle ? 11 : min(12, rect.height * 0.2))
+        let path = UIBezierPath(roundedRect: rect,
+            cornerRadius: key.usesNineKeyStyle ? 11 : 5)
         let composingReturn = key.usesNineKeyStyle && key.label == "确 认"
         let search: Bool
         if case .returnAction(.search) = key.action { search = key.isEnabled && !composingReturn } else { search = false }
         let disabledReturn: Bool
         if case .returnAction = key.action { disabledReturn = !key.isEnabled } else { disabledReturn = false }
-        let dark = traits.userInterfaceStyle == .dark
         let fill: UIColor = search ? .systemBlue :
-            (key.usesNineKeyStyle && disabledReturn ? UIColor(white: dark ? 0.2 : 0.735, alpha: 1) :
-                (dark ? UIColor(white: 0.27, alpha: 1) : .white))
+            (disabledReturn ? .tertiarySystemFill : .systemBackground)
         (pressed ? fill.withAlphaComponent(0.55) : fill).setFill()
         path.fill()
-        if traits.accessibilityContrast == .high {
-            UIColor.label.setStroke(); path.lineWidth = 1.5; path.stroke()
-        }
-        let ink: UIColor = !key.isEnabled ? .tertiaryLabel : (search || dark ? .white : .black)
+        let ink: UIColor = !key.isEnabled ? .tertiaryLabel : (search ? .white : .label)
         if key.symbolName == "return" {
             drawReturnGlyph(in: rect, color: ink)
         } else if let symbol = key.symbolName {

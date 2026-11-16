@@ -1,0 +1,56 @@
+{
+  "appearance": "light",
+  "contrast": "normal",
+  "heightConstraint": 254,
+  "keyY": [
+    49,
+    103,
+    157,
+    211
+  ],
+  "layer": "alphabet",
+  "maxKeyBottom": 254,
+  "root": [
+    0,
+    0,
+    402,
+    254
+  ],
+  "rootScreen": [
+    0,
+    0,
+    402,
+    254
+  ],
+  "rootWindow": [
+    0,
+    0,
+    402,
+    254
+  ],
+  "safeArea": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "scheme": "sogou",
+  "view": [
+    0,
+    0,
+    402,
+    254
+  ],
+  "viewBounds": [
+    0,
+    0,
+    402,
+    254
+  ],
+  "window": [
+    0,
+    0,
+    402,
+    254
+  ]
+}

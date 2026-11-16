@@ -56,10 +56,9 @@ enum KeyboardAccessibility {
                 (key.action == .space && layout.mode == .iPhonePortrait)
             if isSchemeKey {
                 element.accessibilityHint = key.action == .space ? "长按选择拼音方案" : "轻点切换中英文；长按选择拼音方案"
-                element.accessibilityCustomActions = [
-                    UIAccessibilityCustomAction(name: "全拼") { _ in router.selectScheme(.quanpin) },
-                    UIAccessibilityCustomAction(name: "小鹤双拼") { _ in router.selectScheme(.xiaohe) }
-                ]
+                element.accessibilityCustomActions = IOSInputScheme.allCases.map { scheme in
+                    UIAccessibilityCustomAction(name: scheme.displayName) { _ in router.selectScheme(scheme) }
+                }
             }
             return element
         }

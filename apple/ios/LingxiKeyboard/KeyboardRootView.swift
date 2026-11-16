@@ -48,6 +48,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     }
     let router: KeyboardInteractionRouter
     private(set) var keyboardLayout: KeyboardLayout?
+    var schemeMenu: KeyboardSchemeMenu? {
+        didSet { updateAccessibilityElements() }
+    }
     private var renderedFrame: IOSFrame?
     private var tokens: [KeyboardCandidateToken] = []
     private var contacts: [Int: Contact] = [:]
@@ -135,11 +138,20 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         renderedFrame = frame
         self.tokens = tokens
         router.acceptScrollOffset(layout.candidateStrip.scrollOffset)
+        updateAccessibilityElements()
+        accessibilityHint = statusMessage
+        setNeedsDisplay()
+    }
+
+    private func updateAccessibilityElements() {
+        if let schemeMenu {
+            accessibilityElements = [schemeMenu]
+            return
+        }
+        guard let layout = keyboardLayout, let frame = renderedFrame else { return }
         accessibilityElements = KeyboardAccessibility.makeElements(from: layout, in: self, router: router, tokens: tokens,
             statusMessage: statusMessage,
             panelEchoText: layout.candidateStrip.panelEchoFrame == nil ? "" : frame.panelEchoText)
-        accessibilityHint = statusMessage
-        setNeedsDisplay()
     }
 
     private func drawCanvas() {
@@ -405,4 +417,90 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 private final class KeyboardDrawingSurface: UIView {
     var render: () -> Void = {}
     override func draw(_ rect: CGRect) { render() }
+}
+
+/// Keyboard extensions cannot present UIAlertController. Keep the chooser in the keyboard canvas.
+@MainActor
+final class KeyboardSchemeMenu: UIView {
+    private let onChoose: (IOSInputScheme?) -> Bool
+    private var pressedIndex: Int?
+    var labels: [String] { IOSInputScheme.allCases.map(\.displayName) + ["取消"] }
+
+    init(frame: CGRect, onChoose: @escaping (IOSInputScheme?) -> Bool) {
+        self.onChoose = onChoose
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        accessibilityViewIsModal = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @discardableResult
+    func choose(_ scheme: IOSInputScheme?) -> Bool { onChoose(scheme) }
+
+    private var optionFrames: [CGRect] {
+        let width = max(1, (bounds.width - 48) / 3)
+        let height = min(44, max(1, (bounds.height - 56) / 4))
+        let top = max(8, (bounds.height - (height * 4 + 40)) / 2) + 32
+        return labels.indices.map { index in
+            CGRect(x: index == 9 ? 16 : 16 + CGFloat(index % 3) * (width + 8),
+                   y: top + CGFloat(index / 3) * (height + 4),
+                   width: index == 9 ? bounds.width - 32 : width, height: height)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        accessibilityElements = optionFrames.enumerated().map { index, frame in
+            let element = KeyboardSchemeMenuElement(accessibilityContainer: self)
+            element.menu = self
+            element.scheme = IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil
+            element.accessibilityLabel = labels[index]
+            element.accessibilityIdentifier = "keyboard.scheme.\(element.scheme?.protocolKey ?? "cancel")"
+            element.accessibilityTraits = .button
+            element.accessibilityFrameInContainerSpace = frame
+            return element
+        }
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        UIColor.systemBackground.withAlphaComponent(0.98).setFill()
+        UIBezierPath(rect: bounds).fill()
+        let titleRect = CGRect(x: 16, y: (optionFrames.first?.minY ?? 40) - 30, width: bounds.width - 32, height: 26)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        ("拼音方案" as NSString).draw(in: titleRect, withAttributes: [
+            .font: UIFont.boldSystemFont(ofSize: 17), .foregroundColor: UIColor.label, .paragraphStyle: paragraph
+        ])
+        for (index, frame) in optionFrames.enumerated() {
+            UIColor.secondarySystemBackground.setFill()
+            UIBezierPath(roundedRect: frame, cornerRadius: 8).fill()
+            let font = UIFont.systemFont(ofSize: 15)
+            (labels[index] as NSString).draw(in: frame.insetBy(dx: 2, dy: max(0, (frame.height - font.lineHeight) / 2)),
+                withAttributes: [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph])
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        pressedIndex = optionFrames.firstIndex { $0.contains(touch.location(in: self)) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        defer { pressedIndex = nil }
+        guard let index = pressedIndex, let touch = touches.first,
+              optionFrames[index].contains(touch.location(in: self)) else { return }
+        choose(IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { pressedIndex = nil }
+}
+
+@MainActor
+private final class KeyboardSchemeMenuElement: UIAccessibilityElement {
+    weak var menu: KeyboardSchemeMenu?
+    var scheme: IOSInputScheme?
+    override func accessibilityActivate() -> Bool { menu?.choose(scheme) ?? false }
 }

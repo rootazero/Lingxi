@@ -33,7 +33,7 @@ class LingxiKeyboardViewController: UIInputViewController {
     private(set) var rootView: KeyboardRootView?
     private(set) var effectiveConfiguration = IOSConfiguration()
     private(set) var configurationSaveDiagnostic: String?
-    private(set) var schemeChoiceMenu: UIAlertController?
+    private(set) var schemeChoiceMenu: KeyboardSchemeMenu?
     private var effectiveStore: AppGroupStore?
     private var configurationSignal: IOSConfigurationLiveSignal?
     private var processScheme: IOSInputScheme?
@@ -84,6 +84,9 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        schemeChoiceMenu?.removeFromSuperview()
+        schemeChoiceMenu = nil
+        rootView?.schemeMenu = nil
         deactivateSession()
         super.viewWillDisappear(animated)
     }
@@ -182,17 +185,23 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     private func showSchemeChoices(in rect: CGRect) {
-        let menu = UIAlertController(title: "拼音方案", message: nil, preferredStyle: .actionSheet)
-        for scheme in IOSInputScheme.allCases {
-            menu.addAction(UIAlertAction(title: scheme.displayName, style: .default) { [weak self] _ in
-                self?.selectScheme(scheme)
-            })
+        guard let root = rootView else { return }
+        root.cancelTouches()
+        schemeChoiceMenu?.removeFromSuperview()
+        let menu = KeyboardSchemeMenu(frame: root.bounds) { [weak self] scheme in
+            guard let self else { return false }
+            if let scheme, !self.selectScheme(scheme) { return false }
+            self.schemeChoiceMenu?.removeFromSuperview()
+            self.schemeChoiceMenu = nil
+            self.rootView?.schemeMenu = nil
+            UIAccessibility.post(notification: .layoutChanged, argument: self.rootView)
+            return true
         }
-        menu.addAction(UIAlertAction(title: "取消", style: .cancel))
-        menu.popoverPresentationController?.sourceView = rootView
-        menu.popoverPresentationController?.sourceRect = rect
+        menu.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         schemeChoiceMenu = menu
-        present(menu, animated: true)
+        root.addSubview(menu)
+        root.schemeMenu = menu
+        UIAccessibility.post(notification: .screenChanged, argument: menu)
     }
 
     private func installCanvas() {

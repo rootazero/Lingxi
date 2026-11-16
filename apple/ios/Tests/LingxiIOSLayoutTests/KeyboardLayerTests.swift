@@ -10,6 +10,26 @@ private func layerFrame(count: Int) -> IOSFrame {
 }
 
 struct KeyboardLayerTests {
+    @Test(arguments: IOSInputScheme.allCases, [KeyboardInputState.Language.chinese, .latin])
+    func fullPhoneAlphabetPlacesEmojiBetweenNumbersAndSpace(_ scheme: IOSInputScheme,
+                                                            _ language: KeyboardInputState.Language) {
+        if scheme == .nineKey && language == .chinese { return }
+        for width in [402.0, 440.0] {
+            let layout = KeyboardLayout.make(traits: layoutTraits(width: width), frame: layoutFrame(),
+                inputState: .init(language: language), scheme: scheme)
+            let bottom = layout.rows.last ?? []
+            let expected: [KeyboardKeyAction] = scheme == .nineKey
+                ? [.numbers, .emoji, .switchToLatin, .space, .returnAction(.return)]
+                : [.numbers, .emoji, .space, .returnAction(.return)]
+            #expect(bottom.map(\.action) == expected)
+            for key in bottom {
+                #expect(key.visualFrame.width >= 43)
+                #expect(key.accessibilityFrame == key.hitFrame)
+            }
+            #expect(bottom.contains { $0.action == .emoji && $0.accessibilityLabel == "表情" })
+        }
+    }
+
     @Test(arguments: [KeyboardInputState.Layer.numbers, .numbersMore, .symbols, .emoji, .emoticons])
     func phonePanelsExposeEmojiAndEmoticonNavigation(_ layer: KeyboardInputState.Layer) {
         let state = KeyboardInputState(layer: layer)

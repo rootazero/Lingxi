@@ -152,7 +152,7 @@ enum KeyboardGeometry {
             Row(keys: text("asdfghjkl"), y: metrics.top + pitch, height: metrics.height, left: 28, right: 28, gap: 6),
             Row(keys: [key(.shift, 50.0 / (112.0 / 3))] + text("zxcvbnm") + [key(.delete, 151.0 / 112)],
                 y: metrics.top + 2 * pitch, height: metrics.height, left: edge, right: edge, gap: 6, outerGap: 44.0 / 3),
-            Row(keys: [key(.numbers, 48), key(.space, 264.667), key(.returnAction(action), 102.333)],
+            Row(keys: [key(.numbers, 48), key(.emoji, 48), key(.space, 210.667), key(.returnAction(action), 102.333)],
                 y: metrics.top + 3 * pitch, height: metrics.height, left: edge, right: edge, gap: 6)
         ]
     }
@@ -199,7 +199,7 @@ enum KeyboardGeometry {
         if mode == .iPhoneNineKeyPortrait {
             if state.language == .latin {
                 let latin = phoneRows(width: width, action: action).enumerated().map { index, row in
-                    let keys = index == 3 ? [key(.numbers, 48), key(.switchToLatin, 48), key(.space, 216.667), key(.returnAction(action), 102.333)] : row.keys.map {
+                    let keys = index == 3 ? [key(.numbers, 50), key(.emoji, 50), key(.switchToLatin, 50), key(.space, 160), key(.returnAction(action), 100)] : row.keys.map {
                         if case .input(let text) = $0.action { return key(state.letterAction(text, policy: policy), $0.weight) }
                         return $0
                     }

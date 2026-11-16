@@ -290,8 +290,26 @@ struct KeyboardLifecycleTests {
         let root = try #require(controller.rootView)
         let key = try #require(root.keyboardLayout?.rows.flatMap { $0 }.first { $0.action == .space })
         #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
-        #expect(controller.schemeChoiceMenu?.actions.map(\.title) == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
-        let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == key.accessibilityIdentifier })
+        #expect(controller.presentedViewController == nil)
+        let menu = try #require(controller.schemeChoiceMenu)
+        #expect(menu.labels == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
+        #expect(menu.superview === root)
+        #expect(menu.accessibilityViewIsModal)
+        #expect((root.accessibilityElements as? [UIView])?.first === menu)
+        menu.layoutSubviews()
+        let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+        #expect(options.count == IOSInputScheme.allCases.count + 1)
+        let choice = try #require(options.first { $0.accessibilityIdentifier == "keyboard.scheme.xiaohe" })
+        #expect(choice.accessibilityActivate())
+        #expect(controller.schemeChoiceMenu == nil)
+        #expect(controller.effectiveConfiguration.scheme == .xiaohe)
+        controller.renderKeyboard(traits: keyboardTraits())
+        let currentKey = try #require(root.keyboardLayout?.keys.first { $0.action == .space })
+        #expect(root.showSchemeChoices(at: CGPoint(x: currentKey.hitFrame.x + 2, y: currentKey.hitFrame.y + 2)))
+        #expect(controller.schemeChoiceMenu?.choose(nil) == true)
+        #expect(controller.schemeChoiceMenu == nil)
+        let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == currentKey.accessibilityIdentifier })
+        #expect(language.accessibilityCustomActions?.map(\.name) == IOSInputScheme.allCases.map(\.displayName))
         let xiaohe = try #require(language.accessibilityCustomActions?.first { $0.name == "小鹤双拼" })
         #expect(xiaohe.actionHandler?(xiaohe) == true)
         #expect(controller.effectiveConfiguration.scheme == .xiaohe)
@@ -308,6 +326,33 @@ struct KeyboardLifecycleTests {
         controller.viewWillAppear(false)
         #expect(controller.effectiveConfiguration.scheme == .quanpin)
         controller.viewWillDisappear(false)
+    }
+
+    @Test func narrowPanelNavigationLabelsFitTheirRenderedKeys() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: nil, localDirectoryURL: directory)
+        try store.save(IOSConfiguration().withScheme(.quanpin))
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = store
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.loadViewIfNeeded()
+        controller.interactionRouter?.activate(.key(.numbers))
+        controller.renderKeyboard(traits: keyboardTraits(width: 402, height: 288))
+        let root = try #require(controller.rootView)
+        let keys = try #require(root.keyboardLayout).keys.filter {
+            switch $0.action {
+            case .alphabet, .numbersMore, .width: true
+            default: false
+            }
+        }
+        #expect(keys.count == 3)
+        for key in keys {
+            let width = (key.label as NSString).size(withAttributes: [.font: KeyboardKeyView.font(for: key, traits: root.traitCollection)]).width
+            #expect(width <= key.visualFrame.width - 6)
+        }
     }
 
     @Test func candidatePinyinVisibilityCannotChangeMarkedOrCommitText() {

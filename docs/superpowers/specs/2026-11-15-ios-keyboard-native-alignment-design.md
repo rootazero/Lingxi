@@ -31,6 +31,8 @@
 | 内部中英切换 | 先结清 raw | language 切换，alphabet，lower，held shift=false | 不调用 `advanceToNextInputMode` 代替内部切换 |
 | 系统 Globe / 长按列表 | 按现有 UIKit 转发，不由本地导航插入文字 | 系统选择输入法 | 不能承诺指定 emoji/英文；不能静默重排系统输入法 |
 | 快捷方案切换 | 复用 `session.setScheme` 的 raw 结清 | 成功后 Chinese/alphabet/lower，清临时页与展开 | 用户主动选中文方案应离开旧 Latin/emoji；失败保留旧配置和状态 |
+
+2026-11-16 修订：方案选择必须在扩展 root 内绘制浮层，不得创建/展示 `UIAlertController`（实际键盘扩展触发 `_UIApplicationAssertForExtensionType`）。浮层共用选项矩形进行绘制、触摸和辅助功能激活，列出所有方案及取消；成功切换或离开扩展后关闭，失败保留菜单与原配置。菜单显示期间取消底层活动触摸并隔离辅助功能焦点。
 | 普通 Return | 维持现有 `.enter` 与宿主 action | raw 语义不变 | 九宫格 composing 的“确认”仍是 `.confirmCandidate` → space；不能混用 |
 | 宽度切换 | 保留组合 | 仅 width 改变 | 不因这次整理引入额外结算 |
 
@@ -61,7 +63,7 @@
 ## 5. 布局与可操作性要求
 
 1. **九宫格字母**保留已修复五列、横向消歧、单个跨行确认 hit/AX target。专用数字页将 0/标点/空格和更多放到实测对应位置；完整符号页独立，不沿用九项模板。
-2. **全拼/双拼/内部 Latin**具有不依赖切系统键盘的数字、emoji、内部语言入口；若现有 26 键底行空间不足，先按原生实测重新分配，保持可触尺寸，不能把关键操作藏到未提示的手势里。已有长按方案菜单、Globe 入口保留。
+2. **全拼/双拼/内部 Latin**具有不依赖切系统键盘的数字、emoji、内部语言入口；2026-11-16 用户确认：手机 26 键 alphabet 底行直接按 `123 → emoji → 空格 → 回车/搜索` 排列，不能仅通过数字面板到达 emoji。新增按键进入共享 `layout.keys`，其绘制、命中和辅助功能几何保持一致。已有长按方案菜单、Globe 入口保留。
 3. **emoji/颜文字**有实际 Unicode 内容、可读 AX label、分页/类别导航、删除和明确字母返回。第一版可用有限本地目录，展示范围必须真实；没有搜索实现就不画搜索框。多标量 emoji 作为一个完整 String 提交，删除仍走正常宿主删除。
 4. **候选展开与 header**随面板正确显示/隐藏，不能遮住导航。showPinyinInCandidates 默认 false；已保存 true 保留；可点击 mi/ni 消歧不是可选输入回显，不能一起隐藏。
 5. **高度**先统一面板模型，再定位九宫格约 −3 pt、26 键约 −4 pt 余差。记录 `screenY = rootScreenY + localY` 及 root bottom，拒绝盲加偏移；键面、命中、AX 都在实际 root 内。

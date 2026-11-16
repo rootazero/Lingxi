@@ -24,7 +24,11 @@ enum KeyboardKeyView {
             let base = UIFont.systemFont(ofSize: 17, weight: .medium)
             return UIFontMetrics(forTextStyle: .body).scaledFont(for: base, maximumPointSize: 24, compatibleWith: traits)
         }
-        if key.action == .space || key.action == .switchToLatin || key.label.count > 2 {
+        let navigation: Bool = switch key.action {
+        case .alphabet, .numbersMore, .width: true
+        default: false
+        }
+        if navigation || key.action == .space || key.action == .switchToLatin || key.label.count > 2 {
             let base = UIFont.systemFont(ofSize: 15)
             return UIFontMetrics(forTextStyle: .body).scaledFont(for: base, maximumPointSize: 22, compatibleWith: traits)
         }

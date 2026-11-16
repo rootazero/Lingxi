@@ -1801,6 +1801,11 @@ impl WindowsHost {
         if clears_navigation || (is_navigation && !had_candidates) {
             self.selection_navigated = false;
         }
+        if is_navigation {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.invalidate_l2();
+            }
+        }
         let result = match self.engine.as_mut() {
             Some(engine) => engine.process(event, selection_intent),
             None => return self.current_snapshot(),

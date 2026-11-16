@@ -71,16 +71,25 @@ fn key(value: &str) -> DesktopKey {
     }
 }
 
-fn encode_claim_result(host: &WindowsHost, mut claim: L2CandidateClaim) -> Vec<u8> {
+fn encode_claim_result(host: &WindowsHost, claim: L2CandidateClaim) -> Vec<u8> {
+    encode_claim_batch(host, vec![claim])
+}
+
+fn encode_claim_batch(host: &WindowsHost, claims: Vec<L2CandidateClaim>) -> Vec<u8> {
     let request = host.pending_l2_request().unwrap().clone();
     let stamp = request.stamp;
     let registration = stamp.registration_stamp();
-    claim.proof_digest = claim.digest_for(&registration);
-    let candidate = ValidatedL2Candidate::from_wire(claim).unwrap();
+    let replacement_candidates = claims
+        .into_iter()
+        .map(|mut claim| {
+            claim.proof_digest = claim.digest_for(&registration);
+            ValidatedL2Candidate::from_wire(claim).unwrap()
+        })
+        .collect();
     encode_l2_result(&L2Result {
         schema_version: 1,
         request: stamp,
-        replacement_candidates: vec![candidate],
+        replacement_candidates,
         associations: vec![],
         sentence_candidate: None,
         decision: None,
@@ -88,11 +97,11 @@ fn encode_claim_result(host: &WindowsHost, mut claim: L2CandidateClaim) -> Vec<u
     .unwrap()
 }
 
-fn valid_result(host: &WindowsHost, text: &str, reading: &str) -> Vec<u8> {
+fn claim_for(host: &WindowsHost, text: &str, reading: &str) -> L2CandidateClaim {
     let request = host.pending_l2_request().unwrap().clone();
     let stamp = request.stamp;
     let (typed_syllables, normalized_syllables, continuation_syllables, proof_kind) =
-        if text == "你妮" {
+        if text == "你妮" || text == "妮你" || text == "妮妮" {
             (
                 vec![reading.to_owned()],
                 vec![reading.to_owned(), reading.to_owned()],
@@ -107,7 +116,7 @@ fn valid_result(host: &WindowsHost, text: &str, reading: &str) -> Vec<u8> {
                 ProofKind::Exact,
             )
         };
-    let claim = L2CandidateClaim {
+    L2CandidateClaim {
         text: text.to_owned(),
         typed_syllables,
         normalized_syllables,
@@ -116,8 +125,41 @@ fn valid_result(host: &WindowsHost, text: &str, reading: &str) -> Vec<u8> {
         proof_digest: [0; 32],
         proof_kind,
         source: CandidateSource::L2Candidate,
-    };
-    encode_claim_result(host, claim)
+    }
+}
+
+fn valid_result(host: &WindowsHost, text: &str, reading: &str) -> Vec<u8> {
+    encode_claim_result(host, claim_for(host, text, reading))
+}
+
+fn valid_batch(host: &WindowsHost, texts: &[&str], reading: &str) -> Vec<u8> {
+    encode_claim_batch(
+        host,
+        texts
+            .iter()
+            .map(|text| claim_for(host, text, reading))
+            .collect(),
+    )
+}
+
+fn publish_single(host: &mut WindowsHost, slots: u8) -> (u64, u64) {
+    let frame = host.process_key(key("ni"));
+    let (_, wake_deadline, _) = host.pending_l2_wake().unwrap();
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    host.fire_l2_wake(wake_deadline).unwrap();
+    let request_deadline = host.pending_l2_request().unwrap().deadline_ms;
+    let payload = valid_result(host, "你妮", "ni");
+    host.deliver_l2_result(&payload, request_deadline.saturating_sub(1))
+        .unwrap();
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.result.replacement_candidates.len(), 1);
+    assert!(overlay.token_ids.len() <= usize::from(slots));
+    (overlay.token_ids[0], overlay.frame_generation)
+}
+
+fn enable_and_publish(host: &mut WindowsHost, slots: u8) -> (u64, u64) {
+    enable_l2(host, slots);
+    publish_single(host, slots)
 }
 fn enable_l2(host: &mut WindowsHost, slots: u8) {
     let view = host.ai_preferences();
@@ -181,7 +223,7 @@ fn reload_disable_closes_live_l2_runtime() {
 }
 
 #[test]
-fn valid_public_result_is_published_selected_committed_and_learned() {
+fn valid_public_result_is_published_selected_and_untrusted_commit() {
     let _guard = TEST_LOCK.lock().unwrap();
     let dir = TestDir::new();
     let mut host = host(&dir);
@@ -214,6 +256,104 @@ fn valid_public_result_is_published_selected_committed_and_learned() {
     assert!(host
         .select_l2_candidate(token_id, frame_generation)
         .is_err());
+}
+#[test]
+fn one_slot_publication_exposes_one_real_token() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    let (token_id, generation) = enable_and_publish(&mut host, 1);
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.token_ids, vec![token_id]);
+    assert_eq!(overlay.frame_generation, generation);
+    assert_eq!(overlay.result.replacement_candidates[0].text, "你妮");
+}
+
+#[test]
+fn two_slot_publication_caps_and_preserves_multiple_candidate_order() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    let frame = host.process_key(key("ni"));
+    let (_, wake_deadline, _) = host.pending_l2_wake().unwrap();
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    host.fire_l2_wake(wake_deadline).unwrap();
+    let request_deadline = host.pending_l2_request().unwrap().deadline_ms;
+    let payload = valid_batch(&host, &["你妮", "妮你", "妮妮"], "ni");
+    host.deliver_l2_result(&payload, request_deadline.saturating_sub(1))
+        .unwrap();
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.token_ids.len(), 2);
+    assert_eq!(
+        overlay
+            .result
+            .replacement_candidates
+            .iter()
+            .map(|candidate| candidate.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["你妮", "妮你"]
+    );
+    assert_ne!(overlay.token_ids[0], overlay.token_ids[1]);
+}
+
+#[test]
+fn duplicate_candidate_batch_is_suppressed_before_overlay_tokens_are_minted() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    let frame = host.process_key(key("ni"));
+    let (_, wake_deadline, _) = host.pending_l2_wake().unwrap();
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    host.fire_l2_wake(wake_deadline).unwrap();
+    let request_deadline = host.pending_l2_request().unwrap().deadline_ms;
+    let payload = valid_batch(&host, &["你妮", "你妮", "妮你"], "ni");
+    let output_before = host.output_snapshot();
+    assert!(host
+        .deliver_l2_result(&payload, request_deadline.saturating_sub(1))
+        .is_err());
+    assert_eq!(host.output_snapshot(), output_before);
+    assert!(host.l2_overlay().is_none());
+    assert!(host.pending_l2_request().is_some());
+}
+
+#[test]
+fn navigation_and_page_movement_invalidate_the_current_l2_overlay_and_tokens() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    for page in [false, true] {
+        let dir = TestDir::new();
+        let mut host = host(&dir);
+        let (token_id, generation) = enable_and_publish(&mut host, 1);
+        if page {
+            host.move_page(1);
+        } else {
+            host.move_selection(1);
+        }
+        assert!(host.l2_overlay().is_none(), "page={page}");
+        assert!(host.select_l2_candidate(token_id, generation).is_err());
+    }
+}
+
+#[test]
+fn selected_l2_commit_matches_consume_commit_once_and_reaches_idle_source_adoption() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    let (token_id, generation) = enable_and_publish(&mut host, 1);
+    let mut settings = host.settings();
+    settings.english_candidates_enabled = !settings.english_candidates_enabled;
+    host.apply_settings(settings);
+    assert!(host.supplemental_sources().pending);
+
+    host.select_l2_candidate(token_id, generation).unwrap();
+    let output = host.output_snapshot();
+    let commit = host.consume_commit();
+    assert_eq!(commit, output.text);
+    assert!(!commit.is_empty());
+    assert_eq!(host.consume_commit(), "");
+    host.process_key(key("Escape"));
+    assert!(!host.supplemental_sources().pending);
 }
 #[test]
 fn public_result_rejections_keep_output_and_overlay_empty() {
@@ -327,6 +467,7 @@ fn real_host_routes_key_through_shared_scheduler_and_copies_request() {
     let frame = host.process_key(key("ni"));
     assert_eq!(frame.status, "ready", "{frame:?}");
     let (generation, deadline, timer_token) = host.pending_l2_wake().expect("rank wake");
+    assert_eq!(generation, frame.generation.saturating_add(1));
     assert!(generation > 0);
     assert!(timer_token > 0);
     host.fire_l2_wake(deadline).unwrap();

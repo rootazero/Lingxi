@@ -64,6 +64,47 @@ struct KeyboardFlowIntegrationTests {
     }
 
 
+    @Test(arguments: IOSInputScheme.allCases)
+    func numericPanelDigitExtendsMarkedCompositionAndEmojiCommitsIt(_ scheme: IOSInputScheme) throws {
+        let flow = try CanvasFlowFixture(scheme: scheme)
+        defer { flow.close() }
+        if scheme == .nineKey {
+            try flow.tap(.digit(6))
+            try flow.tap(.digit(4))
+            let ni = try #require(flow.session.frame?.pinyinChoices.first { $0.text == "ni" })
+            try flow.tap(.pinyinChoice(ni))
+        } else {
+            try flow.type("ni")
+        }
+        let candidate = try #require(flow.session.frame?.candidates.first?.text)
+        try flow.tap(.numbers)
+        try flow.tap(.literal("1", raw: true))
+        let frame = try #require(flow.session.frame)
+        #expect(frame.markedText.hasSuffix("1"))
+        #expect(flow.host.textView.markedTextRange != nil)
+        #expect(!flow.host.writes.contains("insert"))
+        #expect(frame.candidates.contains { $0.text == candidate + "1" })
+        try flow.tap(.emoji)
+        #expect(!flow.session.hasComposition)
+        #expect(flow.host.textView.text == candidate + "1")
+    }
+
+    @Test(arguments: [false, true])
+    func idleNumericPanelStillInsertsDirectly(_ latin: Bool) throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        if latin {
+            #expect(flow.router.activate(.key(.switchToLatin)))
+            flow.render()
+        }
+        try flow.tap(.numbers)
+        try flow.tap(.literal("1", raw: true))
+        #expect(flow.host.textView.text == "1")
+        #expect(flow.host.textView.markedTextRange == nil)
+        #expect(!flow.session.hasComposition)
+        #expect(flow.host.writes.contains("insert"))
+    }
+
     @Test(arguments: [IOSInputScheme.quanpin, .xiaohe, .ziranma, .microsoft, .sogou, .abc, .jiajia, .ziguang, .nineKey])
     func panelNavigationKeepsVoiceOverElementsBoundToVisibleProductionKeys(_ scheme: IOSInputScheme) throws {
         let flow = try CanvasFlowFixture(scheme: scheme)

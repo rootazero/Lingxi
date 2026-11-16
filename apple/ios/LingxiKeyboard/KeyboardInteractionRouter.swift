@@ -221,7 +221,15 @@ final class KeyboardInteractionRouter {
             if let byte = text.utf8.first { try session.handle(.char(byte, nowMs: time)) }
             consumeUppercase()
         case .literal(let text, let raw):
-            try session.perform(.literal(text, settlement: raw ? .raw : .candidate), nowMs: time)
+            if inputState.language == .chinese,
+               inputState.layer == .numbers || inputState.layer == .numbersMore,
+               !session.literalPolicy.asciiActive,
+               session.hasComposition, session.frame?.auxiliary.active != true,
+               text.utf8.count == 1, let byte = text.utf8.first, (48...57).contains(byte) {
+                try session.handle(.char(byte, nowMs: time))
+            } else {
+                try session.perform(.literal(text, settlement: raw ? .raw : .candidate), nowMs: time)
+            }
             consumeUppercase()
         case .delete: try session.handle(.backspace(nowMs: time))
         case .space, .confirmCandidate: try session.handle(.space(nowMs: time))

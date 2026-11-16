@@ -6,7 +6,7 @@
 
 **Architecture:** 保留 `KeyboardInputState`、纯布局与 `layout.keys` 共享绘制/命中/AX；router 管导航，Session 独占文字与结算。面板按 Layer 显式分派，不再以“非字母=符号”或九项模板兜底。先完成操作闭环，再调整状态相关高度和坐标。
 
-**Tech Stack:** Swift 6、UIKit input extension、Swift Testing、Xcode 27.2、iOS 27.2 Simulator；复用现有 Rust FFI，不变更 Rust 算法/ABI。
+**Tech Stack:** Swift 6、UIKit input extension、Swift Testing、Xcode 27.2、iOS 27.2 Simulator；保持现有 FFI event ABI，允许经后续用户明确授权修改 Rust engine composition semantics，禁止在 Swift 伪造引擎状态。
 
 **Spec:** [操作与布局设计](../specs/2026-11-15-ios-keyboard-native-alignment-design.md)。
 
@@ -19,7 +19,7 @@
 - L1 离线可用；键盘路径不联网，不打包词库，不加凭据/授权抽象。内部中英是 raw 结算，Globe 是系统切换；普通 Return raw 与“确认候选”分开。
 - `showPinyinInCandidates` 默认 false，显式 true 尊重；可点击的拼音消歧始终独立。九宫格属于全拼，space 不得再标“双”。
 - 不让可见控件落在 `layout.keys`/AX 之外；不在 router 直接写 proxy；不缓存旧 candidate/pinyin token 伪造选择。
-- backend 待办：FFI8 方案/学习审计、数字继续组合、mi → `mi'` 后 choices 清空。此轮可记录和定位，不能悄悄扩成引擎重写。
+- Backend follow-up（后续用户明确扩展本任务范围）：FFI8 映射/学习审计已通过；ASCII 数字继续组合现已由 Rust literal-position metadata 拥有，Rust composition/候选/学习语义可在不改 FFI ABI 下调整。不得让 Swift 拼接 marked tail。`mi` → `mi'` 已有测试；连续消歧高亮仍是单独未完成项。
 - 不用 `advanceToNextInputMode()` 承诺指定 Emoji/英文。内部 emoji 是有限本地目录，提供真实导航，不画未实现的搜索/肤色/贴纸功能。
 - 每个有意义的回归先证明失败、实现后通过。Swift/ UIKit 测试在 `apple/ios` 运行；不套用本仓无关 Bun/TypeScript 检查。每次提交只纳入本任务文件；最终本地合 main，不 push。
 
@@ -114,22 +114,20 @@ xcrun simctl list devices booted
 **Interface:** `KeyboardLayout.phoneContentHeight(canvasWidth:scheme:inputState:)` 默认 state 为 `.init()`；布局和 controller 选用同一状态规则、同一高度 owner，root 仍四边约束。
 
 - [ ] 先记录每层实测的 view/root/window 屏幕 frame、safe area、高度约束与可见 key frame，覆盖 Chinese9、Latin、symbols、emoji。诊断日志不含输入文字，测试完成后移除临时输出。
-- [ ] 把 `screenY = rootScreenY + localY` 和 root bottom 写入测量；判断差异来自 hosting 还是 local metrics。已知九宫格行高47/pitch54正确，只整体约−3 pt；26键约−4 pt。不要先给 metrics 加常数。
-- [ ] 添加“scheme 相同而 panel/language 改变”高度/留白回归，再按测量修正 header/面板高度。若增加内容高导致 origin 上移，算清抵消关系。
-- [ ] 同屏同坐标测量首行/末行/header/边距/分隔线/字体；402 pt 最终截图，440 pt复核。禁止将键盘 crop 平移后宣称屏幕坐标已一致；禁止绘制/命中/AX 越界。
-- [ ] 如公开边界内仍无法解决，记录实际尝试、精确余差与限制证据；不凭猜测声称 UIKit 无法实现。保持已完成操作功能，不用未解余差阻塞交付。
-- [ ] 回归大字/深色/高对比与代表性 iPad，theme semantic/材质不应只针对截图白色写死；提交 `fix(ios): align keyboard panel sizing`（仅确有修复时）。
+- [x] 用原生/Lingxi 屏幕像素边界对照定位布局余差：402pt 九宫格同高/pitch、整组约 −3pt；440pt 26键同高/pitch、整组约 +7pt，footer 约 72/75pt 与 82/75pt 随设备变化。根因相关性指向宿主 content origin/footer reservation，不是行高；没有证据支持统一高度常数修正，因此未改 metrics。26键旧约 4pt 差异本轮未重新采样，不能与 440pt 读数合并声称已消除。
+- [x] 通过公开边界尝试寻找可跨设备调整的 footer/origin owner；未发现可证实的统一调整点。报告仍明确这是测量定位，不声称 UIKit API 不可能做到。
+- [ ] 同一设备完成 scheme/layer 全矩阵 view/root/window/safe-area 与键坐标测量；保留未测量面板的列表。
+- [ ] 提交 `fix(ios): align keyboard panel sizing` 仅在有不引入跨设备回退的修复时执行；否则记录余差而不作无依据偏移。
 
 ## Task 7 — 全量验证、证据与 main 交接
 
 **Files:** 更新 `docs/eval/2026-11-15-ios-keyboard-native-interactions.md` 或新增执行日期报告及 assets；更新本计划勾选与未完成项。不得改写旧报告成未发生过的成功。
 
-- [ ] 跑完整 Swift Package、Keyboard 与 App targets。第一次语义 RED、各步 GREEN、最终全量结果均记录；不要用历史 278/144/69 代替当前运行。
-- [ ] 安装最终 build，确认 extension 产物与安装版本一致；同一宿主实际操作字母→数字→更多→emoji→字母、字母→符号→字母、颜文字、中英、快捷方案、展开和确认。逐步记录宿主文本/marked text/当前层，并分别检查 composing 与 idle。
-- [ ] 每个 scheme 都实际操作；至少九宫格与一种 26 键提供原生/Lingxi同坐标对照，440 pt/iPad/深色/高对比/VoiceOver标明实测或缺项。外观与文字顺序正确不等于引擎语义完全等价。
-- [ ] 验收报告写当前commit/build/UDID/截图与操作证据；分列仍未处理的数字组合、FFI8/学习、消歧清空和任何几何余差。没有真机/Release/性能分位数就明确不声称。
-- [ ] 自审 diff、`git diff --check`、文件归属、文档链接；提交 `docs(ios): verify keyboard panel interactions`。
-- [ ] 所有本任务提交用 `git merge --ff-only keyboard-panels` 本地合 main；若 main 前进，先理解变化再按项目规则整合，不强制 reset。核对祖先关系和主目录改动；不 push、不清理其他 worktree。最终说明实现内容、验证及未做项。
+- [x] 跑完整 Swift Package、Keyboard 与 App targets。Swift Package 281 tests、全 Debug Xcode scheme 249 passed / 0 failed；Rust engine/FFI 全量结果和各阶段 RED/GREEN 见续作状态与执行报告。
+- [x] 九种方案均有真实键盘 UI/AX 布局覆盖；实机 GUI 七种双拼、全拼、九宫格均验证代表流程。440pt 与 iPad、深色/高对比已有宿主验证；VoiceOver 只确认焦点，系统手势激活仍未确认。
+- [x] 验收报告记载 build/UDID/截图与操作证据；分列已实现 Rust mixed literal、未实现的连续消歧及未解决几何余差。没有真机、Release 性能或 OS 可见延迟结论。
+- [ ] 最新 mixed-literal archive 安装后在 Files 重放数字、候选确认及 emoji 结算；本次 DeviceHub frame 与可见画面坐标不一致，尚未确认。
+- [ ] 自审 diff、`git diff --check`、manifest 所有 SHA 与 JSON/文档链接；提交本次 backend/validation follow-up 并本地 fast-forward 合 main，不 push、不清其他 worktree。
 
 ## 可复用的验证命令与故障恢复
 
@@ -176,4 +174,15 @@ xcrun simctl io CE492DAC-44A0-4953-A567-795F4AA405FF screenshot /tmp/lingxi-keyb
 - 类型与边界：新的 candidate-only command 放在 Session；面板 action 是本地值；layout.keys 为唯一目标集合；无第二配置事实源。
 - 比例：仅为已确认问题增加状态与局部导航；不预建历史栈、插件框架、emoji搜索服务、第二引擎或全局代际协议。
 - 证据：明确 native 数字继续组合属于后端差异；ABC 系统英文不覆盖内部中英契约；3/4 pt 为待定位测量，不宣称公共 API 已到极限。
-- 执行状态：以上实现任务全部待下一会话执行；本轮文档提交不意味着任何 checkbox 已完成。
+
+
+## 2026-11-16 续作状态
+
+本节覆盖最初 implementation 计划提交后的用户续作授权；它是本计划中“复用 FFI、不变更 Rust 算法”旧边界的明确后续扩展，不回写成最初执行时已包含的范围。
+
+- Mixed numeric literal 已实现：Rust `Composition` 保存位置标记，拼音 decoder 在标记处断开但原始 keys/marked text 保留；candidate assembly 仅对已标记 literal bound 开放 raw 混合候选；Backspace、NineKey pin undo、partial selection、Space candidate commit、raw Enter、learning provenance 和双拼显示边界均有 engine tests。
+- iOS router 只在 Chinese composition + numbers panel + non-ASCII + auxiliary inactive 时将数字送作 literal `Char`；idle/Latin 保留直插。NineKey `Digit` 仍保留拼音数字语义。没有 FFI ABI 变更，也没有 Swift 合成 marked tail。
+- 验证：Swift Package 281 tests；完整 Debug Xcode 249/249（device configuration 536 passed runs）；guarded Rust engine 296 passed，FFI 主库 279 passed / 1 ignored，其他集成组与 docs 通过；focused mixed literal tests 5/5，含八种全拼/双拼显示 literal 边界回归；九方案 rendered FFI integration 全通过。Engine scoped fmt 与 `git diff --check` 通过。全 workspace fmt 会要求重排未修改的 `ffi/host.rs` 与 `ffi/lib.rs`，未扩散格式改动。Simulator FFI archive SHA-256 `20b3f6938ea8d8d019dd8cfa8185b34ea2c03ea22f35269b78d77b80280ab00f`。
+- 440pt 已有真实 Files GUI 路径和原生 26 键对照；新 archive 安装后只确认扩展可见，本轮 numeric literal 手动重放因 DeviceHub AX frame 与渲染坐标不匹配而未完成。VoiceOver activation 仍未确认。
+- 几何实测显示 402 九宫格 −3pt、440 26键 +7pt 的整体位移反向，行高/pitch 匹配；残差与设备 footer/content origin 关联，但未找到可验证的统一公开调整，不改高度常数。26键旧约4pt差异仍不是新鲜对照。
+- 完成报告与 manifest 后仅剩对实际新增代码/证据的 diff 自审、提交、在 `/Volumes/TBU/Workspace/Lingxi` 通过 `git merge --ff-only` 本地合并；严禁 push。未确认的手动 numeric GUI、VoiceOver 系统激活、26-key旧值和真机/Release-visible performance 必须留在 final limitations。

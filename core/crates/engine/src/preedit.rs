@@ -59,6 +59,7 @@ mod tests {
             key_span: bounds.last().map_or(0, |b| b.end),
             single_word: None,
             all_raw: false,
+            literal_raw: false,
             last_word: None,
             word_count: 0,
             bounds,
@@ -74,6 +75,7 @@ mod tests {
         Composition {
             segments: Vec::new(),
             keys: keys.to_vec(),
+            literal_keys: Vec::new(),
             pinyin_pins: Vec::new(),
             truncated: false,
             selection_threshold: None,

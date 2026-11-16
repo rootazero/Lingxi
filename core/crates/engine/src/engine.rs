@@ -574,7 +574,16 @@ impl Engine {
                 None
             }
             KeyEvent::Char(key) => {
-                if !nine {
+                if key.is_ascii_digit()
+                    && !self.composition.is_empty()
+                    && !self.auxiliary.is_active()
+                {
+                    if self.composition.push_literal_key(key, self.config.max_keys) == Push::Pushed
+                    {
+                        self.advance_revision();
+                        self.relattice();
+                    }
+                } else if !nine {
                     self.push_key(key);
                 }
                 None
@@ -598,11 +607,9 @@ impl Engine {
             KeyEvent::Select(index) => self.select(index, intent),
             KeyEvent::Enter
                 if nine
-                    && self
-                        .composition
-                        .keys
-                        .iter()
-                        .any(|k| pinyin::nine_key::is_key(*k)) =>
+                    && self.composition.keys.iter().enumerate().any(|(at, k)| {
+                        pinyin::nine_key::is_key(*k) && !self.composition.is_literal(at)
+                    }) =>
             {
                 None
             }
@@ -670,14 +677,43 @@ impl Engine {
                 }
             }
         }
-        self.config.scheme.display_pinyin(&self.composition.keys)
+        let offset = self.composition.total_keys() - self.composition.keys.len();
+        let literal_positions = self
+            .composition
+            .literal_keys
+            .iter()
+            .filter_map(|&at| at.checked_sub(offset))
+            .filter(|&at| at < self.composition.keys.len())
+            .collect::<Vec<_>>();
+        if literal_positions.is_empty() {
+            return self.config.scheme.display_pinyin(&self.composition.keys);
+        }
+        let mut display = String::with_capacity(self.composition.keys.len() * 2);
+        let mut start = 0;
+        for at in literal_positions {
+            display.push_str(
+                &self
+                    .config
+                    .scheme
+                    .display_pinyin(&self.composition.keys[start..at]),
+            );
+            display.push(char::from(self.composition.keys[at]));
+            start = at + 1;
+        }
+        display.push_str(
+            &self
+                .config
+                .scheme
+                .display_pinyin(&self.composition.keys[start..]),
+        );
+        display
     }
 
     fn pinyin_choices(&self) -> Vec<crate::types::PinyinChoice> {
         if self.config.scheme != InputScheme::NineKey {
             return Vec::new();
         }
-        let keys = &self.composition.keys;
+        let keys = self.composition.decoding_keys();
         let start = keys
             .iter()
             .position(|k| pinyin::nine_key::is_key(*k))
@@ -696,18 +732,23 @@ impl Engine {
         let Some(choice) = self.pinyin_choices().get(index as usize).cloned() else {
             return;
         };
-        let keys = &mut self.composition.keys;
-        let Some(start) = keys.iter().position(|k| pinyin::nine_key::is_key(*k)) else {
+        let Some(start) = self
+            .composition
+            .decoding_keys()
+            .iter()
+            .position(|k| pinyin::nine_key::is_key(*k))
+        else {
             return;
         };
         self.composition.pinyin_pins.push((
             start,
-            keys[start..start + usize::from(choice.key_span)].to_vec(),
+            self.composition.keys[start..start + usize::from(choice.key_span)].to_vec(),
             choice.text.len() + 1,
         ));
-        keys.splice(
-            start..start + usize::from(choice.key_span),
-            choice.text.bytes().chain(std::iter::once(b'\'')),
+        self.composition.replace_keys(
+            start,
+            usize::from(choice.key_span),
+            choice.text.bytes().chain(std::iter::once(b'\'')).collect(),
         );
         self.advance_revision();
         self.relattice();
@@ -717,11 +758,13 @@ impl Engine {
         let (sentences, candidates) = self.candidate_list();
         candidates.first().is_some_and(|c| {
             usize::from(c.key_span) == self.composition.keys.len()
-                && !matches!(c.kind, CandidateKind::Raw | CandidateKind::English)
+                && !matches!(c.kind, CandidateKind::English)
+                && (!matches!(c.kind, CandidateKind::Raw)
+                    || (0..self.composition.keys.len()).all(|at| self.composition.is_literal(at)))
                 && sentences
                     .iter()
                     .find(|s| s.text == self.resolve(&c.text))
-                    .is_none_or(|s| !s.bounds.iter().any(|b| b.raw))
+                    .is_none_or(|s| !s.bounds.iter().any(|bound| bound.raw) || s.literal_raw)
         })
     }
 
@@ -885,10 +928,21 @@ impl Engine {
         let scorer = self.scorer();
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
-        let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
+        let mut sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
+        for sentence in &mut sentences {
+            sentence.literal_raw = sentence.bounds.iter().enumerate().all(|(index, bound)| {
+                let start = index.checked_sub(1).map_or(0, |at| sentence.bounds[at].end);
+                !bound.raw || (start..bound.end).all(|at| self.composition.is_literal(at))
+            });
+        }
         // R2：前缀词与补全合池，按统一归并键一次排序
-        let mut pool =
-            rank_with_lattice(&scorer, &self.config, keys, self.context(), &self.lattice);
+        let mut pool = rank_with_lattice(
+            &scorer,
+            &self.config,
+            &self.composition.decoding_keys(),
+            self.context(),
+            &self.lattice,
+        );
         let additions = completions(&self.lattice, &scorer, &self.config);
         // rank already sorts and deduplicates its evidence. Only a nonempty union needs merging.
         if !additions.is_empty() {
@@ -1001,8 +1055,12 @@ impl Engine {
         self.auxiliary_candidates = None;
         let ctx = self.context();
         let scorer = engine_scorer(&self.base, &self.learner, &self.config);
-        self.lattice
-            .rebuild(&scorer, &self.config, &self.composition.keys, ctx);
+        self.lattice.rebuild(
+            &scorer,
+            &self.config,
+            &self.composition.decoding_keys(),
+            ctx,
+        );
     }
 
     fn push_key(&mut self, key: u8) {
@@ -1039,7 +1097,7 @@ impl Engine {
             self.advance_revision();
             let scorer = engine_scorer(&self.base, &self.learner, &self.config);
             self.lattice
-                .push_key(&scorer, &self.config, &self.composition.keys);
+                .push_key(&scorer, &self.config, &self.composition.decoding_keys());
         }
     }
 
@@ -1089,9 +1147,15 @@ impl Engine {
 
     fn backspace(&mut self) {
         if self.config.scheme == InputScheme::NineKey
+            && !self
+                .composition
+                .keys
+                .len()
+                .checked_sub(1)
+                .is_some_and(|at| self.composition.is_literal(at))
             && let Some((start, digits, len)) = self.composition.pinyin_pins.pop()
         {
-            self.composition.keys.splice(start..start + len, digits);
+            self.composition.replace_keys(start, len, digits);
             self.advance_revision();
             self.relattice();
             return;
@@ -1584,12 +1648,12 @@ mod tests {
     }
 
     #[test]
-    fn ignores_keys_outside_the_alphabet() {
+    fn accepts_literal_digits_but_ignores_other_non_composition_keys() {
         let mut engine = engine();
         for key in *b"h1H " {
             engine.handle(KeyEvent::Char(key));
         }
-        assert_eq!(engine.keys(), b"h");
+        assert_eq!(engine.keys(), b"h1");
     }
 
     #[test]

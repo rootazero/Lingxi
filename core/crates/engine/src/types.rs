@@ -1,6 +1,7 @@
 //! 引擎对外的公共类型。后续计划只扩展，不改名。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyEvent {
+    /// ASCII letters; digits are literal only while composing (unlike `Digit`).
     Char(u8),
     /// ASCII digit 2..9; ASCII 1 inserts a spelling boundary. Other bytes are ignored.
     Digit(u8),

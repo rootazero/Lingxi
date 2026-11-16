@@ -1,11 +1,12 @@
 {
-  "device": "iPhone 18 Pro iOS 27.2 402×874pt 3x; iPad Pro 11-inch (M5) iPadOS 27.2 834×1210pt 2x",
+  "device": "iPhone 18 Pro iOS 27.2 402×874pt 3x; iPhone 18 Pro Max iOS 27.2 440×956pt 3x; iPad Pro 11-inch (M5) iPadOS 27.2 834×1210pt 2x",
   "iphoneUDID": "CE492DAC-44A0-4953-A567-795F4AA405FF",
+  "iphone440UDID": "4D924399-F95F-434B-8817-65040B0B721B",
   "ipadUDID": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
-  "build": "Debug Simulator from keyboard-validation worktree; GUI screenshots preceded final diagnostic removal; final test summary is after removal",
+  "build": "GUI evidence includes the 440pt final diagnostic-free Debug build; the later mixed-literal Rust archive was rebuilt and fully Xcode-tested, installed, but its manual numeric-key replay did not complete. Current full Debug test summary is after diagnostics removal.",
   "limitations": [
     "VoiceOver focus observed, activation not confirmed",
-    "440pt installed but activation/GUI path not completed before Mac lock",
+    "Latest mixed-literal archive is covered by Rust and Xcode integration tests; numeric GUI replay after installation remains unconfirmed",
     "Remote rootScreen coordinates remain local to extension; host origin inferred only from screenshot key edges"
   ],
   "items": [
@@ -205,9 +206,44 @@
       "description": "ziguang: 实际方案/字母层几何状态"
     },
     {
+      "file": "440-marked.png",
+      "sha256": "220e6a285258f25c97b045b60a431b0e7f169aa974edc29705bcc77a700c13e9",
+      "description": "440pt Files: 九宫格/拼音组合 nu 与候选处于 marked 状态"
+    },
+    {
+      "file": "440-numbers-marked.png",
+      "sha256": "965d7dc0d4b50ed114c013eed7a6995115126ef2ad97c09cdcc98ed4e98f8348",
+      "description": "440pt Files: 数字面板保留 marked 组合"
+    },
+    {
+      "file": "440-emoji-settled.png",
+      "sha256": "3a8a1dbaffe480f2dd73065b21339ba8eba11a50b575827413d92f494fdd1648",
+      "description": "440pt Files: 进入 emoji 后提交中文候选"
+    },
+    {
+      "file": "440-emoticon-page.png",
+      "sha256": "53ef73a7936ab2046a4e3487b9541c3685f7b49168083bb2a3a1f75408d440aa",
+      "description": "440pt Files: emoji/颜文字面板导航"
+    },
+    {
+      "file": "440-return-alphabet.png",
+      "sha256": "d460753a95d17d598c5feb25b48e52cdc8110c7018bbb2631e545c268275b04b",
+      "description": "440pt Files: 插入颜文字后返回 alphabet"
+    },
+    {
+      "file": "440-native.png",
+      "sha256": "6b43e26b2854ff5dfe550abea87116cbf61b9c493bb878169bdf8c152611ff7b",
+      "description": "440pt iPhone 18 Pro Max 同宿主原生 26 键几何对照"
+    },
+    {
+      "file": "440-lingxi-selected.png",
+      "sha256": "02eb0b81422d4712ed919987c6cf38845df334ba9c6a33786858bb4e58db536a",
+      "description": "440pt iPhone 18 Pro Max 同宿主 Lingxi 26 键几何对照"
+    },
+    {
       "file": "simulator-key-path-percentiles.json",
-      "sha256": "60a18eddee2b465203a9bbbe7bdcd546c74decd0aee59cef87531ffe1b73d929",
-      "description": "Final diagnostic-free Debug simulator test, 200 CPU-completion samples of production CanvasFlowFixture input n; no OS dispatch/GPU or real-device performance claim"
+      "sha256": "2cb839976a6ad0560130fb21d9c1dc4c8637f79d6fd0b8cda44ea28825f43cf4",
+      "description": "Final full Debug Xcode run, 200 CPU-completion samples of production CanvasFlowFixture input n: P50 0.91675ms / P95 3.3037048ms / P99 6.357627ms; excludes OS dispatch/GPU/real-device latency"
     }
   ]
 }

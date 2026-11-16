@@ -41,6 +41,8 @@ pub struct Sentence {
     pub single_word: Option<WordId>,
     /// 全是占位弧（候选是 `Raw`）。
     pub all_raw: bool,
+    /// Every raw bound is explicitly marked literal by the owning composition.
+    pub literal_raw: bool,
     /// 末弧的词；末弧是占位弧则 `None`。
     pub last_word: Option<WordId>,
     pub word_count: usize,
@@ -116,7 +118,8 @@ pub(super) fn sentence_source(
     full_span: usize,
     generation: usize,
 ) -> Option<CandidateEvidence> {
-    if sentence.parts.iter().any(|p| matches!(p, Part::Raw(_)))
+    if !sentence.literal_raw
+        && sentence.parts.iter().any(|p| matches!(p, Part::Raw(_)))
         && sentence.parts.iter().any(|p| matches!(p, Part::Word(_)))
     {
         return None;
@@ -280,6 +283,7 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
                 .all(|arc| arc.word.is_some() && arc.spelling.is_exact()),
         key_span: trace.arcs.last().map_or(0, |a| a.end),
         single_word,
+        literal_raw: false,
         all_raw: trace.arcs.iter().all(|a| a.is_placeholder()),
         last_word,
         word_count,

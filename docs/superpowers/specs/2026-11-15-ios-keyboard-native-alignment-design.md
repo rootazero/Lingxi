@@ -25,7 +25,7 @@
 | 操作 | 组合处理 | 进入后的状态 | 返回 / 其他约束 |
 | --- | --- | --- | --- |
 | 字母 → 数字 / 数字更多 / 完整符号 | 仅切层，不主动结清 | language/scheme 不变，面板页重置 | 字母返回键回当前 language 的 alphabet；数字更多能回数字主页 |
-| 数字/符号中选 literal | 保持既有 `literal` 的 raw/candidate 结算策略 | 正常提交一次 | 数字暂不模拟原生 `mi1` 保持组合；报告明确差异 |
+| 数字页 ASCII digit literal（2026-11-16 修订） | 中文组合存在且辅助码未激活时，用现有 `Char('0'..'9')` 进入 Rust 混合组合；与九宫格 `Digit` 拼音键区分 | 更新 marked/candidates，不调用 insertText；双拼显示在 literal 边界重新开始两键解码，并原样显示数字 | 空组合、内部英文、全角字形及其他符号沿用 literal 结算策略 |
 | 任意可用面板 → emoji / 颜文字 | 有组合先候选结算，无组合不写宿主 | 成功后进入独立面板，候选应已清空 | 结算失败保留原面板与组合，反馈真实错误，不吞字或偷偷 raw 上屏 |
 | emoji / 颜文字选择项 | 已在入口结算，不重复提交旧组合 | 单次 literal 插入、留在本面板 | 返回当前 language 的 alphabet；不回数字第二页 |
 | 内部中英切换 | 先结清 raw | language 切换，alphabet，lower，held shift=false | 不调用 `advanceToNextInputMode` 代替内部切换 |

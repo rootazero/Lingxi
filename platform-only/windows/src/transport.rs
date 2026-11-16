@@ -1,10 +1,11 @@
 #![cfg(windows)]
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use windows::core::PCWSTR;
@@ -18,7 +19,7 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_FLAG_ASYNC, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONTEXT_VALUE,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
-    WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_QUERY_STATUS_CODE, WINHTTP_STATUS_CALLBACK,
 };
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
@@ -101,6 +102,7 @@ pub enum TransportError {
     ResponseHeadersTooLarge,
     ResponseBodyTooLarge,
     Cancelled,
+    InvalidReadCompletion,
     Setup(&'static str, u32),
     WinHttp(&'static str, u32),
     CallbackClosed,
@@ -175,6 +177,7 @@ enum Event {
     SendComplete,
     HeadersAvailable,
     ReadComplete(Vec<u8>),
+    ReadCompleteInvalid,
     RequestError(u32),
     HandleClosing,
     FrameReleased(FrameResource),
@@ -189,7 +192,6 @@ enum FrameResource {
 #[derive(Debug)]
 struct LifecycleState {
     api_frames: usize,
-    callback_frames: usize,
     closing: bool,
     terminal: bool,
 }
@@ -204,7 +206,6 @@ impl Lifecycle {
         Self {
             state: Mutex::new(LifecycleState {
                 api_frames: 0,
-                callback_frames: 0,
                 closing: false,
                 terminal: false,
             }),
@@ -240,16 +241,6 @@ impl Lifecycle {
         true
     }
 
-    fn admit_callback(&self, events: Sender<OwnerMessage>) -> Option<CallbackFrame<'_>> {
-        let mut state = self.state.lock().ok()?;
-        state.callback_frames += 1;
-        Some(CallbackFrame {
-            lifecycle: self,
-            events,
-            resource: FrameResource::None,
-        })
-    }
-
     fn observe_terminal(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.terminal = true;
@@ -259,23 +250,8 @@ impl Lifecycle {
     fn can_reclaim(&self) -> bool {
         self.state
             .lock()
-            .map(|state| state.terminal && state.api_frames == 0 && state.callback_frames == 0)
+            .map(|state| state.terminal && state.api_frames == 0)
             .unwrap_or(false)
-    }
-
-    #[cfg(test)]
-    fn counts(&self) -> (usize, usize, bool, bool) {
-        self.state
-            .lock()
-            .map(|state| {
-                (
-                    state.api_frames,
-                    state.callback_frames,
-                    state.closing,
-                    state.terminal,
-                )
-            })
-            .unwrap_or_default()
     }
 }
 
@@ -291,23 +267,143 @@ impl Drop for ApiFrame<'_> {
     }
 }
 
-struct CallbackFrame<'a> {
-    lifecycle: &'a Lifecycle,
-    events: Sender<OwnerMessage>,
-    resource: FrameResource,
-}
-
-impl CallbackFrame<'_> {
-    fn with_resource(mut self, resource: FrameResource) -> Self {
-        self.resource = resource;
-        self
-    }
-}
-
 struct CallbackContext {
     events: Sender<OwnerMessage>,
     lifecycle: Lifecycle,
     terminal_sent: AtomicBool,
+    read_capacity: AtomicUsize,
+}
+
+struct CallbackRegistryEntry {
+    context: Arc<CallbackContext>,
+    state: Mutex<CallbackRegistryEntryState>,
+}
+
+struct CallbackRegistryEntryState {
+    callback_frames: usize,
+    retired: bool,
+}
+
+// Tokens are never reused. Admission and retirement both hold the registry lock
+// before any context is exposed, so even a callback paused before entry is safe.
+static CALLBACK_REGISTRY: OnceLock<Mutex<HashMap<usize, Arc<CallbackRegistryEntry>>>> =
+    OnceLock::new();
+static NEXT_CALLBACK_TOKEN: AtomicUsize = AtomicUsize::new(1);
+
+struct CallbackRegistry;
+
+impl CallbackRegistry {
+    fn map() -> &'static Mutex<HashMap<usize, Arc<CallbackRegistryEntry>>> {
+        CALLBACK_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn register(context: Arc<CallbackContext>) -> Result<usize, TransportError> {
+        let token = NEXT_CALLBACK_TOKEN
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1).filter(|_| next != 0)
+            })
+            .map_err(|_| TransportError::Setup("callback token exhausted", u32::MAX))?;
+        let entry = Arc::new(CallbackRegistryEntry {
+            context,
+            state: Mutex::new(CallbackRegistryEntryState {
+                callback_frames: 0,
+                retired: false,
+            }),
+        });
+        let mut registry = Self::map()
+            .lock()
+            .map_err(|_| TransportError::Setup("callback registry poisoned", u32::MAX))?;
+        if registry.insert(token, entry).is_some() {
+            return Err(TransportError::Setup("callback token collision", u32::MAX));
+        }
+        Ok(token)
+    }
+
+    fn admit(token: usize) -> Option<CallbackFrame> {
+        let registry = Self::map().lock().ok()?;
+        let entry = registry.get(&token)?.clone();
+        let mut state = entry.state.lock().ok()?;
+        if state.retired || state.callback_frames == usize::MAX {
+            return None;
+        }
+        state.callback_frames += 1;
+        let context = entry.context.clone();
+        drop(state);
+        drop(registry);
+        Some(CallbackFrame {
+            entry,
+            context,
+            resource: FrameResource::None,
+        })
+    }
+
+    fn mark_terminal(token: usize) -> bool {
+        let registry = match Self::map().lock() {
+            Ok(registry) => registry,
+            Err(_) => return false,
+        };
+        let Some(entry) = registry.get(&token) else {
+            return false;
+        };
+        let Ok(mut state) = entry.state.lock() else {
+            return false;
+        };
+        state.retired = true;
+        true
+    }
+
+    fn can_reclaim(token: usize) -> bool {
+        let registry = match Self::map().lock() {
+            Ok(registry) => registry,
+            Err(_) => return false,
+        };
+        let Some(entry) = registry.get(&token) else {
+            return true;
+        };
+        entry
+            .state
+            .lock()
+            .map(|state| state.retired && state.callback_frames == 0)
+            .unwrap_or(false)
+    }
+
+    fn remove_if_reclaimable(token: usize) -> bool {
+        let mut registry = match Self::map().lock() {
+            Ok(registry) => registry,
+            Err(_) => return false,
+        };
+        let Some(entry) = registry.get(&token) else {
+            return true;
+        };
+        let reclaimable = entry
+            .state
+            .lock()
+            .map(|state| state.retired && state.callback_frames == 0)
+            .unwrap_or(false);
+        if reclaimable {
+            registry.remove(&token);
+        }
+        reclaimable
+    }
+
+    fn unregister(token: usize) {
+        if let Ok(mut registry) = Self::map().lock() {
+            registry.remove(&token);
+        }
+    }
+}
+
+struct CallbackFrame {
+    entry: Arc<CallbackRegistryEntry>,
+    context: Arc<CallbackContext>,
+    resource: FrameResource,
+}
+
+impl CallbackFrame {
+    fn with_resource(mut self, resource: FrameResource) -> Self {
+        self.resource = resource;
+        self
+    }
 }
 
 struct Owner {
@@ -318,7 +414,8 @@ struct Owner {
     session: *mut c_void,
     connect: *mut c_void,
     request: *mut c_void,
-    context: Option<Box<CallbackContext>>,
+    context: Option<Arc<CallbackContext>>,
+    registration_token: Option<usize>,
     status_code: Option<u32>,
     content_length: Option<usize>,
     response_body: Vec<u8>,
@@ -388,6 +485,7 @@ impl Owner {
             connect: ptr::null_mut(),
             request: ptr::null_mut(),
             context: None,
+            registration_token: None,
             status_code: None,
             content_length: None,
             response_body: Vec::new(),
@@ -436,14 +534,16 @@ impl Owner {
                 last_error_code(),
             ));
         }
-        let context = Box::new(CallbackContext {
+        let context = Arc::new(CallbackContext {
             events: message_tx,
             lifecycle: Lifecycle::new(),
             terminal_sent: AtomicBool::new(false),
+            read_capacity: AtomicUsize::new(0),
         });
-        let context_ptr = Box::into_raw(context);
-        owner.context = Some(unsafe { Box::from_raw(context_ptr) });
-        let context_bytes = (context_ptr as usize).to_ne_bytes();
+        let token = CallbackRegistry::register(context.clone())?;
+        owner.context = Some(context);
+        owner.registration_token = Some(token);
+        let context_bytes = token.to_ne_bytes();
         if let Err(error) = unsafe {
             WinHttpSetOption(
                 Some(owner.request as *const c_void),
@@ -451,6 +551,8 @@ impl Owner {
                 Some(&context_bytes),
             )
         } {
+            let token = owner.registration_token.take().expect("callback token");
+            CallbackRegistry::unregister(token);
             owner.context = None;
             owner.close_handles();
             return Err(TransportError::Setup(
@@ -458,7 +560,7 @@ impl Owner {
                 error_code(&error),
             ));
         }
-        unsafe {
+        let callback_result = unsafe {
             WinHttpSetStatusCallback(
                 owner.request,
                 Some(status_callback),
@@ -466,6 +568,7 @@ impl Owner {
                 0,
             )
         };
+        owner.finish_callback_registration(callback_result)?;
         let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         if let Err(error) = unsafe {
             WinHttpSetOption(
@@ -513,6 +616,25 @@ impl Owner {
         Ok(owner)
     }
 
+    fn finish_callback_registration(
+        &mut self,
+        callback: WINHTTP_STATUS_CALLBACK,
+    ) -> Result<(), TransportError> {
+        // The windows crate omits WINHTTP_INVALID_STATUS_CALLBACK, the (function pointer)-1 sentinel.
+        if callback.is_some_and(|callback| callback as usize == usize::MAX) {
+            let error_code = last_error_code();
+            let token = self.registration_token.take().expect("callback token");
+            CallbackRegistry::unregister(token);
+            self.context = None;
+            self.close_handles();
+            return Err(TransportError::Setup(
+                "WinHttpSetStatusCallback",
+                error_code,
+            ));
+        }
+        Ok(())
+    }
+
     fn run(&mut self) {
         loop {
             if self.maybe_finish() {
@@ -543,6 +665,9 @@ impl Owner {
             Event::SendComplete => self.receive_response(),
             Event::HeadersAvailable => self.headers_available(),
             Event::ReadComplete(bytes) => self.read_complete(bytes),
+            Event::ReadCompleteInvalid => {
+                self.close_with_error(TransportError::InvalidReadCompletion)
+            }
             Event::RequestError(code) => {
                 if !self.cancelled {
                     self.close_with_error(TransportError::WinHttp("WinHttp request", code));
@@ -551,6 +676,9 @@ impl Owner {
             Event::HandleClosing => {}
             Event::FrameReleased(resource) => {
                 if resource == FrameResource::ReadBuffer {
+                    if let Some(context) = self.context.as_ref() {
+                        context.read_capacity.store(0, Ordering::Release);
+                    }
                     self.read_buffer = None;
                     if let Some(action) = self.pending_read.take() {
                         match action {
@@ -624,14 +752,18 @@ impl Owner {
         let Some(context) = self.context.as_ref() else {
             return;
         };
+        context
+            .read_capacity
+            .store(length as usize, Ordering::Release);
         let Some(_frame) = context.lifecycle.admit_api() else {
+            context.read_capacity.store(0, Ordering::Release);
+            self.read_buffer = None;
             return;
         };
         let result = unsafe { WinHttpReadData(self.request, pointer, length, ptr::null_mut()) };
         drop(_frame);
         if let Err(error) = result {
             if !is_pending(&error) {
-                self.read_buffer = None;
                 self.close_with_error(TransportError::WinHttp(
                     "WinHttpReadData",
                     error_code(&error),
@@ -752,6 +884,11 @@ impl Owner {
         if !self.context_is_reclaimable() {
             return false;
         }
+        let token = self.registration_token.take().expect("callback token");
+        if !CallbackRegistry::remove_if_reclaimable(token) {
+            self.registration_token = Some(token);
+            return false;
+        }
         self.context = None;
         self.request = ptr::null_mut();
         self.close_parents();
@@ -760,9 +897,13 @@ impl Owner {
     }
 
     fn context_is_reclaimable(&self) -> bool {
-        self.context
-            .as_ref()
-            .is_some_and(|context| context.lifecycle.can_reclaim())
+        let Some(context) = self.context.as_ref() else {
+            return false;
+        };
+        let Some(token) = self.registration_token else {
+            return false;
+        };
+        context.lifecycle.can_reclaim() && CallbackRegistry::can_reclaim(token)
     }
 
     fn send_result(&mut self) {
@@ -814,19 +955,21 @@ impl Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        if self.context.is_some() {
-            self.context = None;
+        if let Some(token) = self.registration_token.take() {
+            CallbackRegistry::unregister(token);
         }
+        self.context = None;
         self.close_handles();
     }
 }
 
-impl Drop for CallbackFrame<'_> {
+impl Drop for CallbackFrame {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.lifecycle.state.lock() {
+        if let Ok(mut state) = self.entry.state.lock() {
             state.callback_frames = state.callback_frames.saturating_sub(1);
         }
         let _ = self
+            .context
             .events
             .send(OwnerMessage::Event(Event::FrameReleased(self.resource)));
     }
@@ -839,13 +982,10 @@ unsafe extern "system" fn status_callback(
     information: *mut c_void,
     information_length: u32,
 ) {
-    if context_value == 0 {
-        return;
-    }
-    let context = unsafe { &*(context_value as *const CallbackContext) };
-    let Some(frame) = context.lifecycle.admit_callback(context.events.clone()) else {
+    let Some(frame) = CallbackRegistry::admit(context_value) else {
         return;
     };
+    let context = frame.context.clone();
     let frame = if status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE {
         frame.with_resource(FrameResource::ReadBuffer)
     } else {
@@ -863,22 +1003,22 @@ unsafe extern "system" fn status_callback(
                 .send(OwnerMessage::Event(Event::HeadersAvailable));
         }
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => {
-            let bytes = if information_length == 0 {
-                Vec::new()
-            } else if information.is_null() {
-                Vec::new()
+            let capacity = context.read_capacity.load(Ordering::Acquire);
+            let length = information_length as usize;
+            if information.is_null() || length > capacity {
+                let _ = context
+                    .events
+                    .send(OwnerMessage::Event(Event::ReadCompleteInvalid));
             } else {
-                unsafe {
-                    std::slice::from_raw_parts(
-                        information.cast::<u8>(),
-                        information_length as usize,
-                    )
-                    .to_vec()
-                }
-            };
-            let _ = context
-                .events
-                .send(OwnerMessage::Event(Event::ReadComplete(bytes)));
+                let bytes = if length == 0 {
+                    Vec::new()
+                } else {
+                    unsafe { std::slice::from_raw_parts(information.cast::<u8>(), length).to_vec() }
+                };
+                let _ = context
+                    .events
+                    .send(OwnerMessage::Event(Event::ReadComplete(bytes)));
+            }
         }
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
             let code = if information.is_null() {
@@ -896,6 +1036,7 @@ unsafe extern "system" fn status_callback(
         }
         WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING => {
             context.lifecycle.observe_terminal();
+            CallbackRegistry::mark_terminal(context_value);
             if !context.terminal_sent.swap(true, Ordering::SeqCst) {
                 let _ = context
                     .events
@@ -1073,66 +1214,308 @@ mod tests {
         assert!(LocalEndpoint::parse("http://127.0.0.1:4321/chat").is_ok());
     }
 
-    #[test]
-    fn lifecycle_keeps_context_until_nested_api_and_callback_frames_quiesce() {
-        let lifecycle = Lifecycle::new();
-        let api = lifecycle.admit_api().expect("api admission");
-        let callback = lifecycle
-            .admit_callback(mpsc::channel().0)
-            .expect("callback admission");
-        assert!(!lifecycle.begin_close());
-        drop(callback);
-        assert_eq!(lifecycle.counts(), (1, 0, false, false));
-        drop(api);
-        assert!(lifecycle.begin_close());
-        let close = lifecycle.admit_close_api().expect("close admission");
-        lifecycle.observe_terminal();
-        assert!(!lifecycle.can_reclaim());
-        drop(close);
-        assert!(lifecycle.can_reclaim());
+    fn callback_context() -> (Arc<CallbackContext>, Receiver<OwnerMessage>) {
+        let (events, received) = mpsc::channel();
+        (
+            Arc::new(CallbackContext {
+                events,
+                lifecycle: Lifecycle::new(),
+                terminal_sent: AtomicBool::new(false),
+                read_capacity: AtomicUsize::new(0),
+            }),
+            received,
+        )
+    }
+
+    fn owner_fixture(
+        context: Arc<CallbackContext>,
+        token: usize,
+        events: Receiver<OwnerMessage>,
+    ) -> Owner {
+        Owner {
+            endpoint: LocalEndpoint::parse("http://127.0.0.1:1/test").unwrap(),
+            request_body: b"owned request".to_vec(),
+            events,
+            result_tx: mpsc::channel().0,
+            session: ptr::null_mut(),
+            connect: ptr::null_mut(),
+            request: ptr::null_mut(),
+            context: Some(context),
+            registration_token: Some(token),
+            status_code: None,
+            content_length: None,
+            response_body: Vec::new(),
+            read_buffer: Some(vec![0; 8]),
+            pending_read: None,
+            close_error: None,
+            cancelled: false,
+            result_sent: false,
+        }
     }
 
     #[test]
-    fn callback_frame_releases_read_buffer_after_callback_frame_quiesces() {
-        let lifecycle = Lifecycle::new();
-        let (events, received) = mpsc::channel();
-        let callback = lifecycle
-            .admit_callback(events)
-            .expect("callback admission")
-            .with_resource(FrameResource::ReadBuffer);
-        assert_eq!(lifecycle.counts(), (0, 1, false, false));
-        drop(callback);
-        assert_eq!(lifecycle.counts(), (0, 0, false, false));
-        assert!(matches!(
-            received.recv().expect("frame release event"),
-            OwnerMessage::Event(Event::FrameReleased(FrameResource::ReadBuffer))
-        ));
+    fn registry_retirement_waits_for_admission_and_rejects_late_callback_without_context() {
+        let (context, received) = callback_context();
+        let weak = Arc::downgrade(&context);
+        let token = CallbackRegistry::register(context.clone()).unwrap();
+        let mut owner = owner_fixture(context.clone(), token, received);
+        let api = context.lifecycle.admit_api().unwrap();
+        let (admitted_tx, admitted_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let frame = CallbackRegistry::admit(token).unwrap();
+            admitted_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(frame);
+        });
+        admitted_rx.recv().unwrap();
+        assert!(!context.lifecycle.begin_close());
+        unsafe {
+            status_callback(
+                ptr::null_mut(),
+                token,
+                WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(!owner.maybe_finish());
+        assert!(CallbackRegistry::admit(token).is_none());
+        assert!(owner.read_buffer.is_some());
+        assert_eq!(owner.request_body, b"owned request");
+        drop(api);
+        assert!(context.lifecycle.begin_close());
+        let close_api = context.lifecycle.admit_close_api().unwrap();
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(!owner.maybe_finish());
+        drop(close_api);
+        drop(context);
+        assert!(owner.maybe_finish());
+        assert!(weak.upgrade().is_none());
+        // A nonzero invalid pointer must never be examined after retirement.
+        unsafe {
+            status_callback(
+                ptr::null_mut(),
+                token,
+                WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                1usize as *mut c_void,
+                u32::MAX,
+            )
+        };
+        let (replacement, _) = callback_context();
+        let replacement_token = CallbackRegistry::register(replacement).unwrap();
+        assert_ne!(replacement_token, token);
+        assert!(CallbackRegistry::admit(token).is_none());
+        CallbackRegistry::unregister(replacement_token);
     }
+
     #[test]
-    fn late_callback_after_cancel_keeps_context_until_frame_release() {
-        let lifecycle = Lifecycle::new();
-        assert!(lifecycle.begin_close());
-        let (events, received) = mpsc::channel();
-        let callback = lifecycle
-            .admit_callback(events)
-            .expect("late callback admission");
-        lifecycle.observe_terminal();
-        assert!(!lifecycle.can_reclaim());
-        drop(callback);
-        assert!(lifecycle.can_reclaim());
-        assert!(matches!(
-            received.recv().expect("late frame release"),
-            OwnerMessage::Event(Event::FrameReleased(FrameResource::None))
-        ));
+    fn registry_retirement_before_admission_rejects_duplicate_terminal_notifications() {
+        let (context, received) = callback_context();
+        let token = CallbackRegistry::register(context.clone()).unwrap();
+        let owner = owner_fixture(context.clone(), token, received);
+        assert!(context.lifecycle.begin_close());
+        unsafe {
+            status_callback(
+                ptr::null_mut(),
+                token,
+                WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+                ptr::null_mut(),
+                0,
+            );
+            status_callback(
+                ptr::null_mut(),
+                token,
+                WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+                ptr::null_mut(),
+                0,
+            );
+        }
+        assert!(CallbackRegistry::admit(token).is_none());
+        assert!(context.lifecycle.admit_api().is_none());
+        assert!(owner.context_is_reclaimable());
+        let messages: Vec<_> = owner.events.try_iter().collect();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| matches!(message, OwnerMessage::Event(Event::HandleClosing)))
+                .count(),
+            1
+        );
     }
+
     #[test]
-    fn close_admission_blocks_late_api_and_terminal_is_idempotent() {
-        let lifecycle = Lifecycle::new();
-        assert!(lifecycle.begin_close());
-        assert!(lifecycle.admit_api().is_none());
-        assert!(lifecycle.admit_close_api().is_some());
-        lifecycle.observe_terminal();
-        lifecycle.observe_terminal();
-        assert_eq!(lifecycle.counts().3, true);
+    fn callback_registration_failure_releases_context_and_closes_handles_before_send() {
+        let (context, received) = callback_context();
+        let weak = Arc::downgrade(&context);
+        let token = CallbackRegistry::register(context.clone()).unwrap();
+        let mut owner = owner_fixture(context, token, received);
+        let agent = wide("LingxiTransportTest");
+        let host = wide("127.0.0.1");
+        let method = wide("POST");
+        let path = wide("/failure");
+        unsafe {
+            owner.session = WinHttpOpen(
+                PCWSTR(agent.as_ptr()),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                WINHTTP_FLAG_ASYNC,
+            );
+            assert!(!owner.session.is_null());
+            owner.connect = WinHttpConnect(owner.session, PCWSTR(host.as_ptr()), 1, 0);
+            assert!(!owner.connect.is_null());
+            owner.request = WinHttpOpenRequest(
+                owner.connect,
+                PCWSTR(method.as_ptr()),
+                PCWSTR(path.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                ptr::null(),
+                WINHTTP_OPEN_REQUEST_FLAGS(0),
+            );
+            assert!(!owner.request.is_null());
+        }
+        let request = owner.request;
+        let failure = unsafe {
+            WinHttpSetStatusCallback(
+                ptr::null_mut(),
+                Some(status_callback),
+                WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+                0,
+            )
+        };
+        assert_eq!(failure.map(|callback| callback as usize), Some(usize::MAX));
+        assert!(matches!(
+            owner.finish_callback_registration(failure),
+            Err(TransportError::Setup("WinHttpSetStatusCallback", _))
+        ));
+        assert!(owner.session.is_null() && owner.connect.is_null() && owner.request.is_null());
+        assert!(owner.context.is_none() && owner.registration_token.is_none());
+        assert!(weak.upgrade().is_none());
+        assert!(CallbackRegistry::admit(token).is_none());
+        assert!(unsafe { WinHttpCloseHandle(request) }.is_err());
+    }
+
+    #[test]
+    fn registry_token_exhaustion_fails_closed_without_wraparound() {
+        const CHILD: &str = "LINGXI_TEST_CALLBACK_TOKEN_EXHAUSTION";
+        if std::env::var_os(CHILD).is_some() {
+            NEXT_CALLBACK_TOKEN.store(usize::MAX, Ordering::Relaxed);
+            for _ in 0..2 {
+                let (context, _) = callback_context();
+                assert!(matches!(
+                    CallbackRegistry::register(context),
+                    Err(TransportError::Setup("callback token exhausted", _))
+                ));
+            }
+            assert_eq!(NEXT_CALLBACK_TOKEN.load(Ordering::Relaxed), usize::MAX);
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "transport::tests::registry_token_exhaustion_fails_closed_without_wraparound",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}
+{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn read_complete_rejects_null_and_oversize_metadata_before_copy() {
+        let (context, received) = callback_context();
+        let token = CallbackRegistry::register(context.clone()).unwrap();
+        context.read_capacity.store(8, Ordering::Release);
+        for (pointer, length) in [
+            (ptr::null_mut(), 0),
+            (ptr::null_mut(), 1),
+            (1usize as *mut c_void, 9),
+        ] {
+            unsafe {
+                status_callback(
+                    ptr::null_mut(),
+                    token,
+                    WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                    pointer,
+                    length,
+                )
+            };
+            assert!(matches!(
+                received.recv().unwrap(),
+                OwnerMessage::Event(Event::ReadCompleteInvalid)
+            ));
+            assert!(matches!(
+                received.recv().unwrap(),
+                OwnerMessage::Event(Event::FrameReleased(FrameResource::ReadBuffer))
+            ));
+        }
+        CallbackRegistry::unregister(token);
+    }
+
+    #[test]
+    fn failed_read_retains_buffer_until_terminal_and_admitted_callback_release() {
+        let (context, received) = callback_context();
+        let token = CallbackRegistry::register(context.clone()).unwrap();
+        let mut owner = owner_fixture(context, token, received);
+        let callback = CallbackRegistry::admit(token).unwrap();
+        // The fixture has no native request, forcing the real ReadData error path.
+        owner.issue_read();
+        assert!(matches!(
+            owner.close_error,
+            Some(TransportError::WinHttp("WinHttpReadData", _))
+        ));
+        assert!(owner.read_buffer.is_some());
+        unsafe {
+            status_callback(
+                ptr::null_mut(),
+                token,
+                WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(!owner.maybe_finish());
+        drop(callback);
+        assert!(owner.maybe_finish());
+    }
+
+    #[test]
+    fn read_buffer_is_retained_until_real_callback_frame_release() {
+        let (context, received) = callback_context();
+        let token = CallbackRegistry::register(context.clone()).unwrap();
+        let mut owner = owner_fixture(context.clone(), token, received);
+        let mut bytes = *b"response";
+        context.read_capacity.store(8, Ordering::Release);
+        let api = context.lifecycle.admit_api().unwrap();
+        unsafe {
+            status_callback(
+                ptr::null_mut(),
+                token,
+                WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                bytes.as_mut_ptr().cast(),
+                8,
+            )
+        };
+        let complete = owner.events.recv().unwrap();
+        owner.handle_message(complete);
+        assert_eq!(owner.response_body, b"response");
+        assert!(owner.read_buffer.is_some());
+        assert!(!context.lifecycle.begin_close());
+        drop(api);
+        owner.pending_read = None;
+        let release = owner.events.recv().unwrap();
+        owner.handle_message(release);
+        assert!(owner.read_buffer.is_none());
+        assert_eq!(context.read_capacity.load(Ordering::Acquire), 0);
     }
 }

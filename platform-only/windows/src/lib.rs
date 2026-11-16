@@ -2,6 +2,8 @@ pub mod config;
 pub mod desktop;
 pub mod dictionary_library;
 mod ffi_host;
+#[cfg(windows)]
+pub mod transport;
 pub mod host;
 pub mod input;
 mod output;

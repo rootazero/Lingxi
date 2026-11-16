@@ -125,6 +125,21 @@ struct KeyboardFlowIntegrationTests {
     }
 
 
+    @Test(arguments: IOSInputScheme.allCases)
+    func emojiFooterEntersEmoticons(_ scheme: IOSInputScheme) throws {
+        let flow = try CanvasFlowFixture(scheme: scheme)
+        defer { flow.close() }
+        try flow.tap(.emoji)
+        #expect(flow.root.keyboardLayout?.keys.contains { $0.action == .emoticons } == true)
+        try flow.tap(.emoticons)
+        #expect(flow.router.inputState.layer == .emoticons)
+        #expect(flow.root.keyboardLayout?.keys.contains { key in
+            if case .literal = key.action { return true }
+            return false
+        } == true)
+    }
+
+
     @Test(arguments: ["iphone", "ipadmini", "ipad11", "ipad13"], [false, true])
     func realCanvasCommitsDeletesAndResetsAcrossProfiles(_ profile: String, _ dark: Bool) throws {
         let flow = try CanvasFlowFixture(profile: profile, dark: dark)

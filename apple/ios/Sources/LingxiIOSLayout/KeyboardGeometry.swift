@@ -68,21 +68,21 @@ enum KeyboardGeometry {
         values.map { key(.input(String($0))) }
     }
 
-    static func phoneMetrics(width: Double, nineKey: Bool = false) -> (top: Double, height: Double, contentHeight: Double) {
+    static func phoneMetrics(width: Double, nineKey: Bool = false, emoji: Bool = false) -> (top: Double, height: Double, contentHeight: Double) {
         // 402pt: measured hosted content=254, key height=43. 440pt: measured keys=45.
         // Interpolate between these samples; the content must stop at the last visible row.
-        // The 402pt native key surfaces extend 4pt farther into the system footer; keep
-        // our keys inside the extension so drawing, touch and accessibility stay aligned.
+        // Emoji uses the taller native panel envelope measured from the same 402pt reference.
         let fraction = min(1, max(0, (width - 402) / 38))
+        let emojiHeight = emoji ? 10.0 : 0
         return (49 + 4 * fraction + (nineKey ? 40 : 0),
                 43 + 2 * fraction + (nineKey ? 4 : 0),
-                254 + 12 * fraction + (nineKey ? 44 : 0))
+                254 + 12 * fraction + (nineKey ? 44 : 0) + emojiHeight)
     }
 
     private static func nineKeyRows(width: Double, action: KeyboardReturnAction,
                                     state: KeyboardInputState = .init(), policy: KeyboardLiteralPolicySnapshot = .init(),
                                     composing: Bool = false) -> [Row] {
-        let metrics = phoneMetrics(width: width, nineKey: true)
+        let metrics = phoneMetrics(width: width, nineKey: true, emoji: state.layer == .emoji)
         let pitch = metrics.height + 7
         let edge = 23.0 / 3
         let unit = (width - 2 * edge - 24) / 5
@@ -92,13 +92,13 @@ enum KeyboardGeometry {
                 .map { key(state.literal($0.value, policy: policy)) }
             let rows = (0..<4).map { index in
                 Row(keys: Array(values.dropFirst(index * 7).prefix(7)),
-                    y: 89 + Double(index) * 41, height: 38, left: edge, right: edge, gap: 4)
+                    y: 89 + Double(index) * 43, height: 40, left: edge, right: edge, gap: 4)
             }
             let footer = Row(
-                keys: [key(.alphabet, 1.5)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+                keys: [key(.alphabet, 1.5), key(.emoticons, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
                     key(.emojiCategory(Int16($0.rawValue)))
                 } + [key(.delete, 1.2)],
-                y: 255, height: 35, left: edge, right: edge, gap: 2)
+                y: 273, height: 35, left: edge, right: edge, gap: 2)
             return rows + [footer]
         }
         let alphabet = state.layer == .alphabet
@@ -278,13 +278,13 @@ enum KeyboardGeometry {
                 .map { key(state.literal($0.value, policy: policy)) }
             let rows = (0..<4).map { index in
                 Row(keys: Array(values.dropFirst(index * 7).prefix(7)),
-                    y: 48 + Double(index) * 38, height: 35, left: 8, right: 8, gap: 4)
+                    y: 48 + Double(index) * 43, height: 39, left: 8, right: 8, gap: 4)
             }
             let footer = Row(
-                keys: [key(.alphabet, 1.5)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+                keys: [key(.alphabet, 1.5), key(.emoticons, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
                     key(.emojiCategory(Int16($0.rawValue)))
                 } + [key(.delete, 1.2)],
-                y: 205, height: 37, left: 8, right: 8, gap: 2)
+                y: 225, height: 37, left: 8, right: 8, gap: 2)
             return rows + [footer]
         }
         let main = Array(base.dropLast())
@@ -311,7 +311,7 @@ enum KeyboardGeometry {
         case .numbersMore: [key(.alphabet), key(.numbers), key(.symbols), key(widthAction), key(.emoji), key(.space, 2), returnKey]
         case .symbols, .punctuation: [key(.alphabet), key(.numbers), key(widthAction), key(.emoji), key(.space, 2), returnKey]
         case .emoji:
-            [key(.alphabet, 1.5)] + KeyboardPanelCatalog.EmojiCategory.allCases.map { key(.emojiCategory(Int16($0.rawValue))) } + [key(.delete, 1.2)]
+            [key(.alphabet, 1.5), key(.emoticons, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map { key(.emojiCategory(Int16($0.rawValue))) } + [key(.delete, 1.2)]
         case .emoticons: [key(.alphabet)] + pageControls + [key(.emoji), key(.numbers), key(.space, 2), returnKey]
         case .alphabet: [key(.numbers), key(.space, 2), returnKey]
         }
@@ -342,7 +342,7 @@ enum KeyboardGeometry {
         case .choosePinyin: label = "选拼音"; available = true
         case .punctuation: label = "，。?!"; available = true
         case .emoji: label = "表情"; available = true
-        case .emoticons: label = "^_^"; available = true
+        case .emoticons: label = "颜文字"; available = true
         case .symbols where nineKey: label = "#@¥"; available = true
         case .input("'") where nineKey: label = "分 隔"; available = composing
         case .confirmCandidate: label = "确 认"; available = composing && !frame.candidates.isEmpty

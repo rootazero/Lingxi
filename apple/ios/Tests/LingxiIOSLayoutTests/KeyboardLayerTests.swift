@@ -39,6 +39,11 @@ struct KeyboardLayerTests {
                 #expect(layout.keys.contains { $0.action == .emojiCategory(Int16(category.rawValue)) })
             }
             #expect(layout.keys.contains { $0.action == .delete })
+            let footer = layout.rows.last?.map(\.action) ?? []
+            #expect(footer.dropFirst(2).first == .emojiCategory(Int16(KeyboardPanelCatalog.EmojiCategory.frequentlyUsed.rawValue)))
+            #expect(footer.first == .alphabet)
+            #expect(footer.dropFirst().first == .emoticons)
+            #expect(layout.keys.first { $0.action == .emoticons }?.accessibilityLabel == "颜文字")
         } else if layer == .emoticons {
             #expect(layout.keys.contains { $0.action == .emoji })
         } else {
@@ -46,6 +51,16 @@ struct KeyboardLayerTests {
         }
     }
 
+
+    @Test func emojiPanelUsesNativeHeightAndFooterEntry() {
+        let state = KeyboardInputState(layer: .emoji)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        #expect(KeyboardLayout.phoneContentHeight(canvasWidth: 402, inputState: state) == 264)
+        #expect(layout.rows.count == 5)
+        #expect(layout.rows.last?.last?.action == .delete)
+        #expect(layout.rows.last?.first?.action == .alphabet)
+        #expect(layout.rows.last?.dropFirst().first?.action == .emoticons)
+    }
 
     @Test(arguments: [KeyboardInputState.Layer.numbersMore, .emoji, .emoticons])
     func everyPanelExposesNavigationAndRealContent(_ layer: KeyboardInputState.Layer) {
@@ -72,7 +87,7 @@ struct KeyboardLayerTests {
         let text = keys.compactMap { key -> String? in
             if case .literal(let value, _) = key.action { return value }; return nil
         }
-        let expected = layer == .numbers ? "1234567890-/:;()¥&@\".,?!'" : "[]{}#%^*+=_\\|~<>$€£•.,?!'"
+        let expected = layer == .numbers ? "1234567890-/:;()¥&@\".,?!'" : "[]{}#%^*+"
         #expect(text.joined() == expected)
         #expect(keys.contains { $0.action == .width(.half) && $0.label.contains("半角") })
         #expect(keys.contains { $0.action == .alphabet })

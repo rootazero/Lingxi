@@ -15,7 +15,8 @@ public struct KeyboardLayout: Equatable, Sendable {
     /// Only the extension's content, excluding UIKit's backdrop and globe/dictation footer.
     public static func phoneContentHeight(canvasWidth: Double, scheme: IOSInputScheme = .quanpin,
                                          inputState: KeyboardInputState = .init()) -> Double {
-        KeyboardGeometry.phoneMetrics(width: canvasWidth, nineKey: scheme == .nineKey).contentHeight
+        KeyboardGeometry.phoneMetrics(width: canvasWidth, nineKey: scheme == .nineKey,
+            emoji: inputState.layer == .emoji).contentHeight
     }
 
     public static func make(

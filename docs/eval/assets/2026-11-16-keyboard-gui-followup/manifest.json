@@ -25,6 +25,8 @@
     {"name":"emoji-native-7x4-frequency.png","sha256":"9d1792ce89ec5aa13f4bbc7d6f8e2c5ee284dabd107e6f06baab4010b8189912","size":477169,"result":"pass: real Files native-style emoji layout, 7 columns x 4 rows, frequently used footer"},
     {"name":"emoji-native-7x4-smileys.png","sha256":"759992a79ec9b193cef2f163147b976e2c60f30bdf614b1dbc5f2c19c2865385","size":494836,"result":"pass: real Files smileys category selection and 7 columns x 4 rows"},
     {"name":"emoji-native-7x4-smileys-page2.png","sha256":"36b5d1cdc3b23951a1c21de8377767289433484cf1df5a1db99d4ca14a2dbf66","size":485422,"result":"pass: real Files vertical swipe advances the smileys category page"},
+    {"name":"emoji-height-after.png","sha256":"bd18c59dae5b83e197949b5ea9ac1a361a7465aec3abc31ba8544d4a650f5994","size":487580,"result":"pass: 402pt real Files emoji panel height and footer spacing adjusted against native reference"},
+    {"name":"emoticons-from-emoji.png","sha256":"9815761f3d3efb3c0225b8d6849a9dd8b61bfbc67f10b1e5066adf4816ec8cae","size":190020,"result":"pass: Emoji footer ^_^ entry opens the existing 颜文字 panel in Files"},
     {"name":"fullpinyin-emoji-inserted-postfix.png","sha256":"df74dd01caa3c01f6d3b74f38ce3f18b98f8a40b6c4924c8d59e45bacc93b45e","size":612163,"result":"pass: emoji insertion"},
     {"name":"fullpinyin-delete-emoji-postfix.png","sha256":"9f8fe55b07794236c9e0db6f1ae470d822c93f29c0d948411146bd1ab27aa971","size":595539,"result":"pass: emoji deletion"},
     {"name":"fullpinyin-delete-number-postfix.png","sha256":"6850462602870cfcb12b1cbaba2d63e8934248965a349fa7e5c0bcc74766afe9","size":595252,"result":"pass: numeric literal deletion"},
@@ -53,7 +55,7 @@
     "nativeLikeEmojiPanel": {
       "source": "apple/ios/LingxiKeyboard/KeyboardRootView.swift",
       "status": "validated in real Files host after local App Group dictionary activation",
-      "behavior": "local offline emoji catalog, native-style Search Emoji header, unboxed color glyphs, existing return/touch/accessibility bindings preserved",
+      "behavior": "local offline emoji catalog, native-style Search Emoji header, 7x4 grid, weighted footer with 拼音 then ^_^ 颜文字 entry then categories and delete, existing return/touch/accessibility bindings preserved",
       "validation": "emoji-native-7x4-frequency.png; emoji-native-7x4-smileys.png; emoji-native-7x4-smileys-page2.png; development-only loopback channel activated release 2026.11.16.1",
       "dataSource": "Unicode Emoji 18.0 emoji-test.txt, 2026-04-30; 19 E18.0 fully-qualified sequences filtered after missing-glyph evidence on iOS 27.2 simulator"
     },

@@ -173,7 +173,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             if emojiPanel {
                 switch key.action {
                 case .literal(let value, _): drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
-                case .emojiCategory, .alphabet, .delete: drawEmojiFooterKey(key, pressed: pressed)
+                case .emojiCategory, .alphabet, .emoticons, .delete: drawEmojiFooterKey(key, pressed: pressed)
                 default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
                 }
             } else {
@@ -240,6 +240,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                                        color: selected ? .label : .secondaryLabel)
         case .alphabet:
             KeyboardKeyView.drawText(key.label, in: frame, font: .systemFont(ofSize: 15), color: .label)
+        case .emoticons:
+            KeyboardKeyView.drawText("^_^", in: frame, font: .systemFont(ofSize: 14), color: .label)
         case .delete:
             KeyboardKeyView.drawSymbol("delete.left", in: frame, pointSize: 22, color: .label)
         default:

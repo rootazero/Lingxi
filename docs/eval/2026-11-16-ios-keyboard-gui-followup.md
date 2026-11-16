@@ -71,17 +71,17 @@ The native reference `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro 11-16-20
 - the header remains `Search Emoji`;
 - the active category title is left-aligned below the header;
 - the iPhone layout presents 28 values as four rows of seven, with vertical swipe advancing or reversing the 28-item page;
-- the footer exposes `拼音`, recently used, `Smileys & People`, `Animals & Nature`, `Food & Drink`, `Travel & Places`, `Activities`, `Objects`, `Symbols`, `Flags`, and delete through local category buttons;
+- the footer exposes `拼音`, `^_^` (颜文字), recently used, `Smileys & People`, `Animals & Nature`, `Food & Drink`, `Travel & Places`, `Activities`, `Objects`, `Symbols`, `Flags`, and delete through local buttons; the 颜文字 button is immediately to the right of `拼音` and enters the existing emoticon layer;
 - selecting a category resets to its first page, updates the title, changes the grid, and highlights the selected footer icon;
 - local emoji are rendered as unboxed color glyphs, while `拼音` and delete remain available for returning to Lingxi and editing;
 - category buttons participate in the extension’s accessibility elements and activate through the same router path as touch.
 
 The catalog is generated from Unicode Emoji 18.0 `emoji-test.txt` (`https://www.unicode.org/Public/emoji/latest/emoji-test.txt`, dated 2026-04-30) using fully-qualified sequences. Unicode’s `Smileys & Emotion` and `People & Body` groups are presented together as the native-style `Smileys & People` category. The source contains 3,963 fully-qualified sequences; 19 `E18.0` sequences were removed from the static catalog after the iOS 27.2 simulator rendered at least one as a missing-glyph box. The compatibility filter keeps the extension offline and avoids shipping visibly unsupported glyphs on the validated runtime.
 
-The real Files captures `emoji-native-7x4-frequency.png`, `emoji-native-7x4-smileys.png`, and `emoji-native-7x4-smileys-page2.png` validate the first page, category selection, selected footer state, and vertical paging. Native search/history semantics and Apple’s exact frequently-used ordering remain outside this local catalog. The header is a native-style presentation affordance; it is not a network-backed emoji search field.
+The real Files captures `emoji-native-7x4-frequency.png`, `emoji-native-7x4-smileys.png`, and `emoji-native-7x4-smileys-page2.png` validate the first page, category selection, selected footer state, and vertical paging. The fresh `emoji-height-after.png` capture validates the adjusted height and bottom spacing against the native reference; `emoticons-from-emoji.png` confirms the `^_^` footer entry opens the existing 颜文字 panel. Native search/history semantics and Apple’s exact frequently-used ordering remain outside this local catalog. The header is a native-style presentation affordance; it is not a network-backed emoji search field.
 ## Geometry and tool limits
 
-Fresh host geometry was recorded for this run as the DeviceHub display group `(632,126)` / `297x647` against `1206x2622` simulator pixels. The keyboard key rows and numeric/symbol placement were re-read from current screenshots before taps. This run does not provide a complete fresh native/Lingxi 26-key and nine-key geometry matrix: the older 6:46 native desktop pair was not present at its referenced path during this pass, the 440pt device was unavailable, and no geometry correction was justified from the available evidence. Existing measurements therefore remain constraints, not a claim of full same-device geometry parity.
+Fresh host geometry was recorded for this run as the DeviceHub display group `(632,126)` / `297x647` against `1206x2622` simulator pixels. The 402pt native and Lingxi Emoji screenshots were compared on the same resolution: the previous local footer dark-pixel band was approximately `y=2274–2336`, while the adjusted panel is `y=2304–2366` and the native reference is `y=2310–2363`; the system globe/microphone band remains `y=2458–2540`. The adjusted footer therefore closes the observed gap while preserving the 7×4 grid. The 440pt device was unavailable, so this is not a complete cross-device geometry matrix.
 
 The simulator reported `VoiceOverTouchEnabled = 0` during this pass. DeviceHub exposed the remote simulator view but did not provide a verifiable normal VoiceOver gesture route in the current setup; no direct `accessibilityActivate()` call was used. VoiceOver activation remains unverified.
 
@@ -96,7 +96,7 @@ Passed:
 - Same-host palette correction for ordinary keys and removal of the heavy outline.
 - Full-pinyin Files mixed numeric, candidate, emoji, delete, and reinput path.
 - Files numeric and `#+=` panel visual comparison.
-- Native-like local emoji layout in real Files: 7×4 grid, category selection, footer state, and vertical page swipe.
+- Native-like local emoji layout in real Files: 7×4 grid, category selection, footer state, vertical page swipe, adjusted height/bottom spacing, and 颜文字 entry immediately beside `拼音`.
 - Settings selection and live activation of natural-code double scheme.
 
 Open or blocked:
@@ -126,7 +126,7 @@ The native emoji reference is `/Users/zouguojun/Desktop/Screenshot iPhone 18 Pro
 
 ## Native-like local emoji panel implementation
 
-The extension now presents its local emoji catalog with a native-style search header and unboxed color emoji glyphs. `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardRootView.swift` draws `Search Emoji` in the candidate strip when the emoji layer is active, draws local emoji values without the ordinary white key surfaces, and keeps the existing bottom controls, touch bindings, accessibility elements, and offline catalog unchanged. This is a presentation alignment inside Lingxi; it does not invoke or proxy Apple’s emoji keyboard.
+The extension now presents its local emoji catalog with a native-style search header and unboxed color emoji glyphs. `/Volumes/TBU/Workspace/Lingxi-gui-acceptance/apple/ios/LingxiKeyboard/KeyboardRootView.swift` draws `Search Emoji` in the candidate strip when the emoji layer is active, draws local emoji values without the ordinary white key surfaces, draws the `^_^` footer entry beside `拼音`, and keeps the existing bottom category touch bindings and accessibility elements. The Emoji content envelope is taller on the 402pt phone so the footer sits at the native measured position. This is a presentation alignment inside Lingxi; it does not invoke or proxy Apple’s emoji keyboard.
 
 ## Live resource initialization used for validation
 

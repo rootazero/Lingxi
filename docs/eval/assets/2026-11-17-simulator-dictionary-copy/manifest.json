@@ -1,0 +1,54 @@
+{
+  "files": [
+    {
+      "path": "activation.log",
+      "bytes": 12898,
+      "sha256": "21bc348097470067bb058d269c1e01f9a8a15f765723cc570a6fe1dea2d735f5"
+    },
+    {
+      "path": "fresh-candidates.png",
+      "bytes": 213750,
+      "sha256": "526b8510848cfae1bad9c1f3bc8b664dc867469e33561758be71f09dc06cefe3"
+    },
+    {
+      "path": "fresh-committed.png",
+      "bytes": 189331,
+      "sha256": "59a55fdb98ab2e9e0deb45bc4943203a8b5b976c881206a3cef1fa20f9a53d88"
+    },
+    {
+      "path": "fresh-selected-lingxi.png",
+      "bytes": 345665,
+      "sha256": "0259f78693922525f777627cb81033340ff0f013ccac98612664415013bb7bde"
+    },
+    {
+      "path": "ipad-candidates.png",
+      "bytes": 219870,
+      "sha256": "40d968f862b5691b79e3a5cbfa39285cfe3d06222a68d8fb8f5053f9bf85f99f"
+    },
+    {
+      "path": "ipad-committed.png",
+      "bytes": 200909,
+      "sha256": "695a47ad79fe29405a6a12f1b6534b02fc1d61ca0a48ae82307f040099a34c59"
+    },
+    {
+      "path": "ipad-inactive.png",
+      "bytes": 177485,
+      "sha256": "fa8b3141431db39dd33974ec1490f90312c4f83f4d913438aec6e732dbd20ba1"
+    },
+    {
+      "path": "ipad-selected-lingxi.png",
+      "bytes": 248151,
+      "sha256": "f07e0b5626596baab97bba6a744c75bd2d0d9a7b3d340bf3bf1b12985aa64239"
+    },
+    {
+      "path": "red.txt",
+      "bytes": 1076,
+      "sha256": "53213fb6435c3fc9715666190ac00f9f04d9313e03d7a7bffa987595080f1dff"
+    },
+    {
+      "path": "tooling.txt",
+      "bytes": 27,
+      "sha256": "a02107bb599cf4cfb126c472eb5fd57505cacc1728444b1c74524757a1fe7d98"
+    }
+  ]
+}

@@ -44,6 +44,7 @@ pub(crate) struct L2Adapter {
     input_epoch: u64,
     config_revision: u64,
     enabled: bool,
+    scope_active: bool,
     wake: Option<OwnedL2Wake>,
     request: Option<(LxAiIdentity, L2RequestEnvelope)>,
     overlay: Option<L2OverlayView>,
@@ -58,14 +59,28 @@ impl L2Adapter {
             input_epoch: 1,
             config_revision: 0,
             enabled: false,
+            scope_active: false,
             wake: None,
             request: None,
             overlay: None,
         }
     }
 
-    pub(crate) fn invalidate(&mut self) {
+    pub(crate) fn advance_scope(&mut self) {
         self.input_epoch = self.input_epoch.saturating_add(1).max(1);
+        self.scope_active = false;
+        self.invalidate();
+    }
+
+    pub(crate) fn scope_active(&self) -> bool {
+        self.scope_active
+    }
+
+    pub(crate) fn mark_scope_active(&mut self) {
+        self.scope_active = true;
+    }
+
+    pub(crate) fn invalidate(&mut self) {
         self.wake = None;
         self.request = None;
         self.overlay = None;
@@ -79,10 +94,10 @@ impl L2Adapter {
         self.overlay = None;
     }
 
-    pub(crate) fn identity(&self, generation: u64) -> LxAiIdentity {
+    pub(crate) fn identity(&self) -> LxAiIdentity {
         LxAiIdentity {
             session_id: self.session_id,
-            generation: generation.max(1),
+            generation: 1,
             request_id: 0,
             cohort_id: 0,
             client_token: self.client_token,

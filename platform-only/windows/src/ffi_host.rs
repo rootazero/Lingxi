@@ -262,20 +262,11 @@ impl FfiHost {
         &mut self,
         config_revision: u64,
         enabled: bool,
-        generation: u64,
         preferences: &AiPreferences,
     ) -> Result<(), String> {
         self.l2.configure(config_revision, enabled);
-        let identity = self.l2.identity(generation);
-        let activate = l2::encode_activate(identity);
-        let effects = l2::process_event(
-            self.handle.as_ptr(),
-            identity,
-            l2::ACTIVATE_KIND,
-            self.now_ms(),
-            &activate,
-        )?;
-        self.l2.remember_effects(&effects);
+        self.refresh_l2_input_scope()?;
+        let identity = self.l2.identity();
         let mode = match preferences.provider {
             ProviderPreference::Local => L2ProviderMode::Local,
             ProviderPreference::Cloud => L2ProviderMode::Cloud,
@@ -320,11 +311,22 @@ impl FfiHost {
         self.l2.invalidate();
     }
 
-    pub(crate) fn refresh_l2_input_scope(&mut self, generation: u64) -> Result<(), String> {
-        if !self.l2.enabled() {
+    pub(crate) fn deactivate_l2_input_scope(&mut self) -> Result<(), String> {
+        let identity = self.l2.identity();
+        let mut payload = Vec::with_capacity(16);
+        payload.extend_from_slice(&1_u32.to_le_bytes());
+        payload.extend_from_slice(&identity.activation_token.to_le_bytes());
+        payload.extend_from_slice(&4_u32.to_le_bytes()); // Reason::Deactivate
+        let result = l2::process_event(self.handle.as_ptr(), identity, 10, self.now_ms(), &payload);
+        self.l2.advance_scope();
+        result.map(|_| ())
+    }
+
+    pub(crate) fn refresh_l2_input_scope(&mut self) -> Result<(), String> {
+        if self.l2.scope_active() {
             return Ok(());
         }
-        let identity = self.l2.identity(generation);
+        let identity = self.l2.identity();
         let activate = l2::encode_activate(identity);
         let effects = l2::process_event(
             self.handle.as_ptr(),
@@ -334,6 +336,7 @@ impl FfiHost {
             &activate,
         )?;
         self.l2.remember_effects(&effects);
+        self.l2.mark_scope_active();
         Ok(())
     }
 

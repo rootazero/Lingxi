@@ -255,7 +255,6 @@ impl WindowsHost {
             if let Err(error) = engine.configure_l2(
                 host.ai_config_revision,
                 enabled,
-                host.frame.generation,
                 &host.ai_preferences,
             ) {
                 host.ai_admission_open = false;
@@ -342,6 +341,12 @@ impl WindowsHost {
         match input.phase {
             InputPhase::FocusLost => {
                 self.invalidate_output_context();
+                if let Some(engine) = self.engine.as_mut() {
+                    if let Err(error) = engine.deactivate_l2_input_scope() {
+                        self.error = Some(error);
+                        self.error_status = "aiError";
+                    }
+                }
                 self.modifier_presses.clear();
                 self.punctuation.reset_session();
                 self.last_candidate_repeat = None;
@@ -793,7 +798,6 @@ impl WindowsHost {
             if let Err(error) = engine.configure_l2(
                 next_config_revision,
                 self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
-                self.frame.generation,
                 &self.ai_preferences,
             ) {
                 self.ai_admission_open = false;
@@ -1025,7 +1029,6 @@ impl WindowsHost {
                                 if let Err(error) = engine.configure_l2(
                                     next_revision,
                                     enabled,
-                                    self.frame.generation,
                                     &self.ai_preferences,
                                 ) {
                                     self.ai_admission_open = false;
@@ -1594,7 +1597,6 @@ impl WindowsHost {
         replacement.configure_l2(
             self.ai_config_revision,
             enabled,
-            frame.generation,
             &self.ai_preferences,
         )?;
         let mut old = self
@@ -1889,7 +1891,7 @@ impl WindowsHost {
                 if schedule_l2 {
                     if let Some((kind, arg0)) = l2_input {
                         if let Some(engine) = self.engine.as_mut() {
-                            if let Err(message) = engine.refresh_l2_input_scope(self.frame.generation) {
+                            if let Err(message) = engine.refresh_l2_input_scope() {
                                 self.error = Some(message);
                                 self.error_status = "aiError";
                             } else if let Err(message) = engine.process_l2_input(kind, arg0, self.frame.generation) {

@@ -94,8 +94,9 @@ pub(crate) unsafe fn select_candidate_v2_frame(
 /// Process one host-owned input frame through the Core-owned identity boundary.
 ///
 /// The observed frame must be the current copied L1 frame and must advance from the
-/// previous admitted frame. The TrackBC generation is derived from the last Core
-/// identity; request and publication revisions remain produced by their existing paths.
+/// previous admitted frame. Only accepted TrackBC state supplies its next generation;
+/// legacy echo, L1 frame and Engine revisions are independent. Refusal does not spend
+/// the replay frame. Disabled/secure inputs can be accepted with empty effects.
 pub(crate) unsafe fn process_input_impl(
     host: *mut LxHost,
     input: *const LxAiInput,
@@ -125,30 +126,23 @@ pub(crate) unsafe fn process_input_impl(
     {
         return LxStatus::StaleResult;
     }
-    let current = inner.ai.last_identity();
-    if input.session_id != current.session_id
-        || input.client_token != current.client_token
-        || input.activation_token != current.activation_token
-        || input.input_epoch != current.input_epoch
-    {
-        return LxStatus::StaleResult;
-    }
-    let generation = match current.generation.checked_add(1) {
-        Some(generation) if generation != 0 => generation,
-        _ => return LxStatus::Internal,
+    let identity = ai::TrackBCIdentity {
+        session_id: input.session_id,
+        client_token: input.client_token,
+        activation_token: input.activation_token,
+        input_epoch: input.input_epoch,
+        generation: 1,
+        request_id: 0,
+        cohort_id: 0,
+        composition_revision: 0,
+        context_revision: 0,
+        candidate_revision: 0,
+        publication_revision: 0,
+        anchor_revision: 0,
+        frame_generation: 0,
+        transaction_id: 0,
+        apply_nonce: 0,
     };
-    let mut identity = super::from_lx_identity(current);
-    identity.generation = generation;
-    identity.request_id = 0;
-    identity.cohort_id = 0;
-    identity.composition_revision = 0;
-    identity.context_revision = 0;
-    identity.candidate_revision = 0;
-    identity.publication_revision = 0;
-    identity.anchor_revision = 0;
-    identity.frame_generation = 0;
-    identity.transaction_id = 0;
-    identity.apply_nonce = 0;
     let payload = match input.kind {
         crate::ai_abi::LX_AI_INPUT_KEY_INPUT => {
             let Some(key) = ai::KeyMutationKind::from_wire(input.arg0) else {
@@ -156,7 +150,7 @@ pub(crate) unsafe fn process_input_impl(
             };
             TrackBCEventPayload::KeyInput {
                 key,
-                metadata_generation: generation,
+                metadata_generation: 1,
             }
         }
         crate::ai_abi::LX_AI_INPUT_DELETE => TrackBCEventPayload::Delete { count: input.arg0 },
@@ -172,17 +166,31 @@ pub(crate) unsafe fn process_input_impl(
         Ok(event) => event,
         Err(status) => return status,
     };
-    let (effects, next_identity) = match run_event(inner, event) {
+    let event = match inner.ai.runtime.prepare_track_bc_input(event) {
+        Ok(event) => event,
+        Err(ai::track_bc::TrackBCInputError::Invalid) => return LxStatus::InvalidArgument,
+        Err(ai::track_bc::TrackBCInputError::Stale) => return LxStatus::StaleResult,
+        Err(ai::track_bc::TrackBCInputError::Exhausted) => return LxStatus::Internal,
+    };
+    let accepted_identity = event.identity;
+    let (effects, _) = match run_event(inner, event) {
         Ok(result) => result,
         Err(status) => return status,
     };
-    let status = publish_to_batch(inner, effects, out_batch);
+    let batch_identity = effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::TrackBC(ai::TrackBCEffect {
+                identity,
+                payload: ai::TrackBCEffectPayload::RankWake { .. },
+            }) if identity.generation == accepted_identity.generation => Some(*identity),
+            _ => None,
+        })
+        .unwrap_or(accepted_identity);
+    let batch_identity = super::to_lx_identity(batch_identity);
+    let status = publish_to_batch_with_identity(inner, effects, out_batch, batch_identity);
     if status == LxStatus::Ok {
-        inner.ai.set_last_identity(
-            next_identity
-                .map(super::to_lx_identity)
-                .unwrap_or_else(|| super::to_lx_identity(identity)),
-        );
+        inner.ai.set_last_identity(batch_identity);
         inner
             .ai
             .record_input_frame_generation(input.observed_frame_generation);
@@ -756,7 +764,15 @@ fn publish_to_batch(
     effects: Vec<SchedulerEffect>,
     out_batch: *mut *const LxAiBatch,
 ) -> LxStatus {
-    let identity = inner.ai.last_identity();
+    publish_to_batch_with_identity(inner, effects, out_batch, inner.ai.last_identity())
+}
+
+fn publish_to_batch_with_identity(
+    inner: &mut LxHostInner,
+    effects: Vec<SchedulerEffect>,
+    out_batch: *mut *const LxAiBatch,
+    identity: crate::ai_abi::LxAiIdentity,
+) -> LxStatus {
     let versioned = inner.ai.runtime.take_track_b_v2_effects();
     let wake = effects.iter().find_map(|effect| match effect {
         SchedulerEffect::WakeAt {

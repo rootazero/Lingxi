@@ -50,7 +50,12 @@ pub unsafe extern "C" fn lx_host_clear_expression_memory(host: *mut LxHost) -> L
 }
 
 /// Version 1 public L2 input boundary. The host supplies the copied L1 frame context;
-/// Core derives the TrackBC input identity and stamps candidate revision.
+/// Core derives the TrackBC input identity from accepted state and stamps candidate revision.
+/// Empty effects can mean accepted disabled/secure input. Only successful publication
+/// spends the observed frame; refusal leaves it retryable. L1/Engine/TrackBC counters
+/// are independent. This entry does not synthesize legacy-v1 request-only revisions;
+/// a v1-configured wake alone does not guarantee a dispatchable RankRequest. Windows
+/// dispatch uses the existing versioned config (event 21) and Engine registration path.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LxAiInput {

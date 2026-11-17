@@ -7,9 +7,20 @@
 
 #include "lingxi_track_a.h"
 
+#define LX_AI_INPUT_VERSION 1
+
+#define LX_AI_INPUT_KEY_INPUT 1
+
+#define LX_AI_INPUT_DELETE 2
+
 /**
  * Version 1 public L2 input boundary. The host supplies the copied L1 frame context;
- * Core derives the TrackBC input identity and stamps candidate revision.
+ * Core derives the TrackBC input identity from accepted state and stamps candidate revision.
+ * Empty effects can mean accepted disabled/secure input. Only successful publication
+ * spends the observed frame; refusal leaves it retryable. L1/Engine/TrackBC counters
+ * are independent. This entry does not synthesize legacy-v1 request-only revisions;
+ * a v1-configured wake alone does not guarantee a dispatchable RankRequest. Windows
+ * dispatch uses the existing versioned config (event 21) and Engine registration path.
  */
 typedef struct LxAiInput {
     uint32_t size;
@@ -87,48 +98,6 @@ typedef struct LxAiResult {
     uint64_t reserved0;
     uint64_t reserved1;
 } LxAiResult;
-
-/**
- * Versioned runtime options; does not change LxHostConfig.
- */
-typedef struct LxAuxiliaryConfig {
-    uint32_t size;
-    uint32_t version;
-    uint32_t enabled;
-    uint32_t trigger;
-    uint32_t show_annotations;
-    uint32_t keep_empty;
-    uint32_t reserved0;
-    uint32_t reserved1;
-} LxAuxiliaryConfig;
-
-/**
- * Import preview counts. Inspecting a table never changes a host.
- */
-typedef struct LxAuxiliaryImportStats {
-    uint32_t size;
-    uint32_t version;
-    uint32_t read;
-    uint32_t usable;
-    uint32_t skipped;
-    uint32_t reserved;
-} LxAuxiliaryImportStats;
-
-/**
- * Borrowed metadata for exactly one already-published candidate window.
- * Copy strings before any subsequent mutable call on this host.
- */
-typedef struct LxAuxiliaryView {
-    uint32_t size;
-    uint32_t version;
-    uint64_t generation;
-    uint32_t window_start;
-    uint32_t row_count;
-    uint32_t flags;
-    uint32_t trigger;
-    LxBytes code;
-    const LxBytes *annotations;
-} LxAuxiliaryView;
 
 /**
  * 单个 effect，size 160 / align 8。
@@ -478,7 +447,7 @@ LxStatus lx_host_record_text_commit(lx_host *host, LxBytes text, uint32_t kind);
  * host is a live, exclusively used handle; config points to at least its size/version prefix,
  * and to the complete structure when size matches LxAuxiliaryConfig.
  */
-LxStatus lx_host_set_auxiliary_config(lx_host *host, const struct LxAuxiliaryConfig *config);
+LxStatus lx_host_set_auxiliary_config(lx_host *host, const LxAuxiliaryConfig *config);
 
 /**
  * Preview a complete auxiliary table without changing any host state.
@@ -486,9 +455,7 @@ LxStatus lx_host_set_auxiliary_config(lx_host *host, const struct LxAuxiliaryCon
  * # Safety
  * path bytes are readable for this call; out_stats points to writable LxAuxiliaryImportStats.
  */
-LxStatus lx_auxiliary_inspect_table(LxBytes path,
-                                    uint32_t rule,
-                                    struct LxAuxiliaryImportStats *out_stats);
+LxStatus lx_auxiliary_inspect_table(LxBytes path, uint32_t rule, LxAuxiliaryImportStats *out_stats);
 
 /**
  * Install a previously previewed table; a zero-length path unloads the optional table.
@@ -500,7 +467,7 @@ LxStatus lx_auxiliary_inspect_table(LxBytes path,
 LxStatus lx_host_load_auxiliary_table(lx_host *host,
                                       LxBytes path,
                                       uint32_t rule,
-                                      struct LxAuxiliaryImportStats *out_stats);
+                                      LxAuxiliaryImportStats *out_stats);
 
 /**
  * Read only the metadata frozen with the expected published frame/window.
@@ -512,7 +479,7 @@ LxStatus lx_host_load_auxiliary_table(lx_host *host,
  */
 LxStatus lx_host_auxiliary_view(lx_host *host,
                                 uint64_t expected_generation,
-                                struct LxAuxiliaryView *out_view);
+                                LxAuxiliaryView *out_view);
 
 /**
  * Read annotations for an owned candidate slice from the same frozen projection.
@@ -525,7 +492,7 @@ LxStatus lx_host_auxiliary_slice(lx_host *host,
                                  uint64_t expected_generation,
                                  uint32_t start,
                                  uint32_t count,
-                                 struct LxAuxiliaryView *out_view);
+                                 LxAuxiliaryView *out_view);
 
 #ifdef __cplusplus
 }  // extern "C"

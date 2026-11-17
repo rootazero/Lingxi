@@ -467,14 +467,17 @@ fn real_host_routes_key_through_shared_scheduler_and_copies_request() {
     let frame = host.process_key(key("ni"));
     assert_eq!(frame.status, "ready", "{frame:?}");
     let (generation, deadline, timer_token) = host.pending_l2_wake().expect("rank wake");
-    assert_eq!(generation, frame.generation.saturating_add(1));
+    assert_eq!(
+        generation, 3,
+        "two Char inputs follow activation generation 1"
+    );
     assert!(generation > 0);
     assert!(timer_token > 0);
     host.fire_l2_wake(deadline).unwrap();
 
     let request = host.pending_l2_request().expect("canonical L2 request");
-    assert_eq!(request.generation, generation);
-    assert_eq!(request.stamp.generation, generation);
+    assert_eq!(request.generation, request.stamp.generation);
+    assert_ne!(request.generation, 0);
     assert!(request.stamp.session_id > 0);
     host.set_l2_first_row_count(frame.generation, 1).unwrap();
 }
@@ -527,4 +530,74 @@ fn input_change_invalidates_pending_l2_without_touching_l1() {
     assert!(after.generation > before.generation);
     assert!(host.pending_l2_wake().is_some());
     assert!(host.pending_l2_request().is_none());
+}
+
+fn native_input(phase: lingxi_windows::InputPhase, text: &str) -> lingxi_windows::WindowInput {
+    lingxi_windows::WindowInput {
+        phase,
+        logical_key: text.to_owned(),
+        decoded_text: text.to_owned(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        caps_lock: false,
+        alt_gr: false,
+        repeat: false,
+    }
+}
+
+#[test]
+fn native_inputs_keep_scope_until_focus_loss_then_reactivate_once() {
+    use lingxi_windows::InputPhase;
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    let first = host.process_input(native_input(InputPhase::Text, "ni"));
+    assert_ne!(first.status, "aiError");
+    let (first_generation, _, _) = host.pending_l2_wake().unwrap();
+    assert_eq!(first_generation, 3);
+    host.process_input(native_input(InputPhase::Text, "h"));
+    let (second_generation, _, _) = host.pending_l2_wake().unwrap();
+    assert_eq!(second_generation, first_generation + 1);
+    host.process_input(native_input(InputPhase::FocusLost, ""));
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+    host.process_input(native_input(InputPhase::Text, "a"));
+    assert_eq!(host.pending_l2_wake().unwrap().0, 2);
+    host.process_input(native_input(InputPhase::Text, "o"));
+    assert_eq!(host.pending_l2_wake().unwrap().0, 3);
+}
+
+#[test]
+fn focus_loss_rejects_retained_versioned_request_result_and_old_wake() {
+    use lingxi_windows::InputPhase;
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    let frame = host.process_key(key("ni"));
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    // Let the native clock reach the scheduled time before sending native FocusLost.
+    // Other scheduler tests intentionally use virtual future times; this one must not.
+    std::thread::sleep(std::time::Duration::from_millis(deadline));
+    host.fire_l2_wake(deadline).unwrap();
+    let request = host.pending_l2_request().unwrap();
+    let payload = valid_result(&host, "你妮", "ni");
+    host.process_input(native_input(InputPhase::FocusLost, ""));
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+    assert!(host
+        .deliver_l2_result(&payload, request.deadline_ms - 1)
+        .is_err());
+    assert!(host.fire_l2_wake(deadline).is_err());
+    assert!(host.l2_overlay().is_none());
+    host.process_input(native_input(InputPhase::Text, "h"));
+    assert_eq!(host.pending_l2_wake().unwrap().0, 2);
+    assert!(host
+        .deliver_l2_result(&payload, request.deadline_ms - 1)
+        .is_err());
+    assert!(host.l2_overlay().is_none());
 }

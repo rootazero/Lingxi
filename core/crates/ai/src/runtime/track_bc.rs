@@ -124,6 +124,45 @@ impl AiRuntime {
         l3_effects
     }
 
+    /// Prepare only input against accepted TrackBC state, not a caller's legacy echo.
+    /// The serial caller must process the returned event before any other runtime mutation.
+    /// L1 frame and Engine/scheduler revisions do not participate in this generation.
+    pub fn prepare_track_bc_input(
+        &self,
+        mut event: TrackBCEvent,
+    ) -> Result<TrackBCEvent, TrackBCInputError> {
+        if !matches!(
+            event.payload,
+            TrackBCEventPayload::KeyInput { .. } | TrackBCEventPayload::Delete { .. }
+        ) || event.validate().is_err()
+        {
+            return Err(TrackBCInputError::Invalid);
+        }
+        let current = self.track_bc.current.ok_or(TrackBCInputError::Stale)?;
+        if !self.track_bc.same_host(event.identity)
+            || event.identity.input_epoch != current.input_epoch
+            || event.now_ms < self.track_bc.last_now_ms
+        {
+            return Err(TrackBCInputError::Stale);
+        }
+        let generation = current
+            .generation
+            .checked_add(1)
+            .ok_or(TrackBCInputError::Exhausted)?;
+        event.identity.generation = generation;
+        if let TrackBCEventPayload::KeyInput {
+            metadata_generation,
+            ..
+        } = &mut event.payload
+        {
+            *metadata_generation = generation;
+        }
+        if !self.accepts_track_bc_event(&event, event.now_ms) {
+            return Err(TrackBCInputError::Stale);
+        }
+        Ok(event)
+    }
+
     /// 与处理入口共用的接收闸门；供宿主在事件被接收时同步撤销安装状态。
     pub fn accepts_track_bc_event(&self, event: &TrackBCEvent, now_ms: u64) -> bool {
         self.track_bc.accepts_event(event, now_ms)

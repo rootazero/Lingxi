@@ -14,7 +14,7 @@ no_includes = true
 includes = ["lingxi_track_a.h"]
 
 [export]
-item_types = ["structs", "functions"]
+item_types = ["constants", "structs", "functions"]
 include = ["LxAiInput", "LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
            "LX_AI_INPUT_VERSION", "LX_AI_INPUT_KEY_INPUT", "LX_AI_INPUT_DELETE",
            "lx_host_ai_process_input", "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
@@ -24,6 +24,7 @@ include = ["LxAiInput", "LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect",
            "lx_host_l2_promotion_snapshot", "lx_host_select_l2_promotion_target"]
 exclude = ["LxStatus", "LxBytes", "LxEvent", "LxPreedit", "LxCandidate", "LxFrame",
            "LxUtilitiesFrameV1", "lx_host_utilities_v1",
+           "LxAuxiliaryConfig", "LxAuxiliaryImportStats", "LxAuxiliaryView",
            "LxHostConfig", "LxSliceRequest", "LxSliceResult", "LxViewRequest", "LxHost",
            "lx_host_create", "lx_host_process", "lx_host_process_with_selection_intent",
            "lx_host_set_selection_threshold", "lx_host_persist", "lx_host_maintain",
@@ -36,7 +37,50 @@ exclude = ["LxStatus", "LxBytes", "LxEvent", "LxPreedit", "LxCandidate", "LxFram
            "LxUsageCounts", "LxUsageSummary", "LxVocabularyLevel", "LxVocabularySummary",
            "LxStatisticsSummary", "lx_host_statistics",
            "LxVoiceHost", "LxVoiceEnvelope", "lx_voice_create", "lx_voice_destroy",
-           "lx_voice_process", "lx_voice_deliver"]
+           "lx_voice_process", "lx_voice_deliver",
+           # Track A constants are provided by lingxi_track_a.h.
+           "LX_ABI_VERSION", "LX_HOST_CONFIG_VERSION_V2", "LX_HOST_CONFIG_VERSION_V3",
+           "LX_HOST_CONFIG_VERSION_V4", "LX_HOST_CONFIG_VERSION", "LX_CANDIDATE_ABI_VERSION_V1",
+           "LX_CANDIDATE_ABI_VERSION", "LX_SETTINGS_VERSION", "LX_DICTIONARY_INFO_VERSION",
+           "LX_LEARNING_STATISTICS_VERSION", "LX_SCHEME_INFO_VERSION", "LX_STATISTICS_VERSION",
+           "LX_MAX_CANDIDATES_LIMIT", "LX_PAGE_SIZE_LIMIT", "LX_FUZZY_Z_ZH",
+           "LX_FUZZY_C_CH", "LX_FUZZY_S_SH", "LX_FUZZY_N_L",
+           "LX_FUZZY_F_H", "LX_FUZZY_R_L", "LX_FUZZY_AN_ANG",
+           "LX_FUZZY_EN_ENG", "LX_FUZZY_IN_ING", "LX_FUZZY_IAN_IANG",
+           "LX_FUZZY_UAN_UANG", "LX_FUZZY_MASK_ALL", "LX_SETTING_SCHEME",
+           "LX_SETTING_JIANPIN", "LX_SETTING_PAGE_SIZE", "LX_SETTING_MAX_CANDIDATES",
+           "LX_SETTING_FUZZY_MASK", "LX_SETTING_LEARNING_ENABLED", "LX_SETTING_DICT_PATH",
+           "LX_SETTING_LEARN_DIR", "LX_SETTINGS_RUNTIME_MUTABLE", "LX_SETTINGS_RESTART_REQUIRED",
+           "LX_EV_NONE", "LX_EV_CHAR", "LX_EV_BACKSPACE",
+           "LX_EV_SPACE", "LX_EV_ENTER", "LX_EV_SELECT",
+           "LX_EV_MOVE_SELECTION", "LX_EV_MOVE_PAGE", "LX_EV_ESCAPE",
+           "LX_EV_RESET", "LX_PREEDIT_KIND_COMMITTED", "LX_PREEDIT_KIND_PENDING",
+           "LX_PREEDIT_KIND_RAW", "LX_CAND_KIND_SENTENCE", "LX_CAND_KIND_WORD",
+           "LX_CAND_KIND_CHAR", "LX_CAND_KIND_RAW", "LX_CAND_KIND_COMPLETION",
+           "LX_CAND_KIND_EMOJI", "LX_CAND_KIND_PERSONAL_EXPRESSION", "LX_CAND_KIND_UTILITY",
+           "LX_CAND_SOURCE_STATIC", "LX_CAND_SOURCE_OWNED", "LX_CAND_FLAG_ENGLISH",
+           "LX_CAND_FLAGS_ALL", "LX_ERROR_FLAG_RECOVERABLE", "LX_ERROR_FLAG_USER_VISIBLE",
+           "LX_STAGE_NONE", "LX_STAGE_ABI", "LX_STAGE_CONFIG",
+           "LX_STAGE_DICT", "LX_STAGE_LEARN", "LX_STAGE_EVENT",
+           "LX_STAGE_FRAME", "LX_STAGE_PERSIST", "LX_STAGE_MAINTAIN",
+           "CONTRACT_MAGIC", "L3_CONFIG_EVENT", "L3_TIMER_EVENT",
+           "L3_DELIVERY_EVENT", "L3_OBSERVE_EVENT", "L3_INVALIDATE_EVENT",
+           "CONFIG_CHANGED_V2", "CANDIDATE_CHANGED_V2", "ORDER_INSTALL_V2",
+           "SELECT_CANDIDATE_V2", "DISPLAY_PREVIEW_V2", "DISPLAY_FINALIZE_V2",
+           "RANK_REQUEST_V2", "RANK_PREPARED_V2", "RANK_INSTALLED_V2",
+           "CONTINUATION_REQUEST_V2", "DISPLAY_PREVIEW_READY_V2", "RANK_WITH_CORRECTIONS_V2",
+           "L2_SCHEMA", "L2_REQUEST_KIND", "L2_DISPATCH_KIND",
+           "L2_RESULT_KIND", "PRIVACY_LOCAL", "PRIVACY_CLOUD",
+           "L2_OWNED_WIRE_BYTES", "L2_LEN_FIELD_CAP", "L2_SENTENCE_SECTION",
+           "L2_DECISION_SECTION", "L2_OVERLAY_KIND", "L2_WAKE_KIND",
+           "L2_TIMER_KIND", "L2_TIMER_BYTES", "LOCAL_CONTEXT_SCORE_RESULT_KIND",
+           "LOCAL_CONTEXT_SCORE_WIRE_BYTES", "LOCAL_CONTEXT_SCORE_MAX_ITEMS", "LOCAL_CONTEXT_SCORE_ITEM_BYTES",
+           "LX_AUXILIARY_VERSION", "LX_AUXILIARY_ENABLED", "LX_AUXILIARY_AVAILABLE",
+           "LX_AUXILIARY_ACTIVE", "LX_AUXILIARY_ANNOTATIONS", "LX_AUXILIARY_KEEP_EMPTY",
+           "LX_AUXILIARY_RULE_NONE", "LX_AUXILIARY_RULE_FIRST_LAST", "LX_AUXILIARY_RULE_STROKE",
+           "LX_SELECTION_INTENT_PASSIVE", "LX_SELECTION_INTENT_EXPLICIT", "LX_UTILITIES_VERSION",
+           "LX_VOICE_API_VERSION", "LX_VOICE_MAX_PAYLOAD_BYTES", "LX_VOICE_MAX_RESPONSE_BYTES",
+]
 
 [export.rename]
 "LxHost" = "lx_host"

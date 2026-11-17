@@ -40,7 +40,9 @@
 - [x] Save a dictionary-only source snapshot outside simulator lifecycle in ignored local build storage.
 - [x] Run the command against the current iPad; verify hashes and real keyboard candidates.
 - [x] Install the existing signed App on a new simulator and repeat the copy; verify activation and actual candidates.
-- [ ] Record evidence and limitations, commit the tooling/documentation, and fast-forward into main without pushing.
+- [x] Record evidence and limitations, commit the tooling/documentation, and fast-forward into main without pushing.
+
+Verification receipt: `b5f1608a` fast-forward merged into local `main`; merged-main iOS Tooling suite passed all 83 tests. GUI evidence and limitations: `docs/eval/2026-11-17-simulator-dictionary-copy.md`.
 
 ## Scope decisions
 

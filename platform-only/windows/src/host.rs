@@ -19,7 +19,10 @@ use crate::types::{
     DictionaryOperationResult, LearningOperationResult, OutputSnapshot, OutputSource,
     SettingsResult, SupplementalSources,
 };
+use ai::l3_contract::{CorrectionKind, L3ProviderRequest, L3ProviderScope};
 use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
+use format::ai_contract::digest as contract_digest;
+use format::constants::AI_CONTRACT_SCHEMA;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -52,6 +55,18 @@ pub struct L3AutomaticAdmissionPermit {
     config_revision: u64,
     host_epoch: u64,
     output_epoch: u64,
+    deadline: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L3ProviderRequestError {
+    AdmissionClosed,
+    Expired,
+    StaleIdentity,
+    NoEligibleProof,
+    ReadbackMismatch,
+    InvalidProofSource,
+    InvalidContract,
 }
 
 impl L3AutomaticAdmissionPermit {
@@ -60,11 +75,7 @@ impl L3AutomaticAdmissionPermit {
     }
 
     pub fn identity(&self) -> (u64, u64, u64) {
-        (
-            self.config_revision,
-            self.host_epoch,
-            self.output_epoch,
-        )
+        (self.config_revision, self.host_epoch, self.output_epoch)
     }
 }
 
@@ -790,7 +801,66 @@ impl WindowsHost {
             config_revision: identity.config_revision,
             host_epoch: identity.host_epoch,
             output_epoch: identity.output_epoch,
+            deadline: request.deadline,
         })
+    }
+
+    /// Converts a current admitted native proof into the shared CloudAuto request carrier.
+    ///
+    /// This boundary rechecks the permit identity and exact same-owner readback. It only
+    /// constructs data for a later provider stage; it does not send, consume, or mutate state.
+    pub fn prepare_l3_provider_request(
+        &self,
+        permit: &L3AutomaticAdmissionPermit,
+    ) -> Result<L3ProviderRequest, L3ProviderRequestError> {
+        if Instant::now() >= permit.deadline {
+            return Err(L3ProviderRequestError::Expired);
+        }
+        let identity = self.ai_admission_identity();
+        if permit.identity()
+            != (
+                identity.config_revision,
+                identity.host_epoch,
+                identity.output_epoch,
+            )
+        {
+            return Err(L3ProviderRequestError::StaleIdentity);
+        }
+        if !self.ai_admission_open {
+            return Err(L3ProviderRequestError::AdmissionClosed);
+        }
+        let current_proof = self
+            .output
+            .proof(self.engine_epoch, self.ai_output_epoch)
+            .ok_or(L3ProviderRequestError::NoEligibleProof)?;
+        if current_proof != *permit.proof() {
+            return Err(L3ProviderRequestError::ReadbackMismatch);
+        }
+        let expected_text = self
+            .read_output_proof(permit.proof())
+            .ok_or(L3ProviderRequestError::ReadbackMismatch)?;
+        if !matches!(
+            permit.proof().source(),
+            crate::output::OutputProofSource::L1Candidate
+                | crate::output::OutputProofSource::L1WithPunctuation
+        ) {
+            return Err(L3ProviderRequestError::InvalidProofSource);
+        }
+        let expected_utf8_digest = contract_digest(expected_text.as_bytes());
+        let sentence_length_scalars = u32::try_from(expected_text.chars().count())
+            .map_err(|_| L3ProviderRequestError::InvalidContract)?;
+        let request = L3ProviderRequest {
+            schema_version: AI_CONTRACT_SCHEMA,
+            correction_kind: CorrectionKind::TypoOnly,
+            expected_text,
+            expected_utf8_digest,
+            sentence_length_scalars,
+            provider_scope: L3ProviderScope::CloudAuto,
+        };
+        request
+            .validate()
+            .map_err(|_| L3ProviderRequestError::InvalidContract)?;
+        Ok(request)
     }
 
     pub fn output_snapshot(&self) -> OutputSnapshot {

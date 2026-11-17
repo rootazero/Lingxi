@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use ai::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit};
+use ai::l3_contract::{
+    CorrectionKind, L3ProviderRequest, L3ProviderResponse, L3ProviderScope, LocalEdit,
+};
 use format::ai_contract::digest;
 use lingxi_windows::ai::{
     AiSettingsUpdate, L3AutomaticAdmissionRequest, L3AutomaticDenialReason, ProviderPreference,
@@ -139,12 +141,7 @@ fn find_kind(host: &mut WindowsHost, keys: &str, text: &str, kind: u32) -> Optio
         frame = host.move_page(1);
     }
 }
-fn configure_l3(
-    host: &mut WindowsHost,
-    master: bool,
-    consent: bool,
-    provider: ProviderPreference,
-) {
+fn configure_l3(host: &mut WindowsHost, master: bool, consent: bool, provider: ProviderPreference) {
     let view = host.ai_preferences();
     host.configure_ai(AiSettingsUpdate {
         master_enabled: master,
@@ -194,7 +191,6 @@ impl lingxi_windows::ai::AiRequestCancellation for CountingCancellation {
     }
 }
 
-
 #[test]
 fn l3_consent_defaults_from_old_config_and_round_trips_without_secret_leakage() {
     let mut fixture = Fixture::with_ai_json(
@@ -227,11 +223,14 @@ fn automatic_l3_admission_is_typed_fail_closed_and_side_effect_free() {
     let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
     let permit = fixture.host.admit_l3_auto(&request).unwrap();
     assert_eq!(permit.proof(), &before_proof);
-    assert_eq!(permit.identity(), (
-        request.config_revision,
-        request.host_epoch,
-        request.output_epoch
-    ));
+    assert_eq!(
+        permit.identity(),
+        (
+            request.config_revision,
+            request.host_epoch,
+            request.output_epoch
+        )
+    );
     assert_eq!(fixture.host.output_snapshot(), before_output);
     assert_eq!(fixture.host.consume_commit(), committed.commit);
 
@@ -259,12 +258,7 @@ fn automatic_l3_admission_is_typed_fail_closed_and_side_effect_free() {
     drop(no_consent);
 
     let mut no_master = Fixture::new();
-    configure_l3(
-        &mut no_master.host,
-        false,
-        true,
-        ProviderPreference::Cloud,
-    );
+    configure_l3(&mut no_master.host, false, true, ProviderPreference::Cloud);
     select_text(&mut no_master.host, "li", "理");
     assert_eq!(
         no_master
@@ -412,7 +406,11 @@ fn automatic_l3_admission_is_invalidated_by_config_provider_and_catalog_changes(
         let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
         let mut settings = fixture.host.settings();
         settings.page_size = if settings.page_size == 6 { 7 } else { 6 };
-        assert!(fixture.host.apply_settings(settings).persistence_error.is_empty());
+        assert!(fixture
+            .host
+            .apply_settings(settings)
+            .persistence_error
+            .is_empty());
         assert_eq!(
             fixture.host.admit_l3_auto(&request),
             Err(L3AutomaticDenialReason::NoEligibleProof)
@@ -453,6 +451,121 @@ fn automatic_l3_admission_is_invalidated_by_config_provider_and_catalog_changes(
     }
 }
 
+#[test]
+fn automatic_l3_permit_converts_to_valid_shared_cloud_request_without_side_effects() {
+    let mut fixture = Fixture::new();
+    configure_cloud_l3(&mut fixture.host, true);
+    assert_eq!(select_text(&mut fixture.host, "li", "理").commit, "理");
+    let permit = fixture
+        .host
+        .admit_l3_auto(&l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE))
+        .unwrap();
+    let before_output = fixture.host.output_snapshot();
+    let before_identity = fixture.host.ai_admission_identity();
+    let before_preferences = fixture.host.ai_preferences();
+
+    let request: L3ProviderRequest = fixture.host.prepare_l3_provider_request(&permit).unwrap();
+
+    assert_eq!(
+        request.schema_version,
+        format::constants::AI_CONTRACT_SCHEMA
+    );
+    assert_eq!(request.correction_kind, CorrectionKind::TypoOnly);
+    assert_eq!(request.expected_text, "理");
+    assert_eq!(request.expected_utf8_digest, digest("理".as_bytes()));
+    assert_eq!(request.sentence_length_scalars, 1);
+    assert_eq!(request.provider_scope, L3ProviderScope::CloudAuto);
+    request.validate().unwrap();
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("fixture-cloud-key"));
+    assert!(!debug.contains("deepseek.com"));
+    assert_eq!(fixture.host.output_snapshot(), before_output);
+    assert_eq!(fixture.host.ai_admission_identity(), before_identity);
+    assert_eq!(fixture.host.ai_preferences(), before_preferences);
+    assert_eq!(fixture.host.consume_commit(), "理");
+    assert!(fixture.host.consume_commit().is_empty());
+}
+
+#[test]
+fn automatic_l3_permit_conversion_rejects_stale_changed_missing_and_cross_owner_proofs() {
+    let mut stale = Fixture::new();
+    configure_cloud_l3(&mut stale.host, true);
+    select_text(&mut stale.host, "li", "理");
+    let stale_permit = stale
+        .host
+        .admit_l3_auto(&l3_request(&stale.host, CLOUD_L3_AUTO_SCOPE))
+        .unwrap();
+    configure_cloud_l3(&mut stale.host, true);
+    assert!(stale
+        .host
+        .prepare_l3_provider_request(&stale_permit)
+        .is_err());
+    drop(stale);
+
+    let mut changed = Fixture::new();
+    configure_cloud_l3(&mut changed.host, true);
+    select_text(&mut changed.host, "li", "理");
+    let changed_permit = changed
+        .host
+        .admit_l3_auto(&l3_request(&changed.host, CLOUD_L3_AUTO_SCOPE))
+        .unwrap();
+    select_text(&mut changed.host, "ni", "你");
+    assert!(changed
+        .host
+        .prepare_l3_provider_request(&changed_permit)
+        .is_err());
+    drop(changed);
+
+    let mut first = Fixture::new();
+    configure_cloud_l3(&mut first.host, true);
+    select_text(&mut first.host, "li", "理");
+    let permit = first
+        .host
+        .admit_l3_auto(&l3_request(&first.host, CLOUD_L3_AUTO_SCOPE))
+        .unwrap();
+    drop(first);
+    let mut second = Fixture::new();
+    configure_cloud_l3(&mut second.host, true);
+    select_text(&mut second.host, "li", "理");
+    assert!(second.host.prepare_l3_provider_request(&permit).is_err());
+    drop(second);
+
+    let mut missing = Fixture::new();
+    configure_cloud_l3(&mut missing.host, true);
+    select_text(&mut missing.host, "li", "理");
+    let missing_permit = missing
+        .host
+        .admit_l3_auto(&l3_request(&missing.host, CLOUD_L3_AUTO_SCOPE))
+        .unwrap();
+    missing.host.clear_output();
+    assert!(missing
+        .host
+        .prepare_l3_provider_request(&missing_permit)
+        .is_err());
+}
+
+#[test]
+fn automatic_l3_admission_rejects_unknown_and_local_scopes_before_conversion() {
+    let mut fixture = Fixture::new();
+    configure_cloud_l3(&mut fixture.host, true);
+    select_text(&mut fixture.host, "li", "理");
+    for scope in ["local-l3-v1", "unknown-provider-scope"] {
+        assert_eq!(
+            fixture
+                .host
+                .admit_l3_auto(&l3_request(&fixture.host, scope)),
+            Err(L3AutomaticDenialReason::WrongProviderScope)
+        );
+    }
+    let expired = L3AutomaticAdmissionRequest {
+        deadline: std::time::Instant::now(),
+        ..l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE)
+    };
+    assert_eq!(
+        fixture.host.admit_l3_auto(&expired),
+        Err(L3AutomaticDenialReason::Expired)
+    );
+}
 #[test]
 fn correction_transaction_accepts_two_shared_valid_edits_atomically() {
     let mut fixture = Fixture::new();

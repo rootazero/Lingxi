@@ -20,7 +20,7 @@ pub use dictionary_library::{
     DictionaryLibrarySnapshot, DictionaryRole,
 };
 pub use host::{
-    HostError, HostPaths, L3AutomaticAdmissionPermit, WindowsHost,
+    HostError, HostPaths, L3AutomaticAdmissionPermit, L3ProviderRequestError, WindowsHost,
 };
 pub use input::{InputMode, InputPhase, InputState, WindowInput};
 pub use output::{OutputCorrectionError, OutputCorrectionPreview, OutputProof, OutputProofSource};

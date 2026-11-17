@@ -59,6 +59,8 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
+  const outputProof = signal(controller.state.proof);
+  committedText.set(controller.state.committedText);
   function requestNativeCapture() {
     releaseKeymap();
     captureError.set("");
@@ -126,6 +128,7 @@ export function Workbench(props: {
   function synchronize() {
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
+    outputProof.set(controller.state.proof);
     persistenceError.set(controller.state.persistenceError);
     supplementalSources.set(controller.state.supplementalSources);
     dictionaryLibrary.set(controller.state.dictionaryLibrary);
@@ -379,7 +382,14 @@ export function Workbench(props: {
               controller.clearCommitted();
               synchronize();
             }}><Text>清空输出</Text></Button>
+            <Button onPress={() => {
+              controller.undoCommitted();
+              synchronize();
+            }}><Text>撤销输出</Text></Button>
           </View>
+          <Text style={{ minHeight: 24, color: theme.candidateSecondaryText }}>
+            原生证明：{outputProof().eligible ? `可读回 · ${outputProof().source}` : "不可用"} · 修订 {outputProof().revision}
+          </Text>
           <Text style={{ minHeight: 24, color: theme.candidateSecondaryText }}>
             {dictionaryInfo()
               ? `${dictionaryInfo()?.scheme} · ${dictionaryInfo()?.entryCount} 词条`

@@ -4,9 +4,9 @@ import type { DesktopSettings } from "./native";
 
 const wrapperContractVersion = contractVersion;
 
-test("native and wrapper contract versions agree at version 5", async () => {
+test("native and wrapper contract versions agree at version 6", async () => {
   const { contractVersion } = await import("lingxi-desktop/native");
-  expect(contractVersion()).toBe("5");
+  expect(contractVersion()).toBe("6");
   expect(wrapperContractVersion()).toBe(contractVersion());
 });
 
@@ -232,8 +232,8 @@ test("DesktopHost bridge preserves decoded non-US English text and consumes each
   }
   host.dispose();
 });
-test("native contract exposes version 5 and round-trips every selection threshold", () => {
-  expect(contractVersion()).toBe("5");
+test("native contract exposes version 6 and round-trips every selection threshold", () => {
+  expect(contractVersion()).toBe("6");
   for (const threshold of [1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
     const next: DesktopSettings = {
@@ -266,6 +266,57 @@ test("native contract exposes version 5 and round-trips every selection threshol
 });
 
 
+test("DesktopHost projects native output and native clear/undo without replaying commits", () => {
+  const host = contractHost({}, "native-output-bridge.json");
+  const typed = contractType(host, "nihao");
+  const selected = host.select(typed.windowStart);
+  const output = host.outputSnapshot();
+  expect(output.text).toBe(selected.commit);
+  expect(output.revision).toBeGreaterThan(0);
+  expect(output.canUndo).toBe(true);
+  const proof = host.outputProof();
+  expect(proof.eligible).toBe(true);
+  expect(proof.readback).toBe(selected.commit);
+  expect(host.consumeCommit()).toBe(selected.commit);
+  expect(host.consumeCommit()).toBe("");
+  expect(host.outputSnapshot().text).toBe(selected.commit);
+
+  expect(host.undoOutput(output.revision)).toBe(true);
+  expect(host.outputSnapshot().text).toBe("");
+  expect(host.outputProof().eligible).toBe(false);
+  expect(host.consumeCommit()).toBe("");
+
+  const reselected = host.select(host.snapshot().windowStart);
+  expect(reselected.commit).toBe("");
+  host.clearOutput();
+  expect(host.outputSnapshot().text).toBe("");
+  expect(host.outputProof().eligible).toBe(false);
+  host.dispose();
+});
+
+test("native proof status fails closed after input invalidates the owner epoch", () => {
+  const host = contractHost({}, "native-output-proof-status.json");
+  const typed = contractType(host, "nihao");
+  host.select(typed.windowStart);
+  expect(host.outputProof().eligible).toBe(true);
+  host.processKey(contractKey("n", "n"));
+  const proof = host.outputProof();
+  expect(proof.eligible).toBe(false);
+  expect(proof.readback).toBe("");
+  expect(host.outputSnapshot().text).toBe("你好");
+  host.dispose();
+});
+test("native proof status fails closed for direct untrusted output", () => {
+  const host = contractHost({}, "native-output-untrusted.json");
+  host.setInputMode("english");
+  const direct = host.processInput(contractInput("text", "x", "x"));
+  expect(direct.commit).toBe("x");
+  const proof = host.outputProof();
+  expect(proof.eligible).toBe(false);
+  expect(proof.readback).toBe("");
+  expect(host.outputSnapshot().text).toBe("x");
+  host.dispose();
+});
 test("DesktopHost exposes typed dictionary and learning maintenance values from the real bridge", () => {
   const host = contractHost({}, "native-task4-maintenance.json");
   const library = host.dictionaryLibrary();

@@ -12,6 +12,8 @@ import type {
   InputState,
   LearningOperationResult,
   LearningStatistics,
+  OutputProofStatus,
+  OutputSnapshot,
   SupplementalSources,
   WindowInput,
 } from "./native";
@@ -162,6 +164,9 @@ function snapshotOverrides(name: string): Partial<DesktopSnapshot> {
 }
 
 let pendingCommit = "";
+let outputText = "";
+let outputRevision = 0;
+let outputHistory: string[] = [];
 let inputMode: InputMode = "chinese";
 
 function fixtureInputKey(input: WindowInput) {
@@ -184,6 +189,9 @@ function commitFrame(text: string): DesktopSnapshot {
     learningStatisticsState = host.params.learningAfterCommit as LearningStatistics;
   }
   pendingCommit = text;
+  outputHistory.push(outputText);
+  outputText += text;
+  outputRevision += 1;
   frame = {
     ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "",
     rawInput: "", candidates: [], windowStart: 0, highlight: 0, hasMore: false,
@@ -192,8 +200,39 @@ function commitFrame(text: string): DesktopSnapshot {
   return { ...frame };
 }
 
+const outputSnapshot = (): OutputSnapshot => ({
+  text: outputText,
+  revision: outputRevision,
+  digest: new Uint8Array(32),
+  utf16Len: outputText.length,
+  canUndo: outputHistory.length > 0,
+  spans: [],
+});
+const outputProof = (): OutputProofStatus => ({
+  eligible: outputText.length > 0,
+  readback: outputText,
+  revision: outputRevision,
+  startUtf16: 0,
+  endUtf16: outputText.length,
+  source: outputText.length > 0 ? "l1Candidate" : "",
+});
+
 const fakeHost: WorkbenchHost = {
   snapshot: () => ({ ...frame }),
+  outputSnapshot,
+  outputProof,
+  clearOutput: () => {
+    outputText = "";
+    outputHistory = [];
+    outputRevision += 1;
+    return outputSnapshot();
+  },
+  undoOutput: (expectedRevision) => {
+    if (expectedRevision !== outputRevision || outputHistory.length === 0) return false;
+    outputText = outputHistory.pop() ?? "";
+    outputRevision += 1;
+    return true;
+  },
   consumeCommit: () => {
     const commit = pendingCommit;
     pendingCommit = "";

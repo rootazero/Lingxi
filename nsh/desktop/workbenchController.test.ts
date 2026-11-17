@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import { DesktopHost, developmentDictionaryPaths } from "./native";
-import type { DesktopKey, DesktopSettings, DesktopSnapshot, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, SupplementalSources, WindowInput } from "./native";
+import type { DesktopKey, DesktopSettings, DesktopSnapshot, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, OutputProofStatus, OutputSnapshot, SupplementalSources, WindowInput } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -34,6 +34,9 @@ class FakeHost implements WorkbenchHost {
     pendingEnabledExtensionIds: [], pendingMessage: null, libraryError: null,
   };
   private pendingCommit = "";
+  private outputText = "";
+  private outputRevision = 0;
+  private outputHistory: string[] = [];
   learning: LearningStatistics = {
     learningEnabled: true, statisticsClearPending: false, userWords: 0, counts: 0, ngrams: 0,
     tick: 0, droppedEntries: 0, skippedLines: 0, blockedFiles: 0, corruptFiles: 0,
@@ -70,6 +73,30 @@ class FakeHost implements WorkbenchHost {
     this.pendingCommit = "";
     return commit;
   }
+  outputSnapshot(): OutputSnapshot {
+    return { text: this.outputText, revision: this.outputRevision, digest: new Uint8Array(32), utf16Len: this.outputText.length, canUndo: this.outputHistory.length > 0, spans: [] };
+  }
+  outputProof(): OutputProofStatus {
+    return { eligible: this.outputText.length > 0, readback: this.outputText, revision: this.outputRevision, startUtf16: 0, endUtf16: this.outputText.length, source: this.outputText.length > 0 ? "l1Candidate" : "" };
+  }
+  clearOutput(): OutputSnapshot {
+    this.outputText = "";
+    this.outputHistory = [];
+    this.outputRevision += 1;
+    return this.outputSnapshot();
+  }
+  undoOutput(expectedRevision: number): boolean {
+    if (expectedRevision !== this.outputRevision || this.outputHistory.length === 0) return false;
+    this.outputText = this.outputHistory.pop() ?? "";
+    this.outputRevision += 1;
+    return true;
+  }
+  private appendOutput(text: string): void {
+    this.outputHistory.push(this.outputText);
+    this.outputText += text;
+    this.outputRevision += 1;
+  }
+
   applySettings(next: DesktopSettings) {
     this.settings = { ...next };
     return { settings: { ...this.settings }, snapshot: this.snapshot(), persistenceError: "" };
@@ -105,6 +132,7 @@ class FakeHost implements WorkbenchHost {
     this.frame.generation += 1;
     this.frame.commit = this.frame.candidates[index - this.frame.windowStart]?.text ?? "";
     this.pendingCommit = this.frame.commit;
+    if (this.frame.commit) this.appendOutput(this.frame.commit);
     return this.snapshot();
   }
   processKey(key: DesktopKey): DesktopSnapshot {
@@ -134,7 +162,10 @@ class FakeHost implements WorkbenchHost {
       this.frame.rawInput += key.text;
       this.frame.candidates = [];
     }
-    if (this.frame.commit) this.pendingCommit = this.frame.commit;
+    if (this.frame.commit) {
+      this.pendingCommit = this.frame.commit;
+      this.appendOutput(this.frame.commit);
+    }
     return this.snapshot();
   }
 }
@@ -276,6 +307,18 @@ test("clearing committed output does not clear the engine or allow duplicate com
   expect(value.state.committedText).toBe("");
 });
 
+test("native undo projects the owner output and keeps composition state", () => {
+  const { host, value } = controller();
+  value.select(0);
+  const revision = value.state.output.revision;
+  expect(value.state.committedText).toBe("你好");
+  expect(value.undoCommitted()).toBe(true);
+  expect(value.state.output.revision).toBeGreaterThan(revision);
+  expect(value.state.committedText).toBe("");
+  expect(value.state.proof.eligible).toBe(false);
+  expect(value.state.snapshot.rawInput).toBe("nihao");
+  expect(host.consumeCommit()).toBe("");
+});
 test("normalized native input and explicit mode changes use the host boundary", () => {
   const host = new FakeHost();
   const controller = new WorkbenchController(host);

@@ -71,6 +71,30 @@ export type InputState = {
   punctuationMode: string;
 };
 
+export type OutputSpan = {
+  startUtf16: number;
+  endUtf16: number;
+  source: string;
+  trusted: boolean;
+  engineEpoch: number;
+  generation?: number | null;
+};
+export type OutputSnapshot = {
+  text: string;
+  revision: number;
+  digest: Uint8Array;
+  utf16Len: number;
+  canUndo: boolean;
+  spans: OutputSpan[];
+};
+export type OutputProofStatus = {
+  eligible: boolean;
+  readback: string;
+  revision: number;
+  startUtf16: number;
+  endUtf16: number;
+  source: string;
+};
 export type DesktopSettings = {
   inputModeSwitchKey: string;
   chinesePunctuationMode: string;

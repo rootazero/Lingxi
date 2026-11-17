@@ -16,12 +16,18 @@ import type {
   InfoResult,
   SettingsResult,
   SupplementalSources,
+  OutputProofStatus,
+  OutputSnapshot,
 } from "./native";
 
 export type WorkbenchHost = {
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
+  outputSnapshot(): OutputSnapshot;
+  outputProof(): OutputProofStatus;
+  clearOutput(): OutputSnapshot;
+  undoOutput(expectedRevision: number): boolean;
   consumeCommit(): string;
   info(): InfoResult;
   processInput(input: WindowInput): DesktopSnapshot;
@@ -46,6 +52,8 @@ export type Scheduler = (callback: () => void, delayMs: number) => () => void;
 export class WorkbenchController {
   readonly state: {
     snapshot: DesktopSnapshot;
+    output: OutputSnapshot;
+    proof: OutputProofStatus;
     committedText: string;
     dictionary: DesktopInfo | null;
     startupError: string;
@@ -70,7 +78,9 @@ export class WorkbenchController {
     const info = host.info();
     this.state = {
       snapshot: host.snapshot(),
-      committedText: "",
+      output: host.outputSnapshot(),
+      proof: host.outputProof(),
+      committedText: host.outputSnapshot().text,
       dictionary: info.error ? null : info.info,
       startupError: info.error,
       persistenceError: "",
@@ -148,7 +158,14 @@ export class WorkbenchController {
   }
 
   clearCommitted(): void {
-    this.state.committedText = "";
+    this.host.clearOutput();
+    this.refreshOutput();
+  }
+
+  undoCommitted(): boolean {
+    const applied = this.host.undoOutput(this.state.output.revision);
+    this.refreshOutput();
+    return applied;
   }
 
   adoptSnapshot(snapshot: DesktopSnapshot): void {
@@ -188,19 +205,23 @@ export class WorkbenchController {
     this.disposed = true;
   }
 
+  private refreshOutput(): void {
+    this.state.output = this.host.outputSnapshot();
+    this.state.proof = this.host.outputProof();
+    this.state.committedText = this.state.output.text;
+  }
+
   private apply(snapshot: DesktopSnapshot): void {
     const becameIdle = this.state.snapshot.rawInput.length > 0 && snapshot.rawInput.length === 0;
     this.state.snapshot = snapshot;
+    this.refreshOutput();
     this.state.supplementalSources = this.host.supplementalSources();
     if (becameIdle) {
       this.state.dictionaryLibrary = this.host.dictionaryLibrary();
       this.state.learning = this.host.learningStatistics().statistics;
     }
     const commit = this.host.consumeCommit();
-    if (commit) {
-      this.state.committedText += commit;
-      this.schedulePersist();
-    }
+    if (commit) this.schedulePersist();
   }
 
   private schedulePersist(): void {

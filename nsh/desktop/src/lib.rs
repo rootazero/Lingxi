@@ -8,7 +8,7 @@ use lingxi_windows::desktop as platform;
 compile_error!("the NSH desktop platform adapter is currently implemented only for Windows");
 
 use lingxi_windows::input::{InputMode, InputState};
-use lingxi_windows::types::{SupplementalSourceStatus, SupplementalSources};
+use lingxi_windows::types::{OutputSnapshot, OutputSource, OutputSpan, SupplementalSourceStatus, SupplementalSources};
 use lingxi_windows::{
     DictionaryEntry, DictionaryLibrarySnapshot, DictionaryOperationResult, DictionaryRole,
     LearningOperationResult, LearningStatistics,
@@ -31,7 +31,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "5".to_owned()
+        "6".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.
@@ -232,6 +232,112 @@ impl From<LearningOperationResult> for LearningOperationResultObject {
             applied: result.applied,
             error: result.error,
         }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct OutputSpanObject {
+    pub start_utf16: u32,
+    pub end_utf16: u32,
+    pub source: String,
+    pub trusted: bool,
+    pub engine_epoch: u64,
+    pub generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct OutputSnapshotObject {
+    pub text: String,
+    pub revision: u64,
+    pub digest: Vec<u8>,
+    pub utf16_len: u32,
+    pub can_undo: bool,
+    pub spans: Vec<OutputSpanObject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct OutputProofStatusObject {
+    pub eligible: bool,
+    pub readback: String,
+    pub revision: u64,
+    pub start_utf16: u32,
+    pub end_utf16: u32,
+    pub source: String,
+}
+
+fn output_source(source: OutputSource) -> String {
+    match source {
+        OutputSource::L1Candidate => "l1Candidate",
+        OutputSource::UnverifiedCandidate => "unverifiedCandidate",
+        OutputSource::Raw => "raw",
+        OutputSource::Direct => "direct",
+        OutputSource::Punctuation => "punctuation",
+    }
+    .to_owned()
+}
+
+impl From<OutputSpan> for OutputSpanObject {
+    fn from(span: OutputSpan) -> Self {
+        Self {
+            start_utf16: span.start_utf16,
+            end_utf16: span.end_utf16,
+            source: output_source(span.source),
+            trusted: span.trusted,
+            engine_epoch: span.engine_epoch,
+            generation: span.generation,
+        }
+    }
+}
+
+impl From<OutputSnapshot> for OutputSnapshotObject {
+    fn from(snapshot: OutputSnapshot) -> Self {
+        Self {
+            text: snapshot.text,
+            revision: snapshot.revision,
+            digest: snapshot.digest.to_vec(),
+            utf16_len: snapshot.utf16_len,
+            can_undo: snapshot.can_undo,
+            spans: snapshot.spans.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+fn output_proof_source(source: lingxi_windows::OutputProofSource) -> String {
+    match source {
+        lingxi_windows::OutputProofSource::L1Candidate => "l1Candidate",
+        lingxi_windows::OutputProofSource::L1WithPunctuation => "l1WithPunctuation",
+    }
+    .to_owned()
+}
+
+fn output_proof_status(host: &NativeHost) -> OutputProofStatusObject {
+    let snapshot = host.output_snapshot();
+    let Some(proof) = host.output_proof() else {
+        return OutputProofStatusObject {
+            eligible: false,
+            readback: String::new(),
+            revision: snapshot.revision,
+            start_utf16: 0,
+            end_utf16: 0,
+            source: String::new(),
+        };
+    };
+    let Some(readback) = host.read_output_proof(&proof) else {
+        return OutputProofStatusObject {
+            eligible: false,
+            readback: String::new(),
+            revision: snapshot.revision,
+            start_utf16: 0,
+            end_utf16: 0,
+            source: String::new(),
+        };
+    };
+    OutputProofStatusObject {
+        eligible: true,
+        readback,
+        revision: proof.revision(),
+        start_utf16: proof.start_utf16(),
+        end_utf16: proof.end_utf16(),
+        source: output_proof_source(proof.source()),
     }
 }
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -539,6 +645,25 @@ impl DesktopHost {
         self.host.clear_personal_expressions().into()
     }
 
+    /// Returns the native-owned output document projection.
+    pub fn output_snapshot(&mut self) -> OutputSnapshotObject {
+        self.host.output_snapshot().into()
+    }
+
+    /// Returns fail-closed proof and native readback status for the current output.
+    pub fn output_proof(&mut self) -> OutputProofStatusObject {
+        output_proof_status(&self.host)
+    }
+
+    /// Clears the native-owned output document.
+    pub fn clear_output(&mut self) -> OutputSnapshotObject {
+        self.host.clear_output().into()
+    }
+
+    /// Undoes the latest native-owned output append when its revision is current.
+    pub fn undo_output(&mut self, expected_revision: u64) -> bool {
+        self.host.undo_output(expected_revision)
+    }
     /// Consumes the pending commit at most once.
     pub fn consume_commit(&mut self) -> String {
         self.host.consume_commit()

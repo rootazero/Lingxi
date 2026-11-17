@@ -68,7 +68,10 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
 
   await app.press("你好");
   expect(app.texts()).toContain("已提交：你好");
+  expect(app.texts()).toContain("原生证明：可读回 · l1Candidate · 修订 1");
   await app.press("清空输出");
+  expect(app.texts()).toContain("已提交：—");
+  expect(app.texts()).toContain("原生证明：不可用 · 修订 2");
   expect(app.texts()).toContain("已提交：—");
 
   await app.press("设置");

@@ -107,6 +107,33 @@ fn find_kind(host: &mut WindowsHost, keys: &str, text: &str, kind: u32) -> Optio
 }
 
 #[test]
+fn correction_transaction_accepts_two_shared_valid_edits_atomically() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    assert_eq!(select_text(host, "zaili", "在理").commit, "在理");
+    let before = host.output_snapshot();
+    let response = correction_with_edits("在理", "再里", &[(0, "在", "再"), (1, "理", "里")]);
+    let preview = host.prepare_l3_correction(&response).unwrap();
+    assert_eq!(preview.expected_text(), "在理");
+    assert_eq!(preview.replacement_text(), "再里");
+    let replaced = host.apply_l3_correction(&preview).unwrap();
+    assert_eq!(replaced.text, "再里");
+    assert_eq!(replaced.utf16_len, 2);
+    assert_eq!(replaced.spans.len(), 1);
+    assert_eq!(replaced.spans[0].source, OutputSource::Correction);
+    assert!(!replaced.spans[0].trusted);
+    assert!(replaced.can_undo);
+    assert_eq!(
+        replaced.digest,
+        <[u8; 32]>::from(Sha256::digest("再里".as_bytes()))
+    );
+    assert!(replaced.revision > before.revision);
+    assert!(host.output_proof().is_none());
+    assert_eq!(host.consume_commit(), "在理");
+    assert!(host.consume_commit().is_empty());
+}
+
+#[test]
 fn correction_transaction_uses_current_proof_and_one_revision_checked_undo() {
     let mut fixture = Fixture::new();
     let host = &mut fixture.host;
@@ -153,6 +180,131 @@ fn correction_transaction_uses_current_proof_and_one_revision_checked_undo() {
 }
 
 #[test]
+fn correction_transaction_preserves_supplementary_prefix_suffix_and_utf16_range() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    assert_eq!(type_keys(host, "😀").commit, "😀");
+    assert_eq!(select_text(host, "li", "理").commit, "理");
+    assert!(host.process_key(key(",")).commit.ends_with('，'));
+    let before = host.output_snapshot();
+    let proof = host.output_proof().unwrap();
+    assert_eq!(before.text, "😀理，");
+    assert_eq!((proof.start_utf16(), proof.end_utf16()), (2, 4));
+    assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理，"));
+    assert_ne!(before.text.len(), before.utf16_len as usize);
+
+    let response = correction_with_edits("理，", "里，", &[(0, "理", "里")]);
+    assert_ne!(
+        response.replacement_text.len(),
+        response.replacement_text.encode_utf16().count()
+    );
+    let preview = host.prepare_l3_correction(&response).unwrap();
+    assert_eq!(preview.range_utf16(), (2, 4));
+    let replaced = host.apply_l3_correction(&preview).unwrap();
+    assert_eq!(replaced.text, "😀里，");
+    assert_eq!(replaced.utf16_len, 4);
+    assert_eq!(replaced.text.len(), before.text.len());
+    assert_eq!(replaced.spans.len(), 2);
+    assert_eq!(replaced.spans[0].start_utf16, 0);
+    assert_eq!(replaced.spans[0].end_utf16, 2);
+    assert_eq!(replaced.spans[1].start_utf16, 2);
+    assert_eq!(replaced.spans[1].end_utf16, 4);
+    assert_eq!(replaced.spans[1].source, OutputSource::Correction);
+    assert!(!replaced.spans[1].trusted);
+}
+
+#[test]
+fn correction_does_not_append_or_consume_pending_legacy_commit_and_rebuilds_spans() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    assert_eq!(select_text(host, "nihao", "你好").commit, "你好");
+    assert_eq!(host.consume_commit(), "你好");
+    assert_eq!(select_text(host, "li", "理").commit, "理");
+    let before = host.output_snapshot();
+    assert_eq!(before.text, "你好理");
+    assert_eq!(before.spans.len(), 2);
+    let response = correction("理", "里", 0, "理", "里");
+    let preview = host.prepare_l3_correction(&response).unwrap();
+    let replaced = host.apply_l3_correction(&preview).unwrap();
+    assert_eq!(replaced.text, "你好里");
+    assert_eq!(replaced.spans.len(), 2);
+    assert_eq!(replaced.spans[0].start_utf16, before.spans[0].start_utf16);
+    assert_eq!(replaced.spans[0].end_utf16, before.spans[0].end_utf16);
+    assert_eq!(replaced.spans[0].source, before.spans[0].source);
+    assert_eq!(replaced.spans[0].generation, before.spans[0].generation);
+    assert!(!replaced.spans[0].trusted);
+    assert_eq!(replaced.spans[1].start_utf16, 2);
+    assert_eq!(replaced.spans[1].end_utf16, 3);
+    assert_eq!(replaced.spans[1].source, OutputSource::Correction);
+    assert!(!replaced.spans[1].trusted);
+    assert_eq!(host.consume_commit(), "理");
+    assert!(host.consume_commit().is_empty());
+    assert_eq!(host.output_snapshot().text, "你好里");
+}
+
+#[test]
+fn correction_preview_is_invalidated_by_config_provider_and_catalog_transitions() {
+    {
+        let mut fixture = Fixture::new();
+        let host = &mut fixture.host;
+        select_text(host, "li", "理");
+        let response = correction("理", "里", 0, "理", "里");
+        let preview = host.prepare_l3_correction(&response).unwrap();
+        let mut settings = host.settings();
+        settings.page_size = if settings.page_size == 6 { 7 } else { 6 };
+        assert!(host.apply_settings(settings).persistence_error.is_empty());
+        let after = host.output_snapshot();
+        assert!(host.apply_l3_correction(&preview).is_err());
+        assert_eq!(host.output_snapshot(), after);
+    }
+    {
+        let mut fixture = Fixture::new();
+        let host = &mut fixture.host;
+        select_text(host, "li", "理");
+        let response = correction("理", "里", 0, "理", "里");
+        let preview = host.prepare_l3_correction(&response).unwrap();
+        let view = host.ai_preferences();
+        host.configure_ai(lingxi_windows::ai::AiSettingsUpdate {
+            master_enabled: view.master_enabled,
+            l2_enabled: view.l2_enabled,
+            provider: lingxi_windows::ai::ProviderPreference::Cloud,
+            replacement_slots: view.replacement_slots,
+            local_endpoint: view.local_endpoint,
+            local_model: view.local_model,
+            cloud_endpoint: view.cloud_endpoint,
+            cloud_model: view.cloud_model,
+            cloud_consent: view.cloud_consent,
+            cloud_key: lingxi_windows::ai::SecretUpdate::Keep,
+        })
+        .unwrap();
+        let after = host.output_snapshot();
+        assert!(host.apply_l3_correction(&preview).is_err());
+        assert_eq!(host.output_snapshot(), after);
+    }
+    {
+        let mut fixture = Fixture::new();
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        let import = fixture.root.join("correction-catalog.lx");
+        fs::copy(resources.base, &import).unwrap();
+        let host = &mut fixture.host;
+        select_text(host, "li", "理");
+        let response = correction("理", "里", 0, "理", "里");
+        let preview = host.prepare_l3_correction(&response).unwrap();
+        let entry = host
+            .import_dictionary(DictionaryRole::Base, &import)
+            .entry
+            .unwrap();
+        assert!(host.select_base_dictionary(&entry.id).applied);
+        let after = host.output_snapshot();
+        assert!(host.apply_l3_correction(&preview).is_err());
+        assert_eq!(host.output_snapshot(), after);
+    }
+}
+
+#[test]
 fn correction_preview_rejects_invalid_stale_and_cross_owner_proposals_without_mutation() {
     let mut first = Fixture::new();
     assert_eq!(select_text(&mut first.host, "li", "理").commit, "理");
@@ -192,17 +344,28 @@ fn correction(
     from: &str,
     to: &str,
 ) -> L3ProviderResponse {
+    correction_with_edits(expected, replacement, &[(start, from, to)])
+}
+
+fn correction_with_edits(
+    expected: &str,
+    replacement: &str,
+    edits: &[(u64, &str, &str)],
+) -> L3ProviderResponse {
     L3ProviderResponse {
         schema_version: 1,
         correction_kind: CorrectionKind::TypoOnly,
         expected_utf8_digest: digest(expected.as_bytes()),
         replacement_text: replacement.to_owned(),
-        edits: vec![LocalEdit {
-            relative_utf16_start: start,
-            relative_utf16_end: start + from.encode_utf16().count() as u64,
-            expected_text: from.to_owned(),
-            replacement_text: to.to_owned(),
-        }],
+        edits: edits
+            .iter()
+            .map(|(start, from, to)| LocalEdit {
+                relative_utf16_start: *start,
+                relative_utf16_end: *start + from.encode_utf16().count() as u64,
+                expected_text: (*from).to_owned(),
+                replacement_text: (*to).to_owned(),
+            })
+            .collect(),
     }
 }
 

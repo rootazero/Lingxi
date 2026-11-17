@@ -2,7 +2,8 @@
 
 use crate::ai::{
     AdmissionIdentity, AdmissionPermit, AdmissionRequest, AiPreferences, AiPreferencesView,
-    AiRequestCancellation, AiSettingsUpdate, DenialReason,
+    AiRequestCancellation, AiSettingsUpdate, DenialReason, L3AutomaticAdmissionRequest,
+    L3AutomaticDenialReason, CLOUD_L3_AUTO_SCOPE,
 };
 use crate::config::{ConfigError, ConfigStore};
 use crate::dictionary_library::{
@@ -23,6 +24,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct HostPaths {
@@ -43,6 +45,28 @@ impl fmt::Display for HostError {
 }
 
 impl Error for HostError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L3AutomaticAdmissionPermit {
+    proof: OutputProof,
+    config_revision: u64,
+    host_epoch: u64,
+    output_epoch: u64,
+}
+
+impl L3AutomaticAdmissionPermit {
+    pub fn proof(&self) -> &OutputProof {
+        &self.proof
+    }
+
+    pub fn identity(&self) -> (u64, u64, u64) {
+        (
+            self.config_revision,
+            self.host_epoch,
+            self.output_epoch,
+        )
+    }
+}
 
 #[derive(Clone, Copy)]
 struct PendingSources {
@@ -713,6 +737,62 @@ impl WindowsHost {
             .map(str::to_owned)
     }
 
+    /// Checks the native prerequisites for a future CloudAuto L3 request without
+    /// sending, consuming, learning, or changing the owned output document.
+    pub fn admit_l3_auto(
+        &self,
+        request: &L3AutomaticAdmissionRequest,
+    ) -> Result<L3AutomaticAdmissionPermit, L3AutomaticDenialReason> {
+        if !self.ai_preferences.master_enabled {
+            return Err(L3AutomaticDenialReason::MasterDisabled);
+        }
+        if !self.ai_preferences.l3_auto_consent {
+            return Err(L3AutomaticDenialReason::ConsentRequired);
+        }
+        if request.provider_scope != CLOUD_L3_AUTO_SCOPE {
+            return Err(L3AutomaticDenialReason::WrongProviderScope);
+        }
+        if !self.ai_admission_open {
+            return Err(L3AutomaticDenialReason::AdmissionClosed);
+        }
+        if Instant::now() >= request.deadline {
+            return Err(L3AutomaticDenialReason::Expired);
+        }
+        let identity = self.ai_admission_identity();
+        if request.config_revision != identity.config_revision
+            || request.host_epoch != identity.host_epoch
+            || request.output_epoch != identity.output_epoch
+        {
+            return Err(L3AutomaticDenialReason::StaleIdentity);
+        }
+        if self.ai_preferences.provider != crate::ai::ProviderPreference::Cloud
+            || !self.ai_preferences.has_cloud_key()
+        {
+            return Err(L3AutomaticDenialReason::ProviderUnavailable);
+        }
+        if crate::ai::validate_cloud_endpoint(&self.ai_preferences.cloud_endpoint).is_err() {
+            return Err(L3AutomaticDenialReason::InvalidEndpoint);
+        }
+        let proof = self
+            .output
+            .proof(self.engine_epoch, self.ai_output_epoch)
+            .ok_or(L3AutomaticDenialReason::NoEligibleProof)?;
+        if proof.host_epoch() != identity.host_epoch
+            || proof.output_epoch() != identity.output_epoch
+        {
+            return Err(L3AutomaticDenialReason::StaleIdentity);
+        }
+        if self.read_output_proof(&proof).is_none() {
+            return Err(L3AutomaticDenialReason::ReadbackMismatch);
+        }
+        Ok(L3AutomaticAdmissionPermit {
+            proof,
+            config_revision: identity.config_revision,
+            host_epoch: identity.host_epoch,
+            output_epoch: identity.output_epoch,
+        })
+    }
+
     pub fn output_snapshot(&self) -> OutputSnapshot {
         self.output.snapshot()
     }
@@ -817,12 +897,7 @@ impl WindowsHost {
     }
 
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
-        self.output.revoke_proof();
-        let identity_advanced = self.close_ai_admission();
-        self.cancel_ai_requests_and_wait()?;
-        if !identity_advanced {
-            return Err("AI output revision exhausted".to_owned());
-        }
+        let previous_admission_open = self.ai_admission_open;
         let mut next = self.ai_preferences.clone();
         update
             .apply(&mut next)
@@ -833,11 +908,24 @@ impl WindowsHost {
             .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
         let store = self
             .config_store
-            .as_ref()
+            .clone()
             .ok_or_else(|| "configuration path is unavailable".to_owned())?;
-        store
-            .save_ai(&next)
-            .map_err(|_| "AI settings were not saved".to_owned())?;
+        self.output.revoke_proof();
+        let identity_advanced = self.close_ai_admission();
+        if let Err(error) = self.cancel_ai_requests_and_wait() {
+            self.ai_admission_open = previous_admission_open;
+            return Err(error);
+        }
+        if !identity_advanced {
+            self.ai_admission_open = previous_admission_open;
+            return Err("AI output revision exhausted".to_owned());
+        }
+        if let Err(error) = store.save_ai(&next) {
+            // A failed persistence attempt must not silently turn off the
+            // previously published runtime gate.
+            self.ai_admission_open = previous_admission_open;
+            return Err(format!("AI settings were not saved: {error}"));
+        }
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
         self.ai_admission_open = true;

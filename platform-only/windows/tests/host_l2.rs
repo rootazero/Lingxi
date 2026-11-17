@@ -166,6 +166,7 @@ fn enable_l2(host: &mut WindowsHost, slots: u8) {
     host.configure_ai(AiSettingsUpdate {
         master_enabled: true,
         l2_enabled: true,
+        l3_auto_consent: view.l3_auto_consent,
         provider: ProviderPreference::Local,
         replacement_slots: slots,
         local_endpoint: view.local_endpoint,
@@ -444,6 +445,7 @@ fn configure_ai_preserves_cloud_selection_without_local_fallback() {
     host.configure_ai(AiSettingsUpdate {
         master_enabled: true,
         l2_enabled: true,
+        l3_auto_consent: view.l3_auto_consent,
         provider: ProviderPreference::Cloud,
         replacement_slots: 1,
         local_endpoint: view.local_endpoint,

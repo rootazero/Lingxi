@@ -2,6 +2,10 @@
 
 use ai::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit};
 use format::ai_contract::digest;
+use lingxi_windows::ai::{
+    AiSettingsUpdate, L3AutomaticAdmissionRequest, L3AutomaticDenialReason, ProviderPreference,
+    SecretUpdate, CLOUD_L3_AUTO_SCOPE,
+};
 use lingxi_windows::{
     ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot, DictionaryRole, HostPaths, InputMode,
     InputPhase, OutputSource, ResourcePaths, WindowInput, WindowsHost,
@@ -9,8 +13,8 @@ use lingxi_windows::{
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 static REAL_ENGINE: Mutex<()> = Mutex::new(());
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -42,6 +46,36 @@ impl Fixture {
         .unwrap();
         let host = WindowsHost::create(
             config,
+            HostPaths {
+                resources,
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        );
+        Self {
+            host,
+            root,
+            _guard: guard,
+        }
+    }
+
+    fn with_ai_json(content: &str) -> Self {
+        let guard = REAL_ENGINE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "lingxi-owned-output-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("config.json"), content).unwrap();
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        let host = WindowsHost::create(
+            DesktopConfig::default(),
             HostPaths {
                 resources,
                 learning_dir: root.join("learning"),
@@ -103,6 +137,319 @@ fn find_kind(host: &mut WindowsHost, keys: &str, text: &str, kind: u32) -> Optio
             return None;
         }
         frame = host.move_page(1);
+    }
+}
+fn configure_l3(
+    host: &mut WindowsHost,
+    master: bool,
+    consent: bool,
+    provider: ProviderPreference,
+) {
+    let view = host.ai_preferences();
+    host.configure_ai(AiSettingsUpdate {
+        master_enabled: master,
+        l2_enabled: false,
+        l3_auto_consent: consent,
+        provider,
+        replacement_slots: view.replacement_slots,
+        local_endpoint: view.local_endpoint,
+        local_model: view.local_model,
+        cloud_endpoint: view.cloud_endpoint,
+        cloud_model: view.cloud_model,
+        cloud_consent: view.cloud_consent,
+        cloud_key: if provider == ProviderPreference::Cloud {
+            SecretUpdate::Replace("fixture-cloud-key".to_owned())
+        } else {
+            SecretUpdate::Keep
+        },
+    })
+    .unwrap();
+}
+
+fn configure_cloud_l3(host: &mut WindowsHost, consent: bool) {
+    configure_l3(host, true, consent, ProviderPreference::Cloud);
+}
+
+fn l3_request(host: &WindowsHost, scope: &str) -> L3AutomaticAdmissionRequest {
+    let identity = host.ai_admission_identity();
+    L3AutomaticAdmissionRequest {
+        provider_scope: scope.to_owned(),
+        config_revision: identity.config_revision,
+        host_epoch: identity.host_epoch,
+        output_epoch: identity.output_epoch,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    }
+}
+
+struct CountingCancellation(Arc<AtomicUsize>);
+
+impl lingxi_windows::ai::AiRequestCancellation for CountingCancellation {
+    fn cancel(&self) -> Result<(), String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn wait_for_completion(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+
+#[test]
+fn l3_consent_defaults_from_old_config_and_round_trips_without_secret_leakage() {
+    let mut fixture = Fixture::with_ai_json(
+        r#"{"ai_master_enabled":true,"provider":"local","future_l3_setting":{"keep":true},"cloudApiKey":"old-secret"}"#,
+    );
+    assert!(!fixture.host.ai_preferences().l3_auto_consent);
+    configure_cloud_l3(&mut fixture.host, true);
+    let view = fixture.host.ai_preferences();
+    assert!(view.l3_auto_consent);
+    assert!(view.has_cloud_key);
+    assert!(!format!("{view:?}").contains("fixture-cloud-key"));
+    assert!(!serde_json::to_string(&view)
+        .unwrap()
+        .contains("fixture-cloud-key"));
+    let saved = fs::read_to_string(fixture.root.join("config.json")).unwrap();
+    assert!(saved.contains("l3_auto_consent"));
+    assert!(saved.contains("future_l3_setting"));
+    assert!(saved.contains("fixture-cloud-key"));
+    assert!(!format!("{:?}", fixture.host.ai_preferences()).contains("fixture-cloud-key"));
+    assert!(fixture.host.ai_preferences().l3_auto_consent);
+}
+
+#[test]
+fn automatic_l3_admission_is_typed_fail_closed_and_side_effect_free() {
+    let mut fixture = Fixture::new();
+    configure_cloud_l3(&mut fixture.host, true);
+    let committed = select_text(&mut fixture.host, "li", "理");
+    let before_output = fixture.host.output_snapshot();
+    let before_proof = fixture.host.output_proof().unwrap();
+    let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
+    let permit = fixture.host.admit_l3_auto(&request).unwrap();
+    assert_eq!(permit.proof(), &before_proof);
+    assert_eq!(permit.identity(), (
+        request.config_revision,
+        request.host_epoch,
+        request.output_epoch
+    ));
+    assert_eq!(fixture.host.output_snapshot(), before_output);
+    assert_eq!(fixture.host.consume_commit(), committed.commit);
+
+    let mut unknown_scope = l3_request(&fixture.host, "unknown-l3-scope");
+    assert_eq!(
+        fixture.host.admit_l3_auto(&unknown_scope),
+        Err(L3AutomaticDenialReason::WrongProviderScope)
+    );
+    unknown_scope.deadline = std::time::Instant::now();
+    assert_eq!(
+        fixture.host.admit_l3_auto(&unknown_scope),
+        Err(L3AutomaticDenialReason::WrongProviderScope)
+    );
+    drop(fixture);
+
+    let mut no_consent = Fixture::new();
+    configure_cloud_l3(&mut no_consent.host, false);
+    select_text(&mut no_consent.host, "li", "理");
+    assert_eq!(
+        no_consent
+            .host
+            .admit_l3_auto(&l3_request(&no_consent.host, CLOUD_L3_AUTO_SCOPE)),
+        Err(L3AutomaticDenialReason::ConsentRequired)
+    );
+    drop(no_consent);
+
+    let mut no_master = Fixture::new();
+    configure_l3(
+        &mut no_master.host,
+        false,
+        true,
+        ProviderPreference::Cloud,
+    );
+    select_text(&mut no_master.host, "li", "理");
+    assert_eq!(
+        no_master
+            .host
+            .admit_l3_auto(&l3_request(&no_master.host, CLOUD_L3_AUTO_SCOPE)),
+        Err(L3AutomaticDenialReason::MasterDisabled)
+    );
+    drop(no_master);
+
+    let mut local = Fixture::new();
+    configure_l3(&mut local.host, true, true, ProviderPreference::Local);
+    select_text(&mut local.host, "li", "理");
+    assert_eq!(
+        local
+            .host
+            .admit_l3_auto(&l3_request(&local.host, CLOUD_L3_AUTO_SCOPE)),
+        Err(L3AutomaticDenialReason::ProviderUnavailable)
+    );
+}
+
+#[test]
+fn automatic_l3_admission_rejects_stale_proof_identity_and_deadline() {
+    let mut fixture = Fixture::new();
+    configure_cloud_l3(&mut fixture.host, true);
+    select_text(&mut fixture.host, "li", "理");
+    let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
+    let mut expired = request.clone();
+    expired.deadline = std::time::Instant::now();
+    assert_eq!(
+        fixture.host.admit_l3_auto(&expired),
+        Err(L3AutomaticDenialReason::Expired)
+    );
+    type_keys(&mut fixture.host, "😀");
+    assert_eq!(
+        fixture.host.admit_l3_auto(&request),
+        Err(L3AutomaticDenialReason::AdmissionClosed)
+    );
+    drop(fixture);
+
+    let mut changed = Fixture::new();
+    configure_cloud_l3(&mut changed.host, true);
+    select_text(&mut changed.host, "li", "理");
+    let stale = l3_request(&changed.host, CLOUD_L3_AUTO_SCOPE);
+    configure_cloud_l3(&mut changed.host, true);
+    assert_eq!(
+        changed.host.admit_l3_auto(&stale),
+        Err(L3AutomaticDenialReason::StaleIdentity)
+    );
+    drop(changed);
+
+    let mut no_proof = Fixture::new();
+    configure_cloud_l3(&mut no_proof.host, true);
+    let request = l3_request(&no_proof.host, CLOUD_L3_AUTO_SCOPE);
+    assert_eq!(
+        no_proof.host.admit_l3_auto(&request),
+        Err(L3AutomaticDenialReason::NoEligibleProof)
+    );
+}
+
+#[test]
+fn successful_l3_consent_change_revokes_proof_and_cancels_work() {
+    let mut fixture = Fixture::new();
+    configure_cloud_l3(&mut fixture.host, true);
+    select_text(&mut fixture.host, "li", "理");
+    let cancellations = Arc::new(AtomicUsize::new(0));
+    fixture
+        .host
+        .register_ai_cancellation(Box::new(CountingCancellation(cancellations.clone())))
+        .unwrap();
+    configure_cloud_l3(&mut fixture.host, false);
+    assert_eq!(cancellations.load(Ordering::SeqCst), 1);
+    assert!(fixture.host.output_proof().is_none());
+    assert!(!fixture.host.ai_preferences().l3_auto_consent);
+}
+
+#[test]
+fn failed_l3_config_save_preserves_previous_runtime_gate() {
+    let mut fixture = Fixture::new();
+    let view = fixture.host.ai_preferences();
+    fixture
+        .host
+        .configure_ai(AiSettingsUpdate {
+            master_enabled: true,
+            l2_enabled: true,
+            l3_auto_consent: false,
+            provider: ProviderPreference::Local,
+            replacement_slots: view.replacement_slots,
+            local_endpoint: view.local_endpoint,
+            local_model: view.local_model,
+            cloud_endpoint: view.cloud_endpoint,
+            cloud_model: view.cloud_model,
+            cloud_consent: view.cloud_consent,
+            cloud_key: SecretUpdate::Keep,
+        })
+        .unwrap();
+    let before = fixture.host.ai_preferences();
+    let identity = fixture.host.ai_admission_identity();
+    let request = lingxi_windows::ai::AdmissionRequest {
+        origin: "http://127.0.0.1:1234".to_owned(),
+        field_scope: lingxi_windows::ai::CLOUD_L2_FIELD_SCOPE.to_owned(),
+        privacy: lingxi_windows::ai::PrivacyFact::KnownNonSensitive,
+        config_revision: identity.config_revision,
+        host_epoch: identity.host_epoch,
+        output_epoch: identity.output_epoch,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+    assert!(fixture.host.admit_ai_request(&request).is_ok());
+    fs::remove_file(fixture.root.join("config.json")).unwrap();
+    fs::create_dir(fixture.root.join("config.json")).unwrap();
+    let view = fixture.host.ai_preferences();
+    let result = fixture.host.configure_ai(AiSettingsUpdate {
+        master_enabled: true,
+        l2_enabled: false,
+        l3_auto_consent: true,
+        provider: ProviderPreference::Local,
+        replacement_slots: view.replacement_slots,
+        local_endpoint: view.local_endpoint,
+        local_model: view.local_model,
+        cloud_endpoint: view.cloud_endpoint,
+        cloud_model: view.cloud_model,
+        cloud_consent: view.cloud_consent,
+        cloud_key: SecretUpdate::Keep,
+    });
+    assert!(result.is_err());
+    assert_eq!(fixture.host.ai_preferences(), before);
+    let identity = fixture.host.ai_admission_identity();
+    let request = lingxi_windows::ai::AdmissionRequest {
+        origin: "http://127.0.0.1:1234".to_owned(),
+        field_scope: lingxi_windows::ai::CLOUD_L2_FIELD_SCOPE.to_owned(),
+        privacy: lingxi_windows::ai::PrivacyFact::KnownNonSensitive,
+        config_revision: identity.config_revision,
+        host_epoch: identity.host_epoch,
+        output_epoch: identity.output_epoch,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+    assert!(fixture.host.admit_ai_request(&request).is_ok());
+}
+
+#[test]
+fn automatic_l3_admission_is_invalidated_by_config_provider_and_catalog_changes() {
+    {
+        let mut fixture = Fixture::new();
+        configure_cloud_l3(&mut fixture.host, true);
+        select_text(&mut fixture.host, "li", "理");
+        let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
+        let mut settings = fixture.host.settings();
+        settings.page_size = if settings.page_size == 6 { 7 } else { 6 };
+        assert!(fixture.host.apply_settings(settings).persistence_error.is_empty());
+        assert_eq!(
+            fixture.host.admit_l3_auto(&request),
+            Err(L3AutomaticDenialReason::NoEligibleProof)
+        );
+    }
+    {
+        let mut fixture = Fixture::new();
+        configure_cloud_l3(&mut fixture.host, true);
+        select_text(&mut fixture.host, "li", "理");
+        let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
+        configure_l3(&mut fixture.host, true, true, ProviderPreference::Local);
+        assert_eq!(
+            fixture.host.admit_l3_auto(&request),
+            Err(L3AutomaticDenialReason::StaleIdentity)
+        );
+    }
+    {
+        let mut fixture = Fixture::new();
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        let import = fixture.root.join("l3-catalog.lx");
+        fs::copy(resources.base, &import).unwrap();
+        configure_cloud_l3(&mut fixture.host, true);
+        select_text(&mut fixture.host, "li", "理");
+        let request = l3_request(&fixture.host, CLOUD_L3_AUTO_SCOPE);
+        let entry = fixture
+            .host
+            .import_dictionary(DictionaryRole::Base, &import)
+            .entry
+            .unwrap();
+        assert!(fixture.host.select_base_dictionary(&entry.id).applied);
+        assert_eq!(
+            fixture.host.admit_l3_auto(&request),
+            Err(L3AutomaticDenialReason::AdmissionClosed)
+        );
     }
 }
 
@@ -267,6 +614,7 @@ fn correction_preview_is_invalidated_by_config_provider_and_catalog_transitions(
         host.configure_ai(lingxi_windows::ai::AiSettingsUpdate {
             master_enabled: view.master_enabled,
             l2_enabled: view.l2_enabled,
+            l3_auto_consent: view.l3_auto_consent,
             provider: lingxi_windows::ai::ProviderPreference::Cloud,
             replacement_slots: view.replacement_slots,
             local_endpoint: view.local_endpoint,
@@ -982,6 +1330,7 @@ fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
     host.configure_ai(lingxi_windows::ai::AiSettingsUpdate {
         master_enabled: view.master_enabled,
         l2_enabled: view.l2_enabled,
+        l3_auto_consent: view.l3_auto_consent,
         provider: lingxi_windows::ai::ProviderPreference::Cloud,
         replacement_slots: view.replacement_slots,
         local_endpoint: view.local_endpoint,

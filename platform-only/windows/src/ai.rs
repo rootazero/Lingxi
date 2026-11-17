@@ -5,6 +5,7 @@ use std::time::Instant;
 
 pub const CLOUD_L2_FIELD_SCOPE: &str =
     "cloud-l2-v1:composition.keys,composition.candidates,context";
+pub const CLOUD_L3_AUTO_SCOPE: &str = "cloud-l3-auto-v1:produced-sentence";
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.deepseek.com/v1/chat/completions";
 const DEFAULT_CLOUD_MODEL: &str = "deepseek-chat";
 const DEFAULT_LOCAL_ENDPOINT: &str = "http://127.0.0.1:1234/v1/chat/completions";
@@ -23,6 +24,7 @@ pub enum ProviderPreference {
 pub struct AiPreferences {
     pub master_enabled: bool,
     pub l2_enabled: bool,
+    pub l3_auto_consent: bool,
     pub provider: ProviderPreference,
     pub replacement_slots: u8,
     pub local_endpoint: String,
@@ -39,6 +41,7 @@ impl fmt::Debug for AiPreferences {
             .debug_struct("AiPreferences")
             .field("master_enabled", &self.master_enabled)
             .field("l2_enabled", &self.l2_enabled)
+            .field("l3_auto_consent", &self.l3_auto_consent)
             .field("provider", &self.provider)
             .field("replacement_slots", &self.replacement_slots)
             .field("local_endpoint", &self.local_endpoint)
@@ -56,6 +59,7 @@ impl Default for AiPreferences {
         Self {
             master_enabled: false,
             l2_enabled: false,
+            l3_auto_consent: false,
             provider: ProviderPreference::Local,
             replacement_slots: 2,
             local_endpoint: DEFAULT_LOCAL_ENDPOINT.to_owned(),
@@ -74,6 +78,7 @@ impl AiPreferences {
         let mut result = Self::default();
         result.master_enabled = optional_bool(object, "ai_master_enabled", false)?;
         result.l2_enabled = optional_bool(object, "l2_enabled", false)?;
+        result.l3_auto_consent = optional_bool(object, "l3_auto_consent", false)?;
         if let Some(value) = object.get("provider") {
             result.provider = serde_json::from_value(value.clone())
                 .map_err(|_| AiConfigError::InvalidProvider)?;
@@ -123,6 +128,7 @@ impl AiPreferences {
         AiPreferencesView {
             master_enabled: self.master_enabled,
             l2_enabled: self.l2_enabled,
+            l3_auto_consent: self.l3_auto_consent,
             provider: self.provider,
             replacement_slots: self.replacement_slots,
             local_endpoint: self.local_endpoint.clone(),
@@ -191,6 +197,10 @@ impl AiPreferences {
         );
         object.insert("l2_enabled".to_owned(), Value::Bool(self.l2_enabled));
         object.insert(
+            "l3_auto_consent".to_owned(),
+            Value::Bool(self.l3_auto_consent),
+        );
+        object.insert(
             "provider".to_owned(),
             serde_json::to_value(self.provider).expect("provider serializes"),
         );
@@ -235,6 +245,7 @@ impl AiPreferences {
             key,
             "ai_master_enabled"
                 | "l2_enabled"
+                | "l3_auto_consent"
                 | "provider"
                 | "l2_replacement_slots"
                 | "localEndpoint"
@@ -256,6 +267,7 @@ pub trait AiRequestCancellation: Send + Sync {
 pub struct AiPreferencesView {
     pub master_enabled: bool,
     pub l2_enabled: bool,
+    pub l3_auto_consent: bool,
     pub provider: ProviderPreference,
     pub replacement_slots: u8,
     pub local_endpoint: String,
@@ -296,6 +308,7 @@ impl fmt::Debug for SecretUpdate {
 pub struct AiSettingsUpdate {
     pub master_enabled: bool,
     pub l2_enabled: bool,
+    pub l3_auto_consent: bool,
     pub provider: ProviderPreference,
     pub replacement_slots: u8,
     pub local_endpoint: String,
@@ -310,6 +323,7 @@ impl AiSettingsUpdate {
     pub fn apply(self, preferences: &mut AiPreferences) -> Result<(), AiConfigError> {
         preferences.master_enabled = self.master_enabled;
         preferences.l2_enabled = self.l2_enabled;
+        preferences.l3_auto_consent = self.l3_auto_consent;
         preferences.provider = self.provider;
         preferences.replacement_slots = self.replacement_slots;
         preferences.local_endpoint = self.local_endpoint;
@@ -383,6 +397,29 @@ pub enum DenialReason {
     ProviderUnavailable,
     InvalidEndpoint,
     WrongOrigin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L3AutomaticAdmissionRequest {
+    pub provider_scope: String,
+    pub config_revision: u64,
+    pub host_epoch: u64,
+    pub output_epoch: u64,
+    pub deadline: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L3AutomaticDenialReason {
+    AdmissionClosed,
+    MasterDisabled,
+    ConsentRequired,
+    WrongProviderScope,
+    Expired,
+    StaleIdentity,
+    ProviderUnavailable,
+    InvalidEndpoint,
+    NoEligibleProof,
+    ReadbackMismatch,
 }
 
 fn optional_bool(
@@ -462,7 +499,7 @@ pub(crate) fn validate_local_endpoint(endpoint: &str) -> Result<(), AiConfigErro
     Ok(())
 }
 
-fn validate_cloud_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
+pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
     if endpoint.len() > MAX_ENDPOINT_BYTES
         || endpoint.chars().any(char::is_control)
         || !endpoint.starts_with("https://")
@@ -516,6 +553,7 @@ mod tests {
         let preferences = AiPreferences::default();
         assert!(!preferences.master_enabled);
         assert!(!preferences.l2_enabled);
+        assert!(!preferences.l3_auto_consent);
         assert_eq!(preferences.provider, ProviderPreference::Local);
         assert_eq!(preferences.replacement_slots, 2);
         assert!(!preferences.has_cloud_key());

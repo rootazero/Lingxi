@@ -19,7 +19,9 @@ pub use dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
     DictionaryLibrarySnapshot, DictionaryRole,
 };
-pub use host::{HostError, HostPaths, WindowsHost};
+pub use host::{
+    HostError, HostPaths, L3AutomaticAdmissionPermit, WindowsHost,
+};
 pub use input::{InputMode, InputPhase, InputState, WindowInput};
 pub use output::{OutputCorrectionError, OutputCorrectionPreview, OutputProof, OutputProofSource};
 pub use resources::{

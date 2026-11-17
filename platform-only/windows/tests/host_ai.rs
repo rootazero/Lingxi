@@ -59,6 +59,7 @@ fn update(view: &lingxi_windows::ai::AiPreferencesView, key: SecretUpdate) -> Ai
     AiSettingsUpdate {
         master_enabled: view.master_enabled,
         l2_enabled: view.l2_enabled,
+        l3_auto_consent: view.l3_auto_consent,
         provider: view.provider,
         replacement_slots: view.replacement_slots,
         local_endpoint: view.local_endpoint.clone(),
@@ -130,7 +131,7 @@ fn direct_host_config_never_exposes_ai_owned_fields_through_settings() {
     );
     let settings = host.settings();
     assert!(!settings.extra.contains_key("cloudApiKey"));
-    assert!(settings.extra.contains_key("l3_auto_consent"));
+    assert!(!settings.extra.contains_key("l3_auto_consent"));
     assert!(!format!("{settings:?}").contains("host-config-marker"));
 }
 

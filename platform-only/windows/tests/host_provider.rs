@@ -234,6 +234,7 @@ fn update(host: &WindowsHost, endpoint: &str) -> AiSettingsUpdate {
     AiSettingsUpdate {
         master_enabled: view.master_enabled,
         l2_enabled: view.l2_enabled,
+        l3_auto_consent: view.l3_auto_consent,
         provider: view.provider,
         replacement_slots: view.replacement_slots,
         local_endpoint: endpoint.into(),

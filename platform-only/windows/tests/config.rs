@@ -113,12 +113,12 @@ fn unknown_platform_fields_survive_ai_write() {
     let dir = TestDir::new("ai-unknown-preserved");
     let (store, path) = store_with_json(
         &dir,
-        r#"{"l3_auto_sentence_correction":true,"l3_auto_consent":{"granted":true},"platformOnly":{"value":9}}"#,
+        r#"{"l3_auto_sentence_correction":true,"l3_auto_future":{"granted":true},"platformOnly":{"value":9}}"#,
     );
     store.save_ai(&store.load_ai().unwrap()).unwrap();
     let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(document["l3_auto_sentence_correction"], true);
-    assert_eq!(document["l3_auto_consent"]["granted"], true);
+    assert_eq!(document["l3_auto_future"]["granted"], true);
     assert_eq!(document["platformOnly"]["value"], 9);
 }
 
@@ -129,6 +129,7 @@ fn missing_fields_default_ai_off_and_key_only_never_grants_consent() {
     let ai = store.load_ai().unwrap();
     assert!(!ai.master_enabled);
     assert!(!ai.l2_enabled);
+    assert!(!ai.l3_auto_consent);
     assert_eq!(ai.replacement_slots, 2);
     assert!(ai.cloud_consent.is_none());
 }

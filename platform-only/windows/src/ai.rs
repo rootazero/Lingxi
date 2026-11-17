@@ -435,7 +435,7 @@ fn validate_model(model: &str) -> Result<(), AiConfigError> {
     }
 }
 
-fn validate_local_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
+pub(crate) fn validate_local_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
     if endpoint.len() > MAX_ENDPOINT_BYTES
         || endpoint.chars().any(char::is_control)
         || endpoint.contains('@')

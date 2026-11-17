@@ -7,6 +7,8 @@ pub mod host;
 pub mod input;
 mod l2;
 mod output;
+#[cfg(windows)]
+pub mod provider;
 pub mod resources;
 #[cfg(windows)]
 pub mod transport;

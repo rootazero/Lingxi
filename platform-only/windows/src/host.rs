@@ -9,7 +9,7 @@ use crate::dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
     DictionaryLibrarySnapshot, DictionaryRole,
 };
-use crate::ffi_host::{DELETE_INPUT_KIND, FfiHost, HostEvent, KEY_INPUT_KIND};
+use crate::ffi_host::{FfiHost, HostEvent, DELETE_INPUT_KIND, KEY_INPUT_KIND};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::output::OutputDocument;
 use crate::resources::ResourcePaths;
@@ -91,6 +91,8 @@ pub struct WindowsHost {
     ai_admission_open: bool,
     ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>)>,
     next_ai_request_id: u64,
+    #[cfg(windows)]
+    local_provider: crate::provider::LocalProviderState,
     learning_enabled: bool,
     learning_write_disabled: bool,
     frame: DesktopSnapshot,
@@ -189,6 +191,8 @@ impl WindowsHost {
                     ai_admission_open: false,
                     ai_cancellations: Vec::new(),
                     next_ai_request_id: 0,
+                    #[cfg(windows)]
+                    local_provider: crate::provider::LocalProviderState::default(),
                     config,
                     learning_enabled,
                     learning_write_disabled: false,
@@ -226,6 +230,8 @@ impl WindowsHost {
                 ai_admission_open: false,
                 ai_cancellations: Vec::new(),
                 next_ai_request_id: 0,
+                #[cfg(windows)]
+                local_provider: crate::provider::LocalProviderState::default(),
                 config,
                 learning_enabled,
                 learning_write_disabled: false,
@@ -252,11 +258,9 @@ impl WindowsHost {
             host.ai_preferences.master_enabled && host.ai_preferences.l2_enabled;
         if let Some(engine) = host.engine.as_mut() {
             let enabled = host.ai_preferences.master_enabled && host.ai_preferences.l2_enabled;
-            if let Err(error) = engine.configure_l2(
-                host.ai_config_revision,
-                enabled,
-                &host.ai_preferences,
-            ) {
+            if let Err(error) =
+                engine.configure_l2(host.ai_config_revision, enabled, &host.ai_preferences)
+            {
                 host.ai_admission_open = false;
                 host.error = Some(error);
                 host.error_status = "aiError";
@@ -304,6 +308,8 @@ impl WindowsHost {
             ai_admission_open: false,
             ai_cancellations: Vec::new(),
             next_ai_request_id: 0,
+            #[cfg(windows)]
+            local_provider: crate::provider::LocalProviderState::default(),
             learning_enabled: !config.learning_paused,
             learning_write_disabled: true,
             config,
@@ -881,7 +887,16 @@ impl WindowsHost {
             config_revision: self.ai_config_revision,
             host_epoch: self.engine_epoch,
             output_epoch: self.ai_output_epoch,
-            local_transport_available: false,
+            local_transport_available: {
+                #[cfg(windows)]
+                {
+                    crate::provider::available(&self.ai_preferences)
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            },
         }
     }
 
@@ -894,6 +909,90 @@ impl WindowsHost {
         }
         let identity = self.ai_admission_identity();
         self.ai_preferences.admit(request, &identity)
+    }
+
+    /// Copies the actual scheduled L2 request into transport work without moving the host.
+    /// The returned job must be waited outside this serial owner.
+    #[cfg(windows)]
+    pub fn start_local_l2_request(
+        &mut self,
+        mut admission: AdmissionRequest,
+        now_ms: u64,
+    ) -> Result<crate::provider::LocalL2Job, crate::provider::LocalL2Error> {
+        use crate::provider::{LocalL2Error, LocalL2Job, LocalRequestContext};
+        let now_ms = now_ms.max(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let request = self
+            .pending_l2_request()
+            .ok_or(LocalL2Error::NoCurrentRequest)?;
+        if now_ms >= request.deadline_ms {
+            return Err(LocalL2Error::Expired);
+        }
+        if request.privacy != 0 {
+            return Err(LocalL2Error::Unavailable);
+        }
+        admission.deadline = admission.deadline.min(
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(request.deadline_ms - now_ms),
+        );
+        let permit = self
+            .admit_ai_request(&admission)
+            .map_err(LocalL2Error::Admission)?;
+        if self.local_provider.started.as_ref() == Some(&request) {
+            return Err(LocalL2Error::AlreadyStarted);
+        }
+        if self.next_ai_request_id == u64::MAX {
+            return Err(LocalL2Error::Unavailable);
+        }
+        let body = crate::provider::encode_request(&self.ai_preferences, &request)?;
+        let transport = crate::transport::start_post(&self.ai_preferences.local_endpoint, &body)
+            .map_err(|_| LocalL2Error::Transport)?;
+        let id = self
+            .register_ai_cancellation(Box::new(transport.cancellation_handle()))
+            .map_err(|_| LocalL2Error::Unavailable)?;
+        self.local_provider.started = Some(request.clone());
+        Ok(LocalL2Job {
+            transport,
+            context: LocalRequestContext {
+                owner: self.local_provider.owner.clone(),
+                id,
+                request,
+                admission,
+                permit,
+            },
+        })
+    }
+
+    /// Consumes a same-host completion once, rechecking native admission and exact shared identity.
+    #[cfg(windows)]
+    pub fn complete_local_l2_request(
+        &mut self,
+        completion: crate::provider::LocalL2Completion,
+        now_ms: u64,
+    ) -> Result<DesktopSnapshot, crate::provider::LocalL2Error> {
+        use crate::provider::LocalL2Error;
+        let now_ms = now_ms.max(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let context = completion.context;
+        if !std::sync::Arc::ptr_eq(&context.owner, &self.local_provider.owner) {
+            return Err(LocalL2Error::Stale);
+        }
+        if !self.finish_ai_request(context.id) {
+            return Err(LocalL2Error::AlreadyConsumed);
+        }
+        if self.pending_l2_request().as_ref() != Some(&context.request) {
+            return Err(LocalL2Error::Stale);
+        }
+        if now_ms >= context.request.deadline_ms {
+            return Err(LocalL2Error::Expired);
+        }
+        let permit = self
+            .admit_ai_request(&context.admission)
+            .map_err(LocalL2Error::Admission)?;
+        if permit != context.permit {
+            return Err(LocalL2Error::Stale);
+        }
+        let payload = completion.payload?;
+        self.deliver_l2_result(&payload, now_ms)
+            .map_err(|_| LocalL2Error::InvalidCandidate)
     }
 
     pub fn register_ai_cancellation(
@@ -1594,11 +1693,7 @@ impl WindowsHost {
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
         let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
-        replacement.configure_l2(
-            self.ai_config_revision,
-            enabled,
-            &self.ai_preferences,
-        )?;
+        replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
         let mut old = self
             .engine
             .replace(replacement)
@@ -1894,7 +1989,9 @@ impl WindowsHost {
                             if let Err(message) = engine.refresh_l2_input_scope() {
                                 self.error = Some(message);
                                 self.error_status = "aiError";
-                            } else if let Err(message) = engine.process_l2_input(kind, arg0, self.frame.generation) {
+                            } else if let Err(message) =
+                                engine.process_l2_input(kind, arg0, self.frame.generation)
+                            {
                                 self.error = Some(message);
                                 self.error_status = "aiError";
                             }

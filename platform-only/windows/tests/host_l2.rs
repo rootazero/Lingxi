@@ -251,6 +251,7 @@ fn valid_public_result_is_published_selected_and_untrusted_commit() {
     assert_eq!(output.text, "你妮");
     assert_eq!(output.spans.len(), 1);
     assert_eq!(output.spans[0].source, OutputSource::UnverifiedCandidate);
+    assert!(host.output_proof().is_none());
     assert!(!output.spans[0].trusted);
     assert!(host.l2_overlay().is_none());
     assert!(host

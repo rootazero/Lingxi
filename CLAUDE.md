@@ -132,6 +132,10 @@
   - 窄例外不改变本条其他红线：脱敏、剪贴板嗅探限制、推理侧不落日志与账本只记元数据仍然全部适用。
 - **云端接入（2026-10-17）**：cloud 路径用本机 config.json 明文 API Key 直连 OpenAI 兼容 `/chat/completions`，请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留；授权 UI 必须显式显示目的主机、`fieldScope` 字符串和用途；其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留；cloud 不包装成假 token、不放宽 `CloudTransport` / `CloudGatekeeper` 的 production gate。
 
+### Windows Workbench 输出证明边界（设计 §7.5）
+
+Windows 的本轮 L3 基础仅限进程内 Workbench 自有只读输出模型：仅真实接受的 L1 候选和明确允许的确定性标点可证明；原始回车、粘贴/直接文本、外部恢复、语音、AI/L2 输出及混合来源均不具备资格。证明由原生所有者绑定 UTF-16 范围、输出修订、原文摘要、epoch 与实际缓冲区/字段身份，并从同一模型精确回读；失焦、追加、provider/host/config/source/catalog 变化、清空及撤销使旧证明失效。本轮不包含自动纠错或替换，不扩展 macOS probe、云端权限、凭据、TSF、跨应用输入或其他平台行为。
+
 ---
 
 ## 6. Rust / Swift 边界（铁律；细则 `core/CLAUDE.md`）

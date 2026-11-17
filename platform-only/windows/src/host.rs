@@ -11,7 +11,7 @@ use crate::dictionary_library::{
 };
 use crate::ffi_host::{FfiHost, HostEvent, DELETE_INPUT_KIND, KEY_INPUT_KIND};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
-use crate::output::OutputDocument;
+use crate::output::{OutputDocument, OutputProof};
 use crate::resources::ResourcePaths;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
@@ -655,7 +655,14 @@ impl WindowsHost {
         }
         if self
             .output
-            .append(text, source, trusted, self.engine_epoch, None)
+            .append(
+                text,
+                source,
+                trusted,
+                self.engine_epoch,
+                None,
+                self.ai_output_epoch,
+            )
             .is_none()
         {
             self.error = Some("native output capacity exhausted".to_owned());
@@ -694,6 +701,16 @@ impl WindowsHost {
     pub fn move_page(&mut self, delta: i16) -> DesktopSnapshot {
         self.last_candidate_repeat = None;
         self.process_event(HostEvent::MovePage(delta))
+    }
+
+    pub fn output_proof(&self) -> Option<OutputProof> {
+        self.output.proof(self.engine_epoch, self.ai_output_epoch)
+    }
+
+    pub fn read_output_proof(&self, proof: &OutputProof) -> Option<String> {
+        self.output
+            .read_proof(proof, self.engine_epoch, self.ai_output_epoch)
+            .map(str::to_owned)
     }
 
     pub fn output_snapshot(&self) -> OutputSnapshot {
@@ -777,6 +794,7 @@ impl WindowsHost {
     }
 
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
+        self.output.revoke_proof();
         let identity_advanced = self.close_ai_admission();
         self.cancel_ai_requests_and_wait()?;
         if !identity_advanced {
@@ -1017,6 +1035,7 @@ impl WindowsHost {
     fn close_ai_admission(&mut self) -> bool {
         self.ai_admission_open = false;
         let Some(next_epoch) = self.ai_output_epoch.checked_add(1) else {
+            self.output.revoke_proof();
             return false;
         };
         self.ai_output_epoch = next_epoch;
@@ -1072,6 +1091,7 @@ impl WindowsHost {
     }
 
     pub fn reload_config(&mut self) -> SettingsResult {
+        self.output.revoke_proof();
         let identity_advanced = self.close_ai_admission();
         if let Err(error) = self.cancel_ai_requests_and_wait() {
             return SettingsResult {
@@ -1537,6 +1557,7 @@ impl WindowsHost {
     }
 
     fn apply_settings_inner(&mut self, mut next: DesktopSettings, save: bool) -> SettingsResult {
+        self.output.revoke_proof();
         next.extra
             .retain(|key, _| !AiPreferences::is_owned_key(key));
         let previous = self.config.clone();
@@ -1941,6 +1962,7 @@ impl WindowsHost {
                         trusted,
                         self.engine_epoch,
                         Some(frame.generation),
+                        self.ai_output_epoch,
                     );
                     let recorded = receipt.is_some();
                     let verified = receipt.as_ref().is_some_and(|receipt| {

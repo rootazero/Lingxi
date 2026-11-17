@@ -120,6 +120,17 @@ fn canonical_native_outputs_recall_a_real_expression_and_persist_selected_body()
     }
     host.process_key(key("Escape"));
     assert_eq!(select_text(host, "woai", "我爱").commit, "我爱");
+    let proof = host.output_proof().unwrap();
+    for _ in 0..12 {
+        host.snapshot();
+        assert_eq!(host.read_output_proof(&proof).as_deref(), Some("我爱"));
+        assert_eq!(host.output_proof(), Some(proof.clone()));
+        host.consume_commit();
+    }
+    assert!(find_kind(host, "woaiwoai", "我爱我爱", 6).is_none());
+    host.process_key(key("Escape"));
+    host.clear_output();
+    assert_eq!(select_text(host, "woai", "我爱").commit, "我爱");
     assert_eq!(select_text(host, "woai", "我爱").commit, "我爱");
     let recalled = find_kind(host, "woaiwoai", "我爱我爱", 6)
         .expect("acknowledged native output must produce canonical kind6 recall");
@@ -181,6 +192,13 @@ fn page_two_absolute_selection_uses_the_selected_candidate_facts() {
     let output = host.output_snapshot();
     assert_eq!(output.text, expected.text);
     assert_eq!(
+        host.output_proof().is_some(),
+        expected.source == 0 && expected.flags == 0
+    );
+    if let Some(proof) = host.output_proof() {
+        assert_eq!(host.read_output_proof(&proof), Some(expected.text.clone()));
+    }
+    assert_eq!(
         output.spans[0].trusted,
         expected.source == 0 && expected.flags == 0
     );
@@ -199,21 +217,23 @@ fn raw_enter_double_pinyin_and_mode_raw_are_not_candidate_output() {
     assert_eq!(committed.commit, "nihk");
     assert_eq!(host.output_snapshot().text, "nihk");
     assert_eq!(host.output_snapshot().spans[0].source, OutputSource::Raw);
+    assert!(host.output_proof().is_none());
     assert!(!host.output_snapshot().spans[0].trusted);
+    assert!(host.output_proof().is_none());
     host.clear_output();
     type_keys(host, "nihk");
     assert_eq!(host.set_input_mode(InputMode::English).commit, "nihk");
     assert_eq!(host.output_snapshot().text, "nihk");
     assert!(!host.output_snapshot().spans[0].trusted);
+    assert!(host.output_proof().is_none());
     host.clear_output();
     type_keys(host, "nihk");
     assert_eq!(host.output_snapshot().text, "nihk");
-    assert!(
-        host.output_snapshot()
-            .spans
-            .iter()
-            .all(|span| !span.trusted)
-    );
+    assert!(host
+        .output_snapshot()
+        .spans
+        .iter()
+        .all(|span| !span.trusted));
 }
 
 #[test]
@@ -225,13 +245,12 @@ fn same_looking_direct_text_owned_sentences_and_mixed_raw_do_not_mint_l1_trust()
     host.clear_output();
     type_keys(host, "你好");
     let direct = host.output_snapshot();
+    assert!(host.output_proof().is_none());
     assert_eq!(direct.text, "你好");
-    assert!(
-        direct
-            .spans
-            .iter()
-            .all(|span| !span.trusted && span.source == OutputSource::Direct)
-    );
+    assert!(direct
+        .spans
+        .iter()
+        .all(|span| !span.trusted && span.source == OutputSource::Direct));
     host.clear_output();
     let owned = type_keys(host, "woaiwoai");
     let (index, candidate) = owned
@@ -244,6 +263,7 @@ fn same_looking_direct_text_owned_sentences_and_mixed_raw_do_not_mint_l1_trust()
     host.select(owned.window_start + index as u32);
     assert_eq!(host.output_snapshot().text, expected);
     assert!(!host.output_snapshot().spans[0].trusted);
+    assert!(host.output_proof().is_none());
     host.clear_output();
     let mixed = type_keys(host, "nihaovvv");
     let index = mixed
@@ -251,23 +271,22 @@ fn same_looking_direct_text_owned_sentences_and_mixed_raw_do_not_mint_l1_trust()
         .iter()
         .position(|c| c.source == 0 && c.key_span == 5)
         .unwrap();
-    assert!(
-        host.select(mixed.window_start + index as u32)
-            .commit
-            .is_empty()
-    );
+    assert!(host
+        .select(mixed.window_start + index as u32)
+        .commit
+        .is_empty());
     let remaining = host.snapshot();
     assert_eq!(remaining.candidates[0].kind, 3);
     let committed = host.process_key(key("Space"));
     assert!(committed.commit.chars().any(|ch| ch.is_ascii()));
     assert!(committed.commit.chars().any(|ch| !ch.is_ascii()));
     assert_eq!(host.output_snapshot().text, committed.commit);
-    assert!(
-        host.output_snapshot()
-            .spans
-            .iter()
-            .all(|span| !span.trusted)
-    );
+    assert!(host.output_proof().is_none());
+    assert!(host
+        .output_snapshot()
+        .spans
+        .iter()
+        .all(|span| !span.trusted));
 }
 
 #[test]
@@ -279,11 +298,17 @@ fn partial_selection_appends_only_on_final_commit_and_raw_finish_invalidates() {
     let partial = host.select(index);
     assert!(partial.commit.is_empty());
     assert!(host.output_snapshot().text.is_empty());
+    assert!(host.output_proof().is_none());
     let completed = host.process_key(key("Space"));
     assert!(completed.commit.starts_with(&prefix));
     assert_eq!(host.output_snapshot().text, completed.commit);
     assert_eq!(host.output_snapshot().spans.len(), 1);
+    let proof = host
+        .output_proof()
+        .expect("all accepted partials must be eligible");
+    assert_eq!(host.read_output_proof(&proof), Some(completed.commit));
     host.clear_output();
+    assert!(host.read_output_proof(&proof).is_none());
     let typed = type_keys(host, "nihaozhongguo");
     let (index, _) = find_partial(host, typed, 13);
     host.select(index);
@@ -291,7 +316,9 @@ fn partial_selection_appends_only_on_final_commit_and_raw_finish_invalidates() {
     assert!(!raw.commit.is_empty());
     assert_eq!(host.output_snapshot().text, raw.commit);
     assert!(!host.output_snapshot().spans[0].trusted);
+    assert!(host.output_proof().is_none());
     assert_eq!(host.output_snapshot().spans[0].source, OutputSource::Raw);
+    assert!(host.output_proof().is_none());
 }
 
 #[test]
@@ -305,24 +332,34 @@ fn chinese_punctuation_extends_l1_once_but_structured_ascii_invalidates_it() {
     assert_eq!(output.text, committed.commit);
     assert_eq!(output.spans.len(), 2);
     assert!(output.spans.iter().all(|span| span.trusted));
+    let proof = host.output_proof().unwrap();
+    assert_eq!(
+        proof.source(),
+        lingxi_windows::OutputProofSource::L1WithPunctuation
+    );
+    assert_eq!(
+        (proof.start_utf16(), proof.end_utf16()),
+        (0, output.utf16_len)
+    );
+    assert_eq!(host.read_output_proof(&proof), Some(output.text.clone()));
     assert_eq!(host.consume_commit(), output.text);
     host.process_key(key("@"));
-    assert!(
-        host.output_snapshot()
-            .spans
-            .iter()
-            .all(|span| !span.trusted)
-    );
+    assert!(host.read_output_proof(&proof).is_none());
+    assert!(host.output_proof().is_none());
+    assert!(host
+        .output_snapshot()
+        .spans
+        .iter()
+        .all(|span| !span.trusted));
     host.clear_output();
     type_keys(host, "abc");
     let structured = host.process_key(key("@"));
     assert_eq!(host.output_snapshot().text, structured.commit);
-    assert!(
-        host.output_snapshot()
-            .spans
-            .iter()
-            .all(|span| !span.trusted)
-    );
+    assert!(host
+        .output_snapshot()
+        .spans
+        .iter()
+        .all(|span| !span.trusted));
 }
 
 #[test]
@@ -392,11 +429,13 @@ fn actual_english_and_emoji_candidates_are_ineligible() {
     host.select(english.window_start + local as u32);
     assert_eq!(host.output_snapshot().text, expected);
     assert!(!host.output_snapshot().spans[0].trusted);
+    assert!(host.output_proof().is_none());
     host.clear_output();
     let index = find_kind(host, "nihao", "👋", 5).unwrap();
     assert_eq!(host.select(index).commit, "👋");
     assert_eq!(host.output_snapshot().utf16_len, 2);
     assert!(!host.output_snapshot().spans[0].trusted);
+    assert!(host.output_proof().is_none());
 }
 
 #[test]
@@ -451,10 +490,9 @@ fn assert_persisted_expression(root: &Path, text: &str) {
             .join("expressions-v1.tsv"),
     )
     .unwrap();
-    assert!(
-        body.lines()
-            .any(|line| !line.starts_with('#') && line.contains(&format!("\t{text}\t")))
-    );
+    assert!(body
+        .lines()
+        .any(|line| !line.starts_with('#') && line.contains(&format!("\t{text}\t"))));
 }
 
 fn find_partial(
@@ -509,12 +547,11 @@ fn clear_undo_focus_and_incompatible_direct_output_break_expression_context() {
             }
             _ => unreachable!(),
         }
-        assert!(
-            host.output_snapshot()
-                .spans
-                .iter()
-                .all(|span| !span.trusted)
-        );
+        assert!(host
+            .output_snapshot()
+            .spans
+            .iter()
+            .all(|span| !span.trusted));
         select_text(host, "woai", "我爱");
         assert_eq!(
             find_kind(host, "woaiwoai", "我爱我爱", 6),
@@ -523,4 +560,203 @@ fn clear_undo_focus_and_incompatible_direct_output_break_expression_context() {
         );
         host.process_key(key("Escape"));
     }
+}
+
+#[test]
+fn accepted_candidate_proof_reads_the_owner_once_without_legacy_rearm() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    let selected = select_text(host, "nihao", "你好");
+    assert_eq!(selected.commit, "你好");
+    let proof = host
+        .output_proof()
+        .expect("accepted static L1 must mint proof");
+    assert_eq!(
+        proof.source(),
+        lingxi_windows::OutputProofSource::L1Candidate
+    );
+    assert_ne!(proof.field_scope(), 0);
+    assert_eq!(proof.host_epoch(), host.engine_epoch());
+    assert_eq!((proof.start_utf16(), proof.end_utf16()), (0, 2));
+    assert_eq!(proof.revision(), host.output_snapshot().revision);
+    assert_eq!(
+        proof.original_digest(),
+        <[u8; 32]>::from(Sha256::digest("你好".as_bytes()))
+    );
+    assert_eq!(host.read_output_proof(&proof).as_deref(), Some("你好"));
+    let output = host.output_snapshot();
+    for _ in 0..3 {
+        host.snapshot();
+        assert_eq!(host.output_proof(), Some(proof.clone()));
+        assert_eq!(host.output_snapshot(), output);
+    }
+    assert_eq!(host.consume_commit(), "你好");
+    assert!(host.consume_commit().is_empty());
+    assert_eq!(host.output_snapshot(), output);
+    assert_eq!(host.output_proof(), Some(proof.clone()));
+    assert_eq!(host.read_output_proof(&proof).as_deref(), Some("你好"));
+    host.process_key(key(","));
+    let punctuated = host.output_proof().unwrap();
+    assert!(host.undo_output(punctuated.revision()));
+    assert_eq!(host.output_snapshot().text, "你好");
+    assert!(host.read_output_proof(&proof).is_none());
+    assert!(host.read_output_proof(&punctuated).is_none());
+    host.snapshot();
+    host.consume_commit();
+    assert!(
+        host.output_proof().is_none(),
+        "same text after undo cannot rearm old evidence"
+    );
+}
+
+#[test]
+fn proof_epochs_focus_append_clear_undo_and_fresh_evidence() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    select_text(host, "nihao", "你好");
+    let initial = host.output_proof().unwrap();
+    host.process_key(key(","));
+    assert!(host.read_output_proof(&initial).is_none());
+    let punctuated = host.output_proof().unwrap();
+    assert_eq!(
+        host.read_output_proof(&punctuated).as_deref(),
+        Some("你好，")
+    );
+    host.process_input(WindowInput {
+        phase: InputPhase::FocusLost,
+        logical_key: String::new(),
+        decoded_text: String::new(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        caps_lock: false,
+        alt_gr: false,
+        repeat: false,
+    });
+    assert!(host.read_output_proof(&punctuated).is_none());
+    host.process_key(key("."));
+    assert!(
+        host.output_proof().is_none(),
+        "punctuation cannot restore invalidated L1"
+    );
+    host.clear_output();
+    type_keys(host, "😀");
+    assert!(host.output_proof().is_none());
+    select_text(host, "nihao", "你好");
+    let after_supplementary = host.output_proof().unwrap();
+    assert_eq!(
+        (
+            after_supplementary.start_utf16(),
+            after_supplementary.end_utf16()
+        ),
+        (2, 4)
+    );
+    assert_eq!(
+        host.read_output_proof(&after_supplementary).as_deref(),
+        Some("你好")
+    );
+    assert!(!host.undo_output(after_supplementary.revision() - 1));
+    assert_eq!(host.output_proof(), Some(after_supplementary.clone()));
+    assert!(host.undo_output(after_supplementary.revision()));
+    assert_eq!(host.output_snapshot().text, "😀");
+    assert!(host.read_output_proof(&after_supplementary).is_none());
+    assert!(host.output_proof().is_none());
+    assert!(!host.undo_output(host.output_snapshot().revision));
+    select_text(host, "nihao", "你好");
+    let fresh = host.output_proof().unwrap();
+    assert!(fresh.revision() > after_supplementary.revision());
+    host.clear_output();
+    assert!(host.read_output_proof(&fresh).is_none());
+    assert!(host.output_proof().is_none());
+    select_text(host, "nihao", "你好");
+    let before_append = host.output_proof().unwrap();
+    type_keys(host, "你好");
+    assert!(host.read_output_proof(&before_append).is_none());
+    assert!(
+        host.output_proof().is_none(),
+        "same-looking direct text has no authority"
+    );
+    host.clear_output();
+    select_text(host, "nihao", "你好");
+    let before_input = host.output_proof().unwrap();
+    type_keys(host, "n");
+    assert!(
+        host.read_output_proof(&before_input).is_none(),
+        "input advances output admission epoch"
+    );
+    assert!(
+        host.output_proof().is_none(),
+        "getter must not rearm an old epoch"
+    );
+}
+
+#[test]
+fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
+    let mut fixture = Fixture::new();
+    let resources =
+        ResourcePaths::resolve_development(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .unwrap();
+    let import = fixture.root.join("proof-replacement.lx");
+    fs::copy(resources.base, &import).unwrap();
+    let host = &mut fixture.host;
+    select_text(host, "nihao", "你好");
+    let before_config = host.output_proof().unwrap();
+    let mut settings = host.settings();
+    settings.page_size = 6;
+    assert!(host.apply_settings(settings).persistence_error.is_empty());
+    assert!(host.read_output_proof(&before_config).is_none());
+    host.process_key(key(","));
+    assert!(
+        host.output_proof().is_none(),
+        "config cannot rearm old evidence through punctuation"
+    );
+    select_text(host, "nihao", "你好");
+    let before_provider = host.output_proof().unwrap();
+    let view = host.ai_preferences();
+    host.configure_ai(lingxi_windows::ai::AiSettingsUpdate {
+        master_enabled: view.master_enabled,
+        l2_enabled: view.l2_enabled,
+        provider: lingxi_windows::ai::ProviderPreference::Cloud,
+        replacement_slots: view.replacement_slots,
+        local_endpoint: view.local_endpoint,
+        local_model: view.local_model,
+        cloud_endpoint: view.cloud_endpoint,
+        cloud_model: view.cloud_model,
+        cloud_consent: view.cloud_consent,
+        cloud_key: lingxi_windows::ai::SecretUpdate::Keep,
+    })
+    .unwrap();
+    assert!(host.read_output_proof(&before_provider).is_none());
+    assert!(host.output_proof().is_none());
+    select_text(host, "nihao", "你好");
+    let before_reload = host.output_proof().unwrap();
+    assert!(host.reload_config().persistence_error.is_empty());
+    assert!(host.read_output_proof(&before_reload).is_none());
+    let entry = host
+        .import_dictionary(DictionaryRole::Base, &import)
+        .entry
+        .unwrap();
+    select_text(host, "nihao", "你好");
+    let before_adoption = host.output_proof().unwrap();
+    let epoch = host.engine_epoch();
+    type_keys(host, "nihao");
+    let mut settings = host.settings();
+    settings.english_candidates_enabled = !settings.english_candidates_enabled;
+    assert!(host.apply_settings(settings).persistence_error.is_empty());
+    assert!(host.supplemental_sources().pending);
+    assert!(!host.select_base_dictionary(&entry.id).applied);
+    assert_eq!(host.engine_epoch(), epoch);
+    host.process_key(key("Space"));
+    assert_eq!(host.engine_epoch(), epoch + 1);
+    assert_eq!(host.dictionary_library().effective_base_id, entry.id);
+    assert!(host.read_output_proof(&before_adoption).is_none());
+    assert!(
+        host.output_proof().is_none(),
+        "origin append cannot survive host replacement"
+    );
+    select_text(host, "nihao", "你好");
+    let fresh = host.output_proof().unwrap();
+    assert_eq!(fresh.host_epoch(), epoch + 1);
+    assert_eq!(host.read_output_proof(&fresh).as_deref(), Some("你好"));
 }

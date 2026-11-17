@@ -16,7 +16,7 @@ public struct KeyboardLayout: Equatable, Sendable {
     public static func phoneContentHeight(canvasWidth: Double, scheme: IOSInputScheme = .quanpin,
                                          inputState: KeyboardInputState = .init()) -> Double {
         KeyboardGeometry.phoneMetrics(width: canvasWidth, nineKey: scheme == .nineKey,
-            emoji: inputState.layer == .emoji).contentHeight
+            emoji: inputState.layer == .emoji || inputState.layer == .emoticons).contentHeight
     }
 
     public static func make(
@@ -37,9 +37,11 @@ public struct KeyboardLayout: Equatable, Sendable {
         let presented = KeyboardGeometry.presentedRows(
             mode: mode, width: bounds.width, action: traits.returnAction, state: inputState,
             policy: literalPolicy, frame: frame)
+        let candidateOffset = mode == .iPhonePortrait && !frame.preedit.isEmpty ? 4.0 : 0
+        let positioned = presented.map { $0.offset(y: candidateOffset) }
         let placed = nineKey && inputState.language == .chinese
-            ? KeyboardGeometry.placeNineKey(presented, in: bounds, stripHeight: stripHeight + pinyinHeight)
-            : KeyboardGeometry.place(presented, in: bounds, stripHeight: stripHeight + pinyinHeight)
+            ? KeyboardGeometry.placeNineKey(positioned, in: bounds, stripHeight: stripHeight + pinyinHeight)
+            : KeyboardGeometry.place(positioned, in: bounds, stripHeight: stripHeight + pinyinHeight)
         let expanded = candidatesExpanded && !frame.candidates.isEmpty
         let panelHeight = expanded ? (placed.last?.first?.hitFrame.y ?? bounds.y) - bounds.y - pinyinHeight : stripHeight
         let stripBounds = mode == .unsupported ? .zero : KeyboardRect(

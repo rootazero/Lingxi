@@ -18,8 +18,8 @@ public enum KeyboardPanelCatalog {
         case smileysAndPeople
         case animalsAndNature
         case foodAndDrink
-        case travelAndPlaces
         case activities
+        case travelAndPlaces
         case objects
         case symbols
         case flags
@@ -42,12 +42,12 @@ public enum KeyboardPanelCatalog {
             switch self {
             case .frequentlyUsed: "clock"
             case .smileysAndPeople: "face.smiling"
-            case .animalsAndNature: "pawprint"
-            case .foodAndDrink: "cup.and.saucer"
+            case .animalsAndNature: "teddybear"
+            case .foodAndDrink: "fork.knife"
             case .travelAndPlaces: "car"
             case .activities: "soccerball"
             case .objects: "lightbulb"
-            case .symbols: "textformat"
+            case .symbols: "character.book.closed"
             case .flags: "flag"
             }
         }
@@ -99,6 +99,16 @@ public enum KeyboardPanelCatalog {
         return categoryPageCount(category, pageSize: pageSize)
     }
 
+    public static func search(_ query: String, page: Int = 0, pageSize: Int = 40) -> [Item] {
+        guard pageSize > 0 else { return [] }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return items(for: .emoji, page: page, pageSize: pageSize) }
+        let values = EmojiCategory.allCases.flatMap { emojiItems(for: $0) }
+            .filter { $0.value.contains(needle) || $0.label.localizedCaseInsensitiveContains(needle) }
+        let start = min(max(0, page), max(0, (values.count - 1) / pageSize)) * pageSize
+        return Array(values.dropFirst(start).prefix(pageSize))
+    }
+
     public static func emojiCategory(forPage page: Int, pageSize: Int = 28) -> EmojiCategory {
         guard pageSize > 0 else { return .frequentlyUsed }
         var remaining = max(0, page)
@@ -141,10 +151,11 @@ public enum KeyboardPanelCatalog {
     private static func emojiItems(for category: EmojiCategory) -> [Item] {
         switch category {
         case .frequentlyUsed: return [
-        Item("😀"), Item("😂"), Item("🥰"), Item("😎"), Item("🤔"), Item("😴"), Item("👍"), Item("🙏"),
-        Item("👏"), Item("🙌"), Item("💪"), Item("❤️"), Item("🎉"), Item("✨"), Item("🔥"), Item("✅"),
-        Item("❌"), Item("💡"), Item("📌"), Item("🚀"), Item("🍎"), Item("☕️"), Item("🌈"), Item("🐱"),
-        Item("🐶"), Item("🌸"), Item("🌙"), Item("⭐️"), Item("🎵"), Item("❤️‍🔥"),
+        Item("❤️"), Item("😏"), Item("😭"), Item("😳"), Item("🤷"), Item("😑"), Item("😀"), Item("🥺"),
+        Item("😌"), Item("👌"), Item("😩"), Item("👍"), Item("🙈"), Item("😴"), Item("😃"), Item("😅"),
+        Item("😛"), Item("😉"), Item("💕"), Item("✌️"), Item("😎"), Item("😁"), Item("😂"), Item("😜"),
+        Item("😂"), Item("😊"), Item("😔"), Item("😉"), Item("🎶"), Item("😋"), Item("😁"), Item("🤣"),
+        Item("😍"), Item("😘"), Item("😁"), Item("😌"), Item("👀"), Item("👋"), Item("😆"), Item("🥲"),
         ]
         case .smileysAndPeople: return [
         Item("😀"), Item("😃"), Item("😄"), Item("😁"), Item("😆"), Item("😅"), Item("🤣"), Item("😂"),

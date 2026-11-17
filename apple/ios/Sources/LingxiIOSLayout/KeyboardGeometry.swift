@@ -22,9 +22,22 @@ enum KeyboardGeometry {
             self.height = height
             self.left = left
             self.right = right
-            self.gaps = (0..<(keys.count - 1)).map { index in
+            self.gaps = keys.count < 2 ? [] : (0..<(keys.count - 1)).map { index in
                 index == 0 || index == keys.count - 2 ? outerGap ?? gap : gap
             }
+        }
+
+        init(keys: [Key], y: Double, height: Double, left: Double, right: Double, gaps: [Double]) {
+            self.keys = keys
+            self.y = y
+            self.height = height
+            self.left = left
+            self.right = right
+            self.gaps = gaps
+        }
+
+        func offset(y: Double) -> Row {
+            Row(keys: keys, y: self.y + y, height: height, left: left, right: right, gaps: gaps)
         }
     }
 
@@ -73,7 +86,7 @@ enum KeyboardGeometry {
         // Interpolate between these samples; the content must stop at the last visible row.
         // Emoji uses the taller native panel envelope measured from the same 402pt reference.
         let fraction = min(1, max(0, (width - 402) / 38))
-        let emojiHeight = emoji ? 10.0 : 0
+        let emojiHeight = emoji ? 60.0 : 0
         return (49 + 4 * fraction + (nineKey ? 40 : 0),
                 43 + 2 * fraction + (nineKey ? 4 : 0),
                 254 + 12 * fraction + (nineKey ? 44 : 0) + emojiHeight)
@@ -90,9 +103,11 @@ enum KeyboardGeometry {
             let values = KeyboardPanelCatalog.items(for: state.layer, category: state.emojiCategory,
                                                     page: state.panelPage, pageSize: 28)
                 .map { key(state.literal($0.value, policy: policy)) }
-            let rows = (0..<4).map { index in
-                Row(keys: Array(values.dropFirst(index * 7).prefix(7)),
-                    y: 89 + Double(index) * 43, height: 40, left: edge, right: edge, gap: 4)
+            let rows = (0..<4).compactMap { index -> Row? in
+                let keys = Array(values.dropFirst(index * 7).prefix(7))
+                guard !keys.isEmpty else { return nil }
+                return Row(keys: keys, y: 89 + Double(index) * 43, height: 40,
+                           left: edge, right: edge, gap: 4)
             }
             let footer = Row(
                 keys: [key(.alphabet, 1.5), key(.emoticons, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
@@ -228,6 +243,16 @@ enum KeyboardGeometry {
             return nineKeyRows(width: width, action: action, state: state, policy: policy,
                 composing: !frame.preedit.isEmpty)
         }
+        if mode == .iPhonePortrait {
+            switch state.layer {
+            case .numbers, .numbersMore, .symbols, .punctuation:
+                return phonePanelRows(width: width, state: state, action: action)
+            case .emoji, .emoticons:
+                return phoneEmojiRows(width: width, state: state, action: action)
+            default:
+                break
+            }
+        }
         if state.layer != .alphabet { return panelRows(base: base, state: state, policy: policy, action: action) }
         let composing = frame.preedit.contains { !$0.text.isEmpty }
         return base.enumerated().map { rowIndex, row in
@@ -267,6 +292,71 @@ enum KeyboardGeometry {
             if ascii == "'" { return .input(ascii) }
         }
         return state.literal(ascii, policy: policy)
+    }
+
+    private static func phoneEmojiRows(width: Double, state: KeyboardInputState,
+                                       action: KeyboardReturnAction) -> [Row] {
+        let metrics = phoneMetrics(width: width, emoji: true)
+        let edge = 3.0
+        let gap = 4.0
+        let cellHeight = 34.0
+        let pitch = 39.0
+        let contentTop = metrics.top + 30.0
+        let panelLayer: KeyboardInputState.Layer = state.layer == .emoticons ? .emoticons : .emoji
+        let values = state.emojiSearchText.isEmpty
+            ? panelLayer == .emoji
+                ? KeyboardPanelCatalog.items(for: .emoji, category: state.emojiCategory, page: state.panelPage, pageSize: 45)
+                : KeyboardPanelCatalog.items(for: .emoticons, page: state.panelPage, pageSize: 45)
+            : panelLayer == .emoji
+                ? KeyboardPanelCatalog.search(state.emojiSearchText, page: state.panelPage, pageSize: 45)
+                : KeyboardPanelCatalog.items(for: .emoticons, page: state.panelPage, pageSize: 45)
+        let literals = values.map { key(.literal($0.value, raw: true)) }
+        let rows = (0..<5).compactMap { index -> Row? in
+            let keys = Array(literals.dropFirst(index * 8).prefix(9))
+            guard !keys.isEmpty else { return nil }
+            let gaps = keys.count == 9 ? [4, 4, 4, 4, 4, 17, 4, 4] : Array(repeating: gap, count: max(0, keys.count - 1))
+            let rowRight = keys.count == 9 ? -24.0 : edge
+            return Row(keys: keys, y: contentTop + Double(index) * pitch, height: cellHeight,
+                       left: edge, right: rowRight, gaps: gaps)
+        }
+        let footer = [key(.alphabet, 1.4), key(.emoticons, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+            key(.emojiCategory(Int16($0.rawValue)))
+        } + [key(.delete, 1.4)]
+        return rows + [Row(keys: footer, y: contentTop + 5 * pitch + 4,
+                           height: 34, left: edge, right: edge, gap: 2)]
+    }
+
+    private static func phonePanelRows(width: Double, state: KeyboardInputState,
+                                       action: KeyboardReturnAction) -> [Row] {
+        let metrics = phoneMetrics(width: width)
+        let pitch = metrics.height + 11
+        let edge = 8.0
+        let gap = 9.0
+        let literal = { (value: String) in key(.literal(value, raw: true)) }
+        let footer = [key(.alphabet, 48), key(.emoji, 48), key(.space, 210.667), key(.returnAction(action), 102.333)]
+        let rows: [[Key]]
+        switch state.layer {
+        case .numbers, .numbersMore, .punctuation:
+            rows = [
+                Array("1234567890").map { literal(String($0)) },
+                ["-", "/", ":", ";", "(", ")", "¥", "&", "“", "”"].map(literal),
+                [key(.symbols, 1.1), literal("°"), literal(","), literal("\\"), literal("?"), literal("!"), literal("."), key(.delete, 1.1)]
+            ]
+        case .symbols:
+            rows = [
+                ["【", "】", "{", "}", "#", "%", "^", "*", "+", "="].map(literal),
+                ["_", "—", "\\", "|", "~", "«", "»", "$", "&", "."].map(literal),
+                [key(.numbers, 1.1), literal("…"), literal(","), literal("^_^"), literal("?"), literal("!"), literal("'"), key(.delete, 1.1)]
+            ]
+        default:
+            return []
+        }
+        let body = rows.enumerated().map { index, keys in
+            Row(keys: keys, y: metrics.top + Double(index) * pitch, height: metrics.height,
+                left: edge, right: edge, gap: gap, outerGap: index == 2 ? 12.0 : nil)
+        }
+        return body + [Row(keys: footer, y: metrics.top + 3 * pitch, height: metrics.height,
+                           left: edge, right: edge, gap: gap)]
     }
 
     private static func panelRows(base: [Row], state: KeyboardInputState,

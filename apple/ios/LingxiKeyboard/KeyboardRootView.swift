@@ -56,6 +56,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     private var contacts: [Int: Contact] = [:]
     private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     private let surface = KeyboardDrawingSurface()
+    private let emojiSearchInput = UITextField()
+    private var emojiSearchFrame = CGRect.zero
     private let bubbles: [CAShapeLayer] = (0..<2).map { _ in
         let layer = CAShapeLayer()
         let text = CATextLayer()
@@ -100,6 +102,24 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         surface.isAccessibilityElement = false
         surface.render = { [weak self] in self?.drawCanvas() }
         addSubview(surface)
+        emojiSearchInput.font = .systemFont(ofSize: 17)
+        emojiSearchInput.textColor = .label
+        emojiSearchInput.tintColor = .systemBlue
+        emojiSearchInput.placeholder = "Search Emoji"
+        emojiSearchInput.clearButtonMode = .whileEditing
+        emojiSearchInput.backgroundColor = .systemBackground
+        emojiSearchInput.layer.cornerRadius = 19
+        emojiSearchInput.clipsToBounds = true
+        let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+        searchIcon.tintColor = .secondaryLabel
+        searchIcon.contentMode = .center
+        searchIcon.frame = CGRect(x: 0, y: 0, width: 30, height: 28)
+        emojiSearchInput.leftView = searchIcon
+        emojiSearchInput.leftViewMode = .always
+        emojiSearchInput.addTarget(self, action: #selector(emojiSearchChanged(_:)), for: .editingChanged)
+        emojiSearchInput.accessibilityLabel = "Search Emoji"
+        emojiSearchInput.isHidden = true
+        addSubview(emojiSearchInput)
         for bubble in bubbles { layer.addSublayer(bubble) }
         updateMaterial()
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
@@ -113,7 +133,20 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { nil }
 
-    override func layoutSubviews() { super.layoutSubviews(); material.frame = bounds; surface.frame = bounds }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        material.frame = bounds
+        surface.frame = bounds
+        guard let layout = keyboardLayout,
+              router.inputState.layer == .emoji || router.inputState.layer == .emoticons else {
+            emojiSearchFrame = .zero
+            emojiSearchInput.isHidden = true
+            return
+        }
+        emojiSearchFrame = emojiSearchRect(in: layout)
+        emojiSearchInput.frame = emojiSearchFrame
+        emojiSearchInput.isHidden = false
+    }
 
     override func setNeedsDisplay() { super.setNeedsDisplay(); surface.setNeedsDisplay() }
 
@@ -140,6 +173,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         router.acceptScrollOffset(layout.candidateStrip.scrollOffset)
         updateAccessibilityElements()
         accessibilityHint = statusMessage
+        setNeedsLayout()
         setNeedsDisplay()
     }
 
@@ -163,9 +197,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             UIBezierPath(rect: CGRect(x: layout.usableBounds.x, y: layout.candidateStripFrame.y,
                 width: layout.usableBounds.width, height: 1 / max(1, contentScaleFactor))).fill()
         }
-        let emojiPanel = router.inputState.layer == .emoji
+        let emojiPanel = router.inputState.layer == .emoji || router.inputState.layer == .emoticons
         if emojiPanel {
-            drawEmojiHeader(in: layout.candidateStrip.frame.cgRect)
+            if emojiSearchInput.isHidden { drawEmojiHeader(in: layout.candidateStrip.frame.cgRect) }
             drawEmojiTitle(in: layout)
         }
         for key in layout.keys {
@@ -193,16 +227,24 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private func emojiSearchRect(in layout: KeyboardLayout) -> CGRect {
+        let search = layout.candidateStrip.frame.cgRect.insetBy(dx: 8, dy: 2)
+        return CGRect(x: search.minX, y: search.minY + 7, width: search.width, height: search.height + 2)
+    }
+
+    @objc private func emojiSearchChanged(_ field: UITextField) {
+        router.setEmojiSearchText(field.text ?? "")
+    }
+
     private func drawEmojiHeader(in frame: CGRect) {
         let search = frame.insetBy(dx: 8, dy: 2)
-        let searchHeight = min(28, search.height - 14)
-        let searchFrame = CGRect(x: search.minX, y: search.minY, width: search.width, height: searchHeight)
+        let searchFrame = CGRect(x: search.minX, y: search.minY + 7, width: search.width, height: search.height + 2)
         UIColor.systemBackground.setFill()
         UIBezierPath(roundedRect: searchFrame, cornerRadius: min(10, searchFrame.height / 2)).fill()
         KeyboardKeyView.drawSymbol("magnifyingglass", in: CGRect(x: searchFrame.minX + 8, y: searchFrame.minY,
-            width: 24, height: searchFrame.height), pointSize: 17, color: .secondaryLabel)
-        KeyboardKeyView.drawText("Search Emoji", in: CGRect(x: searchFrame.minX + 34, y: searchFrame.minY,
-            width: searchFrame.width - 42, height: searchFrame.height), font: .systemFont(ofSize: 15), color: .secondaryLabel)
+            width: 30, height: searchFrame.height), pointSize: 20, color: .secondaryLabel)
+        KeyboardKeyView.drawText("Search Emoji", in: CGRect(x: searchFrame.minX + 38, y: searchFrame.minY,
+            width: searchFrame.width - 46, height: searchFrame.height), font: .systemFont(ofSize: 17), color: .secondaryLabel)
     }
 
     private func drawEmojiTitle(in layout: KeyboardLayout) {
@@ -217,6 +259,17 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             .foregroundColor: UIColor.secondaryLabel,
             .paragraphStyle: paragraph
         ]
+        if router.inputState.layer == .emoticons {
+            ("EMOTICONS" as NSString).draw(in: frame, withAttributes: attributes)
+            return
+        }
+        if router.inputState.emojiCategory == .frequentlyUsed {
+            ("FREQUENTLY USED" as NSString).draw(in: frame, withAttributes: attributes)
+            let second = CGRect(x: layout.usableBounds.x + layout.usableBounds.width * 0.55,
+                                y: frame.minY, width: layout.usableBounds.width * 0.45 - 12, height: frame.height)
+            ("SMILEYS & PEOPLE" as NSString).draw(in: second, withAttributes: attributes)
+            return
+        }
         (router.inputState.emojiCategory.title.uppercased() as NSString).draw(in: frame, withAttributes: attributes)
     }
 
@@ -232,12 +285,16 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             let selected = category == router.inputState.emojiCategory
             if selected {
                 UIColor.tertiarySystemFill.setFill()
-                let diameter = min(frame.width, frame.height) - 6
+                let diameter = min(frame.width, frame.height) - 4
                 UIBezierPath(ovalIn: CGRect(x: frame.midX - diameter / 2, y: frame.midY - diameter / 2,
                                             width: diameter, height: diameter)).fill()
             }
-            KeyboardKeyView.drawSymbol(category.symbolName, in: frame, pointSize: 19,
-                                       color: selected ? .label : .secondaryLabel)
+            if category == .symbols {
+                KeyboardKeyView.drawText("T$%", in: frame, font: .systemFont(ofSize: 9), color: selected ? .label : .secondaryLabel)
+            } else {
+                KeyboardKeyView.drawSymbol(category.symbolName, in: frame, pointSize: 19,
+                                           color: selected ? .label : .secondaryLabel)
+            }
         case .alphabet:
             KeyboardKeyView.drawText(key.label, in: frame, font: .systemFont(ofSize: 15), color: .label)
         case .emoticons:
@@ -254,8 +311,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             UIColor.tertiarySystemFill.setFill()
             UIBezierPath(roundedRect: frame.insetBy(dx: 3, dy: 3), cornerRadius: 10).fill()
         }
-        KeyboardKeyView.drawText(value, in: frame.insetBy(dx: 2, dy: 1),
-            font: .systemFont(ofSize: 28), color: .label)
+        KeyboardKeyView.drawText(value, in: frame.insetBy(dx: 2, dy: 0),
+            font: .systemFont(ofSize: 34), color: .label)
     }
 
     /// Shared value-touch path used by UIKit callbacks; no synthesized UIKit events or controls.
@@ -315,10 +372,18 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             contact.last = point; contacts[id] = contact; setNeedsDisplay(); return
         }
         if case .emojiGrid = contact.target {
-            let delta = point.y - contact.start.y
-            if abs(delta) > 8 && abs(delta) > abs(point.x - contact.start.x), !contact.scrolling {
+            let dx = point.x - contact.start.x
+            let dy = point.y - contact.start.y
+            if abs(dx) > 8 && abs(dx) > abs(dy), !contact.scrolling {
                 contact.scrolling = true
-                router.activate(.key(.panelPage(delta < 0 ? 1 : -1)))
+                let categories = KeyboardPanelCatalog.EmojiCategory.allCases
+                if let current = categories.firstIndex(of: router.inputState.emojiCategory) {
+                    let next = min(max(0, current + (dx < 0 ? 1 : -1)), categories.count - 1)
+                    _ = router.activate(.key(.emojiCategory(Int16(categories[next].rawValue))))
+                }
+            } else if abs(dy) > 8 && abs(dy) > abs(dx), !contact.scrolling {
+                contact.scrolling = true
+                router.activate(.key(.panelPage(dy < 0 ? 1 : -1)))
             }
             contact.last = point
             contacts[id] = contact
@@ -440,12 +505,18 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func target(at point: CGPoint) -> (Target?, KeyboardKeyLayout?) {
         guard let layout = keyboardLayout else { return (nil, nil) }
-        if case .emoji = router.inputState.layer,
-           let key = layout.keys.first(where: { key in
-               guard case .literal = key.action else { return false }
-               return key.hitFrame.cgRect.contains(point)
-           }) {
-            return (.emojiGrid, key)
+        if router.inputState.layer == .emoji || router.inputState.layer == .emoticons {
+            let literals = layout.keys.filter { if case .literal = $0.action { true } else { false } }
+            if let first = literals.first {
+                let grid = literals.dropFirst().reduce(first.visualFrame.cgRect) { $0.union($1.visualFrame.cgRect) }
+                let footerHit = layout.keys.contains { key in
+                    if case .literal = key.action { return false }
+                    return key.hitFrame.cgRect.contains(point)
+                }
+                if !footerHit && grid.insetBy(dx: -8, dy: -8).contains(point) {
+                    return (.emojiGrid, literals.first { $0.hitFrame.cgRect.contains(point) })
+                }
+            }
         }
         for control in (layout.candidateStrip.toggle.map { [$0] } ?? []) + layout.candidateStrip.pageControls {
             if control.hitFrame.cgRect.contains(point) && router.acceptsText {

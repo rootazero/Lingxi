@@ -497,6 +497,24 @@ fn early_wake_is_rejected_and_repeated_wake_does_not_duplicate_request() {
 }
 
 #[test]
+fn real_host_routes_backspace_through_delete_input_boundary() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    host.process_key(key("ni"));
+    let frame = host.process_key(DesktopKey {
+        key: "Backspace".to_owned(),
+        text: String::new(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+    });
+    assert_ne!(frame.status, "aiError");
+    assert!(host.pending_l2_wake().is_some());
+}
+
+#[test]
 fn input_change_invalidates_pending_l2_without_touching_l1() {
     let _guard = TEST_LOCK.lock().unwrap();
     let dir = TestDir::new();

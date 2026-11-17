@@ -9,7 +9,7 @@ use crate::dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
     DictionaryLibrarySnapshot, DictionaryRole,
 };
-use crate::ffi_host::{FfiHost, HostEvent};
+use crate::ffi_host::{DELETE_INPUT_KIND, FfiHost, HostEvent, KEY_INPUT_KIND};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::output::OutputDocument;
 use crate::resources::ResourcePaths;
@@ -1814,6 +1814,12 @@ impl WindowsHost {
             event,
             HostEvent::Char(_) | HostEvent::Backspace | HostEvent::Space
         );
+        let l2_input = match event {
+            HostEvent::Char(_) => Some((KEY_INPUT_KIND, 1)),
+            HostEvent::Backspace => Some((DELETE_INPUT_KIND, 1)),
+            HostEvent::Space => Some((KEY_INPUT_KIND, 2)),
+            _ => None,
+        };
         match result {
             Ok(frame) => {
                 if !self.pending_adoption_failed {
@@ -1881,10 +1887,15 @@ impl WindowsHost {
                 }
                 self.frame = frame;
                 if schedule_l2 {
-                    if let Some(engine) = self.engine.as_mut() {
-                        if let Err(message) = engine.process_l2_key(self.frame.generation) {
-                            self.error = Some(message);
-                            self.error_status = "aiError";
+                    if let Some((kind, arg0)) = l2_input {
+                        if let Some(engine) = self.engine.as_mut() {
+                            if let Err(message) = engine.refresh_l2_input_scope(self.frame.generation) {
+                                self.error = Some(message);
+                                self.error_status = "aiError";
+                            } else if let Err(message) = engine.process_l2_input(kind, arg0, self.frame.generation) {
+                                self.error = Some(message);
+                                self.error_status = "aiError";
+                            }
                         }
                     }
                 }

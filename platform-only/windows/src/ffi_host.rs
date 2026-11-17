@@ -1,6 +1,7 @@
 use crate::ai::{AiPreferences, ProviderPreference, CLOUD_L2_FIELD_SCOPE};
 use crate::dictionary_library::DictionaryCatalog;
 use crate::l2::{self, L2Adapter, OwnedL2Wake};
+pub(crate) use crate::l2::{DELETE_INPUT_KIND, KEY_INPUT_KIND};
 use crate::resources::{OptionalResourcePath, ResourcePaths};
 use crate::types::{
     CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, LearningStatistics, PreeditItem,
@@ -319,18 +320,43 @@ impl FfiHost {
         self.l2.invalidate();
     }
 
-    pub(crate) fn process_l2_key(&mut self, generation: u64) -> Result<(), String> {
+    pub(crate) fn refresh_l2_input_scope(&mut self, generation: u64) -> Result<(), String> {
         if !self.l2.enabled() {
             return Ok(());
         }
-        let identity = self.l2.next_input_identity(generation);
-        let payload = l2::encode_key_input(identity.generation);
+        let identity = self.l2.identity(generation);
+        let activate = l2::encode_activate(identity);
         let effects = l2::process_event(
             self.handle.as_ptr(),
             identity,
-            l2::KEY_INPUT_KIND,
+            l2::ACTIVATE_KIND,
             self.now_ms(),
-            &payload,
+            &activate,
+        )?;
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn process_l2_input(
+        &mut self,
+        kind: u32,
+        arg0: u32,
+        observed_frame_generation: u64,
+    ) -> Result<(), String> {
+        if !self.l2.enabled() {
+            return Ok(());
+        }
+        let (session_id, client_token, activation_token, input_epoch) = self.l2.input_scope();
+        let effects = l2::process_input(
+            self.handle.as_ptr(),
+            session_id,
+            client_token,
+            activation_token,
+            input_epoch,
+            kind,
+            arg0,
+            observed_frame_generation,
+            self.now_ms(),
         )?;
         self.l2.remember_effects(&effects);
         Ok(())

@@ -1125,3 +1125,12 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 因此 L3 只在目标应用显式提供并通过验证的 `Cooperating Host Capability` 上启用。合作宿主必须提供可信 document identity/revision 与 cursor/document anchors、UTF-16 精确回读、expected text/digest/anchors 匹配时的一次整句替换、失败零 mutation 结果，以及原生 undo group 和 undo callback。Swift/provider 只能传递这些宿主事实；Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark_replaced` 仍是唯一 proof authority。
 
 普通 IMK 客户端继续提供 L1 与已授权 cloud L2；能力 probe、回读、替换确认或 undo callback 任一缺失时，L3 admission 关闭且原文保持不变。iOS 键盘扩展 v1 不创建 L3 request。机构自有应用可实现 Host Capability SDK/协议，由宿主适配器把真实事实传入；该协议不引入 AX、不引入第二 scheduler/provider/ledger。验收必须包含至少一个真实 AppKit text system adapter 集成测试，以及无能力普通 IMK 的 fail-closed 测试。
+
+### 18.2 2026-11-17 修订：Core 公共 L2 输入身份边界
+
+本次修订只定义 Windows 等宿主在成功复制实际 L1 frame 后进入 Core 的窄公共入口，不改变 Track A 的同步路径、既有 `LxAiIdentity`/`LxAiEvent` 布局、schema4 请求/结果 codec 或旧 `lx_host_ai_process` 调用者。Core 暂定公开 `LxAiInput` 与 `lx_host_ai_process_input`；版本 1 只接受 `KeyInput` 和 `Delete`，字段为固定 `size/version/kind/arg0/session_id/client_token/activation_token/input_epoch/observed_frame_generation/now_ms`，其余保留字段必须为零。宿主提供当前 scope、单调时间和已成功复制的 L1 frame generation；Core 不读时钟、不猜测 `generation + 1`，也不把 host generation 或 Engine revision 直接当作 AI generation。
+
+Core 在同一串行 handle 内校验 scope 与 observed frame，读取当前 Engine registration stamp，明确建立该次 L1 frame 到 TrackBC input 的映射，并用 Core-owned generation 构造 idle input identity。`request_id/cohort_id/composition_revision/context_revision/publication_revision/anchor_revision/frame_generation/transaction_id/apply_nonce` 在 idle input 中可以为零；`candidate_revision` 输入必须为零，并由现有 `AiHostState::stamp_ingest` 注入当前值。Core 随后复用既有 `run_event`、batch borrow、wake/request/publication、stale delivery、learning 和 one-commit guards。错误不发布部分 batch；下一次同 handle 调用使上一 borrowed batch 失效。Windows 不导入 Core-private 类型。
+
+该入口的身份是 L1-to-AI admission identity，而不是完整当前身份 getter：request/publication-only revisions 只有在对应事件产生时才有效。scope 不匹配、frame 过期、重复/倒退输入、非零 candidate revision、非法 kind/arg 或非零保留字段均 fail closed；`InvalidArgument` 与 `StaleResult` 按现有 FFI 语义返回。生命周期、配置、导航、timer、delivery 仍使用既有入口，焦点/源/目录/handle 失效继续通过既有 invalidation 机制。新增 C 声明必须由现有 cbindgen 配置生成。
+

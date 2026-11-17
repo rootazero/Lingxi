@@ -44,9 +44,9 @@ pub use abi::{
     LxViewRequest, LxVocabularyLevel, LxVocabularySummary,
 };
 pub use ai_abi::{
-    lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot, lx_host_select_candidate_v2,
-    lx_host_select_candidate_v2_with_intent, lx_host_select_l2_candidate_with_intent,
-    lx_host_select_l2_promotion_target_with_intent,
+    lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_process_input, lx_host_ai_snapshot,
+    lx_host_select_candidate_v2, lx_host_select_candidate_v2_with_intent,
+    lx_host_select_l2_candidate_with_intent, lx_host_select_l2_promotion_target_with_intent,
 };
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 pub use host::auxiliary::{

@@ -28,7 +28,7 @@ use ai::{
 use crate::LxBytes;
 use crate::LxHost;
 use crate::LxStatus;
-use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
+use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiInput, LxAiResult};
 use crate::ai_host::batch::L2BatchEffect;
 use crate::ai_host::{accept, install, wake};
 use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
@@ -89,6 +89,105 @@ pub(crate) unsafe fn select_candidate_v2_frame(
     inner
         .select_trusted_with_intent(selection, intent)
         .map_err(|_| LxStatus::StaleResult)
+}
+
+/// Process one host-owned input frame through the Core-owned identity boundary.
+///
+/// The observed frame must be the current copied L1 frame and must advance from the
+/// previous admitted frame. The TrackBC generation is derived from the last Core
+/// identity; request and publication revisions remain produced by their existing paths.
+pub(crate) unsafe fn process_input_impl(
+    host: *mut LxHost,
+    input: *const LxAiInput,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    if out_batch.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    unsafe { out_batch.write(ptr::null()) };
+    if host.is_null() || input.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    let input = unsafe { &*input };
+    if input.size as usize != core::mem::size_of::<LxAiInput>()
+        || input.version != crate::ai_abi::LX_AI_INPUT_VERSION
+    {
+        return LxStatus::InvalidArgument;
+    }
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if input.observed_frame_generation != inner.frame_generation() {
+        return LxStatus::StaleResult;
+    }
+    if inner
+        .ai
+        .last_input_frame_generation()
+        .is_some_and(|generation| input.observed_frame_generation <= generation)
+    {
+        return LxStatus::StaleResult;
+    }
+    let current = inner.ai.last_identity();
+    if input.session_id != current.session_id
+        || input.client_token != current.client_token
+        || input.activation_token != current.activation_token
+        || input.input_epoch != current.input_epoch
+    {
+        return LxStatus::StaleResult;
+    }
+    let generation = match current.generation.checked_add(1) {
+        Some(generation) if generation != 0 => generation,
+        _ => return LxStatus::Internal,
+    };
+    let mut identity = super::from_lx_identity(current);
+    identity.generation = generation;
+    identity.request_id = 0;
+    identity.cohort_id = 0;
+    identity.composition_revision = 0;
+    identity.context_revision = 0;
+    identity.candidate_revision = 0;
+    identity.publication_revision = 0;
+    identity.anchor_revision = 0;
+    identity.frame_generation = 0;
+    identity.transaction_id = 0;
+    identity.apply_nonce = 0;
+    let payload = match input.kind {
+        crate::ai_abi::LX_AI_INPUT_KEY_INPUT => {
+            let Some(key) = ai::KeyMutationKind::from_wire(input.arg0) else {
+                return LxStatus::InvalidArgument;
+            };
+            TrackBCEventPayload::KeyInput {
+                key,
+                metadata_generation: generation,
+            }
+        }
+        crate::ai_abi::LX_AI_INPUT_DELETE => TrackBCEventPayload::Delete { count: input.arg0 },
+        _ => return LxStatus::InvalidArgument,
+    };
+    let event = TrackBCEvent {
+        identity,
+        now_ms: input.now_ms,
+        flags: 0,
+        payload,
+    };
+    let event = match inner.ai.stamp_ingest(event) {
+        Ok(event) => event,
+        Err(status) => return status,
+    };
+    let (effects, next_identity) = match run_event(inner, event) {
+        Ok(result) => result,
+        Err(status) => return status,
+    };
+    let status = publish_to_batch(inner, effects, out_batch);
+    if status == LxStatus::Ok {
+        inner.ai.set_last_identity(
+            next_identity
+                .map(super::to_lx_identity)
+                .unwrap_or_else(|| super::to_lx_identity(identity)),
+        );
+        inner
+            .ai
+            .record_input_frame_generation(input.observed_frame_generation);
+    }
+    status
 }
 
 /// `lx_host_ai_process` 的实现体。

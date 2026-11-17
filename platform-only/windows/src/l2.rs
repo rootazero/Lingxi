@@ -1,6 +1,7 @@
 use ffi::ai_abi::{
-    lx_host_ai_deliver, lx_host_ai_process, lx_host_select_l2_candidate_with_intent, LxAiBatch,
-    LxAiEffect, LxAiEvent, LxAiIdentity, LxAiResult,
+    lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_process_input,
+    lx_host_select_l2_candidate_with_intent, LxAiBatch, LxAiEffect, LxAiEvent, LxAiIdentity,
+    LxAiInput, LxAiResult, LX_AI_INPUT_VERSION,
 };
 use ffi::ai_wire::l2_codec::{decode_l2_request, L2_RESULT_KIND};
 use ffi::ai_wire::l2_overlay::{decode_l2_overlay, L2OverlayView, L2_OVERLAY_KIND};
@@ -13,6 +14,7 @@ use std::slice;
 pub(crate) const AI_SCHEMA_VERSION: u32 = 1;
 pub(crate) const ACTIVATE_KIND: u32 = 9;
 pub(crate) const KEY_INPUT_KIND: u32 = 1;
+pub(crate) const DELETE_INPUT_KIND: u32 = 2;
 pub(crate) const RANK_WAKE_KIND: u32 = 1;
 pub(crate) const TIMER_KIND: u32 = 7;
 pub(crate) const L2_SELECTION_INTENT_EXPLICIT: u32 = 1;
@@ -97,10 +99,6 @@ impl L2Adapter {
         }
     }
 
-    pub(crate) fn next_input_identity(&self, generation: u64) -> LxAiIdentity {
-        self.identity(generation.saturating_add(1))
-    }
-
     pub(crate) fn remember_effects(&mut self, effects: &[OwnedAiEffect]) {
         for effect in effects {
             if effect.kind == RANK_WAKE_KIND && effect.arg0 == 1 && effect.payload.len() == 12 {
@@ -153,6 +151,15 @@ impl L2Adapter {
         self.request.as_ref().map(|(identity, _)| *identity)
     }
 
+    pub(crate) fn input_scope(&self) -> (u64, u64, u64, u64) {
+        (
+            self.session_id,
+            self.client_token,
+            self.activation_token,
+            self.input_epoch,
+        )
+    }
+
     pub(crate) fn pending_wake(&self) -> Option<OwnedL2Wake> {
         self.wake.clone()
     }
@@ -160,6 +167,37 @@ impl L2Adapter {
     pub(crate) fn clear_wake(&mut self) {
         self.wake = None;
     }
+}
+
+pub(crate) fn process_input(
+    host: *mut LxHost,
+    session_id: u64,
+    client_token: u64,
+    activation_token: u64,
+    input_epoch: u64,
+    kind: u32,
+    arg0: u32,
+    observed_frame_generation: u64,
+    now_ms: u64,
+) -> Result<Vec<OwnedAiEffect>, String> {
+    let input = LxAiInput {
+        size: size_of::<LxAiInput>() as u32,
+        version: LX_AI_INPUT_VERSION,
+        kind,
+        arg0,
+        session_id,
+        client_token,
+        activation_token,
+        input_epoch,
+        observed_frame_generation,
+        now_ms,
+    };
+    let mut batch = ptr::null();
+    let status = unsafe { lx_host_ai_process_input(host, &input, &mut batch) };
+    if status != LxStatus::Ok {
+        return Err(format!("lx_host_ai_process_input returned {status:?}"));
+    }
+    copy_batch(batch)
 }
 
 pub(crate) fn process_event(
@@ -280,14 +318,6 @@ pub(crate) fn encode_activate(identity: LxAiIdentity) -> Vec<u8> {
     payload.extend_from_slice(&identity.activation_token.to_le_bytes());
     payload.extend_from_slice(&identity.client_token.to_le_bytes());
     payload.extend_from_slice(&identity.session_id.to_le_bytes());
-    payload
-}
-
-pub(crate) fn encode_key_input(generation: u64) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(16);
-    payload.extend_from_slice(&AI_SCHEMA_VERSION.to_le_bytes());
-    payload.extend_from_slice(&1_u32.to_le_bytes());
-    payload.extend_from_slice(&generation.to_le_bytes());
     payload
 }
 

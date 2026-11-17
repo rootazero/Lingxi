@@ -39,6 +39,8 @@ pub(crate) struct AiHostState {
     stable_ids: wake::StableIds,
     /// 最近一次 `snapshot=Some` 的 wake 为全表分配的连续 stable ID（4c 安装映射用）。
     ranked: Option<RankedIds>,
+    /// Last copied L1 frame admitted through the versioned input boundary.
+    last_input_frame_generation: Option<u64>,
     /// V2 原子安装已准备的 batch；exports 不得重复编码后失败。
     prebuilt_v2: bool,
     published_v2: Option<TrackBCIdentity>,
@@ -67,6 +69,7 @@ impl AiHostState {
             last_identity: default_identity(),
             candidate_revision: Some(1),
             stable_ids: wake::StableIds::default(),
+            last_input_frame_generation: None,
             ranked: None,
             prebuilt_v2: false,
             published_v2: None,
@@ -181,6 +184,14 @@ impl AiHostState {
             event.identity.candidate_revision = self.candidate_revision.unwrap_or(0);
         }
         Ok(event)
+    }
+
+    pub(crate) fn last_input_frame_generation(&self) -> Option<u64> {
+        self.last_input_frame_generation
+    }
+
+    pub(crate) fn record_input_frame_generation(&mut self, generation: u64) {
+        self.last_input_frame_generation = Some(generation);
     }
 
     /// 记录最近一次调用的 identity。

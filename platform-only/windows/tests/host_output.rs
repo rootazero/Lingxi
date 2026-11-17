@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use ai::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit};
+use format::ai_contract::digest;
 use lingxi_windows::{
     ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot, DictionaryRole, HostPaths, InputMode,
     InputPhase, OutputSource, ResourcePaths, WindowInput, WindowsHost,
@@ -101,6 +103,106 @@ fn find_kind(host: &mut WindowsHost, keys: &str, text: &str, kind: u32) -> Optio
             return None;
         }
         frame = host.move_page(1);
+    }
+}
+
+#[test]
+fn correction_transaction_uses_current_proof_and_one_revision_checked_undo() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    assert_eq!(select_text(host, "li", "理").commit, "理");
+    assert_eq!(host.consume_commit(), "理");
+    assert!(host.consume_commit().is_empty());
+    let response = correction("理", "里", 0, "理", "里");
+    let before = host.output_snapshot();
+    let preview = host.prepare_l3_correction(&response).unwrap();
+    assert_eq!(preview.expected_text(), "理");
+    assert_eq!(preview.replacement_text(), "里");
+    assert_eq!(host.output_snapshot(), before);
+    assert!(host.prepare_l3_correction(&response).is_ok());
+    let replaced = host.apply_l3_correction(&preview).unwrap();
+    assert_eq!(replaced.text, "里");
+    assert!(replaced.revision > before.revision);
+    assert_eq!(replaced.spans.len(), 1);
+    assert_eq!(replaced.spans[0].source, OutputSource::Correction);
+    assert!(!replaced.spans[0].trusted);
+    assert!(replaced.can_undo);
+    assert!(host.output_proof().is_none());
+    assert!(host.consume_commit().is_empty());
+    assert!(host.apply_l3_correction(&preview).is_err());
+
+    let corrected_revision = host.output_snapshot().revision;
+    assert!(host.undo_output(corrected_revision));
+    let undone = host.output_snapshot();
+    assert_eq!(undone.text, "理");
+    assert_eq!(
+        undone.digest,
+        <[u8; 32]>::from(Sha256::digest("理".as_bytes()))
+    );
+    assert!(undone.revision > corrected_revision);
+    assert!(undone.spans.iter().all(|span| !span.trusted));
+    assert!(host.output_proof().is_none());
+    assert!(host.correction_is_suppressed(&response));
+    assert!(!host.undo_output(undone.revision));
+    assert!(host.prepare_l3_correction(&response).is_err());
+    assert!(host.correction_is_suppressed(&response));
+
+    assert_eq!(select_text(host, "li", "理").commit, "理");
+    assert!(!host.correction_is_suppressed(&response));
+    assert!(host.prepare_l3_correction(&response).is_ok());
+}
+
+#[test]
+fn correction_preview_rejects_invalid_stale_and_cross_owner_proposals_without_mutation() {
+    let mut first = Fixture::new();
+    assert_eq!(select_text(&mut first.host, "li", "理").commit, "理");
+    let valid = correction("理", "里", 0, "理", "里");
+    let preview = first.host.prepare_l3_correction(&valid).unwrap();
+    let first_before_text = first.host.output_snapshot().text;
+    drop(first);
+
+    let mut second = Fixture::new();
+    assert_eq!(select_text(&mut second.host, "li", "理").commit, "理");
+    let second_before = second.host.output_snapshot();
+    assert!(second.host.apply_l3_correction(&preview).is_err());
+    assert_eq!(second.host.output_snapshot(), second_before);
+
+    let mut wrong_digest = valid.clone();
+    wrong_digest.expected_utf8_digest = digest(b"elsewhere");
+    assert!(second.host.prepare_l3_correction(&wrong_digest).is_err());
+    let unsupported = correction("理", "里", 0, "理", "里");
+    let mut unsupported = unsupported;
+    unsupported.edits[0].replacement_text = "理".into();
+    assert!(second.host.prepare_l3_correction(&unsupported).is_err());
+    assert_eq!(second.host.output_snapshot(), second_before);
+
+    type_keys(&mut second.host, "n");
+    let composition = second.host.snapshot().raw_input;
+    assert!(!composition.is_empty());
+    assert!(second.host.apply_l3_correction(&preview).is_err());
+    assert_eq!(second.host.snapshot().raw_input, composition);
+    assert_eq!(second.host.output_snapshot().text, "理");
+    assert_eq!(first_before_text, "理");
+}
+
+fn correction(
+    expected: &str,
+    replacement: &str,
+    start: u64,
+    from: &str,
+    to: &str,
+) -> L3ProviderResponse {
+    L3ProviderResponse {
+        schema_version: 1,
+        correction_kind: CorrectionKind::TypoOnly,
+        expected_utf8_digest: digest(expected.as_bytes()),
+        replacement_text: replacement.to_owned(),
+        edits: vec![LocalEdit {
+            relative_utf16_start: start,
+            relative_utf16_end: start + from.encode_utf16().count() as u64,
+            expected_text: from.to_owned(),
+            replacement_text: to.to_owned(),
+        }],
     }
 }
 

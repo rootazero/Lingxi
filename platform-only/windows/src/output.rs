@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 use crate::types::{OutputSnapshot, OutputSource, OutputSpan};
+use ai::l3_contract::L3ProviderResponse;
+use format::ai_contract::digest as contract_digest;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,16 +55,77 @@ impl OutputProof {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputCorrectionPreview {
+    proof: OutputProof,
+    response: L3ProviderResponse,
+    expected_text: String,
+    replacement_text: String,
+}
+
+impl OutputCorrectionPreview {
+    pub fn expected_text(&self) -> &str {
+        &self.expected_text
+    }
+
+    pub fn replacement_text(&self) -> &str {
+        &self.replacement_text
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.proof.revision
+    }
+
+    pub fn range_utf16(&self) -> (u32, u32) {
+        (self.proof.start_utf16, self.proof.end_utf16)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputCorrectionError {
+    NoEligibleProof,
+    InvalidResponse,
+    Suppressed,
+    StalePreview,
+    CapacityExhausted,
+}
+
+#[derive(Clone)]
+enum UndoRecord {
+    Append {
+        byte_len: usize,
+        utf16_len: u32,
+        spans_len: usize,
+    },
+    Correction {
+        text: String,
+        spans: Vec<OutputSpan>,
+        utf16_len: u32,
+        proof: OutputProof,
+        original_text: String,
+        replacement_text: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SuppressedCorrection {
+    field_scope: u64,
+    document_digest: [u8; 32],
+    original_text: String,
+    replacement_text: String,
+}
+
 pub(crate) struct OutputDocument {
     text: String,
     revision: u64,
     digest: [u8; 32],
     spans: Vec<OutputSpan>,
-    undo: Option<(usize, u32, usize)>,
+    undo: Option<UndoRecord>,
     utf16_len: u32,
     next_receipt: u64,
     field_scope: u64,
     proof: Option<OutputProof>,
+    suppressed_correction: Option<SuppressedCorrection>,
 }
 
 pub(crate) struct OutputReceipt {
@@ -88,6 +151,7 @@ impl Default for OutputDocument {
             field_scope: NEXT_FIELD_SCOPE
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .unwrap_or(0),
+            suppressed_correction: None,
         }
     }
 }
@@ -122,6 +186,8 @@ impl OutputDocument {
         let next_receipt = self.next_receipt.checked_add(1)?;
         if !trusted {
             self.invalidate();
+        } else if source == OutputSource::L1Candidate {
+            self.suppressed_correction = None;
         }
         let proof_start = match (trusted, source) {
             (true, OutputSource::L1Candidate) => {
@@ -143,7 +209,11 @@ impl OutputDocument {
             _ => None,
         };
         self.proof = None;
-        self.undo = Some((self.text.len(), self.utf16_len, self.spans.len()));
+        self.undo = Some(UndoRecord::Append {
+            byte_len: self.text.len(),
+            utf16_len: self.utf16_len,
+            spans_len: self.spans.len(),
+        });
         let start = self.utf16_len;
         self.text.push_str(text);
         self.utf16_len = end;
@@ -201,6 +271,152 @@ impl OutputDocument {
             return false;
         };
         self.text.get(start..end) == Some(expected)
+    }
+
+    pub(crate) fn prepare_correction(
+        &self,
+        response: &L3ProviderResponse,
+        host_epoch: u64,
+        output_epoch: u64,
+    ) -> Result<OutputCorrectionPreview, OutputCorrectionError> {
+        if self.correction_is_suppressed(response) {
+            return Err(OutputCorrectionError::Suppressed);
+        }
+        let proof = self
+            .proof(host_epoch, output_epoch)
+            .filter(|proof| proof.end_utf16 == self.utf16_len)
+            .ok_or(OutputCorrectionError::NoEligibleProof)?;
+        let expected_text = self
+            .read_proof(&proof, host_epoch, output_epoch)
+            .ok_or(OutputCorrectionError::NoEligibleProof)?
+            .to_owned();
+        response
+            .validate_against(&expected_text)
+            .map_err(|_| OutputCorrectionError::InvalidResponse)?;
+        Ok(OutputCorrectionPreview {
+            proof,
+            response: response.clone(),
+            expected_text,
+            replacement_text: response.replacement_text.clone(),
+        })
+    }
+
+    pub(crate) fn apply_correction(
+        &mut self,
+        preview: &OutputCorrectionPreview,
+        host_epoch: u64,
+        output_epoch: u64,
+    ) -> Result<(), OutputCorrectionError> {
+        let current = self
+            .proof(host_epoch, output_epoch)
+            .ok_or(OutputCorrectionError::StalePreview)?;
+        if current != preview.proof || current.end_utf16 != self.utf16_len {
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        let original_text = self
+            .read_proof(&current, host_epoch, output_epoch)
+            .ok_or(OutputCorrectionError::StalePreview)?
+            .to_owned();
+        if original_text != preview.expected_text
+            || preview.response.replacement_text != preview.replacement_text
+            || preview.response.validate_against(&original_text).is_err()
+            || self.correction_is_suppressed(&preview.response)
+        {
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        let start_byte = self
+            .byte_offset(current.start_utf16)
+            .ok_or(OutputCorrectionError::StalePreview)?;
+        let end_byte = self
+            .byte_offset(current.end_utf16)
+            .ok_or(OutputCorrectionError::StalePreview)?;
+        if self.spans.iter().any(|span| {
+            span.start_utf16 < current.start_utf16 && span.end_utf16 > current.start_utf16
+        }) {
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        let mut text = String::with_capacity(
+            self.text
+                .len()
+                .saturating_sub(end_byte - start_byte)
+                .saturating_add(preview.replacement_text.len()),
+        );
+        text.push_str(&self.text[..start_byte]);
+        text.push_str(&preview.replacement_text);
+        text.push_str(&self.text[end_byte..]);
+        let utf16_len = u32::try_from(text.encode_utf16().count())
+            .map_err(|_| OutputCorrectionError::CapacityExhausted)?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(OutputCorrectionError::CapacityExhausted)?;
+        let spans: Vec<OutputSpan> = self
+            .spans
+            .iter()
+            .filter(|span| span.end_utf16 <= current.start_utf16)
+            .cloned()
+            .collect();
+        let mut spans = spans;
+        spans.push(OutputSpan {
+            start_utf16: current.start_utf16,
+            end_utf16: utf16_len,
+            source: OutputSource::Correction,
+            trusted: false,
+            engine_epoch: current.host_epoch,
+            generation: None,
+        });
+        let current_start = current.start_utf16;
+        let previous_undo = self.undo.clone();
+        let previous_proof = self.proof.clone();
+        self.undo = Some(UndoRecord::Correction {
+            text: std::mem::replace(&mut self.text, text),
+            spans: std::mem::replace(&mut self.spans, spans),
+            utf16_len: self.utf16_len,
+            proof: current,
+            original_text,
+            replacement_text: preview.replacement_text.clone(),
+        });
+        self.utf16_len = utf16_len;
+        self.revision = revision;
+        self.digest = Sha256::digest(self.text.as_bytes()).into();
+        self.proof = None;
+        let replacement_end = self
+            .byte_offset(
+                current_start
+                    .saturating_add(preview.replacement_text.encode_utf16().count() as u32),
+            )
+            .ok_or(OutputCorrectionError::StalePreview)?;
+        if self.text.get(start_byte..replacement_end) != Some(preview.replacement_text.as_str()) {
+            if let Some(UndoRecord::Correction {
+                text,
+                spans,
+                utf16_len,
+                ..
+            }) = self.undo.take()
+            {
+                self.text = text;
+                self.spans = spans;
+                self.utf16_len = utf16_len;
+                self.revision = self.revision.saturating_sub(1);
+                self.digest = Sha256::digest(self.text.as_bytes()).into();
+                self.undo = previous_undo;
+                self.proof = previous_proof;
+            }
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn correction_is_suppressed(&self, response: &L3ProviderResponse) -> bool {
+        let Some(suppressed) = self.suppressed_correction.as_ref() else {
+            return false;
+        };
+        suppressed.field_scope == self.field_scope
+            && suppressed.document_digest == self.digest
+            && suppressed.original_text.as_bytes().len() <= 4096
+            && response.expected_utf8_digest == contract_digest(suppressed.original_text.as_bytes())
+            && response.replacement_text == suppressed.replacement_text
+            && response.validate_against(&suppressed.original_text).is_ok()
     }
 
     pub(crate) fn proof(&self, host_epoch: u64, output_epoch: u64) -> Option<OutputProof> {
@@ -270,18 +486,44 @@ impl OutputDocument {
         if expected_revision != self.revision {
             return false;
         }
-        let Some((bytes, utf16, spans)) = self.undo else {
+        let Some(undo) = self.undo.clone() else {
             return false;
         };
         let Some(revision) = self.revision.checked_add(1) else {
             return false;
         };
-        if self.byte_offset(utf16) != Some(bytes) {
-            return false;
+        match undo {
+            UndoRecord::Append {
+                byte_len,
+                utf16_len,
+                spans_len,
+            } => {
+                if self.byte_offset(utf16_len) != Some(byte_len) {
+                    return false;
+                }
+                self.text.truncate(byte_len);
+                self.utf16_len = utf16_len;
+                self.spans.truncate(spans_len);
+            }
+            UndoRecord::Correction {
+                text,
+                mut spans,
+                utf16_len,
+                proof,
+                original_text,
+                replacement_text,
+            } => {
+                self.text = text;
+                self.spans = std::mem::take(&mut spans);
+                self.utf16_len = utf16_len;
+                self.suppressed_correction = Some(SuppressedCorrection {
+                    field_scope: proof.field_scope,
+                    document_digest: Sha256::digest(self.text.as_bytes()).into(),
+                    original_text,
+                    replacement_text,
+                });
+            }
         }
-        self.text.truncate(bytes);
-        self.utf16_len = utf16;
-        self.spans.truncate(spans);
         self.undo = None;
         self.invalidate();
         self.revision = revision;

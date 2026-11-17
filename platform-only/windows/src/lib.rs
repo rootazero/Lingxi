@@ -21,7 +21,7 @@ pub use dictionary_library::{
 };
 pub use host::{HostError, HostPaths, WindowsHost};
 pub use input::{InputMode, InputPhase, InputState, WindowInput};
-pub use output::{OutputProof, OutputProofSource};
+pub use output::{OutputCorrectionError, OutputCorrectionPreview, OutputProof, OutputProofSource};
 pub use resources::{
     OptionalResourcePath, ResourceError, ResourceFileManifest, ResourceManifest, ResourcePaths,
 };

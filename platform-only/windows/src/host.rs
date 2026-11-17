@@ -717,6 +717,29 @@ impl WindowsHost {
         self.output.snapshot()
     }
 
+    pub fn prepare_l3_correction(
+        &self,
+        response: &ai::l3_contract::L3ProviderResponse,
+    ) -> Result<crate::output::OutputCorrectionPreview, crate::output::OutputCorrectionError> {
+        self.output
+            .prepare_correction(response, self.engine_epoch, self.ai_output_epoch)
+    }
+
+    pub fn apply_l3_correction(
+        &mut self,
+        preview: &crate::output::OutputCorrectionPreview,
+    ) -> Result<OutputSnapshot, crate::output::OutputCorrectionError> {
+        self.output
+            .apply_correction(preview, self.engine_epoch, self.ai_output_epoch)?;
+        self.invalidate_output_context();
+        self.snapshot();
+        Ok(self.output.snapshot())
+    }
+
+    pub fn correction_is_suppressed(&self, response: &ai::l3_contract::L3ProviderResponse) -> bool {
+        self.output.correction_is_suppressed(response)
+    }
+
     pub fn clear_output(&mut self) -> OutputSnapshot {
         self.invalidate_output_context();
         self.output.clear();

@@ -207,7 +207,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             if emojiPanel {
                 switch key.action {
                 case .literal(let value, _): drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
-                case .emojiCategory, .alphabet, .emoticons, .delete: drawEmojiFooterKey(key, pressed: pressed)
+                case .emoji, .emojiCategory, .alphabet, .emoticons, .delete: drawEmojiFooterKey(key, pressed: pressed)
                 default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
                 }
             } else {
@@ -259,11 +259,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             .foregroundColor: UIColor.secondaryLabel,
             .paragraphStyle: paragraph
         ]
-        if router.inputState.layer == .emoticons {
-            ("EMOTICONS" as NSString).draw(in: frame, withAttributes: attributes)
-            return
-        }
-        if router.inputState.emojiCategory == .frequentlyUsed {
+        if router.inputState.emojiCategory == .frequentlyUsed && router.inputState.layer == .emoji {
             ("FREQUENTLY USED" as NSString).draw(in: frame, withAttributes: attributes)
             let second = CGRect(x: layout.usableBounds.x + layout.usableBounds.width * 0.55,
                                 y: frame.minY, width: layout.usableBounds.width * 0.45 - 12, height: frame.height)
@@ -290,7 +286,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                                             width: diameter, height: diameter)).fill()
             }
             if category == .symbols {
-                KeyboardKeyView.drawText("T$%", in: frame, font: .systemFont(ofSize: 9), color: selected ? .label : .secondaryLabel)
+                drawSymbolsCategoryGlyph(in: frame, color: selected ? .label : .secondaryLabel)
             } else {
                 KeyboardKeyView.drawSymbol(category.symbolName, in: frame, pointSize: 19,
                                            color: selected ? .label : .secondaryLabel)
@@ -299,10 +295,31 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             KeyboardKeyView.drawText(key.label, in: frame, font: .systemFont(ofSize: 15), color: .label)
         case .emoticons:
             KeyboardKeyView.drawText("^_^", in: frame, font: .systemFont(ofSize: 14), color: .label)
+        case .emoji:
+            KeyboardKeyView.drawSymbol("face.smiling", in: frame, pointSize: 19, color: .label)
         case .delete:
             KeyboardKeyView.drawSymbol("delete.left", in: frame, pointSize: 22, color: .label)
         default:
             break
+        }
+    }
+
+    private func drawSymbolsCategoryGlyph(in frame: CGRect, color: UIColor) {
+        let glyphFrame = CGRect(x: frame.midX - min(10, frame.width / 2 - 2),
+                                y: frame.midY - min(11, frame.height / 2 - 2),
+                                width: min(20, frame.width - 4), height: min(22, frame.height - 4))
+        let font = UIFont.systemFont(ofSize: 9, weight: .semibold)
+        let cellWidth = glyphFrame.width / 2
+        let cellHeight = glyphFrame.height / 2
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        for (index, glyph) in ["T", "$", "&", "%"].enumerated() {
+            let cell = CGRect(x: glyphFrame.minX + CGFloat(index % 2) * cellWidth,
+                              y: glyphFrame.minY + CGFloat(index / 2) * cellHeight,
+                              width: cellWidth, height: cellHeight)
+            let size = (glyph as NSString).size(withAttributes: attributes)
+            (glyph as NSString).draw(at: CGPoint(x: cell.midX - size.width / 2,
+                                                   y: cell.midY - size.height / 2),
+                                     withAttributes: attributes)
         }
     }
 
@@ -311,8 +328,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             UIColor.tertiarySystemFill.setFill()
             UIBezierPath(roundedRect: frame.insetBy(dx: 3, dy: 3), cornerRadius: 10).fill()
         }
+        let fontSize = router.inputState.layer == .emoticons
+            ? min(17, max(9, 100 / CGFloat(max(1, value.count))))
+            : CGFloat(34)
         KeyboardKeyView.drawText(value, in: frame.insetBy(dx: 2, dy: 0),
-            font: .systemFont(ofSize: 34), color: .label)
+            font: .systemFont(ofSize: fontSize), color: .label)
     }
 
     /// Shared value-touch path used by UIKit callbacks; no synthesized UIKit events or controls.

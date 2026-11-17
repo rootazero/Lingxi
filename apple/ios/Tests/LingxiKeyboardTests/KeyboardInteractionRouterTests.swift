@@ -21,9 +21,24 @@ struct KeyboardInteractionRouterTests {
         try session.deactivate()
     }
 
+    @Test func emoticonCategoryNavigationStaysInEmoticons() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        #expect(router.activate(.key(.emoticons)))
+        #expect(router.activate(.key(.panelPage(1))))
+        #expect(router.activate(.key(.emojiCategory(0))))
+        #expect(router.inputState.layer == .emoticons)
+        #expect(router.inputState.panelPage == 0)
+        #expect(router.inputState.emojiCategory == .frequentlyUsed)
+        #expect(router.inputState.emojiSearchText.isEmpty)
+        try session.deactivate()
+    }
+
     @Test func numbersMoreAndPanelPagesReturnWithoutSettlingComposition() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         engine.frames = [testFrame(1, pending: "hc", display: "hao")]
+
         let session = try scriptedSession(host, engine)
         let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
         #expect(router.activate(.key(.input("h"))))

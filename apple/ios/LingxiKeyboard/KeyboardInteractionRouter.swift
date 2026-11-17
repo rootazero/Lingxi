@@ -166,9 +166,8 @@ final class KeyboardInteractionRouter {
             try transition(to: .emoticons, settlingCandidate: true)
         case .panelPage(let delta):
             let emojiPanel = inputState.layer == .emoji || inputState.layer == .emoticons
-            let pageSize = emojiPanel ? 45 : 9
-            let pageCountLayer: KeyboardInputState.Layer = emojiPanel ? .emoji : inputState.layer
-            let pageCount = KeyboardPanelCatalog.pageCount(for: pageCountLayer,
+            let pageSize = inputState.layer == .emoticons ? 30 : (emojiPanel ? 45 : 9)
+            let pageCount = KeyboardPanelCatalog.pageCount(for: inputState.layer,
                                                             category: inputState.emojiCategory, pageSize: pageSize)
             let page = min(max(0, inputState.panelPage + Int(delta)), max(0, pageCount - 1))
             inputState = inputState.replacing(panelPage: page)
@@ -177,7 +176,8 @@ final class KeyboardInteractionRouter {
         case .emojiCategory(let rawValue):
             guard (inputState.layer == .emoji || inputState.layer == .emoticons),
                   let category = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue)) else { return }
-            inputState = inputState.replacing(panelPage: 0, emojiCategory: category)
+            inputState = inputState.replacing(layer: inputState.layer, panelPage: 0, emojiCategory: category,
+                                              emojiSearchText: "")
             candidateScrollOffset = 0
             revealHighlight = false
         case .choosePinyin:

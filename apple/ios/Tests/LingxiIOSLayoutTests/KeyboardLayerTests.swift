@@ -40,6 +40,7 @@ struct KeyboardLayerTests {
             }
             let footer = layout.rows.last?.map(\.action) ?? []
             #expect(footer.first == .alphabet)
+            #expect(footer.dropFirst().first == (layer == .emoji ? .emoticons : .emoji))
             #expect(footer.dropLast().contains { action in
                 if case .emojiCategory = action { return true }
                 return false
@@ -61,13 +62,35 @@ struct KeyboardLayerTests {
         #expect(KeyboardLayout.phoneContentHeight(canvasWidth: 402, inputState: state) == 314)
         #expect(layout.rows.count == 6)
         #expect(layout.rows.dropLast().dropLast().allSatisfy { $0.count == 9 })
-        #expect(layout.rows.dropLast().last?.count == 8)
+        #expect(layout.rows.dropLast().last?.count == 9)
         #expect(layout.rows.last?.last?.action == .delete)
         #expect(layout.rows.last?.first?.action == .alphabet)
         #expect(layout.rows.last?.dropFirst().first?.action == .emoticons)
         #expect(layout.rows.last?.dropFirst(2).first?.action == .emojiCategory(Int16(KeyboardPanelCatalog.EmojiCategory.frequentlyUsed.rawValue)))
     }
 
+    @Test func emoticonPanelUsesUnifiedFooterAndDenseGrid() {
+        let state = KeyboardInputState(layer: .emoticons)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        #expect(layout.rows.dropLast().allSatisfy { $0.count == 6 })
+        #expect(layout.rows.last?.map(\.action).dropFirst().first == .emoji)
+        #expect(KeyboardPanelCatalog.search("T_T", layer: .emoticons).contains { $0.value == "T_T" })
+    }
+
+    @Test func emoticonCategoriesStayKaomojiAndExposeNetworkGroups() {
+        let counts = KeyboardPanelCatalog.EmojiCategory.allCases.map { category in
+            KeyboardPanelCatalog.items(for: .emoticons, category: category, pageSize: 400).count
+        }
+        #expect(counts == [31, 50, 44, 21, 42, 42, 36, 47, 32])
+        #expect(KeyboardPanelCatalog.items(for: .emoticons, category: .animalsAndNature, pageSize: 400)
+            .contains { $0.value == "(=^･ω･^=)" })
+        #expect(KeyboardPanelCatalog.items(for: .emoticons, category: .foodAndDrink, pageSize: 400)
+            .contains { $0.value == "(っ˘ڡ˘ς)" })
+        #expect(KeyboardPanelCatalog.items(for: .emoticons, category: .flags, pageSize: 400)
+            .contains { $0.value == "ヾ(・ω・)メ(・ω・)ノ" })
+        #expect(KeyboardPanelCatalog.pageCount(for: .emoticons, category: .smileysAndPeople, pageSize: 30) == 2)
+        #expect(KeyboardPanelCatalog.pageCount(for: .emoticons, category: .foodAndDrink, pageSize: 30) == 1)
+    }
     @Test(arguments: [KeyboardInputState.Layer.numbersMore, .emoji, .emoticons])
     func everyPanelExposesNavigationAndRealContent(_ layer: KeyboardInputState.Layer) {
         let state = KeyboardInputState(layer: layer)

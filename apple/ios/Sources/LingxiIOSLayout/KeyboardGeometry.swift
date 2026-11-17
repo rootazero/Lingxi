@@ -303,23 +303,25 @@ enum KeyboardGeometry {
         let pitch = 39.0
         let contentTop = metrics.top + 30.0
         let panelLayer: KeyboardInputState.Layer = state.layer == .emoticons ? .emoticons : .emoji
+        let columns = panelLayer == .emoticons ? 6 : 9
+        let pageSize = columns * 5
         let values = state.emojiSearchText.isEmpty
             ? panelLayer == .emoji
-                ? KeyboardPanelCatalog.items(for: .emoji, category: state.emojiCategory, page: state.panelPage, pageSize: 45)
-                : KeyboardPanelCatalog.items(for: .emoticons, page: state.panelPage, pageSize: 45)
-            : panelLayer == .emoji
-                ? KeyboardPanelCatalog.search(state.emojiSearchText, page: state.panelPage, pageSize: 45)
-                : KeyboardPanelCatalog.items(for: .emoticons, page: state.panelPage, pageSize: 45)
+                ? KeyboardPanelCatalog.items(for: .emoji, category: state.emojiCategory, page: state.panelPage, pageSize: pageSize)
+                : KeyboardPanelCatalog.items(for: .emoticons, category: state.emojiCategory,
+                                             page: state.panelPage, pageSize: pageSize)
+            : KeyboardPanelCatalog.search(state.emojiSearchText, layer: panelLayer, page: state.panelPage, pageSize: pageSize)
         let literals = values.map { key(.literal($0.value, raw: true)) }
         let rows = (0..<5).compactMap { index -> Row? in
-            let keys = Array(literals.dropFirst(index * 8).prefix(9))
+            let keys = Array(literals.dropFirst(index * columns).prefix(columns))
             guard !keys.isEmpty else { return nil }
             let gaps = keys.count == 9 ? [4, 4, 4, 4, 4, 17, 4, 4] : Array(repeating: gap, count: max(0, keys.count - 1))
             let rowRight = keys.count == 9 ? -24.0 : edge
             return Row(keys: keys, y: contentTop + Double(index) * pitch, height: cellHeight,
                        left: edge, right: rowRight, gaps: gaps)
         }
-        let footer = [key(.alphabet, 1.4), key(.emoticons, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+        let panelSwitch: KeyboardKeyAction = panelLayer == .emoji ? .emoticons : .emoji
+        let footer = [key(.alphabet, 1.4), key(panelSwitch, 1.4)] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
             key(.emojiCategory(Int16($0.rawValue)))
         } + [key(.delete, 1.4)]
         return rows + [Row(keys: footer, y: contentTop + 5 * pitch + 4,

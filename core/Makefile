@@ -389,10 +389,6 @@ hand-fuzzy:
 check-policy:
 	$(PY) check-policy
 
-# Expose the expanded NOTICE inputs without running any build recipes.
-policy-notice-%:
-	@printf '%s\n' '$(origin $*)' '$($*)'
-
 # 嵌套验证：基础 ⊂ 类别 ⊂ 大而全；领域层从大而全**源词表**筛出的旁路子集，允许包含被 base.lx 600k 裁掉的词。
 # 导出词库的全部词条做集合差集；任何一个上层缺下层的词，就是层级塌了（当初没给基础/类别词预留名额时真实发生过：
 # 大而全缺 17,495 个基础词、46,501 个类别词）。同时检查打包报告里的名额溢出计数和 domain 源词表闭包。

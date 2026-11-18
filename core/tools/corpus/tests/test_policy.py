@@ -8,6 +8,7 @@ assets/licenses/），逐项验证 8 项检查的「通过」与「失败」两�
 from __future__ import annotations
 
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -70,6 +71,11 @@ RAW  := $(DATA)/raw
 GEN  := $(DATA)/generated
 OUT  := $(DATA)/out
 LIC  := assets/licenses
+LXB := lx-build
+
+ define append_licenses
+\tfor src in $(2); do printf '%s' "$$src" >> $(1); for f in $(LIC)/$$src/LICENSE*; do cat "$$f" >> $(1); done; done
+ endef
 
 NOTICE_SRCS_SEED := pinyin-data
 NOTICE_SRCS_BASE := example-src pinyin-data
@@ -87,20 +93,23 @@ seed: dirs
 \t$(LXB) pack --vocab $(GEN)/vocab-basic.tsv --out $(OUT)/seed.lx \\
 \t  --name basic --display-name 基础词库 --description "基础词库" \\
 \t  --license "MIT AND Unicode-3.0" \\
-\t  --report $(GEN)/report-seed.md
+\t  --report $(GEN)/report-seed.md --notice $(OUT)/NOTICE-seed.txt
+\t$(call append_licenses,$(OUT)/NOTICE-seed.txt,$(NOTICE_SRCS_SEED))
 
 base: dirs
 \t$(LXB) pack --vocab $(GEN)/vocab-base.tsv --out $(OUT)/base.lx \\
 \t  --name comprehensive --display-name 大而全词库 --description "大而全词库" \\
 \t  --license GPL-3.0-only \\
-\t  --report $(GEN)/report-base.md
+\t  --report $(GEN)/report-base.md --notice $(OUT)/NOTICE-base.txt
+\t$(call append_licenses,$(OUT)/NOTICE-base.txt,$(NOTICE_SRCS_BASE))
 
 lexicon-english: dirs
 \t$(PY) lexicon english --raw ../../$(RAW) --out $(GEN)/english-words.tsv
 
 check:
-\ttest $$seed -le 8388608 || exit 1; \\
-\ttest $$base -le 62914560 || exit 1
+\tseed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \\
+\ttest $$seed -le 8388608 || { echo FAIL; exit 1; }; \\
+\ttest $$base -le 62914560 || { echo FAIL; exit 1; }
 """
 
 # 假仓库的 sources.toml：`example-src` 只是一个「GPL 系上游」的合成样本，
@@ -138,7 +147,7 @@ def make_repo(tmp_path: Path) -> Path:
     """造一个迷你仓库，返回 core/ 目录。"""
     core = tmp_path / "core"
     _write(core / "dictionaries.toml", REGISTRY)
-    _write(core / "Makefile", MAKEFILE.replace(r"\t", "\t").replace("\\\\\n", "\\\n") + "\npolicy-notice-%:\n\t@printf '%s\\n' '$(origin $*)' '$($*)'\n")
+    _write(core / "Makefile", MAKEFILE.replace(r"\t", "\t").replace("\\\\\n", "\\\n"))
     _write(core / "tools/corpus/sources.toml", SOURCES)
     for name in ("pinyin-data", "example-src", "esdb"):
         _write(core / "assets/licenses" / name / "LICENSE", "MIT License\n")
@@ -225,6 +234,61 @@ def test_registry_rejects_malformed_values(tmp_path, old, new, field):
     core = make_repo(tmp_path)
     patch(core / "dictionaries.toml", old, new)
     assert any(p.startswith("registry:") and field in p for p in problems_of(core))
+
+
+def test_prerequisite_flags_do_not_satisfy_pack_checks(tmp_path):
+    core = make_repo(tmp_path)
+    makefile = core / "Makefile"
+    patch(makefile, "seed: dirs", "decoy:\n\t@echo --license 'MIT AND Unicode-3.0' --vocab vocab-basic.tsv\n\nseed: dirs decoy")
+    patch(makefile, ' --license "MIT AND Unicode-3.0"', '')
+    patch(makefile, 'pack --vocab $(GEN)/vocab-basic.tsv', 'pack --vocab wrong.tsv')
+    problems = problems_of(core)
+    assert_fails(problems, 5, "--license")
+    assert_fails(problems, 9, "vocab-basic.tsv")
+
+
+def test_check4_uses_actual_notice_inputs(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "Makefile", "NOTICE-base.txt,$(NOTICE_SRCS_BASE)", "NOTICE-base.txt,pinyin-data")
+    assert_fails(problems_of(core), 4, "NOTICE_SRCS_BASE")
+
+
+def test_check1_existing_file_is_not_a_declared_target(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "dictionaries.toml", 'build_target = "lexicon-english"', 'build_target = "Makefile"')
+    assert_fails(problems_of(core), 1, "Makefile' 在 core/Makefile 里不存在")
+
+
+def test_check1_distinguishes_probe_failure(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "Makefile", "seed: dirs", "seed: dirs missing-prerequisite")
+    problems = problems_of(core)
+    assert_fails(problems, 1, "Make probe for 'seed' failed")
+    assert not any("build_target 'seed'" in problem for problem in problems)
+
+
+def test_check6_binds_limits_to_artifacts(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "Makefile", "base=$$(wc -c < $(OUT)/base.lx)", "base=$$(wc -c < $(OUT)/wrong.lx)")
+    assert_fails(problems_of(core), 6, "comprehensive")
+
+
+def test_check10_uses_real_base_wx_goal(tmp_path):
+    core = tmp_path / "core"
+    shutil.copytree(CORE_DIR / "assets/licenses", core / "assets/licenses")
+    for name in ("Makefile", "dictionaries.toml", "tools/corpus/sources.toml"):
+        _write(core / name, (CORE_DIR / name).read_text(encoding="utf-8"))
+    assert problems_of(core) == []
+    patch(core / "Makefile", "$(filter base-wx,$(MAKECMDGOALS))", "$(filter other-goal,$(MAKECMDGOALS))")
+    assert_fails(problems_of(core), 10, "base-wx")
+
+
+def test_check_policy_accepts_category_size_override():
+    result = subprocess.run(
+        ["make", "-C", str(CORE_DIR), "check-policy", "CATEGORY_SIZE_LIMIT=12582913"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_check10_corpus_must_be_declared(tmp_path):
@@ -329,7 +393,7 @@ def test_check5_display_name_missing(tmp_path):
 
 def test_check6_size_limit_missing_in_check_target(tmp_path):
     core = make_repo(tmp_path)
-    patch(core / "Makefile", "test $$seed -le 8388608 || exit 1; \\", "test $$seed -le 1048576 || exit 1; \\")
+    patch(core / "Makefile", "test $$seed -le 8388608", "test $$seed -le 1048576")
     assert_fails(problems_of(core), 6, "8388608")
 
 

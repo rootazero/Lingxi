@@ -91,7 +91,9 @@ def is_copyleft(license_str: str) -> bool:
 
 def _make(core_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {key: value for key, value in os.environ.items()
-           if key not in {"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"}}
+           if key not in {"MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS",
+                          "CATEGORY_SIZE_LIMIT", "DOMAIN_SIZE_LIMIT"}}
+    env["LC_ALL"] = "C"
     return subprocess.run(
         ["make", "-s", "--no-print-directory", *args], cwd=core_dir,
         env=env, capture_output=True, text=True,
@@ -102,12 +104,35 @@ def _build_probe(core_dir: Path, target: str) -> subprocess.CompletedProcess[str
     prerequisites = {
         "vocab": ("dirs", "download", "lexicon"),
         "counts": ("dirs", "corpus", "vocab"),
+        "base-wx": ("dirs", "corpus", "vocab"),
         "check": ("check-policy", "check-nesting"),
     }.get(target, ("dirs", "counts", "lexicon-english"))
     args = [item for prerequisite in prerequisites for item in ("-o", prerequisite)]
-    if target == "counts":
-        args.append("WX_GOALS=1")
-    return _make(core_dir, "-n", *args, "--", target)
+    return _make(core_dir, "-n", "--debug=b", *args, "--", target)
+
+
+def _own_recipe(output: str, target: str) -> str:
+    # GNU Make brackets each target's expanded commands with these debug records.
+    quoted = rf"[`']{re.escape(target)}'"
+    match = re.search(rf"^ *Must remake target {quoted}\.\n(.*?)"
+                      rf"^ *Successfully remade target file {quoted}\.", output, re.M | re.S)
+    return match[1] if match else ""
+
+
+def _pack_flags(recipe: str) -> dict[str, list[str]]:
+    packs = [line for line in _logical_lines(recipe)
+             if re.match(r"^(?:cargo run .* -p lx-build --|lx-build) pack(?:\s|$)", line)]
+    return _flags(packs[0]) if len(packs) == 1 else {}
+
+
+def _size_limits(recipe: str) -> dict[str, int]:
+    artifacts = dict(re.findall(r'\b(\w+)=\$\(wc -c < ([^\s)]+)\)', recipe))
+    limits: dict[str, int] = {}
+    for var, limit in re.findall(r'test \$([\w]+) -le (\d+) \|\| \{[^;]*; exit 1;', recipe):
+        if var in artifacts:
+            file = Path(artifacts[var]).name
+            limits[file] = min(limits.get(file, int(limit)), int(limit))
+    return limits
 
 
 def _flags(text: str) -> dict[str, list[str]]:
@@ -296,6 +321,8 @@ def _counts_sources(recipe: str) -> dict[str, set[str]]:
     """
     result: dict[str, set[str]] = {}
     for line in _logical_lines(recipe):
+        if line.startswith('if [ -n "" ]; then '):
+            continue
         if " count " not in f" {line} ":
             continue
         flags = _flags(line)
@@ -356,8 +383,24 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
         return registry_problems, None
     assert registry is not None
     entries = registry.entries
-    recipes = {target: _build_probe(core_dir, target) for target in
-               {"vocab", "counts", "check"} | {entry.build_target for entry in entries if entry.build_target}}
+    probe_targets = {"vocab", "counts", "check"} | {entry.build_target for entry in entries}
+    if "base-wx" in probe_targets:
+        probe_targets.add("check-wx")
+    try:
+        database = _make(core_dir, "-np", "-o", "Makefile", "--", "Makefile")
+        if database.returncode:
+            return [f"check1: Make target declaration probe failed: {database.stderr.strip()}"], registry
+        files = database.stdout.partition("# Files\n")[2].partition("# Finished Make data base")[0]
+        declared = {match[2] for match in re.finditer(r"^(# Not a target:\n)?([\w.-]+):", files, re.M)
+                    if match[1] is None}
+        probes = {target: _build_probe(core_dir, target) for target in sorted(probe_targets & declared)}
+    except OSError as exc:
+        return [f"check1: Make probe failed: {exc}"], registry
+    recipes = {target: _own_recipe(probe.stdout, target) for target, probe in probes.items()}
+    packs = {target: _pack_flags(recipe) for target, recipe in recipes.items()}
+    for target, probe in probes.items():
+        if probe.returncode:
+            problems.append(f"check1: Make probe for '{target}' failed: {probe.stderr.strip()}")
     source_data = tomllib.loads(sources_path.read_text(encoding="utf-8"))
     source_licenses = {
         name: str((block or {}).get("license", "") or "")
@@ -372,7 +415,7 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
         target = entry.build_target
         if not target:
             problems.append(f"check1: {entry.id} 没有 build_target")
-        elif recipes[target].returncode != 0:
+        elif target not in declared:
             problems.append(
                 f"check1: {entry.id} 的 build_target '{target}' 在 core/Makefile 里不存在"
             )
@@ -417,13 +460,13 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
         var = NOTICE_VAR_BY_DICTIONARY.get(
             entry.id, "NOTICE_SRCS_" + entry.build_target.upper().replace("-", "_")
         )
-        notice = _make(core_dir, "policy-notice-" + var)
-        lines = notice.stdout.splitlines()
-        raw = lines[1] if notice.returncode == 0 and len(lines) == 2 and lines[0] != "undefined" else None
-        if raw is None:
-            problems.append(f"check4: {entry.id} 在 core/Makefile 里找不到变量 {var}")
-            continue
-        in_makefile = set(raw.split())
+        recipe = recipes.get(entry.build_target, "")
+        notice_paths = packs.get(entry.build_target, {}).get("notice", [])
+        inputs = [sources for sources, path in re.findall(
+            r'(?m)^\s*for src in ([^;]*); do .*?for f in \S+/\$src/LICENSE\*; do .*?cat "\$f" >> (\S+?);',
+            recipe.replace("\\\n", " "),
+        ) if path in notice_paths]
+        in_makefile = set(inputs[0].split()) if len(inputs) == 1 else set()
         in_registry = set(entry.notice)
         if in_makefile != in_registry:
             only_registry = sorted(in_registry - in_makefile)
@@ -436,8 +479,7 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
     # --- check 5: 打包参数一致 ---------------------------------------------
     for entry in dictionaries:
         target = entry.build_target
-        text = recipes[target].stdout
-        flags = _flags(text)
+        flags = packs.get(target, {})
 
         expected = entry.license
         licenses = flags.get("license", [])
@@ -493,14 +535,15 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
                 )
 
     # --- check 6: 体积门禁存在且数值一致 ------------------------------------
-    check_text = recipes["check"].stdout
+    limits = {target: _size_limits(recipes.get(target, "")) for target in ("check", "check-wx")}
     for entry in dictionaries:
         limit = _as_int(entry.fields.get("size_limit", 0))
         if limit <= 0:
             continue
-        if not re.search(rf"(?<!\d){limit}(?!\d)", check_text):
+        gate = "check-wx" if entry.build_target == "base-wx" else "check"
+        if limits[gate].get(entry.fields.get("file")) != limit:
             problems.append(
-                f"check6: {entry.id} 的 size_limit {limit} 在 core/Makefile 的 check 目标里找不到"
+                f"check6: {entry.id} 的 size_limit {limit} 在 core/Makefile 的 {gate} 目标里找不到"
             )
 
     # --- check 7: 孤立来源 --------------------------------------------------
@@ -542,7 +585,7 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
                 )
 
     # --- check 9: 分层接线（基线层 → 本层词表 → 打包） -----------------------
-    derivation = _vocab_derivation(recipes["vocab"].stdout)
+    derivation = _vocab_derivation(recipes.get("vocab", ""))
     by_id = {entry.id: entry for entry in dictionaries}
     for entry in dictionaries:
         baseline_id = entry.vocab_baseline
@@ -577,9 +620,8 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
                     f"没有被生成"
                 )
             target = entry.build_target
-            text = recipes[target].stdout
             pack_vocabs = {
-                Path(value).name for value in _flags(text).get("vocab", [])
+                Path(value).name for value in packs.get(target, {}).get("vocab", [])
             }
             if entry.vocab_file not in pack_vocabs:
                 problems.append(
@@ -606,22 +648,22 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
             baseline_id = baseline.vocab_baseline if baseline else ""
 
     # --- check 10: 语料来源声明（用了哪份语料，产物就得声明哪个来源） ---------
-    counts_sources = _counts_sources(recipes["counts"].stdout)
+    counts_sources = _counts_sources(recipes.get("counts", ""))
+    if "base-wx" in probes:
+        wx_counts = _own_recipe(probes["base-wx"].stdout, "counts")
+        wx_counts_sources = _counts_sources(wx_counts)
+    else:
+        wx_counts_sources = {}
     for entry in entries:
         target = entry.build_target
-        if not target:
-            continue
-        text = recipes[target].stdout
-        if not text.strip():
-            continue
-        flags = _flags(text)
+        flags = packs.get(target, {})
         declared = {_source_id(source) for source in entry.sources}
         makefile_sources = {
             _source_id(value.split("=", 1)[0]) for value in flags.get("source", [])
         }
         for counts_dir in flags.get("counts", []):
             name = Path(counts_dir).name
-            used = counts_sources.get(name)
+            used = (wx_counts_sources if target == "base-wx" else counts_sources).get(name)
             if used is None:
                 problems.append(
                     f"check10: {entry.id} 的目标 {target} 用了 {counts_dir}，"

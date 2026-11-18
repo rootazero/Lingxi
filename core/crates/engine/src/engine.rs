@@ -215,7 +215,9 @@ impl Engine {
         if self
             .adopted_snapshot
             .as_ref()
-            .is_some_and(|current| current.same_content(snapshot))
+            .is_some_and(|current| {
+                current.same_content(snapshot) && english_path.is_none() && emoji_path.is_none()
+            })
         {
             return Ok(self.frame());
         }

@@ -108,7 +108,14 @@ struct Fixture {
 }
 impl Fixture {
     fn new(status: u16, body: Vec<u8>, blocked: bool) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::on_listener(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            status,
+            body,
+            blocked,
+        )
+    }
+    fn on_listener(listener: TcpListener, status: u16, body: Vec<u8>, blocked: bool) -> Self {
         let endpoint = format!(
             "http://{}/v1/chat/completions",
             listener.local_addr().unwrap()
@@ -220,7 +227,9 @@ fn chat(content: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":content.to_string()}}]})).unwrap()
 }
 fn configured(dir: &TestDir, endpoint: &str, slots: u8) -> WindowsHost {
-    let mut preferences = AiPreferences::default();
+    let mut preferences =
+        AiPreferences::from_json(&json!({"cloudApiKey":"synthetic-local-no-forward-canary"}))
+            .unwrap();
     preferences.master_enabled = true;
     preferences.l2_enabled = true;
     preferences.local_endpoint = endpoint.to_owned();
@@ -286,6 +295,36 @@ fn focus_lost(host: &mut WindowsHost) {
         alt_gr: false,
         repeat: false,
     });
+}
+
+#[test]
+fn local_ipv6_loopback_uses_the_same_protocol_without_cloud_authorization() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::on_listener(
+        TcpListener::bind("[::1]:0").unwrap(),
+        200,
+        chat(words()),
+        false,
+    );
+    let dir = TestDir::new();
+    let mut host = configured(&dir, &fixture.endpoint, 2);
+    assert!(host.ai_admission_identity().local_transport_available);
+    let now = schedule(&mut host);
+    let job = host
+        .start_local_l2_request(admission(&host, &fixture.origin()), now)
+        .unwrap();
+    let completion = job.wait();
+    let record = fixture.received();
+    assert!(!record
+        .headers
+        .to_ascii_lowercase()
+        .contains("authorization:"));
+    assert!(!record
+        .body
+        .to_string()
+        .contains("synthetic-local-no-forward-canary"));
+    host.complete_local_l2_request(completion, now).unwrap();
+    assert_eq!(host.l2_overlay().unwrap().token_ids.len(), 2);
 }
 
 #[test]
@@ -411,19 +450,12 @@ fn privacy_origin_scope_deadline_and_identity_denials_send_zero_requests() {
 }
 
 #[test]
-fn disabled_cloud_ipv6_and_bad_saved_endpoint_never_fallback_or_send() {
+fn disabled_cloud_and_bad_saved_endpoint_never_fallback_or_send() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    for case in [
-        "disabled",
-        "l2-disabled",
-        "cloud",
-        "ipv6",
-        "hostname",
-        "path",
-    ] {
+    for case in ["disabled", "l2-disabled", "cloud", "hostname", "path"] {
         let dir = TestDir::new();
         let mut preferences = AiPreferences::default();
         preferences.master_enabled = case != "disabled";
@@ -431,9 +463,6 @@ fn disabled_cloud_ipv6_and_bad_saved_endpoint_never_fallback_or_send() {
         preferences.local_endpoint = format!("{origin}/v1/chat/completions");
         if case == "cloud" {
             preferences.provider = ProviderPreference::Cloud;
-        }
-        if case == "ipv6" {
-            preferences.local_endpoint = "http://[::1]:1234/v1/chat/completions".into();
         }
         if case == "hostname" {
             preferences.local_endpoint = "http://localhost:1234/v1/chat/completions".into();
@@ -465,9 +494,6 @@ fn disabled_cloud_ipv6_and_bad_saved_endpoint_never_fallback_or_send() {
                 .is_err(),
             "{case}"
         );
-        if case == "ipv6" {
-            assert!(!host.ai_admission_identity().local_transport_available);
-        }
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock,

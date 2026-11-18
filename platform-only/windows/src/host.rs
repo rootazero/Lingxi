@@ -991,9 +991,10 @@ impl WindowsHost {
             return Err("AI output revision exhausted".to_owned());
         }
         if let Err(error) = store.save_ai(&next) {
-            // A failed persistence attempt must not silently turn off the
-            // previously published runtime gate.
-            self.ai_admission_open = previous_admission_open;
+            // A failed Cloud save must leave sending closed; Local retains its previous gate.
+            self.ai_admission_open = previous_admission_open
+                && self.ai_preferences.provider == crate::ai::ProviderPreference::Local
+                && next.provider == crate::ai::ProviderPreference::Local;
             return Err(format!("AI settings were not saved: {error}"));
         }
         self.ai_preferences = next;
@@ -1115,10 +1116,39 @@ impl WindowsHost {
     #[cfg(windows)]
     pub fn start_local_l2_request(
         &mut self,
-        mut admission: AdmissionRequest,
+        admission: AdmissionRequest,
         now_ms: u64,
     ) -> Result<crate::provider::LocalL2Job, crate::provider::LocalL2Error> {
+        self.start_provider_l2_request(admission, now_ms, crate::ai::ProviderPreference::Local)
+    }
+
+    /// Uses the same pending request, transport owner and completion authority as local L2.
+    #[cfg(windows)]
+    pub fn start_cloud_l2_request(
+        &mut self,
+        admission: AdmissionRequest,
+        now_ms: u64,
+    ) -> Result<crate::provider::CloudL2Job, crate::provider::CloudL2Error> {
+        self.start_provider_l2_request(admission, now_ms, crate::ai::ProviderPreference::Cloud)
+    }
+
+    /// Protocol availability is not consent, reachability, or model-quality acceptance.
+    #[cfg(windows)]
+    pub fn cloud_l2_protocol_available(&self) -> bool {
+        crate::provider::cloud_available(&self.ai_preferences)
+    }
+
+    #[cfg(windows)]
+    fn start_provider_l2_request(
+        &mut self,
+        mut admission: AdmissionRequest,
+        now_ms: u64,
+        provider: crate::ai::ProviderPreference,
+    ) -> Result<crate::provider::LocalL2Job, crate::provider::LocalL2Error> {
         use crate::provider::{LocalL2Error, LocalL2Job, LocalRequestContext};
+        if self.ai_preferences.provider != provider {
+            return Err(LocalL2Error::Unavailable);
+        }
         let now_ms = now_ms.max(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         let request = self
             .pending_l2_request()
@@ -1126,7 +1156,11 @@ impl WindowsHost {
         if now_ms >= request.deadline_ms {
             return Err(LocalL2Error::Expired);
         }
-        if request.privacy != 0 {
+        let expected_privacy = match provider {
+            crate::ai::ProviderPreference::Local => ffi::ai_wire::l2_codec::PRIVACY_LOCAL,
+            crate::ai::ProviderPreference::Cloud => ffi::ai_wire::l2_codec::PRIVACY_CLOUD,
+        };
+        if request.privacy != expected_privacy {
             return Err(LocalL2Error::Unavailable);
         }
         admission.deadline = admission.deadline.min(
@@ -1143,8 +1177,19 @@ impl WindowsHost {
             return Err(LocalL2Error::Unavailable);
         }
         let body = crate::provider::encode_request(&self.ai_preferences, &request)?;
-        let transport = crate::transport::start_post(&self.ai_preferences.local_endpoint, &body)
-            .map_err(|_| LocalL2Error::Transport)?;
+        let transport = match provider {
+            crate::ai::ProviderPreference::Local => {
+                crate::transport::start_post(&self.ai_preferences.local_endpoint, &body)
+            }
+            crate::ai::ProviderPreference::Cloud => crate::transport::start_cloud_post(
+                &self.ai_preferences.cloud_endpoint,
+                &body,
+                self.ai_preferences
+                    .cloud_key()
+                    .ok_or(LocalL2Error::Unavailable)?,
+            ),
+        }
+        .map_err(|_| LocalL2Error::Transport)?;
         let id = self
             .register_ai_cancellation(Box::new(transport.cancellation_handle()))
             .map_err(|_| LocalL2Error::Unavailable)?;
@@ -1192,6 +1237,16 @@ impl WindowsHost {
         let payload = completion.payload?;
         self.deliver_l2_result(&payload, now_ms)
             .map_err(|_| LocalL2Error::InvalidCandidate)
+    }
+
+    /// Cloud and local completions carry the same opaque same-host authority.
+    #[cfg(windows)]
+    pub fn complete_cloud_l2_request(
+        &mut self,
+        completion: crate::provider::CloudL2Completion,
+        now_ms: u64,
+    ) -> Result<DesktopSnapshot, crate::provider::CloudL2Error> {
+        self.complete_local_l2_request(completion, now_ms)
     }
 
     pub fn register_ai_cancellation(

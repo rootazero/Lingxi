@@ -112,6 +112,13 @@ impl AiPreferences {
         validate_cloud_endpoint(&self.cloud_endpoint)?;
         validate_model(&self.local_model)?;
         validate_model(&self.cloud_model)?;
+        if self
+            .cloud_api_key
+            .as_ref()
+            .is_some_and(|key| !key.is_empty() && !valid_cloud_key(key))
+        {
+            return Err(AiConfigError::InvalidSecret);
+        }
         if !matches!(self.replacement_slots, 1 | 2) {
             return Err(AiConfigError::InvalidSlots);
         }
@@ -122,6 +129,27 @@ impl AiPreferences {
         self.cloud_api_key
             .as_ref()
             .is_some_and(|value| !value.is_empty())
+    }
+
+    pub(crate) fn cloud_send_ready(&self) -> bool {
+        self.master_enabled
+            && self.l2_enabled
+            && self.provider == ProviderPreference::Cloud
+            && self.cloud_key().is_some()
+            && cloud_origin(&self.cloud_endpoint).is_some_and(|origin| {
+                self.cloud_consent.as_ref().is_some_and(|consent| {
+                    consent.granted
+                        && consent.policy_revision != 0
+                        && consent.origin == origin
+                        && consent.field_scope == CLOUD_L2_FIELD_SCOPE
+                })
+            })
+    }
+
+    pub(crate) fn cloud_key(&self) -> Option<&str> {
+        self.cloud_api_key
+            .as_deref()
+            .filter(|key| valid_cloud_key(key))
     }
 
     pub fn view(&self) -> AiPreferencesView {
@@ -164,21 +192,45 @@ impl AiPreferences {
             return Err(DenialReason::StaleIdentity);
         }
         if self.provider == ProviderPreference::Cloud {
+            if self.cloud_key().is_none() {
+                return Err(DenialReason::ProviderUnavailable);
+            }
+            let origin = cloud_origin(&self.cloud_endpoint).ok_or(DenialReason::InvalidEndpoint)?;
+            if request.origin != origin {
+                return Err(DenialReason::WrongOrigin);
+            }
+            if !self.cloud_consent.as_ref().is_some_and(|consent| {
+                consent.granted
+                    && consent.policy_revision != 0
+                    && consent.origin == origin
+                    && consent.field_scope == CLOUD_L2_FIELD_SCOPE
+            }) {
+                return Err(DenialReason::ConsentRequired);
+            }
+            #[cfg(not(windows))]
             return Err(DenialReason::ProviderUnavailable);
-        }
-        if !current.local_transport_available {
-            return Err(DenialReason::ProviderUnavailable);
-        }
-        if validate_local_endpoint(&self.local_endpoint).is_err() {
-            return Err(DenialReason::InvalidEndpoint);
-        }
-        if request.origin != local_origin(&self.local_endpoint) {
-            return Err(DenialReason::WrongOrigin);
+        } else {
+            if !current.local_transport_available {
+                return Err(DenialReason::ProviderUnavailable);
+            }
+            if validate_local_endpoint(&self.local_endpoint).is_err() {
+                return Err(DenialReason::InvalidEndpoint);
+            }
+            if request.origin != local_origin(&self.local_endpoint) {
+                return Err(DenialReason::WrongOrigin);
+            }
         }
         Ok(AdmissionPermit {
             config_revision: current.config_revision,
             host_epoch: current.host_epoch,
             output_epoch: current.output_epoch,
+            cloud_consent_revision: if self.provider == ProviderPreference::Cloud {
+                self.cloud_consent
+                    .as_ref()
+                    .map(|consent| consent.policy_revision)
+            } else {
+                None
+            },
         })
     }
 
@@ -378,6 +430,7 @@ pub struct AdmissionPermit {
     config_revision: u64,
     host_epoch: u64,
     output_epoch: u64,
+    cloud_consent_revision: Option<u64>,
 }
 
 impl AdmissionPermit {
@@ -397,6 +450,7 @@ pub enum DenialReason {
     ProviderUnavailable,
     InvalidEndpoint,
     WrongOrigin,
+    ConsentRequired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,38 +553,75 @@ pub(crate) fn validate_local_endpoint(endpoint: &str) -> Result<(), AiConfigErro
     Ok(())
 }
 
+pub(crate) fn valid_cloud_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 4096 && key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+pub(crate) fn cloud_origin(endpoint: &str) -> Option<String> {
+    validate_cloud_endpoint(endpoint).ok()?;
+    #[cfg(windows)]
+    {
+        Some(
+            crate::transport::LocalEndpoint::parse_cloud(endpoint)
+                .ok()?
+                .origin(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        Some(format!(
+            "https://{}",
+            endpoint
+                .strip_prefix("https://")?
+                .split('/')
+                .next()?
+                .trim_end_matches(":443")
+                .to_ascii_lowercase()
+        ))
+    }
+}
+
 pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
-    if endpoint.len() > MAX_ENDPOINT_BYTES
-        || endpoint.chars().any(char::is_control)
-        || !endpoint.starts_with("https://")
-        || endpoint.contains('@')
-        || endpoint.contains('#')
-        || endpoint.contains('?')
+    #[cfg(windows)]
     {
-        return Err(AiConfigError::InvalidEndpoint);
+        return crate::transport::LocalEndpoint::parse_cloud(endpoint)
+            .map(|_| ())
+            .map_err(|_| AiConfigError::InvalidEndpoint);
     }
-    let rest = endpoint
-        .strip_prefix("https://")
-        .ok_or(AiConfigError::InvalidEndpoint)?;
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if authority.is_empty()
-        || authority.chars().any(char::is_whitespace)
-        || authority.starts_with('.')
-        || authority.ends_with('.')
-        || authority.contains("..")
-        || authority.split(':').count() > 2
+    #[cfg(not(windows))]
     {
-        return Err(AiConfigError::InvalidEndpoint);
-    }
-    if let Some((_, port)) = authority.rsplit_once(':') {
-        if port != "443" || authority.starts_with('[') {
+        if endpoint.len() > MAX_ENDPOINT_BYTES
+            || endpoint.chars().any(char::is_control)
+            || !endpoint.starts_with("https://")
+            || endpoint.contains('@')
+            || endpoint.contains('#')
+            || endpoint.contains('?')
+        {
             return Err(AiConfigError::InvalidEndpoint);
         }
+        let rest = endpoint
+            .strip_prefix("https://")
+            .ok_or(AiConfigError::InvalidEndpoint)?;
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if authority.is_empty()
+            || authority.chars().any(char::is_whitespace)
+            || authority.starts_with('.')
+            || authority.ends_with('.')
+            || authority.contains("..")
+            || authority.split(':').count() > 2
+        {
+            return Err(AiConfigError::InvalidEndpoint);
+        }
+        if let Some((_, port)) = authority.rsplit_once(':') {
+            if port != "443" || authority.starts_with('[') {
+                return Err(AiConfigError::InvalidEndpoint);
+            }
+        }
+        if path.is_empty() {
+            return Err(AiConfigError::InvalidEndpoint);
+        }
+        Ok(())
     }
-    if path.is_empty() {
-        return Err(AiConfigError::InvalidEndpoint);
-    }
-    Ok(())
 }
 
 fn local_origin(endpoint: &str) -> String {
@@ -547,6 +638,59 @@ fn local_origin(endpoint: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn cloud_grant_admits_only_current_safe_origin_scope_and_nonzero_revision() {
+        let preferences = AiPreferences::from_json(&serde_json::json!({
+            "ai_master_enabled": true, "l2_enabled": true, "provider": "cloud",
+            "cloudApiKey": "synthetic-cloud-canary",
+            "l2Consent": {"origin":"https://api.deepseek.com", "policyRevision": 7,
+                "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true}
+        }))
+        .unwrap();
+        let current = AdmissionIdentity {
+            local_transport_available: true,
+            ..Default::default()
+        };
+        let request = AdmissionRequest {
+            origin: "https://api.deepseek.com".into(),
+            field_scope: CLOUD_L2_FIELD_SCOPE.into(),
+            privacy: PrivacyFact::KnownNonSensitive,
+            config_revision: 0,
+            host_epoch: 0,
+            output_epoch: 0,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert!(preferences.admit(&request, &current).is_ok());
+        for mutation in 0..5 {
+            let mut invalid = preferences.clone();
+            let consent = invalid.cloud_consent.as_mut().unwrap();
+            match mutation {
+                0 => consent.granted = false,
+                1 => consent.policy_revision = 0,
+                2 => consent.origin = "https://other.example".into(),
+                3 => consent.field_scope = "other".into(),
+                _ => invalid.cloud_api_key = None,
+            }
+            assert!(invalid.admit(&request, &current).is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_validation_refuses_authority_and_header_injection() {
+        for endpoint in [
+            "https://bad\\host/v1/chat/completions",
+            "https://bad%2fhost/x",
+            "https://host:+443/x",
+            "https://host:0/x",
+            "https://[::gg]/x",
+        ] {
+            assert!(validate_cloud_endpoint(endpoint).is_err(), "{endpoint}");
+        }
+        for secret in ["bad\r\nInjected: value", "bad\0key", "bad\tkey"] {
+            assert!(AiPreferences::from_json(&serde_json::json!({"cloudApiKey":secret})).is_err());
+        }
+    }
 
     #[test]
     fn preferences_default_off_without_a_stored_secret_or_send_grant() {

@@ -295,7 +295,7 @@ impl FfiHost {
             tail_slots: u32::from(preferences.replacement_slots.clamp(1, 2)),
             cloud_policy,
             consent_revision,
-            cloud_ready: false,
+            cloud_ready: preferences.cloud_send_ready(),
             local_model_identity: None,
         };
         let payload =

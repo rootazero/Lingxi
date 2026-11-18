@@ -16,10 +16,10 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
     WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
     WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
-    WINHTTP_FLAG_ASYNC, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONTEXT_VALUE,
-    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
-    WINHTTP_QUERY_STATUS_CODE, WINHTTP_STATUS_CALLBACK,
+    WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE, WINHTTP_STATUS_CALLBACK,
 };
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
@@ -33,6 +33,7 @@ pub struct LocalEndpoint {
     host: String,
     port: u16,
     path: String,
+    secure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,41 +48,103 @@ pub enum EndpointError {
 
 impl LocalEndpoint {
     pub fn parse(value: &str) -> Result<Self, EndpointError> {
+        Self::parse_endpoint(value, false)
+    }
+
+    pub(crate) fn parse_cloud(value: &str) -> Result<Self, EndpointError> {
+        Self::parse_endpoint(value, true)
+    }
+
+    fn parse_endpoint(value: &str, secure: bool) -> Result<Self, EndpointError> {
         if value.len() > MAX_ENDPOINT_BYTES {
             return Err(EndpointError::TooLong);
         }
-        let rest = value
-            .strip_prefix("http://")
-            .ok_or(EndpointError::InvalidScheme)?;
-        let (authority, path) = rest.split_once('/').ok_or(EndpointError::EmptyPath)?;
-        if path.is_empty() || path.contains('#') {
-            return Err(EndpointError::EmptyPath);
-        }
-        let (host, port) = match authority.split_once(':') {
-            Some((host, port)) => {
-                if host != "127.0.0.1" {
-                    return Err(EndpointError::DnsNameNotAllowed);
-                }
-                if port.is_empty() {
-                    return Err(EndpointError::InvalidAuthority);
-                }
-                (
-                    host,
-                    port.parse::<u16>()
-                        .map_err(|_| EndpointError::InvalidPort)?,
-                )
-            }
-            None if authority == "127.0.0.1" => (authority, 80),
-            None => return Err(EndpointError::DnsNameNotAllowed),
-        };
-        if port == 0 || authority.contains('@') || authority.contains('?') {
+        if value.chars().any(|c| c.is_control() || c.is_whitespace())
+            || value.contains(['@', '#', '?', '\\'])
+        {
             return Err(EndpointError::InvalidAuthority);
         }
+        let rest = value
+            .strip_prefix(if secure { "https://" } else { "http://" })
+            .ok_or(EndpointError::InvalidScheme)?;
+        let (authority, path) = rest.split_once('/').ok_or(EndpointError::EmptyPath)?;
+        if path.is_empty() {
+            return Err(EndpointError::EmptyPath);
+        }
+        let default_port = if secure { 443 } else { 80 };
+        let (host, port_text) = if let Some(ipv6) = authority.strip_prefix('[') {
+            let (host, suffix) = ipv6
+                .split_once(']')
+                .ok_or(EndpointError::InvalidAuthority)?;
+            host.parse::<std::net::Ipv6Addr>()
+                .map_err(|_| EndpointError::InvalidAuthority)?;
+            let port = if suffix.is_empty() {
+                None
+            } else {
+                Some(
+                    suffix
+                        .strip_prefix(':')
+                        .ok_or(EndpointError::InvalidAuthority)?,
+                )
+            };
+            (host, port)
+        } else {
+            match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            }
+        };
+        let port = match port_text {
+            Some(port) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => port
+                .parse::<u16>()
+                .map_err(|_| EndpointError::InvalidPort)?,
+            Some(_) => return Err(EndpointError::InvalidPort),
+            None => default_port,
+        };
+        if port == 0 || host.is_empty() || host.len() > 253 {
+            return Err(EndpointError::InvalidAuthority);
+        }
+        if !secure && !matches!(host, "127.0.0.1" | "::1") {
+            return Err(EndpointError::DnsNameNotAllowed);
+        }
+        if secure
+            && !host.contains(':')
+            && !host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(EndpointError::InvalidAuthority);
+        }
+        let host = host
+            .parse::<std::net::IpAddr>()
+            .map(|address| address.to_string())
+            .unwrap_or_else(|_| host.to_ascii_lowercase());
         Ok(Self {
-            host: host.to_owned(),
+            host,
             port,
             path: format!("/{path}"),
+            secure,
         })
+    }
+
+    pub(crate) fn origin(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let scheme = if self.secure { "https" } else { "http" };
+        if self.port == if self.secure { 443 } else { 80 } {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}:{}", self.port)
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -107,6 +170,7 @@ pub enum TransportError {
     WinHttp(&'static str, u32),
     CallbackClosed,
     OwnerDisconnected,
+    InvalidAuthorization,
 }
 
 impl From<EndpointError> for TransportError {
@@ -227,7 +291,44 @@ impl Drop for AsyncRequest {
 }
 
 pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, TransportError> {
-    let endpoint = LocalEndpoint::parse(endpoint)?;
+    start_owned_post(
+        LocalEndpoint::parse(endpoint)?,
+        body,
+        request_headers(None)?,
+    )
+}
+
+// Secret-bearing headers belong only to the request owner, never callback contexts or diagnostics.
+fn request_headers(key: Option<&str>) -> Result<Vec<u16>, TransportError> {
+    let mut headers = String::from("Content-Type: application/json\r\n");
+    if let Some(key) = key {
+        if !crate::ai::valid_cloud_key(key) {
+            return Err(TransportError::InvalidAuthorization);
+        }
+        headers.push_str("Authorization: Bearer ");
+        headers.push_str(key);
+        headers.push_str("\r\n");
+    }
+    Ok(wide(&headers))
+}
+
+pub(crate) fn start_cloud_post(
+    endpoint: &str,
+    body: &[u8],
+    key: &str,
+) -> Result<AsyncRequest, TransportError> {
+    start_owned_post(
+        LocalEndpoint::parse_cloud(endpoint)?,
+        body,
+        request_headers(Some(key))?,
+    )
+}
+
+fn start_owned_post(
+    endpoint: LocalEndpoint,
+    body: &[u8],
+    headers: Vec<u16>,
+) -> Result<AsyncRequest, TransportError> {
     if body.len() > MAX_REQUEST_BODY_BYTES {
         return Err(TransportError::RequestBodyTooLarge);
     }
@@ -241,7 +342,14 @@ pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, Transport
         .name("lingxi-winhttp-owner".to_owned())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_owner(endpoint, body, owner_message_tx, command_rx, result_tx);
+                run_owner(
+                    endpoint,
+                    body,
+                    headers,
+                    owner_message_tx,
+                    command_rx,
+                    result_tx,
+                );
             }));
             owner_done_for_thread.publish(match result {
                 Ok(()) => Ok(()),
@@ -500,6 +608,7 @@ impl CallbackFrame {
 struct Owner {
     endpoint: LocalEndpoint,
     request_body: Vec<u8>,
+    request_headers: Vec<u16>,
     events: Receiver<OwnerMessage>,
     result_tx: Sender<Result<HttpResponse, TransportError>>,
     session: *mut c_void,
@@ -527,11 +636,19 @@ enum PendingRead {
 fn run_owner(
     endpoint: LocalEndpoint,
     body: Vec<u8>,
+    headers: Vec<u16>,
     message_tx: Sender<OwnerMessage>,
     message_rx: Receiver<OwnerMessage>,
     result_tx: Sender<Result<HttpResponse, TransportError>>,
 ) {
-    let setup = Owner::setup(endpoint, body, message_tx, message_rx, result_tx.clone());
+    let setup = Owner::setup(
+        endpoint,
+        body,
+        headers,
+        message_tx,
+        message_rx,
+        result_tx.clone(),
+    );
     let mut owner = match setup {
         Ok(owner) => owner,
         Err(error) => {
@@ -546,15 +663,21 @@ impl Owner {
     fn setup(
         endpoint: LocalEndpoint,
         body: Vec<u8>,
+        headers: Vec<u16>,
         message_tx: Sender<OwnerMessage>,
         message_rx: Receiver<OwnerMessage>,
         result_tx: Sender<Result<HttpResponse, TransportError>>,
     ) -> Result<Self, TransportError> {
         let agent = wide("Lingxi-WinHttp/1.0");
-        let host = wide(&endpoint.host);
+        // WinHTTP requires brackets around an IPv6 literal server name.
+        let server_name = if endpoint.host.contains(':') {
+            format!("[{}]", endpoint.host)
+        } else {
+            endpoint.host.clone()
+        };
+        let host = wide(&server_name);
         let method = wide("POST");
         let path = wide(&endpoint.path);
-        let headers = wide("Content-Type: application/json\r\n");
         let session = unsafe {
             WinHttpOpen(
                 PCWSTR(agent.as_ptr()),
@@ -570,6 +693,7 @@ impl Owner {
         let mut owner = Self {
             endpoint,
             request_body: body,
+            request_headers: headers,
             events: message_rx,
             result_tx,
             session,
@@ -615,7 +739,11 @@ impl Owner {
                 PCWSTR::null(),
                 PCWSTR::null(),
                 ptr::null(),
-                WINHTTP_OPEN_REQUEST_FLAGS(0),
+                if owner.endpoint.secure {
+                    WINHTTP_FLAG_SECURE
+                } else {
+                    WINHTTP_OPEN_REQUEST_FLAGS(0)
+                },
             )
         };
         if owner.request.is_null() {
@@ -688,7 +816,7 @@ impl Owner {
             unsafe {
                 WinHttpSendRequest(
                     owner.request,
-                    Some(&headers[..headers.len() - 1]),
+                    Some(&owner.request_headers[..owner.request_headers.len() - 1]),
                     body_ptr,
                     owner.request_body.len() as u32,
                     owner.request_body.len() as u32,
@@ -1352,6 +1480,102 @@ mod tests {
             Err(EndpointError::DnsNameNotAllowed)
         );
         assert!(LocalEndpoint::parse("http://127.0.0.1:4321/chat").is_ok());
+        assert!(LocalEndpoint::parse("http://[::1]:4321/chat").is_ok());
+    }
+
+    #[test]
+    fn cloud_endpoint_and_owned_authorization_are_bounded_and_redacted() {
+        let endpoint =
+            LocalEndpoint::parse_cloud("https://API.Example:443/v1/chat/completions").unwrap();
+        assert!(endpoint.secure);
+        assert_eq!(endpoint.origin(), "https://api.example");
+        assert_eq!(
+            LocalEndpoint::parse_cloud("https://[2001:0DB8::0001]:443/x")
+                .unwrap()
+                .origin(),
+            "https://[2001:db8::1]"
+        );
+        assert_eq!(
+            LocalEndpoint::parse_cloud("https://[::1]:9443/x")
+                .unwrap()
+                .origin(),
+            "https://[::1]:9443"
+        );
+        for value in [
+            "http://api.example/x",
+            "https://user@api.example/x",
+            "https://api.example/x#y",
+            "https://api.example:65536/x",
+            "https://[::gg]/x",
+            "https://api.example/x\r\nInjected: x",
+        ] {
+            assert!(LocalEndpoint::parse_cloud(value).is_err());
+        }
+        let key = "synthetic-header-canary";
+        let headers = request_headers(Some(key)).unwrap();
+        assert!(String::from_utf16_lossy(&headers)
+            .contains(&format!("Authorization: Bearer {key}\r\n")));
+        assert!(
+            !String::from_utf16_lossy(&request_headers(None).unwrap()).contains("Authorization")
+        );
+        for bad in [
+            "",
+            "canary\r\nInjected: value",
+            "canary\0key",
+            "with space",
+            "\u{00e9}",
+        ] {
+            let error = request_headers(Some(bad)).unwrap_err();
+            assert_eq!(error, TransportError::InvalidAuthorization);
+            assert!(!format!("{error:?}").contains("canary"));
+        }
+        assert!(request_headers(Some(&"x".repeat(4097))).is_err());
+    }
+
+    #[test]
+    fn https_to_plain_loopback_refuses_downgrade() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!(
+            "https://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let fixture = thread::spawn(move || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                            .unwrap();
+                        let mut hello = [0; 2048];
+                        let read = stream.read(&mut hello).unwrap_or(0);
+                        // The key and HTTP body cannot precede certificate verification.
+                        let bytes = &hello[..read];
+                        assert!(!bytes.windows(6).any(|part| part == b"Bearer"));
+                        assert!(!bytes.windows(7).any(|part| part == b"private"));
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                        return;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= until {
+                            return;
+                        }
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        assert!(
+            start_cloud_post(&endpoint, b"private", "synthetic-tls-canary")
+                .unwrap()
+                .wait()
+                .is_err()
+        );
+        fixture.join().unwrap();
     }
 
     fn callback_context() -> (Arc<CallbackContext>, Receiver<OwnerMessage>) {
@@ -1375,6 +1599,7 @@ mod tests {
         Owner {
             endpoint: LocalEndpoint::parse("http://127.0.0.1:1/test").unwrap(),
             request_body: b"owned request".to_vec(),
+            request_headers: request_headers(None).unwrap(),
             events,
             result_tx: mpsc::channel().0,
             session: ptr::null_mut(),
@@ -1657,3 +1882,7 @@ mod tests {
         assert_eq!(context.read_capacity.load(Ordering::Acquire), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/cloud_tls.rs"]
+mod cloud_tls_tests;

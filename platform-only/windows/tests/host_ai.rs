@@ -178,7 +178,7 @@ fn explicit_key_keep_replace_and_clear_are_secret_safe() {
 }
 
 #[test]
-fn cloud_key_never_admits_cloud_and_unknown_privacy_is_denied() {
+fn cloud_key_without_consent_never_admits_and_unknown_privacy_is_denied() {
     use lingxi_windows::ai::{AdmissionRequest, DenialReason, PrivacyFact, CLOUD_L2_FIELD_SCOPE};
     use std::net::TcpListener;
     use std::time::Instant;
@@ -207,6 +207,14 @@ fn cloud_key_never_admits_cloud_and_unknown_privacy_is_denied() {
         host.admit_ai_request(&request),
         Err(DenialReason::PrivacyUnknownOrSensitive)
     );
+    let missing_grant = AdmissionRequest {
+        privacy: PrivacyFact::KnownNonSensitive,
+        ..request.clone()
+    };
+    assert_eq!(
+        host.admit_ai_request(&missing_grant),
+        Err(DenialReason::ConsentRequired)
+    );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let cloud_request = AdmissionRequest {
@@ -216,7 +224,7 @@ fn cloud_key_never_admits_cloud_and_unknown_privacy_is_denied() {
     };
     assert_eq!(
         host.admit_ai_request(&cloud_request),
-        Err(DenialReason::ProviderUnavailable)
+        Err(DenialReason::WrongOrigin)
     );
     listener.set_nonblocking(true).unwrap();
     assert!(matches!(

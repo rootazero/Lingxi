@@ -830,7 +830,7 @@ unsafe fn distribution_snapshot(
         if input.sidecars.is_null() { return Err(LxStatus::InvalidArgument); }
         unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
     };
-    let sidecar_count = sidecars.len();
+    let mut selected_sidecars = Vec::new();
     let mut singleton_roles = std::collections::BTreeSet::new();
     for sidecar in sidecars {
         if !matches!(sidecar.role, 2 | 3) {
@@ -839,9 +839,12 @@ unsafe fn distribution_snapshot(
         if !singleton_roles.insert(sidecar.role) {
             return Err(LxStatus::InvalidArgument);
         }
-    }
-    if sidecar_count != 0 {
-        return Err(LxStatus::Unsupported);
+        let _ = unsafe { read_text(sidecar.resource_id) }?;
+        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if !path.is_file() {
+            return Err(LxStatus::NotFound);
+        }
+        selected_sidecars.push((sidecar.role, path));
     }
     let selected_ids: std::collections::BTreeSet<_> = selection.iter().map(String::as_str).collect();
     let imported_ids: std::collections::BTreeSet<_> = imported.iter().map(|item| item.id.as_str()).collect();
@@ -860,7 +863,7 @@ unsafe fn distribution_snapshot(
         .and_then(|manifest| snapshot.payload_path(&manifest.id))
         .map(Path::to_path_buf)
         .ok_or(LxStatus::InvalidArgument)?;
-    Ok((snapshot, root, Some(base_path), Vec::new()))
+    Ok((snapshot, root, Some(base_path), selected_sidecars))
 }
 
 ///
@@ -1452,14 +1455,16 @@ unsafe fn reload_distribution_impl(
     input: *const LxHostDistributionV1,
 ) -> Result<*const LxFrame, LxStatus> {
     if host.is_null() { return Err(LxStatus::InvalidArgument); }
-    let (snapshot, root, base_path, _selected_sidecars) = unsafe { distribution_snapshot(input) }?;
+    let (snapshot, root, base_path, sidecars) = unsafe { distribution_snapshot(input) }?;
     let base_path = base_path.ok_or(LxStatus::InvalidArgument)?;
+    let english_path = sidecars.iter().find(|(role, _)| *role == 2).map(|(_, path)| path.as_path());
+    let emoji_path = sidecars.iter().find(|(role, _)| *role == 3).map(|(_, path)| path.as_path());
     let source_path = CString::new(base_path.to_string_lossy().as_bytes())
         .map_err(|_| LxStatus::InvalidArgument)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     let engine_frame = inner
         .engine
-        .reload_snapshot(&root, &snapshot)
+        .reload_snapshot_with_sidecars(&root, &snapshot, english_path, emoji_path)
         .map_err(|error| if error.is_io() { LxStatus::NotFound } else { LxStatus::Internal })?;
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);

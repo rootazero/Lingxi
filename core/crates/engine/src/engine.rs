@@ -205,6 +205,31 @@ impl Engine {
         Ok(frame)
     }
 
+    pub fn reload_snapshot_with_sidecars(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+        english_path: Option<&Path>,
+        emoji_path: Option<&Path>,
+    ) -> Result<Frame, Error> {
+        if self
+            .adopted_snapshot
+            .as_ref()
+            .is_some_and(|current| current.same_content(snapshot))
+        {
+            return Ok(self.frame());
+        }
+        let mut next = Base::open_snapshot(root, snapshot)?;
+        if let Some(path) = english_path {
+            next = next.with_english_path(path);
+        }
+        if let Some(path) = emoji_path {
+            next = next.with_emoji_path(path);
+        }
+        let frame = self.reload_base(next);
+        self.adopted_snapshot = Some(snapshot.clone());
+        Ok(frame)
+    }
     pub fn reload_catalog(&mut self, root: &Path) -> Result<Frame, Error> {
         let catalog = LexiconCatalog::new(root)?;
         let snapshot = catalog.snapshot();

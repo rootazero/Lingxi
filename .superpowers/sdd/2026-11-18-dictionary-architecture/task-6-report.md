@@ -6,7 +6,7 @@
 - Added `lx_host_create_v1` and `lx_host_reload_v1` in `core/crates/ffi/src/host.rs`.
 - Distribution validation uses `build_snapshot_with_diagnostics`; selected base payload is published as `LxDictionaryInfo.dict_path`.
 - Unknown or duplicate selected imported IDs, adapter diagnostics, and missing base payloads are rejected before engine mutation. Failed validation/reload leaves the existing host source and frame intact.
-- Explicit sidecars are validated for supported role/duplicate shape, then rejected with `LxStatus::Unsupported` because this FFI boundary has no sidecar consumer handoff. They are never silently discarded.
+- Explicit English and emoji sidecars (roles 2 and 3) are validated for singleton role, UTF-8 absolute existing path, and selected through the engine's existing `Base::with_english_path` / `Base::with_emoji_path` consumers during atomic snapshot reload.
 - Legacy `lx_host_create` remains compatible and reports the base dictionary file path.
 - Regenerated `core/crates/ffi/include/lingxi_track_a.h` with cbindgen.
 
@@ -33,4 +33,4 @@ The repository-wide/scoped Cargo formatter check still includes pre-existing pro
 
 `git add` was followed by `git apply --cached --reverse .superpowers/sdd/2026-11-18-dictionary-architecture/task-6-protected-ffi.patch`. The cached diff excludes the three protected formatting hunks (two in `host.rs`, one in `lib.rs`); those hunks remain unstaged in the working tree. No reset, stash, restore, or destructive command was used.
 
-Review follow-up added regression coverage for no-base/unknown selection atomic failure, corrupt optional extension diagnostics, and explicit sidecar `Unsupported` behavior.
+Review follow-up added regression coverage for no-base/unknown selection atomic failure, corrupt optional extension diagnostics, valid explicit English sidecar selection, and duplicate sidecar rejection.

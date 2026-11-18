@@ -161,6 +161,15 @@ fn versioned_create_and_reload_accept_multiple_imported_extensions_and_update_di
     let base = root.join("base/imported/base.lx");
     let extension_a = root.join("extensions/imported/extension-a.lx");
     let extension_b = root.join("extensions/imported/extension-b.lx");
+    let english = root.join("english.tsv");
+    std::fs::write(
+        &english,
+        format!(
+            "{}\nhao\thao\t1\tmeasured\ttest\ttest\n",
+            engine::english::ENGLISH_RESOURCE_HEADER
+        ),
+    )
+    .unwrap();
     write_dictionary(&legacy);
     write_dictionary(&base);
     write_dictionary(&extension_a);
@@ -176,7 +185,13 @@ fn versioned_create_and_reload_accept_multiple_imported_extensions_and_update_di
     ];
     let selected = [bytes("base"), bytes("extension-a"), bytes("extension-b")];
     let manifest = r#"{"schema_version":1,"release_id":"unused","resources":[]}"#;
-    let input = distribution(root, &selected, &records, &[], manifest);
+    let sidecar = LxHostSidecarV1 {
+        resource_id: bytes("english"),
+        path: bytes(english.to_str().unwrap()),
+        role: 2,
+        _pad: 0,
+    };
+    let input = distribution(root, &selected, &records, &[sidecar], manifest);
 
     let mut host = ptr::null_mut();
     let cfg = config(&legacy);
@@ -256,32 +271,30 @@ fn no_base_or_unknown_selection_rejects_without_mutating_host() {
 }
 
 #[test]
-fn supplied_sidecar_is_explicitly_unsupported() {
+fn supplied_sidecar_selects_existing_english_consumer() {
     let temp = tempfile::tempdir().unwrap();
-    let legacy = temp.path().join("legacy.lx");
-    write_dictionary(&legacy);
-    let cfg = config(&legacy);
+    let base = temp.path().join("base.lx");
+    write_dictionary(&base);
+    let cfg = config(&base);
     let mut host = ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
+    let record = imported(temp.path(), "base", "base.lx", 0);
+    let records = [record.value];
+    let selected = [bytes("base")];
     let sidecar = LxHostSidecarV1 {
         resource_id: bytes("english"),
-        path: bytes(legacy.to_str().unwrap()),
+        path: bytes(base.to_str().unwrap()),
         role: 2,
         _pad: 0,
     };
-    let selected: [LxBytes; 0] = [];
-    let imported: [LxHostImportedResourceV1; 0] = [];
     let input = distribution(
         temp.path(),
         &selected,
-        &imported,
+        &records,
         &[sidecar],
         r#"{"schema_version":1,"release_id":"unused","resources":[]}"#,
     );
-    assert_eq!(
-        unsafe { lx_host_reload_v1(host, &input) },
-        LxStatus::Unsupported
-    );
+    assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
     unsafe { lx_host_destroy(host) };
 }
 #[test]

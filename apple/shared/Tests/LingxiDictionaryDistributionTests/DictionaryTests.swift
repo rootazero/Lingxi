@@ -159,7 +159,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
         let external = root.appendingPathComponent("outside.lx")
-        try Data("outside".utf8).write(to: external)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release/base.lx"), to: external)
         let base = stage.appendingPathComponent("base.lx")
         try FileManager.default.removeItem(at: base)
         try FileManager.default.createSymbolicLink(at: base, withDestinationURL: external)

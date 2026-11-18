@@ -29,6 +29,18 @@ extension DictionaryResource {
     }
 }
 
+public struct DictionaryImportDiagnostic: Equatable, Sendable {
+    public let source: String
+    public let kind: String
+    public let message: String
+    public init(source: String, kind: String, message: String) { self.source = source; self.kind = kind; self.message = message }
+}
+
+public struct DictionaryLegacyImportResult: Sendable {
+    public let records: [DictionaryImportedResource]
+    public let diagnostics: [DictionaryImportDiagnostic]
+    public init(records: [DictionaryImportedResource], diagnostics: [DictionaryImportDiagnostic]) { self.records = records; self.diagnostics = diagnostics }
+}
 public struct DictionaryInstallation: Sendable {
     public let root: URL
     private struct State: Codable {
@@ -166,7 +178,14 @@ public struct DictionaryInstallation: Sendable {
             let target = root.appendingPathComponent(relative)
             if let existing = records.first(where: { $0.id == id }) {
                 guard existing.kind == source.kind, existing.provenance == .migratedLegacy,
-                      existing.receipt.sha256 == digest, existing.receipt.byteLength == UInt64(try fileLength(target)) else {
+                      existing.path == relative,
+                      existing.receipt.resourceID == existing.id,
+                      existing.receipt.relativePath == existing.path,
+                      existing.byteLength == existing.receipt.byteLength,
+                      existing.receipt.byteLength == UInt64(try fileLength(target)),
+                      existing.receipt.fileIdentity == (try dictionaryFileIdentity(target)),
+                      existing.receipt.sha256 == digest,
+                      existing.receipt.sha256 == (try dictionarySHA256(file: target)) else {
                     throw DictionaryDistributionError.invalid("Existing imported dictionary metadata mismatch")
                 }
                 continue
@@ -189,12 +208,28 @@ public struct DictionaryInstallation: Sendable {
                 try saveJSON(records, at: root.appendingPathComponent("imports.json"))
             } catch {
                 try? FileManager.default.removeItem(at: staging)
+                if source.kind == "extension" { continue }
                 throw error
             }
         }
         return records
     }
 
+    /// Runs each source independently so optional validation or placement failures do not hide later sources.
+    public func importLegacyWithDiagnostics(sources: [(url: URL, kind: String)], validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryLegacyImportResult {
+        var records = try importedResources(); var diagnostics: [DictionaryImportDiagnostic] = []
+        for source in sources {
+            do {
+                let before = Set(records.map(\.id))
+                records = try importLegacy(sources: [source], validate: validate)
+                _ = before
+            } catch {
+                if source.kind == "base" { throw error }
+                diagnostics.append(DictionaryImportDiagnostic(source: source.url.path, kind: source.kind, message: error.localizedDescription))
+            }
+        }
+        return DictionaryLegacyImportResult(records: records, diagnostics: diagnostics)
+    }
     public func selectedResources() throws -> DictionarySelectedResources {
         let official = try active()
         let records = try importedResources()

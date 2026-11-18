@@ -81,6 +81,220 @@ fn texts(engine: &Engine) -> Vec<String> {
 }
 
 #[test]
+fn explicit_snapshot_loads_selected_extensions_and_skips_damaged_lx() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let resources = root.join("releases/v1/resources");
+    fs::create_dir_all(&resources).unwrap();
+    let definitions = [
+        ("base", LexiconKind::Base, "base.lx", BASE_TSV),
+        ("domain-a", LexiconKind::Domain, "a.lx", "甲词\tjia ci\t9\n"),
+        ("domain-b", LexiconKind::Domain, "b.lx", "乙词\tyi ci\t9\n"),
+        (
+            "user",
+            LexiconKind::User,
+            "user.lx",
+            "用户词\tyong hu ci\t9\n",
+        ),
+        (
+            "unused",
+            LexiconKind::User,
+            "unused.lx",
+            "未选词\twei xuan ci\t9\n",
+        ),
+        (
+            "code",
+            LexiconKind::CodeTable,
+            "code.lx",
+            "码表词\tma biao ci\t9\n",
+        ),
+        (
+            "broken",
+            LexiconKind::Domain,
+            "broken.lx",
+            "坏词\thuai ci\t9\n",
+        ),
+    ];
+    let entries = definitions
+        .into_iter()
+        .map(|(id, kind, file, text)| {
+            let path = resources.join(file);
+            dict::Dictionary::parse_tsv(text)
+                .unwrap()
+                .save(&path, 1)
+                .unwrap();
+            (
+                manifest(id, kind, file),
+                dict::PayloadFingerprint::default(),
+                path,
+            )
+        })
+        .collect();
+    let base_dict = dict::Dictionary::parse_tsv(BASE_TSV).unwrap();
+    let mut writer = format::Writer::new(format::Kind::Base, 7, pinyin::TABLE_HASH);
+    base_dict.write(&mut writer);
+    lm::LmTables::from_rows(vec![Vec::new(); base_dict.len()], Vec::new())
+        .unwrap()
+        .write(&mut writer);
+    writer.write_to(&resources.join("base.lx")).unwrap();
+    fs::write(resources.join("broken.lx"), b"broken").unwrap();
+    let enabled = ["base", "domain-a", "domain-b", "user", "code", "broken"]
+        .into_iter()
+        .map(|id| LexiconId::parse(id).unwrap())
+        .collect();
+    let snapshot = LexiconSnapshot::with_payload_paths(1, entries, enabled).unwrap();
+    let base = Base::open_snapshot(root, &snapshot).unwrap();
+    assert_eq!(
+        base.lm.as_ref().map(|lm| lm.word_count()),
+        Some(base_dict.len())
+    );
+    let words: Vec<_> = base
+        .domain
+        .as_ref()
+        .unwrap()
+        .entries()
+        .map(|e| e.text.to_owned())
+        .collect();
+    for word in ["甲词", "乙词", "用户词"] {
+        assert!(words.contains(&word.to_owned()));
+    }
+    for word in ["未选词", "码表词", "坏词"] {
+        assert!(!words.contains(&word.to_owned()));
+    }
+    let mut engine = Engine::new(
+        Base::from_tsv(BASE_TSV).unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    engine.reload_snapshot(root, &snapshot).unwrap();
+    type_keys(&mut engine, b"jiaci");
+    assert!(texts(&engine).iter().any(|word| word == "甲词"));
+}
+
+#[test]
+fn damaged_explicit_base_preserves_engine_and_sidecars() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("damaged.lx");
+    fs::write(&path, b"damaged").unwrap();
+    let snapshot = LexiconSnapshot::with_payload_paths(
+        1,
+        vec![(
+            manifest("base", LexiconKind::Base, "base.lx"),
+            dict::PayloadFingerprint::default(),
+            path,
+        )],
+        vec![LexiconId::parse("base").unwrap()],
+    )
+    .unwrap();
+    let english = engine::english::EnglishIndex::from_bytes(
+        format!(
+            "{}\nhao\thao\t1\tmeasured\ttest\ttest\n",
+            engine::english::ENGLISH_RESOURCE_HEADER
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let emoji = engine::emoji::EmojiIndex::parse(&format!(
+        "{}\n好\t👌\n",
+        engine::emoji::EMOJI_RESOURCE_HEADER
+    ))
+    .unwrap();
+    let mut engine = Engine::new(
+        Base::from_tsv(BASE_TSV)
+            .unwrap()
+            .with_english(english)
+            .with_emoji(emoji),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    type_keys(&mut engine, b"hao");
+    let before = engine.frame();
+    let words = texts(&engine);
+    assert!(engine.reload_snapshot(root, &snapshot).is_err());
+    assert_eq!(engine.frame(), before);
+    assert_eq!(texts(&engine), words);
+    assert!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .any(|c| c.kind == CandidateKind::English)
+    );
+    assert!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .any(|c| c.kind == CandidateKind::Emoji)
+    );
+}
+
+#[test]
+fn explicit_extensions_merge_by_logp_and_stable_ties() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = vec![engine::syllable_id("hao").unwrap()];
+    let make = |text: &str, logp: f32, flags| dict::ScoredEntry {
+        syllables: key.clone(),
+        text: text.to_owned(),
+        logp,
+        flags,
+    };
+    let base_path = root.join("base.lx");
+    dict::Dictionary::parse_tsv(BASE_TSV)
+        .unwrap()
+        .save(&base_path, 1)
+        .unwrap();
+    let a = root.join("a.lx");
+    let b = root.join("b.lx");
+    dict::Dictionary::from_scored(vec![make("好", -2.0, 1), make("号", -1.0, 3)])
+        .unwrap()
+        .save(&a, 1)
+        .unwrap();
+    dict::Dictionary::from_scored(vec![make("好", -0.5, 2), make("号", -1.0, 4)])
+        .unwrap()
+        .save(&b, 1)
+        .unwrap();
+    let entries = [
+        ("base", LexiconKind::Base, base_path),
+        ("a", LexiconKind::Domain, a),
+        ("b", LexiconKind::Domain, b),
+    ]
+    .into_iter()
+    .map(|(id, kind, path)| {
+        (
+            manifest(id, kind, "data.lx"),
+            dict::PayloadFingerprint::default(),
+            path,
+        )
+    })
+    .collect();
+    let enabled = ["base", "a", "b"]
+        .into_iter()
+        .map(|id| LexiconId::parse(id).unwrap())
+        .collect();
+    let snapshot = LexiconSnapshot::with_payload_paths(1, entries, enabled).unwrap();
+    let base = Base::open_snapshot(root, &snapshot).unwrap();
+    let entries: Vec<_> = base.domain.as_ref().unwrap().entries().collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry.text == "好")
+            .unwrap()
+            .flags,
+        2
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry.text == "号")
+            .unwrap()
+            .flags,
+        3
+    );
+}
+
+#[test]
 fn adopts_base_domains_and_same_content_is_a_noop() {
     let temp = tempfile::tempdir().unwrap();
     write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);

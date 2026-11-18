@@ -93,7 +93,7 @@ impl Base {
         self
     }
 
-    /// Load one enabled base dictionary and all enabled domain dictionaries from a catalog snapshot.
+    /// Load one base and the selected supported extensions from a catalog snapshot.
     pub fn open_snapshot(root: &Path, snapshot: &LexiconSnapshot) -> Result<Base, Error> {
         let enabled: Vec<_> = snapshot.enabled().collect();
         let bases: Vec<_> = enabled
@@ -109,14 +109,37 @@ impl Base {
             return Err(Error::InvalidSnapshot("multiple base lexicons are enabled"));
         }
         let base_manifest = bases[0];
-        let base_path = base_manifest.data_path(&root.join(base_manifest.id.as_str()));
-        let domain_paths: Vec<_> = enabled
+        let explicit = snapshot.payload_path(&base_manifest.id).is_some();
+        let path_for = |manifest: &dict::LexiconManifest| {
+            snapshot
+                .payload_path(&manifest.id)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| manifest.data_path(&root.join(manifest.id.as_str())))
+        };
+        if !explicit {
+            let domain_paths: Vec<_> = enabled
+                .iter()
+                .filter(|manifest| manifest.kind == LexiconKind::Domain)
+                .map(|manifest| path_for(manifest))
+                .collect();
+            let domain_refs: Vec<&Path> = domain_paths.iter().map(PathBuf::as_path).collect();
+            return Base::open_with_domains(&path_for(base_manifest), &domain_refs);
+        }
+        let mut base = Base::open_base(&path_for(base_manifest))?;
+        let dictionaries: Vec<_> = enabled
             .iter()
-            .filter(|manifest| manifest.kind == LexiconKind::Domain)
-            .map(|manifest| manifest.data_path(&root.join(manifest.id.as_str())))
+            .filter(|manifest| matches!(manifest.kind, LexiconKind::Domain | LexiconKind::User))
+            .filter_map(|manifest| {
+                let path = path_for(manifest);
+                (path.extension().and_then(|ext| ext.to_str()) == Some("lx"))
+                    .then(|| Dictionary::open(&path).ok())
+                    .flatten()
+            })
             .collect();
-        let domain_refs: Vec<&Path> = domain_paths.iter().map(PathBuf::as_path).collect();
-        Base::open_with_domains(&base_path, &domain_refs)
+        if !dictionaries.is_empty() {
+            base.domain = Some(Dictionary::merge(dictionaries)?);
+        }
+        Ok(base)
     }
 
     /// `.tsv` 解析进内存；其他扩展名按 `.lx` mmap 打开，有 `BOFF` 节就装上语言模型。

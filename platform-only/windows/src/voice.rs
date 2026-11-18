@@ -1,5 +1,6 @@
 //! Isolated explicit synthetic-PCM sessions, not an offline availability claim.
 //! Callers must invalidate on host/config/privacy changes; there is no host wiring here.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -14,8 +15,11 @@ mod sapi;
 #[cfg(test)]
 mod sapi_tests;
 
+static NEXT_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoiceSession {
+    owner_id: u64,
     epoch: u64,
     session_id: u64,
 }
@@ -68,6 +72,7 @@ struct Worker {
 
 /// Serial owner. No COM interface or SAPI notification handle leaves its worker.
 pub struct VoiceOwner {
+    owner_id: u64,
     runtime: AiRuntime,
     epoch: u64,
     current: Option<VoiceSession>,
@@ -83,6 +88,9 @@ impl Default for VoiceOwner {
         let mut runtime = AiRuntime::new(SchedulerConfig::default());
         runtime.set_privacy_context(PrivacyContext::local_only());
         Self {
+            owner_id: NEXT_OWNER_ID
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .unwrap_or(0),
             runtime,
             epoch: 0,
             current: None,
@@ -146,7 +154,14 @@ impl VoiceOwner {
             return Err(VoiceError::InvalidSession);
         }
         self.epoch = epoch;
-        let session = VoiceSession { epoch, session_id };
+        if self.owner_id == 0 {
+            return Err(VoiceError::Exhausted);
+        }
+        let session = VoiceSession {
+            owner_id: self.owner_id,
+            epoch,
+            session_id,
+        };
         self.current = Some(session);
         self.sequence = 1;
         self.pending = None;
@@ -237,6 +252,16 @@ impl VoiceOwner {
     }
 
     /// Finite input is already closed to appends. Finish waits for its natural EOS/deadline.
+    #[cfg(test)]
+    pub(crate) fn admit_for_test(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        now_ms: u64,
+    ) -> Result<VoiceSession, VoiceError> {
+        self.admit(session_id, privacy, now_ms)
+    }
+
     pub fn finish(&mut self, session: VoiceSession, now_ms: u64) {
         self.apply(session, VoicePayload::Finish, now_ms);
     }
@@ -246,6 +271,28 @@ impl VoiceOwner {
             return None;
         }
         self.pending.take()
+    }
+
+    pub fn take_final_if_non_sensitive(
+        &mut self,
+        session: VoiceSession,
+        privacy: PrivacyFact,
+    ) -> Option<RecognizedFinal> {
+        if privacy != PrivacyFact::KnownNonSensitive {
+            return None;
+        }
+        self.take_final(session)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_recognized_final_for_test(&mut self, session: VoiceSession, text: &str) {
+        self.deliver(
+            WorkerMessage {
+                session,
+                event: WorkerEvent::Stopped(Ok(text.to_owned())),
+            },
+            0,
+        );
     }
 
     pub fn cancel(&mut self, now_ms: u64) {
@@ -422,6 +469,26 @@ mod tests {
             owner.admit(2, PrivacyFact::KnownNonSensitive, 4),
             Err(VoiceError::Disposed)
         );
+    }
+
+    #[test]
+    fn cross_owner_session_is_rejected() {
+        let mut first = VoiceOwner::default();
+        let mut second = VoiceOwner::default();
+        let first_session = ready(&mut first, 7);
+        let second_session = ready(&mut second, 7);
+        assert_ne!(first_session, second_session);
+        result(&mut first, first_session, "first");
+        assert!(second.take_final(second_session).is_none());
+        second.deliver(
+            WorkerMessage {
+                session: first_session,
+                event: WorkerEvent::Stopped(Ok("cross-owner".into())),
+            },
+            2,
+        );
+        assert!(second.take_final(second_session).is_none());
+        assert_eq!(first.take_final(first_session).unwrap().text, "first");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::ai::{
     AdmissionIdentity, AdmissionPermit, AdmissionRequest, AiPreferences, AiPreferencesView,
     AiRequestCancellation, AiSettingsUpdate, DenialReason, L3AutomaticAdmissionRequest,
-    L3AutomaticDenialReason, CLOUD_L3_AUTO_SCOPE,
+    L3AutomaticDenialReason, PrivacyFact, CLOUD_L3_AUTO_SCOPE,
 };
 use crate::config::{ConfigError, ConfigStore};
 use crate::dictionary_library::{
@@ -128,6 +128,8 @@ pub struct WindowsHost {
     next_ai_request_id: u64,
     #[cfg(windows)]
     local_provider: crate::provider::LocalProviderState,
+    #[cfg(windows)]
+    voice: Option<crate::voice::VoiceOwner>,
     learning_enabled: bool,
     learning_write_disabled: bool,
     frame: DesktopSnapshot,
@@ -228,6 +230,8 @@ impl WindowsHost {
                     next_ai_request_id: 0,
                     #[cfg(windows)]
                     local_provider: crate::provider::LocalProviderState::default(),
+                    #[cfg(windows)]
+                    voice: None,
                     config,
                     learning_enabled,
                     learning_write_disabled: false,
@@ -267,6 +271,8 @@ impl WindowsHost {
                 next_ai_request_id: 0,
                 #[cfg(windows)]
                 local_provider: crate::provider::LocalProviderState::default(),
+                #[cfg(windows)]
+                voice: None,
                 config,
                 learning_enabled,
                 learning_write_disabled: false,
@@ -345,6 +351,8 @@ impl WindowsHost {
             next_ai_request_id: 0,
             #[cfg(windows)]
             local_provider: crate::provider::LocalProviderState::default(),
+            #[cfg(windows)]
+            voice: None,
             learning_enabled: !config.learning_paused,
             learning_write_disabled: true,
             config,
@@ -382,6 +390,8 @@ impl WindowsHost {
         match input.phase {
             InputPhase::FocusLost => {
                 self.invalidate_output_context();
+                #[cfg(windows)]
+                self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
                 if let Some(engine) = self.engine.as_mut() {
                     if let Err(error) = engine.deactivate_l2_input_scope() {
                         self.error = Some(error);
@@ -457,6 +467,93 @@ impl WindowsHost {
                     self.process_decoded_text(&input.decoded_text, input.shift)
                 }
             }
+        }
+    }
+
+    #[cfg(windows)]
+    fn voice_owner(&mut self) -> &mut crate::voice::VoiceOwner {
+        self.voice
+            .get_or_insert_with(crate::voice::VoiceOwner::default)
+    }
+
+    #[cfg(windows)]
+    pub fn start_synthetic_voice(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        pcm: crate::voice::SyntheticPcm,
+        deadline: Instant,
+        now_ms: u64,
+    ) -> Result<crate::voice::VoiceSession, crate::voice::VoiceError> {
+        if self.engine.is_none() {
+            return Err(crate::voice::VoiceError::Native);
+        }
+        self.voice_owner()
+            .start_synthetic(session_id, privacy, pcm, deadline, now_ms)
+    }
+
+    #[cfg(windows)]
+    pub fn finish_synthetic_voice(&mut self, session: crate::voice::VoiceSession, now_ms: u64) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.finish(session, now_ms);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn poll_synthetic_voice(&mut self, now_ms: u64) -> ::ai::VoiceState {
+        self.voice
+            .as_mut()
+            .map(|owner| owner.poll(now_ms))
+            .unwrap_or(::ai::VoiceState::Idle)
+    }
+
+    #[cfg(windows)]
+    pub fn cancel_synthetic_voice(&mut self, now_ms: u64) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.cancel(now_ms);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn take_synthetic_voice_final(
+        &mut self,
+        session: crate::voice::VoiceSession,
+        privacy: PrivacyFact,
+    ) -> Option<crate::voice::RecognizedFinal> {
+        self.voice
+            .as_mut()
+            .and_then(|owner| owner.take_final_if_non_sensitive(session, privacy))
+    }
+
+    #[cfg(windows)]
+    fn invalidate_voice(&mut self, now_ms: u64) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.invalidate(now_ms);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admit_synthetic_voice_for_test(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        now_ms: u64,
+    ) -> Result<crate::voice::VoiceSession, crate::voice::VoiceError> {
+        if self.engine.is_none() {
+            return Err(crate::voice::VoiceError::Native);
+        }
+        self.voice_owner()
+            .admit_for_test(session_id, privacy, now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_synthetic_voice_final_for_test(
+        &mut self,
+        session: crate::voice::VoiceSession,
+        text: &str,
+    ) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.inject_recognized_final_for_test(session, text);
         }
     }
 
@@ -970,6 +1067,8 @@ impl WindowsHost {
         let previous_admission_open = self.ai_admission_open;
         let mut next = self.ai_preferences.clone();
         update
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
             .apply(&mut next)
             .map_err(|_| "AI settings are invalid".to_owned())?;
         let next_config_revision = self
@@ -1464,6 +1563,8 @@ impl WindowsHost {
                 self.active_base_id.clone(),
                 self.active_extension_ids.clone(),
             )
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         });
         let result = self.select_dictionary_catalog(id, &mut extensions);
         match result {
@@ -1930,6 +2031,8 @@ impl WindowsHost {
         catalog: &DictionaryCatalog,
         base_id: &str,
         extension_ids: &[String],
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
     ) -> Result<(), String> {
         let next_epoch = self
             .engine_epoch
@@ -2088,6 +2191,8 @@ impl WindowsHost {
             }
         }
         self.current_snapshot()
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
     }
 
     fn process_event(&mut self, event: HostEvent) -> DesktopSnapshot {
@@ -2334,4 +2439,268 @@ mod tests {
 
 fn host_error(message: String) -> HostError {
     HostError { message }
+}
+
+
+#[cfg(all(windows, test))]
+mod windows_voice_tests {
+    use super::{HostPaths, WindowsHost};
+    use crate::ai::{AiSettingsUpdate, PrivacyFact, ProviderPreference, SecretUpdate};
+    use crate::config::ConfigStore;
+    use crate::resources::{OptionalResourcePath, ResourcePaths};
+    use crate::types::DesktopConfig;
+    use crate::voice::{SyntheticPcm, VoiceError};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    static REAL_ENGINE: Mutex<()> = Mutex::new(());
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn host(root: &Path) -> WindowsHost {
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        WindowsHost::create(
+            DesktopConfig::default(),
+            HostPaths {
+                resources,
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        )
+    }
+
+    fn fixture() -> (MutexGuard<'static, ()>, PathBuf, WindowsHost) {
+        let guard = REAL_ENGINE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+            "lingxi-host-voice-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let host = host(&root);
+        (guard, root, host)
+    }
+
+    fn pcm() -> SyntheticPcm {
+        SyntheticPcm::mono_22050_pcm16(vec![0, 0]).unwrap()
+    }
+
+    fn focus_lost() -> WindowInput {
+        WindowInput {
+            phase: InputPhase::FocusLost,
+            logical_key: String::new(),
+            decoded_text: String::new(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            caps_lock: false,
+            alt_gr: false,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn host_voice_final_is_single_and_does_not_change_l1_state() {
+        let (_guard, _root, mut host) = fixture();
+        let before = host.snapshot();
+        let before_output = host.output_snapshot();
+        let session = host
+            .admit_synthetic_voice_for_test(17, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "今天天气很好");
+        host.finish_synthetic_voice(session, 2);
+        let _ = host.poll_synthetic_voice(3);
+        let final_text = host
+            .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+            .unwrap();
+        assert_eq!(final_text.text, "今天天气很好");
+        assert!(host
+            .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+            .is_none());
+        assert_eq!(host.snapshot(), before);
+        assert_eq!(host.output_snapshot(), before_output);
+    }
+
+    #[test]
+    fn host_voice_rejects_privacy_and_preserves_pending_until_fresh_fact() {
+        let (_guard, _root, mut host) = fixture();
+        assert_eq!(
+            host.start_synthetic_voice(
+                1,
+                PrivacyFact::Unknown,
+                pcm(),
+                Instant::now() + Duration::from_secs(1),
+                1,
+            ),
+            Err(VoiceError::Privacy)
+        );
+        let session = host
+            .admit_synthetic_voice_for_test(2, PrivacyFact::KnownNonSensitive, 2)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "pending");
+        assert!(host
+            .take_synthetic_voice_final(session, PrivacyFact::Unknown)
+            .is_none());
+        assert_eq!(
+            host.take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "pending"
+        );
+    }
+
+    #[test]
+    fn host_voice_focus_config_and_cancel_invalidate_pending_text() {
+        {
+            let (_guard, _root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(3, PrivacyFact::KnownNonSensitive, 1)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "focus");
+            host.process_input(focus_lost());
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+        {
+            let (_guard, _root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(4, PrivacyFact::KnownNonSensitive, 2)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "config");
+            let view = host.ai_preferences();
+            host.configure_ai(AiSettingsUpdate {
+                master_enabled: view.master_enabled,
+                l2_enabled: view.l2_enabled,
+                l3_auto_consent: view.l3_auto_consent,
+                provider: ProviderPreference::Local,
+                replacement_slots: view.replacement_slots,
+                local_endpoint: view.local_endpoint,
+    use crate::input::{InputPhase, WindowInput};
+                local_model: view.local_model,
+                cloud_endpoint: view.cloud_endpoint,
+                cloud_model: view.cloud_model,
+                cloud_consent: None,
+                cloud_key: SecretUpdate::Keep,
+            })
+            .unwrap();
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+
+        {
+            let (_guard, _root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(5, PrivacyFact::KnownNonSensitive, 3)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "reload");
+            let _ = host.reload_config();
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+
+        let (_guard, _root, mut host) = fixture();
+        let session = host
+            .admit_synthetic_voice_for_test(6, PrivacyFact::KnownNonSensitive, 4)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "cancel");
+        host.cancel_synthetic_voice(5);
+        assert!(host
+            .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+            .is_none());
+    }
+
+    #[test]
+    fn host_voice_rejects_cross_host_same_requested_id_and_keeps_current_session() {
+        let guard = REAL_ENGINE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let first_root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-first-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let second_root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-second-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&first_root).unwrap();
+        fs::create_dir_all(&second_root).unwrap();
+        let mut first = host(&first_root);
+        let mut second = host(&second_root);
+        let first_session = first
+            .admit_synthetic_voice_for_test(99, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let second_session = second
+            .admit_synthetic_voice_for_test(99, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        assert_ne!(first_session, second_session);
+        first.inject_synthetic_voice_final_for_test(first_session, "first");
+        second.inject_synthetic_voice_final_for_test(second_session, "second");
+        assert!(second
+            .take_synthetic_voice_final(first_session, PrivacyFact::KnownNonSensitive)
+            .is_none());
+        assert_eq!(
+            second
+                .take_synthetic_voice_final(second_session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "second"
+        );
+        assert_eq!(
+            first
+                .take_synthetic_voice_final(first_session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "first"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn uninitialized_host_rejects_speech_admission() {
+        let root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-invalid-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let missing = root.join("missing");
+        let mut host = WindowsHost::create(
+            DesktopConfig::default(),
+            HostPaths {
+                resources: ResourcePaths {
+                    base: missing.join("base.lx"),
+                    domain: missing.join("domain.lx"),
+                    english: OptionalResourcePath {
+                        path: None,
+                        error: String::new(),
+                    },
+                    emoji: OptionalResourcePath {
+                        path: None,
+                        error: String::new(),
+                    },
+                },
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        );
+        assert_eq!(
+            host.start_synthetic_voice(
+                1,
+                PrivacyFact::KnownNonSensitive,
+                pcm(),
+                Instant::now() + Duration::from_secs(1),
+                1,
+            ),
+            Err(VoiceError::Native)
+        );
+    }
 }

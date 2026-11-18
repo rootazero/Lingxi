@@ -130,11 +130,21 @@ fn runtime_prefers_packaged_executable_layouts_then_falls_back_to_development() 
         b"dev domain",
     );
 
-    let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
-    assert_eq!(
-        paths.base,
-        fs::canonicalize(development_dictionary(&development, "base.lx")).unwrap()
-    );
+    #[cfg(debug_assertions)]
+    {
+        let paths = ResourcePaths::resolve_runtime(&executable, &development).unwrap();
+        assert_eq!(
+            paths.base,
+            fs::canonicalize(development_dictionary(&development, "base.lx")).unwrap()
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let error = ResourcePaths::resolve_runtime(&executable, &development).unwrap_err();
+        assert!(matches!(error, ResourceError::Missing { .. }), "{error}");
+        assert!(error.to_string().contains("nsh"));
+        assert!(error.to_string().contains("base.lx"));
+    }
 
     write_dictionary(
         &packaged_dictionary(&secondary, "base.lx"),

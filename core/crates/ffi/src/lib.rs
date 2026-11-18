@@ -26,7 +26,9 @@ pub use host::resources::{
 };
 pub mod voice_abi;
 
-pub use abi::{LxHostDistributionV1, LxHostImportedResourceV1, LxHostSidecarV1, LxHostVerificationReceiptV1};
+pub use abi::{
+    LxHostDistributionV1, LxHostImportedResourceV1, LxHostSidecarV1, LxHostVerificationReceiptV1,
+};
 pub use host::{lx_host_create_v1, lx_host_reload_v1};
 
 pub use abi::{

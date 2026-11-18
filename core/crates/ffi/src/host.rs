@@ -22,11 +22,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use dict::distribution::{FileIdentity, ImportedResource, VerificationReceipt};
+use dict::manifest::LexiconKind;
 #[cfg(test)]
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
-use dict::distribution::{FileIdentity, ImportedResource, VerificationReceipt};
-use dict::manifest::LexiconKind;
 use learning::{FileLearner, LearnerConfig};
 use pinyin::FuzzyMask;
 use statistics::{EnglishCommitKind, StatisticsDate, UsageDelta};
@@ -36,9 +36,9 @@ use crate::abi::{
     LX_HOST_CONFIG_VERSION_V2, LX_HOST_CONFIG_VERSION_V3, LX_HOST_CONFIG_VERSION_V4,
     LX_LEARNING_STATISTICS_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PAGE_SIZE_LIMIT,
     LX_SCHEME_INFO_VERSION, LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE,
-    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings,
-    LxLearningStatistics, LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
-    LxHostDistributionV1,
+    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig,
+    LxHostDistributionV1, LxHostSettings, LxLearningStatistics, LxSchemeInfo, LxSliceRequest,
+    LxSliceResult, LxStatus, LxViewRequest,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -737,7 +737,6 @@ unsafe fn read_optional_path(bytes: LxBytes) -> Result<Option<PathBuf>, LxStatus
     }
     Ok(Some(path.to_path_buf()))
 }
-
 
 unsafe fn read_text(bytes: LxBytes) -> Result<String, LxStatus> {
     if bytes.len == 0 {

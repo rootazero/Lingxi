@@ -12,6 +12,16 @@ use std::mem::{align_of, offset_of, size_of};
 use ffi::abi::*;
 
 #[test]
+fn distribution_v1_abi_is_declared() {
+    assert_eq!(size_of::<LxHostDistributionV1>(), 136);
+    assert_eq!(offset_of!(LxHostDistributionV1, distribution_root), 8);
+    assert_eq!(offset_of!(LxHostDistributionV1, sidecars), 120);
+    assert_eq!(size_of::<LxHostSidecarV1>(), 40);
+    assert_eq!(size_of::<LxHostImportedResourceV1>(), 144);
+    assert_eq!(size_of::<LxHostVerificationReceiptV1>(), 88);
+}
+
+#[test]
 fn lx_bytes_layout() {
     assert_eq!(size_of::<LxBytes>(), 16);
     assert_eq!(align_of::<LxBytes>(), 8);

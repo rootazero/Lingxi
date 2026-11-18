@@ -825,7 +825,7 @@ typedef struct LxHostConfig {
     uint32_t page_size;
     /**
      * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-     * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值非法。
+     * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值非法。
      */
     uint32_t scheme;
     /**
@@ -866,8 +866,67 @@ typedef struct LxHostConfig {
     uint32_t emoji_candidates_enabled;
 } LxHostConfig;
 
+typedef struct LxHostByteArrayV1 {
+    const struct LxBytes *ptr;
+    uint32_t count;
+    uint32_t _pad;
+} LxHostByteArrayV1;
+
+typedef struct LxHostVerificationReceiptV1 {
+    struct LxBytes resource_id;
+    struct LxBytes release_id;
+    struct LxBytes relative_path;
+    struct LxBytes sha256;
+    uint64_t byte_length;
+    uint64_t modified_seconds;
+    uint32_t modified_nanoseconds;
+    uint32_t _pad;
+} LxHostVerificationReceiptV1;
+
+typedef struct LxHostImportedResourceV1 {
+    struct LxBytes id;
+    struct LxBytes path;
+    uint32_t kind;
+    uint32_t _pad;
+    uint64_t byte_length;
+    uint32_t entry_count;
+    uint32_t _pad2;
+    struct LxHostVerificationReceiptV1 receipt;
+} LxHostImportedResourceV1;
+
 /**
- * 单次输入事件。
+ * Explicitly selected sidecar. `role` is an existing native consumer slot.
+ */
+typedef struct LxHostSidecarV1 {
+    struct LxBytes resource_id;
+    struct LxBytes path;
+    uint32_t role;
+    uint32_t _pad;
+} LxHostSidecarV1;
+
+/**
+ * Borrowed distribution metadata. All pointed-to data is consumed during the call only.
+ */
+typedef struct LxHostDistributionV1 {
+    uint32_t size;
+    uint32_t version;
+    struct LxBytes distribution_root;
+    struct LxBytes manifest_bytes;
+    struct LxBytes active_release_id;
+    struct LxBytes previous_release_id;
+    struct LxHostByteArrayV1 imported_selection_ids;
+    const struct LxHostImportedResourceV1 *imported;
+    uint32_t imported_count;
+    uint32_t imported_pad;
+    const struct LxHostVerificationReceiptV1 *receipts;
+    uint32_t receipts_count;
+    uint32_t receipts_pad;
+    const struct LxHostSidecarV1 *sidecars;
+    uint32_t sidecars_count;
+    uint32_t sidecars_pad;
+} LxHostDistributionV1;
+
+/**
  *
  * `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
  * `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
@@ -1072,7 +1131,7 @@ typedef struct LxHostSettings {
      */
     uint32_t version;
     /**
-     * 偏移 8：当前输入方案编码（0..=7）。
+     * 偏移 8：当前输入方案编码（0..=8）。
      */
     uint32_t scheme;
     /**
@@ -1234,7 +1293,7 @@ typedef struct LxSchemeInfo {
      */
     uint32_t version;
     /**
-     * 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=7）。
+     * 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=8）。
      */
     uint32_t code;
     /**
@@ -1584,6 +1643,18 @@ LxStatus lx_host_create_with_domain(const struct LxHostConfig *config,
                                     struct lx_host **out_host);
 
 /**
+ * Versioned distribution-backed creation. Platform-owned metadata is borrowed for this call.
+ */
+LxStatus lx_host_create_v1(const struct LxHostConfig *config,
+                           const struct LxHostDistributionV1 *distribution,
+                           struct lx_host **out_host);
+
+/**
+ * Versioned distribution-backed reload. Failed validation/open leaves the current host intact.
+ */
+LxStatus lx_host_reload_v1(struct lx_host *host, const struct LxHostDistributionV1 *distribution);
+
+/**
  * Refresh the running host from an enabled lexicon catalog.
  *
  * This additive entry point leaves all legacy creation APIs and `LxHostConfig` versions
@@ -1645,7 +1716,7 @@ LxStatus lx_host_set_view(struct lx_host *host,
  * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
  *
  * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
- * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回
+ * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
  * [`LxStatus::InvalidArgument`]。
  * 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
  * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -1770,7 +1841,7 @@ LxStatus lx_host_dictionary_info(struct lx_host *host,
 /**
  * 读某个输入方案的静态元数据（settings UI Task 6 的多输入法支持）。只读、幂等。
  *
- * `code` 必须是 `0..=7`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
+ * `code` 必须是 `0..=8`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
  * [`LxStatus::InvalidArgument`]。`out_info.protocol_key` 指向静态字节，存活期与进程一致，
  * 宿主可长期保存；`size` / `version` 必须为 `sizeof(LxSchemeInfo)`（32）/
  * `LX_SCHEME_INFO_VERSION`。

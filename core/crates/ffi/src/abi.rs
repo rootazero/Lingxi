@@ -310,7 +310,73 @@ pub struct LxBytes {
     pub _pad: u32,
 }
 
-/// 单次输入事件。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostByteArrayV1 {
+    pub ptr: *const LxBytes,
+    pub count: u32,
+    pub _pad: u32,
+}
+
+/// Explicitly selected sidecar. `role` is an existing native consumer slot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostSidecarV1 {
+    pub resource_id: LxBytes,
+    pub path: LxBytes,
+    pub role: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostVerificationReceiptV1 {
+    pub resource_id: LxBytes,
+    pub release_id: LxBytes,
+    pub relative_path: LxBytes,
+    pub sha256: LxBytes,
+    pub byte_length: u64,
+    pub modified_seconds: u64,
+    pub modified_nanoseconds: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostImportedResourceV1 {
+    pub id: LxBytes,
+    pub path: LxBytes,
+    pub kind: u32,
+    pub _pad: u32,
+    pub byte_length: u64,
+    pub entry_count: u32,
+    pub _pad2: u32,
+    pub receipt: LxHostVerificationReceiptV1,
+}
+
+/// Borrowed distribution metadata. All pointed-to data is consumed during the call only.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostDistributionV1 {
+    pub size: u32,
+    pub version: u32,
+    pub distribution_root: LxBytes,
+    pub manifest_bytes: LxBytes,
+    pub active_release_id: LxBytes,
+    pub previous_release_id: LxBytes,
+    pub imported_selection_ids: LxHostByteArrayV1,
+    pub imported: *const LxHostImportedResourceV1,
+    pub imported_count: u32,
+    pub imported_pad: u32,
+    pub receipts: *const LxHostVerificationReceiptV1,
+    pub receipts_count: u32,
+    pub receipts_pad: u32,
+    pub sidecars: *const LxHostSidecarV1,
+    pub sidecars_count: u32,
+    pub sidecars_pad: u32,
+}
+
+
 ///
 /// `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
 /// `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
@@ -715,12 +781,14 @@ pub struct LxLearningStatistics {
 
 /// 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
 ///
-/// `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
-/// adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
-/// 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
-/// `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
+/// `dict_path` is the **borrowed active source path**: legacy mode returns the base
+/// dictionary file path, and versioned distribution mode returns the selected base payload
+/// file. It never returns the distribution root. It is valid until the next call on the same
+/// handle; the host must copy it during that interval.
+/// Callers must set `size` to `sizeof(LxDictionaryInfo)` (40) and `version` to
+/// [`LX_DICTIONARY_INFO_VERSION`].
 ///
-/// size = 40，align = 8。
+/// size = 40, align = 8.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxDictionaryInfo {

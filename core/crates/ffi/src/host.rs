@@ -25,6 +25,8 @@ use std::sync::Mutex;
 #[cfg(test)]
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
+use dict::distribution::{DistributionAdapter, FileIdentity, ImportedResource, VerificationReceipt};
+use dict::manifest::LexiconKind;
 use learning::{FileLearner, LearnerConfig};
 use pinyin::FuzzyMask;
 use statistics::{EnglishCommitKind, StatisticsDate, UsageDelta};
@@ -36,6 +38,7 @@ use crate::abi::{
     LX_SCHEME_INFO_VERSION, LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE,
     LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings,
     LxLearningStatistics, LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
+    LxHostDistributionV1,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -735,7 +738,116 @@ unsafe fn read_optional_path(bytes: LxBytes) -> Result<Option<PathBuf>, LxStatus
     Ok(Some(path.to_path_buf()))
 }
 
-/// v1 `LxHostConfig` 视图（48 字节）：尾部没有 `jianpin_enabled`。
+
+unsafe fn read_text(bytes: LxBytes) -> Result<String, LxStatus> {
+    if bytes.len == 0 {
+        return Ok(String::new());
+    }
+    if bytes.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let raw = unsafe { slice::from_raw_parts(bytes.ptr, bytes.len as usize) };
+    let text = core::str::from_utf8(raw).map_err(|_| LxStatus::InvalidUtf8)?;
+    if text.as_bytes().contains(&0) {
+        return Err(LxStatus::InvalidArgument);
+    }
+    Ok(text.to_owned())
+}
+
+unsafe fn distribution_snapshot(
+    input: *const LxHostDistributionV1,
+) -> Result<(dict::catalog::LexiconSnapshot, PathBuf, Option<PathBuf>, Vec<(u32, PathBuf)>), LxStatus> {
+    if input.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let input = unsafe { &*input };
+    if input.version != 1 || input.size != std::mem::size_of::<LxHostDistributionV1>() as u32
+        || input.imported_selection_ids.count > 4096
+        || input.imported_count > 4096 || input.receipts_count > 8192 || input.sidecars_count > 64
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let root = unsafe { read_optional_path(input.distribution_root) }?.ok_or(LxStatus::InvalidArgument)?;
+    let manifest = if input.manifest_bytes.len == 0 || input.manifest_bytes.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    } else {
+        unsafe { slice::from_raw_parts(input.manifest_bytes.ptr, input.manifest_bytes.len as usize) }
+    };
+    let active = unsafe { read_text(input.active_release_id) }?;
+    let previous = unsafe { read_text(input.previous_release_id) }?;
+    let active_ref = (!active.is_empty()).then_some(active.as_str());
+    let previous_ref = (!previous.is_empty()).then_some(previous.as_str());
+    let selection = if input.imported_selection_ids.count == 0 {
+        Vec::new()
+    } else if input.imported_selection_ids.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    } else {
+        unsafe { slice::from_raw_parts(input.imported_selection_ids.ptr, input.imported_selection_ids.count as usize) }
+            .iter().map(|value| unsafe { read_text(*value) }).collect::<Result<_, _>>()?
+    };
+    let imported_raw = if input.imported_count == 0 { &[][..] } else {
+        if input.imported.is_null() { return Err(LxStatus::InvalidArgument); }
+        unsafe { slice::from_raw_parts(input.imported, input.imported_count as usize) }
+    };
+    let receipts_raw = if input.receipts_count == 0 { &[][..] } else {
+        if input.receipts.is_null() { return Err(LxStatus::InvalidArgument); }
+        unsafe { slice::from_raw_parts(input.receipts, input.receipts_count as usize) }
+    };
+    let mut receipts = Vec::with_capacity(receipts_raw.len());
+    for receipt in receipts_raw {
+        let release = unsafe { read_text(receipt.release_id) }?;
+        receipts.push(VerificationReceipt {
+            resource_id: unsafe { read_text(receipt.resource_id) }?,
+            release_id: (!release.is_empty()).then_some(release),
+            relative_path: unsafe { read_text(receipt.relative_path) }?,
+            byte_length: receipt.byte_length,
+            sha256: unsafe { read_text(receipt.sha256) }?,
+            file_identity: FileIdentity { modified_seconds: receipt.modified_seconds, modified_nanoseconds: receipt.modified_nanoseconds },
+        });
+    }
+    let mut imported = Vec::with_capacity(imported_raw.len());
+    for value in imported_raw {
+        let kind_name = match value.kind { 0 => "base", 1 => "domain", 2 => "user", 3 => "code_table", _ => return Err(LxStatus::InvalidArgument) };
+        let receipt = &value.receipt;
+        let release = unsafe { read_text(receipt.release_id) }?;
+        imported.push(ImportedResource {
+            id: unsafe { read_text(value.id) }?,
+            kind: LexiconKind::parse(kind_name).ok_or(LxStatus::InvalidArgument)?,
+            path: unsafe { read_optional_path(value.path) }?.ok_or(LxStatus::InvalidArgument)?,
+            byte_length: value.byte_length,
+            entry_count: value.entry_count,
+            receipt: VerificationReceipt {
+                resource_id: unsafe { read_text(receipt.resource_id) }?,
+                release_id: (!release.is_empty()).then_some(release),
+                relative_path: unsafe { read_text(receipt.relative_path) }?,
+                byte_length: receipt.byte_length,
+                sha256: unsafe { read_text(receipt.sha256) }?,
+                file_identity: FileIdentity { modified_seconds: receipt.modified_seconds, modified_nanoseconds: receipt.modified_nanoseconds },
+            },
+        });
+    }
+    let sidecars = if input.sidecars_count == 0 { &[][..] } else {
+        if input.sidecars.is_null() { return Err(LxStatus::InvalidArgument); }
+        unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
+    };
+    let mut selected_sidecars = Vec::new();
+    let mut singleton_roles = std::collections::BTreeSet::new();
+    for sidecar in sidecars {
+        if !matches!(sidecar.role, 2 | 3) {
+            return Err(LxStatus::InvalidArgument);
+        }
+        if !singleton_roles.insert(sidecar.role) {
+            return Err(LxStatus::InvalidArgument);
+        }
+        let _ = unsafe { read_text(sidecar.resource_id) }?;
+        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        selected_sidecars.push((sidecar.role, path));
+    }
+    let snapshot = DistributionAdapter { root: &root, manifest_bytes: manifest, active_release_id: active_ref, previous_release_id: previous_ref, imported_selection_ids: &selection, imported: &imported, receipts: &receipts }.snapshot().map_err(|_| LxStatus::Internal)?;
+    let base_path = snapshot.enabled().find(|manifest| manifest.kind == LexiconKind::Base).and_then(|manifest| snapshot.payload_path(&manifest.id)).map(Path::to_path_buf);
+    Ok((snapshot, root, base_path, selected_sidecars))
+}
+
 ///
 /// 只在 `size == 48` 时使用；**不得**把 48 字节的指针直接当 v2/v3 读取尾部字段（会越界）。
 #[repr(C)]
@@ -1320,6 +1432,60 @@ pub unsafe extern "C" fn lx_host_create_with_domain(
 /// # Safety
 /// `host` must be a live handle returned by [`lx_host_create`] and not yet destroyed. When
 /// non-empty, `catalog_root.ptr` must point to `catalog_root.len` readable bytes for this call.
+unsafe fn reload_distribution_impl(
+    host: *mut LxHost,
+    input: *const LxHostDistributionV1,
+) -> Result<*const LxFrame, LxStatus> {
+    if host.is_null() { return Err(LxStatus::InvalidArgument); }
+    let (snapshot, root, base_path, _selected_sidecars) = unsafe { distribution_snapshot(input) }?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let engine_frame = inner.engine.reload_snapshot(&root, &snapshot)
+        .map_err(|error| if error.is_io() { LxStatus::NotFound } else { LxStatus::Internal })?;
+    let source_path = CString::new(base_path.ok_or(LxStatus::InvalidArgument)?.to_string_lossy().as_bytes())
+        .map_err(|_| LxStatus::InvalidArgument)?;
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.source_path = source_path;
+    inner.publish_frame(&engine_frame, inner.window_limit())
+}
+
+/// Versioned distribution-backed creation. Platform-owned metadata is borrowed for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_create_v1(
+    config: *const LxHostConfig,
+    distribution: *const LxHostDistributionV1,
+    out_host: *mut *mut LxHost,
+) -> LxStatus {
+    if out_host.is_null() { return LxStatus::InvalidArgument; }
+    ffi_guard(|| match unsafe { create_impl(config) } {
+        Ok(host) => match unsafe { reload_distribution_impl(host, distribution) } {
+            Ok(_) => { unsafe { *out_host = host }; LxStatus::Ok }
+            Err(status) => { unsafe { drop(Box::from_raw(host.cast::<LxHostInner>())) }; status }
+        },
+        Err(status) => status,
+    }, LxStatus::Internal)
+}
+
+/// Versioned distribution-backed reload. Failed validation/open leaves the current host intact.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_reload_v1(
+    host: *mut LxHost,
+    distribution: *const LxHostDistributionV1,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(|| match unsafe { reload_distribution_impl(host, distribution) } {
+        Ok(_) => LxStatus::Ok,
+        Err(status) => status,
+    }, LxStatus::Internal)
+}
+
+/// Refresh the running host from an enabled lexicon catalog.
 unsafe fn reload_catalog_impl(
     host: *mut LxHost,
     catalog_root: LxBytes,
@@ -2590,7 +2756,7 @@ fn statistics_windows(day: u32) -> (u32, u32) {
     (key(-6), key(-weekday_monday_zero))
 }
 
-unsafe fn read_text(bytes: LxBytes) -> Result<&'static str, LxStatus> {
+unsafe fn read_text_borrowed(bytes: LxBytes) -> Result<&'static str, LxStatus> {
     if bytes.len == 0 {
         return Ok("");
     }
@@ -2622,7 +2788,7 @@ pub unsafe extern "C" fn lx_host_record_english_exposure(
                 inner.exposure_generation = generation;
                 inner.exposed_words.clear();
             }
-            let text = match unsafe { read_text(word) } {
+            let text = match unsafe { read_text_borrowed(word) } {
                 Ok(x) => x,
                 Err(e) => return e,
             };
@@ -2711,7 +2877,7 @@ pub unsafe extern "C" fn lx_host_record_text_commit(
     ffi_guard(
         || {
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            let text = match unsafe { read_text(text) } {
+            let text = match unsafe { read_text_borrowed(text) } {
                 Ok(x) => x,
                 Err(e) => return e,
             };

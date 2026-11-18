@@ -584,6 +584,10 @@ enum LxStatus
      * 内部错误（含 panic containment）。
      */
     Internal = 8,
+    /**
+     * Unsupported by this FFI boundary.
+     */
+    Unsupported = 9,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1235,12 +1239,14 @@ typedef struct LxLearningStatistics {
 /**
  * 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
  *
- * `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
- * adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
- * 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
- * `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
+ * `dict_path` is the **borrowed active source path**: legacy mode returns the base
+ * dictionary file path, and versioned distribution mode returns the selected base payload
+ * file. It never returns the distribution root. It is valid until the next call on the same
+ * handle; the host must copy it during that interval.
+ * Callers must set `size` to `sizeof(LxDictionaryInfo)` (40) and `version` to
+ * [`LX_DICTIONARY_INFO_VERSION`].
  *
- * size = 40，align = 8。
+ * size = 40, align = 8.
  */
 typedef struct LxDictionaryInfo {
     /**

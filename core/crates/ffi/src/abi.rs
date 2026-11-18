@@ -291,6 +291,8 @@ pub enum LxStatus {
     TransactionRejected = 7,
     /// 内部错误（含 panic containment）。
     Internal = 8,
+    /// Unsupported by this FFI boundary.
+    Unsupported = 9,
 }
 
 /// 不拥有内存、只在调用期间有效的字节切片。

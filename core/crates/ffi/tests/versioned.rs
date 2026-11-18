@@ -228,6 +228,85 @@ fn duplicate_singleton_sidecar_rejection_preserves_existing_source() {
 }
 
 #[test]
+fn no_base_or_unknown_selection_rejects_without_mutating_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let legacy = temp.path().join("legacy.lx");
+    write_dictionary(&legacy);
+    let cfg = config(&legacy);
+    let mut host = ptr::null_mut();
+    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
+    let before = info_path(host);
+
+    let selected = [bytes("missing")];
+    let imported: [LxHostImportedResourceV1; 0] = [];
+    let no_base = distribution(
+        temp.path(),
+        &selected,
+        &imported,
+        &[],
+        r#"{"schema_version":1,"release_id":"unused","resources":[]}"#,
+    );
+    assert_eq!(
+        unsafe { lx_host_reload_v1(host, &no_base) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(info_path(host), before);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn supplied_sidecar_is_explicitly_unsupported() {
+    let temp = tempfile::tempdir().unwrap();
+    let legacy = temp.path().join("legacy.lx");
+    write_dictionary(&legacy);
+    let cfg = config(&legacy);
+    let mut host = ptr::null_mut();
+    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
+    let sidecar = LxHostSidecarV1 {
+        resource_id: bytes("english"),
+        path: bytes(legacy.to_str().unwrap()),
+        role: 2,
+        _pad: 0,
+    };
+    let selected: [LxBytes; 0] = [];
+    let imported: [LxHostImportedResourceV1; 0] = [];
+    let input = distribution(
+        temp.path(),
+        &selected,
+        &imported,
+        &[sidecar],
+        r#"{"schema_version":1,"release_id":"unused","resources":[]}"#,
+    );
+    assert_eq!(
+        unsafe { lx_host_reload_v1(host, &input) },
+        LxStatus::Unsupported
+    );
+    unsafe { lx_host_destroy(host) };
+}
+#[test]
+fn adapter_diagnostic_rejects_corrupt_optional_extension_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let legacy = temp.path().join("legacy.lx");
+    write_dictionary(&legacy);
+    let cfg = config(&legacy);
+    let mut host = ptr::null_mut();
+    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
+    let before = info_path(host);
+    let selected: [LxBytes; 0] = [];
+    let imported: [LxHostImportedResourceV1; 0] = [];
+    let manifest = r#"{"schema_version":1,"release_id":"r1","resources":[{"id":"official-ext","kind":"extension","filename":"broken.lx","byte_length":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}"#;
+    let input = distribution(temp.path(), &selected, &imported, &[], manifest);
+    let mut input = input;
+    input.active_release_id = bytes("r1");
+    assert_eq!(
+        unsafe { lx_host_reload_v1(host, &input) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(info_path(host), before);
+    unsafe { lx_host_destroy(host) };
+}
+#[test]
 fn legacy_creation_keeps_dictionary_file_path() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("base.lx");

@@ -202,12 +202,16 @@ public final class DictionaryLibrary: @unchecked Sendable {
             var state = try loadState()
             var selection = try installation.selection()
             let previousSelection = selection
+            var hasPendingImports = false
             for (kind, directory, prefix) in [("base", baseRoot, "base"), ("extension", extensionRoot, "extensions")] {
                 for item in try items(in: directory, bundled: false) {
                     let path = "\(prefix)/imported/\(item.id)"
                     let record: DictionaryImportedResource
                     if let registered = existing.first(where: { ($0.path == path || $0.sourceRelativePath == path) && $0.kind == kind }) {
-                        guard installation.importReceiptMatches(registered) else { continue }
+                        guard installation.importReceiptMatches(registered) else {
+                            hasPendingImports = true
+                            continue
+                        }
                         record = registered
                     } else {
                         do {
@@ -217,6 +221,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
                                     sourceFilename: item.id, sourceRelativePath: path, validate: validate)
                             }
                         } catch {
+                            hasPendingImports = true
                             NSLog("Could not register legacy dictionary %@: %@", item.url.path, error.localizedDescription)
                             continue
                         }
@@ -232,7 +237,8 @@ public final class DictionaryLibrary: @unchecked Sendable {
             }
             if selection != previousSelection { try installation.setSelection(selection) }
             try saveState(state)
-            try Data().write(to: marker, options: .atomic)
+            // Keep successful remaps, but do not mistake an I/O or validation failure for completion.
+            if !hasPendingImports { try Data().write(to: marker, options: .atomic) }
         }
     }
 

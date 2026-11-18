@@ -145,6 +145,13 @@ Verification for these six closures:
 - The regression reproduces the old filename-too-long error with a 252-byte ASCII stem plus `.LX`. It now verifies that the original 255-byte name and payload are unchanged and that the second export has the expected bounded name and readable payload. Additional cases cover multibyte stems and macOS decomposition of composed characters.
 - Built `FrameGateTests` and `HostSupportTests` on macOS. Direct `FrameGateTests.xctest` passed 112 XCTest and 3 Swift Testing cases, including both export tests; direct `HostSupportTests.xctest` filtered to `DictionaryLibraryTests` passed all 3 cases. The package-wide macOS suite and device tests were not rerun.
 
+## Retry incomplete macOS legacy imports on `0d6088dd`
+
+- The library saves successful registrations and selection remaps, but writes the global completion marker only when no eligible import is pending. Registration errors and unmatched receipts remain retryable; they do not clear the existing filename selection or delete its payload. The receipt check and stored source path let the next startup reuse completed registrations without duplicating them, and only remaining filename selections are remapped.
+- The two-startup native regression reproduced the premature marker and missing base registration before the fix. It now verifies that an injected base read error leaves the filename-selected payload readable on the legacy path, while a successful extension registration is retained. The next startup registers the base under a stable ID, enables V1 and returns a native candidate, without duplicating or re-enabling the completed extension after the user disables it.
+- Focused macOS builds and direct suites passed: `FrameGateTests` (113 XCTest and 3 Swift Testing cases), `BridgeTests` (108), and `HostSupportTests.DictionaryLibraryTests` (3). Shared `swift test` passed 50; guarded Rust FFI `layout` and `versioned` passed 18 and 11. The full macOS package suite and simulator/device validation were not rerun for this fix.
+- Eligible files with persistent errors may be retried on each startup; the existing validator does not distinguish permanent errors from transient ones. Existing completion markers are still honored.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

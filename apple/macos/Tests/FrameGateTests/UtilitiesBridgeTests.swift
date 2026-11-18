@@ -356,6 +356,71 @@ final class UtilitiesBridgeTests: XCTestCase {
         try verifyNonManifestFilename(String(repeating: "a", count: 180) + ".lx", migration: .registered)
     }
 
+    func testLegacyImportRetriesOnNextStartupWithoutRemappingCompletedImports() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let marker = installation.root.appendingPathComponent("legacy-library-imports-registered")
+        let legacy = directory.appendingPathComponent("dictionaries")
+        let baseName = "old base.lx"
+        let extensionName = "old extension.lx"
+        for path in ["base/\(baseName)", "extensions/\(extensionName)"] {
+            let source = legacy.appendingPathComponent(path)
+            try files.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: lxFixture, to: source)
+        }
+        try JSONSerialization.data(withJSONObject: ["activeBaseID": baseName, "enabledExtensionIDs": [extensionName]])
+            .write(to: legacy.appendingPathComponent("state.json"))
+
+        let firstStartup = DictionaryLibrary(root: installation.root)
+        try firstStartup.backfillLegacyImports { url, kind in
+            if kind == "base" { throw CocoaError(.fileReadUnknown) }
+            return try RustFFIBackend.validateImportedDictionary(url, kind: kind)
+        }
+        XCTAssertFalse(files.fileExists(atPath: marker.path))
+        let snapshot = try firstStartup.snapshot()
+        XCTAssertEqual(snapshot.activeBaseID, baseName)
+        let legacyBase = installation.root.appendingPathComponent("base/imported/\(baseName)")
+        let firstConfig = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertEqual(URL(fileURLWithPath: firstConfig.dictPath).resolvingSymlinksInPath(),
+                       legacyBase.resolvingSymlinksInPath())
+        XCTAssertNil(firstConfig.distribution)
+        let payload = try Data(contentsOf: lxFixture)
+        XCTAssertEqual(try Data(contentsOf: legacyBase), payload)
+        let completed = try XCTUnwrap(installation.importedResources().first)
+        XCTAssertEqual(try installation.importedResources(), [completed])
+        XCTAssertEqual(completed.sourceFilename, extensionName)
+        XCTAssertEqual(snapshot.enabledExtensionIDs, [completed.id])
+        _ = try firstStartup.setExtensionEnabled(completed.id, enabled: false)
+
+        let secondStartup = DictionaryLibrary(root: installation.root)
+        try secondStartup.backfillLegacyImports { url, kind in
+            XCTAssertEqual(kind, "base", "Already registered imports must not be revalidated")
+            return try RustFFIBackend.validateImportedDictionary(url, kind: kind)
+        }
+        XCTAssertTrue(files.fileExists(atPath: marker.path))
+        let imported = try installation.importedResources()
+        XCTAssertEqual(imported.count, 2)
+        XCTAssertEqual(imported.filter { $0.kind == "extension" }, [completed])
+        let base = try XCTUnwrap(imported.first { $0.kind == "base" })
+        XCTAssertNotEqual(base.id, baseName)
+        XCTAssertEqual(base.sourceRelativePath, "base/imported/\(baseName)")
+        XCTAssertEqual(try Data(contentsOf: installation.root.appendingPathComponent(base.path)), payload)
+        XCTAssertEqual(try Data(contentsOf: legacyBase), payload)
+        XCTAssertEqual(try secondStartup.snapshot().activeBaseID, base.id)
+        XCTAssertEqual(try installation.selection().selectedBaseID, base.id)
+        XCTAssertTrue(try secondStartup.snapshot().enabledExtensionIDs.isEmpty)
+        let config = HostConfig.installedBundle(configurationDirectory: directory)
+        let distribution = try XCTUnwrap(config.distribution)
+        XCTAssertTrue(distribution.supportsVersionedABI)
+        XCTAssertEqual(distribution.base.id, base.id)
+        XCTAssertTrue(distribution.extensions.isEmpty)
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        XCTAssertTrue(try haoCandidates(backend).contains("好"))
+    }
+
     private enum HistoricalImport { case unregistered, registered }
 
     private func verifyNonManifestFilename(_ name: String, migration: HistoricalImport?) throws {

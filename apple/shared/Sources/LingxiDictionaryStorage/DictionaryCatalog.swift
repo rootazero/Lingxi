@@ -144,13 +144,18 @@ public struct DictionaryImportedResource: Codable, Equatable, Sendable {
     public let entryCount: UInt32
     public let provenance: DictionaryImportProvenance
     public let receipt: DictionaryVerificationReceipt
+    public let sourceFilename: String?
+    public let sourceRelativePath: String?
     public init(id: String, kind: String, path: String, byteLength: UInt64, entryCount: UInt32,
-                provenance: DictionaryImportProvenance = .migratedLegacy, receipt: DictionaryVerificationReceipt) {
+                provenance: DictionaryImportProvenance = .migratedLegacy, receipt: DictionaryVerificationReceipt,
+                sourceFilename: String? = nil, sourceRelativePath: String? = nil) {
         self.id = id; self.kind = kind; self.path = path; self.byteLength = byteLength; self.entryCount = entryCount
         self.provenance = provenance; self.receipt = receipt
+        self.sourceFilename = sourceFilename; self.sourceRelativePath = sourceRelativePath
     }
     enum CodingKeys: String, CodingKey {
         case id, kind, path, byteLength = "byte_length", entryCount = "entry_count", provenance, receipt
+        case sourceFilename = "source_filename", sourceRelativePath = "source_relative_path"
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -159,6 +164,8 @@ public struct DictionaryImportedResource: Codable, Equatable, Sendable {
         entryCount = try values.decode(UInt32.self, forKey: .entryCount)
         provenance = try values.decodeIfPresent(DictionaryImportProvenance.self, forKey: .provenance) ?? .migratedLegacy
         receipt = try values.decode(DictionaryVerificationReceipt.self, forKey: .receipt)
+        sourceFilename = try values.decodeIfPresent(String.self, forKey: .sourceFilename)
+        sourceRelativePath = try values.decodeIfPresent(String.self, forKey: .sourceRelativePath)
     }
 }
 

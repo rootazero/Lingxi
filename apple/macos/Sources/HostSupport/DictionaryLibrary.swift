@@ -153,14 +153,14 @@ public final class DictionaryLibrary: @unchecked Sendable {
                                  validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryImportedResource {
         try self.validate(source)
         try prepareDirectories()
-        let name = uniqueName(for: source)
-        let relativePath = "\(kind == "base" ? "base" : "extensions")/imported/\(name)"
+        // The native catalog uses the physical basename, not the source filename.
+        let id = "import-\(UUID().uuidString.lowercased())"
+        let relativePath = "\(kind == "base" ? "base" : "extensions")/imported/\(id).lx"
         let destination = installation.root.appendingPathComponent(relativePath)
         try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
         do {
-            // The native catalog requires lowercase ASCII IDs, independent of user filenames.
-            let id = "import-\(UUID().uuidString.lowercased())"
-            return try installation.backfillUserImport(id: id, kind: kind, relativePath: relativePath, validate: validate)
+            return try installation.backfillUserImport(id: id, kind: kind, relativePath: relativePath,
+                sourceFilename: source.lastPathComponent, validate: validate)
         } catch {
             try? fileManager.removeItem(at: destination)
             throw error
@@ -178,9 +178,20 @@ public final class DictionaryLibrary: @unchecked Sendable {
     public func backfillLegacyImports(validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws {
         try lock.withLock {
             let marker = root.appendingPathComponent("legacy-library-imports-registered")
-            guard !fileManager.fileExists(atPath: marker.path) else { return }
             try migrateLegacy()
             let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
+            // Earlier builds could write the marker while still registering unsafe basenames.
+            let byID = Dictionary(grouping: try installation.importedResources(), by: \.id)
+            for id in byID.keys.sorted() {
+                guard let matches = byID[id], let existing = matches.first, existing.provenance == .user,
+                      matches.allSatisfy({ $0 == existing }),
+                      !Self.isNativeFilename(URL(fileURLWithPath: existing.path).lastPathComponent),
+                      installation.importReceiptMatches(existing) else { continue }
+                try withNativePayload(path: existing.path, id: id, in: installation) { path in
+                    try installation.rebindUserImport(existing, to: path)
+                }
+            }
+            guard !fileManager.fileExists(atPath: marker.path) else { return }
             let existing = try installation.importedResources()
             var state = try loadState()
             var selection = try installation.selection()
@@ -189,13 +200,16 @@ public final class DictionaryLibrary: @unchecked Sendable {
                 for item in try items(in: directory, bundled: false) {
                     let path = "\(prefix)/imported/\(item.id)"
                     let record: DictionaryImportedResource
-                    if let registered = existing.first(where: { $0.path == path && $0.kind == kind }) {
+                    if let registered = existing.first(where: { ($0.path == path || $0.sourceRelativePath == path) && $0.kind == kind }) {
                         guard installation.importReceiptMatches(registered) else { continue }
                         record = registered
                     } else {
                         do {
-                            record = try installation.backfillUserImport(id: "import-\(UUID().uuidString.lowercased())",
-                                kind: kind, relativePath: path, validate: validate)
+                            let id = "import-\(UUID().uuidString.lowercased())"
+                            record = try withNativePayload(path: path, id: id, in: installation) { nativePath in
+                                try installation.backfillUserImport(id: id, kind: kind, relativePath: nativePath,
+                                    sourceFilename: item.id, sourceRelativePath: path, validate: validate)
+                            }
                         } catch {
                             NSLog("Could not register legacy dictionary %@: %@", item.url.path, error.localizedDescription)
                             continue
@@ -321,10 +335,13 @@ public final class DictionaryLibrary: @unchecked Sendable {
                     guard !distribution.conflictingImportIDs.contains(record.id),
                           seenEnabledExtensions.insert(record.id).inserted else { return nil }
                 }
-                return DictionaryLibraryItem(id: record.id, name: url.deletingPathExtension().lastPathComponent, url: url, isBundled: false)
+                let name = record.sourceFilename ?? url.lastPathComponent
+                return DictionaryLibraryItem(id: record.id, name: (name as NSString).deletingPathExtension, url: url, isBundled: false)
             }
-            let registeredPaths = Set(records.filter { $0.kind == kind }.map {
-                root.appendingPathComponent($0.path).resolvingSymlinksInPath().path
+            let registeredPaths = Set(records.filter { $0.kind == kind }.flatMap { record in
+                [record.path, record.sourceRelativePath].compactMap { $0 }.map {
+                    root.appendingPathComponent($0).resolvingSymlinksInPath().path
+                }
             })
             return try catalog + items(in: directory, bundled: false).filter {
                 !registeredPaths.contains($0.url.resolvingSymlinksInPath().path)
@@ -421,8 +438,37 @@ public final class DictionaryLibrary: @unchecked Sendable {
         try data.write(to: stateURL, options: .atomic)
     }
 
-    private func uniqueName(for source: URL) -> String {
-        "\(UUID().uuidString)-\(source.deletingPathExtension().lastPathComponent).lx"
+    private static func isNativeFilename(_ name: String) -> Bool {
+        // Match the local-manifest filename contract in core/crates/dict/src/manifest.rs.
+        name.utf8.count <= 128 && !name.hasPrefix(".") && name.hasSuffix(".lx")
+            && name.wholeMatch(of: /[A-Za-z0-9._-]+/) != nil
+    }
+
+    private func withNativePayload<T>(path: String, id: String, in installation: DictionaryInstallation,
+                                      publish: (String) throws -> T) throws -> T {
+        let source = installation.root.appendingPathComponent(path)
+        guard !Self.isNativeFilename(source.lastPathComponent) else { return try publish(path) }
+        let prefix = (path as NSString).deletingLastPathComponent
+        // Keep the old filename and inode available. A symlink is not a valid receipt payload.
+        let stem = String(id.prefix(100))
+        var suffix = 0
+        while true {
+            let filename = suffix == 0 ? "\(stem).lx" : "\(stem)-\(suffix).lx"
+            let nativePath = "\(prefix)/\(filename)"
+            let destination = installation.root.appendingPathComponent(nativePath)
+            do {
+                try fileManager.linkItem(at: source, to: destination)
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                suffix += 1
+                continue
+            }
+            do {
+                return try publish(nativePath)
+            } catch {
+                try? fileManager.removeItem(at: destination)
+                throw error
+            }
+        }
     }
 
     private func exportFile(_ source: URL, to destination: URL) throws {

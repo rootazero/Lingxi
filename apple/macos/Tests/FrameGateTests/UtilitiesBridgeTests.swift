@@ -208,6 +208,111 @@ final class UtilitiesBridgeTests: XCTestCase {
         _ = try haoCandidates(backend)
     }
 
+    func testNewImportsWithNonManifestFilenamesStartVersionedHost() throws {
+        for name in ["我的词库.lx", "my dictionary.lx", String(repeating: "a", count: 180) + ".lx"] {
+            try verifyNonManifestFilename(name, migration: nil)
+        }
+    }
+
+    func testHistoricalImportsWithNonManifestFilenamesStartVersionedHost() throws {
+        try verifyNonManifestFilename("我的 词库.lx", migration: .unregistered)
+        try verifyNonManifestFilename(String(repeating: "a", count: 180) + ".lx", migration: .registered)
+    }
+
+    private enum HistoricalImport { case unregistered, registered }
+
+    private func verifyNonManifestFilename(_ name: String, migration: HistoricalImport?) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let library = DictionaryLibrary(root: installation.root)
+        let validator = RustFFIBackend.validateImportedDictionary
+        let basePath = "base/imported/\(name)"
+        let extensionPath = "extensions/imported/\(name)"
+        let baseSource = (migration == .registered ? installation.root.appendingPathComponent(basePath)
+            : directory.appendingPathComponent(migration == nil ? "inputs/\(name)" : "dictionaries/base/\(name)"))
+        let extensionSource = (migration == .registered ? installation.root.appendingPathComponent(extensionPath)
+            : directory.appendingPathComponent(migration == nil ? "inputs/ext/\(name)" : "dictionaries/extensions/\(name)"))
+        for source in [baseSource, extensionSource] {
+            try files.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try files.copyItem(at: lxFixture, to: baseSource)
+        var extensionBytes = try Data(contentsOf: lxFixture)
+        // The fixture stores UTF-8 candidate text; give the extension an independently observable word.
+        let word = try XCTUnwrap(extensionBytes.range(of: Data("好".utf8)))
+        extensionBytes.replaceSubrange(word, with: "郝".utf8)
+        try extensionBytes.write(to: extensionSource)
+
+        let previous: [DictionaryImportedResource]
+        switch migration {
+        case .registered:
+            previous = try [("old-base", "base", basePath), ("old-extension", "extension", extensionPath)].map {
+                try installation.backfillUserImport(id: $0.0, kind: $0.1, relativePath: $0.2, validate: validator)
+            }
+            try installation.setSelection(.init(selectedBaseID: "old-base", enabledExtensionIDs: ["old-extension"]))
+            try Data().write(to: installation.root.appendingPathComponent("legacy-library-imports-registered"))
+            // An unrelated preexisting filename must never be overwritten by rebinding.
+            try files.copyItem(at: lxFixture, to: installation.root.appendingPathComponent("extensions/imported/old-extension.lx"))
+        case .unregistered:
+            previous = []
+            try JSONSerialization.data(withJSONObject: ["activeBaseID": name, "enabledExtensionIDs": [name]])
+                .write(to: directory.appendingPathComponent("dictionaries/state.json"))
+        case nil:
+            previous = []
+            _ = try library.importBase(from: baseSource, validate: validator)
+            let snapshot = try library.importExtension(from: extensionSource, validate: validator)
+            let id = try XCTUnwrap(snapshot.extensions.first?.id)
+            XCTAssertFalse(snapshot.enabledExtensionIDs.contains(id))
+            _ = try library.setExtensionEnabled(id, enabled: true)
+        }
+        try library.backfillLegacyImports(validate: validator)
+        let snapshot = try library.snapshot()
+        let config = HostConfig.installedBundle(configurationDirectory: directory)
+        let distribution = try XCTUnwrap(config.distribution)
+        XCTAssertTrue(distribution.supportsVersionedABI)
+        XCTAssertEqual(distribution.extensions.count, 1)
+        let imported = try installation.importedResources()
+        XCTAssertEqual(imported.count, 2)
+        let stem = (name as NSString).deletingPathExtension
+        XCTAssertEqual(snapshot.base.map(\.name), [stem])
+        XCTAssertEqual(snapshot.extensions.filter { snapshot.enabledExtensionIDs.contains($0.id) }.map(\.name), [stem])
+        for record in imported {
+            XCTAssertEqual(record.sourceFilename, name)
+            XCTAssertEqual(record.receipt.relativePath, record.path)
+            XCTAssertTrue(installation.importReceiptMatches(record))
+            let url = installation.root.appendingPathComponent(record.path)
+            XCTAssertNotEqual(url.lastPathComponent, name)
+            if migration != nil {
+                let sourcePath = record.kind == "base" ? basePath : extensionPath
+                XCTAssertEqual(record.sourceRelativePath, sourcePath)
+                let source = installation.root.appendingPathComponent(sourcePath)
+                let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+                XCTAssertEqual(try source.resourceValues(forKeys: keys).fileResourceIdentifier as? NSObject,
+                               try url.resourceValues(forKeys: keys).fileResourceIdentifier as? NSObject)
+            }
+        }
+        for old in previous {
+            let current = try XCTUnwrap(imported.first { $0.id == old.id })
+            XCTAssertEqual(current.receipt.fileIdentity, old.receipt.fileIdentity)
+            XCTAssertEqual(current.receipt.sha256, old.receipt.sha256)
+        }
+        if migration == .registered {
+            XCTAssertEqual(distribution.base.id, "old-base")
+            XCTAssertEqual(distribution.extensions.map(\.id), ["old-extension"])
+            XCTAssertEqual(distribution.extensions.map(\.url.lastPathComponent), ["old-extension-1.lx"])
+            XCTAssertEqual(try Data(contentsOf: installation.root.appendingPathComponent("extensions/imported/old-extension.lx")),
+                           try Data(contentsOf: lxFixture))
+        }
+        XCTAssertTrue(files.fileExists(atPath: baseSource.path))
+        XCTAssertTrue(files.fileExists(atPath: extensionSource.path))
+        try library.backfillLegacyImports(validate: validator)
+        XCTAssertEqual(try installation.importedResources(), imported)
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        XCTAssertTrue(try haoCandidates(backend).contains("郝"))
+    }
+
     func testOptionalImportDuplicatesDoNotDisableOfficialNativeHost() throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)

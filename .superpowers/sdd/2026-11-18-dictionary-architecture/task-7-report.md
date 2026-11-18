@@ -121,6 +121,18 @@ Verification for these six closures:
 - Guarded Rust `cargo test -p ffi --test versioned --test layout`: 11 + 18 passed. Regenerated `lingxi_track_a.h` matched byte-for-byte. `git diff --check` passed, and the pre-existing Task 6 report and core FFI hunks retained their baseline checksum.
 - The iOS Release simulator build succeeded using the `xcodebuild` command above. No simulator keyboard interaction or physical device verification was performed in this round.
 
+## macOS native filename fix on `a3dbff49`
+
+- New library imports use `<import-id>.lx` for the payload and store the original filename separately for display. Unsafe flat files from older libraries register an ASCII hard link in the same flat directory; their source filenames and paths are retained. Safe historical filenames still register in place.
+- Previously registered unsafe paths are repaired even when the old registration marker already exists. The alias receives a receipt for its actual path after the old SHA-256, size, and file identity match; IDs and selection stay unchanged. Occupied alias names get deterministic numeric suffixes. Legacy source files remain available and are not listed a second time.
+- Real macOS V1 tests cover Unicode, spaces, and an over-128-byte basename for both new base and extension imports. They also cover historical filename selections and preexisting registered IDs, alias collision handling, receipt identity, and repeat startup. Each configuration produces the base candidate `好` and the independent extension candidate `郝`.
+
+### Verification
+
+- Shared `swift test`: 50 passed. iOS `swift test`: 297 passed. iOS native `RustFFISmokeTests` with the retained fixture and native archive: 14 passed.
+- macOS built `FrameGateTests`, `BridgeTests`, and `HostSupportTests`. Direct test runs passed: `FrameGateTests` 109 XCTest and 3 Swift Testing cases, `BridgeTests` 108 cases, and `HostSupportTests.DictionaryLibraryTests` 3 cases.
+- `git diff --check` passed. Regenerating `lingxi_track_a.h` and comparing bytes passed. No official resources, Rust implementation, or ABI layouts changed. The protected unstaged core FFI diff retained its baseline SHA-256. Full macOS package tests, interactive keyboard reload, and physical devices were not exercised in this fix.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

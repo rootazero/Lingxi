@@ -195,6 +195,7 @@ public struct DictionaryInstallation: Sendable {
     /// Registers an already-placed flat user import without copying or changing its identity.
     @discardableResult
     public func backfillUserImport(id: String, kind: String, relativePath: String,
+                                   sourceFilename: String? = nil, sourceRelativePath: String? = nil,
                                    validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryImportedResource {
         guard kind == "base" || kind == "extension", DictionaryRelease.validName(id),
               !relativePath.hasPrefix("/"), relativePath.hasSuffix(".lx") else {
@@ -208,13 +209,35 @@ public struct DictionaryInstallation: Sendable {
         guard validation.formatVersion == 1, validation.entryCount > 0 else { throw DictionaryDistributionError.invalid("Invalid user dictionary") }
         let record = DictionaryImportedResource(id: id, kind: kind, path: relativePath,
             byteLength: UInt64(try fileLength(file)), entryCount: validation.entryCount, provenance: .user,
-            receipt: try receipt(resourceID: id, releaseID: nil, file: file))
+            receipt: try receipt(resourceID: id, releaseID: nil, file: file),
+            sourceFilename: sourceFilename, sourceRelativePath: sourceRelativePath)
         var records = try importedResources()
         if let index = records.firstIndex(where: { $0.id == id }) {
             guard records[index] == record else { throw DictionaryDistributionError.invalid("User dictionary metadata mismatch") }
         } else { records.append(record) }
         try saveJSON(records, at: root.appendingPathComponent("imports.json")); return record
     }
+    /// Rebind a verified flat registration to another name for the same payload.
+    public func rebindUserImport(_ record: DictionaryImportedResource, to relativePath: String) throws {
+        var records = try importedResources()
+        guard record.provenance == .user, importReceiptMatches(record),
+              records.contains(record), records.allSatisfy({ $0.id != record.id || $0 == record }) else {
+            throw DictionaryDistributionError.invalid("Cannot rebind unverified or ambiguous user dictionary")
+        }
+        let oldReceipt = record.receipt
+        let newReceipt = try receipt(resourceID: record.id, releaseID: nil, file: root.appendingPathComponent(relativePath))
+        guard newReceipt.relativePath == relativePath, newReceipt.byteLength == oldReceipt.byteLength,
+              newReceipt.sha256 == oldReceipt.sha256, newReceipt.fileIdentity == oldReceipt.fileIdentity else {
+            throw DictionaryDistributionError.invalid("User dictionary payload changed during rebinding")
+        }
+        let rebound = DictionaryImportedResource(id: record.id, kind: record.kind, path: relativePath,
+            byteLength: record.byteLength, entryCount: record.entryCount, provenance: record.provenance, receipt: newReceipt,
+            sourceFilename: record.sourceFilename ?? URL(fileURLWithPath: record.path).lastPathComponent,
+            sourceRelativePath: record.sourceRelativePath ?? record.path)
+        for index in records.indices where records[index] == record { records[index] = rebound }
+        try saveJSON(records, at: root.appendingPathComponent("imports.json"))
+    }
+
     /// Imports each legacy source independently. The record is the visibility marker: an orphaned
     /// staged/payload file is deliberately ignored on the next scan and never deletes its source.
     @discardableResult

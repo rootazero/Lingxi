@@ -91,6 +91,15 @@ struct IOSConfigurationTests {
         #expect(decoded == configuration)
     }
 
+    @Test func iPadKeyboardFormPersistsAndDefaultsForLegacyConfiguration() throws {
+        let configuration = IOSConfiguration().withIPadKeyboardForm(.split)
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
+        #expect(object["ipad_keyboard_form"] as? String == "split")
+        #expect(try JSONDecoder().decode(IOSConfiguration.self, from: JSONEncoder().encode(configuration)) == configuration)
+        let legacy = try JSONDecoder().decode(IOSConfiguration.self, from: Data(#"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"qwerty26"}"#.utf8))
+        #expect(legacy.iPadKeyboardForm == .full)
+    }
+
     @Test func schemaV3RequiresFamilyAndLayoutAndDefaultsMissingShuangpinScheme() throws {
         let data = Data(#"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"nineKey","inputScheme":"quanpin"}"#.utf8)
         let configuration = try JSONDecoder().decode(IOSConfiguration.self, from: data)

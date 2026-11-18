@@ -8,6 +8,22 @@ enum KeyboardGeometry {
         let weight: Double
     }
 
+    struct Segment {
+        let keys: [Key]
+        let x: Double
+        let width: Double
+        let gaps: [Double]
+
+        init(keys: [Key], x: Double, width: Double, gap: Double, outerGap: Double? = nil) {
+            self.keys = keys
+            self.x = x
+            self.width = width
+            self.gaps = keys.count < 2 ? [] : (0..<(keys.count - 1)).map { index in
+                index == 0 || index == keys.count - 2 ? outerGap ?? gap : gap
+            }
+        }
+    }
+
     struct Row {
         let keys: [Key]
         let y: Double
@@ -15,6 +31,7 @@ enum KeyboardGeometry {
         let left: Double
         let right: Double
         let gaps: [Double]
+        let segments: [Segment]?
 
         init(keys: [Key], y: Double, height: Double, left: Double, right: Double, gap: Double, outerGap: Double? = nil) {
             self.keys = keys
@@ -25,6 +42,7 @@ enum KeyboardGeometry {
             self.gaps = keys.count < 2 ? [] : (0..<(keys.count - 1)).map { index in
                 index == 0 || index == keys.count - 2 ? outerGap ?? gap : gap
             }
+            self.segments = nil
         }
 
         init(keys: [Key], y: Double, height: Double, left: Double, right: Double, gaps: [Double]) {
@@ -34,10 +52,24 @@ enum KeyboardGeometry {
             self.left = left
             self.right = right
             self.gaps = gaps
+            self.segments = nil
+        }
+
+        init(segments: [Segment], y: Double, height: Double) {
+            self.keys = segments.flatMap(\.keys)
+            self.y = y
+            self.height = height
+            self.left = 0
+            self.right = 0
+            self.gaps = []
+            self.segments = segments
         }
 
         func offset(y: Double) -> Row {
-            Row(keys: keys, y: self.y + y, height: height, left: left, right: right, gaps: gaps)
+            if let segments {
+                return Row(segments: segments, y: self.y + y, height: height)
+            }
+            return Row(keys: keys, y: self.y + y, height: height, left: left, right: right, gaps: gaps)
         }
     }
 
@@ -54,10 +86,10 @@ enum KeyboardGeometry {
         case .phone where (320...500).contains(bounds.width) &&
             (phoneMetrics(width: bounds.width, nineKey: scheme == .nineKey).contentHeight...400).contains(bounds.height):
             return scheme == .nineKey ? .iPhoneNineKeyPortrait : .iPhonePortrait
-        case .pad where (700..<950).contains(bounds.width) && (320...430).contains(bounds.height):
-            return .iPadCompactPortrait
+        case .pad where (700..<950).contains(bounds.width) && (245...430).contains(bounds.height):
+            return traits.iPadKeyboardForm == .split ? .iPadSplitPortrait : .iPadCompactPortrait
         case .pad where (950...1100).contains(bounds.width) && (383...460).contains(bounds.height):
-            return .iPadFullPortrait
+            return traits.iPadKeyboardForm == .split ? .iPadSplitPortrait : .iPadFullPortrait
         default:
             return .unsupported
         }
@@ -69,6 +101,7 @@ enum KeyboardGeometry {
         case .iPhoneNineKeyPortrait: return nineKeyRows(width: width, action: action)
         case .iPadCompactPortrait: return compactRows(wide: width >= 795, action: action)
         case .iPadFullPortrait: return fullRows(action: action)
+        case .iPadSplitPortrait: return IPadSplitGeometry.rows(width: width, action: action, state: .init(), policy: .init())
         case .unsupported: return []
         }
     }
@@ -258,6 +291,34 @@ enum KeyboardGeometry {
                 return phoneEmojiRows(width: width, state: state, action: action)
             default:
                 break
+            }
+        }
+        if mode == .iPadSplitPortrait {
+            let split = IPadSplitGeometry.rows(width: width, action: action, state: state, policy: policy)
+            guard state.layer == .alphabet else { return split }
+            let composing = frame.preedit.contains { !$0.text.isEmpty }
+            return split.enumerated().map { rowIndex, row in
+                let keys = row.keys.enumerated().map { _, key -> Key in
+                    guard case .input(let text) = key.action else { return key }
+                    return Key(action: alphabetAction(text, state: state, policy: policy, composing: composing,
+                                                     hasCandidates: !frame.candidates.isEmpty), weight: key.weight)
+                }
+                let presented = keys.flatMap { value -> [Key] in
+                    guard rowIndex == split.count - 1, value.action == .space,
+                          state.language == .chinese, frame.auxiliary.enabled, frame.auxiliary.available else { return [value] }
+                    return [key(.input(frame.auxiliary.trigger), 60), key(.space, value.weight - 60)]
+                }
+                guard let segments = row.segments else {
+                    return Row(keys: presented, y: row.y, height: row.height, left: row.left, right: row.right, gaps: row.gaps)
+                }
+                var offset = 0
+                let mapped = segments.map { segment in
+                    let segmentKeys = Array(presented[offset..<(offset + segment.keys.count)])
+                    offset += segment.keys.count
+                    return Segment(keys: segmentKeys, x: segment.x, width: segment.width, gap: segment.gaps.first ?? 6,
+                                   outerGap: segment.gaps.first)
+                }
+                return Row(segments: mapped, y: row.y, height: row.height)
             }
         }
         if mode == .iPadCompactPortrait || mode == .iPadFullPortrait {
@@ -457,7 +518,7 @@ enum KeyboardGeometry {
         case .switchToLatin: label = state.language == .chinese ? (nineKey ? "ABC" : "abc") : "拼音"; available = true
         case .space: label = nineKey ? (composing ? "选 定" : "空 格") : spaceLabel; available = true
         case .alphabet:
-            label = (mode == .iPadCompactPortrait || mode == .iPadFullPortrait) &&
+            label = (mode == .iPadCompactPortrait || mode == .iPadFullPortrait || mode == .iPadSplitPortrait) &&
                 (state.layer == .emoji || state.layer == .emoticons) ? "A B C" :
                 (state.language == .chinese ? "拼音" : "ABC")
             available = true
@@ -516,7 +577,7 @@ enum KeyboardGeometry {
     private static func secondaryLegend(_ key: KeyboardKeyLayout, state: KeyboardInputState, mode: KeyboardLayoutMode) -> String? {
         if mode == .iPhoneNineKeyPortrait { return nil }
         guard state.layer == .alphabet, !state.shiftHeld else { return nil }
-        if mode == .iPadCompactPortrait {
+        if mode == .iPadCompactPortrait || mode == .iPadSplitPortrait {
             return compactSecondaryLegends[key.label]
         }
         guard mode == .iPadFullPortrait else { return nil }
@@ -552,10 +613,30 @@ enum KeyboardGeometry {
 
     static func place(_ rows: [Row], in bounds: KeyboardRect, stripHeight: Double) -> [[KeyboardKeyLayout]] {
         rows.enumerated().map { rowIndex, row in
-            let unit = (bounds.width - row.left - row.right - row.gaps.reduce(0, +)) /
-                row.keys.reduce(0) { $0 + $1.weight }
             let top = rowIndex == 0 ? stripHeight : (rows[rowIndex - 1].y + rows[rowIndex - 1].height + row.y) / 2
             let bottom = rowIndex == rows.count - 1 ? min(row.y + row.height + 4, bounds.height) : (row.y + row.height + rows[rowIndex + 1].y) / 2
+            if let segments = row.segments {
+                return segments.enumerated().flatMap { segmentIndex, segment in
+                    let unit = (segment.width - segment.gaps.reduce(0, +)) /
+                        segment.keys.reduce(0) { $0 + $1.weight }
+                    return segment.keys.enumerated().map { column, key in
+                        let prefix = segment.keys.prefix(column).reduce(0) { $0 + $1.weight }
+                        let x = bounds.x + segment.x + unit * prefix + segment.gaps.prefix(column).reduce(0, +)
+                        let visual = KeyboardRect(x: x, y: bounds.y + row.y, width: unit * key.weight, height: row.height)
+                        let hitLeft = bounds.x + segment.x + (column == 0 ? 0 : x - (bounds.x + segment.x) - segment.gaps[column - 1] / 2)
+                        let hitRight = column == segment.keys.count - 1 ? bounds.x + segment.x + segment.width : visual.maxX + segment.gaps[column] / 2
+                        let hitTop = bounds.y + top
+                        let hitBottom = bounds.y + bottom
+                        let hit = KeyboardRect(x: min(hitLeft, visual.x), y: min(hitTop, visual.y),
+                            width: max(hitRight, visual.maxX) - min(hitLeft, visual.x),
+                            height: max(hitBottom, visual.maxY) - min(hitTop, visual.y))
+                        return makeKey(action: key.action, visual: visual, hit: hit,
+                            identifier: "key-\(rowIndex)-\(segmentIndex)-\(column)")
+                    }
+                }
+            }
+            let unit = (bounds.width - row.left - row.right - row.gaps.reduce(0, +)) /
+                row.keys.reduce(0) { $0 + $1.weight }
             return row.keys.enumerated().map { column, key in
                 let prefix = row.keys.prefix(column).reduce(0) { $0 + $1.weight }
                 let x = bounds.x + row.left + unit * prefix + row.gaps.prefix(column).reduce(0, +)

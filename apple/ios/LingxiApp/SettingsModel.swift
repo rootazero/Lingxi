@@ -228,6 +228,11 @@ final class SettingsModel {
     }
 
     @discardableResult
+    func selectIPadKeyboardForm(_ form: IOSKeyboardForm) -> Bool {
+        save({ $0.withIPadKeyboardForm(form) }, successMessage: "已保存")
+    }
+
+    @discardableResult
     func selectShuangpinScheme(_ scheme: IOSShuangpinScheme) -> Bool {
         save({ $0.withShuangpinScheme(scheme) }, successMessage: "已保存")
     }

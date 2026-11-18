@@ -10,13 +10,14 @@ func layoutTraits(
     contrast: KeyboardTraits.Contrast = .normal,
     contentSize: KeyboardTraits.ContentSize = .large,
     context: KeyboardTraits.InputContext = .text,
-    returnAction: KeyboardReturnAction = .return
+    returnAction: KeyboardReturnAction = .return,
+    iPadKeyboardForm: IOSKeyboardForm = .full
 ) -> KeyboardTraits {
     KeyboardTraits(
         idiom: idiom, hostViewport: viewport, canvasWidth: width, availableHeight: height,
         safeArea: safeArea, appearance: appearance, contrast: contrast,
-        contentSize: contentSize, inputContext: context, returnAction: returnAction
-    )
+        contentSize: contentSize, inputContext: context, returnAction: returnAction,
+        iPadKeyboardForm: iPadKeyboardForm)
 }
 
 @Test("Measured portrait row structures include both compact arrangements", arguments: [

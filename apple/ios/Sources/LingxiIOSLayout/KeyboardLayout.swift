@@ -33,14 +33,15 @@ public struct KeyboardLayout: Equatable, Sendable {
         let phone = mode == .iPhonePortrait || mode == .iPhoneNineKeyPortrait
         let nineKey = mode == .iPhoneNineKeyPortrait
         let pinyinHeight = nineKey ? 38.0 : 0
-        let iPadEmojiPanel = (mode == .iPadCompactPortrait || mode == .iPadFullPortrait) &&
+        let iPadEmojiPanel = (mode == .iPadCompactPortrait || mode == .iPadFullPortrait || mode == .iPadSplitPortrait) &&
             (inputState.layer == .emoji || inputState.layer == .emoticons)
         let stripHeight = phone ? 44.0 : (iPadEmojiPanel && !inputState.panelSearchPresented ? 0.0 : 54.0)
         let presented = KeyboardGeometry.presentedRows(
             mode: mode, width: bounds.width, action: traits.returnAction, state: inputState,
             policy: literalPolicy, frame: frame)
         let candidateOffset = mode == .iPhonePortrait && !frame.preedit.isEmpty ? 4.0 : 0
-        let positioned = presented.map { $0.offset(y: candidateOffset) }
+        let iPadCompactOffset = !iPadEmojiPanel && (mode == .iPadCompactPortrait || mode == .iPadSplitPortrait) && bounds.height < 320 ? -55.0 : 0
+        let positioned = presented.map { $0.offset(y: candidateOffset + iPadCompactOffset) }
         let placed = nineKey && inputState.language == .chinese
             ? KeyboardGeometry.placeNineKey(positioned, in: bounds, stripHeight: stripHeight + pinyinHeight)
             : KeyboardGeometry.place(positioned, in: bounds, stripHeight: stripHeight + pinyinHeight)

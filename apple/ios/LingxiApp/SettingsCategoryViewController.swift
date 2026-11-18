@@ -166,6 +166,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             ))
             row.isHidden = model.configuration.inputMethod != .quanpin
             return row
+        case "iPadKeyboardForm":
+            return row(title: descriptor.title, detail: "仅控制灵犀自绘 iPad 键盘；不会读取或修改系统私有键盘状态。", control: segmented(
+                id: descriptor.id,
+                items: IOSKeyboardForm.allCases.map(\.displayName),
+                selected: IOSKeyboardForm.allCases.firstIndex(of: model.configuration.iPadKeyboardForm) ?? 0
+            ))
         case "shuangpinScheme":
             let row = row(title: descriptor.title, control: segmented(
                 id: descriptor.id,
@@ -389,6 +395,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             saved = model.selectInputMethod(IOSInputMethodFamily.allCases[sender.selectedSegmentIndex])
         case "keyboardLayout":
             saved = model.selectKeyboardLayout(IOSKeyboardLayout.allCases[sender.selectedSegmentIndex])
+        case "iPadKeyboardForm":
+            saved = model.selectIPadKeyboardForm(IOSKeyboardForm.allCases[sender.selectedSegmentIndex])
         case "shuangpinScheme":
             saved = model.selectShuangpinScheme(IOSShuangpinScheme.allCases[sender.selectedSegmentIndex])
         case "pageSize": saved = model.updatePageSize(sender.selectedSegmentIndex + 5)

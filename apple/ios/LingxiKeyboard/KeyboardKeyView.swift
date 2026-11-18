@@ -68,12 +68,14 @@ enum KeyboardKeyView {
             drawText(key.label.replacingOccurrences(of: " ", with: ""), in: rect,
                 font: font(for: key, traits: traits), color: ink, tracking: 2)
         } else {
-            let primary = key.secondaryLegend == nil ? rect : rect.offsetBy(dx: 0, dy: 7)
+            let iPadKey = rect.width > 40 && !key.usesNineKeyStyle
+            let primary = key.secondaryLegend == nil ? rect : rect.offsetBy(dx: 0, dy: iPadKey ? 10 : 7)
             drawText(key.label, in: primary, font: font(for: key, traits: traits), color: ink)
         }
         if let legend = key.secondaryLegend {
-            drawText(legend, in: CGRect(x: rect.minX, y: rect.minY + 2, width: rect.width, height: 17),
-                     font: .systemFont(ofSize: 12), color: ink)
+            let iPadKey = rect.width > 40 && !key.usesNineKeyStyle
+            drawText(legend, in: CGRect(x: rect.minX, y: rect.minY + (iPadKey ? 6 : 2), width: rect.width, height: 17),
+                     font: .systemFont(ofSize: 12), color: iPadKey ? .secondaryLabel : ink)
         }
     }
 

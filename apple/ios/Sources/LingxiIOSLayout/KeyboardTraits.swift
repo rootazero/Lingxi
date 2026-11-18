@@ -66,11 +66,13 @@ public struct KeyboardTraits: Equatable, Sendable {
     public let contentSize: ContentSize
     public let inputContext: InputContext
     public let returnAction: KeyboardReturnAction
+    public let iPadKeyboardForm: IOSKeyboardForm
 
     public init(
         idiom: Idiom, hostViewport: KeyboardSize, canvasWidth: Double, availableHeight: Double,
         safeArea: KeyboardInsets, appearance: Appearance, contrast: Contrast,
-        contentSize: ContentSize, inputContext: InputContext, returnAction: KeyboardReturnAction
+        contentSize: ContentSize, inputContext: InputContext, returnAction: KeyboardReturnAction,
+        iPadKeyboardForm: IOSKeyboardForm = .full
     ) {
         self.idiom = idiom
         self.hostViewport = hostViewport
@@ -82,6 +84,7 @@ public struct KeyboardTraits: Equatable, Sendable {
         self.contentSize = contentSize
         self.inputContext = inputContext
         self.returnAction = returnAction
+        self.iPadKeyboardForm = iPadKeyboardForm
     }
 
     public var usableBounds: KeyboardRect? {

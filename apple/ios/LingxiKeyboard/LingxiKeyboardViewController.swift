@@ -82,7 +82,7 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     private var viewHeightConstraint: NSLayoutConstraint?
     private var preferredKeyboardHeight: CGFloat {
-        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) :
+        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 265) :
             KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width, scheme: effectiveConfiguration.scheme,
                 inputState: interactionRouter?.inputState ?? .init())
     }
@@ -287,7 +287,8 @@ class LingxiKeyboardViewController: UIInputViewController {
             appearance: traitCollection.userInterfaceStyle == .dark ? .dark : .light,
             contrast: traitCollection.accessibilityContrast == .high ? .high : .normal,
             contentSize: contentSize, inputContext: inputContext,
-            returnAction: session?.returnAction ?? .unsupported)
+            returnAction: session?.returnAction ?? .unsupported,
+            iPadKeyboardForm: effectiveConfiguration.iPadKeyboardForm)
         renderKeyboard(traits: traits)
     }
 

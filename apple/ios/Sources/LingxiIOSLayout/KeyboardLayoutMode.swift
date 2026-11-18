@@ -3,5 +3,6 @@ public enum KeyboardLayoutMode: Equatable, Sendable {
     case iPhoneNineKeyPortrait
     case iPadCompactPortrait
     case iPadFullPortrait
+    case iPadSplitPortrait
     case unsupported
 }

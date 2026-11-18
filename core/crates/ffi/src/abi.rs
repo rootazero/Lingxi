@@ -320,7 +320,10 @@ pub struct LxHostByteArrayV1 {
     pub _pad: u32,
 }
 
-/// Explicitly selected sidecar. `role` is an existing native consumer slot.
+/// Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
+/// at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
+/// auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
+/// sidecars from this array. A selected file that cannot be parsed is also rejected.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxHostSidecarV1 {
@@ -377,7 +380,6 @@ pub struct LxHostDistributionV1 {
     pub sidecars_count: u32,
     pub sidecars_pad: u32,
 }
-
 
 ///
 /// `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；

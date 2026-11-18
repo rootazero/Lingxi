@@ -212,21 +212,35 @@ impl Engine {
         english_path: Option<&Path>,
         emoji_path: Option<&Path>,
     ) -> Result<Frame, Error> {
-        if self
-            .adopted_snapshot
-            .as_ref()
-            .is_some_and(|current| {
-                current.same_content(snapshot) && english_path.is_none() && emoji_path.is_none()
-            })
+        if english_path.is_none()
+            && emoji_path.is_none()
+            && self.base.english.is_none()
+            && self.base.emoji.is_none()
+            && self.base.emoji_error().is_none()
+            && self
+                .adopted_snapshot
+                .as_ref()
+                .is_some_and(|current| current.same_content(snapshot))
         {
             return Ok(self.frame());
         }
         let mut next = Base::open_snapshot(root, snapshot)?;
         if let Some(path) = english_path {
             next = next.with_english_path(path);
+            if next
+                .english
+                .as_ref()
+                .and_then(|index| index.error())
+                .is_some()
+            {
+                return Err(Error::InvalidSidecar("English"));
+            }
         }
         if let Some(path) = emoji_path {
             next = next.with_emoji_path(path);
+            if next.emoji_error().is_some() {
+                return Err(Error::InvalidSidecar("Emoji"));
+            }
         }
         let frame = self.reload_base(next);
         self.adopted_snapshot = Some(snapshot.clone());

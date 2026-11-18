@@ -754,24 +754,37 @@ unsafe fn read_text(bytes: LxBytes) -> Result<String, LxStatus> {
     Ok(text.to_owned())
 }
 
+struct DistributionSnapshot {
+    snapshot: dict::catalog::LexiconSnapshot,
+    root: PathBuf,
+    base_path: PathBuf,
+    sidecars: Vec<(u32, PathBuf)>,
+}
+
 unsafe fn distribution_snapshot(
     input: *const LxHostDistributionV1,
-) -> Result<(dict::catalog::LexiconSnapshot, PathBuf, Option<PathBuf>, Vec<(u32, PathBuf)>), LxStatus> {
+) -> Result<DistributionSnapshot, LxStatus> {
     if input.is_null() {
         return Err(LxStatus::InvalidArgument);
     }
     let input = unsafe { &*input };
-    if input.version != 1 || input.size != std::mem::size_of::<LxHostDistributionV1>() as u32
+    if input.version != 1
+        || input.size != std::mem::size_of::<LxHostDistributionV1>() as u32
         || input.imported_selection_ids.count > 4096
-        || input.imported_count > 4096 || input.receipts_count > 8192 || input.sidecars_count > 64
+        || input.imported_count > 4096
+        || input.receipts_count > 8192
+        || input.sidecars_count > 64
     {
         return Err(LxStatus::InvalidArgument);
     }
-    let root = unsafe { read_optional_path(input.distribution_root) }?.ok_or(LxStatus::InvalidArgument)?;
+    let root =
+        unsafe { read_optional_path(input.distribution_root) }?.ok_or(LxStatus::InvalidArgument)?;
     let manifest = if input.manifest_bytes.len == 0 || input.manifest_bytes.ptr.is_null() {
         return Err(LxStatus::InvalidArgument);
     } else {
-        unsafe { slice::from_raw_parts(input.manifest_bytes.ptr, input.manifest_bytes.len as usize) }
+        unsafe {
+            slice::from_raw_parts(input.manifest_bytes.ptr, input.manifest_bytes.len as usize)
+        }
     };
     let active = unsafe { read_text(input.active_release_id) }?;
     let previous = unsafe { read_text(input.previous_release_id) }?;
@@ -782,15 +795,30 @@ unsafe fn distribution_snapshot(
     } else if input.imported_selection_ids.ptr.is_null() {
         return Err(LxStatus::InvalidArgument);
     } else {
-        unsafe { slice::from_raw_parts(input.imported_selection_ids.ptr, input.imported_selection_ids.count as usize) }
-            .iter().map(|value| unsafe { read_text(*value) }).collect::<Result<_, _>>()?
+        unsafe {
+            slice::from_raw_parts(
+                input.imported_selection_ids.ptr,
+                input.imported_selection_ids.count as usize,
+            )
+        }
+        .iter()
+        .map(|value| unsafe { read_text(*value) })
+        .collect::<Result<_, _>>()?
     };
-    let imported_raw = if input.imported_count == 0 { &[][..] } else {
-        if input.imported.is_null() { return Err(LxStatus::InvalidArgument); }
+    let imported_raw = if input.imported_count == 0 {
+        &[][..]
+    } else {
+        if input.imported.is_null() {
+            return Err(LxStatus::InvalidArgument);
+        }
         unsafe { slice::from_raw_parts(input.imported, input.imported_count as usize) }
     };
-    let receipts_raw = if input.receipts_count == 0 { &[][..] } else {
-        if input.receipts.is_null() { return Err(LxStatus::InvalidArgument); }
+    let receipts_raw = if input.receipts_count == 0 {
+        &[][..]
+    } else {
+        if input.receipts.is_null() {
+            return Err(LxStatus::InvalidArgument);
+        }
         unsafe { slice::from_raw_parts(input.receipts, input.receipts_count as usize) }
     };
     let mut receipts = Vec::with_capacity(receipts_raw.len());
@@ -802,12 +830,21 @@ unsafe fn distribution_snapshot(
             relative_path: unsafe { read_text(receipt.relative_path) }?,
             byte_length: receipt.byte_length,
             sha256: unsafe { read_text(receipt.sha256) }?,
-            file_identity: FileIdentity { modified_seconds: receipt.modified_seconds, modified_nanoseconds: receipt.modified_nanoseconds },
+            file_identity: FileIdentity {
+                modified_seconds: receipt.modified_seconds,
+                modified_nanoseconds: receipt.modified_nanoseconds,
+            },
         });
     }
     let mut imported = Vec::with_capacity(imported_raw.len());
     for value in imported_raw {
-        let kind_name = match value.kind { 0 => "base", 1 => "domain", 2 => "user", 3 => "code_table", _ => return Err(LxStatus::InvalidArgument) };
+        let kind_name = match value.kind {
+            0 => "base",
+            1 => "domain",
+            2 => "user",
+            3 => "code_table",
+            _ => return Err(LxStatus::InvalidArgument),
+        };
         let receipt = &value.receipt;
         let release = unsafe { read_text(receipt.release_id) }?;
         imported.push(ImportedResource {
@@ -822,12 +859,19 @@ unsafe fn distribution_snapshot(
                 relative_path: unsafe { read_text(receipt.relative_path) }?,
                 byte_length: receipt.byte_length,
                 sha256: unsafe { read_text(receipt.sha256) }?,
-                file_identity: FileIdentity { modified_seconds: receipt.modified_seconds, modified_nanoseconds: receipt.modified_nanoseconds },
+                file_identity: FileIdentity {
+                    modified_seconds: receipt.modified_seconds,
+                    modified_nanoseconds: receipt.modified_nanoseconds,
+                },
             },
         });
     }
-    let sidecars = if input.sidecars_count == 0 { &[][..] } else {
-        if input.sidecars.is_null() { return Err(LxStatus::InvalidArgument); }
+    let sidecars = if input.sidecars_count == 0 {
+        &[][..]
+    } else {
+        if input.sidecars.is_null() {
+            return Err(LxStatus::InvalidArgument);
+        }
         unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
     };
     let mut selected_sidecars = Vec::new();
@@ -846,14 +890,25 @@ unsafe fn distribution_snapshot(
         }
         selected_sidecars.push((sidecar.role, path));
     }
-    let selected_ids: std::collections::BTreeSet<_> = selection.iter().map(String::as_str).collect();
-    let imported_ids: std::collections::BTreeSet<_> = imported.iter().map(|item| item.id.as_str()).collect();
-    if selected_ids.len() != selection.len() || selected_ids.iter().any(|id| !imported_ids.contains(id)) {
+    let selected_ids: std::collections::BTreeSet<_> =
+        selection.iter().map(String::as_str).collect();
+    let imported_ids: std::collections::BTreeSet<_> =
+        imported.iter().map(|item| item.id.as_str()).collect();
+    if selected_ids.len() != selection.len()
+        || selected_ids.iter().any(|id| !imported_ids.contains(id))
+    {
         return Err(LxStatus::InvalidArgument);
     }
     let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_diagnostics(
-        &root, manifest, active_ref, previous_ref, &selection, &imported, &receipts,
-    ).map_err(|_| LxStatus::Internal)?;
+        &root,
+        manifest,
+        active_ref,
+        previous_ref,
+        &selection,
+        &imported,
+        &receipts,
+    )
+    .map_err(|_| LxStatus::Internal)?;
     if !diagnostics.is_empty() {
         return Err(LxStatus::InvalidArgument);
     }
@@ -863,7 +918,12 @@ unsafe fn distribution_snapshot(
         .and_then(|manifest| snapshot.payload_path(&manifest.id))
         .map(Path::to_path_buf)
         .ok_or(LxStatus::InvalidArgument)?;
-    Ok((snapshot, root, Some(base_path), selected_sidecars))
+    Ok(DistributionSnapshot {
+        snapshot,
+        root,
+        base_path,
+        sidecars: selected_sidecars,
+    })
 }
 
 ///
@@ -1454,18 +1514,34 @@ unsafe fn reload_distribution_impl(
     host: *mut LxHost,
     input: *const LxHostDistributionV1,
 ) -> Result<*const LxFrame, LxStatus> {
-    if host.is_null() { return Err(LxStatus::InvalidArgument); }
-    let (snapshot, root, base_path, sidecars) = unsafe { distribution_snapshot(input) }?;
-    let base_path = base_path.ok_or(LxStatus::InvalidArgument)?;
-    let english_path = sidecars.iter().find(|(role, _)| *role == 2).map(|(_, path)| path.as_path());
-    let emoji_path = sidecars.iter().find(|(role, _)| *role == 3).map(|(_, path)| path.as_path());
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let DistributionSnapshot {
+        snapshot,
+        root,
+        base_path,
+        sidecars,
+    } = unsafe { distribution_snapshot(input) }?;
+    let english_path = sidecars
+        .iter()
+        .find(|(role, _)| *role == 2)
+        .map(|(_, path)| path.as_path());
+    let emoji_path = sidecars
+        .iter()
+        .find(|(role, _)| *role == 3)
+        .map(|(_, path)| path.as_path());
     let source_path = CString::new(base_path.to_string_lossy().as_bytes())
         .map_err(|_| LxStatus::InvalidArgument)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     let engine_frame = inner
         .engine
         .reload_snapshot_with_sidecars(&root, &snapshot, english_path, emoji_path)
-        .map_err(|error| if error.is_io() { LxStatus::NotFound } else { LxStatus::Internal })?;
+        .map_err(|error| match error {
+            Error::InvalidSidecar(_) => LxStatus::InvalidArgument,
+            error if error.is_io() => LxStatus::NotFound,
+            _ => LxStatus::Internal,
+        })?;
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     inner.window_start = 0;
@@ -1478,23 +1554,44 @@ unsafe fn reload_distribution_impl(
 }
 
 /// Versioned distribution-backed creation. Platform-owned metadata is borrowed for this call.
+///
+/// # Safety
+/// `config` must satisfy the requirements of [`lx_host_create`]. When non-null,
+/// `distribution` must point to a readable [`LxHostDistributionV1`] with all
+/// nested pointers valid for the declared lengths/counts for this call, and
+/// `out_host` must point to writable handle storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_create_v1(
     config: *const LxHostConfig,
     distribution: *const LxHostDistributionV1,
     out_host: *mut *mut LxHost,
 ) -> LxStatus {
-    if out_host.is_null() { return LxStatus::InvalidArgument; }
-    ffi_guard(|| match unsafe { create_impl(config) } {
-        Ok(host) => match unsafe { reload_distribution_impl(host, distribution) } {
-            Ok(_) => { unsafe { *out_host = host }; LxStatus::Ok }
-            Err(status) => { unsafe { drop(Box::from_raw(host.cast::<LxHostInner>())) }; status }
+    if out_host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { create_impl(config) } {
+            Ok(host) => match unsafe { reload_distribution_impl(host, distribution) } {
+                Ok(_) => {
+                    unsafe { *out_host = host };
+                    LxStatus::Ok
+                }
+                Err(status) => {
+                    unsafe { drop(Box::from_raw(host.cast::<LxHostInner>())) };
+                    status
+                }
+            },
+            Err(status) => status,
         },
-        Err(status) => status,
-    }, LxStatus::Internal)
+        LxStatus::Internal,
+    )
 }
 
 /// Versioned distribution-backed reload. Failed validation/open leaves the current host intact.
+///
+/// # Safety
+/// `host` must be null or a live, exclusively accessed host handle. When non-null,
+/// `distribution` and its nested pointers must satisfy the requirements of [`lx_host_create_v1`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_reload_v1(
     host: *mut LxHost,
@@ -1502,10 +1599,13 @@ pub unsafe extern "C" fn lx_host_reload_v1(
 ) -> LxStatus {
     unsafe { clear_slice_borrow(host) };
     unsafe { clear_ai_borrow(host) };
-    ffi_guard(|| match unsafe { reload_distribution_impl(host, distribution) } {
-        Ok(_) => LxStatus::Ok,
-        Err(status) => status,
-    }, LxStatus::Internal)
+    ffi_guard(
+        || match unsafe { reload_distribution_impl(host, distribution) } {
+            Ok(_) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
 }
 
 /// Refresh the running host from an enabled lexicon catalog.

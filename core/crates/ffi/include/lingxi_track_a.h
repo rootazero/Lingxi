@@ -899,7 +899,10 @@ typedef struct LxHostImportedResourceV1 {
 } LxHostImportedResourceV1;
 
 /**
- * Explicitly selected sidecar. `role` is an existing native consumer slot.
+ * Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
+ * at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
+ * auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
+ * sidecars from this array. A selected file that cannot be parsed is also rejected.
  */
 typedef struct LxHostSidecarV1 {
     struct LxBytes resource_id;
@@ -1650,6 +1653,12 @@ LxStatus lx_host_create_with_domain(const struct LxHostConfig *config,
 
 /**
  * Versioned distribution-backed creation. Platform-owned metadata is borrowed for this call.
+ *
+ * # Safety
+ * `config` must satisfy the requirements of [`lx_host_create`]. When non-null,
+ * `distribution` must point to a readable [`LxHostDistributionV1`] with all
+ * nested pointers valid for the declared lengths/counts for this call, and
+ * `out_host` must point to writable handle storage.
  */
 LxStatus lx_host_create_v1(const struct LxHostConfig *config,
                            const struct LxHostDistributionV1 *distribution,
@@ -1657,6 +1666,10 @@ LxStatus lx_host_create_v1(const struct LxHostConfig *config,
 
 /**
  * Versioned distribution-backed reload. Failed validation/open leaves the current host intact.
+ *
+ * # Safety
+ * `host` must be null or a live, exclusively accessed host handle. When non-null,
+ * `distribution` and its nested pointers must satisfy the requirements of [`lx_host_create_v1`].
  */
 LxStatus lx_host_reload_v1(struct lx_host *host, const struct LxHostDistributionV1 *distribution);
 

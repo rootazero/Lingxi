@@ -16,6 +16,8 @@ pub enum Error {
     BadTunable { name: String, value: String },
     #[error("invalid lexicon snapshot: {0}")]
     InvalidSnapshot(&'static str),
+    #[error("could not load selected {0} sidecar")]
+    InvalidSidecar(&'static str),
     /// `Engine::persist` 的落盘失败；内存表照旧、脏标记保留（spec §8.3、§10）。
     #[error(transparent)]
     Learning(#[from] crate::learner::LearnError),

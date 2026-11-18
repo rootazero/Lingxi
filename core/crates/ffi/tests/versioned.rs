@@ -8,13 +8,14 @@ use std::ptr;
 use dict::Dictionary;
 use engine::testkit::SAMPLE_TSV;
 use ffi::abi::{
-    LxBytes, LxHostByteArrayV1, LxHostConfig, LxHostDistributionV1, LxHostImportedResourceV1,
-    LxHostSidecarV1, LxHostVerificationReceiptV1, LxStatus, LX_ABI_VERSION,
-    LX_DICTIONARY_INFO_VERSION, LX_HOST_CONFIG_VERSION,
+    LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_DICTIONARY_INFO_VERSION, LX_EV_CHAR, LX_EV_RESET,
+    LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostByteArrayV1, LxHostConfig,
+    LxHostDistributionV1, LxHostImportedResourceV1, LxHostSidecarV1, LxHostVerificationReceiptV1,
+    LxStatus,
 };
 use ffi::host::{
-    lx_host_create, lx_host_create_v1, lx_host_destroy, lx_host_dictionary_info, lx_host_reload_v1,
-    LxHost,
+    LxHost, lx_host_create, lx_host_create_v1, lx_host_current_frame, lx_host_destroy,
+    lx_host_dictionary_info, lx_host_process, lx_host_reload_v1,
 };
 
 const SHA256_ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -62,14 +63,8 @@ fn config(path: &Path) -> LxHostConfig {
     }
 }
 
-struct Imported {
-    value: LxHostImportedResourceV1,
-}
-
-fn imported(root: &Path, id: &str, relative: &str, kind: u32) -> Imported {
-    let path = root.join(relative);
-    let path_text: &'static str = Box::leak(path.to_string_lossy().into_owned().into_boxed_str());
-    let metadata = std::fs::metadata(&path).unwrap();
+fn imported(path: &Path, id: &str, relative: &str, kind: u32) -> LxHostImportedResourceV1 {
+    let metadata = std::fs::metadata(path).unwrap();
     let modified = metadata
         .modified()
         .unwrap()
@@ -85,17 +80,15 @@ fn imported(root: &Path, id: &str, relative: &str, kind: u32) -> Imported {
         modified_nanoseconds: modified.subsec_nanos(),
         _pad: 0,
     };
-    Imported {
-        value: LxHostImportedResourceV1 {
-            id: bytes(id),
-            path: bytes(path_text),
-            kind,
-            _pad: 0,
-            byte_length: metadata.len(),
-            entry_count: 0,
-            _pad2: 0,
-            receipt,
-        },
+    LxHostImportedResourceV1 {
+        id: bytes(id),
+        path: bytes(path.to_str().unwrap()),
+        kind,
+        _pad: 0,
+        byte_length: metadata.len(),
+        entry_count: 0,
+        _pad2: 0,
+        receipt,
     }
 }
 
@@ -118,19 +111,17 @@ fn info_path(host: *mut LxHost) -> String {
     String::from_utf8(raw.to_vec()).unwrap()
 }
 
-fn distribution<'a>(
-    root: &'a Path,
-    selected: &'a [LxBytes],
-    imported: &'a [LxHostImportedResourceV1],
-    sidecars: &'a [LxHostSidecarV1],
-    manifest: &'a str,
+fn distribution(
+    root: &Path,
+    selected: &[LxBytes],
+    imported: &[LxHostImportedResourceV1],
+    sidecars: &[LxHostSidecarV1],
+    manifest: &str,
 ) -> LxHostDistributionV1 {
     LxHostDistributionV1 {
         size: size_of::<LxHostDistributionV1>() as u32,
         version: 1,
-        distribution_root: bytes(Box::leak(
-            root.to_string_lossy().into_owned().into_boxed_str(),
-        )),
+        distribution_root: bytes(root.to_str().unwrap()),
         manifest_bytes: bytes(manifest),
         active_release_id: empty(),
         previous_release_id: empty(),
@@ -161,164 +152,422 @@ fn versioned_create_and_reload_accept_multiple_imported_extensions_and_update_di
     let base = root.join("base/imported/base.lx");
     let extension_a = root.join("extensions/imported/extension-a.lx");
     let extension_b = root.join("extensions/imported/extension-b.lx");
-    let english = root.join("english.tsv");
-    std::fs::write(
-        &english,
-        format!(
-            "{}\nhao\thao\t1\tmeasured\ttest\ttest\n",
-            engine::english::ENGLISH_RESOURCE_HEADER
-        ),
-    )
-    .unwrap();
     write_dictionary(&legacy);
     write_dictionary(&base);
     write_dictionary(&extension_a);
     write_dictionary(&extension_b);
 
-    let base_record = imported(root, "base", "base/imported/base.lx", 0);
-    let extension_a_record = imported(root, "extension-a", "extensions/imported/extension-a.lx", 2);
-    let extension_b_record = imported(root, "extension-b", "extensions/imported/extension-b.lx", 2);
     let records = [
-        base_record.value,
-        extension_a_record.value,
-        extension_b_record.value,
+        imported(&base, "base", "base/imported/base.lx", 0),
+        imported(
+            &extension_a,
+            "extension-a",
+            "extensions/imported/extension-a.lx",
+            2,
+        ),
+        imported(
+            &extension_b,
+            "extension-b",
+            "extensions/imported/extension-b.lx",
+            2,
+        ),
     ];
     let selected = [bytes("base"), bytes("extension-a"), bytes("extension-b")];
-    let manifest = r#"{"schema_version":1,"release_id":"unused","resources":[]}"#;
-    let sidecar = LxHostSidecarV1 {
-        resource_id: bytes("english"),
-        path: bytes(english.to_str().unwrap()),
-        role: 2,
-        _pad: 0,
-    };
-    let input = distribution(root, &selected, &records, &[sidecar], manifest);
+    let first = Sidecars::new(root, "a", "Hao", "👌");
+    let second = Sidecars::new(root, "b", "HAO", "😀");
+    let first_sidecars = first.selection();
+    let second_sidecars = second.selection();
+    let first_input = distribution(root, &selected, &records, &first_sidecars, EMPTY_MANIFEST);
+    let second_input = distribution(root, &selected, &records, &second_sidecars, EMPTY_MANIFEST);
+    let no_sidecars = distribution(root, &selected, &records, &[], EMPTY_MANIFEST);
 
-    let mut host = ptr::null_mut();
+    let mut created = ptr::null_mut();
     let cfg = config(&legacy);
-    let status = unsafe { lx_host_create_v1(&cfg, &input, &mut host) };
-    assert_eq!(status, LxStatus::Ok);
-    assert_eq!(info_path(host), base.to_str().unwrap());
-    assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
-    assert_eq!(info_path(host), base.to_str().unwrap());
-    unsafe { lx_host_destroy(host) };
-}
-
-#[test]
-fn duplicate_singleton_sidecar_rejection_preserves_existing_source() {
-    let temp = tempfile::tempdir().unwrap();
-    let legacy = temp.path().join("legacy.lx");
-    write_dictionary(&legacy);
-    let cfg = config(&legacy);
-    let mut host = ptr::null_mut();
-    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
-    let before = info_path(host);
-    let first = LxHostSidecarV1 {
-        resource_id: bytes("english-a"),
-        path: bytes(legacy.to_str().unwrap()),
-        role: 2,
-        _pad: 0,
-    };
-    let second = LxHostSidecarV1 {
-        resource_id: bytes("english-b"),
-        path: bytes(legacy.to_str().unwrap()),
-        role: 2,
-        _pad: 0,
-    };
-    let sidecars = [first, second];
-    let selected: [LxBytes; 0] = [];
-    let imported: [LxHostImportedResourceV1; 0] = [];
-    let input = distribution(
-        temp.path(),
-        &selected,
-        &imported,
-        &sidecars,
-        r#"{"schema_version":1,"release_id":"unused","resources":[]}"#,
-    );
     assert_eq!(
-        unsafe { lx_host_reload_v1(host, &input) },
-        LxStatus::InvalidArgument
+        unsafe { lx_host_create_v1(&cfg, &first_input, &mut created) },
+        LxStatus::Ok
     );
-    assert_eq!(info_path(host), before);
-    unsafe { lx_host_destroy(host) };
-}
+    assert_eq!(info_path(created), base.to_str().unwrap());
+    assert_sidecars(created, Some(("Hao", "👌")));
+    unsafe { lx_host_destroy(created) };
 
-#[test]
-fn no_base_or_unknown_selection_rejects_without_mutating_host() {
-    let temp = tempfile::tempdir().unwrap();
-    let legacy = temp.path().join("legacy.lx");
-    write_dictionary(&legacy);
-    let cfg = config(&legacy);
     let mut host = ptr::null_mut();
-    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
-    let before = info_path(host);
-
-    let selected = [bytes("missing")];
-    let imported: [LxHostImportedResourceV1; 0] = [];
-    let no_base = distribution(
-        temp.path(),
-        &selected,
-        &imported,
-        &[],
-        r#"{"schema_version":1,"release_id":"unused","resources":[]}"#,
-    );
     assert_eq!(
-        unsafe { lx_host_reload_v1(host, &no_base) },
-        LxStatus::InvalidArgument
+        unsafe { lx_host_create_v1(&cfg, &no_sidecars, &mut host) },
+        LxStatus::Ok
     );
-    assert_eq!(info_path(host), before);
-
+    assert_sidecars(host, None);
+    for (input, expected) in [
+        (&first_input, Some(("Hao", "👌"))),
+        (&second_input, Some(("HAO", "😀"))),
+        (&no_sidecars, None),
+    ] {
+        assert_eq!(unsafe { lx_host_reload_v1(host, input) }, LxStatus::Ok);
+        assert_eq!(info_path(host), base.to_str().unwrap());
+        assert_sidecars(host, expected);
+    }
     unsafe { lx_host_destroy(host) };
 }
 
-#[test]
-fn supplied_sidecar_selects_existing_english_consumer() {
-    let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().join("base.lx");
-    write_dictionary(&base);
-    let cfg = config(&base);
-    let mut host = ptr::null_mut();
-    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
-    let record = imported(temp.path(), "base", "base.lx", 0);
-    let records = [record.value];
-    let selected = [bytes("base")];
-    let sidecar = LxHostSidecarV1 {
-        resource_id: bytes("english"),
-        path: bytes(base.to_str().unwrap()),
-        role: 2,
+const EMPTY_MANIFEST: &str = r#"{"schema_version":1,"release_id":"unused","resources":[]}"#;
+
+fn sidecar(id: &str, path: &Path, role: u32) -> LxHostSidecarV1 {
+    LxHostSidecarV1 {
+        resource_id: bytes(id),
+        path: bytes(path.to_str().unwrap()),
+        role,
         _pad: 0,
+    }
+}
+
+struct Sidecars {
+    english: std::path::PathBuf,
+    emoji: std::path::PathBuf,
+}
+
+impl Sidecars {
+    fn new(root: &Path, suffix: &str, english: &str, emoji: &str) -> Self {
+        let paths = Self {
+            english: root.join(format!("english-{suffix}.tsv")),
+            emoji: root.join(format!("emoji-{suffix}.tsv")),
+        };
+        std::fs::write(
+            &paths.english,
+            format!(
+                "{}\nhao\t{english}\t1\tmeasured\ttest\ttest\n",
+                engine::english::ENGLISH_RESOURCE_HEADER
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &paths.emoji,
+            format!("{}\n好\t{emoji}\n", engine::emoji::EMOJI_RESOURCE_HEADER),
+        )
+        .unwrap();
+        paths
+    }
+
+    fn selection(&self) -> [LxHostSidecarV1; 2] {
+        [
+            sidecar("english", &self.english, 2),
+            sidecar("emoji", &self.emoji, 3),
+        ]
+    }
+}
+
+fn process(host: *mut LxHost, kind: u32, arg0: u64) {
+    let event = LxEvent {
+        size: size_of::<LxEvent>() as u32,
+        version: LX_ABI_VERSION,
+        kind,
+        flags: 0,
+        now_ms: 0,
+        arg0,
+        arg1: 0,
     };
+    let mut frame = ptr::null();
+    assert_eq!(
+        unsafe { lx_host_process(host, &event, &mut frame) },
+        LxStatus::Ok
+    );
+}
+
+fn feed(host: *mut LxHost, keys: &str) {
+    for key in keys.bytes() {
+        process(host, LX_EV_CHAR, u64::from(key));
+    }
+}
+
+fn text(bytes: LxBytes) -> String {
+    if bytes.len == 0 {
+        return String::new();
+    }
+    let raw = unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len as usize) };
+    std::str::from_utf8(raw).unwrap().to_owned()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FrameContent {
+    generation: u64,
+    preedit: Vec<(String, u32)>,
+    candidates: Vec<(String, u32, u32, u32, u32)>,
+}
+
+fn frame_content(host: *mut LxHost) -> FrameContent {
+    let mut frame: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { lx_host_current_frame(host, &mut frame) },
+        LxStatus::Ok
+    );
+    assert!(!frame.is_null());
+    let frame = unsafe { &*frame };
+    let preedit = if frame.preedit_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(frame.preedit_ptr, frame.preedit_count as usize) }
+    };
+    let candidates = if frame.candidate_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize) }
+    };
+    FrameContent {
+        generation: frame.generation,
+        preedit: preedit
+            .iter()
+            .map(|entry| (text(entry.text), entry.kind))
+            .collect(),
+        candidates: candidates
+            .iter()
+            .map(|entry| {
+                (
+                    text(entry.text),
+                    entry.flags,
+                    entry.key_span,
+                    entry.kind,
+                    entry.source,
+                )
+            })
+            .collect(),
+    }
+}
+
+fn assert_sidecars(host: *mut LxHost, expected: Option<(&str, &str)>) {
+    process(host, LX_EV_RESET, 0);
+    feed(host, "hao");
+    let frame = frame_content(host);
+    for word in ["Hao", "HAO"] {
+        assert_eq!(
+            frame
+                .candidates
+                .iter()
+                .any(|(text, flags, ..)| text == word && flags & LX_CAND_FLAG_ENGLISH != 0),
+            expected.is_some_and(|(english, _)| english == word),
+            "English candidate {word}: {frame:?}",
+        );
+    }
+    for glyph in ["👌", "😀"] {
+        assert_eq!(
+            frame.candidates.iter().any(|(text, ..)| text == glyph),
+            expected.is_some_and(|(_, emoji)| emoji == glyph),
+            "Emoji candidate {glyph}: {frame:?}",
+        );
+    }
+}
+
+struct ReloadFixture {
+    root: tempfile::TempDir,
+    legacy: std::path::PathBuf,
+    replacement: std::path::PathBuf,
+}
+
+impl ReloadFixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("legacy.lx");
+        let replacement = root.path().join("replacement.lx");
+        write_dictionary(&legacy);
+        Dictionary::parse_tsv("郝\thao\t9000\n")
+            .unwrap()
+            .save(&replacement, 1)
+            .unwrap();
+        Self {
+            root,
+            legacy,
+            replacement,
+        }
+    }
+
+    fn replacement_record(&self) -> LxHostImportedResourceV1 {
+        imported(&self.replacement, "replacement", "replacement.lx", 0)
+    }
+
+    fn assert_rejected(&self, input: &LxHostDistributionV1, expected: LxStatus) {
+        let mut host = ptr::null_mut();
+        assert_eq!(
+            unsafe { lx_host_create(&config(&self.legacy), &mut host) },
+            LxStatus::Ok
+        );
+        feed(host, "ha");
+        let before = frame_content(host);
+        assert!(!before.preedit.is_empty());
+        assert!(!before.candidates.is_empty());
+        assert_eq!(unsafe { lx_host_reload_v1(host, input) }, expected);
+        assert_eq!(info_path(host), self.legacy.to_str().unwrap());
+        assert_eq!(frame_content(host), before);
+        feed(host, "o");
+        let after = frame_content(host);
+        assert!(
+            after.candidates.iter().any(|(text, ..)| text == "好"),
+            "{after:?}"
+        );
+        assert!(
+            !after.candidates.iter().any(|(text, ..)| text == "郝"),
+            "{after:?}"
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[test]
+fn valid_replacement_updates_source_and_engine() {
+    let fixture = ReloadFixture::new();
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement")];
     let input = distribution(
-        temp.path(),
+        fixture.root.path(),
         &selected,
         &records,
-        &[sidecar],
-        r#"{"schema_version":1,"release_id":"unused","resources":[]}"#,
+        &[],
+        EMPTY_MANIFEST,
+    );
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create(&config(&fixture.legacy), &mut host) },
+        LxStatus::Ok
     );
     assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+    assert_eq!(info_path(host), fixture.replacement.to_str().unwrap());
+    feed(host, "hao");
+    assert!(
+        frame_content(host)
+            .candidates
+            .iter()
+            .any(|(text, ..)| text == "郝")
+    );
     unsafe { lx_host_destroy(host) };
 }
+
 #[test]
-fn adapter_diagnostic_rejects_corrupt_optional_extension_without_mutation() {
-    let temp = tempfile::tempdir().unwrap();
-    let legacy = temp.path().join("legacy.lx");
-    write_dictionary(&legacy);
-    let cfg = config(&legacy);
+fn duplicate_singleton_rejects_an_otherwise_valid_reload() {
+    let fixture = ReloadFixture::new();
+    let root = fixture.root.path();
+    let first = Sidecars::new(root, "a", "Hao", "👌");
+    let second = Sidecars::new(root, "b", "HAO", "😀");
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement")];
+    let sidecars = [
+        sidecar("english-a", &first.english, 2),
+        sidecar("english-b", &second.english, 2),
+    ];
+    fixture.assert_rejected(
+        &distribution(root, &selected, &records, &sidecars, EMPTY_MANIFEST),
+        LxStatus::InvalidArgument,
+    );
+}
+
+#[test]
+fn platform_owned_role_rejects_an_otherwise_valid_reload() {
+    let fixture = ReloadFixture::new();
+    let root = fixture.root.path();
+    let levels = root.join("levels.tsv");
+    std::fs::write(&levels, "好\t1\n").unwrap();
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement")];
+    let sidecars = [sidecar("levels", &levels, 4)];
+    fixture.assert_rejected(
+        &distribution(root, &selected, &records, &sidecars, EMPTY_MANIFEST),
+        LxStatus::InvalidArgument,
+    );
+}
+
+#[test]
+fn unknown_selection_rejects_an_otherwise_valid_reload() {
+    let fixture = ReloadFixture::new();
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement"), bytes("unknown")];
+    fixture.assert_rejected(
+        &distribution(
+            fixture.root.path(),
+            &selected,
+            &records,
+            &[],
+            EMPTY_MANIFEST,
+        ),
+        LxStatus::InvalidArgument,
+    );
+}
+
+#[test]
+fn no_base_rejects_with_only_known_ids() {
+    let fixture = ReloadFixture::new();
+    let extension = fixture.root.path().join("extension.lx");
+    write_dictionary(&extension);
+    let records = [imported(&extension, "extension", "extension.lx", 2)];
+    let selected = [bytes("extension")];
+    fixture.assert_rejected(
+        &distribution(
+            fixture.root.path(),
+            &selected,
+            &records,
+            &[],
+            EMPTY_MANIFEST,
+        ),
+        LxStatus::InvalidArgument,
+    );
+}
+
+#[test]
+fn corrupt_optional_extension_diagnostic_rejects_an_otherwise_valid_reload() {
+    let fixture = ReloadFixture::new();
+    let broken = fixture.root.path().join("broken.lx");
+    std::fs::write(&broken, b"not an LX payload").unwrap();
+    let records = [
+        fixture.replacement_record(),
+        imported(&broken, "broken", "broken.lx", 2),
+    ];
+    let selected = [bytes("replacement"), bytes("broken")];
+    fixture.assert_rejected(
+        &distribution(
+            fixture.root.path(),
+            &selected,
+            &records,
+            &[],
+            EMPTY_MANIFEST,
+        ),
+        LxStatus::InvalidArgument,
+    );
+}
+
+fn assert_malformed_sidecar_rejected(role: u32) {
+    let fixture = ReloadFixture::new();
+    let root = fixture.root.path();
+    let malformed = root.join("malformed.tsv");
+    std::fs::write(&malformed, "not a resource header\n").unwrap();
+    let mut cfg = config(&fixture.legacy);
+    if role == 2 {
+        cfg.english_path = bytes(malformed.to_str().unwrap());
+    } else {
+        cfg.emoji_path = bytes(malformed.to_str().unwrap());
+    }
     let mut host = ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
-    let before = info_path(host);
-    let selected: [LxBytes; 0] = [];
-    let imported: [LxHostImportedResourceV1; 0] = [];
-    let manifest = r#"{"schema_version":1,"release_id":"r1","resources":[{"id":"official-ext","kind":"extension","filename":"broken.lx","byte_length":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}"#;
-    let input = distribution(temp.path(), &selected, &imported, &[], manifest);
-    let mut input = input;
-    input.active_release_id = bytes("r1");
+    assert_sidecars(host, None);
+    unsafe { lx_host_destroy(host) };
+
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement")];
+    let sidecars = [sidecar("malformed", &malformed, role)];
+    let input = distribution(root, &selected, &records, &sidecars, EMPTY_MANIFEST);
+    fixture.assert_rejected(&input, LxStatus::InvalidArgument);
+    let mut rejected = ptr::null_mut();
     assert_eq!(
-        unsafe { lx_host_reload_v1(host, &input) },
+        unsafe { lx_host_create_v1(&cfg, &input, &mut rejected) },
         LxStatus::InvalidArgument
     );
-    assert_eq!(info_path(host), before);
-    unsafe { lx_host_destroy(host) };
+    assert!(rejected.is_null());
 }
+
+#[test]
+fn malformed_selected_english_rejects_create_and_reload() {
+    assert_malformed_sidecar_rejected(2);
+}
+
+#[test]
+fn malformed_selected_emoji_rejects_create_and_reload() {
+    assert_malformed_sidecar_rejected(3);
+}
+
 #[test]
 fn legacy_creation_keeps_dictionary_file_path() {
     let temp = tempfile::tempdir().unwrap();

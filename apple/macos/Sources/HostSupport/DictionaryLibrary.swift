@@ -155,9 +155,10 @@ public final class DictionaryLibrary: @unchecked Sendable {
             let current = try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
             guard current.base.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
             let installation = DictionaryInstallation(root: root)
-            if (try? installation.importedResources())?.contains(where: { $0.id == id && $0.kind == "base" }) == true {
-                var selection = try installation.selection()
-                selection.selectedBaseID = id
+            let registered = try installation.importedResources().contains { $0.id == id && $0.kind == "base" }
+            var selection = try installation.selection()
+            if selection.selectedBaseID != (registered ? id : nil) {
+                selection.selectedBaseID = registered ? id : nil
                 try installation.setSelection(selection)
             }
             try saveState(State(
@@ -248,10 +249,11 @@ public final class DictionaryLibrary: @unchecked Sendable {
             let name = bundledSeed.lastPathComponent == "base.lx" ? "灵犀完整基础词库" : "内置基础词库"
             base.insert(.init(id: "bundled-seed", name: name, url: bundledSeed, isBundled: true), at: 0)
         }
-        guard let first = base.first else { throw DictionaryLibraryError.missingBase }
+        guard !base.isEmpty else { throw DictionaryLibraryError.missingBase }
         let flatLegacy = root.appendingPathComponent("base.lx").path
         let preferred = distribution?.base.id ?? base.first { $0.url.path == flatLegacy }?.id
-        let activeID = preferred ?? state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
+        let activeID = preferred ?? state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil }
+            ?? base.first(where: \.isBundled)?.id ?? ""
         var extensions = try imported("extension", in: extensionRoot)
         if let distribution, distribution.activeReleaseID != nil {
             let importedIDs = Set(distribution.imported.map(\.id))

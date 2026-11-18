@@ -35,6 +35,17 @@ def verify_file(path: Path, resource: dict) -> None:
         raise ValueError(f"Dictionary SHA-256 mismatch: {path}")
 
 
+def receipt_for(active: str, path: Path, relative: Path, resource: dict) -> dict:
+    seconds, nanoseconds = divmod(path.stat().st_mtime_ns, 1_000_000_000)
+    return {
+        "resource_id": resource["id"], "release_id": active,
+        "relative_path": relative.as_posix(), "byte_length": resource["byte_length"],
+        "sha256": resource["sha256"], "file_identity": {
+            "modified_seconds": seconds, "modified_nanoseconds": nanoseconds,
+        },
+    }
+
+
 def copy_installation(source: Path, destination: Path) -> str:
     source = source.resolve()
     destination = destination.resolve()
@@ -73,6 +84,16 @@ def copy_installation(source: Path, destination: Path) -> str:
 
     receipts_file = destination / "receipts.json"
     receipts = json.loads(receipts_file.read_text()) if receipts_file.exists() else {}
+    if state.get("active") == active:
+        # Never mutate live payloads of an active release, even to repair a failed copy.
+        if not existing_manifest.exists():
+            raise ValueError("Active destination has no manifest")
+        for relative, resource in files:
+            target = destination / relative
+            verify_file(target, resource)
+            if receipts.get(f"{active}/{resource['id']}") != receipt_for(active, target, relative, resource):
+                raise ValueError(f"Active destination receipt mismatch: {relative}")
+        return active
 
     # Stage and verify the entire release before publishing any destination files.
     # Derive receipts from the staged copies, not source file metadata.
@@ -84,16 +105,7 @@ def copy_installation(source: Path, destination: Path) -> str:
             copied.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / relative, copied)
             verify_file(copied, resource)
-            timestamp = copied.stat().st_mtime_ns
-            seconds, nanoseconds = divmod(timestamp, 1_000_000_000)
-            resource_id = resource["id"]
-            receipts[f"{active}/{resource_id}"] = {
-                "resource_id": resource_id, "release_id": active,
-                "relative_path": relative.as_posix(), "byte_length": resource["byte_length"],
-                "sha256": resource["sha256"], "file_identity": {
-                    "modified_seconds": seconds, "modified_nanoseconds": nanoseconds,
-                },
-            }
+            receipts[f"{active}/{resource['id']}"] = receipt_for(active, copied, relative, resource)
         staged_manifest = stage / manifest_path
         staged_manifest.parent.mkdir(parents=True, exist_ok=True)
         staged_manifest.write_bytes(manifest_bytes)

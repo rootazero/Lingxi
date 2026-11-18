@@ -4,6 +4,7 @@
 import CLingxiTrackA
 import LingxiAIShared
 import Foundation
+import LingxiDictionaryStorage
 import LingxiIOSShared
 
 /// Sole iOS C-call owner. MainActor serializes the entire handle lifetime,
@@ -89,6 +90,9 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         handle = created
         do {
             try applyRuntimeConfiguration(effectiveConfiguration)
+            if effectiveConfiguration.distribution?.supportsVersionedABI == true || effectiveConfiguration.levelsPath != nil {
+                try setStatisticsLevelsPath(effectiveConfiguration.levelsPath)
+            }
             try setStatisticsDay(statisticsDayProvider?() ?? effectiveConfiguration.statisticsDay)
             do { try applyAuxiliaryConfiguration(effectiveConfiguration) }
             catch { auxiliaryDiagnostic = "辅助码未载入：\(error.localizedDescription)" }
@@ -102,6 +106,21 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     isolated deinit {
         if let handle { lx_host_destroy(handle) }
         learningLease = nil
+    }
+
+    private func setStatisticsLevelsPath(_ path: String?) throws(IOSHostError) {
+        let handle = try liveHandle()
+        let status = Array((path ?? "").utf8).withUnsafeBufferPointer {
+            lx_host_set_statistics_levels_path(handle, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
+        }
+        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_CONFIG))
+    }
+
+    func reloadDistribution(_ resources: DictionaryHostResources) throws(IOSHostError) {
+        let handle = try liveHandle()
+        let status = withDictionaryDistribution(resources) { lx_host_reload_v1(handle, &$0) }
+        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))
+        try setStatisticsLevelsPath(resources.levels?.url.path)
     }
 
     public func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {

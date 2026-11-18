@@ -163,19 +163,66 @@ struct RustFFISmokeTests {
         try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.copyItem(at: fixture, to: stage)
         var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
-        release.resources.removeAll { $0.kind != "base" && $0.kind != "license" }
-        let baseIndex = try #require(release.resources.firstIndex { $0.kind == "base" })
-        let binary = try Data(contentsOf: flat)
-        release.resources[baseIndex].byteLength = Int64(binary.count)
-        release.resources[baseIndex].sha256 = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
+        release.resources.removeAll { !["base", "extension", "english", "emoji", "license"].contains($0.kind) }
+        func replace(_ resource: DictionaryResource, with data: Data) throws -> DictionaryResource {
+            var resource = resource
+            resource.byteLength = Int64(data.count)
+            resource.sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            try data.write(to: stage.appendingPathComponent(resource.filename))
+            return resource
+        }
+        let fixtureDirectory = try dictionaryURL().deletingLastPathComponent()
+        var secondExtension = try #require(release.resources.first { $0.kind == "extension" })
+        secondExtension.id = "official-second-domain"
+        secondExtension.filename = "domain-second.lx"
+        release.resources.append(secondExtension)
+        release.resources = try release.resources.map { resource in
+            switch resource.id {
+            case "official-base": return try replace(resource, with: Data(contentsOf: flat))
+            case "official-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zun.lx")))
+            case "official-second-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zang.lx")))
+            case "english": return try replace(resource, with: Data("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\nhao\tHao\t1\tmeasured\ttest\ttest\n".utf8))
+            case "emoji": return try replace(resource, with: Data("# lingxi-emoji-resource-v1 word emoji\n好\t👌\n".utf8))
+            default: return resource
+            }
+        }
         let keptIDs = Set(release.resources.map(\.id))
-        release.defaultResourceIDs = [release.resources[baseIndex].id]
-        release.resources[baseIndex].dependencies = release.resources[baseIndex].dependencies.filter(keptIDs.contains)
-        try binary.write(to: stage.appendingPathComponent(release.resources[baseIndex].filename))
+        release.defaultResourceIDs = release.defaultResourceIDs.filter(keptIDs.contains) + [secondExtension.id]
+        for index in release.resources.indices {
+            release.resources[index].dependencies = release.resources[index].dependencies.filter(keptIDs.contains)
+        }
         let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try IOSDictionaryReleaseValidation.validate(installed)
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         #expect(try start().path == installed.url(for: "official-base")?.path)
+
+        // Temporarily remove one verified extension, then restore it and reload the same native handle.
+        let secondPath = try #require(installed.url(for: secondExtension.id))
+        let held = root.appendingPathComponent("held.lx")
+        try files.moveItem(at: secondPath, to: held)
+        let resources = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        let config = try IOSRustHostConfiguration(resources: resources,
+            configuration: IOSConfiguration().withScheme(.quanpin))
+        let engine = try RustFFIEngine(configuration: config)
+        defer { engine.destroy() }
+        func candidates(_ keys: String) throws -> [String] {
+            var frame = try engine.process(.reset(nowMs: 1))
+            for (index, byte) in keys.utf8.enumerated() {
+                frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
+            }
+            return frame.candidates.map(\.text)
+        }
+        #expect(try candidates("zun").contains("尊"))
+        #expect(try !candidates("zang").contains("赃"))
+        try files.moveItem(at: held, to: secondPath)
+        let restored = try installation.hostResources()
+        try engine.reloadDistribution(try #require(restored))
+        #expect(try candidates("zun").contains("尊"))
+        #expect(try candidates("zang").contains("赃"))
+        let selected = try candidates("hao")
+        #expect(selected.contains("Hao"))
+        #expect(selected.contains("👌"))
     }
 
     @Test(arguments: [true, false])
@@ -185,17 +232,20 @@ struct RustFFISmokeTests {
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: directory) }
-        let levels = directory.appendingPathComponent("levels-en.tsv")
+        let levels = directory.appendingPathComponent("selected-levels.tsv")
         try Data("A1\tapp\nB2\talgorithm\n".utf8).write(to: levels)
+        try Data("app\t1\t0\t0\t20270128\nalgorithm\t3\t1\t0\t20270128\n".utf8)
+            .write(to: directory.appendingPathComponent("english-vocabulary-v1.tsv"))
         let configuration = try IOSRustHostConfiguration(
             dictionaryPath: dictionaryURL().path, learningDirectoryPath: hasLearning ? directory.path : nil,
-            englishPath: levels.path)
+            levelsPath: levels.path)
         #expect(!configuration.englishCandidatesEnabled)
         let engine = try RustFFIEngine(configuration: configuration)
         defer { engine.destroy() }
         let statistics = try engine.statistics()
         #expect(statistics.levelsAvailable == hasLearning)
         #expect(statistics.vocabulary.levels.map(\.level) == (hasLearning ? ["A1", "A2", "B1", "B2", "C1", "C2"] : []))
+        #expect(statistics.vocabulary.levels.map(\.total) == (hasLearning ? [1, 0, 0, 1, 0, 0] : []))
         _ = try engine.process(.char(104, nowMs: 1))
         _ = try engine.process(.char(97, nowMs: 2))
         let frame = try engine.process(.char(111, nowMs: 3))

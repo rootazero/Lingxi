@@ -19,8 +19,12 @@ final class IOSDictionaryUpdateCoordinator {
             errorMessage = "共享配置目录不可用，暂时无法初始化词库。"
             return
         }
+        let root = configurationDirectory.appendingPathComponent("dict")
+        // Keep genuinely pre-receipt downloads usable if migration fails. Resource
+        // resolution independently refuses stale or missing bases in partial installs.
+        try? IOSDictionaryReleaseValidation.backfillReceipts(in: root)
         do {
-            service = try DictionaryUpdateService(root: configurationDirectory.appendingPathComponent("dict"),
+            service = try DictionaryUpdateService(root: root,
                 channelURL: channelURL ?? (Bundle.main.object(forInfoDictionaryKey: "LingxiDictionaryChannelURL") as? String).flatMap(URL.init(string:)),
                 validate: IOSDictionaryReleaseValidation.validate)
         } catch {

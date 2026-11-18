@@ -106,12 +106,20 @@ public struct DictionaryInstallation: Sendable {
         try writeReceipts(for: installation.release, installation: installation)
     }
 
+    public func needsReceiptBackfill(_ installed: InstalledDictionaryRelease) throws -> Bool {
+        let receipts = try receipts(forReleaseID: installed.release.releaseID)
+        return installed.release.resources.contains { resource in
+            (resource.kind == "base" || resource.kind == "extension") && receipts[resource.id] == nil
+        }
+    }
+
     /// Missing receipts are distinct from invalid receipts. Optional extension failures are diagnosed and skipped.
     @discardableResult
     public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
         guard let installed = try active() else { return [] }
         var values = try receiptIndex(); var diagnostics: [String] = []
-        for resource in installed.release.resources {
+        let resources = installed.release.resources
+        for resource in resources.filter({ $0.kind == "base" }) + resources.filter({ $0.kind != "base" }) {
             do {
                 let file = installed.url(resource: resource)
                 let key = "\(installed.release.releaseID)/\(resource.id)"
@@ -332,12 +340,23 @@ public struct DictionaryInstallation: Sendable {
             sha256: try dictionarySHA256(file: file), fileIdentity: try dictionaryFileIdentity(file))
     }
 
+    func receiptMatches(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, installed: InstalledDictionaryRelease) -> Bool {
+        (try? validateReceiptIdentity(value, resource: resource, releaseID: installed.release.releaseID,
+                                      file: installed.url(resource: resource))) != nil
+    }
+
     private func validateReceipt(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
+        try validateReceiptIdentity(value, resource: resource, releaseID: releaseID, file: file)
+        guard value.sha256 == (try dictionarySHA256(file: file)) else {
+            throw DictionaryDistributionError.invalid("Dictionary verification receipt mismatch")
+        }
+    }
+
+    private func validateReceiptIdentity(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
         guard value.resourceID == resource.id, value.releaseID == releaseID,
-              value.byteLength == UInt64(resource.byteLength), value.sha256 == resource.sha256,
+              value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256,
               value.relativePath == (try dictionaryRelativePath(root: root, file: file)),
-              value.byteLength == UInt64(try fileLength(file)), value.fileIdentity == (try dictionaryFileIdentity(file)),
-              value.sha256 == (try dictionarySHA256(file: file)) else {
+              value.byteLength == UInt64(try fileLength(file)), value.fileIdentity == (try dictionaryFileIdentity(file)) else {
             throw DictionaryDistributionError.invalid("Dictionary verification receipt mismatch")
         }
     }

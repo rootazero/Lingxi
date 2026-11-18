@@ -1,6 +1,7 @@
 import CLingxiTrackA
 import Foundation
 import HostSupport
+import LingxiDictionaryStorage
 import RustHostBridge
 
 /// 静态能力探测：不创建宿主也能判断当前链接的 Rust 库是否提供 v3 运行时调优符号。
@@ -53,6 +54,26 @@ public final class RustFFIBackend: HostBackend {
     public static let englishResourceName = "english-words"
     /// 随包分发的 emoji 资源（`emoji-annotations.tsv`）。
     public static let emojiResourceName = "emoji-annotations"
+
+    public static func backfillDictionaryReceipts(configurationDirectory: URL) throws {
+        let installation = DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict"))
+        guard let active = try installation.active(), try installation.needsReceiptBackfill(active) else { return }
+        try installation.backfillReceipts { file, resource in
+            let kind: UInt32
+            switch resource.kind {
+            case "base", "extension": kind = UInt32(LX_RESOURCE_KIND_LX)
+            case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
+            case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
+            case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
+            case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
+            default: return
+            }
+            let status = Array(file.path.utf8).withUnsafeBufferPointer {
+                lx_resource_validate_file(kind, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
+            }
+            guard status == 0 else { throw DictionaryDistributionError.invalid("Invalid dictionary resource: \(resource.id)") }
+        }
+    }
 
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
     ///
@@ -145,10 +166,22 @@ public final class RustFFIBackend: HostBackend {
         }
         self.handle = handle
         do {
+            if config.distribution != nil || config.levelsPath != nil {
+                try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
+            }
             try setSelectionThreshold(config.selectionThreshold)
         } catch {
             destroy()
             throw error
+        }
+    }
+
+    private static func setStatisticsLevelsPath(_ path: String?, on handle: OpaquePointer) throws {
+        let status = Array((path ?? "").utf8).withUnsafeBufferPointer {
+            UInt32(lx_host_set_statistics_levels_path(handle, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0)))
+        }
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
         }
     }
 
@@ -166,6 +199,7 @@ public final class RustFFIBackend: HostBackend {
         if let distribution = config.distribution {
             let status = withDictionaryDistribution(distribution) { UInt32(lx_host_reload_v1(handle, &$0)) }
             guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: Self.stage(forCreateStatus: status)) }
+            try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
             return try Self.currentFrame(handle)
         }
         let replacement = try RustFFIBackend(config: config, englishPath: config.englishPath ?? explicitEnglishPath,

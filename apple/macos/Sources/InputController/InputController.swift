@@ -318,8 +318,9 @@ public final class InputController: IMKInputController {
     ///
     /// 读 `config.json`（失败用默认，不阻断宿主启动）；只有已实现方案才映射到 FFI 编码，
     /// 未知历史值回落到全拼——写路径（`applySettings`）仍对未知方案抛错，不回退。
-    /// 本函数只读配置，不读 凭据存储。
+    /// 本函数不读凭据存储。
     static func initialHostConfig(store: LingxiConfigurationStore) -> HostConfig {
+        try? RustFFIBackend.backfillDictionaryReceipts(configurationDirectory: store.directoryURL)
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
             configurationDirectory: store.directoryURL,

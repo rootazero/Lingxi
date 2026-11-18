@@ -288,6 +288,61 @@ struct DictionaryInstallationTests {
         #expect(officialSelection.base?.path.contains("official") == true)
     }
 
+    @Test(arguments: [true, false])
+    func unusableOfficialBaseFallsThroughToRegisteredBase(_ migrated: Bool) throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let relative = "base/imported/alternate.lx"
+        let alternate = root.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: alternate.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("alternate".utf8).write(to: alternate)
+        let validate: @Sendable (URL, String) throws -> DictionaryImportValidation = { _, _ in
+            .init(formatVersion: 1, entryCount: 2)
+        }
+        if migrated {
+            _ = try installation.importLegacy(sources: [(alternate, "base")], validate: validate)
+        } else {
+            try installation.backfillUserImport(id: "alternate", kind: "base", relativePath: relative, validate: validate)
+            try installation.setSelection(.init(selectedBaseID: "alternate"))
+        }
+        try installOfficialForTest(installation: installation, root: root)
+        let official = try #require(try installation.active())
+        let base = try #require(official.url(for: "official-base"))
+        #expect(try installation.hostResources()?.base.url == base)
+        try FileManager.default.removeItem(at: base)
+        let fallback = try #require(try installation.hostResources())
+        #expect(fallback.base.id == (migrated ? try installation.importedResources().last?.id : "alternate"))
+        #expect(fallback.activeReleaseID == nil)
+        #expect(fallback.manifest.isEmpty)
+        #expect(fallback.supportsVersionedABI)
+    }
+
+    @Test func partialReceiptsDoNotDisableBaseVerification() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try installOfficialForTest(installation: installation, root: root)
+        let official = try #require(try installation.active())
+        try installation.finalize(official) { _, _ in }
+        let index = root.appendingPathComponent("receipts.json")
+        var receipts = try JSONDecoder().decode([String: DictionaryVerificationReceipt].self, from: Data(contentsOf: index))
+        receipts.removeValue(forKey: "\(official.release.releaseID)/official-domain")
+        try JSONEncoder().encode(receipts).write(to: index)
+        let partial = try #require(try installation.hostResources())
+        #expect(partial.supportsVersionedABI)
+        #expect(partial.extensions.isEmpty)
+        #expect(try installation.backfillReceipts { _, _ in }.isEmpty)
+        #expect(try installation.hostResources()?.extensions.map(\.id) == ["official-domain"])
+        try JSONEncoder().encode(receipts).write(to: index)
+        let diagnostics = try installation.backfillReceipts { _, resource in
+            if resource.kind == "extension" { throw DictionaryDistributionError.invalid("native validation failed") }
+        }
+        #expect(diagnostics.count == 1)
+        #expect(try installation.hostResources()?.extensions.isEmpty == true)
+        let base = try #require(official.url(for: "official-base"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: base.path)
+        #expect(try installation.hostResources() == nil)
+    }
+
     private func installOfficialForTest(installation: DictionaryInstallation, root: URL) throws {
         let stage = root.appendingPathComponent("staging/official")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)

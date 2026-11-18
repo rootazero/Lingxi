@@ -5,6 +5,30 @@ import RustHostBridge
 import XCTest
 
 final class DownloadedDictionaryTests: XCTestCase {
+    func testFlatSelectionReplacesRegisteredSelection() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let relative = "base/imported/registered.lx"
+        let registered = installation.root.appendingPathComponent(relative)
+        let flat = registered.deletingLastPathComponent().appendingPathComponent("flat.lx")
+        try FileManager.default.createDirectory(at: flat.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("registered".utf8).write(to: registered)
+        try Data("flat".utf8).write(to: flat)
+        try installation.backfillUserImport(id: "registered", kind: "base", relativePath: relative) { _, _ in
+            .init(formatVersion: 1, entryCount: 1)
+        }
+        let library = DictionaryLibrary(root: installation.root)
+        XCTAssertNotEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, registered.path)
+        XCTAssertNotEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, flat.path)
+        _ = try library.selectBase("registered")
+        XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, registered.path)
+        XCTAssertEqual(try library.selectBase("flat.lx").activeBaseID, "flat.lx")
+        XCTAssertNil(try installation.selection().selectedBaseID)
+        XCTAssertEqual(URL(fileURLWithPath: HostConfig.installedBundle(configurationDirectory: root).dictPath)
+            .resolvingSymlinksInPath().path, flat.resolvingSymlinksInPath().path)
+    }
+
     func testDownloadedResourcesResolveWithoutBundleAndPreserveSelections() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -14,13 +38,33 @@ final class DownloadedDictionaryTests: XCTestCase {
         let stage = dictionaries.appendingPathComponent("staging/test")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture, to: stage)
-        let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: fixture.appendingPathComponent("manifest.json")))
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: fixture.appendingPathComponent("manifest.json")))
+        for (kind, filename) in [("english", "english-words.tsv"), ("emoji_search", "emoji-search.tsv")] {
+            var preferred = try XCTUnwrap(release.resources.first { $0.kind == "english" })
+            preferred.kind = kind
+            preferred.id = "selected-\(kind)"
+            preferred.filename = filename == "english-words.tsv" ? "selected-english.tsv" : filename
+            preferred.url = try XCTUnwrap(URL(string: "https://example.org/\(preferred.filename)"))
+            try FileManager.default.copyItem(at: fixture.appendingPathComponent("english-words.tsv"), to: stage.appendingPathComponent(preferred.filename))
+            if kind == "emoji_search" {
+                var decoy = preferred
+                decoy.id = "decoy-emoji-search"
+                decoy.filename = "decoy-emoji-search.tsv"
+                decoy.url = try XCTUnwrap(URL(string: "https://example.org/\(decoy.filename)"))
+                try FileManager.default.copyItem(at: fixture.appendingPathComponent("english-words.tsv"), to: stage.appendingPathComponent(decoy.filename))
+                release.resources.append(decoy)
+            }
+            release.resources.append(preferred)
+            release.defaultResourceIDs.append(preferred.id)
+        }
         let installation = DictionaryInstallation(root: dictionaries)
         let installed = try installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         let config = HostConfig.installedBundle(configurationDirectory: root)
         XCTAssertEqual(config.distribution?.activeReleaseID, release.releaseID)
+        XCTAssertEqual(EnglishLexiconProvider.defaultURL(configurationDirectory: root), installed.url(for: "selected-english"))
+        XCTAssertEqual(HostConfig.defaultEmojiSearchURL(configurationDirectory: root), installed.url(for: "selected-emoji_search"))
         XCTAssertEqual(config.dictPath, installed.url(kind: "base")?.path)
         XCTAssertEqual(config.domainPaths, [try XCTUnwrap(installed.url(kind: "extension")).path])
         let library = DictionaryLibrary(root: dictionaries)

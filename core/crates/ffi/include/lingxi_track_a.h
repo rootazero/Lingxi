@@ -1963,6 +1963,16 @@ LxStatus lx_host_current_frame(struct lx_host *host,
 LxStatus lx_host_set_learning_day(struct lx_host *host, uint32_t day);
 
 /**
+ * Select an explicit statistics levels table without altering the dictionary ABI.
+ * An empty path clears the table; an unreadable/invalid table is unavailable.
+ *
+ * # Safety
+ * `host` must be null or a live, exclusively accessed handle. Nonempty `path`
+ * must point to readable bytes for the duration of the call.
+ */
+LxStatus lx_host_set_statistics_levels_path(struct lx_host *host, struct LxBytes path);
+
+/**
  * Set the local statistics day key used by subsequent recording operations.
  *
  * # Safety

@@ -358,9 +358,9 @@ public final class EnglishLexiconProvider: @unchecked Sendable {
     private let injected: EnglishLexicon?
 
     /// bundle 内资源路径（缺资源时为 `nil`，不抛错）。
-    public static func defaultURL(bundle: Bundle = .main) -> URL? {
-        let root = LingxiConfigurationStore.shared.directoryURL.appendingPathComponent("dict")
-        if let installed = try? DictionaryInstallation(root: root).active(), let url = installed.url(kind: "english") { return url }
+    public static func defaultURL(bundle: Bundle = .main, configurationDirectory: URL = LingxiConfigurationStore.shared.directoryURL) -> URL? {
+        let root = configurationDirectory.appendingPathComponent("dict")
+        if let url = (try? DictionaryInstallation(root: root).hostResources())?.english?.url { return url }
         return bundle.resourceURL?.appendingPathComponent(resourceFileName)
     }
     /// Read and parse off the input queue, then publish the ready index under a short lock.

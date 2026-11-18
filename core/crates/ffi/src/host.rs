@@ -899,7 +899,7 @@ unsafe fn distribution_snapshot(
     {
         return Err(LxStatus::InvalidArgument);
     }
-    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_diagnostics(
+    let (snapshot, _) = dict::distribution::build_snapshot_with_diagnostics(
         &root,
         manifest,
         active_ref,
@@ -909,7 +909,13 @@ unsafe fn distribution_snapshot(
         &receipts,
     )
     .map_err(|_| LxStatus::Internal)?;
-    if !diagnostics.is_empty() {
+    // Official optional extensions can be skipped, but rejected explicit imports must
+    // still fail reload rather than silently changing the user's selection.
+    if imported.iter().any(|item| {
+        item.kind != LexiconKind::Base
+            && selected_ids.contains(item.id.as_str())
+            && !snapshot.enabled().any(|entry| entry.id.as_str() == item.id)
+    }) {
         return Err(LxStatus::InvalidArgument);
     }
     let base_path = snapshot
@@ -2802,6 +2808,36 @@ pub unsafe extern "C" fn lx_host_set_learning_day(host: *mut LxHost, day: u32) -
             unsafe {
                 (*host.cast::<LxHostInner>()).engine.set_learning_day(day);
             }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Select an explicit statistics levels table without altering the dictionary ABI.
+/// An empty path clears the table; an unreadable/invalid table is unavailable.
+///
+/// # Safety
+/// `host` must be null or a live, exclusively accessed handle. Nonempty `path`
+/// must point to readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_statistics_levels_path(
+    host: *mut LxHost,
+    path: LxBytes,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let path = match unsafe { read_optional_path(path) } {
+                Ok(path) => path,
+                Err(status) => return status,
+            };
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            inner.statistics.set_levels_path(path.as_deref());
             LxStatus::Ok
         },
         LxStatus::Internal,

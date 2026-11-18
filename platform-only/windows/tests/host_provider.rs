@@ -300,31 +300,34 @@ fn focus_lost(host: &mut WindowsHost) {
 #[test]
 fn local_ipv6_loopback_uses_the_same_protocol_without_cloud_authorization() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let fixture = Fixture::on_listener(
-        TcpListener::bind("[::1]:0").unwrap(),
-        200,
-        chat(words()),
-        false,
-    );
-    let dir = TestDir::new();
-    let mut host = configured(&dir, &fixture.endpoint, 2);
-    assert!(host.ai_admission_identity().local_transport_available);
-    let now = schedule(&mut host);
-    let job = host
-        .start_local_l2_request(admission(&host, &fixture.origin()), now)
-        .unwrap();
-    let completion = job.wait();
-    let record = fixture.received();
-    assert!(!record
-        .headers
-        .to_ascii_lowercase()
-        .contains("authorization:"));
-    assert!(!record
-        .body
-        .to_string()
-        .contains("synthetic-local-no-forward-canary"));
-    host.complete_local_l2_request(completion, now).unwrap();
-    assert_eq!(host.l2_overlay().unwrap().token_ids.len(), 2);
+    for host_literal in ["[::1]", "[0:0:0:0:0:0:0:1]"] {
+        let mut fixture = Fixture::on_listener(
+            TcpListener::bind("[::1]:0").unwrap(),
+            200,
+            chat(words()),
+            false,
+        );
+        fixture.endpoint = fixture.endpoint.replace("[::1]", host_literal);
+        let dir = TestDir::new();
+        let mut host = configured(&dir, &fixture.endpoint, 2);
+        assert!(host.ai_admission_identity().local_transport_available);
+        let now = schedule(&mut host);
+        let job = host
+            .start_local_l2_request(admission(&host, &fixture.origin()), now)
+            .unwrap();
+        let completion = job.wait();
+        let record = fixture.received();
+        assert!(!record
+            .headers
+            .to_ascii_lowercase()
+            .contains("authorization:"));
+        assert!(!record
+            .body
+            .to_string()
+            .contains("synthetic-local-no-forward-canary"));
+        host.complete_local_l2_request(completion, now).unwrap();
+        assert_eq!(host.l2_overlay().unwrap().token_ids.len(), 2);
+    }
 }
 
 #[test]

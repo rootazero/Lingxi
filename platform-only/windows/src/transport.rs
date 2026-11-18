@@ -104,7 +104,11 @@ impl LocalEndpoint {
         if port == 0 || host.is_empty() || host.len() > 253 {
             return Err(EndpointError::InvalidAuthority);
         }
-        if !secure && !matches!(host, "127.0.0.1" | "::1") {
+        let host = host
+            .parse::<std::net::IpAddr>()
+            .map(|address| address.to_string())
+            .unwrap_or_else(|_| host.to_ascii_lowercase());
+        if !secure && !matches!(host.as_str(), "127.0.0.1" | "::1") {
             return Err(EndpointError::DnsNameNotAllowed);
         }
         if secure
@@ -121,10 +125,6 @@ impl LocalEndpoint {
         {
             return Err(EndpointError::InvalidAuthority);
         }
-        let host = host
-            .parse::<std::net::IpAddr>()
-            .map(|address| address.to_string())
-            .unwrap_or_else(|_| host.to_ascii_lowercase());
         Ok(Self {
             host,
             port,
@@ -1481,6 +1481,33 @@ mod tests {
         );
         assert!(LocalEndpoint::parse("http://127.0.0.1:4321/chat").is_ok());
         assert!(LocalEndpoint::parse("http://[::1]:4321/chat").is_ok());
+    }
+
+    #[test]
+    fn local_equivalent_ipv6_loopback_literals_are_canonical_and_match_configuration() {
+        for host in ["[::1]", "[0:0:0:0:0:0:0:1]", "[0:0::0001]"] {
+            let endpoint = format!("http://{host}:4321/v1/chat/completions");
+            assert!(crate::ai::validate_local_endpoint(&endpoint).is_ok());
+            let parsed = LocalEndpoint::parse(&endpoint).expect("explicit IPv6 loopback");
+            assert_eq!(parsed.host, "::1");
+            assert_eq!(parsed.origin(), "http://[::1]:4321");
+        }
+        for host in [
+            "[::2]",
+            "[0:0:0:0:0:0:0:2]",
+            "[2001:db8::1]",
+            "[::ffff:127.0.0.1]",
+            "[::ffff:192.0.2.1]",
+            "127.0.0.2",
+            "192.168.1.1",
+            "localhost",
+            "[::gg]",
+            "[0:0:0:0:0:0:0:0:1]",
+        ] {
+            let endpoint = format!("http://{host}:4321/v1/chat/completions");
+            assert!(crate::ai::validate_local_endpoint(&endpoint).is_err());
+            assert!(LocalEndpoint::parse(&endpoint).is_err());
+        }
     }
 
     #[test]

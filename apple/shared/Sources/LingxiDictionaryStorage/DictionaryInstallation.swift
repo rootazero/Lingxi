@@ -164,6 +164,7 @@ public struct DictionaryInstallation: Sendable {
         let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
         var entries = index?.entries ?? [:]
         var diagnostics: [String] = []
+        var addedReceipt = false
         let resources = installed.release.resources
         for resource in resources.filter({ $0.kind == "base" }) + resources.filter({ $0.kind != "base" }) {
             do {
@@ -172,7 +173,8 @@ public struct DictionaryInstallation: Sendable {
                     throw DictionaryDistributionError.invalid("Malformed dictionary verification receipt")
                 }
                 if let existing = receipts[resource.id] {
-                    try validateReceipt(existing, resource: resource, releaseID: releaseID, file: file)
+                    // As in host resolution, bind an already-verified receipt to its current file identity.
+                    try validateReceiptIdentity(existing, resource: resource, releaseID: releaseID, file: file)
                 } else {
                     guard try fileLength(file) == resource.byteLength, try dictionarySHA256(file: file) == resource.sha256 else {
                         throw DictionaryDistributionError.invalid("Dictionary manifest binding mismatch: \(resource.id)")
@@ -180,12 +182,13 @@ public struct DictionaryInstallation: Sendable {
                     try validate(file, resource)
                     let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
                     entries["\(releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+                    addedReceipt = true
                 }
             } catch {
                 if resource.kind == "extension" { diagnostics.append("\(resource.id): \(error.localizedDescription)") } else { throw error }
             }
         }
-        try saveReceiptEntries(entries)
+        if addedReceipt { try saveReceiptEntries(entries) }
         return diagnostics
     }
 
@@ -400,13 +403,6 @@ public struct DictionaryInstallation: Sendable {
     func receiptMatches(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, installed: InstalledDictionaryRelease) -> Bool {
         (try? validateReceiptIdentity(value, resource: resource, releaseID: installed.release.releaseID,
                                       file: installed.url(resource: resource))) != nil
-    }
-
-    private func validateReceipt(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
-        try validateReceiptIdentity(value, resource: resource, releaseID: releaseID, file: file)
-        guard value.sha256 == (try dictionarySHA256(file: file)) else {
-            throw DictionaryDistributionError.invalid("Dictionary verification receipt mismatch")
-        }
     }
 
     private func validateReceiptIdentity(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {

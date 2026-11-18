@@ -48,6 +48,7 @@ public final class RustFFIBackend: HostBackend {
     private var learningEnabled = true
     /// Explicit providers are kept only for non-distribution tools that opt into them.
     private let explicitEnglishPath: String?
+    private let englishResourceBundle: Bundle
     private let explicitEmojiPath: String?
 
     /// 随包分发的英文资源（`english-words.tsv`）；Rust 统一产出英文精确词与补全。
@@ -78,12 +79,14 @@ public final class RustFFIBackend: HostBackend {
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
-    public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil) throws {
+    public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil,
+                englishResourceBundle: Bundle = .main) throws {
         self.explicitEnglishPath = englishPath
         self.explicitEmojiPath = emojiPath
-        let englishPath = englishPath ?? config.englishPath ?? Bundle.main.url(
-            forResource: Self.englishResourceName, withExtension: "tsv"
-        )?.path
+        self.englishResourceBundle = englishResourceBundle
+        let bundledEnglishPath = config.allowsBundledEnglishFallback
+            ? englishResourceBundle.url(forResource: Self.englishResourceName, withExtension: "tsv")?.path : nil
+        let englishPath = englishPath ?? config.englishPath ?? bundledEnglishPath
         let emojiPath = emojiPath ?? config.emojiPath ?? Bundle.main.url(
             forResource: Self.emojiResourceName, withExtension: "tsv"
         )?.path
@@ -202,8 +205,10 @@ public final class RustFFIBackend: HostBackend {
             try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
             return try Self.currentFrame(handle)
         }
-        let replacement = try RustFFIBackend(config: config, englishPath: config.englishPath ?? explicitEnglishPath,
-                                             emojiPath: config.emojiPath ?? explicitEmojiPath)
+        let englishPath = config.englishPath ?? (config.allowsBundledEnglishFallback ? explicitEnglishPath : nil)
+        let replacement = try RustFFIBackend(config: config, englishPath: englishPath,
+                                             emojiPath: config.emojiPath ?? explicitEmojiPath,
+                                             englishResourceBundle: englishResourceBundle)
         replacement.learningEnabled = learningEnabled
         let oldHandle = self.handle
         self.handle = replacement.handle

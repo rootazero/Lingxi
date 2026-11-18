@@ -343,6 +343,43 @@ struct DictionaryInstallationTests {
         #expect(try installation.hostResources() == nil)
     }
 
+    @Test func unchangedReceiptBackfillDoesNotReadVerifiedBaseOrRewriteIndex() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try installOfficialForTest(installation: installation, root: root)
+        let official = try #require(try installation.active())
+        let base = try #require(official.url(for: "official-base"))
+        let optional = try #require(official.url(for: "official-domain"))
+        let index = root.appendingPathComponent("receipts.json")
+        let extensionPayload = try Data(contentsOf: optional)
+        try FileManager.default.removeItem(at: optional)
+        let first = try installation.backfillReceipts { _, _ in }
+        #expect(first.count == 1)
+        #expect(try installation.needsReceiptBackfill(official))
+        let names: Set<URLResourceKey> = [.fileResourceIdentifierKey, .contentModificationDateKey]
+        let before = try index.resourceValues(forKeys: names)
+        let receiptBytes = try Data(contentsOf: index)
+
+        // chmod leaves the receipt's mtime and length unchanged but disallows opening the base.
+        let permissions = try FileManager.default.attributesOfItem(atPath: base.path)[.posixPermissions]
+        let originalMode = try #require(permissions)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: base.path)
+        if !FileManager.default.isReadableFile(atPath: base.path) {
+            #expect(throws: (any Error).self) { try dictionarySHA256(file: base) }
+        }
+        let second = try installation.backfillReceipts { _, _ in Issue.record("Unexpected native revalidation") }
+        try FileManager.default.setAttributes([.posixPermissions: originalMode], ofItemAtPath: base.path)
+        let after = try URL(fileURLWithPath: index.path).resourceValues(forKeys: names)
+        #expect(second == first)
+        #expect(before.contentModificationDate == after.contentModificationDate)
+        #expect((before.fileResourceIdentifier as? NSObject) == (after.fileResourceIdentifier as? NSObject))
+        #expect(try Data(contentsOf: index) == receiptBytes)
+
+        try extensionPayload.write(to: optional)
+        #expect(try installation.backfillReceipts { _, _ in }.isEmpty)
+        #expect(try !installation.needsReceiptBackfill(official))
+    }
+
     @Test func malformedOptionalReceiptDoesNotRejectVerifiedBase() throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let installation = DictionaryInstallation(root: root)

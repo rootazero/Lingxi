@@ -38,6 +38,73 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertEqual(selected.utility.commitPlan?.text, "2026年11月10日")
     }
 
+    func testLegacyABIHonorsBundledEnglishFallbackPermission() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bundleURL = directory.appendingPathComponent("Fixture.bundle")
+        let contents = bundleURL.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.lingxi.test.english"],
+                                                      format: .xml, options: 0)
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+        let bundledWord = "lexicographic"
+        let english = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\n\(bundledWord)\t\(bundledWord)\t9000\tmeasured\ttest\tenglish\n"
+        try Data(english.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
+        let dictionary = directory.appendingPathComponent("test.tsv")
+        try Data("你\tni\t100\n".utf8).write(to: dictionary)
+        var config = HostConfig(dictPath: dictionary.path, learnDir: "", pageSize: 8, scheme: HostConfig.schemeQuanpin)
+        let backend = try RustFFIBackend(config: config, englishResourceBundle: bundle)
+        defer { backend.destroy() }
+
+        func candidates() throws -> [String] {
+            var frame = try backend.process(.escape(nowMs: 0))
+            for byte in "lexicog".utf8 { frame = try backend.process(.char(byte, nowMs: 1)) }
+            return frame.candidates.filter(\.isEnglish).map(\.text)
+        }
+        XCTAssertTrue(try candidates().contains(bundledWord))
+        config.allowsBundledEnglishFallback = false
+        _ = try backend.reloadDictionaries(config)
+        XCTAssertTrue(try candidates().isEmpty)
+        let noFallback = try RustFFIBackend(config: config, englishResourceBundle: bundle)
+        defer { noFallback.destroy() }
+        var frame = try noFallback.process(.escape(nowMs: 0))
+        for byte in "lexicog".utf8 { frame = try noFallback.process(.char(byte, nowMs: 1)) }
+        XCTAssertFalse(frame.candidates.contains(where: \.isEnglish))
+    }
+
+    func testEmojiPanelReopenClearsDeletedResourceOnSameHandle() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dictionary = directory.appendingPathComponent("test.tsv")
+        try Data("你\tni\t100\n".utf8).write(to: dictionary)
+        let preferred = directory.appendingPathComponent("preferred-emoji-search.tsv")
+        let resource = "# lingxi-emoji-search-resource-v1 id category zh en aliases text\n0001\temoji\t\tstargem\t\t💎\n"
+        try Data(resource.utf8).write(to: preferred)
+        let config = HostConfig(dictPath: dictionary.path, learnDir: "", pageSize: 6, scheme: HostConfig.schemeQuanpin)
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        let context = UtilityContext(targetToken: 7)
+
+        func openAndSearch(_ url: URL?) throws -> UtilityFrameSnapshot {
+            _ = try backend.utilities(.refreshEmojiSearch(from: url), context: context)
+            _ = try backend.utilities(.open(.emoji), context: context)
+            return try backend.utilities(.search("stargem"), context: context).utility
+        }
+        for lookupFails in [false, true] {
+            try Data(resource.utf8).write(to: preferred)
+            XCTAssertEqual(try openAndSearch(preferred).items.map(\.text), ["💎"])
+            _ = try backend.utilities(.close, context: context)
+            try FileManager.default.removeItem(at: preferred)
+            let reopened = try openAndSearch(lookupFails ? nil : preferred)
+            XCTAssertTrue(reopened.items.isEmpty)
+            XCTAssertNotNil(reopened.notice)
+            _ = try backend.utilities(.close, context: context)
+        }
+    }
+
     func testTranslationRoundTripUsesOneRustRequestAndOneCommitPlan() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

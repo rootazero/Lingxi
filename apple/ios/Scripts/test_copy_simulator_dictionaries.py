@@ -14,7 +14,7 @@ SPEC.loader.exec_module(COPY)
 class ProvisioningTests(unittest.TestCase):
     def test_repeat_does_not_publish_any_files(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             source, destination = root / "source", root / "destination"
             fixture = SCRIPT.parents[3] / "distribution/fixtures/synthetic-v1/release"
             manifest = json.loads((fixture / "manifest.json").read_text())

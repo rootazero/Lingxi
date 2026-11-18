@@ -48,6 +48,21 @@
 - Rechecked: shared SwiftPM 47 passed; iOS SwiftPM 297 passed; native iOS bridge smoke on macOS 13 passed using the generated dictionary fixtures and Rust archive; macOS `BridgeTests.xctest` 107 passed; distribution checks 15 passed, 1 skipped (PowerShell unavailable); simulator provisioning unit test passed with `TMPDIR=/private/tmp` (the mock otherwise compares a symlinked temp root against a resolved path).
 - Limits: macOS SwiftPM's package-wide test build still fails in unrelated `newFrameDecodeHeaderTests.swift` with missing `pinyin_choices_ptr`, `pinyin_choices_count`, and `pinyin_choices_stride` initializer arguments. No new simulator UI reload or device run was performed; the native smoke is not UI evidence.
 
+## Remaining P2 Fixes on `bfd4e7e9`
+
+- macOS carries bundled-English permission separately from ABI choice. An official selection with a missing English payload cannot use the bundled table on the legacy ABI; genuine legacy callers keep the historical fallback. `testLegacyABIHonorsBundledEnglishFallbackPermission` checks that `lexicographic` is available from a fixture bundle for legacy callers, but not on creation or reload with fallback denied. The downloaded-resource test ties that permission to the official selection with a disabled extension and a missing preferred English payload.
+- Opening Emoji Search or Symbols now refreshes or clears the index on the same handle. `testEmojiPanelReopenClearsDeletedResourceOnSameHandle` opens and searches, deletes the preferred payload, and reopens through both lookup-failure and read-failure paths; the unique prior result is unavailable.
+- Receipt repair uses the existing release, path, length, and file identity binding for previously verified files, and publishes the index only when a receipt is added. `unchangedReceiptBackfillDoesNotReadVerifiedBaseOrRewriteIndex` verifies an unchanged second attempt does not read the base or replace the index, and that restoring the optional payload allows recovery. Missing or invalid optional payloads remain eligible for repair.
+- Simulator regression uses a resolved fixture root. The interrupted-publication and no-write repeat provisioning regression now passes with symlinked `TMPDIR=/tmp`, retaining the receipt/payload identity assertions.
+
+Verification for this follow-up:
+
+- `cd apple/shared && swift test`: 48 tests passed. `cd apple/ios && swift test`: 297 tests passed.
+- `cd apple/macos && swift build --target InputController`: passed. `swift build --product FrameGateTests` and `swift build --product BridgeTests` passed; direct `xcrun xctest .build/debug/FrameGateTests.xctest` and `xcrun xctest .build/debug/BridgeTests.xctest` passed 100 and 107 tests, respectively.
+- The package-wide macOS `swift test` runner remains blocked by the baseline `newFrameDecodeHeaderTests.swift:42` and `:160` errors for missing `pinyin_choices_ptr`, `pinyin_choices_count`, and `pinyin_choices_stride`.
+- `TMPDIR=/tmp python3 -m unittest discover -s apple/ios/Scripts -p test_copy_simulator_dictionaries.py -v`: passed (1 test).
+- `cd apple/ios && xcodebuild -scheme LingxiIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/lingxi-task7-ios-derived build`: succeeded. Keyboard UI reload remains **unverified**; this build and the same-handle macOS bridge test are not UI reload evidence.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

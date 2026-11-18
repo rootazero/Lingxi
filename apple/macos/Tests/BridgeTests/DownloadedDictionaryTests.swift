@@ -82,7 +82,10 @@ final class DownloadedDictionaryTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: try XCTUnwrap(installed.url(for: "english")).path))
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: try XCTUnwrap(installed.url(for: "decoy-emoji-search")).path))
-        XCTAssertNil(HostConfig.installedBundle(configurationDirectory: root).englishPath)
+        let legacyABIConfig = HostConfig.installedBundle(configurationDirectory: root)
+        XCTAssertNil(legacyABIConfig.distribution)
+        XCTAssertNil(legacyABIConfig.englishPath)
+        XCTAssertFalse(legacyABIConfig.allowsBundledEnglishFallback)
         XCTAssertNil(EnglishLexiconProvider.defaultURL(configurationDirectory: root))
         XCTAssertNil(HostConfig.defaultEmojiSearchURL(configurationDirectory: root))
     }

@@ -1,0 +1,29 @@
+{
+  "reference": {
+    "path": "/Volumes/TBU/Workspace/Lingxi-ipad-keyboard-alignment/docs/eval/assets/2026-11-18-ipad-keyboard-alignment/reference/mini/native-symbols.png",
+    "sha256": "bd116058c75cbdbc948042af966e4f627c9af34f647dec8a03f6d7b80486da54",
+    "box": [
+      0,
+      1480,
+      1512,
+      836
+    ]
+  },
+  "actual": {
+    "path": "/Volumes/TBU/Workspace/Lingxi-ipad-keyboard-alignment/docs/eval/assets/2026-11-18-ipad-keyboard-alignment/reference/mini/lingxi-before-symbols.png",
+    "sha256": "7c0c668f3cd927782e816bf21e09eba9a99989b1d7e9f86bd856d0af5b0a8f3c",
+    "box": [
+      0,
+      1480,
+      1512,
+      836
+    ]
+  },
+  "cropSize": [
+    1512,
+    836
+  ],
+  "meanAbsoluteChannelDifference": 17.00673084225716,
+  "fractionPixelsDifferent": 0.522033461178198,
+  "maxChannelDifference": 255
+}

@@ -402,20 +402,35 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             refreshAuxiliaryDictionaryControls()
             return
         }
-        baseDictionaryPopup.removeAllItems()
-        for item in snapshot.base {
-            baseDictionaryPopup.addItem(withTitle: item.name)
-            baseDictionaryPopup.lastItem?.representedObject = item.id
-        }
-        if let index = snapshot.base.firstIndex(where: { $0.id == snapshot.activeBaseID }) {
-            baseDictionaryPopup.selectItem(at: index)
-        }
+        Self.populateBaseDictionaryPopup(baseDictionaryPopup, from: snapshot)
         extensionDictionaryTable.reloadData()
         dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
         dictionaryManagementStatusLabel.stringValue = snapshot.base.isEmpty
             ? "尚未初始化基础词库；请下载官方词库或导入本地词库。"
             : "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
         refreshAuxiliaryDictionaryControls()
+    }
+
+    static func populateBaseDictionaryPopup(_ popup: NSPopUpButton, from snapshot: DictionaryLibrarySnapshot) {
+        popup.removeAllItems()
+        let titleCounts = Dictionary(grouping: snapshot.base, by: \.name).mapValues(\.count)
+        var usedTitles = Set(titleCounts.keys)
+        var seenIDs: Set<String> = []
+        for item in snapshot.base where seenIDs.insert(item.id).inserted {
+            var title = item.name
+            if titleCounts[item.name, default: 0] > 1 {
+                var number = 1
+                repeat {
+                    title = "\(item.name)（\(number)）"
+                    number += 1
+                } while !usedTitles.insert(title).inserted
+            }
+            let menuItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            menuItem.representedObject = item.id
+            popup.menu?.addItem(menuItem)
+        }
+        let activeItem = popup.itemArray.first { $0.representedObject as? String == snapshot.activeBaseID }
+        if let activeItem { popup.select(activeItem) }
     }
 
     private func refreshAuxiliaryDictionaryControls() {

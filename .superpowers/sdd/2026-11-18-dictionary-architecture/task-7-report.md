@@ -133,6 +133,12 @@ Verification for these six closures:
 - macOS built `FrameGateTests`, `BridgeTests`, and `HostSupportTests`. Direct test runs passed: `FrameGateTests` 109 XCTest and 3 Swift Testing cases, `BridgeTests` 108 cases, and `HostSupportTests.DictionaryLibraryTests` 3 cases.
 - `git diff --check` passed. Regenerating `lingxi_track_a.h` and comparing bytes passed. No official resources, Rust implementation, or ABI layouts changed. The protected unstaged core FFI diff retained its baseline SHA-256. Full macOS package tests, interactive keyboard reload, and physical devices were not exercised in this fix.
 
+## macOS Preferences and export fixes on `c2af767a`
+
+- The Preferences base popup creates one AppKit item per dictionary ID, adds numeric labels only to duplicate display titles, and restores the active item by its represented ID. Source names and IDs are unchanged. The regression imports two same-named bases from separate folders and verifies both can be chosen, persisted, and restored independently.
+- Extension export uses the recorded source basename and its original extension, falling back to the payload basename for items without source metadata. Collisions are numbered without removing existing files. The round-trip regression exports two same-named extensions twice, checks that the original exports were not altered, reimports both, and verifies the two independent candidates in a V1 native host.
+- Focused macOS product builds and direct XCTest runs passed: `FrameGateTests` (111 XCTest and 3 Swift Testing cases), `BridgeTests` (108), and `HostSupportTests.DictionaryLibraryTests` (3). Shared `swift test` (50) and guarded Rust FFI versioned/layout tests (11 and 18) passed. The full macOS package suite, interactive input-method reload, and physical devices were not exercised in this fix.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import LingxiDictionaryStorage
@@ -206,6 +207,105 @@ final class UtilitiesBridgeTests: XCTestCase {
         let backend = try RustFFIBackend(config: config)
         defer { backend.destroy() }
         _ = try haoCandidates(backend)
+    }
+
+    @MainActor
+    func testPreferencesKeepsSameNamedBaseImportsSelectableByID() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let library = DictionaryLibrary(root: directory.appendingPathComponent("dict"))
+        var ids: [String] = []
+        for (folder, candidate) in [("first", "郝"), ("second", "浩")] {
+            let source = directory.appendingPathComponent("\(folder)/我的词库.lx")
+            try files.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try writeDictionaryFixture(to: source, replacingHaoWith: candidate)
+            let snapshot = try library.importBase(from: source, validate: RustFFIBackend.validateImportedDictionary)
+            ids.append(try XCTUnwrap(snapshot.base.first { !ids.contains($0.id) }?.id))
+        }
+        var snapshot = try library.snapshot()
+        XCTAssertEqual(Set(ids).count, 2)
+        XCTAssertEqual(snapshot.base.map(\.name), ["我的词库", "我的词库"])
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        PreferencesWindowController.populateBaseDictionaryPopup(popup, from: snapshot)
+        XCTAssertEqual(popup.numberOfItems, 2)
+        XCTAssertEqual(Set(popup.itemArray.compactMap { $0.representedObject as? String }), Set(ids))
+        XCTAssertEqual(Set(popup.itemTitles).count, 2)
+        XCTAssertTrue(popup.itemTitles.allSatisfy { $0.hasPrefix("我的词库") })
+        XCTAssertEqual(snapshot.activeBaseID, ids.first)
+        XCTAssertEqual(popup.selectedItem?.representedObject as? String, snapshot.activeBaseID)
+
+        for id in ids {
+            let index = popup.indexOfItem(withRepresentedObject: id)
+            XCTAssertGreaterThanOrEqual(index, 0)
+            guard index >= 0 else { return }
+            try XCTUnwrap(popup.menu).performActionForItem(at: index)
+            let selectedID = try XCTUnwrap(popup.selectedItem?.representedObject as? String)
+            XCTAssertEqual(selectedID, id)
+            snapshot = try library.selectBase(selectedID)
+            XCTAssertEqual(snapshot.activeBaseID, id)
+            PreferencesWindowController.populateBaseDictionaryPopup(popup, from: snapshot)
+            XCTAssertEqual(popup.selectedItem?.representedObject as? String, id)
+        }
+    }
+
+    func testSameNamedExtensionExportsRoundTripWithDistinctNativePayloads() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let library = DictionaryLibrary(root: directory.appendingPathComponent("dict"))
+        let validator = RustFFIBackend.validateImportedDictionary
+        _ = try library.importBase(from: lxFixture, validate: validator)
+        var expectedPayloads: Set<Data> = []
+        for (folder, candidate) in [("first", "郝"), ("second", "浩")] {
+            let source = directory.appendingPathComponent("\(folder)/我的扩展.LX")
+            try files.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try writeDictionaryFixture(to: source, replacingHaoWith: candidate)
+            expectedPayloads.insert(try Data(contentsOf: source))
+            let snapshot = try library.importExtension(from: source, validate: validator)
+            let id = try XCTUnwrap(snapshot.extensions.first { !snapshot.enabledExtensionIDs.contains($0.id) }?.id)
+            _ = try library.setExtensionEnabled(id, enabled: true)
+        }
+
+        let exportDirectory = directory.appendingPathComponent("exports")
+        try library.exportExtensions(to: exportDirectory)
+        let names = ["我的扩展.LX", "我的扩展 (2).LX"]
+        XCTAssertEqual(Set(try files.contentsOfDirectory(atPath: exportDirectory.path)), Set(names))
+        let exports = names.map { exportDirectory.appendingPathComponent($0) }
+        let originalPayloads = try exports.map { try Data(contentsOf: $0) }
+        XCTAssertEqual(Set(originalPayloads), expectedPayloads)
+        try library.exportExtensions(to: exportDirectory)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: exportDirectory.path).count, 4)
+        XCTAssertEqual(try exports.map { try Data(contentsOf: $0) }, originalPayloads)
+
+        let reimportDirectory = directory.appendingPathComponent("reimport")
+        let installation = DictionaryInstallation(root: reimportDirectory.appendingPathComponent("dict"))
+        let reimport = DictionaryLibrary(root: installation.root)
+        _ = try reimport.importBase(from: lxFixture, validate: validator)
+        for url in exports {
+            let snapshot = try reimport.importExtension(from: url, validate: validator)
+            let id = try XCTUnwrap(snapshot.extensions.first { !snapshot.enabledExtensionIDs.contains($0.id) }?.id)
+            _ = try reimport.setExtensionEnabled(id, enabled: true)
+        }
+        let records = try installation.importedResources().filter { $0.kind == "extension" }
+        XCTAssertEqual(Set(records.compactMap(\.sourceFilename)), Set(names))
+        XCTAssertEqual(Set(records.map(\.id)).count, 2)
+        let config = HostConfig.installedBundle(configurationDirectory: reimportDirectory)
+        let distribution = try XCTUnwrap(config.distribution)
+        XCTAssertTrue(distribution.supportsVersionedABI)
+        XCTAssertEqual(Set(distribution.extensions.map(\.id)), Set(records.map(\.id)))
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        let candidates = try haoCandidates(backend)
+        XCTAssertTrue(candidates.contains("郝"))
+        XCTAssertTrue(candidates.contains("浩"))
+    }
+
+    private func writeDictionaryFixture(to url: URL, replacingHaoWith candidate: String) throws {
+        var bytes = try Data(contentsOf: lxFixture)
+        let word = try XCTUnwrap(bytes.range(of: Data("好".utf8)))
+        bytes.replaceSubrange(word, with: candidate.utf8)
+        try bytes.write(to: url)
     }
 
     func testNewImportsWithNonManifestFilenamesStartVersionedHost() throws {

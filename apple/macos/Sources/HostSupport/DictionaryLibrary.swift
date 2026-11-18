@@ -6,12 +6,18 @@ public struct DictionaryLibraryItem: Equatable, Identifiable, Sendable {
     public let name: String
     public let url: URL
     public let isBundled: Bool
+    fileprivate let sourceFilename: String?
 
     public init(id: String, name: String, url: URL, isBundled: Bool = false) {
+        self.init(id: id, name: name, url: url, isBundled: isBundled, sourceFilename: nil)
+    }
+
+    fileprivate init(id: String, name: String, url: URL, isBundled: Bool, sourceFilename: String?) {
         self.id = id
         self.name = name
         self.url = url
         self.isBundled = isBundled
+        self.sourceFilename = sourceFilename
     }
 }
 
@@ -311,8 +317,19 @@ public final class DictionaryLibrary: @unchecked Sendable {
             let snapshot = try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             for item in snapshot.extensions where snapshot.enabledExtensionIDs.contains(item.id) {
-                let destination = directory.appendingPathComponent(item.url.lastPathComponent)
-                try exportFile(item.url, to: destination)
+                let filename = item.sourceFilename ?? item.url.lastPathComponent
+                let stem = (filename as NSString).deletingPathExtension
+                let ext = (filename as NSString).pathExtension
+                var number = 1
+                while true {
+                    let name = number == 1 ? filename : "\(stem) (\(number)).\(ext)"
+                    do {
+                        try fileManager.copyItem(at: item.url, to: directory.appendingPathComponent(name))
+                        break
+                    } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                        number += 1
+                    }
+                }
             }
         }
     }
@@ -335,8 +352,15 @@ public final class DictionaryLibrary: @unchecked Sendable {
                     guard !distribution.conflictingImportIDs.contains(record.id),
                           seenEnabledExtensions.insert(record.id).inserted else { return nil }
                 }
-                let name = record.sourceFilename ?? url.lastPathComponent
-                return DictionaryLibraryItem(id: record.id, name: (name as NSString).deletingPathExtension, url: url, isBundled: false)
+                // Only a basename from catalog metadata may become an export path component.
+                let sourceFilename = record.sourceFilename.flatMap { filename in
+                    let path = filename as NSString
+                    return path.lastPathComponent == filename && path.pathExtension.lowercased() == "lx"
+                        ? filename : nil
+                }
+                let filename = sourceFilename ?? url.lastPathComponent
+                return DictionaryLibraryItem(id: record.id, name: (filename as NSString).deletingPathExtension,
+                    url: url, isBundled: false, sourceFilename: sourceFilename)
             }
             let registeredPaths = Set(records.filter { $0.kind == kind }.flatMap { record in
                 [record.path, record.sourceRelativePath].compactMap { $0 }.map {

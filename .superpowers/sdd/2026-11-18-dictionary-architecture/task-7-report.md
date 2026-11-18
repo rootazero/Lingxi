@@ -159,6 +159,13 @@ Verification for these six closures:
 - iOS SwiftPM: 297 passed. Shared SwiftPM: 50 passed. Native iOS `RustFFISmokeTests` using the fixture/archive command above: 15 passed. Guarded Rust FFI `layout` and `versioned`: 18 and 11 passed; regenerated `lingxi_track_a.h` matched the checked-in header.
 - The Release simulator build succeeded. The hosted simulator XCTest was blocked by the existing `KeyboardSpeechCoordinator` missing-type errors in `LingxiKeyboardViewController.swift`. The native probe is not simulator UI or physical device evidence.
 
+## Preserve selection for duplicate iOS migration sources (review of `6ca2be68`)
+
+- The iOS coordinator defaults a verified migrated domain to enabled only when its stable ID was not registered before that import. A verified duplicate completes its own source marker without rewriting selection. Receipt, importer API, and ABI semantics are unchanged.
+- The owner regression covers identical and distinct second-bundle payloads for both legacy base filenames. A macOS-native probe compiling the production iOS coordinator reproduced one domain record and one enabled ID for the duplicate before the fix. After the fix it verified one domain record and zero enabled IDs for the duplicate, and two records with only the new ID enabled for the distinct source. Both second sources published their completion marker.
+- iOS SwiftPM: 297 passed. Shared SwiftPM: 50 passed. Native iOS `RustFFISmokeTests`: 15 passed. Guarded Rust FFI `layout` and `versioned`: 18 and 11 passed. The Release simulator build passed.
+- The hosted simulator owner test remains blocked by the existing `KeyboardSpeechCoordinator` missing-type errors in `LingxiKeyboardViewController.swift:35` and `:218`. Interactive keyboard reload and physical devices were not exercised.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

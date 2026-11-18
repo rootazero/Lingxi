@@ -49,6 +49,7 @@ final class IOSDictionaryUpdateCoordinator {
                 let marker = root.appendingPathComponent("legacy-ios-\(scope)-\(subdirectory ?? "root")-\(name)-migrated")
                 guard !files.fileExists(atPath: marker.path) else { continue }
                 do {
+                    let existingIDs = kind == "extension" ? Set(try installation.importedResources().map(\.id)) : []
                     let result = try installation.importLegacyWithDiagnostics(sources: [(url, kind)],
                         validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
                     for diagnostic in result.diagnostics {
@@ -60,9 +61,11 @@ final class IOSDictionaryUpdateCoordinator {
                         guard let domain = result.records.first(where: {
                             $0.kind == "extension" && $0.provenance == .migratedLegacy && $0.receipt.sha256 == digest
                         }) else { continue }
-                        var selection = try installation.selection()
-                        selection.enabledExtensionIDs.insert(domain.id)
-                        try installation.setSelection(selection)
+                        if !existingIDs.contains(domain.id) {
+                            var selection = try installation.selection()
+                            selection.enabledExtensionIDs.insert(domain.id)
+                            try installation.setSelection(selection)
+                        }
                     }
                     try Data().write(to: marker, options: .atomic)
                 } catch {

@@ -867,8 +867,8 @@ struct SettingsTests {
         #expect(model.advancedDiagnostic.contains("格式无效"))
     }
 
-    @MainActor @Test(arguments: ["base", "lingxi_dictionary"])
-    func dictionaryUpdateOwnerMigratesLegacyBundle(_ baseName: String) throws {
+    @MainActor @Test(arguments: ["base", "lingxi_dictionary"], ["zun", "zang"])
+    func dictionaryUpdateOwnerMigratesLegacyBundle(_ baseName: String, _ secondDomainName: String) throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -916,20 +916,27 @@ struct SettingsTests {
         selection.enabledExtensionIDs.remove(firstDomain.id)
         try installation.setSelection(selection)
 
-        // A later app bundle supplies a different domain after the keyboard domain was disabled.
+        // A later app bundle may repeat the disabled domain or supply a new one.
         let secondApp = root.appendingPathComponent("UpdatedFixture.app")
         let secondDictionaries = secondApp.appendingPathComponent("Dictionaries")
         try files.createDirectory(at: secondDictionaries, withIntermediateDirectories: true)
         try files.copyItem(at: app.appendingPathComponent("Info.plist"), to: secondApp.appendingPathComponent("Info.plist"))
-        let secondFixture = try #require(fixtures.url(forResource: "zang", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let secondFixture = try #require(fixtures.url(forResource: secondDomainName, withExtension: "lx", subdirectory: "ffi-fixtures"))
         try files.copyItem(at: secondFixture, to: secondDictionaries.appendingPathComponent("domain.lx"))
         _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: try #require(Bundle(url: secondApp)))
 
         let domains = try installation.importedResources().filter { $0.kind == "extension" }
-        #expect(domains.count == 2)
+        let enabledIDs = try installation.selection().enabledExtensionIDs
         #expect(domains.contains { $0.id == firstDomain.id })
-        let secondDomain = try #require(domains.first { $0.id != firstDomain.id })
-        #expect(try installation.selection().enabledExtensionIDs == [secondDomain.id])
+        #expect(files.fileExists(atPath: shared.appendingPathComponent("dict/legacy-ios-app-Dictionaries-domain-migrated").path))
+        if secondDomainName == "zun" {
+            #expect(domains.count == 1)
+            #expect(enabledIDs.isEmpty)
+        } else {
+            #expect(domains.count == 2)
+            let secondDomain = try #require(domains.first { $0.id != firstDomain.id })
+            #expect(enabledIDs == [secondDomain.id])
+        }
     }
 
     @Test(arguments: [true, false])

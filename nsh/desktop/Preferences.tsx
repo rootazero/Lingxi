@@ -156,6 +156,7 @@ export function Preferences(props: {
     const operation = props.dictionaryOperation;
     if (!operation) return "";
     if (operation.cancelled) return "词库操作：已取消";
+    if (!operation.applied && operation.saved && !operation.error) return "词库操作：已保存";
     if (!operation.applied) return `词库操作：未应用${operation.error ? ` · ${operation.error}` : ""}`;
     return `词库操作：${operation.saved ? "已应用且已保存" : "已生效但未保存"}${operation.error ? ` · ${operation.error}` : ""}`;
   }

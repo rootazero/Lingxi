@@ -319,8 +319,9 @@ const fakeHost: WorkbenchHost = {
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry, applied: true, saved: true, cancelled: false, error: null };
   },
   selectBaseDictionary: (id: string): DictionaryOperationResult => {
+    const saveOnly = host.params.dictionarySelectionSaveRetry === true && dictionaryLibraryState.effectiveBaseId === id;
     dictionaryLibraryState = { ...dictionaryLibraryState, effectiveBaseId: id };
-    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: true, saved: host.params.dictionaryOperationUnsaved !== true, cancelled: false, error: null };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: !saveOnly, saved: saveOnly || host.params.dictionaryOperationUnsaved !== true, cancelled: false, error: null };
   },
   setExtensionEnabled: (id: string, enabled: boolean): DictionaryOperationResult => {
     const ids = dictionaryLibraryState.enabledExtensionIds.filter((entryId) => entryId !== id);

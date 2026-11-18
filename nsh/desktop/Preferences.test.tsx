@@ -51,6 +51,17 @@ test("dictionary maintenance controls use actual library values and separate lea
   await app.press("确认清除学习统计");
   expect(app.texts()).toContain("用户词：3 · 计数：0 · n-gram：0 · tick：0");
 });
+test("dictionary save retry reports success without reapplying the active base", async () => {
+  const app = await openPreferences({ dictionarySelectionSaveRetry: true });
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+
+  await app.press("选择基础词库 bundled-base");
+
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  expect(app.texts()).toContain("词库操作：已保存");
+});
+
 test("destructive confirmations expire after navigation or unrelated settings", async () => {
   const app = await openPreferences();
   await app.press("清除学习统计");

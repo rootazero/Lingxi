@@ -71,8 +71,11 @@ public struct HostConfig: Equatable, Sendable {
     }
 
     public static func defaultEmojiSearchURL(configurationDirectory: URL) -> URL? {
-        (try? DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict")).hostResources())?.emojiSearch?.url
-            ?? Bundle.main.url(forResource: "emoji-search", withExtension: "tsv")
+        let installation = DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict"))
+        if let selection = try? installation.hostResources(), selection.activeReleaseID != nil {
+            return selection.emojiSearch?.url
+        }
+        return Bundle.main.url(forResource: "emoji-search", withExtension: "tsv")
     }
 
     public static func dictionaryPath(

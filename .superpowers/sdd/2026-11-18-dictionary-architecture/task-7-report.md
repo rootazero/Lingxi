@@ -1,0 +1,55 @@
+# Task 7 Report: Apple Hosts and Simulator Provisioning
+
+- Baseline: Task 6 accepted at `e943572811f8d90ebd8aedf14683f1fc96bf437f`.
+- Commit: `66b91f8347c16469f636c3453dfc3ef43687cbbd` (`feat(apple): adopt versioned dictionary distribution`).
+- Scope: iOS shared resource resolution and Rust bridge, iOS settings/callers, macOS host configuration and dictionary library selection, shared/macOS/iOS bridge tests, simulator dictionary provisioning.
+
+## Implemented behavior
+
+- Apple hosts resolve stable resource IDs from the installed distribution and pass the distribution root, selected imported records, all `.lx` extension paths, and explicit English/Emoji sidecar paths to the versioned FFI.
+- Official, migrated legacy, and explicitly selected imported resources follow the approved precedence. Flat imported `.lx` compatibility remains available.
+- Import-only creation passes the selected readable base payload as the legacy `config.dict_path`, as required because the FFI constructs the legacy host before adopting the distribution.
+- Same-kind extensions are retained as a collection. Auxiliary and levels remain platform-owned with explicit paths. Host code does not infer auxiliary files beside the base or select only the first same-kind resource.
+- Simulator provisioning writes the full release layout and receipts, then publishes `active.json` last.
+
+## Verification
+
+- iOS Swift tests: 297 passed.
+- Native Rust FFI smoke tests: 13 passed.
+- Shared tests: 43 passed.
+- macOS host and test-target builds passed.
+- Signed iOS simulator Release build, install, distribution provisioning, and app launch passed. Provisioned release `2026.11.17.1` activated with five payloads and verified receipts.
+- Keyboard UI reload was not verified because an existing `KeyboardSpeechCoordinator` compile error blocks the simulator XCTest target.
+- The macOS test runner remains blocked by existing FFI frame initializer errors, although host and test-target builds passed.
+
+## Task 7 Review Fixes
+
+- An unreadable official base or invalid official base receipt no longer masks a readable migrated or explicitly selected imported base. Import-only V1 inputs omit the rejected official manifest.
+- iOS app and macOS host startup use the storage receipt backfill API with native format checks. Base is verified first; a failed optional extension is excluded without switching a verified official base to the legacy ABI. Only an absent receipt index permits the old explicit-path compatibility route.
+- macOS flat base selection clears a stale registered selection. Unselected imports are not used as an implicit fallback. English refresh and Emoji Search resolve shared selected resource IDs, not manifest order.
+- The explicit levels path reaches Rust statistics via an additive non-distribution setter. The versioned dictionary ABI, role IDs and layouts are unchanged.
+- Identical simulator provisioning verifies the destination and performs no writes. Fresh provisioning publishes active state last; damaged active destinations are rejected rather than mutated.
+
+## Review Fix Verification
+
+- Shared Swift package: 45 tests passed, including readable fallback without a flat/bundled base, partial receipt verification, stale base rejection, backfill, and optional extension failure isolation.
+- iOS Swift package: 297 tests passed. Native FFI smoke on macOS: 13 tests passed with the real Rust archive. The smoke installed an official release, started with one extension missing, then restored it and invoked `lx_host_reload_v1` on the same handle. It asserted `尊` and `赃` from separate extensions and selected `Hao` and `👌` sidecar candidates. A separate case asserted availability and exact CEFR totals for a renamed levels table without English.
+- Rust: 11 versioned FFI, 18 layout, and 2 resource validation tests passed. The generated header diff only adds the statistics setter declaration.
+- macOS: `BridgeTests` and `InputController` targets built. The directly invoked `BridgeTests.xctest` bundle passed 107 tests, including flat `HostConfig.dictPath`, cleared registered selection, and preferred English/Emoji Search resources placed second in the manifest. The package-wide runner still fails building unrelated `newFrameDecodeHeaderTests.swift` due to missing pinyin initializer arguments.
+- Simulator provision unit test passed: interrupted fresh publication remains inactive, retry succeeds, and verified repeat makes no replacements and preserves all live receipt identities. Signed Release simulator build succeeded; installation and launch were verified on `43C8A42A-DDD3-43A0-8CB0-60128FF14800`, with two successive provisioning checks of `2026.11.17.1`.
+- Keyboard UI reload was **not** exercised: the baseline XCTest target had a `KeyboardSpeechCoordinator` blocker, and the review-fix `build-for-testing` stops earlier in `LingxiKeyboardTests` dependency scanning (`Unable to resolve module dependency: 'LingxiIOSVoice'`). Native same-handle reload is separate evidence, not a UI test pass.
+
+## Follow-up on `3e38209a`
+
+- Receipt index entries now decode independently. A malformed optional official extension receipt is retained on disk, omitted from the host projection, logged, and reported by backfill; a healthy base receipt still enables the versioned ABI. An existing empty or invalid index cannot enable the legacy path. A malformed base receipt fails closed, and stale base validation remains in place.
+- Manifest defaults are resolved by stable ID before testing payload readability. Missing preferred English or Emoji Search files are unavailable rather than replaced by another official ID or a macOS bundle path. The bundle path remains available when there is no usable official release.
+- New shared test `malformedOptionalReceiptDoesNotRejectVerifiedBase` removes only the optional receipt's `file_identity` and verifies base selection, extension and receipt exclusion, versioned eligibility, and a backfill diagnostic. New shared test `onlyAbsentReceiptIndexAllowsLegacyOfficialBase` distinguishes an absent index from malformed base, empty, and invalid indexes. Existing `partialReceiptsDoNotDisableBaseVerification` still covers stale base rejection.
+- Extended macOS test `testDownloadedResourcesResolveWithoutBundleAndPreserveSelections` verifies the preferred English and Emoji Search IDs while both files exist, deletes those files, confirms the decoys remain readable, and asserts all three relevant path lookups return nil. Both platform regressions reproduced the reported failures before the fix.
+- Rechecked: shared SwiftPM 47 passed; iOS SwiftPM 297 passed; native iOS bridge smoke on macOS 13 passed using the generated dictionary fixtures and Rust archive; macOS `BridgeTests.xctest` 107 passed; distribution checks 15 passed, 1 skipped (PowerShell unavailable); simulator provisioning unit test passed with `TMPDIR=/private/tmp` (the mock otherwise compares a symlinked temp root against a resolved path).
+- Limits: macOS SwiftPM's package-wide test build still fails in unrelated `newFrameDecodeHeaderTests.swift` with missing `pinyin_choices_ptr`, `pinyin_choices_count`, and `pinyin_choices_stride` initializer arguments. No new simulator UI reload or device run was performed; the native smoke is not UI evidence.
+
+## Protected and deferred work
+
+- Task 8 was not started.
+- Pre-existing unstaged formatting hunks in `core/crates/ffi/src/host.rs` and `core/crates/ffi/src/lib.rs` remain untouched.
+- Untracked approved plan/spec remain untouched.

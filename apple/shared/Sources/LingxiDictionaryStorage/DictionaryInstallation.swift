@@ -60,18 +60,60 @@ public struct DictionaryInstallation: Sendable {
     }
 
     public func receipts(forReleaseID releaseID: String) throws -> [String: DictionaryVerificationReceipt] {
-        try receiptIndex().reduce(into: [:]) { result, item in
-            if item.value.releaseID == releaseID { result[item.value.resourceID] = item.value }
+        try receiptIndex()?.receipts(forReleaseID: releaseID) ?? [:]
+    }
+
+    struct ReceiptIndex {
+        let entries: [String: Any]
+        private var decoded: [String: DictionaryVerificationReceipt] = [:]
+        private var malformed: Set<String> = []
+
+        init(entries: [String: Any]) {
+            self.entries = entries
+            let decoder = JSONDecoder()
+            for (key, entry) in entries {
+                guard let data = try? JSONSerialization.data(withJSONObject: entry, options: .fragmentsAllowed),
+                      let receipt = try? decoder.decode(DictionaryVerificationReceipt.self, from: data),
+                      let releaseID = receipt.releaseID else {
+                    malformed.insert(key)
+                    continue
+                }
+                let canonical = "\(releaseID)/\(receipt.resourceID)"
+                // Older indexes used a bare resource ID. Prefer any release-qualified entry.
+                if key == canonical || (key == receipt.resourceID && entries[canonical] == nil) {
+                    decoded[canonical] = receipt
+                } else if key != receipt.resourceID {
+                    malformed.insert(key)
+                }
+            }
+        }
+
+        func receipts(forReleaseID releaseID: String) -> [String: DictionaryVerificationReceipt] {
+            decoded.values.reduce(into: [:]) { result, receipt in
+                if receipt.releaseID == releaseID { result[receipt.resourceID] = receipt }
+            }
+        }
+
+        func isMalformed(releaseID: String, resourceID: String) -> Bool {
+            let key = "\(releaseID)/\(resourceID)"
+            return malformed.contains(key) || (entries[key] == nil && malformed.contains(resourceID))
         }
     }
 
-    private func receiptIndex() throws -> [String: DictionaryVerificationReceipt] {
+    func receiptIndex() throws -> ReceiptIndex? {
         let file = root.appendingPathComponent("receipts.json")
-        guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
-        let decoded = try JSONDecoder().decode([String: DictionaryVerificationReceipt].self, from: Data(contentsOf: file))
-        return decoded.reduce(into: [:]) { result, item in
-            result[item.value.releaseID.map { "\($0)/\(item.value.resourceID)" } ?? item.key] = item.value
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // A dangling symlink is an existing, unusable index, not an old installation.
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) != nil { throw error }
+            return nil
         }
+        guard let entries = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DictionaryDistributionError.invalid("Invalid dictionary verification receipt index")
+        }
+        return ReceiptIndex(entries: entries)
     }
 
     public func importedResources() throws -> [DictionaryImportedResource] {
@@ -117,26 +159,34 @@ public struct DictionaryInstallation: Sendable {
     @discardableResult
     public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
         guard let installed = try active() else { return [] }
-        var values = try receiptIndex(); var diagnostics: [String] = []
+        let releaseID = installed.release.releaseID
+        let index = try receiptIndex()
+        let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
+        var entries = index?.entries ?? [:]
+        var diagnostics: [String] = []
         let resources = installed.release.resources
         for resource in resources.filter({ $0.kind == "base" }) + resources.filter({ $0.kind != "base" }) {
             do {
                 let file = installed.url(resource: resource)
-                let key = "\(installed.release.releaseID)/\(resource.id)"
-                if let existing = values[key] {
-                    try validateReceipt(existing, resource: resource, releaseID: installed.release.releaseID, file: file)
+                if index?.isMalformed(releaseID: releaseID, resourceID: resource.id) == true {
+                    throw DictionaryDistributionError.invalid("Malformed dictionary verification receipt")
+                }
+                if let existing = receipts[resource.id] {
+                    try validateReceipt(existing, resource: resource, releaseID: releaseID, file: file)
                 } else {
                     guard try fileLength(file) == resource.byteLength, try dictionarySHA256(file: file) == resource.sha256 else {
                         throw DictionaryDistributionError.invalid("Dictionary manifest binding mismatch: \(resource.id)")
                     }
                     try validate(file, resource)
-                    values[key] = try receipt(resourceID: resource.id, releaseID: installed.release.releaseID, file: file)
+                    let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
+                    entries["\(releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
                 }
             } catch {
                 if resource.kind == "extension" { diagnostics.append("\(resource.id): \(error.localizedDescription)") } else { throw error }
             }
         }
-        try saveJSON(values, at: root.appendingPathComponent("receipts.json")); return diagnostics
+        try saveReceiptEntries(entries)
+        return diagnostics
     }
 
     /// Registers an already-placed flat user import without copying or changing its identity.
@@ -323,12 +373,19 @@ public struct DictionaryInstallation: Sendable {
     }
 
     private func writeReceipts(for release: DictionaryRelease, installation: InstalledDictionaryRelease) throws {
-        var values = try receiptIndex()
+        // Preserve unrelated entries, even if they could not be decoded.
+        var entries = try receiptIndex()?.entries ?? [:]
         for resource in release.resources {
             let file = installation.url(resource: resource)
-            values["\(release.releaseID)/\(resource.id)"] = try receipt(resourceID: resource.id, releaseID: release.releaseID, file: file)
+            let value = try receipt(resourceID: resource.id, releaseID: release.releaseID, file: file)
+            entries["\(release.releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
         }
-        try saveJSON(values, at: root.appendingPathComponent("receipts.json"))
+        try saveReceiptEntries(entries)
+    }
+
+    private func saveReceiptEntries(_ entries: [String: Any]) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: entries).write(to: root.appendingPathComponent("receipts.json"), options: .atomic)
     }
 
     private func receipt(resourceID: String, releaseID: String?, file: URL) throws -> DictionaryVerificationReceipt {

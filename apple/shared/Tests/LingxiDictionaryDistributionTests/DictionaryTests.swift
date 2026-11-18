@@ -343,6 +343,49 @@ struct DictionaryInstallationTests {
         #expect(try installation.hostResources() == nil)
     }
 
+    @Test func malformedOptionalReceiptDoesNotRejectVerifiedBase() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try installOfficialForTest(installation: installation, root: root)
+        let official = try #require(try installation.active())
+        try installation.finalize(official) { _, _ in }
+        let index = root.appendingPathComponent("receipts.json")
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: [String: Any]])
+        let extensionKey = "\(official.release.releaseID)/official-domain"
+        try #require(entries[extensionKey]?.removeValue(forKey: "file_identity") != nil)
+        try JSONSerialization.data(withJSONObject: entries).write(to: index)
+
+        let selection = try #require(try installation.hostResources())
+        #expect(selection.base.url == official.url(for: "official-base"))
+        #expect(selection.supportsVersionedABI)
+        #expect(selection.extensions.isEmpty)
+        #expect(selection.receipts.contains { $0.resourceID == "official-base" })
+        #expect(!selection.receipts.contains { $0.resourceID == "official-domain" })
+        let diagnostics = try installation.backfillReceipts { _, _ in }
+        #expect(diagnostics.contains { $0.contains("official-domain") })
+        #expect(try installation.hostResources()?.extensions.isEmpty == true)
+    }
+
+    @Test func onlyAbsentReceiptIndexAllowsLegacyOfficialBase() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try installOfficialForTest(installation: installation, root: root)
+        let official = try #require(try installation.active())
+        let index = root.appendingPathComponent("receipts.json")
+        #expect(try installation.hostResources()?.supportsVersionedABI == false)
+        try installation.finalize(official) { _, _ in }
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: [String: Any]])
+        let baseKey = "\(official.release.releaseID)/official-base"
+        try #require(entries[baseKey]?.removeValue(forKey: "file_identity") != nil)
+        try JSONSerialization.data(withJSONObject: entries).write(to: index)
+        #expect(try installation.hostResources() == nil)
+        #expect(throws: (any Error).self) { try installation.backfillReceipts { _, _ in } }
+        for invalidIndex in ["{}", "[]", "not JSON"] {
+            try Data(invalidIndex.utf8).write(to: index)
+            #expect(try installation.hostResources() == nil)
+        }
+    }
+
     private func installOfficialForTest(installation: DictionaryInstallation, root: URL) throws {
         let stage = root.appendingPathComponent("staging/official")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)

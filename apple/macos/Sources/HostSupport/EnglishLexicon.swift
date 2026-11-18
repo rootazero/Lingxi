@@ -360,7 +360,9 @@ public final class EnglishLexiconProvider: @unchecked Sendable {
     /// bundle 内资源路径（缺资源时为 `nil`，不抛错）。
     public static func defaultURL(bundle: Bundle = .main, configurationDirectory: URL = LingxiConfigurationStore.shared.directoryURL) -> URL? {
         let root = configurationDirectory.appendingPathComponent("dict")
-        if let url = (try? DictionaryInstallation(root: root).hostResources())?.english?.url { return url }
+        if let selection = try? DictionaryInstallation(root: root).hostResources(), selection.activeReleaseID != nil {
+            return selection.english?.url
+        }
         return bundle.resourceURL?.appendingPathComponent(resourceFileName)
     }
     /// Read and parse off the input queue, then publish the ready index under a short lock.

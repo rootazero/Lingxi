@@ -76,6 +76,15 @@ final class DownloadedDictionaryTests: XCTestCase {
         XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, config.dictPath)
         XCTAssertEqual(try library.snapshot().activeBaseID, "official-base")
         XCTAssertTrue(selected.url.resolvingSymlinksInPath().path.hasPrefix(dictionaries.appendingPathComponent("base/imported").resolvingSymlinksInPath().path + "/"))
+
+        for id in ["selected-english", "selected-emoji_search"] {
+            try FileManager.default.removeItem(at: XCTUnwrap(installed.url(for: id)))
+        }
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: try XCTUnwrap(installed.url(for: "english")).path))
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: try XCTUnwrap(installed.url(for: "decoy-emoji-search")).path))
+        XCTAssertNil(HostConfig.installedBundle(configurationDirectory: root).englishPath)
+        XCTAssertNil(EnglishLexiconProvider.defaultURL(configurationDirectory: root))
+        XCTAssertNil(HostConfig.defaultEmojiSearchURL(configurationDirectory: root))
     }
 
     func testDownloadedAuxiliaryTableIsOfficialAndCannotBeDeletedAsAnImport() throws {

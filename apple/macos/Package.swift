@@ -222,6 +222,7 @@ let package = Package(
                 "AIHostBridge",
                 "AIProvider",
                 "LocalContextModel",
+                .product(name: "LingxiDictionaryStorage", package: "shared"),
                 "LingxiVoiceHost",
                 "LingxiVoiceIMK",
                 "RustVoiceBridgeFFI"

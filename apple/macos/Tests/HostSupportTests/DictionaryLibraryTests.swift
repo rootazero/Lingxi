@@ -1,7 +1,11 @@
 import XCTest
+import LingxiDictionaryStorage
 @testable import HostSupport
 
 final class DictionaryLibraryTests: XCTestCase {
+    private static let validateFixture: @Sendable (URL, String) throws -> DictionaryImportValidation = { _, _ in
+        DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+    }
     func testKeepsOneSelectedBaseAndAllowsMultipleEnabledExtensions() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("DictionaryLibraryTests-\(UUID().uuidString)", isDirectory: true)
@@ -17,12 +21,12 @@ final class DictionaryLibraryTests: XCTestCase {
         try Data([7, 8, 9]).write(to: extensionTwo)
 
         let library = DictionaryLibrary(root: root.appendingPathComponent("library", isDirectory: true))
-        let baseSnapshot = try library.importBase(from: base)
+        let baseSnapshot = try library.importBase(from: base, validate: Self.validateFixture)
         XCTAssertEqual(baseSnapshot.base.count, 1)
         XCTAssertEqual(baseSnapshot.activeBaseID, baseSnapshot.base[0].id)
 
-        _ = try library.importExtension(from: extensionOne)
-        _ = try library.importExtension(from: extensionTwo)
+        _ = try library.importExtension(from: extensionOne, validate: Self.validateFixture)
+        _ = try library.importExtension(from: extensionTwo, validate: Self.validateFixture)
         let extensions = try library.snapshot()
         XCTAssertEqual(extensions.extensions.count, 2)
         for item in extensions.extensions {
@@ -54,7 +58,7 @@ final class DictionaryLibraryTests: XCTestCase {
         XCTAssertEqual(fallback.activeBaseID, "bundled-seed")
         XCTAssertTrue(try library.paths(bundledSeed: seed).baseIsBundled)
 
-        let selected = try library.importBase(from: imported, bundledSeed: seed)
+        let selected = try library.importBase(from: imported, bundledSeed: seed, validate: Self.validateFixture)
         XCTAssertEqual(selected.base.count, 2)
         XCTAssertEqual(selected.activeBaseID, "bundled-seed")
         XCTAssertTrue(try library.paths(bundledSeed: seed).baseIsBundled)
@@ -68,7 +72,7 @@ final class DictionaryLibraryTests: XCTestCase {
 
         let replacement = source.appendingPathComponent("replacement.lx")
         try Data([3]).write(to: replacement)
-        let replaced = try library.importBase(from: replacement, bundledSeed: seed)
+        let replaced = try library.importBase(from: replacement, bundledSeed: seed, validate: Self.validateFixture)
         XCTAssertEqual(replaced.base.count, 3)
         XCTAssertEqual(replaced.activeBaseID, switched.activeBaseID)
     }

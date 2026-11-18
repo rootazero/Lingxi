@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import LingxiDictionaryStorage
 import XCTest
+@testable import InputController
 @testable import RustHostBridge
 import RustHostBridgeFFI
 import HostSupport
@@ -74,6 +75,109 @@ final class UtilitiesBridgeTests: XCTestCase {
         var frame = try noFallback.process(.escape(nowMs: 0))
         for byte in "lexicog".utf8 { frame = try noFallback.process(.char(byte, nowMs: 1)) }
         XCTAssertFalse(frame.candidates.contains(where: \.isEnglish))
+    }
+
+    private var lxFixture: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../Fixtures/candidate-reload.lx")
+    }
+
+    @MainActor
+    func testLegacyOwnerMigratesBaseAndDomainBeforeNativeCreation() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        try files.createDirectory(at: installation.root, withIntermediateDirectories: true)
+        let base = installation.root.appendingPathComponent("base.lx")
+        let domain = installation.root.appendingPathComponent("domain.lx")
+        for url in [base, domain] { try files.copyItem(at: lxFixture, to: url) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        _ = InputController.initialHostConfig(store: store)
+        for url in [base, domain] {
+            XCTAssertTrue(files.fileExists(atPath: url.path))
+            try files.removeItem(at: url)
+        }
+        let config = InputController.initialHostConfig(store: store)
+        let distribution = try XCTUnwrap(config.distribution)
+        XCTAssertTrue(distribution.supportsVersionedABI)
+        XCTAssertTrue(distribution.base.url.lastPathComponent.hasPrefix("legacy-base-"))
+        XCTAssertEqual(distribution.extensions.count, 1)
+        XCTAssertTrue(distribution.extensions.first?.url.lastPathComponent.hasPrefix("legacy-extension-") == true)
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        _ = try haoCandidates(backend)
+    }
+
+    func testNormalFlatImportsResolveToVersionedNativeHost() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let library = DictionaryLibrary(root: installation.root)
+        XCTAssertTrue(try installation.importedResources().isEmpty)
+        let base = try library.importBase(from: lxFixture, validate: RustFFIBackend.validateImportedDictionary)
+        let extensionImport = try library.importExtension(from: lxFixture, validate: RustFFIBackend.validateImportedDictionary)
+        let extensionID = try XCTUnwrap(extensionImport.extensions.first?.id)
+        XCTAssertFalse(extensionImport.enabledExtensionIDs.contains(extensionID))
+        _ = try library.setExtensionEnabled(extensionID, enabled: true)
+        let selection = try installation.selection()
+        XCTAssertEqual(selection.selectedBaseID, base.activeBaseID)
+        XCTAssertEqual(selection.enabledExtensionIDs, [extensionID])
+        let paths = try library.paths()
+        let selected = try XCTUnwrap(installation.hostResources())
+        XCTAssertEqual(paths.base, selected.base.url.path)
+        XCTAssertEqual(paths.extensions, selected.extensions.map(\.url.path))
+        let config = HostConfig.installedBundle(configurationDirectory: directory)
+        let distribution = try XCTUnwrap(config.distribution, "\(config.dictPath), \(config.domainPaths)")
+        XCTAssertTrue(distribution.supportsVersionedABI)
+        XCTAssertEqual(distribution.base.id, base.activeBaseID)
+        XCTAssertEqual(distribution.extensions.map(\.id), [extensionID])
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        _ = try haoCandidates(backend)
+    }
+
+    func testAuxiliaryBackfillRejectsHashMatchingMalformedPayload() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let stage = installation.root.appendingPathComponent("staging/auxiliary")
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.resources.removeAll { !["base", "auxiliary", "license"].contains($0.kind) }
+        let keptIDs = Set(release.resources.map(\.id))
+        release.defaultResourceIDs = release.defaultResourceIDs.filter(keptIDs.contains)
+        let baseIndex = try XCTUnwrap(release.resources.firstIndex(where: { $0.kind == "base" }))
+        let auxIndex = try XCTUnwrap(release.resources.firstIndex(where: { $0.kind == "auxiliary" }))
+        func bind(_ data: Data, to resource: inout DictionaryResource) throws {
+            try data.write(to: stage.appendingPathComponent(resource.filename))
+            resource.byteLength = Int64(data.count)
+            resource.sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        release.resources[baseIndex].dependencies = ["notice"]
+        try bind(Data(contentsOf: lxFixture), to: &release.resources[baseIndex])
+        try bind(Data("好\tps\ninvalid single-column row\n".utf8), to: &release.resources[auxIndex])
+        let auxiliary = release.resources[auxIndex]
+        let manifest = AuxiliaryTableManifest(id: auxiliary.id, displayName: "Fixture", compatibility: .none,
+            wordRule: .stroke, tableSHA256: auxiliary.sha256, sourceKind: .bundled, sourceName: "Fixture",
+            redistribution: .bundledAudited, licenseEvidence: "Synthetic test fixture", recordCounts: .init(usable: 1))
+        var metadata = auxiliary
+        metadata.id = "aux-metadata"
+        metadata.kind = "metadata"
+        metadata.filename = "aux-metadata.json"
+        try bind(JSONEncoder().encode(manifest), to: &metadata)
+        release.resources.append(metadata)
+        release.resources[auxIndex].dependencies.append(metadata.id)
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.activate(installed) // Simulate an active installation that predates receipts.
+        XCTAssertThrowsError(try RustFFIBackend.backfillDictionaryReceipts(configurationDirectory: directory)) { error in
+            XCTAssertTrue(error.localizedDescription.contains(auxiliary.filename), "\(error)")
+        }
+        XCTAssertFalse(files.fileExists(atPath: installation.root.appendingPathComponent("receipts.json").path))
     }
 
     private func installCandidateRelease(in directory: URL) throws -> InstalledDictionaryRelease {

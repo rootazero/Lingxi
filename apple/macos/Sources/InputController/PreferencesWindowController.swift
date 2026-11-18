@@ -480,7 +480,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let imported = try DictionaryLibrary.shared.importBase(
                 from: url,
                 bundledSeed: dictionarySeedURL,
-                bundledDomain: dictionaryDomainURL
+                bundledDomain: dictionaryDomainURL,
+                validate: RustFFIBackend.validateImportedDictionary
             )
             if previous?.activeBaseID != imported.activeBaseID {
                 try InputController.active?.reloadDictionaries()
@@ -531,7 +532,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 _ = try DictionaryLibrary.shared.importExtension(
                     from: url,
                     bundledSeed: dictionarySeedURL,
-                    bundledDomain: dictionaryDomainURL
+                    bundledDomain: dictionaryDomainURL,
+                    validate: RustFFIBackend.validateImportedDictionary
                 )
             }
             refreshDictionaryControls()

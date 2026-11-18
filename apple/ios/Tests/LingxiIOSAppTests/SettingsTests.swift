@@ -866,6 +866,49 @@ struct SettingsTests {
         #expect(model.advancedDiagnostic.contains("格式无效"))
     }
 
+    @MainActor @Test(arguments: ["base", "lingxi_dictionary"])
+    func dictionaryUpdateOwnerMigratesLegacyBundle(_ baseName: String) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let shared = root.appendingPathComponent("shared")
+        let app = root.appendingPathComponent("Fixture.app")
+        let keyboard = app.appendingPathComponent("PlugIns/LingxiKeyboard.appex")
+        let dictionaries = keyboard.appendingPathComponent("Dictionaries")
+        try files.createDirectory(at: dictionaries, withIntermediateDirectories: true)
+        for (bundle, type) in [(app, "APPL"), (keyboard, "XPC!")] {
+            let plist = try PropertyListSerialization.data(fromPropertyList: [
+                "CFBundleIdentifier": "test.migration.\(bundle.pathExtension)", "CFBundlePackageType": type
+            ], format: .xml, options: 0)
+            try plist.write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        let fixtures = Bundle(for: SettingsStatisticsHost.self)
+        let sample = try #require(fixtures.url(forResource: "sample", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let domainFixture = try #require(fixtures.url(forResource: "zun", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let base = dictionaries.appendingPathComponent("\(baseName).lx")
+        let domain = dictionaries.appendingPathComponent("domain.lx")
+        try files.copyItem(at: sample, to: base)
+        try files.copyItem(at: domainFixture, to: domain)
+        let appBundle = try #require(Bundle(url: app))
+        _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: appBundle)
+        for url in [base, domain] {
+            #expect(files.fileExists(atPath: url.path))
+            try files.removeItem(at: url)
+        }
+        let resources = try IOSResourcePaths.forHostApp(appBundle: appBundle, sharedDirectoryURL: shared)
+        let distribution = try #require(resources.distribution)
+        #expect(distribution.supportsVersionedABI)
+        #expect(distribution.base.url.lastPathComponent.hasPrefix("legacy-base-"))
+        #expect(distribution.extensions.count == 1)
+        #expect(distribution.extensions.first?.url.lastPathComponent.hasPrefix("legacy-extension-") == true)
+        let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: resources, configuration: IOSConfiguration()))
+        defer { engine.destroy() }
+        #expect(try engine.dictionaryInfo().entryCount > 0)
+        var frame = try engine.process(.reset(nowMs: 1))
+        for byte in "zun".utf8 { frame = try engine.process(.char(byte, nowMs: 2)) }
+        #expect(frame.candidates.contains { $0.text == "尊" })
+    }
+
     @Test(arguments: [true, false])
     func statisticsFactoryLoadsEmbeddedLevelsWithoutEnglishCandidates(_ hasEnglish: Bool) throws {
         let files = FileManager.default

@@ -70,7 +70,9 @@ final class DownloadedDictionaryTests: XCTestCase {
         let library = DictionaryLibrary(root: dictionaries)
         _ = try library.setExtensionEnabled("official-domain", enabled: false, bundledSeed: installed.url(kind: "base"))
         XCTAssertTrue(HostConfig.installedBundle(configurationDirectory: root).domainPaths.isEmpty)
-        let imported = try library.importBase(from: fixture.appendingPathComponent("base.lx"), bundledSeed: installed.url(kind: "base"))
+        let imported = try library.importBase(from: fixture.appendingPathComponent("base.lx"), bundledSeed: installed.url(kind: "base")) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
         let selected = try XCTUnwrap(imported.base.first(where: { !$0.isBundled }))
         _ = try library.selectBase(selected.id, bundledSeed: installed.url(kind: "base"))
         XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, config.dictPath)

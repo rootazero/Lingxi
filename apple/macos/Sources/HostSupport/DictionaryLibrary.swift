@@ -118,15 +118,17 @@ public final class DictionaryLibrary: @unchecked Sendable {
     }
 
     @discardableResult
-    public func importBase(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func importBase(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil,
+                           validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
             try migrateLegacy()
-            try validate(source)
-            try prepareDirectories()
-            let destination = baseRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
-            try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
             let state = try loadState()
-            let activeBaseID = state.activeBaseID ?? (bundledSeed == nil ? destination.lastPathComponent : "bundled-seed")
+            let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
+            let record = try copyAndRegister(source, kind: "base", in: installation, validate: validate)
+            let activeBaseID = state.activeBaseID ?? (bundledSeed == nil ? record.id : "bundled-seed")
+            if activeBaseID == record.id {
+                try setRegisteredBase(record.id, in: installation)
+            }
             try saveState(State(
                 activeBaseID: activeBaseID,
                 enabledExtensionIDs: state.enabledExtensionIDs,
@@ -137,14 +139,51 @@ public final class DictionaryLibrary: @unchecked Sendable {
     }
 
     @discardableResult
-    public func importExtension(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func importExtension(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil,
+                                validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
             try migrateLegacy()
-            try validate(source)
-            try prepareDirectories()
-            let destination = extensionRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
-            try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
+            let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
+            _ = try copyAndRegister(source, kind: "extension", in: installation, validate: validate)
             return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
+        }
+    }
+
+    private func copyAndRegister(_ source: URL, kind: String, in installation: DictionaryInstallation,
+                                 validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryImportedResource {
+        try self.validate(source)
+        try prepareDirectories()
+        let name = uniqueName(for: source)
+        let relativePath = "\(kind == "base" ? "base" : "extensions")/imported/\(name)"
+        let destination = installation.root.appendingPathComponent(relativePath)
+        try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
+        do {
+            // The native catalog requires lowercase ASCII IDs, independent of user filenames.
+            let id = "import-\(UUID().uuidString.lowercased())"
+            return try installation.backfillUserImport(id: id, kind: kind, relativePath: relativePath, validate: validate)
+        } catch {
+            try? fileManager.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    private func setRegisteredBase(_ id: String?, in installation: DictionaryInstallation) throws {
+        var selection = try installation.selection()
+        guard selection.selectedBaseID != id else { return }
+        selection.selectedBaseID = id
+        try installation.setSelection(selection)
+    }
+
+    /// Transfer the historical default-on domain preference when registering the old domain file.
+    public func adoptMigratedDomain(_ id: String) throws {
+        try lock.withLock {
+            try migrateLegacy()
+            let installation = DictionaryInstallation(root: root)
+            var selection = try installation.selection()
+            let disabled = try loadState().disabledBundledExtensionIDs ?? []
+            if !disabled.contains("bundled-domain"), selection.enabledExtensionIDs.insert(id).inserted {
+                try installation.setSelection(selection)
+            }
         }
     }
 
@@ -156,11 +195,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
             guard current.base.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
             let installation = DictionaryInstallation(root: root)
             let registered = try installation.importedResources().contains { $0.id == id && $0.kind == "base" }
-            var selection = try installation.selection()
-            if selection.selectedBaseID != (registered ? id : nil) {
-                selection.selectedBaseID = registered ? id : nil
-                try installation.setSelection(selection)
-            }
+            try setRegisteredBase(registered ? id : nil, in: installation)
             try saveState(State(
                 activeBaseID: id,
                 enabledExtensionIDs: Array(current.enabledExtensionIDs),
@@ -239,8 +274,10 @@ public final class DictionaryLibrary: @unchecked Sendable {
                       (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
                 return DictionaryLibraryItem(id: record.id, name: url.deletingPathExtension().lastPathComponent, url: url, isBundled: false)
             }
-            let registeredPaths = Set(catalog.map(\.url.path))
-            return try catalog + items(in: directory, bundled: false).filter { !registeredPaths.contains($0.url.path) }
+            let registeredPaths = Set(catalog.map { $0.url.resolvingSymlinksInPath().path })
+            return try catalog + items(in: directory, bundled: false).filter {
+                !registeredPaths.contains($0.url.resolvingSymlinksInPath().path)
+            }
         }
         var base = try imported("base", in: baseRoot)
         if let official = distribution?.base, distribution?.activeReleaseID != nil {

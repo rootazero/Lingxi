@@ -9,6 +9,7 @@ import HostSupport
 import InputMethodKit
 import os.log
 import KeyEventNormalizer
+import LingxiDictionaryStorage
 import RustHostBridge
 import RustHostBridgeFFI
 import TranslationContracts
@@ -319,10 +320,12 @@ public final class InputController: IMKInputController {
     /// 读 `config.json`（失败用默认，不阻断宿主启动）；只有已实现方案才映射到 FFI 编码，
     /// 未知历史值回落到全拼——写路径（`applySettings`）仍对未知方案抛错，不回退。
     /// 本函数不读凭据存储。
-    static func initialHostConfig(store: LingxiConfigurationStore) -> HostConfig {
+    static func initialHostConfig(store: LingxiConfigurationStore, bundle: Bundle = .main) -> HostConfig {
         try? RustFFIBackend.backfillDictionaryReceipts(configurationDirectory: store.directoryURL)
+        migrateLegacyDictionaries(configurationDirectory: store.directoryURL, bundle: bundle)
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
+            bundle: bundle,
             configurationDirectory: store.directoryURL,
             scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
             jianpinEnabled: stored.jianpinEnabled,
@@ -334,6 +337,38 @@ public final class InputController: IMKInputController {
             emojiCandidatesEnabled: stored.emojiCandidatesEnabled,
             selectionThreshold: UInt32(stored.selectionThreshold)
         )
+    }
+
+    private static func migrateLegacyDictionaries(configurationDirectory: URL, bundle: Bundle) {
+        let root = configurationDirectory.appendingPathComponent("dict")
+        let files = FileManager.default
+        let installation = DictionaryInstallation(root: root)
+        let flatBase = root.appendingPathComponent("base.lx")
+        let flatDomain = root.appendingPathComponent("domain.lx")
+        let bundled = HostConfig.bundledBase(bundle: bundle)
+        // The old complete bundle took priority over a download; a seed did not.
+        let bases = bundled?.lastPathComponent == "base.lx" ? [bundled, flatBase] : [flatBase, bundled]
+        let sources = bases.compactMap { $0 }.map { ($0, "base", $0 == flatBase ? "flat-base" : "bundled-base") }
+            + [(flatDomain, "extension", "flat-domain")]
+        for (url, kind, source) in sources where files.fileExists(atPath: url.path) {
+            let marker = root.appendingPathComponent("legacy-macos-\(source)-migrated")
+            guard !files.fileExists(atPath: marker.path) else { continue }
+            do {
+                let result = try installation.importLegacyWithDiagnostics(sources: [(url, kind)],
+                    validate: RustFFIBackend.validateImportedDictionary)
+                for diagnostic in result.diagnostics {
+                    NSLog("Skipping legacy dictionary %@: %@", diagnostic.source, diagnostic.message)
+                }
+                guard result.diagnostics.isEmpty else { continue }
+                if kind == "extension",
+                   let domain = result.records.first(where: { $0.kind == "extension" && $0.provenance == .migratedLegacy }) {
+                    try DictionaryLibrary(root: root).adoptMigratedDomain(domain.id)
+                }
+                try Data().write(to: marker, options: .atomic)
+            } catch {
+                NSLog("Could not migrate legacy dictionary %@: %@", url.path, error.localizedDescription)
+            }
+        }
     }
 
     @MainActor

@@ -7,31 +7,33 @@ extension RustFFIBackend {
     /// Installation preflight uses the same parsers as actual input hosts.
     public static func validateDictionaryRelease(_ installed: InstalledDictionaryRelease) throws {
         for resource in installed.release.resources {
-            let url = installed.url(resource: resource)
-            if resource.kind == "auxiliary" {
-                let manifest = try auxiliaryManifest(for: resource, installed: installed)
-                let stats = try inspectAuxiliaryResource(path: url.path, rule: manifest.wordRule)
-                guard stats.usable > 0, stats.skipped == 0 else {
-                    throw DictionaryDistributionError.invalid("辅助码词库包含无效记录：\(resource.filename)")
-                }
-                continue
+            try validateDictionaryResource(installed.url(resource: resource), resource: resource, installed: installed)
+        }
+    }
+
+    static func validateDictionaryResource(_ url: URL, resource: DictionaryResource, installed: InstalledDictionaryRelease) throws {
+        if resource.kind == "auxiliary" {
+            let manifest = try auxiliaryManifest(for: resource, installed: installed)
+            let stats = try inspectAuxiliaryResource(path: url.path, rule: manifest.wordRule)
+            guard stats.usable > 0, stats.skipped == 0 else {
+                throw DictionaryDistributionError.invalid("辅助码词库包含无效记录：\(resource.filename)")
             }
-            let kind: UInt32
-            switch resource.kind {
-            case "base", "extension": kind = UInt32(LX_RESOURCE_KIND_LX)
-            case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
-            case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
-            case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
-            case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
-            default: continue
-            }
-            let bytes = Array(url.path.utf8)
-            let status = bytes.withUnsafeBufferPointer {
-                lx_resource_validate_file(kind, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
-            }
-            guard status == 0 else {
-                throw DictionaryDistributionError.invalid("词库格式校验失败：\(resource.filename)")
-            }
+            return
+        }
+        let kind: UInt32
+        switch resource.kind {
+        case "base", "extension": kind = UInt32(LX_RESOURCE_KIND_LX)
+        case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
+        case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
+        case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
+        case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
+        default: return
+        }
+        let status = Array(url.path.utf8).withUnsafeBufferPointer {
+            lx_resource_validate_file(kind, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
+        }
+        guard status == 0 else {
+            throw DictionaryDistributionError.invalid("词库格式校验失败：\(resource.filename)")
         }
     }
 

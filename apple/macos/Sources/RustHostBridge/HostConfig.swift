@@ -175,6 +175,15 @@ public struct HostConfig: Equatable, Sendable {
             return nil
         }
         if let bundled = bundledDomain(bundle: bundle, fileManager: fileManager) { return bundled }
+        if let root {
+            let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+            if (try? installation.importedResources())?.contains(where: {
+                $0.kind == "extension" && $0.provenance == .migratedLegacy
+                    && isReadableRegularFile(atPath: installation.root.appendingPathComponent($0.path).path, fileManager: fileManager)
+            }) == true {
+                return nil // The migrated domain is managed by its registered ID, not the original flat path.
+            }
+        }
         let legacy = root?.appendingPathComponent("dict/domain.lx", isDirectory: false)
         return legacy.flatMap { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0 : nil }
     }

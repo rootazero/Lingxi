@@ -15,6 +15,34 @@ public enum IOSDictionaryReleaseValidation {
         }
     }
 
+    /// Inspect a standalone legacy LX with the production dictionary parser and no learning store.
+    public static func validateLegacyDictionary(_ file: URL, kind _: String) throws -> DictionaryImportValidation {
+        #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
+        var handle: OpaquePointer?
+        let status = Array(file.path.utf8).withUnsafeBufferPointer { path in
+            var raw = LxHostConfig()
+            raw.size = UInt32(MemoryLayout<LxHostConfig>.size)
+            raw.version = UInt32(LX_HOST_CONFIG_VERSION)
+            raw.dict_path = LxBytes(ptr: path.baseAddress, len: UInt32(path.count), _pad: 0)
+            raw.page_size = 8
+            return lx_host_create(&raw, &handle)
+        }
+        guard status == 0, let handle else {
+            throw DictionaryDistributionError.invalid("词库格式校验失败：\(file.lastPathComponent)")
+        }
+        defer { lx_host_destroy(handle) }
+        var info = LxDictionaryInfo()
+        info.size = UInt32(MemoryLayout<LxDictionaryInfo>.size)
+        info.version = UInt32(LX_DICTIONARY_INFO_VERSION)
+        guard lx_host_dictionary_info(handle, &info) == 0, info.entry_count > 0 else {
+            throw DictionaryDistributionError.invalid("词库条目校验失败：\(file.lastPathComponent)")
+        }
+        return DictionaryImportValidation(formatVersion: 1, entryCount: info.entry_count)
+        #else
+        throw DictionaryDistributionError.invalid("Native dictionary validation requires the Rust backend")
+        #endif
+    }
+
     /// Runs before publishing the shared active record, never from keyboard events.
     public static func validate(_ installed: InstalledDictionaryRelease) throws {
         for resource in installed.release.resources {

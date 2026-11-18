@@ -63,20 +63,22 @@ public final class RustFFIBackend: HostBackend {
         let installation = DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict"))
         guard let active = try installation.active(), try installation.needsReceiptBackfill(active) else { return }
         try installation.backfillReceipts { file, resource in
-            let kind: UInt32
-            switch resource.kind {
-            case "base", "extension": kind = UInt32(LX_RESOURCE_KIND_LX)
-            case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
-            case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
-            case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
-            case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
-            default: return
-            }
-            let status = Array(file.path.utf8).withUnsafeBufferPointer {
-                lx_resource_validate_file(kind, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
-            }
-            guard status == 0 else { throw DictionaryDistributionError.invalid("Invalid dictionary resource: \(resource.id)") }
+            try validateDictionaryResource(file, resource: resource, installed: active)
         }
+    }
+
+    /// Read entry count with the native parser using a standalone, non-learning host.
+    public static func validateImportedDictionary(_ file: URL, kind _: String) throws -> DictionaryImportValidation {
+        let backend = try RustFFIBackend(config: HostConfig(dictPath: file.path, learnDir: "", pageSize: 8,
+            scheme: HostConfig.schemeQuanpin, englishCandidatesEnabled: false, emojiCandidatesEnabled: false,
+            allowsBundledEnglishFallback: false), emojiResourceBundle: Bundle(for: RustFFIBackend.self))
+        var info = LxDictionaryInfo()
+        info.size = UInt32(MemoryLayout<LxDictionaryInfo>.size)
+        info.version = UInt32(LX_DICTIONARY_INFO_VERSION)
+        guard let handle = backend.handle, lx_host_dictionary_info(handle, &info) == 0, info.entry_count > 0 else {
+            throw DictionaryDistributionError.invalid("词库条目校验失败：\(file.lastPathComponent)")
+        }
+        return DictionaryImportValidation(formatVersion: 1, entryCount: info.entry_count)
     }
 
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.

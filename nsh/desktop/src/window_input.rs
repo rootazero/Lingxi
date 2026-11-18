@@ -1,4 +1,4 @@
-// Input capture for the single verified, owned NSH renderer.
+// Input capture for the explicitly identified NSH input-preview renderer.
 use nsh_core::prelude::*;
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -341,6 +341,8 @@ pub struct WindowInputStatusObject {
 
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct OwnedWindowInputProps {
+    /// Stable app window id; the native adapter also verifies exact preview/Settings titles.
+    pub window_id: Prop<String>,
     /// Enable only after Workbench has released its old keymap. False in Preferences.
     #[prop(default)]
     pub active: Prop<bool>,
@@ -359,7 +361,7 @@ pub enum OwnedWindowInputEvent {
     Status(WindowInputStatusObject),
 }
 
-/// Captures input only from the verified foreground NSH renderer; never changes input policy.
+/// Captures input only from the verified foreground input preview owned by Settings.
 #[component]
 pub fn OwnedWindowInput(
     props: OwnedWindowInputProps,
@@ -371,6 +373,7 @@ pub fn OwnedWindowInput(
     let session_active = current_active.clone();
     effect(move || {
         let session = props.session.get();
+        let window_id = props.window_id.get();
         let inbox = Arc::new(Inbox::with_active(session_active.get()));
         let previous = session_current
             .lock()
@@ -382,10 +385,11 @@ pub fn OwnedWindowInput(
         let cx = cx.clone();
         spawn(async move {
             let capture = inbox.clone();
-            let status = match run_on_main_thread(move || native::install(capture)).await {
-                Ok(result) => result,
-                Err(error) => Err(format!("main_thread_dispatch: {error:?}")),
-            };
+            let status =
+                match run_on_main_thread(move || native::install(capture, &window_id)).await {
+                    Ok(result) => result,
+                    Err(error) => Err(format!("main_thread_dispatch: {error:?}")),
+                };
             let available = status.is_ok();
             cx.emit(OwnedWindowInputEvent::Status(WindowInputStatusObject {
                 session,
@@ -500,7 +504,7 @@ impl TryFrom<WindowInputObject> for lingxi_windows::WindowInput {
 #[cfg(not(target_os = "windows"))]
 mod native {
     use super::*;
-    pub(super) fn install(_: Arc<Inbox>) -> Result<(), String> {
+    pub(super) fn install(_: Arc<Inbox>, _: &str) -> Result<(), String> {
         Err("owned_window_input_unavailable_on_this_platform".into())
     }
     pub(super) fn remove(_: &Arc<Inbox>) -> Result<(), String> {
@@ -525,8 +529,8 @@ mod native {
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
                     EnumThreadWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
-                    GetWindowThreadProcessId, IsWindowVisible, WM_ACTIVATEAPP, WM_KILLFOCUS,
-                    WM_NCDESTROY, WM_SETFOCUS,
+                    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, WM_ACTIVATEAPP,
+                    WM_KILLFOCUS, WM_NCDESTROY, WM_SETFOCUS,
                 },
             },
         },
@@ -542,56 +546,111 @@ mod native {
         pub(super) static CAPTURES: RefCell<HashMap<usize, Capture>> = RefCell::new(HashMap::new());
     }
 
+    #[derive(Clone)]
+    pub(super) struct WindowIdentity {
+        pub(super) hwnd: usize,
+        pub(super) title: String,
+        pub(super) class: String,
+        pub(super) process: u32,
+        pub(super) thread: u32,
+        pub(super) visible: bool,
+        pub(super) owner: Option<usize>,
+    }
+
+    // Bounded adapter until NSH exposes a public WindowRef -> HWND mapping. Both
+    // exact titles must be unique even among hidden/non-NSH windows on this UI thread.
+    pub(super) fn select_target(
+        window_id: &str,
+        windows: &[WindowIdentity],
+        process: u32,
+        thread: u32,
+        foreground: usize,
+    ) -> Result<usize, String> {
+        if window_id != "input-preview" {
+            return Err("owned_window_target_id_mismatch".into());
+        }
+        let unique_title = |title: &str, role: &str| {
+            let matches: Vec<_> = windows
+                .iter()
+                .filter(|window| window.title == title)
+                .collect();
+            if matches.len() != 1 {
+                return Err(format!("owned_window_{role}_title_count_{}", matches.len()));
+            }
+            Ok(matches[0])
+        };
+        let preview = unique_title("灵犀输入预览", "preview")?;
+        let settings = unique_title("灵犀偏好设置", "settings")?;
+        for (window, role) in [(preview, "preview"), (settings, "settings")] {
+            if window.process != process
+                || window.thread != thread
+                || window.class != "NshWindow"
+                || !window.visible
+            {
+                return Err(format!("owned_window_{role}_unverified"));
+            }
+        }
+        if preview.owner != Some(settings.hwnd) || settings.owner.is_some() {
+            return Err("owned_window_wrong_settings_owner".into());
+        }
+        if foreground != preview.hwnd {
+            return Err("owned_window_not_foreground".into());
+        }
+        Ok(preview.hwnd)
+    }
+
     unsafe extern "system" fn enumerate(hwnd: HWND, data: LPARAM) -> BOOL {
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let candidates = unsafe { &mut *(data.0 as *mut Vec<HWND>) };
+            let candidates = unsafe { &mut *(data.0 as *mut Vec<WindowIdentity>) };
             let mut class = [0u16; 64];
-            let length = unsafe { GetClassNameW(hwnd, &mut class) };
-            if length > 0
-                && String::from_utf16_lossy(&class[..length as usize]) == "NshWindow"
-                && unsafe { IsWindowVisible(hwnd) }.as_bool()
-            {
-                candidates.push(hwnd);
-            }
+            let class_length = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+            let mut title = [0u16; 256];
+            let title_length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+            let mut process = 0;
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+            // A null HWND means no owner; the Windows binding exposes it as Err.
+            let owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+                .ok()
+                .map(|owner| owner.0 as usize);
+            candidates.push(WindowIdentity {
+                hwnd: hwnd.0 as usize,
+                title: String::from_utf16_lossy(&title[..title_length]),
+                class: String::from_utf16_lossy(&class[..class_length]),
+                process,
+                thread,
+                visible: unsafe { IsWindowVisible(hwnd) }.as_bool(),
+                owner,
+            });
         }));
         BOOL(i32::from(result.is_ok()))
     }
 
-    pub(super) fn install(inbox: Arc<Inbox>) -> Result<(), String> {
+    pub(super) fn install(inbox: Arc<Inbox>, window_id: &str) -> Result<(), String> {
         let mut state = inbox.lock();
         if state.closed {
             return Err("capture_disposed_before_install".into());
         }
         let thread = unsafe { GetCurrentThreadId() };
         let process = unsafe { GetCurrentProcessId() };
-        let mut candidates = Vec::<HWND>::new();
+        let mut candidates = Vec::<WindowIdentity>::new();
         if !unsafe {
             EnumThreadWindows(
                 thread,
                 Some(enumerate),
-                LPARAM((&mut candidates as *mut Vec<HWND>) as isize),
+                LPARAM((&mut candidates as *mut Vec<WindowIdentity>) as isize),
             )
         }
         .as_bool()
         {
             return Err("enumerate_owned_window_failed".into());
         }
-        if candidates.len() != 1 {
-            return Err(format!("owned_window_candidate_count_{}", candidates.len()));
-        }
-        let hwnd = candidates[0];
-        let mut owner_process = 0;
-        let owner_thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_process)) };
-        if owner_process != process || owner_thread != thread {
-            return Err("owned_window_wrong_process_or_thread".into());
-        }
-        // GetWindow's null HWND is the documented "no owner" result; bindings expose it as Err.
-        if unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok() {
-            return Err("owned_window_has_another_owner".into());
-        }
-        if unsafe { GetForegroundWindow() } != hwnd {
-            return Err("owned_window_not_foreground".into());
-        }
+        let hwnd = HWND(select_target(
+            window_id,
+            &candidates,
+            process,
+            thread,
+            unsafe { GetForegroundWindow() }.0 as usize,
+        )? as *mut _);
         let id = Arc::as_ptr(&inbox) as usize;
         let installed = CAPTURES.with(|captures| {
             if captures

@@ -151,7 +151,7 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { observeKeys: true } },
   });
-  expect(app.texts()).toContain("原生输入捕获不可用：owned_window_candidate_count_0；已回退到基础 L1 输入");
+  expect(app.texts()).toContain("原生输入捕获不可用：owned_window_preview_title_count_0；已回退到基础 L1 输入");
   await app.press("设置");
   await app.keyboard.press("a");
   expect(app.texts()).toContain("processKey calls: 0");
@@ -201,6 +201,7 @@ test("production capture sessions reject stale callbacks and accept each fresh P
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
   expect(app.texts()).toContain("capture session: 0 active: true");
+  expect(app.texts()).toContain("capture window: input-preview");
 
   await app.press("设置");
   await app.press("返回工作台");

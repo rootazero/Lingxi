@@ -51,6 +51,7 @@ const delayedLibraryDialog = DelayedLibraryDialog as unknown as typeof LibraryDi
 type CaptureStatus = { session: number; available: boolean; error: string };
 type CaptureInput = { session: number; input: WindowInput };
 type ControlledCaptureProps = {
+  windowId: string;
   active: boolean;
   session: number;
   onInput: (event: { input: CaptureInput }) => void;
@@ -60,7 +61,9 @@ type ControlledCaptureProps = {
 let controlledCaptureSession: number | null = null;
 const observedCaptureSession = signal(-1);
 const observedCaptureActive = signal(false);
+const observedCaptureWindowId = signal("");
 function ControlledCapture(props: ControlledCaptureProps) {
+  observedCaptureWindowId.set(props.windowId);
   const previous = controlledCaptureSession;
   if (previous !== props.session) {
     if (previous !== null) {
@@ -421,6 +424,7 @@ mount(() => (
     <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
+    <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
     <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));

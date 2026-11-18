@@ -285,6 +285,7 @@ export function Workbench(props: {
       <CandidateTextMeasurement />
       <If when={captureRequested()}>
         <Capture
+          windowId="input-preview"
           active={captureRequested() && !preferencesOpen()}
           session={captureGeneration}
           onInput={({ input }) => {

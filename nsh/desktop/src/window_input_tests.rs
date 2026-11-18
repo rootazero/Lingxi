@@ -283,7 +283,7 @@ fn window_input_late_ui_install_refuses_disposed_capture_before_discovery() {
     let inbox = Arc::new(Inbox::default());
     inbox.close();
     assert_eq!(
-        native::install(inbox),
+        native::install(inbox, "input-preview"),
         Err("capture_disposed_before_install".into())
     );
 }
@@ -314,4 +314,105 @@ fn window_input_conversion_preserves_typed_facts_and_rejects_unknown_phase() {
         }),
         Err("unknown_window_input_phase")
     );
+}
+
+#[cfg(target_os = "windows")]
+mod capture_target {
+    use super::*;
+    use native::{WindowIdentity, select_target};
+
+    fn settings_and_preview() -> Vec<WindowIdentity> {
+        vec![
+            WindowIdentity {
+                hwnd: 10,
+                title: "灵犀偏好设置".into(),
+                class: "NshWindow".into(),
+                process: 42,
+                thread: 7,
+                visible: true,
+                owner: None,
+            },
+            WindowIdentity {
+                hwnd: 20,
+                title: "灵犀输入预览".into(),
+                class: "NshWindow".into(),
+                process: 42,
+                thread: 7,
+                visible: true,
+                owner: Some(10),
+            },
+        ]
+    }
+
+    #[test]
+    fn window_input_target_selects_preview_with_verified_settings_owner() {
+        let mut windows = settings_and_preview();
+        windows.push(WindowIdentity {
+            hwnd: 30,
+            title: "Other renderer".into(),
+            class: "NshWindow".into(),
+            process: 42,
+            thread: 7,
+            visible: true,
+            owner: None,
+        });
+        assert_eq!(select_target("input-preview", &windows, 42, 7, 20), Ok(20));
+        windows.reverse();
+        assert_eq!(select_target("input-preview", &windows, 42, 7, 20), Ok(20));
+    }
+
+    #[test]
+    fn window_input_target_rejects_wrong_app_role_missing_and_duplicate_titles() {
+        let windows = settings_and_preview();
+        assert!(select_target("main", &windows, 42, 7, 20).is_err());
+        assert!(select_target("", &windows, 42, 7, 20).is_err());
+        for role in 0..2 {
+            let mut missing = windows.clone();
+            missing.remove(role);
+            assert!(select_target("input-preview", &missing, 42, 7, 20).is_err());
+            let mut duplicate = windows.clone();
+            let mut extra = windows[role].clone();
+            extra.hwnd = 30;
+            extra.visible = false; // A hidden duplicate must not escape ambiguity checks.
+            duplicate.push(extra);
+            assert!(select_target("input-preview", &duplicate, 42, 7, 20).is_err());
+            let mut wrong_title = windows.clone();
+            wrong_title[role].title.push('x');
+            assert!(select_target("input-preview", &wrong_title, 42, 7, 20).is_err());
+        }
+    }
+
+    #[test]
+    fn window_input_target_rejects_unverified_preview_or_settings_facts() {
+        for role in 0..2 {
+            for invalid_fact in 0..4 {
+                let mut windows = settings_and_preview();
+                match invalid_fact {
+                    0 => windows[role].process = 99,
+                    1 => windows[role].thread = 99,
+                    2 => windows[role].class = "OtherClass".into(),
+                    _ => windows[role].visible = false,
+                }
+                assert!(
+                    select_target("input-preview", &windows, 42, 7, 20).is_err(),
+                    "accepted role {role}, invalid fact {invalid_fact}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn window_input_target_rejects_wrong_owner_and_arbitrary_foreground() {
+        let windows = settings_and_preview();
+        assert!(select_target("input-preview", &windows, 42, 7, 10).is_err());
+        assert!(select_target("input-preview", &windows, 42, 7, 30).is_err());
+        for owner in [None, Some(20), Some(30)] {
+            let mut wrong_owner = windows.clone();
+            wrong_owner[1].owner = owner;
+            assert!(select_target("input-preview", &wrong_owner, 42, 7, 20).is_err());
+        }
+        let mut nested_settings = windows;
+        nested_settings[0].owner = Some(30);
+        assert!(select_target("input-preview", &nested_settings, 42, 7, 20).is_err());
+    }
 }

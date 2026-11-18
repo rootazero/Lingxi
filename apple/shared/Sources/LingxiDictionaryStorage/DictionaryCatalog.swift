@@ -1,5 +1,10 @@
 import CryptoKit
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public enum DictionaryDistributionError: Error, LocalizedError, Sendable {
     case invalid(String)
@@ -92,6 +97,90 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
     }
 }
 
+public struct DictionaryFileIdentity: Codable, Equatable, Sendable {
+    public let modifiedSeconds: UInt64
+    public let modifiedNanoseconds: UInt32
+    public init(modifiedSeconds: UInt64, modifiedNanoseconds: UInt32) {
+        self.modifiedSeconds = modifiedSeconds
+        self.modifiedNanoseconds = modifiedNanoseconds
+    }
+}
+
+public struct DictionaryVerificationReceipt: Codable, Equatable, Sendable {
+    public let resourceID: String
+    public let releaseID: String?
+    public let relativePath: String
+    public let byteLength: UInt64
+    public let sha256: String
+    public let fileIdentity: DictionaryFileIdentity
+    public init(resourceID: String, releaseID: String?, relativePath: String, byteLength: UInt64, sha256: String, fileIdentity: DictionaryFileIdentity) {
+        self.resourceID = resourceID
+        self.releaseID = releaseID
+        self.relativePath = relativePath
+        self.byteLength = byteLength
+        self.sha256 = sha256
+        self.fileIdentity = fileIdentity
+    }
+    enum CodingKeys: String, CodingKey {
+        case resourceID = "resource_id", releaseID = "release_id", relativePath = "relative_path"
+        case byteLength = "byte_length", sha256, fileIdentity = "file_identity"
+    }
+}
+
+public struct DictionaryImportedResource: Codable, Equatable, Sendable {
+    public let id: String
+    public let kind: String
+    public let path: String
+    public let byteLength: UInt64
+    public let entryCount: UInt32
+    public let receipt: DictionaryVerificationReceipt
+    public init(id: String, kind: String, path: String, byteLength: UInt64, entryCount: UInt32, receipt: DictionaryVerificationReceipt) {
+        self.id = id; self.kind = kind; self.path = path; self.byteLength = byteLength; self.entryCount = entryCount; self.receipt = receipt
+    }
+    enum CodingKeys: String, CodingKey {
+        case id, kind, path, byteLength = "byte_length", entryCount = "entry_count", receipt
+    }
+}
+
+public struct DictionaryImportValidation: Sendable {
+    public let formatVersion: Int
+    public let entryCount: UInt32
+    public init(formatVersion: Int, entryCount: UInt32) { self.formatVersion = formatVersion; self.entryCount = entryCount }
+}
+
+public struct DictionarySelectionState: Codable, Equatable, Sendable {
+    public var selectedBaseID: String?
+    public var enabledExtensionIDs: Set<String>
+    public init(selectedBaseID: String? = nil, enabledExtensionIDs: Set<String> = []) {
+        self.selectedBaseID = selectedBaseID; self.enabledExtensionIDs = enabledExtensionIDs
+    }
+    enum CodingKeys: String, CodingKey { case selectedBaseID = "selected_base_id", enabledExtensionIDs = "enabled_extension_ids" }
+}
+
+public struct DictionarySelectedResources: Sendable {
+    public let base: URL?
+    public let extensions: [URL]
+    public init(base: URL?, extensions: [URL]) { self.base = base; self.extensions = extensions }
+}
+
+func dictionaryFileIdentity(_ file: URL) throws -> DictionaryFileIdentity {
+    var value = stat()
+    guard stat(file.path, &value) == 0 else { throw DictionaryDistributionError.invalid("Unable to stat dictionary resource") }
+    #if canImport(Darwin)
+    return DictionaryFileIdentity(modifiedSeconds: UInt64(value.st_mtimespec.tv_sec), modifiedNanoseconds: UInt32(value.st_mtimespec.tv_nsec))
+    #else
+    return DictionaryFileIdentity(modifiedSeconds: UInt64(value.st_mtim.tv_sec), modifiedNanoseconds: UInt32(value.st_mtim.tv_nsec))
+    #endif
+}
+
+func dictionaryRelativePath(root: URL, file: URL) throws -> String {
+    let rootPath = root.standardizedFileURL.path
+    let filePath = file.standardizedFileURL.path
+    guard filePath.hasPrefix(rootPath + "/"), file.resolvingSymlinksInPath() == file.standardizedFileURL else {
+        throw DictionaryDistributionError.invalid("Dictionary path escapes distribution root")
+    }
+    return String(filePath.dropFirst(rootPath.count + 1))
+}
 public struct DictionaryCatalog: Codable, Sendable {
     public static let supportedCapabilities = ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1, "lexical_tables": 1]
     public struct Entry: Codable, Equatable, Sendable {

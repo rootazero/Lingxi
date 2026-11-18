@@ -144,15 +144,56 @@ struct DictionaryInstallationTests {
         #expect(try String(contentsOf: destination.appendingPathComponent("config.json"), encoding: .utf8) == "{\"selectedBase\":\"official-base\"}")
     }
 
-    @Test func linkedResourceCannotBeInstalled() throws {
+    @Test func installWritesBoundReceiptAndTamperingRequiresBackfillValidation() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let stage = root.appendingPathComponent("staging/linked")
+        let stage = root.appendingPathComponent("staging/receipt")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
-        try FileManager.default.removeItem(at: stage.appendingPathComponent("base.lx"))
-        try FileManager.default.createSymbolicLink(at: stage.appendingPathComponent("base.lx"), withDestinationURL: fixture.appendingPathComponent("release/base.lx"))
-        #expect(throws: (any Error).self) { try DictionaryInstallation(root: root).prepare(stage: stage, release: manifest(), capabilities: capabilities) }
+        let installation = DictionaryInstallation(root: root)
+        let expectedRelease = try manifest()
+        let installed = try installation.prepare(stage: stage, release: expectedRelease, capabilities: capabilities)
+        let receipt = try #require(try installation.receipts()["official-base"])
+        #expect(receipt.resourceID == "official-base")
+        #expect(receipt.releaseID == expectedRelease.releaseID)
+        #expect(receipt.relativePath == "base/official/2026.11.13.1/base.lx")
+        let installedLength = try Data(contentsOf: installed.url(for: "official-base")!).count
+        #expect(receipt.byteLength == UInt64(installedLength))
+        try installation.activate(installed)
+        try Data("tampered\n".utf8).write(to: installed.url(for: "official-base")!)
+        #expect(throws: (any Error).self) { try installation.backfillReceipts() }
+    }
+
+    @Test func legacyImportUsesHostValidationAndRecordVisibilityWithOfficialPrecedence() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("Dictionaries/base.lx")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("legacy base\n".utf8).write(to: legacy)
+        let installation = DictionaryInstallation(root: root)
+        let imported = try installation.importLegacy(sources: [(legacy, "base")]) { url, kind in
+            #expect(kind == "base")
+            #expect(url == legacy)
+            return DictionaryImportValidation(formatVersion: 1, entryCount: 4)
+        }
+        let record = try #require(imported.first)
+        #expect(record.path.hasPrefix("base/imported/"))
+        #expect(record.path.hasSuffix(".lx"))
+        #expect(FileManager.default.fileExists(atPath: legacy.path))
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: record.id))
+        let importedSelection = try installation.selectedResources()
+        #expect(importedSelection.base?.path == root.appendingPathComponent(record.path).path)
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: record.id, enabledExtensionIDs: []))
+        try installOfficialForTest(installation: installation, root: root)
+        let officialSelection = try installation.selectedResources()
+        #expect(officialSelection.base?.path.contains("official") == true)
+    }
+
+    private func installOfficialForTest(installation: DictionaryInstallation, root: URL) throws {
+        let stage = root.appendingPathComponent("staging/official")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        try installation.activate(installation.prepare(stage: stage, release: try manifest(), capabilities: capabilities))
     }
 }
 

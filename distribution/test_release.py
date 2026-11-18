@@ -5,7 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import release
+try:
+    from . import release
+except ImportError:
+    import release
 
 
 class ReleaseTests(unittest.TestCase):
@@ -18,9 +21,13 @@ class ReleaseTests(unittest.TestCase):
         entries = [
             ("official-base", "base", "base.lx", ["english", "emoji", "notice"]),
             ("official-domain", "extension", "domain.lx", ["notice"]),
+            ("official-domain-extra", "extension", "domain-extra.lx", ["notice"]),
             ("english", "english", "english-words.tsv", ["notice"]),
             ("emoji", "emoji", "emoji-annotations.tsv", ["notice"]),
+            ("emoji-search", "emoji_search", "emoji-search.tsv", ["notice"]),
+            ("levels", "levels", "levels-en.tsv", ["notice"]),
             ("builtin-strokes", "auxiliary", "aux-strokes.tsv", ["notice"]),
+            ("metadata", "metadata", "metadata.json", ["notice"]),
             ("notice", "license", "NOTICE.txt", []),
         ]
         for _, _, filename, _ in entries:
@@ -29,7 +36,7 @@ class ReleaseTests(unittest.TestCase):
             "tool_revision": "a" * 40,
             "source_revision": "b" * 40,
             "capabilities": {"lx": 1, "english": 1, "emoji": 1, "auxiliary": 1},
-            "default_resource_ids": ["official-base", "official-domain", "builtin-strokes"],
+            "default_resource_ids": ["official-base", "official-domain", "official-domain-extra", "builtin-strokes"],
             "resources": [dict(id=i, kind=k, filename=f, format_version=1,
                                dependencies=d, license="test-only") for i, k, f, d in entries],
         }
@@ -52,10 +59,28 @@ class ReleaseTests(unittest.TestCase):
         manifest = self.build()
         release.verify_release(self.output)
         self.assertEqual({x["filename"] for x in manifest["resources"]},
-                         {"base.lx", "domain.lx", "english-words.tsv", "emoji-annotations.tsv", "aux-strokes.tsv", "NOTICE.txt"})
-        self.assertEqual(manifest["resources"][0]["sha256"],
-                         "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc")
+                         {"base.lx", "domain.lx", "domain-extra.lx", "english-words.tsv",
+                          "emoji-annotations.tsv", "emoji-search.tsv", "levels-en.tsv",
+                          "aux-strokes.tsv", "metadata.json", "NOTICE.txt"})
+        for resource in manifest["resources"]:
+            payload = (self.output / resource["filename"]).read_bytes()
+            self.assertEqual(resource["byte_length"], len(payload), resource["id"])
+            self.assertEqual(resource["sha256"], hashlib.sha256(payload).hexdigest(), resource["id"])
+        self.assertEqual({r["kind"] for r in manifest["resources"]},
+                         {"base", "extension", "english", "emoji", "emoji_search", "levels",
+                          "auxiliary", "metadata", "license"})
+        self.assertEqual(sum(r["kind"] == "extension" for r in manifest["resources"]), 2)
+        aux_resource = next(r for r in manifest["resources"] if r["kind"] == "auxiliary")
+        self.assertTrue((self.output / aux_resource["filename"]).is_file())
         self.assertEqual(manifest["tool_revision"], "a" * 40)
+
+    def test_non_license_resource_requires_direct_license_dependency(self):
+        self.recipe["resources"][0]["dependencies"] = ["official-domain"]
+        # The extension itself still directly depends on the license. The base does not.
+        self.save_recipe()
+        with self.assertRaisesRegex(ValueError, "license dependency"):
+            self.build()
+        self.assertFalse(self.output.exists())
 
     def test_corruption_is_rejected(self):
         self.build()
@@ -90,12 +115,19 @@ class ReleaseTests(unittest.TestCase):
                          hashlib.sha256((self.output / "manifest.json").read_bytes()).hexdigest())
 
     def test_paths_cannot_escape_release(self):
-        for path in ["../outside", "/absolute", "nested/name", "..", "bad\\name"]:
+        for path in ["../outside", "/absolute", "nested/name", "..", "bad\\\\name"]:
             with self.subTest(path=path):
                 self.recipe["resources"][0]["filename"] = path
                 self.save_recipe()
                 with self.assertRaises(ValueError):
                     self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_resource_filename_manifest_json_is_reserved(self):
+        self.recipe["resources"][0]["filename"] = "manifest.json"
+        self.save_recipe()
+        with self.assertRaises(ValueError):
+            self.build()
         self.assertFalse(self.output.exists())
 
     def test_missing_dependency_does_not_publish(self):

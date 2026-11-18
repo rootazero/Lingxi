@@ -13,6 +13,8 @@ pub mod resources;
 #[cfg(windows)]
 pub mod transport;
 pub mod types;
+#[cfg(windows)]
+pub mod voice;
 
 pub use config::{ConfigError, ConfigStore};
 pub use dictionary_library::{

@@ -167,6 +167,31 @@ struct DictionaryInstallationTests {
             try DictionaryInstallation(root: root).prepare(stage: stage, release: manifest(), capabilities: capabilities)
         }
     }
+    @Test func mixedLegacyMigrationReportsBadOptionalAndContinues() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let base = root.appendingPathComponent("legacy/base.lx")
+        let goodExtension = root.appendingPathComponent("legacy/good.lx")
+        let healthyExtension = root.appendingPathComponent("legacy/healthy.lx")
+        let badExtension = root.appendingPathComponent("legacy/bad.lx")
+        try FileManager.default.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("valid base".utf8).write(to: base); try Data("orphan extension".utf8).write(to: goodExtension); try Data("healthy extension".utf8).write(to: healthyExtension); try Data("bad extension".utf8).write(to: badExtension)
+        let orphanID = "legacy-extension-\(try dictionarySHA256(file: goodExtension).prefix(16))"
+        let orphan = root.appendingPathComponent("extensions/imported/\(orphanID).lx")
+        try FileManager.default.createDirectory(at: orphan.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0, count: Data(contentsOf: goodExtension).count).write(to: orphan)
+        let installation = DictionaryInstallation(root: root)
+        let result = try installation.importLegacyWithDiagnostics(sources: [(base, "base"), (badExtension, "extension"), (goodExtension, "extension"), (healthyExtension, "extension")]) { url, kind in
+            if url == badExtension { throw DictionaryDistributionError.invalid("bad optional source") }
+            return DictionaryImportValidation(formatVersion: 1, entryCount: 2)
+        }
+        #expect(result.records.contains(where: { $0.kind == "base" }))
+        #expect(result.records.contains(where: { $0.kind == "extension" }))
+        #expect(result.diagnostics.count == 2)
+        #expect(result.diagnostics.contains(where: { $0.source == badExtension.path }))
+        #expect(result.diagnostics.contains(where: { $0.source == goodExtension.path }))
+        #expect(FileManager.default.fileExists(atPath: base.path)); #expect(FileManager.default.fileExists(atPath: badExtension.path))
+        #expect(FileManager.default.fileExists(atPath: healthyExtension.path))
+    }
     @Test func installWritesBoundReceiptAndTamperingRequiresBackfillValidation() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -188,8 +213,56 @@ struct DictionaryInstallationTests {
         #expect(receipt.byteLength == UInt64(installedLength))
         try Data("tampered\n".utf8).write(to: installed.url(for: "official-base")!)
         #expect(throws: (any Error).self) { try installation.backfillReceipts(validate: { _, _ in }) }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
+        #expect(throws: (any Error).self) { try installation.backfillReceipts(validate: { _, _ in }) }
+    }
+    @Test func receiptLifecyclePreservesActiveAndRollbackCoverage() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("staging"), withIntermediateDirectories: true)
+        func prepare(_ id: String) throws -> InstalledDictionaryRelease {
+            let stage = root.appendingPathComponent("staging/\(id)"); try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+            var release = try manifest(); release.releaseID = id
+            for i in release.resources.indices { release.resources[i].version = id }
+            return try installation.prepare(stage: stage, release: release, capabilities: capabilities)
+        }
+        let a = try prepare("2026.11.13.1"); try installation.finalize(a) { _, _ in }; try installation.activate(a)
+        let aReceipt = try #require(try installation.receipts(forReleaseID: a.release.releaseID)["official-base"])
+        let b = try prepare("2026.11.14.1")
+        #expect(throws: (any Error).self) { try installation.finalize(b) { _, _ in throw DictionaryDistributionError.invalid("native failure") } }
+        #expect(try installation.receipts(forReleaseID: a.release.releaseID)["official-base"] == aReceipt)
+        let receiptBackup = try Data(contentsOf: root.appendingPathComponent("receipts.json"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("receipts.json"), withIntermediateDirectories: true)
+        #expect(throws: (any Error).self) { try installation.finalize(b) { _, _ in } }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
+        try receiptBackup.write(to: root.appendingPathComponent("receipts.json"))
+        try installation.finalize(b) { _, _ in }; try installation.activate(b); try installation.rollback()
+        let rolledBackReceipt = try #require(try installation.receipts(forReleaseID: a.release.releaseID)["official-base"])
+        #expect(rolledBackReceipt.resourceID == aReceipt.resourceID)
+        #expect(rolledBackReceipt.releaseID == aReceipt.releaseID)
+        #expect(rolledBackReceipt.relativePath == aReceipt.relativePath)
+        #expect(rolledBackReceipt.byteLength == aReceipt.byteLength)
+        #expect(rolledBackReceipt.sha256 == aReceipt.sha256)
     }
 
+    @Test func selectionAndUserBackfillPreserveIdentityAndIndependentExtensions() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let user = root.appendingPathComponent("custom/user.lx")
+        let ext = root.appendingPathComponent("custom/ext.lx")
+        try FileManager.default.createDirectory(at: user.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("user".utf8).write(to: user); try Data("ext".utf8).write(to: ext)
+        let userRecord = try installation.backfillUserImport(id: "user-base", kind: "base", relativePath: "custom/user.lx") { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 2) }
+        let extRecord = try installation.backfillUserImport(id: "user-ext", kind: "extension", relativePath: "custom/ext.lx") { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 2) }
+        #expect(try installation.selectedResources().base == nil)
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: userRecord.id, enabledExtensionIDs: [extRecord.id]))
+        let selected = try installation.selectedResources(); #expect(selected.base?.path == user.path); #expect(selected.extensions.count == 1)
+        #expect(throws: (any Error).self) { try installation.setSelection(DictionarySelectionState(selectedBaseID: extRecord.id)) }
+        try Data("changed".utf8).write(to: user)
+        #expect(throws: (any Error).self) { try installation.backfillUserImport(id: userRecord.id, kind: "base", relativePath: userRecord.path) { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 2) } }
+        #expect(userRecord.path == "custom/user.lx")
+    }
     @Test func legacyImportUsesHostValidationAndRecordVisibilityWithOfficialPrecedence() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

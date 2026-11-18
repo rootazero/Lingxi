@@ -157,19 +157,15 @@ public struct DictionaryInstallation: Sendable {
     /// Imports each legacy source independently. The record is the visibility marker: an orphaned
     /// staged/payload file is deliberately ignored on the next scan and never deletes its source.
     @discardableResult
-    public func importLegacy(sources: [(url: URL, kind: String)], validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> [DictionaryImportedResource] {
+    private func importLegacyOne(sources: [(url: URL, kind: String)], validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> [DictionaryImportedResource] {
         var records = try importedResources()
         for source in sources {
             guard ["base", "extension"].contains(source.kind), source.url.pathExtension == "lx",
                   FileManager.default.fileExists(atPath: source.url.path) else { continue }
             let validation: DictionaryImportValidation
             do { validation = try validate(source.url, source.kind) }
-            catch {
-                if source.kind == "extension" { continue }
-                throw error
-            }
+            catch { throw error }
             guard validation.formatVersion == 1, validation.entryCount > 0 else {
-                if source.kind == "extension" { continue }
                 throw DictionaryDistributionError.invalid("Legacy dictionary format or entry count is invalid")
             }
             let digest = try dictionarySHA256(file: source.url)
@@ -208,11 +204,15 @@ public struct DictionaryInstallation: Sendable {
                 try saveJSON(records, at: root.appendingPathComponent("imports.json"))
             } catch {
                 try? FileManager.default.removeItem(at: staging)
-                if source.kind == "extension" { continue }
                 throw error
             }
         }
         return records
+    }
+
+    @discardableResult
+    public func importLegacy(sources: [(url: URL, kind: String)], validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> [DictionaryImportedResource] {
+        try importLegacyWithDiagnostics(sources: sources, validate: validate).records
     }
 
     /// Runs each source independently so optional validation or placement failures do not hide later sources.
@@ -220,9 +220,7 @@ public struct DictionaryInstallation: Sendable {
         var records = try importedResources(); var diagnostics: [DictionaryImportDiagnostic] = []
         for source in sources {
             do {
-                let before = Set(records.map(\.id))
-                records = try importLegacy(sources: [source], validate: validate)
-                _ = before
+                records = try importLegacyOne(sources: [source], validate: validate)
             } catch {
                 if source.kind == "base" { throw error }
                 diagnostics.append(DictionaryImportDiagnostic(source: source.url.path, kind: source.kind, message: error.localizedDescription))
@@ -230,6 +228,7 @@ public struct DictionaryInstallation: Sendable {
         }
         return DictionaryLegacyImportResult(records: records, diagnostics: diagnostics)
     }
+
     public func selectedResources() throws -> DictionarySelectedResources {
         let official = try active()
         let records = try importedResources()

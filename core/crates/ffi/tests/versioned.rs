@@ -116,13 +116,12 @@ fn distribution(
     selected: &[LxBytes],
     imported: &[LxHostImportedResourceV1],
     sidecars: &[LxHostSidecarV1],
-    manifest: &str,
 ) -> LxHostDistributionV1 {
     LxHostDistributionV1 {
         size: size_of::<LxHostDistributionV1>() as u32,
         version: 1,
         distribution_root: bytes(root.to_str().unwrap()),
-        manifest_bytes: bytes(manifest),
+        manifest_bytes: empty(),
         active_release_id: empty(),
         previous_release_id: empty(),
         imported_selection_ids: LxHostByteArrayV1 {
@@ -177,9 +176,9 @@ fn versioned_create_and_reload_accept_multiple_imported_extensions_and_update_di
     let second = Sidecars::new(root, "b", "HAO", "😀");
     let first_sidecars = first.selection();
     let second_sidecars = second.selection();
-    let first_input = distribution(root, &selected, &records, &first_sidecars, EMPTY_MANIFEST);
-    let second_input = distribution(root, &selected, &records, &second_sidecars, EMPTY_MANIFEST);
-    let no_sidecars = distribution(root, &selected, &records, &[], EMPTY_MANIFEST);
+    let first_input = distribution(root, &selected, &records, &first_sidecars);
+    let second_input = distribution(root, &selected, &records, &second_sidecars);
+    let no_sidecars = distribution(root, &selected, &records, &[]);
 
     let mut created = ptr::null_mut();
     let cfg = config(&legacy);
@@ -208,8 +207,6 @@ fn versioned_create_and_reload_accept_multiple_imported_extensions_and_update_di
     }
     unsafe { lx_host_destroy(host) };
 }
-
-const EMPTY_MANIFEST: &str = r#"{"schema_version":1,"release_id":"unused","resources":[]}"#;
 
 fn sidecar(id: &str, path: &Path, role: u32) -> LxHostSidecarV1 {
     LxHostSidecarV1 {
@@ -414,28 +411,45 @@ fn valid_replacement_updates_source_and_engine() {
     let fixture = ReloadFixture::new();
     let records = [fixture.replacement_record()];
     let selected = [bytes("replacement")];
-    let input = distribution(
-        fixture.root.path(),
-        &selected,
-        &records,
-        &[],
-        EMPTY_MANIFEST,
-    );
-    let mut host = ptr::null_mut();
+    let input = distribution(fixture.root.path(), &selected, &records, &[]);
+    let cfg = config(&fixture.legacy);
+    let mut created = ptr::null_mut();
     assert_eq!(
-        unsafe { lx_host_create(&config(&fixture.legacy), &mut host) },
+        unsafe { lx_host_create_v1(&cfg, &input, &mut created) },
         LxStatus::Ok
     );
+    assert_replacement(&fixture, created);
+    unsafe { lx_host_destroy(created) };
+
+    let mut host = ptr::null_mut();
+    assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
     assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+    assert_replacement(&fixture, host);
+    unsafe { lx_host_destroy(host) };
+}
+
+fn assert_replacement(fixture: &ReloadFixture, host: *mut LxHost) {
     assert_eq!(info_path(host), fixture.replacement.to_str().unwrap());
     feed(host, "hao");
-    assert!(
-        frame_content(host)
-            .candidates
-            .iter()
-            .any(|(text, ..)| text == "郝")
+    let frame = frame_content(host);
+    assert!(frame.candidates.iter().any(|(text, ..)| text == "郝"));
+    assert!(!frame.candidates.iter().any(|(text, ..)| text == "好"));
+}
+
+#[test]
+fn active_official_release_without_manifest_rejects_create_and_reload() {
+    let fixture = ReloadFixture::new();
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement")];
+    let mut input = distribution(fixture.root.path(), &selected, &records, &[]);
+    input.active_release_id = bytes("2026.11.18.1");
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create_v1(&config(&fixture.legacy), &input, &mut host) },
+        LxStatus::InvalidArgument
     );
-    unsafe { lx_host_destroy(host) };
+    assert!(host.is_null());
+    fixture.assert_rejected(&input, LxStatus::InvalidArgument);
 }
 
 #[test]
@@ -451,7 +465,7 @@ fn duplicate_singleton_rejects_an_otherwise_valid_reload() {
         sidecar("english-b", &second.english, 2),
     ];
     fixture.assert_rejected(
-        &distribution(root, &selected, &records, &sidecars, EMPTY_MANIFEST),
+        &distribution(root, &selected, &records, &sidecars),
         LxStatus::InvalidArgument,
     );
 }
@@ -466,7 +480,7 @@ fn platform_owned_role_rejects_an_otherwise_valid_reload() {
     let selected = [bytes("replacement")];
     let sidecars = [sidecar("levels", &levels, 4)];
     fixture.assert_rejected(
-        &distribution(root, &selected, &records, &sidecars, EMPTY_MANIFEST),
+        &distribution(root, &selected, &records, &sidecars),
         LxStatus::InvalidArgument,
     );
 }
@@ -477,13 +491,7 @@ fn unknown_selection_rejects_an_otherwise_valid_reload() {
     let records = [fixture.replacement_record()];
     let selected = [bytes("replacement"), bytes("unknown")];
     fixture.assert_rejected(
-        &distribution(
-            fixture.root.path(),
-            &selected,
-            &records,
-            &[],
-            EMPTY_MANIFEST,
-        ),
+        &distribution(fixture.root.path(), &selected, &records, &[]),
         LxStatus::InvalidArgument,
     );
 }
@@ -496,13 +504,7 @@ fn no_base_rejects_with_only_known_ids() {
     let records = [imported(&extension, "extension", "extension.lx", 2)];
     let selected = [bytes("extension")];
     fixture.assert_rejected(
-        &distribution(
-            fixture.root.path(),
-            &selected,
-            &records,
-            &[],
-            EMPTY_MANIFEST,
-        ),
+        &distribution(fixture.root.path(), &selected, &records, &[]),
         LxStatus::InvalidArgument,
     );
 }
@@ -518,13 +520,7 @@ fn corrupt_optional_extension_diagnostic_rejects_an_otherwise_valid_reload() {
     ];
     let selected = [bytes("replacement"), bytes("broken")];
     fixture.assert_rejected(
-        &distribution(
-            fixture.root.path(),
-            &selected,
-            &records,
-            &[],
-            EMPTY_MANIFEST,
-        ),
+        &distribution(fixture.root.path(), &selected, &records, &[]),
         LxStatus::InvalidArgument,
     );
 }
@@ -548,7 +544,7 @@ fn assert_malformed_sidecar_rejected(role: u32) {
     let records = [fixture.replacement_record()];
     let selected = [bytes("replacement")];
     let sidecars = [sidecar("malformed", &malformed, role)];
-    let input = distribution(root, &selected, &records, &sidecars, EMPTY_MANIFEST);
+    let input = distribution(root, &selected, &records, &sidecars);
     fixture.assert_rejected(&input, LxStatus::InvalidArgument);
     let mut rejected = ptr::null_mut();
     assert_eq!(

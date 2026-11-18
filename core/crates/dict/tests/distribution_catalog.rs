@@ -176,7 +176,7 @@ fn selected_imported_base_is_unique() {
     let selected = vec!["user-base".into(), "other-base".into()];
     let error = build_snapshot(
         temp.path(),
-        br#"{"schema_version":1,"release_id":"r","resources":[]}"#,
+        &[],
         None,
         None,
         &selected,
@@ -340,7 +340,7 @@ fn only_active_official_or_explicit_import_inputs_select_a_base() {
             .to_string()
             .contains("active release identity mismatch")
     );
-    let import = adopt(None, Some(RELEASE), &selected).unwrap();
+    let import = build_snapshot(root, &[], None, Some(RELEASE), &selected, &imported, &[]).unwrap();
     let entry = import.enabled().next().unwrap();
     assert_eq!(entry.id.as_str(), "user-base");
     assert_eq!(
@@ -350,6 +350,15 @@ fn only_active_official_or_explicit_import_inputs_select_a_base() {
     assert!(import.official_provenance(&entry.id).is_none());
     fs::remove_file(root.join(BASE_PATH)).unwrap();
     assert!(adopt(Some(RELEASE), Some("2026.11.17.1"), &selected).is_err());
+}
+
+#[test]
+fn active_release_requires_manifest_even_with_selected_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let imported = [import_base(root)];
+    let selected = ["user-base".into()];
+    assert!(build_snapshot(root, &[], Some(RELEASE), None, &selected, &imported, &[]).is_err());
 }
 
 #[test]

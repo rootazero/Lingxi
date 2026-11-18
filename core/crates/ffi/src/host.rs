@@ -779,16 +779,16 @@ unsafe fn distribution_snapshot(
     }
     let root =
         unsafe { read_optional_path(input.distribution_root) }?.ok_or(LxStatus::InvalidArgument)?;
-    let manifest = if input.manifest_bytes.len == 0 || input.manifest_bytes.ptr.is_null() {
-        return Err(LxStatus::InvalidArgument);
-    } else {
-        unsafe {
-            slice::from_raw_parts(input.manifest_bytes.ptr, input.manifest_bytes.len as usize)
-        }
-    };
     let active = unsafe { read_text(input.active_release_id) }?;
-    let previous = unsafe { read_text(input.previous_release_id) }?;
     let active_ref = (!active.is_empty()).then_some(active.as_str());
+    let manifest = match input.manifest_bytes.len {
+        0 if active_ref.is_none() => &[][..],
+        0 => return Err(LxStatus::InvalidArgument),
+        _ if input.manifest_bytes.ptr.is_null() => return Err(LxStatus::InvalidArgument),
+        // The caller keeps this non-null buffer readable for the call.
+        len => unsafe { slice::from_raw_parts(input.manifest_bytes.ptr, len as usize) },
+    };
+    let previous = unsafe { read_text(input.previous_release_id) }?;
     let previous_ref = (!previous.is_empty()).then_some(previous.as_str());
     let selection = if input.imported_selection_ids.count == 0 {
         Vec::new()

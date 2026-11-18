@@ -111,9 +111,10 @@ impl<'a> DistributionAdapter<'a> {
     }
 }
 
-/// Build a snapshot from an already validated release manifest and platform metadata.
-/// `previous_release_id` is accepted for compatibility with active-state readers; it is not
-/// never selects it. A missing candidate set returns an empty snapshot.
+/// Build a snapshot from platform metadata and, when supplied, a release manifest.
+/// Empty manifest bytes are allowed only with no active official release.
+/// `previous_release_id` is accepted for compatibility but never selects a release.
+/// A missing candidate set returns an empty snapshot.
 pub fn build_snapshot(
     root: &Path,
     manifest_bytes: &[u8],
@@ -147,11 +148,19 @@ pub fn build_snapshot_with_diagnostics(
 ) -> Result<(LexiconSnapshot, Vec<String>), CatalogError> {
     let mut diagnostics = Vec::new();
     let active = active_release_id;
-    let manifest = ReleaseManifest::parse(manifest_bytes).map_err(CatalogError::from)?;
+    let manifest = match (manifest_bytes, active) {
+        ([], None) => None,
+        ([], Some(_)) => {
+            return Err(
+                DistributionError::Manifest("active release requires a manifest".into()).into(),
+            );
+        }
+        _ => Some(ReleaseManifest::parse(manifest_bytes).map_err(CatalogError::from)?),
+    };
     let mut entries = Vec::new();
     let mut provenance = BTreeMap::new();
     let mut base_seen = false;
-    if let Some(release_id) = active {
+    if let (Some(release_id), Some(manifest)) = (active, manifest) {
         if release_id != manifest.release_id {
             return Err(
                 DistributionError::Manifest("active release identity mismatch".into()).into(),

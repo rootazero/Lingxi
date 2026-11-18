@@ -323,6 +323,12 @@ public final class InputController: IMKInputController {
     static func initialHostConfig(store: LingxiConfigurationStore, bundle: Bundle = .main) -> HostConfig {
         try? RustFFIBackend.backfillDictionaryReceipts(configurationDirectory: store.directoryURL)
         migrateLegacyDictionaries(configurationDirectory: store.directoryURL, bundle: bundle)
+        let library = DictionaryLibrary(root: store.directoryURL.appendingPathComponent("dict"))
+        do {
+            try library.backfillLegacyImports(validate: RustFFIBackend.validateImportedDictionary)
+        } catch {
+            NSLog("Could not backfill legacy dictionary library: %@", error.localizedDescription)
+        }
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
             bundle: bundle,
@@ -348,10 +354,13 @@ public final class InputController: IMKInputController {
         let bundled = HostConfig.bundledBase(bundle: bundle)
         // The old complete bundle took priority over a download; a seed did not.
         let bases = bundled?.lastPathComponent == "base.lx" ? [bundled, flatBase] : [flatBase, bundled]
-        let sources = bases.compactMap { $0 }.map { ($0, "base", $0 == flatBase ? "flat-base" : "bundled-base") }
-            + [(flatDomain, "extension", "flat-domain")]
+        let bundledDomain = HostConfig.bundledDomain(bundle: bundle)
+        let legacyFlatMarker = root.appendingPathComponent("legacy-macos-flat-domain-migrated")
+        let sources = bases.compactMap { $0 }.map { ($0, "base", $0 == flatBase ? "flat-base-migrated" : "bundled-base-migrated") }
+            + [(flatDomain, "extension", "flat-domain-registered")]
+            + (bundledDomain.map { [($0, "extension", "bundled-domain-registered")] } ?? [])
         for (url, kind, source) in sources where files.fileExists(atPath: url.path) {
-            let marker = root.appendingPathComponent("legacy-macos-\(source)-migrated")
+            let marker = root.appendingPathComponent("legacy-macos-\(source)")
             guard !files.fileExists(atPath: marker.path) else { continue }
             do {
                 let result = try installation.importLegacyWithDiagnostics(sources: [(url, kind)],
@@ -360,11 +369,21 @@ public final class InputController: IMKInputController {
                     NSLog("Skipping legacy dictionary %@: %@", diagnostic.source, diagnostic.message)
                 }
                 guard result.diagnostics.isEmpty else { continue }
-                if kind == "extension",
-                   let domain = result.records.first(where: { $0.kind == "extension" && $0.provenance == .migratedLegacy }) {
-                    try DictionaryLibrary(root: root).adoptMigratedDomain(domain.id)
+                var markerData = Data()
+                if kind == "extension" {
+                    let digest = try dictionarySHA256(file: url)
+                    guard let domain = result.records.first(where: {
+                        $0.kind == "extension" && $0.provenance == .migratedLegacy && $0.receipt.sha256 == digest
+                    }) else { continue }
+                    if url == (bundledDomain ?? flatDomain) {
+                        let previous = files.fileExists(atPath: legacyFlatMarker.path)
+                            ? try? String(contentsOf: root.appendingPathComponent("legacy-macos-flat-domain-registered"), encoding: .utf8)
+                            : nil
+                        try DictionaryLibrary(root: root).adoptMigratedDomain(domain.id, replacing: previous)
+                    }
+                    markerData = Data(domain.id.utf8)
                 }
-                try Data().write(to: marker, options: .atomic)
+                try markerData.write(to: marker, options: .atomic)
             } catch {
                 NSLog("Could not migrate legacy dictionary %@: %@", url.path, error.localizedDescription)
             }

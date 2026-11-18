@@ -82,30 +82,93 @@ final class UtilitiesBridgeTests: XCTestCase {
     }
 
     @MainActor
-    func testLegacyOwnerMigratesBaseAndDomainBeforeNativeCreation() throws {
+    func testLegacyOwnerMigratesBaseAndBothDomainSourcesBeforeNativeCreation() throws {
+        for enabled in [true, false] { try verifyLegacyDomainMigration(enabled: enabled) }
+    }
+
+    @MainActor
+    private func verifyLegacyDomainMigration(enabled: Bool) throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: directory) }
         let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
         try files.createDirectory(at: installation.root, withIntermediateDirectories: true)
+        let bundleURL = directory.appendingPathComponent("Legacy.bundle")
+        let contents = bundleURL.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources")
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.lingxi.test.\(UUID())"], format: .xml, options: 0)
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
         let base = installation.root.appendingPathComponent("base.lx")
-        let domain = installation.root.appendingPathComponent("domain.lx")
-        for url in [base, domain] { try files.copyItem(at: lxFixture, to: url) }
-        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
-        _ = InputController.initialHostConfig(store: store)
-        for url in [base, domain] {
-            XCTAssertTrue(files.fileExists(atPath: url.path))
-            try files.removeItem(at: url)
+        let flatDomain = installation.root.appendingPathComponent("domain.lx")
+        let bundledDomain = resources.appendingPathComponent("domain.lx")
+        for url in [base, bundledDomain] { try files.copyItem(at: lxFixture, to: url) }
+        var flatBytes = try Data(contentsOf: lxFixture)
+        flatBytes[16] ^= 1 // Distinct valid .lx: change only the format-v1 build ID.
+        try flatBytes.write(to: flatDomain)
+        XCTAssertEqual(HostConfig.defaultDomain(bundle: bundle, configurationDirectory: directory)?.path, bundledDomain.path)
+        if !enabled {
+            try Data(#"{"enabledExtensionIDs":[],"disabledBundledExtensionIDs":["bundled-domain"]}"#.utf8)
+                .write(to: installation.root.appendingPathComponent("state.json"))
         }
-        let config = InputController.initialHostConfig(store: store)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        let initial = InputController.initialHostConfig(store: store, bundle: bundle)
+        let domains = try installation.importedResources().filter { $0.kind == "extension" }
+        XCTAssertEqual(Set(domains.map(\.receipt.sha256)), [dictionarySHA256(flatBytes), try dictionarySHA256(file: bundledDomain)])
+        let effective = try XCTUnwrap(domains.first { $0.receipt.sha256 == (try? dictionarySHA256(file: bundledDomain)) })
+        let expected = enabled ? [effective.id] : []
+        XCTAssertEqual(initial.distribution?.extensions.map(\.id), expected)
+        for url in [base, flatDomain, bundledDomain] { try files.removeItem(at: url) }
+
+        let config = InputController.initialHostConfig(store: store, bundle: bundle)
         let distribution = try XCTUnwrap(config.distribution)
         XCTAssertTrue(distribution.supportsVersionedABI)
         XCTAssertTrue(distribution.base.url.lastPathComponent.hasPrefix("legacy-base-"))
-        XCTAssertEqual(distribution.extensions.count, 1)
-        XCTAssertTrue(distribution.extensions.first?.url.lastPathComponent.hasPrefix("legacy-extension-") == true)
+        XCTAssertEqual(distribution.extensions.map(\.id), expected)
         let backend = try RustFFIBackend(config: config)
         defer { backend.destroy() }
         _ = try haoCandidates(backend)
+    }
+
+    @MainActor
+    func testStartupRegistersOldLibrarySelectionsInPlaceForV1() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let legacy = directory.appendingPathComponent("dictionaries")
+        for (folder, name) in [("base", "old-base.lx"), ("extensions", "old-ext.lx"), ("extensions", "disabled.lx")] {
+            let location = legacy.appendingPathComponent(folder)
+            try files.createDirectory(at: location, withIntermediateDirectories: true)
+            try files.copyItem(at: lxFixture, to: location.appendingPathComponent(name))
+        }
+        try Data(#"{"activeBaseID":"old-base.lx","enabledExtensionIDs":["old-ext.lx"]}"#.utf8)
+            .write(to: legacy.appendingPathComponent("state.json"))
+        // The previous implementation may already have copied these files and set its copy-only marker.
+        let copiedBase = installation.root.appendingPathComponent("base/imported/old-base.lx")
+        _ = try DictionaryLibrary(root: installation.root).snapshot()
+        let identityKeys: Set<URLResourceKey> = [.fileResourceIdentifierKey, .contentModificationDateKey]
+        let identity = try copiedBase.resourceValues(forKeys: identityKeys)
+        XCTAssertTrue(try installation.importedResources().isEmpty)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        let config = InputController.initialHostConfig(store: store)
+        let versioned = try XCTUnwrap(config.distribution)
+        let selection = try installation.selection()
+        XCTAssertEqual(versioned.base.url.path, copiedBase.path)
+        XCTAssertEqual(versioned.imported.count, 2)
+        XCTAssertEqual(selection.selectedBaseID, versioned.base.id)
+        XCTAssertEqual(selection.enabledExtensionIDs, Set(versioned.extensions.map(\.id)))
+        XCTAssertEqual(versioned.extensions.map(\.url.lastPathComponent), ["old-ext.lx"])
+        let records = try installation.importedResources()
+        XCTAssertEqual(records.count, 3)
+        let after = try URL(fileURLWithPath: copiedBase.path).resourceValues(forKeys: identityKeys)
+        XCTAssertEqual(identity.fileResourceIdentifier as? NSObject, after.fileResourceIdentifier as? NSObject)
+        XCTAssertEqual(identity.contentModificationDate, after.contentModificationDate)
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        _ = try haoCandidates(backend)
+        XCTAssertEqual(InputController.initialHostConfig(store: store).distribution?.imported, versioned.imported)
     }
 
     func testNormalFlatImportsResolveToVersionedNativeHost() throws {

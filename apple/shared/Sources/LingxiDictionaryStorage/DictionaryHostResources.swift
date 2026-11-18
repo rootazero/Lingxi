@@ -52,8 +52,15 @@ extension DictionaryInstallation {
                 official = nil
             }
         }
-        let records = try importedResources()
-        let state = try selection()
+        let records = (try? importedResources()) ?? []
+        let state = (try? selection()) ?? DictionarySelectionState()
+        func verified(_ resource: DictionaryResource, in installed: InstalledDictionaryRelease) -> DictionaryHostResources.Resource? {
+            let url = installed.url(resource: resource)
+            guard readable(url),
+                  !hasReceiptIndex || verification[resource.id].map({ receiptMatches($0, resource: resource, installed: installed) }) == true
+            else { return nil }
+            return .init(id: resource.id, url: url)
+        }
         func readable(_ url: URL) -> Bool {
             FileManager.default.isReadableFile(atPath: url.path)
                 && (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
@@ -61,15 +68,8 @@ extension DictionaryInstallation {
         func resources(_ kind: String) -> [DictionaryHostResources.Resource] {
             guard let official else { return [] }
             return official.release.resources.filter { $0.kind == kind }.compactMap { resource in
-                let url = official.url(resource: resource)
-                guard readable(url) else { return nil }
-                if kind == "extension" {
-                    guard url.pathExtension == "lx",
-                          !hasReceiptIndex || (verification[resource.id].map {
-                              receiptMatches($0, resource: resource, installed: official)
-                          } == true) else { return nil }
-                }
-                return .init(id: resource.id, url: url)
+                guard kind != "extension" || resource.filename.hasSuffix(".lx") else { return nil }
+                return verified(resource, in: official)
             }
         }
         func singleton(_ kind: String) -> DictionaryHostResources.Resource? {
@@ -79,15 +79,14 @@ extension DictionaryInstallation {
             let preferred = matches.filter { defaults.contains($0.id) }
             let candidates = preferred.isEmpty ? matches : preferred
             guard candidates.count == 1, let selected = candidates.first else { return nil }
-            let url = official.url(resource: selected)
-            return readable(url) ? .init(id: selected.id, url: url) : nil
+            return verified(selected, in: official)
         }
         func importedResource(_ record: DictionaryImportedResource) -> DictionaryHostResources.Resource {
             .init(id: record.id, url: root.appendingPathComponent(record.path))
         }
         let usable = records.filter { record in
             let url = importedResource(record).url
-            return url.pathExtension == "lx" && readable(url)
+            return url.pathExtension == "lx" && readable(url) && importReceiptMatches(record)
         }
         let importedBase = usable.first { $0.kind == "base" && $0.provenance == .migratedLegacy }
             ?? usable.first { $0.kind == "base" && $0.id == state.selectedBaseID }
@@ -105,15 +104,19 @@ extension DictionaryInstallation {
             imports.insert(importedBase, at: 0)
         }
         let releaseID = official?.release.releaseID
-        let excluded = Set(official?.release.resources.filter { $0.kind == "extension" }.map(\.id) ?? [])
-            .subtracting(officialExtensions.map(\.id))
+        let english = singleton("english")
+        let emoji = singleton("emoji")
+        let emojiSearch = singleton("emoji_search")
+        let levels = singleton("levels")
+        let auxiliary = resources("auxiliary")
+        let included = Set(([base] + officialExtensions + auxiliary + [english, emoji, emojiSearch, levels].compactMap { $0 }).map(\.id))
         return DictionaryHostResources(root: root, base: base, extensions: extensions,
-            english: singleton("english"), emoji: singleton("emoji"), emojiSearch: singleton("emoji_search"),
-            levels: singleton("levels"), auxiliary: resources("auxiliary"),
+            english: english, emoji: emoji, emojiSearch: emojiSearch,
+            levels: levels, auxiliary: auxiliary,
             activeReleaseID: releaseID, previousReleaseID: (try? previous())?.release.releaseID,
             manifest: try official.map { try Data(contentsOf: $0.directory.appendingPathComponent("manifest.json")) } ?? Data(),
             imported: imports,
-            receipts: verification.values.filter { !excluded.contains($0.resourceID) }.sorted { $0.resourceID < $1.resourceID },
+            receipts: verification.values.filter { included.contains($0.resourceID) }.sorted { $0.resourceID < $1.resourceID },
             supportsVersionedABI: official == nil || hasReceiptIndex)
     }
 }

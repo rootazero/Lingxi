@@ -121,12 +121,46 @@ final class DownloadedDictionaryTests: XCTestCase {
         document["resources"] = resources
         let release = try JSONDecoder().decode(DictionaryRelease.self, from: JSONSerialization.data(withJSONObject: document))
         let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
-        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1]))
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
         let library = AuxiliaryTableLibrary.configured(configurationDirectory: root)
         let item = try XCTUnwrap(library.snapshot().items.first(where: { $0.id == id }))
         XCTAssertEqual(item.sourceKind, .officialDownload)
         XCTAssertTrue(item.isOfficial)
         XCTAssertThrowsError(try library.remove(id))
+        let descriptorURL = try XCTUnwrap(installed.url(for: "aux-metadata"))
+        try metadata.write(to: descriptorURL, options: .atomic)
+        XCTAssertFalse(try library.snapshot().items.contains { $0.id == id })
+        try FileManager.default.removeItem(at: installation.root.appendingPathComponent("receipts.json"))
+        XCTAssertTrue(try library.snapshot().items.contains { $0.id == id })
+    }
+
+    func testLegacyImportValidationFailurePreservesFilenameSelectionAndPaths() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("dictionaries")
+        for (folder, name) in [("base", "old-base.lx"), ("extensions", "old-ext.lx")] {
+            let directory = legacy.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("unrecognized dictionary".utf8).write(to: directory.appendingPathComponent(name))
+        }
+        try Data(#"{"activeBaseID":"old-base.lx","enabledExtensionIDs":["old-ext.lx"]}"#.utf8)
+            .write(to: legacy.appendingPathComponent("state.json"))
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let library = DictionaryLibrary(root: installation.root)
+        try library.backfillLegacyImports { _, _ in throw DictionaryDistributionError.invalid("test validator rejection") }
+        XCTAssertTrue(try installation.importedResources().isEmpty)
+        let snapshot = try library.snapshot()
+        XCTAssertEqual(snapshot.activeBaseID, "old-base.lx")
+        XCTAssertEqual(snapshot.enabledExtensionIDs, ["old-ext.lx"])
+        let paths = try library.paths()
+        XCTAssertTrue(paths.base.hasSuffix("/dict/base/imported/old-base.lx"))
+        XCTAssertEqual(paths.extensions.count, 1)
+        XCTAssertTrue(paths.extensions.first?.hasSuffix("/dict/extensions/imported/old-ext.lx") == true)
+        for path in [paths.base] + paths.extensions {
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("unrecognized dictionary".utf8))
+        }
     }
 
     func testAuxiliaryImportsFollowConfigRootAndMigrateWithoutRemovingOriginal() throws {

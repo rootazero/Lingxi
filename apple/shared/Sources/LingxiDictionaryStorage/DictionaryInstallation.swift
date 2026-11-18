@@ -400,11 +400,31 @@ public struct DictionaryInstallation: Sendable {
             sha256: try dictionarySHA256(file: file), fileIdentity: try dictionaryFileIdentity(file))
     }
 
+    public func importReceiptMatches(_ record: DictionaryImportedResource) -> Bool {
+        let value = record.receipt
+        let directory = root.resolvingSymlinksInPath()
+        let file = directory.appendingPathComponent(record.path)
+        return value.resourceID == record.id && value.releaseID == nil
+            && value.relativePath == record.path && value.byteLength == record.byteLength
+            && value.sha256.utf8.count == 64 && value.sha256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            && (try? dictionaryRelativePath(root: directory, file: file)) == record.path
+            && (try? fileLength(file)).flatMap { UInt64(exactly: $0) } == value.byteLength
+            && (try? dictionaryFileIdentity(file)) == value.fileIdentity
+    }
     func receiptMatches(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, installed: InstalledDictionaryRelease) -> Bool {
         (try? validateReceiptIdentity(value, resource: resource, releaseID: installed.release.releaseID,
                                       file: installed.url(resource: resource))) != nil
     }
 
+    /// Filter official resources using the same bindings as the host projection, including descriptors.
+    public func boundOfficialResources(in installed: InstalledDictionaryRelease, kinds: Set<String>) throws -> Set<String> {
+        let candidates = installed.release.resources.filter { kinds.contains($0.kind) }
+        guard let index = try receiptIndex() else { return Set(candidates.map(\.id)) }
+        let receipts = index.receipts(forReleaseID: installed.release.releaseID)
+        return Set(candidates.filter { resource in
+            receipts[resource.id].map { receiptMatches($0, resource: resource, installed: installed) } == true
+        }.map(\.id))
+    }
     private func validateReceiptIdentity(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
         guard value.resourceID == resource.id, value.releaseID == releaseID,
               value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256,

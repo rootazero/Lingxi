@@ -289,15 +289,19 @@ public final class AuxiliaryTableLibrary: @unchecked Sendable {
     private func snapshotUnlocked() throws -> AuxiliaryTableLibrarySnapshot {
         try migrateLegacyLibrary()
         var items: [AuxiliaryTableLibraryItem] = []
-        if let installationRoot, let installed = try DictionaryInstallation(root: installationRoot).active() {
-            for resource in installed.release.resources where resource.kind == "auxiliary" {
-                for dependency in resource.dependencies {
-                    guard let descriptor = installed.release.resources.first(where: { $0.id == dependency && $0.kind == "metadata" }),
-                          let item = loadItem(tableURL: installed.url(resource: resource),
-                                              manifestURL: installed.url(resource: descriptor), isBundled: false, isDownloaded: true),
-                          item.id == resource.id, item.manifest.redistribution == .bundledAudited else { continue }
-                    items.append(item)
-                    break
+        if let installationRoot {
+            let installation = DictionaryInstallation(root: installationRoot)
+            if let installed = try? installation.active() {
+                let bound = (try? installation.boundOfficialResources(in: installed, kinds: ["auxiliary", "metadata"])) ?? []
+                for resource in installed.release.resources where resource.kind == "auxiliary" && bound.contains(resource.id) {
+                    for dependency in resource.dependencies where bound.contains(dependency) {
+                        guard let descriptor = installed.release.resources.first(where: { $0.id == dependency && $0.kind == "metadata" }),
+                              let item = loadItem(tableURL: installed.url(resource: resource),
+                                                  manifestURL: installed.url(resource: descriptor), isBundled: false, isDownloaded: true),
+                              item.id == resource.id, item.manifest.redistribution == .bundledAudited else { continue }
+                        items.append(item)
+                        break
+                    }
                 }
             }
         }

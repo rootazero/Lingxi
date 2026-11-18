@@ -174,16 +174,59 @@ public final class DictionaryLibrary: @unchecked Sendable {
         try installation.setSelection(selection)
     }
 
-    /// Transfer the historical default-on domain preference when registering the old domain file.
-    public func adoptMigratedDomain(_ id: String) throws {
+    /// Upgrade old filename selections once, on the owning host's startup path.
+    public func backfillLegacyImports(validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws {
+        try lock.withLock {
+            let marker = root.appendingPathComponent("legacy-library-imports-registered")
+            guard !fileManager.fileExists(atPath: marker.path) else { return }
+            try migrateLegacy()
+            let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
+            let existing = try installation.importedResources()
+            var state = try loadState()
+            var selection = try installation.selection()
+            let previousSelection = selection
+            for (kind, directory, prefix) in [("base", baseRoot, "base"), ("extension", extensionRoot, "extensions")] {
+                for item in try items(in: directory, bundled: false) {
+                    let path = "\(prefix)/imported/\(item.id)"
+                    let record: DictionaryImportedResource
+                    if let registered = existing.first(where: { $0.path == path && $0.kind == kind }) {
+                        guard installation.importReceiptMatches(registered) else { continue }
+                        record = registered
+                    } else {
+                        do {
+                            record = try installation.backfillUserImport(id: "import-\(UUID().uuidString.lowercased())",
+                                kind: kind, relativePath: path, validate: validate)
+                        } catch {
+                            NSLog("Could not register legacy dictionary %@: %@", item.url.path, error.localizedDescription)
+                            continue
+                        }
+                    }
+                    if kind == "base", state.activeBaseID == item.id {
+                        state.activeBaseID = record.id
+                        selection.selectedBaseID = record.id
+                    } else if kind == "extension", state.enabledExtensionIDs.contains(item.id) {
+                        state.enabledExtensionIDs.removeAll { $0 == item.id }
+                        selection.enabledExtensionIDs.insert(record.id)
+                    }
+                }
+            }
+            if selection != previousSelection { try installation.setSelection(selection) }
+            try saveState(state)
+            try Data().write(to: marker, options: .atomic)
+        }
+    }
+
+    /// Transfer the historical default-on domain preference for the effective source only.
+    public func adoptMigratedDomain(_ id: String, replacing previousID: String? = nil) throws {
         try lock.withLock {
             try migrateLegacy()
             let installation = DictionaryInstallation(root: root)
             var selection = try installation.selection()
             let disabled = try loadState().disabledBundledExtensionIDs ?? []
-            if !disabled.contains("bundled-domain"), selection.enabledExtensionIDs.insert(id).inserted {
-                try installation.setSelection(selection)
-            }
+            let previousSelection = selection
+            if let previousID, previousID != id { selection.enabledExtensionIDs.remove(previousID) }
+            if !disabled.contains("bundled-domain") { selection.enabledExtensionIDs.insert(id) }
+            if selection != previousSelection { try installation.setSelection(selection) }
         }
     }
 
@@ -270,11 +313,13 @@ public final class DictionaryLibrary: @unchecked Sendable {
         func imported(_ kind: String, in directory: URL) throws -> [DictionaryLibraryItem] {
             let catalog = records.filter { $0.kind == kind }.compactMap { record -> DictionaryLibraryItem? in
                 let url = root.appendingPathComponent(record.path)
-                guard fileManager.isReadableFile(atPath: url.path),
+                guard installation.importReceiptMatches(record), fileManager.isReadableFile(atPath: url.path),
                       (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
                 return DictionaryLibraryItem(id: record.id, name: url.deletingPathExtension().lastPathComponent, url: url, isBundled: false)
             }
-            let registeredPaths = Set(catalog.map { $0.url.resolvingSymlinksInPath().path })
+            let registeredPaths = Set(records.filter { $0.kind == kind }.map {
+                root.appendingPathComponent($0.path).resolvingSymlinksInPath().path
+            })
             return try catalog + items(in: directory, bundled: false).filter {
                 !registeredPaths.contains($0.url.resolvingSymlinksInPath().path)
             }

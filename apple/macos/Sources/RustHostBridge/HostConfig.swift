@@ -174,18 +174,22 @@ public struct HostConfig: Equatable, Sendable {
             // Official extensions are listed individually by the library.
             return nil
         }
-        if let bundled = bundledDomain(bundle: bundle, fileManager: fileManager) { return bundled }
+        let bundled = bundledDomain(bundle: bundle, fileManager: fileManager)
+        let legacy = root?.appendingPathComponent("dict/domain.lx", isDirectory: false)
+        guard let candidate = bundled ?? legacy, isReadableRegularFile(atPath: candidate.path, fileManager: fileManager) else {
+            return nil
+        }
         if let root {
             let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
-            if (try? installation.importedResources())?.contains(where: {
-                $0.kind == "extension" && $0.provenance == .migratedLegacy
-                    && isReadableRegularFile(atPath: installation.root.appendingPathComponent($0.path).path, fileManager: fileManager)
-            }) == true {
-                return nil // The migrated domain is managed by its registered ID, not the original flat path.
+            let source = bundled == nil ? "flat" : "bundled"
+            let marker = installation.root.appendingPathComponent("legacy-macos-\(source)-domain-registered")
+            if let id = try? String(contentsOf: marker, encoding: .utf8),
+               let record = (try? installation.importedResources())?.first(where: { $0.id == id }),
+               installation.importReceiptMatches(record) {
+                return nil // The effective legacy domain is now managed by its registered ID.
             }
         }
-        let legacy = root?.appendingPathComponent("dict/domain.lx", isDirectory: false)
-        return legacy.flatMap { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0 : nil }
+        return candidate
     }
 
     /// 用默认值（`.main`、用户 Application Support）。

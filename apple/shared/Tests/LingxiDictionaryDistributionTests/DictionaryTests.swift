@@ -317,6 +317,66 @@ struct DictionaryInstallationTests {
         #expect(fallback.supportsVersionedABI)
     }
 
+    @Test(arguments: ["imports.json", "selection.json"], [false, true])
+    func optionalMetadataFailureKeepsVerifiedOfficialBase(_ name: String, _ unreadableAsFile: Bool) throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        try installOfficialForTest(installation: installation, root: root)
+        let official = try #require(try installation.active())
+        try installation.finalize(official) { _, _ in }
+        let optional = root.appendingPathComponent(name)
+        if unreadableAsFile {
+            try FileManager.default.createDirectory(at: optional, withIntermediateDirectories: false)
+        } else {
+            try Data("{broken".utf8).write(to: optional)
+        }
+        let resources = try #require(try installation.hostResources())
+        #expect(resources.base.url == official.url(for: "official-base"))
+        #expect(resources.extensions.map(\.id) == ["official-domain"])
+        #expect(resources.supportsVersionedABI)
+    }
+
+    @Test func replacedOfficialSidecarsAreOmittedOnlyWhenReceiptsExist() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let stage = root.appendingPathComponent("staging/sidecars")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        var release = try manifest()
+        for (kind, capability) in [("levels", "lexical_tables"), ("emoji_search", "emoji")] {
+            let source = try #require(release.resources.first { $0.kind == "emoji" })
+            var sidecar = source
+            sidecar.id = kind.replacingOccurrences(of: "_", with: "-")
+            sidecar.kind = kind
+            sidecar.filename = "\(sidecar.id).tsv"
+            try FileManager.default.copyItem(at: stage.appendingPathComponent(source.filename), to: stage.appendingPathComponent(sidecar.filename))
+            release.resources.append(sidecar)
+            release.defaultResourceIDs.append(sidecar.id)
+            release.capabilities[capability] = 1
+        }
+        let official = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.finalize(official) { _, _ in }
+        try installation.activate(official)
+        func paths(_ resources: DictionaryHostResources) -> [URL] {
+            ([resources.english, resources.emoji, resources.emojiSearch, resources.levels].compactMap { $0 } + resources.auxiliary).map(\.url)
+        }
+        let verified = paths(try #require(try installation.hostResources()))
+        #expect(verified.count == 5)
+        for file in verified {
+            // Same bytes and length, different file identity after replacement.
+            try Data(contentsOf: file).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: file.path)
+        }
+        let replaced = try #require(try installation.hostResources())
+        #expect(paths(replaced).isEmpty)
+        #expect(replaced.base.id == "official-base")
+        #expect(replaced.supportsVersionedABI)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
+        let preReceipt = try #require(try installation.hostResources())
+        #expect(paths(preReceipt) == verified)
+        #expect(!preReceipt.supportsVersionedABI)
+    }
+
     @Test func partialReceiptsDoNotDisableBaseVerification() throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let installation = DictionaryInstallation(root: root)

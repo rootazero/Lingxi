@@ -159,6 +159,15 @@ struct RustFFISmokeTests {
             DictionaryImportValidation(formatVersion: 1, entryCount: old.entryCount)
         }
         try installation.setSelection(DictionarySelectionState(selectedBaseID: "user-base"))
+        let migrated = try #require(try installation.importLegacy(sources: [(flat, "base")]) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: old.entryCount)
+        }.first { $0.provenance == .migratedLegacy })
+        let migratedURL = installation.root.appendingPathComponent(migrated.path)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: migratedURL.path)
+        try files.removeItem(at: flat)
+        let versioned = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        #expect(versioned.distribution?.supportsVersionedABI == true)
+        #expect(versioned.distribution?.base.id == "user-base")
         #expect(try start().path == imported.path)
         let stage = installation.root.appendingPathComponent("staging/test")
         try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -179,7 +188,7 @@ struct RustFFISmokeTests {
         release.resources.append(secondExtension)
         release.resources = try release.resources.map { resource in
             switch resource.id {
-            case "official-base": return try replace(resource, with: Data(contentsOf: flat), in: stage)
+            case "official-base": return try replace(resource, with: Data(contentsOf: imported), in: stage)
             case "official-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zun.lx")), in: stage)
             case "official-second-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zang.lx")), in: stage)
             case "english": return try replace(resource, with: Data("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\nhao\tHao\t1\tmeasured\ttest\ttest\n".utf8), in: stage)

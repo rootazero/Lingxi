@@ -30,6 +30,7 @@ extension DictionaryInstallation {
     public func hostResources() throws -> DictionaryHostResources? {
         var official = try? active()
         var hasReceiptIndex = false
+        var cachedIndex: ReceiptIndex?
         var verification: [String: DictionaryVerificationReceipt] = [:]
         if let release = official {
             do {
@@ -40,12 +41,8 @@ extension DictionaryInstallation {
                    readable(release.url(resource: base)), base.filename.hasSuffix(".lx"),
                    index == nil || receipts[base.id].map({ receiptMatches($0, resource: base, installed: release) }) == true {
                     hasReceiptIndex = index != nil
+                    cachedIndex = index
                     verification = receipts
-                    for resource in release.release.resources where resource.kind == "extension" {
-                        if index?.isMalformed(releaseID: releaseID, resourceID: resource.id) == true {
-                            NSLog("Skipping official dictionary extension %@: malformed verification receipt", resource.id)
-                        }
-                    }
                 } else {
                     official = nil
                 }
@@ -69,10 +66,21 @@ extension DictionaryInstallation {
         }
         func resources(_ kind: String) -> [DictionaryHostResources.Resource] {
             guard let official else { return [] }
-            return official.release.resources.filter { $0.kind == kind }.compactMap { resource in
-                guard kind != "extension" || resource.filename.hasSuffix(".lx") else { return nil }
-                return verified(resource, in: official)
+            if kind == "extension" {
+                return official.release.resources.filter { $0.kind == kind }.compactMap { resource in
+                    let url = official.url(resource: resource)
+                    let reason: String
+                    if !resource.filename.hasSuffix(".lx") { reason = "expected an .lx payload" }
+                    else if !readable(url) { reason = "unreadable payload" }
+                    else if cachedIndex?.isMalformed(releaseID: official.release.releaseID, resourceID: resource.id) == true {
+                        reason = "malformed verification receipt"
+                    } else if let result = verified(resource, in: official) { return result }
+                    else { reason = "missing or mismatched verification receipt" }
+                    NSLog("Skipping official dictionary extension %@: %@", resource.id, reason)
+                    return nil
+                }
             }
+            return official.release.resources.filter { $0.kind == kind }.compactMap { verified($0, in: official) }
         }
         func singleton(_ kind: String) -> DictionaryHostResources.Resource? {
             guard let official else { return nil }
@@ -116,7 +124,10 @@ extension DictionaryInstallation {
                 conflictingImportIDs.insert(id)
                 continue
             }
-            guard usable(record) else { continue }
+            guard usable(record) else {
+                NSLog("Skipping imported dictionary extension %@: invalid payload or verification receipt", id)
+                continue
+            }
             imports.append(record)
             extensions.append(importedResource(record))
         }

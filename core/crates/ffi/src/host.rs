@@ -898,7 +898,7 @@ unsafe fn distribution_snapshot(
     {
         return Err(LxStatus::InvalidArgument);
     }
-    let (snapshot, _) = dict::distribution::build_snapshot_with_diagnostics(
+    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_diagnostics(
         &root,
         manifest,
         active_ref,
@@ -908,6 +908,13 @@ unsafe fn distribution_snapshot(
         &receipts,
     )
     .map_err(|_| LxStatus::Internal)?;
+    for diagnostic in diagnostics {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Skipping dictionary extension {diagnostic}"
+        );
+    }
     // Official optional extensions can be skipped, but rejected explicit imports must
     // still fail reload rather than silently changing the user's selection.
     if imported.iter().any(|item| {

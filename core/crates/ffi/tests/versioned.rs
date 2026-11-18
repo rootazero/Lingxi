@@ -437,6 +437,56 @@ fn assert_replacement(fixture: &ReloadFixture, host: *mut LxHost) {
 }
 
 #[test]
+fn v1_create_preserves_case_sensitive_official_ids_and_skips_bad_extension() {
+    const RELEASE: &str = "2026.11.18.1";
+    const BASE: &str = "base/official/2026.11.18.1/base.lx";
+    const EXT: &str = "extensions/official/2026.11.18.1/extra.lx";
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join(BASE);
+    let extension = root.path().join(EXT);
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(extension.parent().unwrap()).unwrap();
+    write_dictionary(&base);
+    Dictionary::parse_tsv("郝\thao\t9000\n")
+        .unwrap()
+        .save(&extension, 1)
+        .unwrap();
+    let official_receipt = |path: &Path, id: &str, relative: &str| {
+        let mut receipt = imported(path, id, relative, 0).receipt;
+        receipt.release_id = bytes(RELEASE);
+        receipt
+    };
+    let receipts = [
+        official_receipt(&base, "Base", BASE),
+        official_receipt(&extension, "base", EXT),
+    ];
+    let manifest = format!(
+        r#"{{"schema_version":1,"release_id":"{RELEASE}","resources":[
+          {{"id":"Base","kind":"base","filename":"base.lx","version":"{RELEASE}","byte_length":{},"sha256":"{SHA256_ZERO}"}},
+          {{"id":"base","kind":"extension","filename":"extra.lx","version":"{RELEASE}","byte_length":{},"sha256":"{SHA256_ZERO}"}},
+          {{"id":"Missing","kind":"extension","filename":"missing.lx","byte_length":1,"sha256":"{SHA256_ZERO}"}}
+        ]}}"#,
+        receipts[0].byte_length, receipts[1].byte_length
+    );
+    let mut input = distribution(root.path(), &[], &[], &[]);
+    input.manifest_bytes = bytes(&manifest);
+    input.active_release_id = bytes(RELEASE);
+    input.receipts = receipts.as_ptr();
+    input.receipts_count = receipts.len() as u32;
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create_v1(&config(&base), &input, &mut host) },
+        LxStatus::Ok
+    );
+    assert_eq!(info_path(host), base.to_str().unwrap());
+    feed(host, "hao");
+    let frame = frame_content(host);
+    assert!(frame.candidates.iter().any(|(text, ..)| text == "好"));
+    assert!(frame.candidates.iter().any(|(text, ..)| text == "郝"));
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn active_official_release_without_manifest_rejects_create_and_reload() {
     let fixture = ReloadFixture::new();
     let records = [fixture.replacement_record()];

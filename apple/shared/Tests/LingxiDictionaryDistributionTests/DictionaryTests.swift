@@ -109,10 +109,10 @@ struct DictionaryInstallationTests {
         let second = try installation.prepare(stage: secondStage, release: secondRelease, capabilities: capabilities)
         try installation.activate(second)
         #expect(try installation.previous()?.release.releaseID == "2026.11.13.1")
-        try installation.rollback()
+        try installation.rollback { _ in }
         #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         #expect(try installation.blockedReleaseIDs().contains("2026.11.14.1") == true)
-        #expect(throws: (any Error).self) { try installation.rollback() }
+        #expect(throws: (any Error).self) { try installation.rollback { _ in } }
         #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         secondRelease.resources[0].license = "changed immutable metadata"
         let thirdStage = root.appendingPathComponent("staging/third")
@@ -237,7 +237,7 @@ struct DictionaryInstallationTests {
         #expect(throws: (any Error).self) { try installation.finalize(b) { _, _ in } }
         try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
         try receiptBackup.write(to: root.appendingPathComponent("receipts.json"))
-        try installation.finalize(b) { _, _ in }; try installation.activate(b); try installation.rollback()
+        try installation.finalize(b) { _, _ in }; try installation.activate(b); try installation.rollback { _ in }
         let rolledBackReceipt = try #require(try installation.receipts(forReleaseID: a.release.releaseID)["official-base"])
         #expect(rolledBackReceipt.resourceID == aReceipt.resourceID)
         #expect(rolledBackReceipt.releaseID == aReceipt.releaseID)
@@ -263,6 +263,51 @@ struct DictionaryInstallationTests {
         #expect(throws: (any Error).self) { try installation.backfillUserImport(id: userRecord.id, kind: "base", relativePath: userRecord.path) { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 2) } }
         #expect(userRecord.path == "custom/user.lx")
     }
+    @Test func interruptedLegacyRegistrationReusesExistingTargetWithoutStagingCopy() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("legacy.lx")
+        try Data("legacy dictionary".utf8).write(to: source)
+        let installation = DictionaryInstallation(root: root)
+        let validate: @Sendable (URL, String) throws -> DictionaryImportValidation = { _, _ in
+            .init(formatVersion: 1, entryCount: 1)
+        }
+        #expect(throws: (any Error).self) {
+            try installation.importLegacyWithDiagnostics(sources: [(source, "base")], willRegister: { _ in
+                throw DictionaryDistributionError.invalid("interrupted before publishing import")
+            }, validate: validate)
+        }
+        #expect(try installation.importedResources().isEmpty)
+        let payloads = root.appendingPathComponent("base/imported")
+        let existing = try #require(FileManager.default.contentsOfDirectory(at: payloads, includingPropertiesForKeys: []).first)
+        let records = try installation.importLegacy(sources: [(source, "base")], validate: validate)
+        let record = try #require(records.first)
+        #expect(root.appendingPathComponent(record.path).standardizedFileURL.path == existing.standardizedFileURL.path)
+        #expect(try installation.importedResources() == records)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("staging").path).isEmpty)
+    }
+
+    @Test func importedDeclarationsSurviveRebindingAndOldRecordsDecodeAsUnknown() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let original = root.appendingPathComponent("user.lx")
+        try Data("import".utf8).write(to: original)
+        let record = try installation.backfillUserImport(id: "user", kind: "base", relativePath: "user.lx",
+            license: "CC-BY-4.0", attribution: "Dictionary authors") { _, _ in .init(formatVersion: 1, entryCount: 1) }
+        #expect(try installation.importedResources() == [record])
+        try FileManager.default.linkItem(at: original, to: root.appendingPathComponent("renamed.lx"))
+        try installation.rebindUserImport(record, to: "renamed.lx")
+        let rebound = try #require(installation.importedResources().first)
+        #expect(rebound.license == "CC-BY-4.0")
+        #expect(rebound.attribution == "Dictionary authors")
+        var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        old.removeValue(forKey: "license")
+        old.removeValue(forKey: "attribution")
+        let decoded = try JSONDecoder().decode(DictionaryImportedResource.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(decoded.license == "unknown")
+        #expect(decoded.attribution == "unknown")
+        #expect(decoded.receipt == record.receipt)
+    }
+
     @Test func legacyExtensionDefaultSurvivesSelectionReplacementWithoutUndoingOptOut() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

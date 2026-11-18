@@ -125,12 +125,14 @@ public final class DictionaryLibrary: @unchecked Sendable {
 
     @discardableResult
     public func importBase(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil,
+                           license: String = "unknown", attribution: String = "unknown",
                            validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
             try migrateLegacy()
             let state = try loadState()
             let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
-            let record = try copyAndRegister(source, kind: "base", in: installation, validate: validate)
+            let record = try copyAndRegister(source, kind: "base", in: installation,
+                license: license, attribution: attribution, validate: validate)
             let activeBaseID = state.activeBaseID ?? (bundledSeed == nil ? record.id : "bundled-seed")
             if activeBaseID == record.id {
                 try setRegisteredBase(record.id, in: installation)
@@ -146,16 +148,19 @@ public final class DictionaryLibrary: @unchecked Sendable {
 
     @discardableResult
     public func importExtension(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil,
+                                license: String = "unknown", attribution: String = "unknown",
                                 validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
             try migrateLegacy()
             let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
-            _ = try copyAndRegister(source, kind: "extension", in: installation, validate: validate)
+            _ = try copyAndRegister(source, kind: "extension", in: installation,
+                license: license, attribution: attribution, validate: validate)
             return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
 
     private func copyAndRegister(_ source: URL, kind: String, in installation: DictionaryInstallation,
+                                 license: String, attribution: String,
                                  validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryImportedResource {
         try self.validate(source)
         try prepareDirectories()
@@ -166,7 +171,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
         try fileManager.copyItem(at: source.resolvingSymlinksInPath(), to: destination)
         do {
             return try installation.backfillUserImport(id: id, kind: kind, relativePath: relativePath,
-                sourceFilename: source.lastPathComponent, validate: validate)
+                sourceFilename: source.lastPathComponent, license: license, attribution: attribution, validate: validate)
         } catch {
             try? fileManager.removeItem(at: destination)
             throw error

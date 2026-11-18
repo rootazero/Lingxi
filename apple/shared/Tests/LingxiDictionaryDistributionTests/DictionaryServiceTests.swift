@@ -25,13 +25,22 @@ private final class HTTPFixture {
     deinit { process.terminate(); process.waitUntilExit() }
 }
 
+private final class ValidationCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func record() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
 @Suite("Dictionary HTTP installation")
 struct DictionaryServiceTests {
     @Test func firstRunInstallsThenUnchangedCatalogReusesCache() async throws {
         let server = try HTTPFixture()
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
+        let calls = ValidationCalls()
         let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validate: { installed in
+            calls.record()
             guard let base = installed.url(for: "official-base"), try String(contentsOf: base, encoding: .utf8) == "Synthetic licensed test data\n" else {
                 throw DictionaryDistributionError.invalid("Actual resource preflight failed")
             }
@@ -39,7 +48,9 @@ struct DictionaryServiceTests {
         await service.check(manual: true)
         #expect(await service.snapshot().phase == .readyToActivate)
         #expect(try DictionaryInstallation(root: root).active() == nil)
+        #expect(calls.value == 1)
         try await service.activatePrepared()
+        #expect(calls.value == 2)
         #expect(await service.snapshot().activeReleaseID == "2026.11.13.1")
         await service.check(manual: true)
         #expect(await service.snapshot().lastHTTPStatus == 304)
@@ -89,6 +100,44 @@ struct DictionaryServiceTests {
         #expect(await reopened.snapshot().phase == .current)
         #expect(await reopened.snapshot().availableReleaseID == nil)
         #expect(try DictionaryInstallation(root: root).blockedReleaseIDs().contains("2026.11.14.1"))
+    }
+
+    @Test func rollbackReceiptBindsTwoPreUpgradeReleasesBeforePublishing() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        func install(_ id: String) throws -> InstalledDictionaryRelease {
+            let stage = root.appendingPathComponent("staging/\(id)")
+            try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+            var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+            release.releaseID = id
+            release.resources = release.resources.map { var item = $0; item.version = id; return item }
+            let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
+            try installation.activate(installed)
+            return installed
+        }
+        let older = try install("2026.11.12.1")
+        let newer = try install("2026.11.13.1")
+        #expect(try installation.receipts(forReleaseID: older.release.releaseID).isEmpty)
+        #expect(try installation.receipts(forReleaseID: newer.release.releaseID).isEmpty)
+        try installation.backfillReceipts { _, _ in }
+        #expect(try installation.hostResources()?.supportsVersionedABI == true)
+        let channel = URL(string: "https://example.invalid/channel.json")!
+        let refused = try DictionaryUpdateService(root: root, channelURL: channel, validate: { _ in
+            throw DictionaryDistributionError.invalid("rollback preflight rejected")
+        })
+        await #expect(throws: (any Error).self) { try await refused.rollback() }
+        #expect(try installation.hostResources()?.base.url == newer.url(for: "official-base"))
+        #expect(try installation.previous()?.release.releaseID == older.release.releaseID)
+        let accepted = try DictionaryUpdateService(root: root, channelURL: channel, validate: { installed in
+            #expect(installed.release.releaseID == older.release.releaseID)
+        })
+        try await accepted.rollback()
+        let resources = try installation.hostResources()
+        let resolved = try #require(resources)
+        #expect(resolved.base.url == older.url(for: "official-base"))
+        #expect(resolved.supportsVersionedABI)
     }
 
     @Test func ignoringAnAvailableReleaseImmediatelyClearsItsReminder() async throws {

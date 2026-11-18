@@ -146,15 +146,19 @@ public struct DictionaryImportedResource: Codable, Equatable, Sendable {
     public let receipt: DictionaryVerificationReceipt
     public let sourceFilename: String?
     public let sourceRelativePath: String?
+    public let license: String
+    public let attribution: String
     public init(id: String, kind: String, path: String, byteLength: UInt64, entryCount: UInt32,
                 provenance: DictionaryImportProvenance = .migratedLegacy, receipt: DictionaryVerificationReceipt,
-                sourceFilename: String? = nil, sourceRelativePath: String? = nil) {
+                sourceFilename: String? = nil, sourceRelativePath: String? = nil,
+                license: String = "unknown", attribution: String = "unknown") {
         self.id = id; self.kind = kind; self.path = path; self.byteLength = byteLength; self.entryCount = entryCount
         self.provenance = provenance; self.receipt = receipt
         self.sourceFilename = sourceFilename; self.sourceRelativePath = sourceRelativePath
+        self.license = license; self.attribution = attribution
     }
     enum CodingKeys: String, CodingKey {
-        case id, kind, path, byteLength = "byte_length", entryCount = "entry_count", provenance, receipt
+        case id, kind, path, byteLength = "byte_length", entryCount = "entry_count", provenance, receipt, license, attribution
         case sourceFilename = "source_filename", sourceRelativePath = "source_relative_path"
     }
     public init(from decoder: Decoder) throws {
@@ -166,6 +170,8 @@ public struct DictionaryImportedResource: Codable, Equatable, Sendable {
         receipt = try values.decode(DictionaryVerificationReceipt.self, forKey: .receipt)
         sourceFilename = try values.decodeIfPresent(String.self, forKey: .sourceFilename)
         sourceRelativePath = try values.decodeIfPresent(String.self, forKey: .sourceRelativePath)
+        license = try values.decodeIfPresent(String.self, forKey: .license) ?? "unknown"
+        attribution = try values.decodeIfPresent(String.self, forKey: .attribution) ?? "unknown"
     }
 }
 

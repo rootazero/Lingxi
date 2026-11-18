@@ -58,6 +58,7 @@ pub struct ImportedResource {
 /// V1 has no attribution field; the named license sidecars are evidence references.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfficialProvenance {
+    pub resource_id: String,
     pub release_id: String,
     pub source_revision: Option<String>,
     pub tool_revision: Option<String>,
@@ -205,6 +206,7 @@ pub fn build_snapshot_with_diagnostics(
                     provenance.insert(
                         entry.0.id.clone(),
                         OfficialProvenance {
+                            resource_id: resource.id.clone(),
                             release_id: manifest.release_id.clone(),
                             source_revision: manifest.source_revision.clone(),
                             tool_revision: manifest.tool_revision.clone(),
@@ -476,8 +478,8 @@ fn lex_manifest(
     resource: &Resource,
     kind: LexiconKind,
 ) -> Result<LexiconManifest, CatalogError> {
-    let id =
-        LexiconId::parse(&resource.id).map_err(|e| DistributionError::Manifest(e.to_string()))?;
+    let id = LexiconId::from_release_id(&resource.id)
+        .map_err(|e| DistributionError::Manifest(e.to_string()))?;
     let file_name = Path::new(&resource.filename)
         .file_name()
         .and_then(|value| value.to_str())
@@ -521,8 +523,9 @@ fn local_manifest(
         kind,
         origin: LexiconOrigin::UserInstalled,
         name: file_name.clone(),
-        license: "platform-validated".into(),
-        attribution: String::new(),
+        // The frozen V1 import input carries verification metadata, not legal declarations.
+        license: "unknown".into(),
+        attribution: "unknown".into(),
         source: "distribution".into(),
         source_revision: String::new(),
         data_version: "1".into(),

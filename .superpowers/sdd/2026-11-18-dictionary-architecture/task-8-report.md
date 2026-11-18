@@ -34,3 +34,25 @@ No memory guard refusals. Interactive keyboard reload and physical devices were 
 - `category.lx` is registered with `delivery = "artifact"`, has no release/runtime mapping, and was read only for nesting evidence. No corpus or dictionary output is staged.
 - `git diff --check` passed for the aggregate, staged, and unstaged diffs. No conflict markers or real credentials matched; the two credential-pattern hits were literal `dummy-not-secret` test fixtures.
 - The three protected local hunks in `core/crates/ffi/src/host.rs` and `core/crates/ffi/src/lib.rs` match `task-6-protected-ffi.patch` exactly after stripping Git blob IDs and hunk offsets, which changed as accepted commits moved the surrounding code. They remain unstaged. The pre-existing edit to `task-6-report.md` is untouched and unstaged. Approved plan/spec were included unchanged. Ignored SDD artifacts and verification/build outputs were excluded.
+
+## Final review fix round after `18a9f19f`
+
+- Rollback verifies and receipt-binds the previous release before saving `active.json`. A two-pre-upgrade-release test backfills the current release, rejects rollback on failed validation without changing the active base, then rolls back and resolves the previous base through the versioned path.
+- Install and activation each run whole-release native validation once. The HTTP installation test counts both checkpoints.
+- Native V1 preserves original resource IDs in receipt matching, selection and provenance; already valid flat lexicon IDs stay unchanged. Other valid release IDs are encoded in a separate internal namespace. The V1 test uses `Base` and `base` together and checks that the healthy extension still contributes candidates when `Missing` is skipped.
+- Skipped extensions retain ID and reason in Swift resource logs or the native FFI diagnostic stream. The guarded FFI run emitted `Skipping dictionary extension Missing: invalid lexicon snapshot: receipt mismatch for \`Missing\`: missing receipt`.
+- Local import records persist supplied license and attribution, preserve them when rebinding, and decode older records as `unknown`. The frozen V1 input does not carry legal declarations; its native import projection reports `unknown` rather than treating validation as a license.
+- Retrying an interrupted legacy registration verifies and registers the existing target without leaving a second payload in staging. The regression exercises successful retry after the first attempt placed the target but failed registration.
+
+| Gate | This round |
+| --- | --- |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict -p engine -p ffi` | Exit 0; 1,248 passed, 8 ignored |
+| Guarded `cargo fmt --all --check` and `cargo clippy -j 2 -p dict -p engine -p ffi --lib -- -D warnings` | Exit 0 in the working tree, including the protected local formatting |
+| `swift test --jobs 2` in `apple/shared` and `apple/ios` | Exit 0; shared 54 (35 dictionary distribution/storage), iOS 297 |
+| `swift build --jobs 2 --target InputController` in `apple/macos` | Exit 0 |
+| `python3 -m unittest distribution.test_release distribution.test_packaging` | Exit 0; 15 passed, 1 skipped (PowerShell unavailable) |
+| `TMPDIR=/tmp python3 -m unittest discover -s apple/ios/Scripts -p test_copy_simulator_dictionaries.py` | Exit 0; 2 passed |
+
+Full Rust workspace test/CLI and all-target Clippy, hosted iOS XCTest, and full macOS `swift test` were not rerun; the previous blockers above remain open. Interactive keyboard reload, physical devices, and performance percentiles remain unverified. No final whole-branch review was run.
+
+Compared the before/after `18a9f19f` snapshots for `core/crates/ffi/src/host.rs` and `core/crates/ffi/src/lib.rs` against the saved protected patch (blob `287620166ce572054d4a4e86dcca6b5517b66303`). The Task 6 cleanup in that commit is disjoint from the three saved hunks, so no corrective inverse was needed. The saved patch applies in reverse in the working tree and forward against the index; the normalized unstaged FFI diff exactly matches it.

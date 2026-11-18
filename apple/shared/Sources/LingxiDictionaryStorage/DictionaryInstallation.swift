@@ -159,8 +159,16 @@ public struct DictionaryInstallation: Sendable {
     /// Finalizes a prepared release only after host/native validation, then persists its receipts.
     public func finalize(_ installation: InstalledDictionaryRelease,
                          validate: @Sendable (URL, DictionaryResource) throws -> Void) throws {
+        try finalize(installation) { installed in
+            for resource in installed.release.resources { try validate(installed.url(resource: resource), resource) }
+        }
+    }
+
+    /// Runs a whole-release validator once before binding receipts to the verified files.
+    public func finalize(_ installation: InstalledDictionaryRelease,
+                         validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         try verify(installation.release) { installation.url(resource: $0) }
-        for resource in installation.release.resources { try validate(installation.url(resource: resource), resource) }
+        try validateRelease(installation)
         try writeReceipts(for: installation.release, installation: installation)
     }
 
@@ -212,6 +220,7 @@ public struct DictionaryInstallation: Sendable {
     @discardableResult
     public func backfillUserImport(id: String, kind: String, relativePath: String,
                                    sourceFilename: String? = nil, sourceRelativePath: String? = nil,
+                                   license: String = "unknown", attribution: String = "unknown",
                                    validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryImportedResource {
         guard kind == "base" || kind == "extension", DictionaryRelease.validName(id),
               !relativePath.hasPrefix("/"), relativePath.hasSuffix(".lx") else {
@@ -226,7 +235,8 @@ public struct DictionaryInstallation: Sendable {
         let record = DictionaryImportedResource(id: id, kind: kind, path: relativePath,
             byteLength: UInt64(try fileLength(file)), entryCount: validation.entryCount, provenance: .user,
             receipt: try receipt(resourceID: id, releaseID: nil, file: file),
-            sourceFilename: sourceFilename, sourceRelativePath: sourceRelativePath)
+            sourceFilename: sourceFilename, sourceRelativePath: sourceRelativePath,
+            license: license, attribution: attribution)
         var records = try importedResources()
         if let index = records.firstIndex(where: { $0.id == id }) {
             guard records[index] == record else { throw DictionaryDistributionError.invalid("User dictionary metadata mismatch") }
@@ -249,7 +259,8 @@ public struct DictionaryInstallation: Sendable {
         let rebound = DictionaryImportedResource(id: record.id, kind: record.kind, path: relativePath,
             byteLength: record.byteLength, entryCount: record.entryCount, provenance: record.provenance, receipt: newReceipt,
             sourceFilename: record.sourceFilename ?? URL(fileURLWithPath: record.path).lastPathComponent,
-            sourceRelativePath: record.sourceRelativePath ?? record.path)
+            sourceRelativePath: record.sourceRelativePath ?? record.path,
+            license: record.license, attribution: record.attribution)
         for index in records.indices where records[index] == record { records[index] = rebound }
         try saveJSON(records, at: root.appendingPathComponent("imports.json"))
     }
@@ -289,26 +300,24 @@ public struct DictionaryInstallation: Sendable {
                 continue
             }
             let staging = root.appendingPathComponent("staging/import-\(id)-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
+            defer { try? FileManager.default.removeItem(at: staging) }
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try FileManager.default.copyItem(at: source.url, to: staging)
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: staging, to: target) }
-                guard try dictionarySHA256(file: target) == digest,
-                      try fileLength(target) == Int64(try Data(contentsOf: source.url).count) else {
-                    throw DictionaryDistributionError.invalid("Imported dictionary placement mismatch")
-                }
-                let record = DictionaryImportedResource(id: id, kind: source.kind, path: relative,
-                    byteLength: UInt64(try fileLength(target)), entryCount: validation.entryCount,
-                    provenance: .migratedLegacy,
-                    receipt: try receipt(resourceID: id, releaseID: nil, file: target))
-                try willRegister(record)
-                records.append(record)
-                try saveJSON(records, at: root.appendingPathComponent("imports.json"))
-            } catch {
-                try? FileManager.default.removeItem(at: staging)
-                throw error
+                try FileManager.default.moveItem(at: staging, to: target)
             }
+            let length = try fileLength(target)
+            guard length == (try fileLength(source.url)), try dictionarySHA256(file: target) == digest else {
+                throw DictionaryDistributionError.invalid("Imported dictionary placement mismatch")
+            }
+            let record = DictionaryImportedResource(id: id, kind: source.kind, path: relative,
+                byteLength: UInt64(length), entryCount: validation.entryCount,
+                provenance: .migratedLegacy,
+                receipt: try receipt(resourceID: id, releaseID: nil, file: target))
+            try willRegister(record)
+            records.append(record)
+            try saveJSON(records, at: root.appendingPathComponent("imports.json"))
         }
         return records
     }
@@ -408,16 +417,18 @@ public struct DictionaryInstallation: Sendable {
         try save(value)
     }
 
-    public func rollback() throws {
+    @discardableResult
+    public func rollback(validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws -> InstalledDictionaryRelease {
         var value = try state()
         guard let previous = value.previous, let target = try load(previous) else {
             throw DictionaryDistributionError.invalid("No previous dictionary installation")
         }
-        try verify(target.release) { target.url(resource: $0) }
+        try finalize(target, validateRelease: validateRelease)
         if let active = value.active { value.blocked.insert(active) }
         value.previous = nil
         value.active = previous
         try save(value)
+        return target
     }
 
     private func writeReceipts(for release: DictionaryRelease, installation: InstalledDictionaryRelease) throws {

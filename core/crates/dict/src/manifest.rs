@@ -151,6 +151,32 @@ impl LexiconId {
         Ok(LexiconId(raw.to_string()))
     }
 
+    /// Maps a release-v1 resource ID without changing the flat-manifest ID grammar.
+    /// Escaped IDs are snapshot-only: release entries carry explicit payload paths.
+    pub(crate) fn from_release_id(raw: &str) -> Result<Self, ManifestError> {
+        if let Ok(id) = Self::parse(raw) {
+            return Ok(id);
+        }
+        if !raw
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            || !raw
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return Err(ManifestError::InvalidId(raw.to_string()));
+        }
+        // `..` cannot occur in a flat ID. Hex encoding is injective and order-independent.
+        let hex = b"0123456789abcdef";
+        let mut encoded = String::from("release..");
+        for byte in raw.bytes() {
+            encoded.push(char::from(hex[usize::from(byte >> 4)]));
+            encoded.push(char::from(hex[usize::from(byte & 0xf)]));
+        }
+        Ok(Self(encoded))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

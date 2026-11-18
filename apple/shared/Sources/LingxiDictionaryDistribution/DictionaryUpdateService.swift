@@ -87,10 +87,7 @@ public actor DictionaryUpdateService {
                 throw DictionaryDistributionError.invalid("Dictionary release was withdrawn")
             }
         }
-        try validate(prepared)
-        try installation.finalize(prepared) { _, _ in
-            try validate(prepared)
-        }
+        try installation.finalize(prepared, validateRelease: validate)
         try installation.activate(prepared)
         self.prepared = nil
         view.activeReleaseID = prepared.release.releaseID
@@ -99,12 +96,10 @@ public actor DictionaryUpdateService {
     }
 
     public func rollback() throws {
-        guard let previous = try installation.previous() else { throw DictionaryDistributionError.invalid("No previous dictionary version") }
-        try validate(previous)
-        try installation.rollback()
+        let target = try installation.rollback(validateRelease: validate)
         prepared = nil
         available = nil
-        view.activeReleaseID = previous.release.releaseID
+        view.activeReleaseID = target.release.releaseID
         view.availableReleaseID = nil
         view.phase = .current
     }
@@ -219,10 +214,7 @@ public actor DictionaryUpdateService {
                 view.downloadBytes += resource.byteLength
             }
             let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
-            try validate(candidate)
-            try installation.finalize(candidate) { _, _ in
-                try validate(candidate)
-            }
+            try installation.finalize(candidate, validateRelease: validate)
             try Task.checkCancellation()
             prepared = candidate
             view.phase = .readyToActivate

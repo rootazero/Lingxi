@@ -2,6 +2,7 @@ import LingxiIOSAI
 import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
+import LingxiIOSVoice
 import UIKit
 import os.log
 
@@ -31,6 +32,7 @@ class LingxiKeyboardViewController: UIInputViewController {
     private(set) var sessionError: KeyboardSessionError?
     private(set) var interactionRouter: KeyboardInteractionRouter?
     private(set) var rootView: KeyboardRootView?
+    private var speechCoordinator: KeyboardSpeechCoordinator?
     private(set) var effectiveConfiguration = IOSConfiguration()
     private(set) var configurationSaveDiagnostic: String?
     private(set) var schemeChoiceMenu: KeyboardSchemeMenu?
@@ -55,6 +57,8 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // The custom iPad footer owns its microphone action; UIKit must not add another dictation key.
+        hasDictationKey = true
         // UIKit owns the backdrop and footer; constrain only the extension's content.
         inputView?.allowsSelfSizing = false
         let viewHeight = view.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
@@ -88,6 +92,8 @@ class LingxiKeyboardViewController: UIInputViewController {
         schemeChoiceMenu = nil
         rootView?.schemeMenu = nil
         deactivateSession()
+        speechCoordinator?.cancel()
+        speechCoordinator = nil
         super.viewWillDisappear(animated)
     }
 
@@ -126,7 +132,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         auxiliaryDiagnostic = nil
         fallbackDiagnostic = loaded.issue?.localizedDescription
         let scheme = effectiveConfiguration.scheme.displayName
-        activationDiagnostic = "本地离线 L1：\(scheme)。键盘扩展不录音；语音请使用系统听写或主 App。"
+        activationDiagnostic = "本地离线 L1：\(scheme)。语音输入由灵犀键盘话筒启动，识别结果在本地上屏。"
         if let issue = loaded.issue { activationDiagnostic += issue.localizedDescription }
         do {
             let paths = try resourcePaths()
@@ -209,8 +215,20 @@ class LingxiKeyboardViewController: UIInputViewController {
         interactionRouter?.deactivate()
         rootView?.cancelTouches()
         rootView?.removeFromSuperview()
+        let speech = KeyboardSpeechCoordinator(
+            locale: { [weak self] in Locale(identifier: self?.effectiveConfiguration.voiceLocaleIdentifier ?? Locale.current.identifier) },
+            insertText: { [weak self] text in self?.textDocumentProxy.insertText(text) })
+        speech.onChange = { [weak self, weak speech] in
+            guard let self, let speech else { return }
+            if case let .failed(message) = speech.status {
+                UIAccessibility.post(notification: .announcement, argument: message)
+            }
+        }
+        speechCoordinator?.cancel()
+        speechCoordinator = speech
         let router = KeyboardInteractionRouter(session: session, inputModeActions: inputModeActions,
             hide: { [weak self] in self?.dismissKeyboard() }, nowMs: { [weak self] in self?.monotonicMilliseconds() ?? 0 })
+        router.onDictation = { [weak speech] in speech?.toggle() }
         router.onSchemeChoices = { [weak self] in self?.showSchemeChoices(in: $0) }
         router.onSelectScheme = { [weak self] in self?.selectScheme($0) ?? false }
         let root = KeyboardRootView(router: router)

@@ -118,8 +118,15 @@ struct BuildConfigurationTests {
         #expect((info["NSSpeechRecognitionUsageDescription"] as? String)?.isEmpty == false)
     }
 
-    @Test("voice SDK is linked only by the main app")
-    func voiceSDKDoesNotCrossIntoKeyboardExtension() throws {
+    @Test("keyboard extension declares reviewed voice privacy copy")
+    func keyboardDeclaresVoicePrivacyCopy() throws {
+        let info = try propertyList(at: "LingxiKeyboard/Info.plist")
+        #expect((info["NSMicrophoneUsageDescription"] as? String)?.isEmpty == false)
+        #expect((info["NSSpeechRecognitionUsageDescription"] as? String)?.isEmpty == false)
+    }
+
+    @Test("voice SDK is linked by the app and keyboard when recording is enabled")
+    func voiceSDKLinksReviewedRecordingTargets() throws {
         let objects = try projectObjects()
         let app = try target(named: "LingxiApp", in: objects)
         let keyboard = try target(named: "LingxiKeyboard", in: objects)
@@ -131,7 +138,7 @@ struct BuildConfigurationTests {
         #expect(packageNames(app.value).contains("LingxiIOSVoice"))
         #expect(packageNames(app.value).contains("LingxiIOSAI"))
         #expect(packageNames(app.value).contains("LingxiVoiceContracts"))
-        #expect(!packageNames(keyboard.value).contains("LingxiIOSVoice"))
+        #expect(packageNames(keyboard.value).contains("LingxiIOSVoice"))
     }
 
     @Test("Rust-dependent SwiftPM products are static for the final App archive link")
@@ -142,8 +149,8 @@ struct BuildConfigurationTests {
         #expect(package.contains(".library(name: \"LingxiIOSVoice\", type: .static"))
     }
 
-    @Test("keyboard extension remains extension-safe and explains the voice boundary")
-    func keyboardVoiceBoundaryHasNoAudioDependency() throws {
+    @Test("keyboard extension remains extension-safe with reviewed voice boundary")
+    func keyboardVoiceBoundaryIsReviewed() throws {
         let project = try readProjectFile()
         #expect(project.contains("APPLICATION_EXTENSION_API_ONLY = YES;"))
         #expect(!project.contains("LingxiKeyboard/VoiceSettingsViewController.swift"))

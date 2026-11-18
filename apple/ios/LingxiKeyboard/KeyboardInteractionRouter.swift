@@ -39,6 +39,7 @@ final class KeyboardInteractionRouter {
     var onChange: () -> Void = {}
     var onSchemeChoices: (CGRect) -> Void = { _ in }
     var onSelectScheme: (IOSInputScheme) -> Bool = { _ in false }
+    var onDictation: () -> Void = {}
 
     func showSchemeChoices(in rect: CGRect) { if acceptsText { onSchemeChoices(rect) } }
     func selectScheme(_ scheme: IOSInputScheme) -> Bool { acceptsText && onSelectScheme(scheme) }
@@ -152,6 +153,7 @@ final class KeyboardInteractionRouter {
         switch action {
         case .globe: inputModeActions.advance(); return
         case .hideKeyboard: hide(); return
+        case .dictation: onDictation(); return
         default: guard session.isActive else { throw .inactive }
         }
         switch action {

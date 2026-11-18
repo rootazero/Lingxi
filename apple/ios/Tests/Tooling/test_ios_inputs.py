@@ -254,15 +254,14 @@ class IOSInputsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "launch chain|forbidden"):
                     self.launch(root)
 
-    def test_keyboard_cannot_reach_voice_through_package_or_native_edges(self) -> None:
+    def test_keyboard_reviewed_voice_edges_are_allowed(self) -> None:
         root = self.fixture()
         package = root / "apple/ios/Package.swift"
         original = package.read_text()
         package.write_text(original.replace(
             'name: "LingxiIOSLayout",\n            dependencies: ["LingxiIOSShared"]',
             'name: "LingxiIOSLayout",\n            dependencies: ["LingxiIOSShared", "LingxiIOSVoice"]'))
-        with self.assertRaisesRegex(ValueError, "keyboard"):
-            self.module.source_audit(root)
+        self.module.source_audit(root)
         package.write_text(original)
         project = self.project(root)
         objects = project["objects"]
@@ -271,8 +270,7 @@ class IOSInputsTests(unittest.TestCase):
         voice = next(k for k, v in objects.items() if v.get("productName") == "LingxiIOSVoice")
         keyboard["packageProductDependencies"].append(voice)
         self.write_project(root, project)
-        with self.assertRaisesRegex(ValueError, "keyboard"):
-            self.module.source_audit(root)
+        self.module.source_audit(root)
 
     def test_recording_is_denied_in_keyboard_and_transitive_pure_sources(self) -> None:
         root = self.fixture()

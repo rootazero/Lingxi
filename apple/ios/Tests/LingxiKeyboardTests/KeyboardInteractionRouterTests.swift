@@ -21,6 +21,19 @@ struct KeyboardInteractionRouterTests {
         try session.deactivate()
     }
 
+    @Test func dictationKeyDispatchesToSpeechCallback() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        let session = try scriptedSession(host, engine)
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        var activations = 0
+        router.onDictation = { activations += 1 }
+        #expect(router.activate(.key(.dictation)))
+        #expect(activations == 1)
+        #expect(host.textView.text.isEmpty)
+        try session.deactivate()
+    }
+
+
     @Test func emoticonCategoryNavigationStaysInEmoticons() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)

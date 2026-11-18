@@ -334,8 +334,8 @@ def native_graph(objects: dict, products: dict, graph: dict) -> dict:
         roots[name] = (reached, reachable(graph, package_roots))
     if "LingxiDictionaryDistribution" in roots["LingxiKeyboard"][1]:
         raise ValueError("keyboard transitively links App-only dictionary update networking")
-    if "LingxiIOSVoice" in roots["LingxiKeyboard"][1]:
-        raise ValueError("keyboard transitively links App-only recording target LingxiIOSVoice")
+    if not {"LingxiIOSVoice", "LingxiIOSAI"} <= roots["LingxiKeyboard"][1]:
+        raise ValueError("keyboard voice path is not linked through reviewed voice targets")
     if not {"LingxiIOSVoice", "LingxiIOSAI"} <= roots["LingxiApp"][1]:
         raise ValueError("uninspected Xcode launch chain: missing App voice/provider product")
     return roots
@@ -373,8 +373,11 @@ def source_audit(root: Path | None = None) -> dict:
         raise ValueError("missing keyboard extension point")
     if info["NSExtensionAttributes"].get("RequestsOpenAccess") is not True:
         raise ValueError("unexpected Full Access declaration")
-    if {"NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"} & keyboard_info.keys():
-        raise ValueError("forbidden keyboard recording declaration")
+    if not (isinstance(keyboard_info.get("NSMicrophoneUsageDescription"), str)
+            and keyboard_info["NSMicrophoneUsageDescription"].strip()
+            and isinstance(keyboard_info.get("NSSpeechRecognitionUsageDescription"), str)
+            and keyboard_info["NSSpeechRecognitionUsageDescription"].strip()):
+        raise ValueError("keyboard recording usage declarations are missing")
     # Raw corpora, Cargo outputs and the corpus-tool interpreter are not launch sources.
     non_sources = [root / relative for relative in
                    ["core/data/raw", "core/target", "core/tools/corpus/.venv"]]
@@ -540,7 +543,7 @@ def verify_bundle(app: Path) -> None:
     for directory, target in [(app, "LingxiApp"), (extension, "LingxiKeyboard")]:
         executable = directory / plist(directory / "Info.plist")["CFBundleExecutable"]
         verify_binary(executable, app, network="LingxiIOSAI" in capabilities[target],
-                      recording=target == "LingxiApp" and "LingxiIOSVoice" in capabilities[target])
+                      recording=target in {"LingxiApp", "LingxiKeyboard"} and "LingxiIOSVoice" in capabilities[target])
 
 
 def bundle(app: Path) -> None:

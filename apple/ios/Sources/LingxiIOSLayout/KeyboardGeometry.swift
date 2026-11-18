@@ -197,9 +197,13 @@ enum KeyboardGeometry {
             [key(.returnAction(action), wide ? 122.0 / 56 : 109.5 / 55.5)]
         let lower = [key(.shift, wide ? 109.0 / 56 : 1)] + text("zxcvbnm,。") +
             [key(.shift, wide ? 102.5 / 56 : 69.0 / 55.5)]
-        // Native mic omitted; its space and adjacent gap are absorbed into space.
-        let bottom = wide ? [key(.globe, 59.5), key(.numbers, 60), key(.space, 478.5), key(.numbers, 89), key(.hideKeyboard, 89)] :
-            [key(.globe, 57), key(.numbers, 57), key(.space, 399), key(.numbers, 91.5), key(.hideKeyboard, 91.5)]
+        let bottom = wide ? [
+            key(.globe, 59.5), key(.emoji, 60), key(.dictation, 60), key(.space, 418.5),
+            key(.numbers, 89), key(.hideKeyboard, 89)
+        ] : [
+            key(.globe, 57), key(.emoji, 57), key(.dictation, 57), key(.space, 330),
+            key(.numbers, 91.5), key(.hideKeyboard, 91.5)
+        ]
         return [
             Row(keys: top, y: 63, height: 55.5, left: edge, right: edge, gap: gap),
             Row(keys: home, y: 127.5, height: 55.5, left: wide ? edge : 33, right: edge, gap: gap),
@@ -213,7 +217,10 @@ enum KeyboardGeometry {
         let qwerty = [key(.tab, 102.5 / 64)] + text("qwertyuiop【】、")
         let home = [key(.switchToLatin, 118.5 / 64)] + text("asdfghjkl;'") + [key(.returnAction(action), 118.5 / 64)]
         let lower = [key(.shift, 154.0 / 64)] + text("zxcvbnm,。/") + [key(.shift, 154.0 / 64)]
-        let bottom = [key(.globe, 93.5), key(.numbers, 93.5), key(.space, 520.5), key(.numbers, 145), key(.hideKeyboard, 144.5)]
+        let bottom = [
+            key(.globe, 93.5), key(.emoji, 93.5), key(.dictation, 93.5), key(.space, 427),
+            key(.numbers, 145), key(.hideKeyboard, 144.5)
+        ]
         return [
             Row(keys: top, y: 61, height: 45.5, left: 3.5, right: 3.5, gap: 7),
             Row(keys: qwerty, y: 113.5, height: 61, left: 3.5, right: 3.5, gap: 7),
@@ -253,14 +260,20 @@ enum KeyboardGeometry {
                 break
             }
         }
+        if mode == .iPadCompactPortrait || mode == .iPadFullPortrait {
+            switch state.layer {
+            case .numbers, .numbersMore, .symbols, .punctuation:
+                return IPadPanelGeometry.rows(mode: mode, width: width, action: action, state: state, policy: policy)
+            default:
+                break
+            }
+        }
         if state.layer != .alphabet { return panelRows(base: base, state: state, policy: policy, action: action) }
         let composing = frame.preedit.contains { !$0.text.isEmpty }
         return base.enumerated().map { rowIndex, row in
             let keys = row.keys.enumerated().map { column, key -> Key in
                 let result: KeyboardKeyAction
-                if mode == .iPadCompactPortrait && width < 795 && rowIndex == base.count - 1 && column == 3 {
-                    result = .switchToLatin
-                } else if case .input(let text) = key.action {
+                if case .input(let text) = key.action {
                     result = alphabetAction(text, state: state, policy: policy, composing: composing,
                                             hasCandidates: !frame.candidates.isEmpty)
                 } else { result = key.action }
@@ -434,6 +447,7 @@ enum KeyboardGeometry {
         case .choosePinyin: label = "选拼音"; available = true
         case .punctuation: label = "，。?!"; available = true
         case .emoji: label = "表情"; available = true
+        case .dictation: label = "听写"; available = true
         case .emoticons: label = "颜文字"; available = true
         case .symbols where nineKey: label = "#@¥"; available = true
         case .input("'") where nineKey: label = "分 隔"; available = composing
@@ -483,6 +497,7 @@ enum KeyboardGeometry {
             (state.letterCase == .upper || state.shiftHeld ? "shift.fill" : "shift")
         case .delete: "delete.left"
         case .globe: "globe"
+        case .dictation: "mic.fill"
         case .tab: "arrow.right.to.line"
         case .hideKeyboard: "keyboard.chevron.compact.down"
         case .page(let delta): delta < 0 ? "chevron.left" : "chevron.right"
@@ -557,6 +572,7 @@ enum KeyboardGeometry {
         case .choosePinyin: label = "选拼音"; enabled = true
         case .punctuation: label = "，。?!"; enabled = true
         case .emoji: label = "表情"; enabled = true
+        case .dictation: label = "听写"; enabled = true
         case .emoticons: label = "颜文字"; enabled = true
         case .candidateSlot(let slot): label = slot == 9 ? "0" : String(slot + 1); enabled = true
         case .page(let delta): label = delta < 0 ? "上一页" : "下一页"; enabled = true

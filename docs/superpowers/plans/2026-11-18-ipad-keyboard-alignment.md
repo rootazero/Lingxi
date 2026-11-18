@@ -18,6 +18,8 @@
 - 不拉伸/缩放一种 iPad 基准冒充另一尺寸；不全图平移掩盖键盘顶边/高度错误。
 - 保留离线 Emoji 18.0 与现有颜文字内容，不使用 Apple 私有 API/数据，不新增云端或持久最近记录。
 - 不改手机键盘、iPad 字母主层、候选引擎/候选条或 Rust/FFI 语义；对这些路径做回归验证。
+- 底栏导航：iPad 面板左侧进入 emoji，右侧固定为 `123`；旧 iPad compact 的 `.switchToLatin`/`abc` 键帽变动分支已删除。根据用户新增授权，iPad footer 使用六键 `[globe][emoji][dictation][space][123][hide]`；`.dictation` 必须触发复用 `LingxiIOSVoice` 的本地录音/识别并将最终文本上屏，不能是无动作装饰键。公开 API 不提供扩展启动系统听写，因此不绘制第二个 UIKit 听写键，也不调用私有 API。
+- 新的 756pt 精确目标为 `/Users/zouguojun/Desktop/Screenshot iPad mini (A20 Pro) 11-18-2026 at 11.22.36 AM.png`；每次修改后必须当前构建安装到 mini、确认 picker 中 Lingxi 高亮、截图、运行 `compare-ipad-panels.py` 并检查 `difference.png`/`metrics.json`。系统拼音或旧构建截图不算验收证据。
 - 所有操作控件由同一布局产生可见、hit、AX 几何；不添加只有外观、没有动作的系统按钮。
 - 所有代码在 `/Volumes/TBU/Workspace/Lingxi-ipad-keyboard-alignment` 工作树执行。基于本地 `main` 的 `0d12ed22`，包含此前未推送的词库修复；不重置到 `origin/main`。完成验证后按仓库工作流 `--ff-only` 合入 main；不推送。
 - 写测试前读取适用的测试 skill；执行前读取 `executing-plans` 与相关 iOS 测试指南。现有 gstack bootstrap 不可用，不修复/升级个人工具作为本任务前置。

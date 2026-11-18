@@ -23,6 +23,7 @@ public enum KeyboardKeyAction: Equatable, Sendable {
     case numbers
     case numbersMore
     case globe
+    case dictation
     case space
     case confirmCandidate
     case returnAction(KeyboardReturnAction)

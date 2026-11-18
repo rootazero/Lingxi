@@ -43,9 +43,10 @@
 [1][2][3][4][5][6][7][8][9][0][delete]
    [@][#][¥][/][(][)][“][”][,]
 [#+=][%][-][~][…][\\][;][:][!][?][#+=]
-[globe][拼音][mic][       space       ][undo][拼音][hide]
+[globe][emoji][系统听写能力（由 UIKit 提供）][       space       ][123][hide]
 
-#+=（原生 mini 截图；逐字 Unicode 与动作在测量任务中核对）:
+原生听写键的启动没有公开扩展 API；`UIInputViewController` 没有 `startDictation`，`UITextDocumentProxy` 没有 `undoManager`。因此自定义布局删除原 `abc`/`switchToLatin` 底栏变动，左侧导航进入 emoji、右侧固定为 123，并保留 UIKit 能提供的系统听写能力；不绘制点击后无动作的假话筒。若 iOS 不在扩展表面提供该系统键，差异记录为公开 API 残差。
+
 [^][_][|][\][<][>][{][}][,][.][delete]
    [&][$][€][*][【][】][「][」][•][return/search]
 [123][颜文字入口][—][+][=][·][«][»][!][?][123]
@@ -104,7 +105,9 @@ emoji / 颜文字:
 
 原始截图能确认布局、可见 glyph、行列和尺寸，但不能单独证明每个 glyph 对应的 Unicode scalar 或宿主动作。因此实现前仍须以实际点击和宿主文本回读核对关键 numeric/symbol literal；不能仅凭截图把形似字形写成确定语义。
 
-公开 SDK 编译探针 `/tmp/lingxi-startup-20261117/public-keyboard-api-probe.swift` 得到：`UIInputViewController` 没有 `startDictation`，`UITextDocumentProxy` 没有 `undoManager`。`hasDictationKey` 只能控制系统是否提供听写键，不能从扩展启动听写；宿主撤销/重做也没有公开代理方法。本任务按用户决定保留系统能提供的底栏能力，不绘制没有可执行实现的假按钮；这会作为公开扩展边界的明确残差记录。
+公开 SDK 编译探针 `/tmp/lingxi-startup-20261117/public-keyboard-api-probe.swift` 得到：`UIInputViewController` 没有 `startDictation`，`UITextDocumentProxy` 没有 `undoManager`。`hasDictationKey` 只能控制系统是否提供听写键，不能从扩展启动系统听写；宿主撤销/重做也没有公开代理方法。用户在 2026-11-18 明确要求 emoji 与空格之间的话筒必须可用，因此本任务采用键盘扩展自己的本地语音链路：复用 `LingxiIOSVoice` 的麦克风采集与 Apple Speech 后端，最终文本通过 `UITextDocumentProxy.insertText` 上屏；不绘制无动作的假按钮，不调用私有 API。权限、模型不可用、录音中断和取消必须显示明确失败状态。
+
+新的 756pt 精确验收目标为 `/Users/zouguojun/Desktop/Screenshot iPad mini (A20 Pro) 11-18-2026 at 11.22.36 AM.png`：仅将原生左侧 `123` 替换为 Lingxi 的 emoji，footer 顺序必须为 `[globe][emoji][dictation][space][123][hide]`；每一轮语音/布局/绘制修改同样必须构建、安装、确认 Lingxi picker 身份、截图并用 Python 与该原图比较，不能使用系统简体拼音截图代替。
 
 ## 待实施者决定
 

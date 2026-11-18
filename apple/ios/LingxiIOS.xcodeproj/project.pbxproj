@@ -40,6 +40,8 @@
 			F6C2B0000000000000000016 = {isa = PBXBuildFile; productRef = F6C2B0000000000000000015; };
 			F6C2B0000000000000000017 = {isa = XCSwiftPackageProductDependency; productName = LingxiVoiceContracts; };
 			F6C2B0000000000000000018 = {isa = PBXBuildFile; productRef = F6C2B0000000000000000017; };
+			F6C2B0000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSpeechCoordinator.swift; sourceTree = "<group>"; };
+			F6C2B0000000000000000020 = {isa = PBXBuildFile; fileRef = F6C2B0000000000000000019; };
 
 /* Task 7 production integration fixtures */
 		D70000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsCategory.swift; sourceTree = "<group>"; };
@@ -276,6 +278,8 @@
 				7B2B499ECABD180758F02D86 /* LingxiIOSRustBridge in Frameworks */,
 				FD4753CF148D35329FF86888 /* LingxiIOSLayout in Frameworks */,
 				E5C200000000000000000006,
+				F6C2B0000000000000000010,
+				F6C2B0000000000000000014,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -329,6 +333,7 @@
 				B40000000000000000000040 /* KeyboardSession.swift */,
 				B40000000000000000000041 /* TextDocumentProxyAdapter.swift */,
 				B40000000000000000000042 /* KeyboardActionResolver.swift */,
+				F6C2B0000000000000000019 /* KeyboardSpeechCoordinator.swift */,
 				D2A4D4A7B5D4384C8D9D9B6A /* Dictionaries */,
 			);
 			path = LingxiKeyboard;
@@ -439,6 +444,8 @@
 				16619B7F3C7B3B5ACC0B67F9 /* LingxiIOSRustBridge */,
 				F14544D1410AA50E12ED0D1F /* LingxiIOSLayout */,
 				E5C200000000000000000005,
+				F6C2B0000000000000000009,
+				F6C2B0000000000000000013,
 			);
 			productName = LingxiKeyboard;
 			productReference = 8ED8841BFB287C2956720200 /* LingxiKeyboard.appex */;
@@ -540,6 +547,7 @@
 				B40000000000000000000050 /* KeyboardSession.swift in Sources */,
 				B40000000000000000000051 /* TextDocumentProxyAdapter.swift in Sources */,
 				B40000000000000000000052 /* KeyboardActionResolver.swift in Sources */,
+				F6C2B0000000000000000020 /* KeyboardSpeechCoordinator.swift in Sources */,
 				C60000000000000000000004 /* AsciiStructureContext.swift in Sources */,
 				C60000000000000000000007 /* KeyboardLiteralPolicy.swift in Sources */,
 				C60000000000000000000021,

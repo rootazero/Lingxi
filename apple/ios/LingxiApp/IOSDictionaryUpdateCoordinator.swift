@@ -48,10 +48,14 @@ final class IOSDictionaryUpdateCoordinator {
                 // A failed base must not cause an already-migrated domain to be enabled again.
                 let marker = root.appendingPathComponent("legacy-ios-\(scope)-\(subdirectory ?? "root")-\(name)-migrated")
                 guard !files.fileExists(atPath: marker.path) else { continue }
+                let pending = marker.appendingPathExtension("pending")
                 do {
-                    let existingIDs = kind == "extension" ? Set(try installation.importedResources().map(\.id)) : []
                     let result = try installation.importLegacyWithDiagnostics(sources: [(url, kind)],
-                        validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
+                        willRegister: { record in
+                            guard record.kind == "extension" else { return }
+                            // Leave evidence of first registration before imports.json makes it visible.
+                            try Data(record.receipt.sha256.utf8).write(to: pending, options: .atomic)
+                        }, validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
                     for diagnostic in result.diagnostics {
                         NSLog("Skipping legacy dictionary %@: %@", diagnostic.source, diagnostic.message)
                     }
@@ -61,13 +65,12 @@ final class IOSDictionaryUpdateCoordinator {
                         guard let domain = result.records.first(where: {
                             $0.kind == "extension" && $0.provenance == .migratedLegacy && $0.receipt.sha256 == digest
                         }) else { continue }
-                        if !existingIDs.contains(domain.id) {
-                            var selection = try installation.selection()
-                            selection.enabledExtensionIDs.insert(domain.id)
-                            try installation.setSelection(selection)
+                        if files.fileExists(atPath: pending.path), try Data(contentsOf: pending) == Data(digest.utf8) {
+                            try installation.enableLegacyExtensionOnce(domain.id, sourceKey: "\(marker.lastPathComponent):\(digest)")
                         }
                     }
                     try Data().write(to: marker, options: .atomic)
+                    if kind == "extension" { try? files.removeItem(at: pending) }
                 } catch {
                     NSLog("Could not migrate legacy dictionary %@: %@", url.path, error.localizedDescription)
                 }

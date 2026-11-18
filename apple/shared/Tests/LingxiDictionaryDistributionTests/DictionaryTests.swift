@@ -263,6 +263,33 @@ struct DictionaryInstallationTests {
         #expect(throws: (any Error).self) { try installation.backfillUserImport(id: userRecord.id, kind: "base", relativePath: userRecord.path) { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 2) } }
         #expect(userRecord.path == "custom/user.lx")
     }
+    @Test func legacyExtensionDefaultSurvivesSelectionReplacementWithoutUndoingOptOut() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("domain.lx")
+        try Data("legacy extension".utf8).write(to: source)
+        let installation = DictionaryInstallation(root: root)
+        let validate: @Sendable (URL, String) throws -> DictionaryImportValidation = { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
+        let first = try installation.importLegacyWithDiagnostics(sources: [(source, "extension")], willRegister: { _ in
+            let registered = try installation.importedResources()
+            #expect(registered.isEmpty)
+        }, validate: validate)
+        let domain = try #require(first.records.first)
+        let duplicate = try installation.importLegacyWithDiagnostics(sources: [(source, "extension")], willRegister: { _ in
+            Issue.record("A verified duplicate must not create first-registration intent")
+        }, validate: validate)
+        #expect(duplicate.records == [domain])
+        #expect(duplicate.diagnostics.isEmpty)
+        try installation.setSelection(.init())
+        try installation.enableLegacyExtensionOnce(domain.id, sourceKey: "app-domain")
+        #expect(try installation.selection().enabledExtensionIDs == [domain.id])
+        try installation.setSelection(.init()) // Opt out before completion can be published.
+        try DictionaryInstallation(root: root).enableLegacyExtensionOnce(domain.id, sourceKey: "app-domain")
+        #expect(try installation.selection().enabledExtensionIDs.isEmpty)
+    }
+
     @Test func legacyImportUsesHostValidationAndRecordVisibilityWithOfficialPrecedence() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

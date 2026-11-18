@@ -867,8 +867,8 @@ struct SettingsTests {
         #expect(model.advancedDiagnostic.contains("格式无效"))
     }
 
-    @MainActor @Test(arguments: ["base", "lingxi_dictionary"], ["zun", "zang"])
-    func dictionaryUpdateOwnerMigratesLegacyBundle(_ baseName: String, _ secondDomainName: String) throws {
+    @MainActor @Test(arguments: ["base", "lingxi_dictionary"], ["duplicate", "distinct", "selectionFailure"])
+    func dictionaryUpdateOwnerMigratesLegacyBundle(_ baseName: String, _ scenario: String) throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -921,20 +921,39 @@ struct SettingsTests {
         let secondDictionaries = secondApp.appendingPathComponent("Dictionaries")
         try files.createDirectory(at: secondDictionaries, withIntermediateDirectories: true)
         try files.copyItem(at: app.appendingPathComponent("Info.plist"), to: secondApp.appendingPathComponent("Info.plist"))
-        let secondFixture = try #require(fixtures.url(forResource: secondDomainName, withExtension: "lx", subdirectory: "ffi-fixtures"))
-        try files.copyItem(at: secondFixture, to: secondDictionaries.appendingPathComponent("domain.lx"))
-        _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: try #require(Bundle(url: secondApp)))
+        let secondFixture = try #require(fixtures.url(forResource: scenario == "duplicate" ? "zun" : "zang",
+            withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let secondSource = secondDictionaries.appendingPathComponent("domain.lx")
+        try files.copyItem(at: secondFixture, to: secondSource)
+        let secondBundle = try #require(Bundle(url: secondApp))
+        let marker = shared.appendingPathComponent("dict/legacy-ios-app-Dictionaries-domain-migrated")
+        var pendingID: String?
+        if scenario == "selectionFailure" {
+            let selectionFile = shared.appendingPathComponent("dict/selection.json")
+            try files.setAttributes([.immutable: true], ofItemAtPath: selectionFile.path)
+            defer { try? files.setAttributes([.immutable: false], ofItemAtPath: selectionFile.path) }
+            _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: secondBundle)
+            let registered = try installation.importedResources().filter { $0.kind == "extension" }
+            #expect(registered.count == 2)
+            pendingID = try #require(registered.first { $0.id != firstDomain.id }).id
+            #expect(!files.fileExists(atPath: marker.path))
+            #expect(files.fileExists(atPath: secondSource.path))
+            try files.setAttributes([.immutable: false], ofItemAtPath: selectionFile.path)
+            #expect(try installation.selection().enabledExtensionIDs.isEmpty)
+        }
+        _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: secondBundle)
 
         let domains = try installation.importedResources().filter { $0.kind == "extension" }
         let enabledIDs = try installation.selection().enabledExtensionIDs
         #expect(domains.contains { $0.id == firstDomain.id })
-        #expect(files.fileExists(atPath: shared.appendingPathComponent("dict/legacy-ios-app-Dictionaries-domain-migrated").path))
-        if secondDomainName == "zun" {
+        #expect(files.fileExists(atPath: marker.path))
+        if scenario == "duplicate" {
             #expect(domains.count == 1)
             #expect(enabledIDs.isEmpty)
         } else {
             #expect(domains.count == 2)
             let secondDomain = try #require(domains.first { $0.id != firstDomain.id })
+            if let pendingID { #expect(secondDomain.id == pendingID) }
             #expect(enabledIDs == [secondDomain.id])
         }
     }

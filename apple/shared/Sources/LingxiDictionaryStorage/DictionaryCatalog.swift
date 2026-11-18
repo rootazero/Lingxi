@@ -178,10 +178,15 @@ public struct DictionaryImportValidation: Sendable {
 public struct DictionarySelectionState: Codable, Equatable, Sendable {
     public var selectedBaseID: String?
     public var enabledExtensionIDs: Set<String>
+    // Kept in the same atomic write as enablement, so marker retries never undo a user choice.
+    var appliedLegacyExtensionDefaults: Set<String>?
     public init(selectedBaseID: String? = nil, enabledExtensionIDs: Set<String> = []) {
         self.selectedBaseID = selectedBaseID; self.enabledExtensionIDs = enabledExtensionIDs
     }
-    enum CodingKeys: String, CodingKey { case selectedBaseID = "selected_base_id", enabledExtensionIDs = "enabled_extension_ids" }
+    enum CodingKeys: String, CodingKey {
+        case selectedBaseID = "selected_base_id", enabledExtensionIDs = "enabled_extension_ids"
+        case appliedLegacyExtensionDefaults = "applied_legacy_extension_defaults"
+    }
 }
 
 public struct DictionarySelectedResources: Sendable {

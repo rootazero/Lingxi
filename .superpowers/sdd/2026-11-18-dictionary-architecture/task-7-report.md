@@ -166,6 +166,13 @@ Verification for these six closures:
 - iOS SwiftPM: 297 passed. Shared SwiftPM: 50 passed. Native iOS `RustFFISmokeTests`: 15 passed. Guarded Rust FFI `layout` and `versioned`: 18 and 11 passed. The Release simulator build passed.
 - The hosted simulator owner test remains blocked by the existing `KeyboardSpeechCoordinator` missing-type errors in `LingxiKeyboardViewController.swift:35` and `:218`. Interactive keyboard reload and physical devices were not exercised.
 
+## Recover interrupted iOS legacy domain enablement (review of `8f85742f`)
+
+- The iOS owner records source- and digest-bound pending intent before publishing a new migrated domain registration. A verified duplicate does not create intent or alter selection. A retry verifies the current source's registration and enables only its pending ID, then publishes the completion marker. The existing atomic selection write also records that the default was applied, so retrying a failed marker write cannot undo a subsequent opt-out. Existing selection files remain readable.
+- The hosted owner regression covers identical, distinct, and failed-selection cases for both historical base names. It makes `selection.json` immutable for one launch, confirms registration without selection or completion, restores write access, then verifies only the new ID is enabled and the marker exists. A macOS-native probe compiling the production coordinator reproduced two records, zero enabled IDs, and premature completion at `8f85742f`; all six cases passed with the fix. A shared test verifies selection replacement preserves an opt-out across completion retry.
+- iOS SwiftPM: 297 passed. Shared SwiftPM: 51 passed. Native iOS `RustFFISmokeTests`: 15 passed. Guarded Rust FFI `layout` and `versioned`: 18 and 11 passed. The Release simulator build passed. Hosted simulator XCTest remains blocked by the existing missing `KeyboardSpeechCoordinator` in `LingxiKeyboardViewController.swift:35` and `:218`; the native probe is not simulator UI or physical-device evidence.
+- Pre-existing registrations with no pending intent are still treated as duplicates: an interrupted migration from before this fix cannot be distinguished from a deliberately disabled duplicate.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

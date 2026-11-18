@@ -4,7 +4,7 @@ import LingxiDictionaryStorage
 import XCTest
 @testable import InputController
 @testable import RustHostBridge
-import RustHostBridgeFFI
+@testable import RustHostBridgeFFI
 import HostSupport
 import TranslationContracts
 
@@ -126,6 +126,10 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertTrue(distribution.supportsVersionedABI)
         XCTAssertTrue(distribution.base.url.lastPathComponent.hasPrefix("legacy-base-"))
         XCTAssertEqual(distribution.extensions.map(\.id), expected)
+        withDictionaryDistribution(distribution) { raw in
+            XCTAssertEqual(UnsafeBufferPointer(start: raw.imported, count: Int(raw.imported_count)).map(\.kind),
+                           enabled ? [0, 1] : [0])
+        }
         let backend = try RustFFIBackend(config: config)
         defer { backend.destroy() }
         _ = try haoCandidates(backend)
@@ -195,9 +199,56 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertTrue(distribution.supportsVersionedABI)
         XCTAssertEqual(distribution.base.id, base.activeBaseID)
         XCTAssertEqual(distribution.extensions.map(\.id), [extensionID])
+        withDictionaryDistribution(distribution) { raw in
+            XCTAssertEqual(raw.imported_count, 2)
+            XCTAssertEqual(Array(UnsafeBufferPointer(start: raw.imported, count: Int(raw.imported_count))).map(\.kind), [0, 2])
+        }
         let backend = try RustFFIBackend(config: config)
         defer { backend.destroy() }
         _ = try haoCandidates(backend)
+    }
+
+    func testOptionalImportDuplicatesDoNotDisableOfficialNativeHost() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installed = try installCandidateRelease(in: directory)
+        let officialBase = try XCTUnwrap(installed.url(for: "official-base"))
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let library = DictionaryLibrary(root: installation.root)
+        let imported = try library.importExtension(from: lxFixture, validate: RustFFIBackend.validateImportedDictionary)
+        let id = try XCTUnwrap(imported.extensions.first { !$0.isBundled }?.id)
+        _ = try library.setExtensionEnabled(id, enabled: true)
+        let record = try XCTUnwrap(installation.importedResources().first { $0.id == id })
+        let registry = installation.root.appendingPathComponent("imports.json")
+        func start(with records: [DictionaryImportedResource]) throws -> DictionaryHostResources {
+            let data = try JSONEncoder().encode(records)
+            try data.write(to: registry)
+            let config = HostConfig.installedBundle(configurationDirectory: directory)
+            let selected = try XCTUnwrap(config.distribution)
+            XCTAssertTrue(selected.supportsVersionedABI)
+            XCTAssertEqual(selected.base.url, officialBase)
+            let backend = try RustFFIBackend(config: config)
+            defer { backend.destroy() }
+            _ = try haoCandidates(backend)
+            XCTAssertEqual(try Data(contentsOf: registry), data)
+            return selected
+        }
+
+        let deduplicated = try start(with: [record, record])
+        XCTAssertEqual(deduplicated.imported, [record])
+        XCTAssertEqual(deduplicated.extensions.map(\.id), ["official-domain", id])
+        XCTAssertTrue(deduplicated.conflictingImportIDs.isEmpty)
+
+        // A receipt-valid record claiming different provenance makes the ID ambiguous.
+        let conflicting = DictionaryImportedResource(id: id, kind: record.kind, path: record.path,
+            byteLength: record.byteLength, entryCount: record.entryCount, provenance: .migratedLegacy, receipt: record.receipt)
+        for records in [[record, conflicting, record], [conflicting, record]] {
+            let selected = try start(with: records)
+            XCTAssertTrue(selected.imported.isEmpty)
+            XCTAssertEqual(selected.extensions.map(\.id), ["official-domain"])
+            XCTAssertEqual(selected.conflictingImportIDs, [id])
+        }
     }
 
     func testAuxiliaryBackfillRejectsHashMatchingMalformedPayload() throws {

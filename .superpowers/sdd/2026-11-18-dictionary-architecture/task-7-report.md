@@ -109,6 +109,18 @@ Verification for these six closures:
 - `TMPDIR=/tmp python3 -m unittest discover -s apple/ios/Scripts -p test_copy_simulator_dictionaries.py -v`: 2 passed. From `apple/ios`, `xcodebuild -scheme LingxiIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/lingxi-task7-ios-derived build` succeeded. `codesign --verify --deep --strict` and `xcrun simctl install` passed for the Release app on `43C8A42A-DDD3-43A0-8CB0-60128FF14800`. Provisioning via `python3 apple/ios/Scripts/copy-simulator-dictionaries.py --destination 43C8A42A-DDD3-43A0-8CB0-60128FF14800 --source /Volumes/TBU/Workspace/Lingxi/.build/simulator-dictionaries` passed, followed by `xcrun simctl launch 43C8A42A-DDD3-43A0-8CB0-60128FF14800 com.lingxi.app`. App Group `active.json` and its manifest agreed on `2026.11.17.1` with 5 resources.
 - Interactive keyboard reload and physical devices were not verified. The iOS owner XCTest blocked in the prior round was not rerun. The ABI and Swift/Rust layouts are unchanged.
 
+## Two review fixes on `052ba3ee`
+
+- Shared host selection now collapses identical enabled optional records before marshaling. An ambiguous ID is omitted, logged, and exposed via `conflictingImportIDs`. The macOS library honors those IDs so legacy path reconciliation does not reintroduce an ambiguous registration or drop a healthy official host out of V1. The native macOS owner regression covers identical records and conflicting provenance in both orders, checks diagnostics and a base candidate, and verifies that startup leaves `imports.json` untouched.
+- The iOS bridge and its linked macOS source marshal a base as Base (0), a migrated historical extension as Domain (1), and a user extension as User (2). Official extensions still use manifest roles and are decoded as Domain by Rust. Both Swift test targets check raw kinds; the native iOS smoke verifies distinct candidates from the Domain and User fixtures. Neither Rust's malformed-caller rejection nor any C ABI layout changed.
+
+### Verification
+
+- Shared `swift test`: 50 passed. iOS `swift test`: 297 passed; native `RustFFISmokeTests` using the fixture/archive command above: 14 passed.
+- macOS `InputController` built. Direct runs passed: `FrameGateTests` (107 XCTest and 3 Swift Testing), `BridgeTests` (108), and `HostSupportTests.DictionaryLibraryTests` (3). The package-wide macOS baseline compile failures documented above were not rerun.
+- Guarded Rust `cargo test -p ffi --test versioned --test layout`: 11 + 18 passed. Regenerated `lingxi_track_a.h` matched byte-for-byte. `git diff --check` passed, and the pre-existing Task 6 report and core FFI hunks retained their baseline checksum.
+- The iOS Release simulator build succeeded using the `xcodebuild` command above. No simulator keyboard interaction or physical device verification was performed in this round.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

@@ -19,6 +19,8 @@ public struct DictionaryHostResources: Equatable, Sendable {
     public let previousReleaseID: String?
     public let manifest: Data
     public let imported: [DictionaryImportedResource]
+    /// Enabled optional imports omitted because their resource IDs are ambiguous.
+    public let conflictingImportIDs: Set<String>
     public let receipts: [DictionaryVerificationReceipt]
     /// Older completed releases can still use their explicit file paths until receipts are backfilled.
     public let supportsVersionedABI: Bool
@@ -84,24 +86,39 @@ extension DictionaryInstallation {
         func importedResource(_ record: DictionaryImportedResource) -> DictionaryHostResources.Resource {
             .init(id: record.id, url: root.appendingPathComponent(record.path))
         }
-        let usable = records.filter { record in
+        func usable(_ record: DictionaryImportedResource) -> Bool {
             let url = importedResource(record).url
             return url.pathExtension == "lx" && readable(url) && importReceiptMatches(record)
         }
-        let importedBase = usable.first { $0.kind == "base" && $0.provenance == .migratedLegacy }
-            ?? usable.first { $0.kind == "base" && $0.id == state.selectedBaseID }
         let base: DictionaryHostResources.Resource
-        var imports = usable.filter { $0.kind == "extension" && state.enabledExtensionIDs.contains($0.id) }
-            .sorted { $0.id < $1.id }
-        let officialExtensions = resources("extension")
-        let extensions = officialExtensions + imports.map(importedResource)
+        var imports: [DictionaryImportedResource] = []
         if official != nil {
             guard let selected = singleton("base"), selected.url.pathExtension == "lx" else { return nil }
             base = selected
         } else {
+            let bases = records.filter { $0.kind == "base" && usable($0) }
+            let importedBase = bases.first { $0.provenance == .migratedLegacy }
+                ?? bases.first { $0.id == state.selectedBaseID }
             guard let importedBase else { return nil }
             base = importedResource(importedBase)
-            imports.insert(importedBase, at: 0)
+            imports.append(importedBase)
+        }
+        let officialExtensions = resources("extension")
+        let reservedIDs = Set(officialExtensions.map(\.id) + [base.id])
+        let recordsByID = Dictionary(grouping: records, by: \.id)
+        var conflictingImportIDs: Set<String> = []
+        var extensions = officialExtensions
+        for id in state.enabledExtensionIDs.sorted() {
+            guard let group = recordsByID[id], let record = group.first(where: { $0.kind == "extension" }) else { continue }
+            // Compare persisted records before checking files so readability cannot break a tie.
+            guard !reservedIDs.contains(id), group.allSatisfy({ $0 == record }) else {
+                NSLog("Skipping imported dictionary extension %@: conflicting resource ID", id)
+                conflictingImportIDs.insert(id)
+                continue
+            }
+            guard usable(record) else { continue }
+            imports.append(record)
+            extensions.append(importedResource(record))
         }
         let releaseID = official?.release.releaseID
         let english = singleton("english")
@@ -115,7 +132,7 @@ extension DictionaryInstallation {
             levels: levels, auxiliary: auxiliary,
             activeReleaseID: releaseID, previousReleaseID: (try? previous())?.release.releaseID,
             manifest: try official.map { try Data(contentsOf: $0.directory.appendingPathComponent("manifest.json")) } ?? Data(),
-            imported: imports,
+            imported: imports, conflictingImportIDs: conflictingImportIDs,
             receipts: verification.values.filter { included.contains($0.resourceID) }.sorted { $0.resourceID < $1.resourceID },
             supportsVersionedABI: official == nil || hasReceiptIndex)
     }

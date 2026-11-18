@@ -24,8 +24,10 @@ func withDictionaryDistribution<Result>(
     }
     let ids = resources.imported.map { text($0.id) }
     let imported = resources.imported.map { value in
-        LxHostImportedResourceV1(id: text(value.id), path: text(resources.root.appendingPathComponent(value.path).path),
-            kind: value.kind == "base" ? 0 : 1, _pad: 0, byte_length: value.byteLength,
+        // Official extensions are sent in the manifest; Rust maps them to Domain.
+        let kind: UInt32 = value.kind == "base" ? 0 : (value.provenance == .migratedLegacy ? 1 : 2)
+        return LxHostImportedResourceV1(id: text(value.id), path: text(resources.root.appendingPathComponent(value.path).path),
+            kind: kind, _pad: 0, byte_length: value.byteLength,
             entry_count: value.entryCount, _pad2: 0, receipt: receipt(value.receipt))
     }
     let receipts = resources.receipts.map(receipt)

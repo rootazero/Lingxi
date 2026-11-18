@@ -133,6 +133,55 @@ struct RustFFISmokeTests {
 
     @Test
     @MainActor
+    func selectedImportsMarshalByKindAndProvenance() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let sample = try dictionaryURL()
+        let fixtureDirectory = sample.deletingLastPathComponent()
+        let basePath = "base/imported/sample.lx"
+        let userPath = "extensions/imported/zang.lx"
+        for (source, path) in [(sample, basePath), (fixtureDirectory.appendingPathComponent("zang.lx"), userPath)] {
+            let destination = installation.root.appendingPathComponent(path)
+            try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: source, to: destination)
+        }
+        // Install the synthetic fixture records; the engine below opens all three LX files.
+        try installation.backfillUserImport(id: "user-base", kind: "base", relativePath: basePath) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
+        try installation.backfillUserImport(id: "user-extension", kind: "extension", relativePath: userPath) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
+        let migratedRecords = try installation.importLegacy(
+            sources: [(fixtureDirectory.appendingPathComponent("zun.lx"), "extension")]
+        ) { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 1) }
+        let migrated = try #require(migratedRecords.first { $0.provenance == .migratedLegacy })
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: "user-base",
+            enabledExtensionIDs: [migrated.id, "user-extension"]))
+        let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        let distribution = try #require(paths.distribution)
+        #expect(distribution.imported.map(\.id) == ["user-base", migrated.id, "user-extension"])
+        withDictionaryDistribution(distribution) { raw in
+            #expect(raw.imported_count == 3)
+            #expect(UnsafeBufferPointer(start: raw.imported, count: Int(raw.imported_count)).map(\.kind) == [0, 1, 2])
+        }
+        let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(
+            resources: paths, configuration: IOSConfiguration().withScheme(.quanpin)))
+        defer { engine.destroy() }
+        #expect(try engine.dictionaryInfo().path == installation.root.appendingPathComponent(basePath).path)
+        for (keys, word) in [("zun", "尊"), ("zang", "赃")] {
+            var frame = try engine.process(.reset(nowMs: 1))
+            for (index, byte) in keys.utf8.enumerated() {
+                frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
+            }
+            #expect(frame.candidates.contains { $0.text == word })
+        }
+    }
+
+    @Test
+    @MainActor
     func legacyBootstrapImportOnlyAndOfficialReactivation() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)

@@ -311,10 +311,16 @@ public final class DictionaryLibrary: @unchecked Sendable {
         let records = (try? installation.importedResources()) ?? []
         let selection = (try? installation.selection()) ?? DictionarySelectionState()
         func imported(_ kind: String, in directory: URL) throws -> [DictionaryLibraryItem] {
+            var seenEnabledExtensions: Set<String> = []
             let catalog = records.filter { $0.kind == kind }.compactMap { record -> DictionaryLibraryItem? in
                 let url = root.appendingPathComponent(record.path)
                 guard installation.importReceiptMatches(record), fileManager.isReadableFile(atPath: url.path),
                       (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+                if let distribution, kind == "extension", selection.enabledExtensionIDs.contains(record.id) {
+                    // Keep registered paths consistent with the versioned projection.
+                    guard !distribution.conflictingImportIDs.contains(record.id),
+                          seenEnabledExtensions.insert(record.id).inserted else { return nil }
+                }
                 return DictionaryLibraryItem(id: record.id, name: url.deletingPathExtension().lastPathComponent, url: url, isBundled: false)
             }
             let registeredPaths = Set(records.filter { $0.kind == kind }.map {

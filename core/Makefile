@@ -47,11 +47,12 @@ V_WIKI   := 20231101.zh@b04c8d1c
 V_LCCC   := base@5bd582fa
 
 # 词库层级（嵌套）：basic ⊂ category ⊂ comprehensive。
-#   basic        = pinyin-data + phrase-pinyin-data（seed.lx）
+#   basic        = pinyin-data + phrase-pinyin-data（seed.lx；新包不再捆绑，仅供构建与旧安装迁移）
 #   category     = basic + THUOCL 领域类别词（category.lx）
 #   comprehensive = rime-wanxiang + basic + THUOCL 领域类别词（base.lx）
 # 「其它所有词库都是基础词库的扩充」：类别层与大而全层都必须包含基础词库的全部词条。
-# 文件名是宿主与下载契约的一部分，保持不变；层级 id 只写进 META 的 name。
+# 文件名是宿主与下载契约的一部分，保持不变；basic 的 seed 仅保留构建质量门禁与旧安装迁移用途，
+# 不表示新安装包继续捆绑 seed。层级 id 只写进 META 的 name。
 # category 当前只作数据层：引擎不加载它，但 base 与它共享同一批类别词。
 CATEGORY_NAME       ?= category
 CATEGORY_DISPLAY    ?= 类别词库
@@ -76,7 +77,7 @@ RETAINED_BASE_LAMBDA ?= 0.8
 RETAINED_BASE_KAPPA ?= 100
 RETAINED_BASE_MIN_BIGRAM ?= 3
 BASIC_DISPLAY       ?= 基础词库
-BASIC_DESC          ?= 高频基础词，随安装包分发；其它词库都在它之上扩充
+BASIC_DESC          ?= 高频基础词，供构建质量门禁与旧安装迁移，不进新安装包
 BASE_DISPLAY        ?= 大而全词库
 BASE_DESC           ?= 万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；语言模型派生自中文维基（share-alike）与 LCCC，整体按 CC-BY-SA-3.0 传播，首启下载，不进安装包
 
@@ -105,16 +106,13 @@ endef
 # `vocab-base.tsv`，两者只差计数语料：base.lx 用 wiki + LCCC，base-wx.lx 只用 LCCC
 # （它是全宽松许可变体）。所以这里只剩一条 count，由 WX_GOALS 守卫：只有命令行直接点
 # `base-wx` 时才执行，默认 `make all` 一条都不跑。
-# 它必须留在 `counts` 配方里：check-policy 的 check10 只解析 `vocab` / `counts` 两个配方，
-# `base-wx` 目标的 check10 就靠这条 `--out .../counts/base-wx` 认出来源。
-# 变量值不能带行尾反斜杠续行：policy.Makefile.parse 只读 `NAME := ...` 那一行。
-# `; fi` 前必须有空格：policy 的 `--out` 值用 `\S+` 取，没空格会把分号吞进路径。
+# 策略检查以 dry-run 查看展开后的 counts 命令。
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
 .PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack emoji-pack emoji-download vocab counts seed category domain base base-wx retained-base keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
-# 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
+# 顺序固定：先基础，再大而全（首启下载），最后类别（自有 counts/category）。
 all: seed base category domain english-pack emoji-pack keys check
 
 # data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
@@ -390,6 +388,10 @@ hand-fuzzy:
 # 只读仓库里的静态文件，不联网、不读 data/ 下的产物，所以可以在 check 之前跑。
 check-policy:
 	$(PY) check-policy
+
+# Expose the expanded NOTICE inputs without running any build recipes.
+policy-notice-%:
+	@printf '%s\n' '$(origin $*)' '$($*)'
 
 # 嵌套验证：基础 ⊂ 类别 ⊂ 大而全；领域层从大而全**源词表**筛出的旁路子集，允许包含被 base.lx 600k 裁掉的词。
 # 导出词库的全部词条做集合差集；任何一个上层缺下层的词，就是层级塌了（当初没给基础/类别词预留名额时真实发生过：

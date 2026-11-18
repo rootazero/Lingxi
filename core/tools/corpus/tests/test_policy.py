@@ -8,7 +8,10 @@ assets/licenses/），逐项验证 8 项检查的「通过」与「失败」两�
 from __future__ import annotations
 
 import shutil
+import tomllib
 from pathlib import Path
+
+import pytest
 
 from corpus.policy import check_policy, main
 
@@ -21,7 +24,7 @@ display_name = "基础词库"
 description = "通用词条"
 file = "seed.lx"
 license = "MIT AND Unicode-3.0"
-delivery = "bundled"
+delivery = "migration"
 build_target = "seed"
 sources = ["pinyin-data"]
 notice = ["pinyin-data"]
@@ -135,7 +138,7 @@ def make_repo(tmp_path: Path) -> Path:
     """造一个迷你仓库，返回 core/ 目录。"""
     core = tmp_path / "core"
     _write(core / "dictionaries.toml", REGISTRY)
-    _write(core / "Makefile", MAKEFILE)
+    _write(core / "Makefile", MAKEFILE.replace(r"\t", "\t").replace("\\\\\n", "\\\n") + "\npolicy-notice-%:\n\t@printf '%s\\n' '$(origin $*)' '$($*)'\n")
     _write(core / "tools/corpus/sources.toml", SOURCES)
     for name in ("pinyin-data", "example-src", "esdb"):
         _write(core / "assets/licenses" / name / "LICENSE", "MIT License\n")
@@ -189,6 +192,46 @@ def test_main_reports_failure(tmp_path, capsys):
     assert main(["--core-dir", str(core)]) == 1
     err = capsys.readouterr().err
     assert "check4:" in err
+
+
+def test_registry_rejects_duplicate_ids(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "dictionaries.toml", 'id = "comprehensive"', 'id = "basic"')
+    assert any(p.startswith("registry:") and "duplicate id" in p for p in problems_of(core))
+
+
+def test_registry_rejects_unknown_delivery(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "dictionaries.toml", 'delivery = "migration"', 'delivery = "package"')
+    assert any(p.startswith("registry:") and "delivery" in p for p in problems_of(core))
+
+
+def test_basic_migration_delivery_keeps_seed_build_target(tmp_path):
+    core = make_repo(tmp_path)
+    problems = problems_of(core)
+    assert not [p for p in problems if p.startswith("check8:")]
+    registry = tomllib.loads((CORE_DIR / "dictionaries.toml").read_text())
+    basic = next(entry for entry in registry["dictionary"] if entry["id"] == "basic")
+    assert (basic["delivery"], basic["build_target"]) == ("migration", "seed")
+
+
+@pytest.mark.parametrize(("old", "new", "field"), [
+    ('size_limit = 8388608', 'size_limit = true', 'size_limit'),
+    ('notice = ["pinyin-data"]', 'notice = "pinyin-data"', 'notice'),
+    ('license = "MIT AND Unicode-3.0"', 'license = ""', 'license'),
+    ('build_target = "seed"', 'build_target = "../seed"', 'build_target'),
+])
+def test_registry_rejects_malformed_values(tmp_path, old, new, field):
+    core = make_repo(tmp_path)
+    patch(core / "dictionaries.toml", old, new)
+    assert any(p.startswith("registry:") and field in p for p in problems_of(core))
+
+
+def test_check10_corpus_must_be_declared(tmp_path):
+    core = make_repo(tmp_path)
+    patch(core / "Makefile", "seed: dirs", "counts:\n\ttool count --corpus data/lccc.txt --out data/counts/seed\n\nseed: dirs")
+    patch(core / "Makefile", "pack --vocab $(GEN)/vocab-basic.tsv", "pack --counts data/counts/seed --vocab $(GEN)/vocab-basic.tsv")
+    assert_fails(problems_of(core), 10, "lccc")
 
 
 # --- check 1：build_target 存在 ------------------------------------------
@@ -320,6 +363,7 @@ def test_check7_ignores_dir_without_license_file(tmp_path):
 
 def test_check8_bundled_with_copyleft_license(tmp_path):
     core = make_repo(tmp_path)
+    patch(core / "dictionaries.toml", 'delivery = "migration"', 'delivery = "bundled"')
     patch(core / "dictionaries.toml", 'license = "MIT AND Unicode-3.0"', 'license = "GPL-3.0-only"')
     patch(core / "Makefile", '--license "MIT AND Unicode-3.0"', "--license GPL-3.0-only")
     assert_fails(problems_of(core), 8, "bundled")
@@ -327,6 +371,7 @@ def test_check8_bundled_with_copyleft_license(tmp_path):
 
 def test_check8_bundled_with_copyleft_source(tmp_path):
     core = make_repo(tmp_path)
+    patch(core / "dictionaries.toml", 'delivery = "migration"', 'delivery = "bundled"')
     patch(core / "dictionaries.toml", 'sources = ["pinyin-data"]', 'sources = ["pinyin-data", "example-src"]')
     assert_fails(problems_of(core), 8, "bundled")
 

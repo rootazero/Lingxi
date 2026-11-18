@@ -26,14 +26,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import subprocess
 import sys
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-
-# 变量替换的最大递归深度；超出的引用原样保留。
-MAX_EXPANSION_DEPTH = 5
 
 # copyleft 许可关键词（大小写不敏感）。含这些词的许可视为 copyleft。
 COPYLEFT_KEYWORDS = ("GPL", "AGPL", "LGPL", "SSPL")
@@ -77,14 +76,6 @@ NOTICE_VAR_BY_DICTIONARY = {
     "domain": "NOTICE_SRCS_DOMAIN",
 }
 
-# `NAME := value` / `NAME ?= value` / `NAME = value`；行首无空白。
-_ASSIGN_RE = re.compile(
-    r"^(?P<name>[A-Za-z_][A-Za-z0-9_.-]*)[ \t]*(?P<op>\?=|::=|:=|=)[ \t]*(?P<value>.*)$"
-)
-# 目标行：行首无空白，`<name>:` 或 `<name> ::`。`NAME := x` 不匹配（冒号后是 `=`）。
-_TARGET_RE = re.compile(r"^(?P<name>[^\s:=#][^:=]*?)[ \t]*(?P<sep>::|:)(?=[ \t]|$)")
-# 变量引用 `$(VAR)` / `${VAR}`。
-_VAR_RE = re.compile(r"\$[({](?P<name>[A-Za-z_][A-Za-z0-9_.-]*)[)}]")
 # 命令行参数 `--flag value` / `--flag=value`；value 可以是双引号或单引号包裹的。
 _FLAG_RE = re.compile(
     r"--(?P<flag>[A-Za-z][A-Za-z0-9-]*)(?:[ \t]+|=)"
@@ -98,93 +89,31 @@ def is_copyleft(license_str: str) -> bool:
     return any(keyword in upper for keyword in COPYLEFT_KEYWORDS)
 
 
-@dataclass
-class Makefile:
-    """core/Makefile 的最小解析：变量表、目标集合、每个目标的配方文本。"""
+def _make(core_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"}}
+    return subprocess.run(
+        ["make", "-s", "--no-print-directory", *args], cwd=core_dir,
+        env=env, capture_output=True, text=True,
+    )
 
-    variables: dict[str, str] = field(default_factory=dict)
-    targets: set[str] = field(default_factory=set)
-    recipes: dict[str, str] = field(default_factory=dict)
 
-    @classmethod
-    def parse(cls, text: str) -> "Makefile":
-        raw_lines = text.splitlines()
-        # 注释行与 define/endef 块都不是配方内容，先剔除，避免把两个目标之间的
-        # 说明文字当成上一个目标的配方。
-        lines: list[str] = []
-        in_define = False
-        for line in raw_lines:
-            if not in_define and line[:1] not in ("", " ", "\t") and line.startswith("define"):
-                in_define = True
-                continue
-            if in_define:
-                if line[:1] not in ("", " ", "\t") and line.startswith("endef"):
-                    in_define = False
-                continue
-            if line.lstrip().startswith("#"):
-                continue
-            lines.append(line)
-
-        variables: dict[str, str] = {}
-        for line in lines:
-            if not line or line[0] in " \t":
-                continue
-            match = _ASSIGN_RE.match(line)
-            if not match:
-                continue
-            name = match.group("name")
-            op = match.group("op")
-            value = match.group("value").strip()
-            if op == "?=" and name in variables:
-                continue  # ?= 只在变量未定义时生效
-            variables[name] = value
-
-        targets: list[tuple[str, int]] = []
-        for index, line in enumerate(lines):
-            if not line or line[0] in " \t":
-                continue
-            match = _TARGET_RE.match(line)
-            if match:
-                targets.append((match.group("name").strip(), index))
-
-        recipes: dict[str, str] = {}
-        for position, (name, index) in enumerate(targets):
-            end = targets[position + 1][1] if position + 1 < len(targets) else len(lines)
-            recipes.setdefault(name, "\n".join(lines[index + 1 : end]))
-
-        return cls(
-            variables=variables,
-            targets={name for name, _ in targets},
-            recipes=recipes,
-        )
-
-    def expand(self, text: str, depth: int = 0) -> str:
-        """展开 `$(VAR)` / `${VAR}`；未知变量原样保留，替换深度不超过 5。"""
-        if depth > MAX_EXPANSION_DEPTH:
-            return text
-
-        def replace(match: re.Match[str]) -> str:
-            name = match.group("name")
-            raw = self.variables.get(name)
-            if raw is None:
-                return match.group(0)
-            return self.expand(raw, depth + 1)
-
-        return _VAR_RE.sub(replace, text)
-
-    def variable(self, name: str) -> str | None:
-        """取变量原始值（未展开）；不存在返回 None。"""
-        return self.variables.get(name)
-
-    def recipe(self, target: str) -> str:
-        """取目标配方文本（未展开）。"""
-        return self.recipes.get(target, "")
+def _build_probe(core_dir: Path, target: str) -> subprocess.CompletedProcess[str]:
+    prerequisites = {
+        "vocab": ("dirs", "download", "lexicon"),
+        "counts": ("dirs", "corpus", "vocab"),
+        "check": ("check-policy", "check-nesting"),
+    }.get(target, ("dirs", "counts", "lexicon-english"))
+    args = [item for prerequisite in prerequisites for item in ("-o", prerequisite)]
+    if target == "counts":
+        args.append("WX_GOALS=1")
+    return _make(core_dir, "-n", *args, "--", target)
 
 
 def _flags(text: str) -> dict[str, list[str]]:
     """从文本里抽出 `--flag value` 形式的参数；同名参数保留全部取值。"""
     found: dict[str, list[str]] = {}
-    for match in _FLAG_RE.finditer(text):
+    for match in _FLAG_RE.finditer(text.replace("\\\n", " ")):
         flag = match.group("flag")
         value = match.group("dq")
         if value is None:
@@ -253,11 +182,81 @@ class Entry:
         return str(self.fields.get("lexicon_words", "") or "")
 
 
-def _load_entries(path: Path) -> list[Entry]:
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    entries = [Entry("dictionary", dict(item)) for item in data.get("dictionary", [])]
-    entries += [Entry("asset", dict(item)) for item in data.get("asset", [])]
-    return entries
+ALLOWED_DELIVERIES = frozenset({"migration", "download", "artifact", "asset", "bundled"})
+
+
+@dataclass
+class Registry:
+    """Validated structured view of the dictionary registry."""
+
+    entries: list[Entry]
+
+    @property
+    def dictionaries(self) -> list[Entry]:
+        return [entry for entry in self.entries if entry.kind == "dictionary"]
+
+
+def _invalid_fields(entry: Entry) -> list[str]:
+    fields = entry.fields
+    invalid = []
+    for name in ("id", "license", "delivery", "file", "display_name", "description",
+                 "build_target", "vocab_file", "vocab_baseline", "lexicon_words"):
+        if name in fields and not isinstance(fields[name], str):
+            invalid.append(name)
+    for name in ("sources", "notice", "merged_into"):
+        values = fields.get(name, [])
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not re.fullmatch(r"[\w.-]+", value) or value in {".", ".."}
+            for value in values
+        ):
+            invalid.append(name)
+    for name in ("size_limit", "min_count"):
+        value = fields.get(name, 0)
+        if type(value) is not int or value < 0:
+            invalid.append(name)
+    return invalid
+
+
+def _load_registry(path: Path) -> tuple[Registry | None, list[str]]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return None, [f"registry: 无法解析 {path}: {exc}"]
+
+    for kind in ("dictionary", "asset"):
+        blocks = data.get(kind, [])
+        if not isinstance(blocks, list) or any(not isinstance(item, dict) for item in blocks):
+            return None, [f"registry: {kind} must be an array of tables"]
+    entries = [Entry(kind, item) for kind in ("dictionary", "asset") for item in data.get(kind, [])]
+    problems: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        invalid = _invalid_fields(entry)
+        if invalid:
+            problems.extend(f"registry: {entry.fields.get('id', entry.kind)!r} invalid {name}" for name in invalid)
+            continue
+        if not entry.id:
+            problems.append(f"registry: {entry.kind} 缺少 id")
+        elif entry.id in seen:
+            problems.append(f"registry: duplicate id '{entry.id}'")
+        seen.add(entry.id)
+        if entry.delivery not in ALLOWED_DELIVERIES:
+            problems.append(
+                f"registry: {entry.id} 的 delivery '{entry.delivery}' 无效；"
+                f"允许值为 {sorted(ALLOWED_DELIVERIES)}"
+            )
+        if not entry.license.strip():
+            problems.append(f"registry: {entry.id} 缺少 license")
+        if not entry.notice:
+            problems.append(f"registry: {entry.id} 缺少 notice")
+        if not entry.build_target:
+            problems.append(f"check1: {entry.id} 没有 build_target")
+        elif not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", entry.build_target):
+            problems.append(f"registry: {entry.id} invalid build_target")
+        if ((entry.kind == "asset") != (entry.delivery == "asset")
+                or (entry.id == "category" and entry.delivery != "artifact")):
+            problems.append(f"registry: {entry.id} delivery conflicts with artifact/runtime mapping")
+    return Registry(entries), problems
 
 
 def _logical_lines(recipe: str) -> list[str]:
@@ -332,6 +331,10 @@ def _license_files(directory: Path) -> bool:
 
 def check_policy(core_dir: Path) -> list[str]:
     """跑完 10 项检查，返回问题列表；空列表 = 全绿。"""
+    return _check_policy(core_dir)[0]
+
+
+def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
     core_dir = Path(core_dir)
     problems: list[str] = []
 
@@ -346,10 +349,15 @@ def check_policy(core_dir: Path) -> list[str]:
     if not licenses_dir.is_dir():
         problems.append(f"input: 缺少目录 {licenses_dir}")
     if problems:
-        return problems
+        return problems, None
 
-    entries = _load_entries(registry_path)
-    makefile = Makefile.parse(makefile_path.read_text(encoding="utf-8"))
+    registry, registry_problems = _load_registry(registry_path)
+    if registry_problems:
+        return registry_problems, None
+    assert registry is not None
+    entries = registry.entries
+    recipes = {target: _build_probe(core_dir, target) for target in
+               {"vocab", "counts", "check"} | {entry.build_target for entry in entries if entry.build_target}}
     source_data = tomllib.loads(sources_path.read_text(encoding="utf-8"))
     source_licenses = {
         name: str((block or {}).get("license", "") or "")
@@ -357,14 +365,14 @@ def check_policy(core_dir: Path) -> list[str]:
         if isinstance(block, dict)
     }
 
-    dictionaries = [entry for entry in entries if entry.kind == "dictionary"]
+    dictionaries = registry.dictionaries
 
     # --- check 1: build_target 必须是真实目标 -------------------------------
     for entry in entries:
         target = entry.build_target
         if not target:
             problems.append(f"check1: {entry.id} 没有 build_target")
-        elif target not in makefile.targets:
+        elif recipes[target].returncode != 0:
             problems.append(
                 f"check1: {entry.id} 的 build_target '{target}' 在 core/Makefile 里不存在"
             )
@@ -409,11 +417,13 @@ def check_policy(core_dir: Path) -> list[str]:
         var = NOTICE_VAR_BY_DICTIONARY.get(
             entry.id, "NOTICE_SRCS_" + entry.build_target.upper().replace("-", "_")
         )
-        raw = makefile.variable(var)
+        notice = _make(core_dir, "policy-notice-" + var)
+        lines = notice.stdout.splitlines()
+        raw = lines[1] if notice.returncode == 0 and len(lines) == 2 and lines[0] != "undefined" else None
         if raw is None:
             problems.append(f"check4: {entry.id} 在 core/Makefile 里找不到变量 {var}")
             continue
-        in_makefile = set(makefile.expand(raw).split())
+        in_makefile = set(raw.split())
         in_registry = set(entry.notice)
         if in_makefile != in_registry:
             only_registry = sorted(in_registry - in_makefile)
@@ -426,7 +436,7 @@ def check_policy(core_dir: Path) -> list[str]:
     # --- check 5: 打包参数一致 ---------------------------------------------
     for entry in dictionaries:
         target = entry.build_target
-        text = makefile.expand(makefile.recipe(target))
+        text = recipes[target].stdout
         flags = _flags(text)
 
         expected = entry.license
@@ -483,7 +493,7 @@ def check_policy(core_dir: Path) -> list[str]:
                 )
 
     # --- check 6: 体积门禁存在且数值一致 ------------------------------------
-    check_text = makefile.expand(makefile.recipe("check"))
+    check_text = recipes["check"].stdout
     for entry in dictionaries:
         limit = _as_int(entry.fields.get("size_limit", 0))
         if limit <= 0:
@@ -532,7 +542,7 @@ def check_policy(core_dir: Path) -> list[str]:
                 )
 
     # --- check 9: 分层接线（基线层 → 本层词表 → 打包） -----------------------
-    derivation = _vocab_derivation(makefile.expand(makefile.recipe("vocab")))
+    derivation = _vocab_derivation(recipes["vocab"].stdout)
     by_id = {entry.id: entry for entry in dictionaries}
     for entry in dictionaries:
         baseline_id = entry.vocab_baseline
@@ -567,7 +577,7 @@ def check_policy(core_dir: Path) -> list[str]:
                     f"没有被生成"
                 )
             target = entry.build_target
-            text = makefile.expand(makefile.recipe(target))
+            text = recipes[target].stdout
             pack_vocabs = {
                 Path(value).name for value in _flags(text).get("vocab", [])
             }
@@ -596,12 +606,12 @@ def check_policy(core_dir: Path) -> list[str]:
             baseline_id = baseline.vocab_baseline if baseline else ""
 
     # --- check 10: 语料来源声明（用了哪份语料，产物就得声明哪个来源） ---------
-    counts_sources = _counts_sources(makefile.expand(makefile.recipe("counts")))
+    counts_sources = _counts_sources(recipes["counts"].stdout)
     for entry in entries:
         target = entry.build_target
         if not target:
             continue
-        text = makefile.expand(makefile.recipe(target))
+        text = recipes[target].stdout
         if not text.strip():
             continue
         flags = _flags(text)
@@ -630,7 +640,7 @@ def check_policy(core_dir: Path) -> list[str]:
                         f"但 --source 里没有声明这个来源"
                     )
 
-    return problems
+    return problems, registry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -645,7 +655,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     core_dir = args.core_dir if args.core_dir is not None else Path(__file__).resolve().parents[3]
-    problems = check_policy(core_dir)
+    problems, registry = _check_policy(core_dir)
 
     if problems:
         for problem in problems:
@@ -656,12 +666,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    registry_path = Path(core_dir) / "dictionaries.toml"
-    dictionaries = assets = 0
-    if registry_path.is_file():
-        data = tomllib.loads(registry_path.read_text(encoding="utf-8"))
-        dictionaries = len(data.get("dictionary", []))
-        assets = len(data.get("asset", []))
+    assert registry is not None
+    dictionaries = len(registry.dictionaries)
+    assets = len(registry.entries) - dictionaries
     print(
         f"check-policy: OK (10 checks, {dictionaries} dictionaries + {assets} asset"
         f"{'s' if assets != 1 else ''})"

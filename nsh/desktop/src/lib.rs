@@ -271,6 +271,7 @@ fn output_source(source: OutputSource) -> String {
         OutputSource::Raw => "raw",
         OutputSource::Direct => "direct",
         OutputSource::Punctuation => "punctuation",
+        OutputSource::Correction => "correction",
     }
     .to_owned()
 }

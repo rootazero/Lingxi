@@ -5,6 +5,7 @@
 pub mod build;
 pub mod catalog;
 pub mod dictionary;
+pub mod distribution;
 pub mod entry;
 pub mod error;
 pub mod lookup;
@@ -21,6 +22,10 @@ pub use catalog::{
     ReloadResult, RemovalReceipt, TRASH_DIR_NAME,
 };
 pub use dictionary::{DictEntry, Dictionary, WordRef};
+pub use distribution::{
+    DistributionAdapter, DistributionError, FileIdentity, ImportedResource, VerificationReceipt,
+    build_snapshot,
+};
 pub use entry::{Entry, ScoredEntry};
 pub use error::Error;
 pub use manifest::{

@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 import LingxiIOSAI
 import LingxiIOSRustBridge
 import LingxiIOSShared
@@ -907,6 +908,28 @@ struct SettingsTests {
         var frame = try engine.process(.reset(nowMs: 1))
         for byte in "zun".utf8 { frame = try engine.process(.char(byte, nowMs: 2)) }
         #expect(frame.candidates.contains { $0.text == "尊" })
+
+        let installation = DictionaryInstallation(root: shared.appendingPathComponent("dict"))
+        let firstDomain = try #require(try installation.importedResources().first { $0.kind == "extension" })
+        var selection = try installation.selection()
+        #expect(selection.enabledExtensionIDs == [firstDomain.id])
+        selection.enabledExtensionIDs.remove(firstDomain.id)
+        try installation.setSelection(selection)
+
+        // A later app bundle supplies a different domain after the keyboard domain was disabled.
+        let secondApp = root.appendingPathComponent("UpdatedFixture.app")
+        let secondDictionaries = secondApp.appendingPathComponent("Dictionaries")
+        try files.createDirectory(at: secondDictionaries, withIntermediateDirectories: true)
+        try files.copyItem(at: app.appendingPathComponent("Info.plist"), to: secondApp.appendingPathComponent("Info.plist"))
+        let secondFixture = try #require(fixtures.url(forResource: "zang", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        try files.copyItem(at: secondFixture, to: secondDictionaries.appendingPathComponent("domain.lx"))
+        _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: try #require(Bundle(url: secondApp)))
+
+        let domains = try installation.importedResources().filter { $0.kind == "extension" }
+        #expect(domains.count == 2)
+        #expect(domains.contains { $0.id == firstDomain.id })
+        let secondDomain = try #require(domains.first { $0.id != firstDomain.id })
+        #expect(try installation.selection().enabledExtensionIDs == [secondDomain.id])
     }
 
     @Test(arguments: [true, false])

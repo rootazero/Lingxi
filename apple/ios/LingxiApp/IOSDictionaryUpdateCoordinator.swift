@@ -56,9 +56,12 @@ final class IOSDictionaryUpdateCoordinator {
                     }
                     guard result.diagnostics.isEmpty else { continue }
                     if kind == "extension" {
-                        let domains = result.records.filter { $0.kind == "extension" && $0.provenance == .migratedLegacy }.map(\.id)
+                        let digest = try dictionarySHA256(file: url)
+                        guard let domain = result.records.first(where: {
+                            $0.kind == "extension" && $0.provenance == .migratedLegacy && $0.receipt.sha256 == digest
+                        }) else { continue }
                         var selection = try installation.selection()
-                        selection.enabledExtensionIDs.formUnion(domains)
+                        selection.enabledExtensionIDs.insert(domain.id)
                         try installation.setSelection(selection)
                     }
                     try Data().write(to: marker, options: .atomic)

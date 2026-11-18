@@ -25,6 +25,7 @@ public enum IOSDictionaryReleaseValidation {
             raw.version = UInt32(LX_HOST_CONFIG_VERSION)
             raw.dict_path = LxBytes(ptr: path.baseAddress, len: UInt32(path.count), _pad: 0)
             raw.page_size = 8
+            raw.max_candidates = UInt32(LX_MAX_CANDIDATES_LIMIT)
             return lx_host_create(&raw, &handle)
         }
         guard status == 0, let handle else {

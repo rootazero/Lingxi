@@ -122,6 +122,19 @@ struct RustFFISmokeTests {
         ), "Run Scripts/prepare-ios-ffi-tests.sh before the live FFI suite")
     }
 
+    @Test
+    func legacyValidationAcceptsNativeFixtures() throws {
+        let sample = try dictionaryURL()
+        let fixtures = sample.deletingLastPathComponent()
+        for (file, kind, entryCount) in [(sample, "base", UInt64(54)),
+            (fixtures.appendingPathComponent("zun.lx"), "extension", 1),
+            (fixtures.appendingPathComponent("zang.lx"), "extension", 1)] {
+            let validation = try IOSDictionaryReleaseValidation.validateLegacyDictionary(file, kind: kind)
+            #expect(validation.formatVersion == 1)
+            #expect(validation.entryCount == entryCount)
+        }
+    }
+
     private func learningRows(_ directory: URL, _ name: String) throws -> String {
         let manifest = directory.appendingPathComponent("learning-current")
         guard FileManager.default.fileExists(atPath: manifest.path) else { return "" }

@@ -152,6 +152,13 @@ Verification for these six closures:
 - Focused macOS builds and direct suites passed: `FrameGateTests` (113 XCTest and 3 Swift Testing cases), `BridgeTests` (108), and `HostSupportTests.DictionaryLibraryTests` (3). Shared `swift test` passed 50; guarded Rust FFI `layout` and `versioned` passed 18 and 11. The full macOS package suite and simulator/device validation were not rerun for this fix.
 - Eligible files with persistent errors may be retried on each startup; the existing validator does not distinguish permanent errors from transient ones. Existing completion markers are still honored.
 
+## iOS legacy validation and selection fixes on `e6f41d11`
+
+- The standalone legacy validator now passes `LX_MAX_CANDIDATES_LIMIT`, matching the engine while retaining `lx_host_create`, no learning store, and the existing format and entry-count checks. The direct native smoke rejected `sample.lx` on the old configuration and now accepts `sample.lx`, `zun.lx`, and `zang.lx` with 54, 1, and 1 entries respectively.
+- The iOS app owner enables only the migrated extension whose receipt SHA-256 matches the source it just imported. Earlier selections, base precedence, and the old fallback are unchanged. The hosted regression migrates a keyboard domain, disables it, and migrates a distinct app domain on the next startup. A separate macOS-native probe compiling the actual iOS coordinator reproduced two records/two enabled before the fix and verified two records/one enabled (only the second domain) after it.
+- iOS SwiftPM: 297 passed. Shared SwiftPM: 50 passed. Native iOS `RustFFISmokeTests` using the fixture/archive command above: 15 passed. Guarded Rust FFI `layout` and `versioned`: 18 and 11 passed; regenerated `lingxi_track_a.h` matched the checked-in header.
+- The Release simulator build succeeded. The hosted simulator XCTest was blocked by the existing `KeyboardSpeechCoordinator` missing-type errors in `LingxiKeyboardViewController.swift`. The native probe is not simulator UI or physical device evidence.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

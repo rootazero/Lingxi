@@ -4,12 +4,13 @@
 //! `engine::Engine` 的 base；`Engine::reload_catalog` 负责把这里发现的不可变快照采纳到
 //! 运行中的引擎。这里的 API 只承诺文件系统与快照的一致性，不承诺调用方已经完成运行时切换。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::distribution::OfficialProvenance;
 use crate::manifest::{
     LEXICON_MANIFEST_FILE, LexiconId, LexiconManifest, MAX_MANIFEST_BYTES, ManifestError,
 };
@@ -57,7 +58,7 @@ pub enum CatalogError {
     #[error("lexicon payload `{path}` is invalid: {reason}")]
     Payload { path: String, reason: String },
     #[error("invalid lexicon snapshot: {0}")]
-    Snapshot(&'static str),
+    Snapshot(String),
     #[error("too many lexicons under `{path}` (limit {limit})")]
     TooMany { path: String, limit: usize },
 }
@@ -98,6 +99,7 @@ pub struct LexiconSnapshot {
     fingerprints: Vec<PayloadFingerprint>,
     /// 与 `manifests` 对齐的显式 payload 路径；旧平面快照为空并沿用 root/id/file_name 推导。
     payload_paths: Vec<PathBuf>,
+    official_provenance: BTreeMap<LexiconId, OfficialProvenance>,
     enabled_ids: Vec<LexiconId>,
 }
 
@@ -143,20 +145,22 @@ impl LexiconSnapshot {
         mut payload_paths: Vec<PathBuf>,
     ) -> Result<LexiconSnapshot, CatalogError> {
         if generation == 0 {
-            return Err(CatalogError::Snapshot("generation must start at 1"));
+            return Err(CatalogError::Snapshot("generation must start at 1".into()));
         }
         if manifests.len() > MAX_LEXICONS {
-            return Err(CatalogError::Snapshot("too many manifests"));
+            return Err(CatalogError::Snapshot("too many manifests".into()));
         }
         if !fingerprints.is_empty() && fingerprints.len() != manifests.len() {
-            return Err(CatalogError::Snapshot("payload fingerprint count mismatch"));
+            return Err(CatalogError::Snapshot(
+                "payload fingerprint count mismatch".into(),
+            ));
         }
         // 公开字段可以绕过解析器直接构造；快照是最后一道校验，不能信任字段。
         for manifest in &manifests {
             manifest.validate()?;
         }
         if !payload_paths.is_empty() && payload_paths.len() != manifests.len() {
-            return Err(CatalogError::Snapshot("payload path count mismatch"));
+            return Err(CatalogError::Snapshot("payload path count mismatch".into()));
         }
         // Keep paths aligned while sorting manifests by stable ID.
         let paths_provided = !payload_paths.is_empty();
@@ -183,7 +187,7 @@ impl LexiconSnapshot {
             .map(|(manifest, _, _)| manifest.clone())
             .collect();
         if manifests.windows(2).any(|pair| pair[0].id == pair[1].id) {
-            return Err(CatalogError::Snapshot("duplicate lexicon id"));
+            return Err(CatalogError::Snapshot("duplicate lexicon id".into()));
         }
         fingerprints = indexed
             .iter()
@@ -208,14 +212,29 @@ impl LexiconSnapshot {
             manifests,
             fingerprints,
             payload_paths,
+            official_provenance: BTreeMap::new(),
             enabled_ids,
         })
+    }
+
+    pub(crate) fn with_official_provenance(
+        mut self,
+        provenance: BTreeMap<LexiconId, OfficialProvenance>,
+    ) -> Self {
+        self.official_provenance = provenance;
+        self
+    }
+
+    /// Release-level provenance for an adopted official resource; absent for flat or imported entries.
+    pub fn official_provenance(&self, id: &LexiconId) -> Option<&OfficialProvenance> {
+        self.official_provenance.get(id)
     }
 
     pub fn same_content(&self, other: &LexiconSnapshot) -> bool {
         self.manifests == other.manifests
             && self.fingerprints == other.fingerprints
             && self.payload_paths == other.payload_paths
+            && self.official_provenance == other.official_provenance
             && self.enabled_ids == other.enabled_ids
     }
 
@@ -527,7 +546,7 @@ impl LexiconCatalog {
             .snapshot
             .generation()
             .checked_add(1)
-            .ok_or(CatalogError::Snapshot("generation overflow"))?;
+            .ok_or(CatalogError::Snapshot("generation overflow".into()))?;
         LexiconSnapshot::with_payloads(generation, entries, enabled)
     }
 
@@ -614,7 +633,7 @@ fn pair_entries(
 ) -> Result<Vec<(LexiconManifest, PayloadFingerprint)>, CatalogError> {
     if manifests.len() != fingerprints.len() {
         return Err(CatalogError::Snapshot(
-            "discovery payload fingerprint count mismatch",
+            "discovery payload fingerprint count mismatch".into(),
         ));
     }
     Ok(manifests.into_iter().zip(fingerprints).collect())
@@ -800,5 +819,5 @@ fn unique_child(dir: &Path, prefix: &str, stem: &str) -> Result<PathBuf, Catalog
             Err(source) => return Err(io_error(&candidate)(source)),
         }
     }
-    Err(CatalogError::Snapshot("no free quarantine name"))
+    Err(CatalogError::Snapshot("no free quarantine name".into()))
 }

@@ -3,9 +3,16 @@
 use std::fs;
 use std::path::Path;
 
-use dict::{FileIdentity, VerificationReceipt, build_snapshot};
+use dict::{
+    FileIdentity, ImportedResource, VerificationReceipt, build_snapshot,
+    build_snapshot_with_diagnostics,
+};
 
 const SAMPLE: &str = include_str!("../../../assets/sample/sample.tsv");
+const RELEASE: &str = "2026.11.18.1";
+const EMPTY: &[u8] = br#"{"schema_version":1,"release_id":"2026.11.18.1","resources":[]}"#;
+const BASE_PATH: &str = "base/official/2026.11.18.1/base.lx";
+const EXT_PATH: &str = "extensions/official/2026.11.18.1/a.lx";
 
 fn payload(path: &Path) -> FileIdentity {
     let entries = dict::tsv::parse_tsv(SAMPLE).unwrap();
@@ -30,8 +37,8 @@ fn manifest(base_len: u64, ext_len: u64) -> Vec<u8> {
       "schema_version": 1,
       "release_id": "2026.11.18.1",
       "resources": [
-        {"id":"official-base","kind":"base","filename":"base.lx","byte_length":BASE_LEN,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
-        {"id":"official-ext-a","kind":"extension","filename":"a.lx","byte_length":EXT_LEN,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+        {"id":"official-base","kind":"base","filename":"base.lx","byte_length":BASE_LEN,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","license":"test-only","version":"2026.11.18.1"},
+        {"id":"official-ext-a","kind":"extension","filename":"a.lx","byte_length":EXT_LEN,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","license":"test-only","version":"2026.11.18.1"},
         {"id":"english","kind":"english","filename":"english.tsv","byte_length":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
       ]
     }"#;
@@ -51,67 +58,452 @@ fn receipt(id: &str, path: &str, identity: FileIdentity) -> VerificationReceipt 
     }
 }
 
+fn install(root: &Path, id: &str, relative: &str) -> VerificationReceipt {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut receipt = receipt(id, relative, payload(&path));
+    receipt.byte_length = fs::metadata(path).unwrap().len();
+    receipt
+}
+
+fn import_base(root: &Path) -> ImportedResource {
+    let relative = "base/imported/user-base.lx";
+    let mut receipt = install(root, "user-base", relative);
+    receipt.release_id = None;
+    ImportedResource {
+        id: receipt.resource_id.clone(),
+        kind: dict::LexiconKind::Base,
+        path: root.join(relative),
+        byte_length: receipt.byte_length,
+        entry_count: 0,
+        receipt,
+    }
+}
+
 #[test]
 fn active_release_maps_multiple_lx_resources_and_excludes_sidecars() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let base = root.join("base/official/2026.11.18.1/base.lx");
-    let extension = root.join("extensions/official/2026.11.18.1/a.lx");
-    fs::create_dir_all(base.parent().unwrap()).unwrap();
-    fs::create_dir_all(extension.parent().unwrap()).unwrap();
-    let base_identity = payload(&base);
-    let ext_identity = payload(&extension);
-    let base_len = fs::metadata(&base).unwrap().len();
-    let ext_len = fs::metadata(&extension).unwrap().len();
-    let mut base_receipt = receipt(
-        "official-base",
-        "base/official/2026.11.18.1/base.lx",
-        base_identity,
-    );
-    base_receipt.byte_length = base_len;
-    let mut ext_receipt = receipt(
-        "official-ext-a",
-        "extensions/official/2026.11.18.1/a.lx",
-        ext_identity,
-    );
-    ext_receipt.byte_length = ext_len;
-    let snapshot = build_snapshot(
+    let base = install(root, "official-base", BASE_PATH);
+    let a = install(root, "official-ext-a", EXT_PATH);
+    let b = install(
         root,
-        &manifest(base_len, ext_len),
-        Some("2026.11.18.1"),
+        "official-ext-b",
+        "extensions/official/2026.11.18.1/b.lx",
+    );
+    let bad = install(root, "bad-ext", "extensions/official/2026.11.18.1/bad.lx");
+    fs::remove_file(root.join(&bad.relative_path)).unwrap();
+    let release = String::from_utf8(manifest(base.byte_length, a.byte_length)).unwrap();
+    let extension = release
+        .lines()
+        .find(|line| line.contains("official-ext-a"))
+        .unwrap();
+    let release = release.replace(
+        extension,
+        &format!(
+            "{extension}\n{}\n{}",
+            extension
+                .replace("official-ext-a", "official-ext-b")
+                .replace("a.lx", "b.lx"),
+            extension
+                .replace("official-ext-a", "bad-ext")
+                .replace("a.lx", "bad.lx"),
+        ),
+    );
+    let (snapshot, diagnostics) = build_snapshot_with_diagnostics(
+        root,
+        release.as_bytes(),
+        Some(RELEASE),
         None,
         &[],
         &[],
-        &[base_receipt, ext_receipt],
+        &[base, a, b, bad],
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot
+            .enabled()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["official-base", "official-ext-a", "official-ext-b"]
+    );
+    assert_eq!(
+        snapshot.payload_path(&snapshot.list()[0].id),
+        Some(root.join(BASE_PATH).as_path())
+    );
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("bad-ext"));
+}
+
+#[test]
+fn structured_parser_rejects_trailing_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let error = build_snapshot(
+        temp.path(),
+        br#"{"schema_version":1,"release_id":"r","resources":[]} trailing"#,
+        Some("r"),
+        None,
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("trailing JSON content"));
+}
+
+#[test]
+fn selected_imported_base_is_unique() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("base/imported/user-base.lx");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let identity = payload(&path);
+    let length = fs::metadata(&path).unwrap().len();
+    let record = |id: &str| ImportedResource {
+        id: id.into(),
+        kind: dict::LexiconKind::Base,
+        path: path.clone(),
+        byte_length: length,
+        entry_count: 0,
+        receipt: VerificationReceipt {
+            resource_id: id.into(),
+            release_id: None,
+            relative_path: "base/imported/user-base.lx".into(),
+            byte_length: length,
+            sha256: "0".repeat(64),
+            file_identity: identity,
+        },
+    };
+    let selected = vec!["user-base".into(), "other-base".into()];
+    let error = build_snapshot(
+        temp.path(),
+        br#"{"schema_version":1,"release_id":"r","resources":[]}"#,
+        None,
+        None,
+        &selected,
+        &[record("user-base"), record("other-base")],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("duplicate distribution resource id")
+    );
+}
+
+#[test]
+fn bad_extension_is_skipped_with_identifiable_diagnostic() {
+    let temp = tempfile::tempdir().unwrap();
+    let (snapshot, diagnostics) = build_snapshot_with_diagnostics(temp.path(), br#"{"schema_version":1,"release_id":"r","resources":[{"id":"bad","kind":"extension","filename":"bad.lx","byte_length":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}"#, Some("r"), None, &[], &[], &[]).unwrap();
+    assert!(snapshot.list().is_empty());
+    assert!(diagnostics.iter().any(|message| message.contains("bad")));
+}
+#[test]
+fn adopts_checked_in_v1_provenance_without_inventing_attribution_or_rehashing() {
+    const FIXTURE: &str =
+        include_str!("../../../../distribution/fixtures/synthetic-v1/release/manifest.json");
+    const FIXTURE_RELEASE: &str = "2026.11.13.1";
+    const FIXTURE_SHA: &str = "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc";
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut base = install(root, "official-base", "base/official/2026.11.13.1/base.lx");
+    let mut domain = install(
+        root,
+        "official-domain",
+        "extensions/official/2026.11.13.1/domain.lx",
+    );
+    for receipt in [&mut base, &mut domain] {
+        receipt.release_id = Some(FIXTURE_RELEASE.into());
+        receipt.sha256 = FIXTURE_SHA.into();
+    }
+    // The packaging fixture LX files are placeholders. Substitute the size of valid test
+    // LX bytes for its first two entries; retain the fixture hashes and provenance verbatim.
+    assert_eq!(base.byte_length, domain.byte_length);
+    assert!(!FIXTURE.contains("entry_count"));
+    let bytes = FIXTURE.replacen(
+        "\"byte_length\": 29",
+        &format!("\"byte_length\": {}", base.byte_length),
+        2,
+    );
+    let snapshot = build_snapshot(
+        root,
+        bytes.as_bytes(),
+        Some(FIXTURE_RELEASE),
+        None,
+        &[],
+        &[],
+        &[base, domain],
     )
     .unwrap();
     assert_eq!(snapshot.list().len(), 2);
-    assert!(
-        snapshot
-            .payload_path(&snapshot.list()[0].id)
-            .unwrap()
-            .is_file()
+    for entry in snapshot.enabled() {
+        let provenance = snapshot.official_provenance(&entry.id).unwrap();
+        assert_eq!(provenance.release_id, FIXTURE_RELEASE);
+        assert_eq!(provenance.source_revision, Some("b".repeat(40)));
+        assert_eq!(provenance.tool_revision, Some("a".repeat(40)));
+        assert_eq!(provenance.version, FIXTURE_RELEASE);
+        assert_eq!(
+            provenance.url,
+            Some(format!(
+                "https://example.org/releases/download/{FIXTURE_RELEASE}/{}",
+                entry.file_name
+            ))
+        );
+        assert_eq!(provenance.license.as_deref(), Some("test-only"));
+        assert_eq!(provenance.license_dependencies, ["notice"]);
+        assert_eq!(entry.source_revision, "b".repeat(40));
+        assert_eq!(entry.origin, dict::LexiconOrigin::Bundled);
+        assert_eq!(entry.sha256.as_deref(), Some(FIXTURE_SHA));
+        assert!(entry.attribution.is_empty());
+        assert_eq!(entry.entry_count, 0);
+    }
+}
+
+#[test]
+fn parser_accepts_utf8_and_json_escapes() {
+    let temp = tempfile::tempdir().unwrap();
+    let raw = char::from_u32(0x4e2d).unwrap().to_string();
+    let manifest = format!(
+        r#"{{
+        "schema_version": 1,
+        "release_id": "\u6d4b\u8bd5-{}",
+        "ignored": {{"line": "raw {}\n\ud83d\ude00", "fraction": -1.25e+2}},
+        "resources": []
+    }}"#,
+        raw, raw
     );
+    let release = format!("测试-{raw}");
     assert!(
-        snapshot
-            .list()
-            .iter()
-            .all(|entry| entry.id.as_str() != "english")
+        build_snapshot(
+            temp.path(),
+            manifest.as_bytes(),
+            Some(&release),
+            None,
+            &[],
+            &[],
+            &[]
+        )
+        .is_ok()
     );
+}
+
+#[test]
+fn parser_rejects_malformed_strings_duplicates_depth_and_trailing_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let cases = [
+        br#"{"schema_version":1,"schema_version":1,"release_id":"r","resources":[]}"#.as_slice(),
+        br#"{"schema_version":1,"release_id":"\uD800","resources":[]}"#.as_slice(),
+        br#"{"schema_version":1,"release_id":"r","resources":[]} false"#.as_slice(),
+        br#"{"schema_version":1,"release_id":"r","resources":[}"#.as_slice(),
+        b"{\x0c\"schema_version\":1,\"release_id\":\"r\",\"resources\":[]}".as_slice(),
+    ];
+    for manifest in cases {
+        assert!(build_snapshot(temp.path(), manifest, None, None, &[], &[], &[]).is_err());
+    }
+    let nested = format!(
+        "{{\"schema_version\":1,\"release_id\":\"r\",\"resources\":{}}}",
+        "[".repeat(66) + &"]".repeat(66)
+    );
+    assert!(build_snapshot(temp.path(), nested.as_bytes(), None, None, &[], &[], &[]).is_err());
+    assert!(build_snapshot(temp.path(), b"\xFF", None, None, &[], &[], &[]).is_err());
 }
 
 #[test]
 fn absent_candidates_return_empty_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let snapshot = build_snapshot(
-        temp.path(),
-        br#"{"schema_version":1,"release_id":"2026.11.18.1","resources":[]}"#,
-        None,
-        None,
-        &[],
-        &[],
-        &[],
-    )
-    .unwrap();
+    let snapshot = build_snapshot(temp.path(), EMPTY, None, None, &[], &[], &[]).unwrap();
     assert!(snapshot.list().is_empty());
+}
+
+#[test]
+fn only_active_official_or_explicit_import_inputs_select_a_base() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = install(root, "official-base", BASE_PATH);
+    let release = manifest(base.byte_length, 1);
+    let imported = [import_base(root)];
+    let selected = ["user-base".into()];
+    let receipts = [base];
+    let adopt = |active, previous, selection| {
+        build_snapshot(
+            root, &release, active, previous, selection, &imported, &receipts,
+        )
+    };
+    let official = adopt(Some(RELEASE), Some("2026.11.17.1"), &selected).unwrap();
+    assert_eq!(official.list()[0].id.as_str(), "official-base");
+    assert_eq!(official.list().len(), 1);
+    // A previous release on disk is not a Rust fallback. The platform must make it active.
+    assert!(adopt(None, Some(RELEASE), &[]).unwrap().list().is_empty());
+    assert!(
+        adopt(Some("2026.11.17.1"), Some(RELEASE), &selected)
+            .unwrap_err()
+            .to_string()
+            .contains("active release identity mismatch")
+    );
+    let import = adopt(None, Some(RELEASE), &selected).unwrap();
+    let entry = import.enabled().next().unwrap();
+    assert_eq!(entry.id.as_str(), "user-base");
+    assert_eq!(
+        import.payload_path(&entry.id),
+        Some(imported[0].path.as_path())
+    );
+    assert!(import.official_provenance(&entry.id).is_none());
+    fs::remove_file(root.join(BASE_PATH)).unwrap();
+    assert!(adopt(Some(RELEASE), Some("2026.11.17.1"), &selected).is_err());
+}
+
+#[test]
+fn receipt_metadata_and_file_fingerprint_must_match() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = install(root, "official-base", BASE_PATH);
+    let bytes = manifest(base.byte_length, 1);
+    let check = |receipt: VerificationReceipt, reason: &str| {
+        let error = build_snapshot(root, &bytes, Some(RELEASE), None, &[], &[], &[receipt])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("official-base") && error.contains(reason),
+            "{error}"
+        );
+    };
+    let mut wrong = base.clone();
+    wrong.sha256 = "a".repeat(64);
+    check(wrong, "receipt SHA metadata differs");
+    let mut wrong = base.clone();
+    wrong.relative_path.push_str(".other");
+    check(wrong, "missing receipt");
+    let mut wrong = base.clone();
+    wrong.release_id = Some("wrong-release".into());
+    check(wrong, "missing receipt");
+    let mut wrong = base.clone();
+    wrong.byte_length += 1;
+    check(wrong, "identity or length mismatch");
+    let mut wrong = base.clone();
+    wrong.file_identity.modified_seconds += 1;
+    check(wrong, "file identity or length mismatch");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(BASE_PATH))
+        .unwrap()
+        .set_len(base.byte_length + 1)
+        .unwrap();
+    check(base, "file identity or length mismatch");
+}
+
+#[test]
+fn release_rejects_wrong_schema_reserved_names_duplicate_ids_and_unsafe_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = install(root, "official-base", BASE_PATH);
+    let bytes = String::from_utf8(manifest(base.byte_length, 1)).unwrap();
+    let check = |release: String, reason: &str| {
+        let error = build_snapshot(
+            root,
+            release.as_bytes(),
+            Some(RELEASE),
+            None,
+            &[],
+            &[],
+            std::slice::from_ref(&base),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(reason), "expected {reason}, got {error}");
+    };
+    check(
+        bytes.replace("\"schema_version\": 1", "\"schema_version\": 2"),
+        "unsupported release schema",
+    );
+    check(
+        bytes.replace("base.lx", "manifest.json"),
+        "manifest.json is not a payload",
+    );
+    check(
+        bytes.replace("english.tsv", "manifest.json"),
+        "manifest.json is not a payload",
+    );
+    check(
+        bytes.replace("official-ext-a", "official-base"),
+        "duplicate distribution resource id `official-base`",
+    );
+    check(
+        bytes.replace("\"kind\":\"extension\"", "\"kind\":\"base\""),
+        "duplicate distribution resource id `official-ext-a`",
+    );
+    check(
+        bytes.replace("base.lx", "../base.lx"),
+        "expected a single path component",
+    );
+    check(
+        bytes.replace("base.lx", "nested/base.lx"),
+        "expected a single path component",
+    );
+}
+
+#[test]
+fn imported_record_must_agree_with_receipt_and_stay_confined() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let item = import_base(root);
+    let check = |import: ImportedResource, reason: &str| {
+        let error = build_snapshot(
+            root,
+            EMPTY,
+            None,
+            None,
+            &["user-base".into()],
+            &[import],
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(reason), "{error}");
+    };
+    let mut wrong_path = item.clone();
+    wrong_path.path.set_file_name("different.lx");
+    check(wrong_path, "import record path differs from receipt path");
+    let mut traversal = item.clone();
+    traversal.receipt.relative_path = "base/imported/../user-base.lx".into();
+    traversal.path = root.join(&traversal.receipt.relative_path);
+    check(traversal, "path traversal or absolute path");
+    let mut wrong_id = item;
+    wrong_id.receipt.resource_id = "wrong-id".into();
+    check(wrong_id, "identity or length mismatch");
+}
+
+#[cfg(unix)]
+#[test]
+fn official_payload_rejects_symlink_escape_and_symlink_leaf() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = install(outside.path(), "official-base", BASE_PATH);
+    let path = root.join(BASE_PATH);
+    let release_dir = path.parent().unwrap();
+    fs::create_dir_all(release_dir.parent().unwrap()).unwrap();
+    let target = outside.path().join(BASE_PATH);
+    symlink(target.parent().unwrap(), release_dir).unwrap();
+    let bytes = manifest(base.byte_length, 1);
+    let check = |reason| {
+        let error = build_snapshot(
+            root,
+            &bytes,
+            Some(RELEASE),
+            None,
+            &[],
+            &[],
+            std::slice::from_ref(&base),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(reason), "{error}");
+    };
+    check("symlink escapes distribution root");
+    fs::remove_file(release_dir).unwrap();
+    fs::create_dir(release_dir).unwrap();
+    symlink(target, path).unwrap();
+    check("payload is not a regular file");
 }

@@ -23,8 +23,8 @@ pub use catalog::{
 };
 pub use dictionary::{DictEntry, Dictionary, WordRef};
 pub use distribution::{
-    DistributionAdapter, DistributionError, FileIdentity, ImportedResource, VerificationReceipt,
-    build_snapshot,
+    DistributionAdapter, DistributionError, FileIdentity, ImportedResource, OfficialProvenance,
+    VerificationReceipt, build_snapshot, build_snapshot_with_diagnostics,
 };
 pub use entry::{Entry, ScoredEntry};
 pub use error::Error;

@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 
 public struct DictionaryLibraryItem: Equatable, Identifiable, Sendable {
     public let id: String
@@ -153,6 +154,12 @@ public final class DictionaryLibrary: @unchecked Sendable {
             let state = try loadState()
             let current = try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
             guard current.base.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
+            let installation = DictionaryInstallation(root: root)
+            if (try? installation.importedResources())?.contains(where: { $0.id == id && $0.kind == "base" }) == true {
+                var selection = try installation.selection()
+                selection.selectedBaseID = id
+                try installation.setSelection(selection)
+            }
             try saveState(State(
                 activeBaseID: id,
                 enabledExtensionIDs: Array(current.enabledExtensionIDs),
@@ -180,12 +187,20 @@ public final class DictionaryLibrary: @unchecked Sendable {
             if enabled {
                 enabledIDs.insert(id)
                 disabledBundledIDs.remove(id)
+                if id == "official-domain" { disabledBundledIDs.remove("bundled-domain") }
             } else {
                 enabledIDs.remove(id)
                 if item.isBundled { disabledBundledIDs.insert(id) }
             }
+            let installation = DictionaryInstallation(root: root)
+            if (try? installation.importedResources())?.contains(where: { $0.id == id && $0.kind == "extension" }) == true {
+                var selection = try installation.selection()
+                if enabled { selection.enabledExtensionIDs.insert(id) }
+                else { selection.enabledExtensionIDs.remove(id) }
+                try installation.setSelection(selection)
+            }
             try saveState(State(
-                activeBaseID: current.activeBaseID,
+                activeBaseID: state.activeBaseID,
                 enabledExtensionIDs: Array(enabledIDs).sorted(),
                 disabledBundledExtensionIDs: Array(disabledBundledIDs).sorted()
             ))
@@ -212,24 +227,49 @@ public final class DictionaryLibrary: @unchecked Sendable {
     private func snapshotUnlocked(bundledSeed: URL?, bundledDomain: URL?) throws -> DictionaryLibrarySnapshot {
         try migrateLegacy()
         let state = try loadState()
-        var base = try items(in: baseRoot, bundled: false)
-        if let bundledSeed {
+        let installation = DictionaryInstallation(root: root)
+        let distribution = try? installation.hostResources()
+        let records = (try? installation.importedResources()) ?? []
+        let selection = (try? installation.selection()) ?? DictionarySelectionState()
+        func imported(_ kind: String, in directory: URL) throws -> [DictionaryLibraryItem] {
+            let catalog = records.filter { $0.kind == kind }.compactMap { record -> DictionaryLibraryItem? in
+                let url = root.appendingPathComponent(record.path)
+                guard fileManager.isReadableFile(atPath: url.path),
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+                return DictionaryLibraryItem(id: record.id, name: url.deletingPathExtension().lastPathComponent, url: url, isBundled: false)
+            }
+            let registeredPaths = Set(catalog.map(\.url.path))
+            return try catalog + items(in: directory, bundled: false).filter { !registeredPaths.contains($0.url.path) }
+        }
+        var base = try imported("base", in: baseRoot)
+        if let official = distribution?.base, distribution?.activeReleaseID != nil {
+            base.insert(.init(id: official.id, name: "灵犀完整基础词库", url: official.url, isBundled: true), at: 0)
+        } else if let bundledSeed, !base.contains(where: { $0.url.path == bundledSeed.path }) {
             let name = bundledSeed.lastPathComponent == "base.lx" ? "灵犀完整基础词库" : "内置基础词库"
-            base.insert(DictionaryLibraryItem(id: "bundled-seed", name: name, url: bundledSeed, isBundled: true), at: 0)
+            base.insert(.init(id: "bundled-seed", name: name, url: bundledSeed, isBundled: true), at: 0)
         }
         guard let first = base.first else { throw DictionaryLibraryError.missingBase }
-        let activeID = state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
-        var extensions = try items(in: extensionRoot, bundled: false)
-        if let bundledDomain {
-            extensions.insert(
-                DictionaryLibraryItem(id: "bundled-domain", name: "灵犀领域扩展词库", url: bundledDomain, isBundled: true),
-                at: 0
-            )
+        let flatLegacy = root.appendingPathComponent("base.lx").path
+        let preferred = distribution?.base.id ?? base.first { $0.url.path == flatLegacy }?.id
+        let activeID = preferred ?? state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
+        var extensions = try imported("extension", in: extensionRoot)
+        if let distribution, distribution.activeReleaseID != nil {
+            let importedIDs = Set(distribution.imported.map(\.id))
+            extensions.insert(contentsOf: distribution.extensions.filter { !importedIDs.contains($0.id) }.map {
+                .init(id: $0.id, name: $0.url.deletingPathExtension().lastPathComponent, url: $0.url, isBundled: true)
+            }, at: 0)
+        } else if let bundledDomain {
+            extensions.insert(.init(id: "bundled-domain", name: "灵犀领域扩展词库", url: bundledDomain, isBundled: true), at: 0)
         }
         let availableIDs = Set(extensions.map(\.id))
+        let catalogIDs = Set(records.map(\.id))
         let disabledBundledIDs = Set(state.disabledBundledExtensionIDs ?? [])
-        let enabled = Set(state.enabledExtensionIDs.filter(availableIDs.contains))
-            .union(extensions.filter { $0.isBundled && !disabledBundledIDs.contains($0.id) }.map(\.id))
+        let enabled = Set(state.enabledExtensionIDs.filter { availableIDs.contains($0) && !catalogIDs.contains($0) })
+            .union(selection.enabledExtensionIDs.intersection(availableIDs))
+            .union(extensions.filter {
+                $0.isBundled && !disabledBundledIDs.contains($0.id)
+                    && !($0.id == "official-domain" && disabledBundledIDs.contains("bundled-domain"))
+            }.map(\.id))
         return DictionaryLibrarySnapshot(base: base, extensions: extensions, activeBaseID: activeID, enabledExtensionIDs: enabled)
     }
 

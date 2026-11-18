@@ -1,5 +1,6 @@
 import Foundation
 import LingxiAIShared
+import LingxiDictionaryStorage
 import LingxiIOSShared
 
 public enum IOSSelectionIntent: UInt32, Sendable { case passive = 0, explicit = 1 }
@@ -64,6 +65,8 @@ public extension IOSRustEngine {
 public struct IOSRustHostConfiguration: Sendable {
     public let dictionaryPath: String
     public let domainPath: String?
+    public let distribution: DictionaryHostResources?
+    public let levelsPath: String?
     public let learningDirectoryPath: String?
     /// One boundary result for the caller to report once, not once per key.
     public let learningDirectoryUnavailable: Bool
@@ -96,7 +99,8 @@ public struct IOSRustHostConfiguration: Sendable {
         englishPunctuationMode: IOSPunctuationMode = .halfwidth,
         smartPunctuationEnabled: Bool = true, englishPath: String? = nil, emojiPath: String? = nil,
         statisticsDay: UInt32 = IOSStatisticsDay.current(),
-        auxiliary: IOSAuxiliarySettings = IOSAuxiliarySettings(), auxiliaryTablePath: String? = nil
+        auxiliary: IOSAuxiliarySettings = IOSAuxiliarySettings(), auxiliaryTablePath: String? = nil,
+        distribution: DictionaryHostResources? = nil, levelsPath: String? = nil
     ) throws(IOSHostError) {
         guard Self.isAbsolutePath(dictionaryPath) else {
             throw .invalidConfiguration("absolute dictionary path required")
@@ -105,7 +109,7 @@ public struct IOSRustHostConfiguration: Sendable {
         guard Self.isReadableRegularFile(dictionaryPath, files: files) else {
             throw .invalidConfiguration("dictionary file unavailable")
         }
-        if let domainPath, !Self.isReadableRegularFile(domainPath, files: files) {
+        if let domainPath, !domainPath.split(separator: "\n").allSatisfy({ Self.isReadableRegularFile(String($0), files: files) }) {
             throw .invalidConfiguration("domain dictionary file unavailable")
         }
         if let learningDirectoryPath, !Self.isAbsolutePath(learningDirectoryPath) {
@@ -128,6 +132,8 @@ public struct IOSRustHostConfiguration: Sendable {
         let validEmojiPath = Self.optionalResourcePath(emojiPath, files: files)
         self.dictionaryPath = dictionaryPath
         self.domainPath = domainPath
+        self.distribution = distribution
+        self.levelsPath = levelsPath
         self.learningDirectoryPath = learningAvailable ? learningDirectoryPath : nil
         self.learningDirectoryUnavailable = learningDirectoryPath != nil && !learningAvailable
         self.scheme = scheme
@@ -138,8 +144,10 @@ public struct IOSRustHostConfiguration: Sendable {
         self.learningEnabled = learningEnabled
         self.englishPath = validEnglishPath
         self.emojiPath = validEmojiPath
+        // Preserve the old explicit levels-only locator for direct file-path callers.
+        // Distribution callers pass levels separately and only English into the ABI.
         self.englishCandidatesEnabled = englishCandidatesEnabled && validEnglishPath.map {
-            URL(fileURLWithPath: $0).lastPathComponent != IOSResourcePaths.levelsFileName
+            distribution != nil || URL(fileURLWithPath: $0).lastPathComponent != IOSResourcePaths.levelsFileName
         } == true
         self.emojiCandidatesEnabled = emojiCandidatesEnabled && validEmojiPath != nil
         self.showPinyinInCandidates = showPinyinInCandidates
@@ -158,6 +166,8 @@ public struct IOSRustHostConfiguration: Sendable {
     private init(copying source: Self, learningDirectoryPath: String?, learningDirectoryUnavailable: Bool) {
         dictionaryPath = source.dictionaryPath
         domainPath = source.domainPath
+        distribution = source.distribution
+        levelsPath = source.levelsPath
         self.learningDirectoryPath = learningDirectoryPath
         self.learningDirectoryUnavailable = learningDirectoryUnavailable
         scheme = source.scheme
@@ -181,7 +191,8 @@ public struct IOSRustHostConfiguration: Sendable {
     public init(
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
         configuration: IOSConfiguration, englishPath: String? = nil, emojiPath: String? = nil,
-        statisticsDay: UInt32 = IOSStatisticsDay.current()
+        statisticsDay: UInt32 = IOSStatisticsDay.current(), auxiliaryTablePath: String? = nil,
+        distribution: DictionaryHostResources? = nil, levelsPath: String? = nil
     ) throws(IOSHostError) {
         try self.init(dictionaryPath: dictionaryPath, domainPath: domainPath,
             learningDirectoryPath: learningDirectoryPath, scheme: configuration.inputScheme,
@@ -195,20 +206,23 @@ public struct IOSRustHostConfiguration: Sendable {
             englishPunctuationMode: configuration.englishPunctuationMode,
             smartPunctuationEnabled: configuration.smartPunctuationEnabled,
             englishPath: englishPath, emojiPath: emojiPath, statisticsDay: statisticsDay,
-            auxiliary: configuration.auxiliaryCode,
-            auxiliaryTablePath: configuration.auxiliaryCode.customFileName == nil
-                ? URL(fileURLWithPath: dictionaryPath).deletingLastPathComponent().appendingPathComponent("aux-strokes.tsv").path
-                : configuration.auxiliaryCode.tableURL(bundle: .main, sharedDirectory: AppGroupStore.sharedContainerURL())?.path)
+            auxiliary: configuration.auxiliaryCode, auxiliaryTablePath: auxiliaryTablePath,
+            distribution: distribution, levelsPath: levelsPath)
     }
 
     public init(
         resources: IOSResourcePaths, configuration: IOSConfiguration,
         statisticsDay: UInt32 = IOSStatisticsDay.current()
     ) throws(IOSHostError) {
+        let auxiliary = configuration.auxiliaryCode
+        let auxiliaryPath = auxiliary.customFileName == nil && auxiliary.activeTableID == nil
+            ? resources.auxiliaryPath
+            : auxiliary.tableURL(bundle: .main, sharedDirectory: resources.sharedDirectoryURL)?.path
         try self.init(dictionaryPath: resources.dictionaryPath, domainPath: resources.domainPath,
             learningDirectoryPath: resources.learningDirectoryPath, configuration: configuration,
-            englishPath: resources.englishPath ?? resources.levelsPath, emojiPath: resources.emojiPath,
-            statisticsDay: statisticsDay)
+            englishPath: resources.englishPath, emojiPath: resources.emojiPath,
+            statisticsDay: statisticsDay, auxiliaryTablePath: auxiliaryPath,
+            distribution: resources.distribution, levelsPath: resources.levelsPath)
     }
 
     private static func isReadableRegularFile(_ path: String, files: FileManager) -> Bool {

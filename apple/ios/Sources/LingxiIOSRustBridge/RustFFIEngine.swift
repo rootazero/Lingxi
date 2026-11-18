@@ -70,6 +70,9 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
                             raw.emoji_path = Self.bytes(emojiBuffer)
                             raw.english_candidates_enabled = effectiveConfiguration.englishCandidatesEnabled ? 1 : 0
                             raw.emoji_candidates_enabled = effectiveConfiguration.emojiCandidatesEnabled ? 1 : 0
+                            if let distribution = effectiveConfiguration.distribution, distribution.supportsVersionedABI {
+                                return withDictionaryDistribution(distribution) { lx_host_create_v1(&raw, &$0, &created) }
+                            }
                             if domainBuffer.isEmpty {
                                 return lx_host_create(&raw, &created)
                             }

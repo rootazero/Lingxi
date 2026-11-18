@@ -338,7 +338,11 @@ public struct IOSResourceDiagnostics: Equatable, Sendable {
 /// Extension-owned resources only. Settings must never invoke the learning-directory factory.
 public struct IOSResourcePaths: Sendable {
     public let dictionaryPath: String
-    public let domainPath: String?
+    public let domainPaths: [String]
+    public var domainPath: String? { domainPaths.isEmpty ? nil : domainPaths.joined(separator: "\n") }
+    public let distribution: DictionaryHostResources?
+    public let auxiliaryPath: String?
+    public let sharedDirectoryURL: URL?
     public let learningDirectoryPath: String?
     public let learningStorageUnavailable: Bool
     public let englishPath: String?
@@ -351,24 +355,25 @@ public struct IOSResourcePaths: Sendable {
     public init(
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
         dictionarySource: IOSDictionarySource = .bundled,
-        englishPath: String? = nil, emojiPath: String? = nil, levelsPath: String? = nil
+        englishPath: String? = nil, emojiPath: String? = nil, levelsPath: String? = nil,
+        auxiliaryPath: String? = nil, distribution: DictionaryHostResources? = nil,
+        sharedDirectoryURL: URL? = nil
     ) throws(IOSResourceError) {
         let files = FileManager.default
         guard Self.isReadableRegularFile(dictionaryPath, files: files) else { throw .dictionaryUnavailable }
-        if let domainPath, !Self.isReadableRegularFile(domainPath, files: files) {
+        let domains = distribution?.extensions.map(\.url.path) ?? domainPath.map { [$0] } ?? []
+        guard domains.allSatisfy({ Self.isReadableRegularFile($0, files: files) }) else {
             throw .domainDictionaryUnavailable
         }
         self.dictionaryPath = dictionaryPath
-        self.domainPath = domainPath
+        self.domainPaths = domains
+        self.distribution = distribution
+        self.sharedDirectoryURL = sharedDirectoryURL
         self.dictionarySource = dictionarySource
-        let resources = URL(fileURLWithPath: dictionaryPath).deletingLastPathComponent()
-        func readableSibling(_ name: String) -> String? {
-            let path = resources.appendingPathComponent(name).path
-            return Self.isReadableRegularFile(path, files: files) ? path : nil
-        }
-        self.englishPath = englishPath ?? readableSibling("english-words.tsv")
-        self.emojiPath = emojiPath ?? readableSibling("emoji-annotations.tsv")
-        self.levelsPath = levelsPath ?? readableSibling(Self.levelsFileName)
+        self.englishPath = englishPath
+        self.emojiPath = emojiPath
+        self.levelsPath = levelsPath
+        self.auxiliaryPath = auxiliaryPath
         var isDirectory: ObjCBool = false
         let available: Bool
         if let learningDirectoryPath, Self.isAbsolutePath(learningDirectoryPath) {
@@ -413,17 +418,36 @@ public struct IOSResourcePaths: Sendable {
     }
 
     private static func resolved(bundle: Bundle?, sharedDirectoryURL: URL?, learning: URL?) throws(IOSResourceError) -> Self {
-        if let sharedDirectoryURL,
-           let installed = try? DictionaryInstallation(root: sharedDirectoryURL.appendingPathComponent("dict")).active(),
-           let base = installed.url(kind: "base") {
-            return try Self(dictionaryPath: base.path, domainPath: installed.url(kind: "extension")?.path,
-                            learningDirectoryPath: learning?.path, dictionarySource: .downloaded,
-                            englishPath: installed.url(kind: "english")?.path, emojiPath: installed.url(kind: "emoji")?.path,
-                            levelsPath: installed.release.resources.first(where: { $0.filename == levelsFileName }).map { installed.url(resource: $0).path })
+        if let sharedDirectoryURL {
+            let installation = DictionaryInstallation(root: sharedDirectoryURL.appendingPathComponent("dict"))
+            if let selection = try? installation.hostResources() {
+                return try Self(dictionaryPath: selection.base.url.path,
+                                learningDirectoryPath: learning?.path, dictionarySource: .downloaded,
+                                englishPath: selection.english?.url.path, emojiPath: selection.emoji?.url.path,
+                                levelsPath: selection.levels?.url.path,
+                                auxiliaryPath: selection.auxiliary.first { $0.id == "builtin-strokes" }?.url.path,
+                                distribution: selection, sharedDirectoryURL: sharedDirectoryURL)
+            }
+            let flatBase = installation.root.appendingPathComponent("base.lx")
+            let flatDomain = installation.root.appendingPathComponent("domain.lx")
+            if isReadableRegularFile(flatBase.path, files: .default) {
+                return try Self(dictionaryPath: flatBase.path,
+                                domainPath: isReadableRegularFile(flatDomain.path, files: .default) ? flatDomain.path : nil,
+                                learningDirectoryPath: learning?.path, dictionarySource: .downloaded,
+                                sharedDirectoryURL: sharedDirectoryURL)
+            }
         }
         guard let bundle else { throw .dictionaryUnavailable }
         let (dictionary, domain) = try bundledDictionaries(in: bundle)
-        return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path, learningDirectoryPath: learning?.path)
+        func bundledTable(_ name: String) -> String? {
+            let url = bundle.url(forResource: name, withExtension: "tsv", subdirectory: "Dictionaries")
+                ?? bundle.url(forResource: name, withExtension: "tsv")
+            return url.flatMap { isReadableRegularFile($0.path, files: .default) ? $0.path : nil }
+        }
+        return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path, learningDirectoryPath: learning?.path,
+                        englishPath: bundledTable("english-words"), emojiPath: bundledTable("emoji-annotations"),
+                        levelsPath: bundledTable("levels-en"), auxiliaryPath: bundledTable("aux-strokes"),
+                        sharedDirectoryURL: sharedDirectoryURL)
     }
 
     public static func embeddedKeyboardBundle(in appBundle: Bundle = .main) -> Bundle? {

@@ -17,17 +17,20 @@ final class DownloadedDictionaryTests: XCTestCase {
         let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: fixture.appendingPathComponent("manifest.json")))
         let installation = DictionaryInstallation(root: dictionaries)
         let installed = try installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
+        try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         let config = HostConfig.installedBundle(configurationDirectory: root)
+        XCTAssertEqual(config.distribution?.activeReleaseID, release.releaseID)
         XCTAssertEqual(config.dictPath, installed.url(kind: "base")?.path)
         XCTAssertEqual(config.domainPaths, [try XCTUnwrap(installed.url(kind: "extension")).path])
         let library = DictionaryLibrary(root: dictionaries)
-        _ = try library.setExtensionEnabled("bundled-domain", enabled: false, bundledSeed: installed.url(kind: "base"), bundledDomain: installed.url(kind: "extension"))
+        _ = try library.setExtensionEnabled("official-domain", enabled: false, bundledSeed: installed.url(kind: "base"))
         XCTAssertTrue(HostConfig.installedBundle(configurationDirectory: root).domainPaths.isEmpty)
         let imported = try library.importBase(from: fixture.appendingPathComponent("base.lx"), bundledSeed: installed.url(kind: "base"))
         let selected = try XCTUnwrap(imported.base.first(where: { !$0.isBundled }))
         _ = try library.selectBase(selected.id, bundledSeed: installed.url(kind: "base"))
-        XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, selected.url.path)
+        XCTAssertEqual(HostConfig.installedBundle(configurationDirectory: root).dictPath, config.dictPath)
+        XCTAssertEqual(try library.snapshot().activeBaseID, "official-base")
         XCTAssertTrue(selected.url.resolvingSymlinksInPath().path.hasPrefix(dictionaries.appendingPathComponent("base/imported").resolvingSymlinksInPath().path + "/"))
     }
 

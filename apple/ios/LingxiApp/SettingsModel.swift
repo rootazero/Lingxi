@@ -168,8 +168,9 @@ final class SettingsModel {
         guard let shared = store.configurationDirectoryURL else {
             throw IOSConfigurationStoreError.sharedContainerUnavailable
         }
-        let dictionaryDirectory = resourceDiagnostics.map { URL(fileURLWithPath: $0.dictionaryPath).deletingLastPathComponent() }
-        return IOSAuxiliaryTableLibrary.configured(sharedDirectory: shared, bundledDirectory: dictionaryDirectory)
+        let bundledDirectory = IOSResourcePaths.embeddedKeyboardBundle()?.resourceURL?
+            .appendingPathComponent("Dictionaries", isDirectory: true)
+        return IOSAuxiliaryTableLibrary.configured(sharedDirectory: shared, bundledDirectory: bundledDirectory)
     }
 
     func reload(successMessage: String? = nil) {

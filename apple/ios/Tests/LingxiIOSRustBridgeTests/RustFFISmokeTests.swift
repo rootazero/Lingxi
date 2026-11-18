@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import LingxiDictionaryStorage
 import LingxiIOSShared
 import Testing
 @testable import LingxiIOSRustBridge
@@ -126,6 +128,54 @@ struct RustFFISmokeTests {
         let generation = try #require(lines.first { $0.hasPrefix("generation=") }
             .flatMap { UInt64($0.dropFirst("generation=".count)) })
         return try String(contentsOf: directory.appendingPathComponent("learning-generation-\(generation)/\(name)"), encoding: .utf8)
+    }
+
+    @Test
+    @MainActor
+    func legacyBootstrapImportOnlyAndOfficialReactivation() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let flat = installation.root.appendingPathComponent("base.lx")
+        let importedPath = "base/imported/old-flat.lx"
+        let imported = installation.root.appendingPathComponent(importedPath)
+        try files.createDirectory(at: imported.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: dictionaryURL(), to: flat)
+        try files.copyItem(at: flat, to: imported)
+        func start() throws -> IOSDictionaryInfoSnapshot {
+            let resources = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+            let config = try IOSRustHostConfiguration(resources: resources, configuration: IOSConfiguration())
+            let engine = try RustFFIEngine(configuration: config)
+            defer { engine.destroy() }
+            return try engine.dictionaryInfo()
+        }
+        let old = try start()
+        #expect(old.path == flat.path)
+        try installation.backfillUserImport(id: "user-base", kind: "base", relativePath: importedPath) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: old.entryCount)
+        }
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: "user-base"))
+        #expect(try start().path == imported.path)
+        let stage = installation.root.appendingPathComponent("staging/test")
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.resources.removeAll { $0.kind != "base" && $0.kind != "license" }
+        let baseIndex = try #require(release.resources.firstIndex { $0.kind == "base" })
+        let binary = try Data(contentsOf: flat)
+        release.resources[baseIndex].byteLength = Int64(binary.count)
+        release.resources[baseIndex].sha256 = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
+        let keptIDs = Set(release.resources.map(\.id))
+        release.defaultResourceIDs = [release.resources[baseIndex].id]
+        release.resources[baseIndex].dependencies = release.resources[baseIndex].dependencies.filter(keptIDs.contains)
+        try binary.write(to: stage.appendingPathComponent(release.resources[baseIndex].filename))
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
+        #expect(try start().path == installed.url(for: "official-base")?.path)
     }
 
     @Test(arguments: [true, false])

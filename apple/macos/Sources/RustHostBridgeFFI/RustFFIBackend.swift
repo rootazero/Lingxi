@@ -45,9 +45,9 @@ public final class RustFFIBackend: HostBackend {
     private var handle: OpaquePointer?
     /// 安全输入下抑制写盘（ABI v1 无学习开关入口，只能在 `persist` 层收口）。
     private var learningEnabled = true
-    /// 创建时解析出的本地资源路径；词库热替换沿用同一份，避免 reload 丢资源。
-    private let englishPath: String?
-    private let emojiPath: String?
+    /// Explicit providers are kept only for non-distribution tools that opt into them.
+    private let explicitEnglishPath: String?
+    private let explicitEmojiPath: String?
 
     /// 随包分发的英文资源（`english-words.tsv`）；Rust 统一产出英文精确词与补全。
     public static let englishResourceName = "english-words"
@@ -58,14 +58,14 @@ public final class RustFFIBackend: HostBackend {
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
     public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil) throws {
+        self.explicitEnglishPath = englishPath
+        self.explicitEmojiPath = emojiPath
         let englishPath = englishPath ?? config.englishPath ?? Bundle.main.url(
             forResource: Self.englishResourceName, withExtension: "tsv"
         )?.path
         let emojiPath = emojiPath ?? config.emojiPath ?? Bundle.main.url(
             forResource: Self.emojiResourceName, withExtension: "tsv"
         )?.path
-        self.englishPath = englishPath
-        self.emojiPath = emojiPath
         let dict = Array(config.dictPath.utf8)
         let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
@@ -117,8 +117,9 @@ public final class RustFFIBackend: HostBackend {
                                 english_candidates_enabled: config.englishCandidatesEnabled ? 1 : 0,
                                 emoji_candidates_enabled: config.emojiCandidatesEnabled ? 1 : 0
                             )
-                            // 空领域路径走旧 `lx_host_create`：ABI v1–v5 配置与既有行为逐字不变。
-                            // 非空才走 additive 入口（领域词典只贡献词条）。
+                            if let distribution = config.distribution {
+                                return withDictionaryDistribution(distribution) { UInt32(lx_host_create_v1(&raw, &$0, &handle)) }
+                            }
                             if domainBuffer.isEmpty {
                                 return UInt32(lx_host_create(&raw, &handle))
                             }
@@ -161,15 +162,21 @@ public final class RustFFIBackend: HostBackend {
 
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
-        guard handle != nil else { throw Self.destroyed() }
-        let replacement = try RustFFIBackend(config: config, englishPath: config.englishPath ?? englishPath, emojiPath: config.emojiPath ?? emojiPath)
+        guard let handle else { throw Self.destroyed() }
+        if let distribution = config.distribution {
+            let status = withDictionaryDistribution(distribution) { UInt32(lx_host_reload_v1(handle, &$0)) }
+            guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: Self.stage(forCreateStatus: status)) }
+            return try Self.currentFrame(handle)
+        }
+        let replacement = try RustFFIBackend(config: config, englishPath: config.englishPath ?? explicitEnglishPath,
+                                             emojiPath: config.emojiPath ?? explicitEmojiPath)
         replacement.learningEnabled = learningEnabled
-        let oldHandle = handle
-        handle = replacement.handle
+        let oldHandle = self.handle
+        self.handle = replacement.handle
         replacement.handle = nil
         if let oldHandle { lx_host_destroy(oldHandle) }
-        guard let handle else { throw Self.destroyed() }
-        return try Self.currentFrame(handle)
+        guard let replacementHandle = self.handle else { throw Self.destroyed() }
+        return try Self.currentFrame(replacementHandle)
     }
 
     deinit {

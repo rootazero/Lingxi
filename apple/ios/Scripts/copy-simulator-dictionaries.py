@@ -71,7 +71,11 @@ def copy_installation(source: Path, destination: Path) -> str:
     if existing_manifest.exists() and json.loads(existing_manifest.read_bytes()) != manifest:
         raise ValueError("Destination release identity already has a different manifest")
 
+    receipts_file = destination / "receipts.json"
+    receipts = json.loads(receipts_file.read_text()) if receipts_file.exists() else {}
+
     # Stage and verify the entire release before publishing any destination files.
+    # Derive receipts from the staged copies, not source file metadata.
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="manual-copy-", dir=destination) as temporary:
         stage = Path(temporary)
@@ -80,6 +84,16 @@ def copy_installation(source: Path, destination: Path) -> str:
             copied.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / relative, copied)
             verify_file(copied, resource)
+            timestamp = copied.stat().st_mtime_ns
+            seconds, nanoseconds = divmod(timestamp, 1_000_000_000)
+            resource_id = resource["id"]
+            receipts[f"{active}/{resource_id}"] = {
+                "resource_id": resource_id, "release_id": active,
+                "relative_path": relative.as_posix(), "byte_length": resource["byte_length"],
+                "sha256": resource["sha256"], "file_identity": {
+                    "modified_seconds": seconds, "modified_nanoseconds": nanoseconds,
+                },
+            }
         staged_manifest = stage / manifest_path
         staged_manifest.parent.mkdir(parents=True, exist_ok=True)
         staged_manifest.write_bytes(manifest_bytes)
@@ -87,6 +101,9 @@ def copy_installation(source: Path, destination: Path) -> str:
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(stage / relative, target)
+        staged_receipts = stage / "receipts.json"
+        staged_receipts.write_text(json.dumps(receipts) + "\n")
+        os.replace(staged_receipts, receipts_file)
         # The active record is last, so an interrupted new install remains inactive.
         state["active"] = active
         staged_state = stage / "active.json"

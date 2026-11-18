@@ -15,11 +15,12 @@ public struct KeyboardInputState: Equatable, Sendable {
     public let panelPage: Int
     public let emojiCategory: KeyboardPanelCatalog.EmojiCategory
     public let emojiSearchText: String
+    public let panelSearchPresented: Bool
 
     public init(language: Language = .chinese, layer: Layer = .alphabet,
                 letterCase: LetterCase = .lower, width: Width = .auto, shiftHeld: Bool = false,
                 panelPage: Int = 0, emojiCategory: KeyboardPanelCatalog.EmojiCategory = .frequentlyUsed,
-                emojiSearchText: String = "") {
+                emojiSearchText: String = "", panelSearchPresented: Bool = false) {
         self.language = language
         self.layer = layer
         self.letterCase = letterCase
@@ -28,18 +29,21 @@ public struct KeyboardInputState: Equatable, Sendable {
         self.panelPage = max(0, panelPage)
         self.emojiCategory = emojiCategory
         self.emojiSearchText = emojiSearchText
+        self.panelSearchPresented = panelSearchPresented
     }
 
     public func replacing(language: Language? = nil, layer: Layer? = nil,
                           letterCase: LetterCase? = nil, width: Width? = nil,
                           shiftHeld: Bool? = nil, panelPage: Int? = nil,
                           emojiCategory: KeyboardPanelCatalog.EmojiCategory? = nil,
-                          emojiSearchText: String? = nil) -> Self {
+                          emojiSearchText: String? = nil,
+                          panelSearchPresented: Bool? = nil) -> Self {
         Self(language: language ?? self.language, layer: layer ?? self.layer,
              letterCase: letterCase ?? self.letterCase, width: width ?? self.width,
              shiftHeld: shiftHeld ?? self.shiftHeld, panelPage: panelPage ?? self.panelPage,
              emojiCategory: emojiCategory ?? self.emojiCategory,
-             emojiSearchText: emojiSearchText ?? self.emojiSearchText)
+             emojiSearchText: emojiSearchText ?? self.emojiSearchText,
+             panelSearchPresented: panelSearchPresented ?? self.panelSearchPresented)
     }
 
     public var widthLabel: String {

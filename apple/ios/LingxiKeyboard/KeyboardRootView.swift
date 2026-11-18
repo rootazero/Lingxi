@@ -145,7 +145,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         }
         emojiSearchFrame = emojiSearchRect(in: layout)
         emojiSearchInput.frame = emojiSearchFrame
-        emojiSearchInput.isHidden = false
+        emojiSearchInput.isHidden = !router.inputState.panelSearchPresented
     }
 
     override func setNeedsDisplay() { super.setNeedsDisplay(); surface.setNeedsDisplay() }
@@ -199,15 +199,18 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         }
         let emojiPanel = router.inputState.layer == .emoji || router.inputState.layer == .emoticons
         if emojiPanel {
-            if emojiSearchInput.isHidden { drawEmojiHeader(in: layout.candidateStrip.frame.cgRect) }
-            drawEmojiTitle(in: layout)
+            if !emojiSearchInput.isHidden {
+                drawEmojiHeader(in: layout.candidateStrip.frame.cgRect)
+            } else {
+                drawEmojiTitle(in: layout)
+            }
         }
         for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
             if emojiPanel {
                 switch key.action {
                 case .literal(let value, _): drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
-                case .emoji, .emojiCategory, .alphabet, .emoticons, .delete: drawEmojiFooterKey(key, pressed: pressed)
+                case .emoji, .emojiCategory, .alphabet, .emoticons, .panelSearch, .delete: drawEmojiFooterKey(key, pressed: pressed)
                 default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
                 }
             } else {
@@ -295,10 +298,14 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             KeyboardKeyView.drawText(key.label, in: frame, font: .systemFont(ofSize: 15), color: .label)
         case .emoticons:
             KeyboardKeyView.drawText("^_^", in: frame, font: .systemFont(ofSize: 14), color: .label)
+        case .panelSearch:
+            KeyboardKeyView.drawSymbol("magnifyingglass", in: frame, pointSize: 20, color: .label)
         case .emoji:
             KeyboardKeyView.drawSymbol("face.smiling", in: frame, pointSize: 19, color: .label)
         case .delete:
             KeyboardKeyView.drawSymbol("delete.left", in: frame, pointSize: 22, color: .label)
+        case .hideKeyboard:
+            KeyboardKeyView.drawSymbol("keyboard.chevron.compact.down", in: frame, pointSize: 20, color: .label)
         default:
             break
         }
@@ -331,7 +338,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         let fontSize = router.inputState.layer == .emoticons
             ? min(17, max(9, 100 / CGFloat(max(1, value.count))))
             : CGFloat(34)
-        KeyboardKeyView.drawText(value, in: frame.insetBy(dx: 2, dy: 0),
+        let emojiFrame = router.inputState.layer == .emoji ? frame.insetBy(dx: 2, dy: -1).offsetBy(dx: 0, dy: -1) : frame.insetBy(dx: 2, dy: 0)
+        KeyboardKeyView.drawText(value, in: emojiFrame,
             font: .systemFont(ofSize: fontSize), color: .label)
     }
 
@@ -403,7 +411,16 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 }
             } else if abs(dy) > 8 && abs(dy) > abs(dx), !contact.scrolling {
                 contact.scrolling = true
-                router.activate(.key(.panelPage(dy < 0 ? 1 : -1)))
+                if let layout = keyboardLayout,
+                   layout.mode == .iPadCompactPortrait || layout.mode == .iPadFullPortrait {
+                    let categories = KeyboardPanelCatalog.EmojiCategory.allCases
+                    if let current = categories.firstIndex(of: router.inputState.emojiCategory) {
+                        let next = min(max(0, current + (dy < 0 ? 1 : -1)), categories.count - 1)
+                        _ = router.activate(.key(.emojiCategory(Int16(categories[next].rawValue))))
+                    }
+                } else {
+                    router.activate(.key(.panelPage(dy < 0 ? 1 : -1)))
+                }
             }
             contact.last = point
             contacts[id] = contact

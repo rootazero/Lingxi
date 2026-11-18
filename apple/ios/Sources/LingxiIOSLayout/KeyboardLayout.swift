@@ -33,7 +33,9 @@ public struct KeyboardLayout: Equatable, Sendable {
         let phone = mode == .iPhonePortrait || mode == .iPhoneNineKeyPortrait
         let nineKey = mode == .iPhoneNineKeyPortrait
         let pinyinHeight = nineKey ? 38.0 : 0
-        let stripHeight = phone ? 44.0 : 54.0
+        let iPadEmojiPanel = (mode == .iPadCompactPortrait || mode == .iPadFullPortrait) &&
+            (inputState.layer == .emoji || inputState.layer == .emoticons)
+        let stripHeight = phone ? 44.0 : (iPadEmojiPanel && !inputState.panelSearchPresented ? 0.0 : 54.0)
         let presented = KeyboardGeometry.presentedRows(
             mode: mode, width: bounds.width, action: traits.returnAction, state: inputState,
             policy: literalPolicy, frame: frame)

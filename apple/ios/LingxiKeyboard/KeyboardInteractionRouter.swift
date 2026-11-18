@@ -182,6 +182,9 @@ final class KeyboardInteractionRouter {
                                               emojiSearchText: "")
             candidateScrollOffset = 0
             revealHighlight = false
+        case .panelSearch:
+            guard inputState.layer == .emoji || inputState.layer == .emoticons else { return }
+            inputState = inputState.replacing(panelSearchPresented: !inputState.panelSearchPresented)
         case .choosePinyin:
             guard let choice = session.frame?.pinyinChoices.first else { return }
             try session.selectPinyin(choice, nowMs: nowMs())
@@ -195,7 +198,8 @@ final class KeyboardInteractionRouter {
             try session.perform(.settleRaw, nowMs: nowMs())
             inputState = inputState.replacing(language: inputState.language == .chinese ? .latin : .chinese,
                                              layer: .alphabet, letterCase: .lower, shiftHeld: false,
-                                             panelPage: 0, emojiCategory: .frequentlyUsed, emojiSearchText: "")
+                                             panelPage: 0, emojiCategory: .frequentlyUsed, emojiSearchText: "",
+                                             panelSearchPresented: false)
             resetTransientPresentation()
             heldShiftUsed = heldShiftWasUsed
         default: try textAction(action)
@@ -207,7 +211,7 @@ final class KeyboardInteractionRouter {
         let heldShiftWasUsed = heldShiftUsed
         inputState = inputState.replacing(layer: layer, letterCase: inputState.letterCase == .caps ? .caps : .lower,
                                           shiftHeld: false, panelPage: 0, emojiCategory: .frequentlyUsed,
-                                          emojiSearchText: "")
+                                          emojiSearchText: "", panelSearchPresented: false)
         resetTransientPresentation()
         heldShiftUsed = heldShiftWasUsed
     }

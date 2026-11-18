@@ -13,6 +13,7 @@ public enum KeyboardKeyAction: Equatable, Sendable {
     case page(Int16)
     case panelPage(Int16)
     case emojiCategory(Int16)
+    case panelSearch
     case alphabet
     case symbols
     case width(KeyboardInputState.Width)

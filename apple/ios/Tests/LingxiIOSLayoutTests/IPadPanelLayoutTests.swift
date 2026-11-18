@@ -19,6 +19,34 @@ private func iPadPanelLayout(width: Double, height: Double, layer: KeyboardInput
     )
 }
 
+@Test("iPad emoji uses five-row grouped content and native search placement", arguments: [
+    (756.0, 340.0, 16), (834.0, 340.0, 17), (1032.0, 403.0, 21)
+])
+func iPadEmojiRowsMatchNativeProfile(_ sample: (Double, Double, Int)) {
+    let (width, height, columns) = sample
+    let layout = iPadPanelLayout(width: width, height: height, layer: .emoji)
+    #expect(layout.rows.count == 6)
+    #expect(layout.rows.dropLast().allSatisfy { $0.count == columns })
+    #expect(layout.rows.dropLast().map(\.first!.visualFrame.y) == [34, 81, 128, 175, 222])
+    #expect(layout.candidateStrip.frame.height == 0)
+    #expect(layout.rows.last!.map(\.action) ==
+        [.alphabet, .panelSearch, .emoticons] + KeyboardPanelCatalog.EmojiCategory.allCases.map {
+            .emojiCategory(Int16($0.rawValue))
+        } + [.delete, .hideKeyboard])
+}
+
+@Test("iPad emoji search reserves the header without changing footer controls")
+func iPadEmojiSearchUsesHeaderSpace() {
+    let layout = KeyboardLayout.make(
+        traits: layoutTraits(idiom: .pad, width: 756, height: 340,
+            viewport: KeyboardSize(width: 756, height: 1210), safeArea: .init(bottom: 20)),
+        frame: layoutFrame(), inputState: .init(layer: .emoji, panelSearchPresented: true),
+        literalPolicy: .init(chinesePunctuationMode: .halfwidth))
+    #expect(layout.candidateStrip.frame.height == 54)
+    #expect(layout.rows.dropLast().map(\.first!.visualFrame.y) == [68, 107, 146, 185, 224])
+    #expect(layout.rows.last!.map(\.action).contains(.panelSearch))
+}
+
 @Test("iPad numeric and symbol rows use measured profile structures", arguments: [
     (756.0, 340.0, [11, 10, 11, 6]),
     (834.0, 340.0, [12, 11, 11, 6]),

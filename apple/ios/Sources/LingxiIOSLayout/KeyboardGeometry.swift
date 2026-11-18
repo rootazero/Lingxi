@@ -262,7 +262,7 @@ enum KeyboardGeometry {
         }
         if mode == .iPadCompactPortrait || mode == .iPadFullPortrait {
             switch state.layer {
-            case .numbers, .numbersMore, .symbols, .punctuation:
+            case .numbers, .numbersMore, .symbols, .punctuation, .emoji, .emoticons:
                 return IPadPanelGeometry.rows(mode: mode, width: width, action: action, state: state, policy: policy)
             default:
                 break
@@ -456,7 +456,11 @@ enum KeyboardGeometry {
             label = "辅"; available = auxiliaryAdmissible
         case .switchToLatin: label = state.language == .chinese ? (nineKey ? "ABC" : "abc") : "拼音"; available = true
         case .space: label = nineKey ? (composing ? "选 定" : "空 格") : spaceLabel; available = true
-        case .alphabet: label = state.language == .chinese ? "拼音" : "ABC"; available = true
+        case .alphabet:
+            label = (mode == .iPadCompactPortrait || mode == .iPadFullPortrait) &&
+                (state.layer == .emoji || state.layer == .emoticons) ? "A B C" :
+                (state.language == .chinese ? "拼音" : "ABC")
+            available = true
         case .shift:
             label = state.letterCase == .caps ? "大写锁定" : (state.letterCase == .upper || state.shiftHeld ? "单次大写" : "大写")
             available = true
@@ -466,6 +470,7 @@ enum KeyboardGeometry {
         case .emojiCategory(let category):
             label = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(category))?.footerLabel ?? "表情分类"
             available = true
+        case .panelSearch: label = "搜索表情"; available = true
         case .numbersMore: label = "更多"; available = true
         case .tab:
             label = frame.preedit.isEmpty ? "制表" : (state.shiftHeld ? "上一个候选" : "下一个候选")
@@ -502,6 +507,7 @@ enum KeyboardGeometry {
         case .hideKeyboard: "keyboard.chevron.compact.down"
         case .page(let delta): delta < 0 ? "chevron.left" : "chevron.right"
         case .emojiCategory(let rawValue): KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue))?.symbolName
+        case .panelSearch: "magnifyingglass"
         case .panelPage: nil
         default: nil
         }
@@ -580,6 +586,7 @@ enum KeyboardGeometry {
         case .emojiCategory(let category):
             label = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(category))?.footerLabel ?? "表情分类"
             enabled = true
+        case .panelSearch: label = "搜索表情"; enabled = true
         case .numbersMore: label = "更多"; enabled = true
         case .alphabet: label = "ABC"; enabled = true
         case .symbols: label = "#+="; enabled = true

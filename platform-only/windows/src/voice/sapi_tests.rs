@@ -151,7 +151,7 @@ fn native_sapi_synthetic_final_and_started_cancellation() {
         ),
         Err(VoiceError::Busy)
     );
-    owner.cancel(6);
+    owner.cancel(cancelling, 6);
     assert!(owner.take_final(cancelling).is_none());
     assert!(
         owner.worker.as_ref().unwrap().messages.is_none(),

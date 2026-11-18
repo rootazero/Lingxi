@@ -252,7 +252,7 @@ impl VoiceOwner {
     }
 
     /// Finite input is already closed to appends. Finish waits for its natural EOS/deadline.
-    #[cfg(test)]
+    #[cfg(all(windows, test))]
     pub(crate) fn admit_for_test(
         &mut self,
         session_id: u64,
@@ -284,7 +284,7 @@ impl VoiceOwner {
         self.take_final(session)
     }
 
-    #[cfg(test)]
+    #[cfg(all(windows, test))]
     pub(crate) fn inject_recognized_final_for_test(&mut self, session: VoiceSession, text: &str) {
         self.deliver(
             WorkerMessage {
@@ -295,7 +295,10 @@ impl VoiceOwner {
         );
     }
 
-    pub fn cancel(&mut self, now_ms: u64) {
+    pub fn cancel(&mut self, session: VoiceSession, now_ms: u64) {
+        if self.current != Some(session) || session.epoch != self.epoch {
+            return;
+        }
         self.invalidate(now_ms);
     }
 
@@ -381,7 +384,7 @@ mod tests {
         let mut owner = VoiceOwner::default();
         let old = ready(&mut owner, 1);
         result(&mut owner, old, "pending");
-        owner.cancel(3);
+        owner.cancel(old, 3);
         assert!(owner.take_final(old).is_none());
         let new = ready(&mut owner, 2);
         result(&mut owner, old, "late");

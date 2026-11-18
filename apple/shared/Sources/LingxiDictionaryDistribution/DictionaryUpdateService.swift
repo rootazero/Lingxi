@@ -88,6 +88,9 @@ public actor DictionaryUpdateService {
             }
         }
         try validate(prepared)
+        try installation.finalize(prepared) { _, _ in
+            try validate(prepared)
+        }
         try installation.activate(prepared)
         self.prepared = nil
         view.activeReleaseID = prepared.release.releaseID
@@ -217,6 +220,9 @@ public actor DictionaryUpdateService {
             }
             let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
             try validate(candidate)
+            try installation.finalize(candidate) { _, _ in
+                try validate(candidate)
+            }
             try Task.checkCancellation()
             prepared = candidate
             view.phase = .readyToActivate

@@ -144,6 +144,29 @@ struct DictionaryInstallationTests {
         #expect(try String(contentsOf: destination.appendingPathComponent("config.json"), encoding: .utf8) == "{\"selectedBase\":\"official-base\"}")
     }
 
+    @Test func fileIdentityUsesRustContractKeys() throws {
+        let encoded = try JSONEncoder().encode(DictionaryFileIdentity(modifiedSeconds: 7, modifiedNanoseconds: 9))
+        let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(object["modified_seconds"] as? Int == 7)
+        #expect(object["modified_nanoseconds"] as? Int == 9)
+        #expect(object["modifiedSeconds"] == nil)
+    }
+
+    @Test func symlinkedStageResourceIsRejected() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stage = root.appendingPathComponent("staging/symlink")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        let external = root.appendingPathComponent("outside.lx")
+        try Data("outside".utf8).write(to: external)
+        let base = stage.appendingPathComponent("base.lx")
+        try FileManager.default.removeItem(at: base)
+        try FileManager.default.createSymbolicLink(at: base, withDestinationURL: external)
+        #expect(throws: (any Error).self) {
+            try DictionaryInstallation(root: root).prepare(stage: stage, release: manifest(), capabilities: capabilities)
+        }
+    }
     @Test func installWritesBoundReceiptAndTamperingRequiresBackfillValidation() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -153,15 +176,18 @@ struct DictionaryInstallationTests {
         let installation = DictionaryInstallation(root: root)
         let expectedRelease = try manifest()
         let installed = try installation.prepare(stage: stage, release: expectedRelease, capabilities: capabilities)
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
         let receipt = try #require(try installation.receipts()["official-base"])
-        #expect(receipt.resourceID == "official-base")
+        let allReceipts = try installation.receipts(forReleaseID: expectedRelease.releaseID)
+        #expect(allReceipts["official-base"] == receipt)
+
         #expect(receipt.releaseID == expectedRelease.releaseID)
         #expect(receipt.relativePath == "base/official/2026.11.13.1/base.lx")
         let installedLength = try Data(contentsOf: installed.url(for: "official-base")!).count
         #expect(receipt.byteLength == UInt64(installedLength))
-        try installation.activate(installed)
         try Data("tampered\n".utf8).write(to: installed.url(for: "official-base")!)
-        #expect(throws: (any Error).self) { try installation.backfillReceipts() }
+        #expect(throws: (any Error).self) { try installation.backfillReceipts(validate: { _, _ in }) }
     }
 
     @Test func legacyImportUsesHostValidationAndRecordVisibilityWithOfficialPrecedence() throws {

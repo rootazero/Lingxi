@@ -43,9 +43,23 @@ public struct DictionaryInstallation: Sendable {
         try load(state().active)
     }
     public func receipts() throws -> [String: DictionaryVerificationReceipt] {
+        guard let activeID = try state().active else { return [:] }
+        return try receipts(forReleaseID: activeID)
+    }
+
+    public func receipts(forReleaseID releaseID: String) throws -> [String: DictionaryVerificationReceipt] {
+        try receiptIndex().reduce(into: [:]) { result, item in
+            if item.value.releaseID == releaseID { result[item.value.resourceID] = item.value }
+        }
+    }
+
+    private func receiptIndex() throws -> [String: DictionaryVerificationReceipt] {
         let file = root.appendingPathComponent("receipts.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
-        return try JSONDecoder().decode([String: DictionaryVerificationReceipt].self, from: Data(contentsOf: file))
+        let decoded = try JSONDecoder().decode([String: DictionaryVerificationReceipt].self, from: Data(contentsOf: file))
+        return decoded.reduce(into: [:]) { result, item in
+            result[item.value.releaseID.map { "\($0)/\(item.value.resourceID)" } ?? item.key] = item.value
+        }
     }
 
     public func importedResources() throws -> [DictionaryImportedResource] {
@@ -62,32 +76,72 @@ public struct DictionaryInstallation: Sendable {
 
     public func setSelection(_ value: DictionarySelectionState) throws {
         let imported = try importedResources()
-        let ids = Set(imported.map(\.id))
-        guard value.selectedBaseID == nil || ids.contains(value.selectedBaseID!),
-              value.enabledExtensionIDs.isSubset(of: ids) else {
-            throw DictionaryDistributionError.invalid("Unknown imported dictionary selection")
+        let byID = Dictionary(imported.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if let base = value.selectedBaseID, byID[base]?.kind != "base" {
+            throw DictionaryDistributionError.invalid("Selected dictionary is not a base")
+        }
+        guard value.enabledExtensionIDs.allSatisfy({ byID[$0]?.kind == "extension" }) else {
+            throw DictionaryDistributionError.invalid("Selected dictionary is not an extension")
         }
         try saveJSON(value, at: root.appendingPathComponent("selection.json"))
     }
 
-    /// Backfills only missing receipts after the host has validated the existing payload.
-    /// The validator owns LX format and entry-count checks; this boundary owns identity and SHA.
-    public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void = { _, _ in }) throws {
-        guard let installed = try active() else { return }
-        var values = try receipts()
-        for resource in installed.release.resources {
-            let file = installed.url(resource: resource)
-            let key = resource.id
-            if values[key] == nil {
-                try validate(file, resource)
-                values[key] = try receipt(resourceID: resource.id, releaseID: installed.release.releaseID, file: file)
-            } else {
-                try validateReceipt(values[key]!, resourceID: resource.id, releaseID: installed.release.releaseID, file: file)
-            }
-        }
-        try saveJSON(values, at: root.appendingPathComponent("receipts.json"))
+    /// Finalizes a prepared release only after host/native validation, then persists its receipts.
+    public func finalize(_ installation: InstalledDictionaryRelease,
+                         validate: @Sendable (URL, DictionaryResource) throws -> Void) throws {
+        try verify(installation.release) { installation.url(resource: $0) }
+        for resource in installation.release.resources { try validate(installation.url(resource: resource), resource) }
+        try writeReceipts(for: installation.release, installation: installation)
     }
 
+    /// Missing receipts are distinct from invalid receipts. Optional extension failures are diagnosed and skipped.
+    @discardableResult
+    public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
+        guard let installed = try active() else { return [] }
+        var values = try receiptIndex(); var diagnostics: [String] = []
+        for resource in installed.release.resources {
+            do {
+                let file = installed.url(resource: resource)
+                let key = "\(installed.release.releaseID)/\(resource.id)"
+                if let existing = values[key] {
+                    try validateReceipt(existing, resource: resource, releaseID: installed.release.releaseID, file: file)
+                } else {
+                    guard try fileLength(file) == resource.byteLength, try dictionarySHA256(file: file) == resource.sha256 else {
+                        throw DictionaryDistributionError.invalid("Dictionary manifest binding mismatch: \(resource.id)")
+                    }
+                    try validate(file, resource)
+                    values[key] = try receipt(resourceID: resource.id, releaseID: installed.release.releaseID, file: file)
+                }
+            } catch {
+                if resource.kind == "extension" { diagnostics.append("\(resource.id): \(error.localizedDescription)") } else { throw error }
+            }
+        }
+        try saveJSON(values, at: root.appendingPathComponent("receipts.json")); return diagnostics
+    }
+
+    /// Registers an already-placed flat user import without copying or changing its identity.
+    @discardableResult
+    public func backfillUserImport(id: String, kind: String, relativePath: String,
+                                   validate: @Sendable (URL, String) throws -> DictionaryImportValidation) throws -> DictionaryImportedResource {
+        guard kind == "base" || kind == "extension", DictionaryRelease.validName(id),
+              !relativePath.hasPrefix("/"), relativePath.hasSuffix(".lx") else {
+            throw DictionaryDistributionError.invalid("Invalid user dictionary identity")
+        }
+        let file = root.appendingPathComponent(relativePath).standardizedFileURL
+        guard file.resolvingSymlinksInPath() == file, file.path.hasPrefix(root.standardizedFileURL.path + "/") else {
+            throw DictionaryDistributionError.invalid("User dictionary path escapes distribution root")
+        }
+        let validation = try validate(file, kind)
+        guard validation.formatVersion == 1, validation.entryCount > 0 else { throw DictionaryDistributionError.invalid("Invalid user dictionary") }
+        let record = DictionaryImportedResource(id: id, kind: kind, path: relativePath,
+            byteLength: UInt64(try fileLength(file)), entryCount: validation.entryCount, provenance: .user,
+            receipt: try receipt(resourceID: id, releaseID: nil, file: file))
+        var records = try importedResources()
+        if let index = records.firstIndex(where: { $0.id == id }) {
+            guard records[index] == record else { throw DictionaryDistributionError.invalid("User dictionary metadata mismatch") }
+        } else { records.append(record) }
+        try saveJSON(records, at: root.appendingPathComponent("imports.json")); return record
+    }
     /// Imports each legacy source independently. The record is the visibility marker: an orphaned
     /// staged/payload file is deliberately ignored on the next scan and never deletes its source.
     @discardableResult
@@ -96,23 +150,40 @@ public struct DictionaryInstallation: Sendable {
         for source in sources {
             guard ["base", "extension"].contains(source.kind), source.url.pathExtension == "lx",
                   FileManager.default.fileExists(atPath: source.url.path) else { continue }
-            let validation = try validate(source.url, source.kind)
+            let validation: DictionaryImportValidation
+            do { validation = try validate(source.url, source.kind) }
+            catch {
+                if source.kind == "extension" { continue }
+                throw error
+            }
             guard validation.formatVersion == 1, validation.entryCount > 0 else {
+                if source.kind == "extension" { continue }
                 throw DictionaryDistributionError.invalid("Legacy dictionary format or entry count is invalid")
             }
             let digest = try dictionarySHA256(file: source.url)
             let id = "legacy-\(source.kind)-\(digest.prefix(16))"
             let relative = "\(source.kind == "base" ? "base" : "extensions")/imported/\(id).lx"
             let target = root.appendingPathComponent(relative)
-            if records.contains(where: { $0.id == id }) { continue }
+            if let existing = records.first(where: { $0.id == id }) {
+                guard existing.kind == source.kind, existing.provenance == .migratedLegacy,
+                      existing.receipt.sha256 == digest, existing.receipt.byteLength == UInt64(try fileLength(target)) else {
+                    throw DictionaryDistributionError.invalid("Existing imported dictionary metadata mismatch")
+                }
+                continue
+            }
             let staging = root.appendingPathComponent("staging/import-\(id)-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
             do {
                 try FileManager.default.copyItem(at: source.url, to: staging)
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: staging, to: target) }
+                guard try dictionarySHA256(file: target) == digest,
+                      try fileLength(target) == Int64(try Data(contentsOf: source.url).count) else {
+                    throw DictionaryDistributionError.invalid("Imported dictionary placement mismatch")
+                }
                 let record = DictionaryImportedResource(id: id, kind: source.kind, path: relative,
                     byteLength: UInt64(try fileLength(target)), entryCount: validation.entryCount,
+                    provenance: .migratedLegacy,
                     receipt: try receipt(resourceID: id, releaseID: nil, file: target))
                 records.append(record)
                 try saveJSON(records, at: root.appendingPathComponent("imports.json"))
@@ -131,8 +202,9 @@ public struct DictionaryInstallation: Sendable {
         let importedExtensions = records.filter { $0.kind == "extension" && state.enabledExtensionIDs.contains($0.id) }
             .sorted { $0.id < $1.id }.compactMap { root.appendingPathComponent($0.path) }
         if let official, let base = official.url(kind: "base") { return DictionarySelectedResources(base: base, extensions: importedExtensions) }
-        let selected = records.first { $0.kind == "base" && $0.id == state.selectedBaseID }.map { root.appendingPathComponent($0.path) }
-        return DictionarySelectedResources(base: selected, extensions: importedExtensions)
+        let legacy = records.first { $0.kind == "base" && $0.provenance == .migratedLegacy }
+        let selected = legacy ?? records.first { $0.kind == "base" && $0.id == state.selectedBaseID }
+        return DictionarySelectedResources(base: selected.map { root.appendingPathComponent($0.path) }, extensions: importedExtensions)
     }
 
 
@@ -178,7 +250,7 @@ public struct DictionaryInstallation: Sendable {
         try JSONEncoder().encode(release).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
         try FileManager.default.moveItem(at: stage, to: destination)
         let installed = InstalledDictionaryRelease(directory: destination, release: release)
-        try writeReceipts(for: release, installation: installed)
+        // Receipt issuance is deferred until finalize(_:validate:) after native validation.
         return installed
     }
 
@@ -209,10 +281,10 @@ public struct DictionaryInstallation: Sendable {
     }
 
     private func writeReceipts(for release: DictionaryRelease, installation: InstalledDictionaryRelease) throws {
-        var values = try receipts()
+        var values = try receiptIndex()
         for resource in release.resources {
             let file = installation.url(resource: resource)
-            values[resource.id] = try receipt(resourceID: resource.id, releaseID: release.releaseID, file: file)
+            values["\(release.releaseID)/\(resource.id)"] = try receipt(resourceID: resource.id, releaseID: release.releaseID, file: file)
         }
         try saveJSON(values, at: root.appendingPathComponent("receipts.json"))
     }
@@ -226,8 +298,9 @@ public struct DictionaryInstallation: Sendable {
             sha256: try dictionarySHA256(file: file), fileIdentity: try dictionaryFileIdentity(file))
     }
 
-    private func validateReceipt(_ value: DictionaryVerificationReceipt, resourceID: String, releaseID: String, file: URL) throws {
-        guard value.resourceID == resourceID, value.releaseID == releaseID,
+    private func validateReceipt(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
+        guard value.resourceID == resource.id, value.releaseID == releaseID,
+              value.byteLength == UInt64(resource.byteLength), value.sha256 == resource.sha256,
               value.relativePath == (try dictionaryRelativePath(root: root, file: file)),
               value.byteLength == UInt64(try fileLength(file)), value.fileIdentity == (try dictionaryFileIdentity(file)),
               value.sha256 == (try dictionarySHA256(file: file)) else {

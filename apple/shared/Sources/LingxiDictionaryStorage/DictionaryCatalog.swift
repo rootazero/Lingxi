@@ -104,6 +104,10 @@ public struct DictionaryFileIdentity: Codable, Equatable, Sendable {
         self.modifiedSeconds = modifiedSeconds
         self.modifiedNanoseconds = modifiedNanoseconds
     }
+    enum CodingKeys: String, CodingKey {
+        case modifiedSeconds = "modified_seconds"
+        case modifiedNanoseconds = "modified_nanoseconds"
+    }
 }
 
 public struct DictionaryVerificationReceipt: Codable, Equatable, Sendable {
@@ -127,18 +131,34 @@ public struct DictionaryVerificationReceipt: Codable, Equatable, Sendable {
     }
 }
 
+public enum DictionaryImportProvenance: String, Codable, Sendable {
+    case migratedLegacy = "migrated_legacy"
+    case user
+}
+
 public struct DictionaryImportedResource: Codable, Equatable, Sendable {
     public let id: String
     public let kind: String
     public let path: String
     public let byteLength: UInt64
     public let entryCount: UInt32
+    public let provenance: DictionaryImportProvenance
     public let receipt: DictionaryVerificationReceipt
-    public init(id: String, kind: String, path: String, byteLength: UInt64, entryCount: UInt32, receipt: DictionaryVerificationReceipt) {
-        self.id = id; self.kind = kind; self.path = path; self.byteLength = byteLength; self.entryCount = entryCount; self.receipt = receipt
+    public init(id: String, kind: String, path: String, byteLength: UInt64, entryCount: UInt32,
+                provenance: DictionaryImportProvenance = .migratedLegacy, receipt: DictionaryVerificationReceipt) {
+        self.id = id; self.kind = kind; self.path = path; self.byteLength = byteLength; self.entryCount = entryCount
+        self.provenance = provenance; self.receipt = receipt
     }
     enum CodingKeys: String, CodingKey {
-        case id, kind, path, byteLength = "byte_length", entryCount = "entry_count", receipt
+        case id, kind, path, byteLength = "byte_length", entryCount = "entry_count", provenance, receipt
+    }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id); kind = try values.decode(String.self, forKey: .kind)
+        path = try values.decode(String.self, forKey: .path); byteLength = try values.decode(UInt64.self, forKey: .byteLength)
+        entryCount = try values.decode(UInt32.self, forKey: .entryCount)
+        provenance = try values.decodeIfPresent(DictionaryImportProvenance.self, forKey: .provenance) ?? .migratedLegacy
+        receipt = try values.decode(DictionaryVerificationReceipt.self, forKey: .receipt)
     }
 }
 

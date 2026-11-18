@@ -318,11 +318,20 @@ public final class DictionaryLibrary: @unchecked Sendable {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             for item in snapshot.extensions where snapshot.enabledExtensionIDs.contains(item.id) {
                 let filename = item.sourceFilename ?? item.url.lastPathComponent
-                let stem = (filename as NSString).deletingPathExtension
+                var stem = (filename as NSString).deletingPathExtension
                 let ext = (filename as NSString).pathExtension
                 var number = 1
                 while true {
-                    let name = number == 1 ? filename : "\(stem) (\(number)).\(ext)"
+                    var name = filename
+                    if number > 1 {
+                        let suffix = " (\(number)).\(ext)"
+                        let stemBudget = 255 - suffix.utf8.count
+                        // macOS can expand composed characters in its filesystem representation.
+                        while max(stem.utf8.count, strlen((stem as NSString).fileSystemRepresentation)) > stemBudget {
+                            stem.removeLast()
+                        }
+                        name = stem + suffix
+                    }
                     do {
                         try fileManager.copyItem(at: item.url, to: directory.appendingPathComponent(name))
                         break

@@ -301,6 +301,43 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertTrue(candidates.contains("浩"))
     }
 
+    func testMaximumLengthExtensionExportsKeepOriginalAndBoundCollisionName() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let payload = try Data(contentsOf: lxFixture)
+        let validator = RustFFIBackend.validateImportedDictionary
+
+        for (character, length, truncatedLength) in [("a", 252, 248), ("词", 84, 82), ("é", 84, 82)] {
+            let folder = directory.appendingPathComponent(character)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let filename = String(repeating: character, count: length) + ".LX"
+            let source = folder.appendingPathComponent(filename)
+            try files.copyItem(at: lxFixture, to: source)
+            let library = DictionaryLibrary(root: folder.appendingPathComponent("dict"))
+            _ = try library.importBase(from: lxFixture, validate: validator)
+            let snapshot = try library.importExtension(from: source, validate: validator)
+            let id = try XCTUnwrap(snapshot.extensions.first?.id)
+            _ = try library.setExtensionEnabled(id, enabled: true)
+
+            let exportDirectory = folder.appendingPathComponent("exports")
+            let original = exportDirectory.appendingPathComponent(filename)
+            try library.exportExtensions(to: exportDirectory)
+            let initialNames = try files.contentsOfDirectory(atPath: exportDirectory.path)
+            XCTAssertEqual(initialNames, [filename])
+            XCTAssertEqual(initialNames.first?.utf8.count, 255)
+            XCTAssertEqual(try Data(contentsOf: original), payload)
+
+            try library.exportExtensions(to: exportDirectory)
+            let collisionName = String(repeating: character, count: truncatedLength) + " (2).LX"
+            let names = try files.contentsOfDirectory(atPath: exportDirectory.path)
+            XCTAssertEqual(Set(names), Set([filename, collisionName]))
+            XCTAssertTrue(names.allSatisfy { $0.utf8.count <= 255 })
+            XCTAssertEqual(try Data(contentsOf: original), payload)
+            XCTAssertEqual(try Data(contentsOf: exportDirectory.appendingPathComponent(collisionName)), payload)
+        }
+    }
+
     private func writeDictionaryFixture(to url: URL, replacingHaoWith candidate: String) throws {
         var bytes = try Data(contentsOf: lxFixture)
         let word = try XCTUnwrap(bytes.range(of: Data("好".utf8)))

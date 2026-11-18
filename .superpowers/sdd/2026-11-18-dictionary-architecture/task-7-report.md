@@ -139,6 +139,12 @@ Verification for these six closures:
 - Extension export uses the recorded source basename and its original extension, falling back to the payload basename for items without source metadata. Collisions are numbered without removing existing files. The round-trip regression exports two same-named extensions twice, checks that the original exports were not altered, reimports both, and verifies the two independent candidates in a V1 native host.
 - Focused macOS product builds and direct XCTest runs passed: `FrameGateTests` (111 XCTest and 3 Swift Testing cases), `BridgeTests` (108), and `HostSupportTests.DictionaryLibraryTests` (3). Shared `swift test` (50) and guarded Rust FFI versioned/layout tests (11 and 18) passed. The full macOS package suite, interactive input-method reload, and physical devices were not exercised in this fix.
 
+## Maximum-length extension export on `48f2e4f0`
+
+- The first export still uses the original filename. On collision, the exporter reserves room for the numeric suffix and the original extension, then trims only the stem at character boundaries to keep the filename within 255 bytes, including in the macOS filesystem representation. Existing files are not overwritten.
+- The regression reproduces the old filename-too-long error with a 252-byte ASCII stem plus `.LX`. It now verifies that the original 255-byte name and payload are unchanged and that the second export has the expected bounded name and readable payload. Additional cases cover multibyte stems and macOS decomposition of composed characters.
+- Built `FrameGateTests` and `HostSupportTests` on macOS. Direct `FrameGateTests.xctest` passed 112 XCTest and 3 Swift Testing cases, including both export tests; direct `HostSupportTests.xctest` filtered to `DictionaryLibraryTests` passed all 3 cases. The package-wide macOS suite and device tests were not rerun.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

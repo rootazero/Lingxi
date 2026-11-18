@@ -22,7 +22,7 @@ func hostConfigurationBoundary() throws {
     #expect(available.learningDirectoryPath == root.path)
     #expect(!available.learningDirectoryUnavailable)
     #expect(available.scheme == .xiaohe)
-    #expect(!available.englishCandidatesEnabled && !available.emojiCandidatesEnabled)
+    #expect(available.englishCandidatesEnabled && available.emojiCandidatesEnabled)
     for path in [root.appendingPathComponent("missing").path, dictionary.path] {
         let fallback = try IOSRustHostConfiguration(dictionaryPath: dictionary.path, learningDirectoryPath: path)
         #expect(fallback.learningDirectoryPath == nil)
@@ -73,8 +73,9 @@ func hostConfigurationCarriesL1Settings() throws {
     #expect(!configuration.jianpinEnabled)
     #expect(configuration.fuzzyMask == IOSFuzzyRule.zZH.maskBit)
     #expect(!configuration.learningEnabled)
-    #expect(!configuration.englishCandidatesEnabled)
-    #expect(!configuration.emojiCandidatesEnabled)
+    #expect(configuration.englishCandidatesEnabled)
+    #expect(configuration.emojiCandidatesEnabled)
+    #expect(configuration.englishPath == nil && configuration.emojiPath == nil)
     #expect(configuration.chinesePunctuationMode == .halfwidth)
     #expect(configuration.englishPunctuationMode == .fullwidth)
     #expect(!configuration.smartPunctuationEnabled)
@@ -163,12 +164,12 @@ struct RustFFISmokeTests {
         try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.copyItem(at: fixture, to: stage)
         var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
-        release.resources.removeAll { !["base", "extension", "english", "emoji", "license"].contains($0.kind) }
-        func replace(_ resource: DictionaryResource, with data: Data) throws -> DictionaryResource {
+        release.resources.removeAll { !["base", "extension", "english", "emoji", "auxiliary", "license"].contains($0.kind) }
+        func replace(_ resource: DictionaryResource, with data: Data, in directory: URL) throws -> DictionaryResource {
             var resource = resource
             resource.byteLength = Int64(data.count)
             resource.sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            try data.write(to: stage.appendingPathComponent(resource.filename))
+            try data.write(to: directory.appendingPathComponent(resource.filename))
             return resource
         }
         let fixtureDirectory = try dictionaryURL().deletingLastPathComponent()
@@ -178,11 +179,12 @@ struct RustFFISmokeTests {
         release.resources.append(secondExtension)
         release.resources = try release.resources.map { resource in
             switch resource.id {
-            case "official-base": return try replace(resource, with: Data(contentsOf: flat))
-            case "official-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zun.lx")))
-            case "official-second-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zang.lx")))
-            case "english": return try replace(resource, with: Data("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\nhao\tHao\t1\tmeasured\ttest\ttest\n".utf8))
-            case "emoji": return try replace(resource, with: Data("# lingxi-emoji-resource-v1 word emoji\n好\t👌\n".utf8))
+            case "official-base": return try replace(resource, with: Data(contentsOf: flat), in: stage)
+            case "official-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zun.lx")), in: stage)
+            case "official-second-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zang.lx")), in: stage)
+            case "english": return try replace(resource, with: Data("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\nhao\tHao\t1\tmeasured\ttest\ttest\n".utf8), in: stage)
+            case "emoji": return try replace(resource, with: Data("# lingxi-emoji-resource-v1 word emoji\n好\t👌\n".utf8), in: stage)
+            case "builtin-strokes": return try replace(resource, with: Data("好\tab\n".utf8), in: stage)
             default: return resource
             }
         }
@@ -191,38 +193,126 @@ struct RustFFISmokeTests {
         for index in release.resources.indices {
             release.resources[index].dependencies = release.resources[index].dependencies.filter(keptIDs.contains)
         }
+        let auxiliaryIndex = try #require(release.resources.firstIndex { $0.id == "builtin-strokes" })
+        var metadata = try #require(release.resources.first { $0.kind == "license" })
+        metadata.dependencies = [metadata.id]
+        metadata.id = "strokes-metadata"
+        metadata.kind = "metadata"
+        metadata.filename = "aux-strokes-manifest.json"
+        release.resources[auxiliaryIndex].dependencies.append(metadata.id)
+        func auxiliaryMetadata() throws -> Data {
+            try JSONEncoder().encode(IOSAuxiliaryTableManifest(
+                schemaVersion: 1, id: "builtin-strokes", displayName: "Test Strokes", compatibility: .none,
+                format: "lingxi-aux-tsv-v1", wordRule: .stroke, sourceKind: .bundled, sourceName: "fixture",
+                redistribution: .bundledAudited, licenseEvidence: "test-only",
+                recordCounts: .init(read: 1, usable: 1, skipped: 0),
+                tableSHA256: release.resources[auxiliaryIndex].sha256, provenance: "test"
+            ))
+        }
+        let initialMetadata = try auxiliaryMetadata()
+        release.resources.append(try replace(metadata, with: initialMetadata, in: stage))
         let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
         try IOSDictionaryReleaseValidation.validate(installed)
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         #expect(try start().path == installed.url(for: "official-base")?.path)
 
-        // Temporarily remove one verified extension, then restore it and reload the same native handle.
-        let secondPath = try #require(installed.url(for: secondExtension.id))
-        let held = root.appendingPathComponent("held.lx")
-        try files.moveItem(at: secondPath, to: held)
-        let resources = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
-        let config = try IOSRustHostConfiguration(resources: resources,
-            configuration: IOSConfiguration().withScheme(.quanpin))
+        let settings = IOSConfiguration().withScheme(.quanpin)
+            .withAuxiliaryCode(.init(enabled: true, showAnnotations: true))
+        func configuration(_ settings: IOSConfiguration) throws -> IOSRustHostConfiguration {
+            try IOSRustHostConfiguration(resources: IOSResourcePaths.forKeyboard(sharedDirectoryURL: root),
+                                         configuration: settings)
+        }
+        let english = try #require(installed.url(for: "english"))
+        let decoy = english.deletingLastPathComponent().appendingPathComponent("levels-en.tsv")
+        try Data("A1\thao\n".utf8).write(to: decoy)
+        // Old-format official installs use the legacy ABI, but must still ignore a sibling levels decoy.
+        let receipts = installation.root.appendingPathComponent("receipts.json")
+        let heldReceipts = root.appendingPathComponent("held-receipts.json")
+        try files.moveItem(at: receipts, to: heldReceipts)
+        let oldConfig = try configuration(settings)
+        #expect(oldConfig.distribution?.supportsVersionedABI == false)
+        #expect(oldConfig.levelsPath == nil)
+        let oldEngine = try RustFFIEngine(configuration: oldConfig)
+        try oldEngine.setStatisticsDay(20270128)
+        #expect(try !oldEngine.statistics().levelsAvailable)
+        oldEngine.destroy()
+        let legacy = try RustFFIEngine(configuration: IOSRustHostConfiguration(
+            dictionaryPath: oldConfig.dictionaryPath, learningDirectoryPath: oldConfig.learningDirectoryPath,
+            englishPath: english.path))
+        try legacy.setStatisticsDay(20270128)
+        #expect(try legacy.statistics().levelsAvailable)
+        legacy.destroy()
+        try files.moveItem(at: heldReceipts, to: receipts)
+
+        // Hide two sidecars and one verified extension at creation, then restore on the same handle.
+        let hidden = try [secondExtension.id, "english", "emoji"].map { id in
+            (try #require(installed.url(for: id)), root.appendingPathComponent("held-\(id)"))
+        }
+        for (path, held) in hidden { try files.moveItem(at: path, to: held) }
+        let config = try configuration(settings)
+        #expect(config.englishCandidatesEnabled && config.emojiCandidatesEnabled)
+        #expect(config.englishPath == nil && config.emojiPath == nil)
         let engine = try RustFFIEngine(configuration: config)
         defer { engine.destroy() }
-        func candidates(_ keys: String) throws -> [String] {
+        func type(_ keys: String) throws -> IOSFrame {
             var frame = try engine.process(.reset(nowMs: 1))
             for (index, byte) in keys.utf8.enumerated() {
                 frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
             }
-            return frame.candidates.map(\.text)
+            return frame
+        }
+        func candidates(_ keys: String) throws -> [String] { try type(keys).candidates.map(\.text) }
+        func annotation() throws -> String? {
+            try type("hao").candidates.first { $0.text == "好" }?.auxiliaryCode
         }
         #expect(try candidates("zun").contains("尊"))
         #expect(try !candidates("zang").contains("赃"))
-        try files.moveItem(at: held, to: secondPath)
-        let restored = try installation.hostResources()
-        try engine.reloadDistribution(try #require(restored))
+        let before = try candidates("hao")
+        #expect(!before.contains("Hao") && !before.contains("👌"))
+        #expect(try annotation() == "ab")
+        for (path, held) in hidden { try files.moveItem(at: held, to: path) }
+        try engine.reloadDistribution(configuration(settings))
         #expect(try candidates("zun").contains("尊"))
         #expect(try candidates("zang").contains("赃"))
         let selected = try candidates("hao")
         #expect(selected.contains("Hao"))
         #expect(selected.contains("👌"))
+
+        let nextStage = installation.root.appendingPathComponent("staging/next")
+        try files.createDirectory(at: nextStage, withIntermediateDirectories: true)
+        release.releaseID = "2026.11.13.2"
+        release.resources[auxiliaryIndex] = try replace(release.resources[auxiliaryIndex], with: Data("好\tcd\n".utf8), in: nextStage)
+        let nextMetadata = try auxiliaryMetadata()
+        release.resources = try release.resources.map { original in
+            var resource = original
+            resource.version = release.releaseID
+            switch resource.id {
+            case "builtin-strokes": return resource
+            case metadata.id: return try replace(resource, with: nextMetadata, in: nextStage)
+            default: return try replace(resource, with: Data(contentsOf: #require(installed.url(for: resource.id))), in: nextStage)
+            }
+        }
+        let next = try installation.prepare(stage: nextStage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try IOSDictionaryReleaseValidation.validate(next)
+        try installation.finalize(next) { _, _ in }
+        try installation.activate(next)
+        try engine.reloadDistribution(configuration(settings))
+        #expect(try annotation() == "cd")
+        try files.removeItem(at: #require(next.url(for: "builtin-strokes")))
+        try engine.reloadDistribution(configuration(settings))
+        let withoutAuxiliary = try type("hao")
+        #expect(!withoutAuxiliary.auxiliary.available)
+        #expect(withoutAuxiliary.candidates.contains { $0.text == "好" && $0.auxiliaryCode == nil })
+        #expect(engine.auxiliaryDiagnostic != nil)
+
+        let customDirectory = root.appendingPathComponent("auxiliary")
+        try files.createDirectory(at: customDirectory, withIntermediateDirectories: true)
+        try Data("好\tef\n".utf8).write(to: customDirectory.appendingPathComponent("custom.tsv"))
+        let custom = settings.withAuxiliaryCode(.init(enabled: true, showAnnotations: true, customFileName: "custom.tsv"))
+        try engine.reloadDistribution(configuration(custom))
+        #expect(try annotation() == "ef")
+        #expect(engine.auxiliaryDiagnostic == nil)
     }
 
     @Test(arguments: [true, false])
@@ -239,7 +329,7 @@ struct RustFFISmokeTests {
         let configuration = try IOSRustHostConfiguration(
             dictionaryPath: dictionaryURL().path, learningDirectoryPath: hasLearning ? directory.path : nil,
             levelsPath: levels.path)
-        #expect(!configuration.englishCandidatesEnabled)
+        #expect(configuration.englishPath == nil)
         let engine = try RustFFIEngine(configuration: configuration)
         defer { engine.destroy() }
         let statistics = try engine.statistics()

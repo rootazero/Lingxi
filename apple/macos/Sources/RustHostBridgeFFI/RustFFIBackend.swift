@@ -49,7 +49,10 @@ public final class RustFFIBackend: HostBackend {
     /// Explicit providers are kept only for non-distribution tools that opt into them.
     private let explicitEnglishPath: String?
     private let englishResourceBundle: Bundle
+    private let emojiResourceBundle: Bundle
     private let explicitEmojiPath: String?
+    private var englishCandidatesEnabled: Bool
+    private var emojiCandidatesEnabled: Bool
 
     /// 随包分发的英文资源（`english-words.tsv`）；Rust 统一产出英文精确词与补全。
     public static let englishResourceName = "english-words"
@@ -80,16 +83,20 @@ public final class RustFFIBackend: HostBackend {
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
     public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil,
-                englishResourceBundle: Bundle = .main) throws {
+                englishResourceBundle: Bundle = .main, emojiResourceBundle: Bundle = .main) throws {
         self.explicitEnglishPath = englishPath
         self.explicitEmojiPath = emojiPath
         self.englishResourceBundle = englishResourceBundle
-        let bundledEnglishPath = config.allowsBundledEnglishFallback
+        self.emojiResourceBundle = emojiResourceBundle
+        self.englishCandidatesEnabled = config.englishCandidatesEnabled
+        self.emojiCandidatesEnabled = config.emojiCandidatesEnabled
+        let legacy = !config.hasAuthoritativeOfficialSelection
+        let bundledEnglishPath = legacy && config.allowsBundledEnglishFallback
             ? englishResourceBundle.url(forResource: Self.englishResourceName, withExtension: "tsv")?.path : nil
-        let englishPath = englishPath ?? config.englishPath ?? bundledEnglishPath
-        let emojiPath = emojiPath ?? config.emojiPath ?? Bundle.main.url(
-            forResource: Self.emojiResourceName, withExtension: "tsv"
-        )?.path
+        let englishPath = (legacy ? englishPath : nil) ?? config.englishPath ?? bundledEnglishPath
+        let bundledEmojiPath = legacy
+            ? emojiResourceBundle.url(forResource: Self.emojiResourceName, withExtension: "tsv")?.path : nil
+        let emojiPath = (legacy ? emojiPath : nil) ?? config.emojiPath ?? bundledEmojiPath
         let dict = Array(config.dictPath.utf8)
         let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
@@ -169,7 +176,7 @@ public final class RustFFIBackend: HostBackend {
         }
         self.handle = handle
         do {
-            if config.distribution != nil || config.levelsPath != nil {
+            if config.hasAuthoritativeOfficialSelection || config.distribution != nil || config.levelsPath != nil {
                 try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
             }
             try setSelectionThreshold(config.selectionThreshold)
@@ -199,7 +206,10 @@ public final class RustFFIBackend: HostBackend {
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
-        if let distribution = config.distribution {
+        // V1 reload updates the tables, but candidate enable flags are creation-only.
+        if let distribution = config.distribution,
+           config.englishCandidatesEnabled == englishCandidatesEnabled,
+           config.emojiCandidatesEnabled == emojiCandidatesEnabled {
             let status = withDictionaryDistribution(distribution) { UInt32(lx_host_reload_v1(handle, &$0)) }
             guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: Self.stage(forCreateStatus: status)) }
             try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
@@ -208,10 +218,13 @@ public final class RustFFIBackend: HostBackend {
         let englishPath = config.englishPath ?? (config.allowsBundledEnglishFallback ? explicitEnglishPath : nil)
         let replacement = try RustFFIBackend(config: config, englishPath: englishPath,
                                              emojiPath: config.emojiPath ?? explicitEmojiPath,
-                                             englishResourceBundle: englishResourceBundle)
+                                             englishResourceBundle: englishResourceBundle,
+                                             emojiResourceBundle: emojiResourceBundle)
         replacement.learningEnabled = learningEnabled
         let oldHandle = self.handle
         self.handle = replacement.handle
+        englishCandidatesEnabled = config.englishCandidatesEnabled
+        emojiCandidatesEnabled = config.emojiCandidatesEnabled
         replacement.handle = nil
         if let oldHandle { lx_host_destroy(oldHandle) }
         guard let replacementHandle = self.handle else { throw Self.destroyed() }

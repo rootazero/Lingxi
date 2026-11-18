@@ -90,12 +90,11 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         handle = created
         do {
             try applyRuntimeConfiguration(effectiveConfiguration)
-            if effectiveConfiguration.distribution?.supportsVersionedABI == true || effectiveConfiguration.levelsPath != nil {
+            if effectiveConfiguration.distribution != nil || effectiveConfiguration.levelsPath != nil {
                 try setStatisticsLevelsPath(effectiveConfiguration.levelsPath)
             }
             try setStatisticsDay(statisticsDayProvider?() ?? effectiveConfiguration.statisticsDay)
-            do { try applyAuxiliaryConfiguration(effectiveConfiguration) }
-            catch { auxiliaryDiagnostic = "辅助码未载入：\(error.localizedDescription)" }
+            try refreshAuxiliaryConfiguration(effectiveConfiguration)
         } catch {
             lx_host_destroy(created)
             handle = nil
@@ -116,11 +115,16 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_CONFIG))
     }
 
-    func reloadDistribution(_ resources: DictionaryHostResources) throws(IOSHostError) {
+    /// Takes a fresh resource projection so the active auxiliary choice is resolved again.
+    func reloadDistribution(_ configuration: IOSRustHostConfiguration) throws(IOSHostError) {
+        guard let resources = configuration.distribution, resources.supportsVersionedABI else {
+            throw .invalidConfiguration("versioned distribution required for same-handle reload")
+        }
         let handle = try liveHandle()
         let status = withDictionaryDistribution(resources) { lx_host_reload_v1(handle, &$0) }
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))
-        try setStatisticsLevelsPath(resources.levels?.url.path)
+        try setStatisticsLevelsPath(configuration.levelsPath)
+        try refreshAuxiliaryConfiguration(configuration)
     }
 
     public func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -344,6 +348,17 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         return IOSAuxiliaryImportCounts(read: counts.read, usable: counts.usable, skipped: counts.skipped)
     }
 
+    private func refreshAuxiliaryConfiguration(_ configuration: IOSRustHostConfiguration) throws(IOSHostError) {
+        do {
+            try applyAuxiliaryConfiguration(configuration)
+            auxiliaryDiagnostic = nil
+        } catch {
+            // The loader retains the old table on parse failure; it no longer belongs to this selection.
+            try loadAuxiliaryTable(nil, rule: configuration.auxiliary.effectiveWordRule)
+            auxiliaryDiagnostic = "辅助码未载入：\(error.localizedDescription)"
+        }
+    }
+
     private func applyAuxiliaryConfiguration(_ configuration: IOSRustHostConfiguration) throws(IOSHostError) {
         let settings = configuration.auxiliary
         guard let trigger = settings.triggerByte else { throw .invalidConfiguration("invalid auxiliary trigger") }
@@ -356,12 +371,20 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         raw.show_annotations = settings.showAnnotations ? 1 : 0
         raw.keep_empty = settings.keepEmpty ? 1 : 0
         try FFIStatus.requireSuccess(lx_host_set_auxiliary_config(handle, &raw), stage: UInt32(LX_STAGE_CONFIG))
-        guard settings.enabled || settings.showAnnotations else { return }
+        guard settings.enabled || settings.showAnnotations else {
+            try loadAuxiliaryTable(nil, rule: settings.effectiveWordRule)
+            return
+        }
         guard let path = configuration.auxiliaryTablePath else { throw .invalidConfiguration("auxiliary table unavailable") }
-        let bytes = Array(path.utf8)
+        try loadAuxiliaryTable(path, rule: settings.effectiveWordRule)
+    }
+
+    private func loadAuxiliaryTable(_ path: String?, rule: IOSAuxiliaryWordRule) throws(IOSHostError) {
+        let handle = try liveHandle()
+        let bytes = Array((path ?? "").utf8)
         var counts = LxAuxiliaryImportStats()
         let status = bytes.withUnsafeBufferPointer { buffer in
-            lx_host_load_auxiliary_table(handle, Self.bytes(buffer), settings.effectiveWordRule.rawValue, &counts)
+            lx_host_load_auxiliary_table(handle, Self.bytes(buffer), rule.rawValue, &counts)
         }
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))
     }

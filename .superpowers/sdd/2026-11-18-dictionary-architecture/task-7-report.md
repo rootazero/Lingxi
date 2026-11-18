@@ -63,6 +63,22 @@ Verification for this follow-up:
 - `TMPDIR=/tmp python3 -m unittest discover -s apple/ios/Scripts -p test_copy_simulator_dictionaries.py -v`: passed (1 test).
 - `cd apple/ios && xcodebuild -scheme LingxiIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/lingxi-task7-ios-derived build`: succeeded. Keyboard UI reload remains **unverified**; this build and the same-handle macOS bridge test are not UI reload evidence.
 
+## Six P2 closures (review of `8720eec0`)
+
+- macOS: official V1 reload applies both creation-only candidate preferences by replacing the native handle when either flag changes. An authoritative official selection never fills missing Emoji annotations from the app bundle or a previous explicit override. Missing official levels explicitly clear Rust's table even when selection uses the legacy ABI. Legacy callers still get bundled Emoji and sibling levels.
+- iOS: candidate preference intent survives missing English/Emoji files at creation. Same-handle reload of a fresh configuration restores the sidecars and reapplies the selected auxiliary table, including custom tables. A missing or rejected auxiliary table clears the old table rather than retaining annotations from a previous release. Official levels do not infer a sibling table.
+- Simulator: a healthy old-format active installation adopts a receipt index from verified destination payload identities, with no manifest, payload, or active-record replacement. Publication is atomic and does not overwrite a conflicting index.
+- No C ABI, C layout, or generated-header change. The macOS `.lx` test fixture is synthetic, generated from the inputs in `apple/ios/Scripts/prepare-ios-ffi-tests.sh`.
+
+Verification for these six closures:
+
+- `cd apple/shared && swift test`: 48 passed. `cd apple/ios && swift test`: 297 passed.
+- From `apple/ios`, `LINGXI_IOS_TEST_DICTIONARY="$PWD/.build/ffi-fixtures/sample.lx" swift test --scratch-path /tmp/lingxi-task7-final-native -Xswiftc -DLINGXI_IOS_NATIVE_FFI_TESTS -Xlinker "$PWD/../../core/target/release/libffi.a" --filter RustFFISmokeTests`: 13 passed. This exercised absent/restored English and Emoji, official vs legacy sibling levels, and auxiliary annotations across two releases, disappearance, and custom selection.
+- From `apple/macos`, `swift build --target InputController` passed. `swift build --product FrameGateTests` and `xcrun xctest .build/debug/FrameGateTests.xctest`: 102 passed, including both directions of each official candidate toggle and recognizable legacy bundled/explicit Emoji fallback rejected on official creation and reload. `swift build --product BridgeTests` and `xcrun xctest .build/debug/BridgeTests.xctest`: 107 passed. The full package runner remains limited by the baseline frame-header test compile errors documented above.
+- `TMPDIR=/tmp python3 -m unittest discover -s apple/ios/Scripts -p test_copy_simulator_dictionaries.py -v`: 2 passed, including old-format adoption without payload replacement and rejection of damaged payloads or conflicting receipts.
+- From the workspace root, `cbindgen --config core/crates/ffi/cbindgen.toml --crate ffi --output /tmp/t7-six-lingxi_track_a.h` and `cmp core/crates/ffi/include/lingxi_track_a.h /tmp/t7-six-lingxi_track_a.h`: passed; bytes identical.
+- From `apple/ios`, `xcodebuild -scheme LingxiIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/lingxi-task7-ios-derived build` succeeded. `codesign --verify --deep --strict`, install on `43C8A42A-DDD3-43A0-8CB0-60128FF14800`, two provisioning runs from `/Volumes/TBU/Workspace/Lingxi/.build/simulator-dictionaries`, and `xcrun simctl launch 43C8A42A-DDD3-43A0-8CB0-60128FF14800 com.lingxi.app` passed. Destination `active.json` and manifest agreed on `2026.11.17.1` (5 resources). Interactive keyboard reload remains unverified; same-handle iOS behavior was tested through native FFI, not the keyboard UI.
+
 ## Protected and deferred work
 
 - Task 8 was not started.

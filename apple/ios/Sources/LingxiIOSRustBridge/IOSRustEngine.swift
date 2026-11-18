@@ -146,10 +146,9 @@ public struct IOSRustHostConfiguration: Sendable {
         self.emojiPath = validEmojiPath
         // Preserve the old explicit levels-only locator for direct file-path callers.
         // Distribution callers pass levels separately and only English into the ABI.
-        self.englishCandidatesEnabled = englishCandidatesEnabled && validEnglishPath.map {
-            distribution != nil || URL(fileURLWithPath: $0).lastPathComponent != IOSResourcePaths.levelsFileName
-        } == true
-        self.emojiCandidatesEnabled = emojiCandidatesEnabled && validEmojiPath != nil
+        self.englishCandidatesEnabled = englishCandidatesEnabled && !(distribution == nil
+            && validEnglishPath.map { URL(fileURLWithPath: $0).lastPathComponent == IOSResourcePaths.levelsFileName } == true)
+        self.emojiCandidatesEnabled = emojiCandidatesEnabled
         self.showPinyinInCandidates = showPinyinInCandidates
         self.chinesePunctuationMode = chinesePunctuationMode
         self.englishPunctuationMode = englishPunctuationMode
@@ -215,9 +214,16 @@ public struct IOSRustHostConfiguration: Sendable {
         statisticsDay: UInt32 = IOSStatisticsDay.current()
     ) throws(IOSHostError) {
         let auxiliary = configuration.auxiliaryCode
-        let auxiliaryPath = auxiliary.customFileName == nil && auxiliary.activeTableID == nil
-            ? resources.auxiliaryPath
-            : auxiliary.tableURL(bundle: .main, sharedDirectory: resources.sharedDirectoryURL)?.path
+        let auxiliaryPath: String?
+        if auxiliary.customFileName != nil {
+            auxiliaryPath = auxiliary.tableURL(bundle: .main, sharedDirectory: resources.sharedDirectoryURL)?.path
+        } else if let distribution = resources.distribution, distribution.activeReleaseID != nil {
+            auxiliaryPath = distribution.auxiliary.first { $0.id == (auxiliary.activeTableID ?? "builtin-strokes") }?.url.path
+        } else if auxiliary.activeTableID != nil {
+            auxiliaryPath = auxiliary.tableURL(bundle: .main, sharedDirectory: resources.sharedDirectoryURL)?.path
+        } else {
+            auxiliaryPath = resources.auxiliaryPath
+        }
         try self.init(dictionaryPath: resources.dictionaryPath, domainPath: resources.domainPath,
             learningDirectoryPath: resources.learningDirectoryPath, configuration: configuration,
             englishPath: resources.englishPath, emojiPath: resources.emojiPath,

@@ -24,6 +24,11 @@ public struct HostConfig: Equatable, Sendable {
     public var englishPath: String?
     /// Independent of whether the selected layout can use the versioned ABI.
     public var allowsBundledEnglishFallback: Bool
+    /// Official selection stays authoritative even when the host needs the legacy ABI.
+    public var hasAuthoritativeOfficialSelection: Bool {
+        officialSelection || distribution?.activeReleaseID != nil
+    }
+    private var officialSelection: Bool
     public var emojiPath: String?
     public var levelsPath: String?
     public var distribution: DictionaryHostResources?
@@ -56,11 +61,13 @@ public struct HostConfig: Equatable, Sendable {
         emojiPath: String? = nil,
         levelsPath: String? = nil,
         distribution: DictionaryHostResources? = nil,
-        allowsBundledEnglishFallback: Bool = true
+        allowsBundledEnglishFallback: Bool = true,
+        officialSelection: Bool = false
     ) {
         self.dictPath = dictPath
         self.englishPath = englishPath
         self.allowsBundledEnglishFallback = allowsBundledEnglishFallback
+        self.officialSelection = officialSelection
         self.emojiPath = emojiPath
         self.levelsPath = levelsPath
         self.distribution = distribution
@@ -237,7 +244,8 @@ public struct HostConfig: Equatable, Sendable {
             emojiPath: selection?.emoji?.url.path,
             levelsPath: selection?.levels?.url.path,
             distribution: distribution,
-            allowsBundledEnglishFallback: selection?.activeReleaseID == nil
+            allowsBundledEnglishFallback: selection?.activeReleaseID == nil,
+            officialSelection: selection?.activeReleaseID != nil
         )
     }
 }

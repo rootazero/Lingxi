@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import LingxiDictionaryStorage
 import XCTest
 @testable import RustHostBridge
 import RustHostBridgeFFI
@@ -72,6 +74,127 @@ final class UtilitiesBridgeTests: XCTestCase {
         var frame = try noFallback.process(.escape(nowMs: 0))
         for byte in "lexicog".utf8 { frame = try noFallback.process(.char(byte, nowMs: 1)) }
         XCTAssertFalse(frame.candidates.contains(where: \.isEnglish))
+    }
+
+    private func installCandidateRelease(in directory: URL) throws -> InstalledDictionaryRelease {
+        let files = FileManager.default
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let fixture = source.appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let stage = installation.root.appendingPathComponent("staging/candidates")
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self,
+            from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.resources.removeAll { !["base", "extension", "english", "emoji", "license"].contains($0.kind) }
+        let keptIDs = Set(release.resources.map(\.id))
+        release.defaultResourceIDs = release.defaultResourceIDs.filter(keptIDs.contains)
+        // Same synthetic vocabulary as Scripts/prepare-ios-ffi-tests.sh; no production lexicon.
+        let base = try Data(contentsOf: source.appendingPathComponent("../Fixtures/candidate-reload.lx"))
+        for index in release.resources.indices {
+            let resource = release.resources[index]
+            let data: Data
+            switch resource.kind {
+            case "base", "extension": data = base
+            case "english":
+                data = Data("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\nhao\tHao\t1\tmeasured\ttest\ttest\n".utf8)
+            case "emoji": data = Data("# lingxi-emoji-resource-v1 word emoji\n好\t👌\n".utf8)
+            default: continue
+            }
+            try data.write(to: stage.appendingPathComponent(resource.filename))
+            release.resources[index].byteLength = Int64(data.count)
+            release.resources[index].sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
+        return installed
+    }
+
+    private func haoCandidates(_ backend: RustFFIBackend) throws -> [String] {
+        var frame = try backend.process(.escape(nowMs: 0))
+        for byte in "hao".utf8 { frame = try backend.process(.char(byte, nowMs: 1)) }
+        XCTAssertTrue(frame.candidates.contains { $0.text == "好" })
+        return frame.candidates.map(\.text)
+    }
+
+    func testOfficialDistributionReloadAppliesBothDirectionsOfCandidateToggles() throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try installCandidateRelease(in: directory)
+        var config = HostConfig.installedBundle(configurationDirectory: directory,
+            englishCandidatesEnabled: false, emojiCandidatesEnabled: false)
+        XCTAssertNotNil(config.distribution)
+        let backend = try RustFFIBackend(config: config)
+        defer { backend.destroy() }
+        func assertCandidates(english: Bool, emoji: Bool) throws {
+            let candidates = try haoCandidates(backend)
+            XCTAssertEqual(candidates.contains("Hao"), english)
+            XCTAssertEqual(candidates.contains("👌"), emoji)
+        }
+        try assertCandidates(english: false, emoji: false)
+        config.englishCandidatesEnabled = true
+        _ = try backend.reloadDictionaries(config)
+        try assertCandidates(english: true, emoji: false)
+        config.emojiCandidatesEnabled = true
+        _ = try backend.reloadDictionaries(config)
+        try assertCandidates(english: true, emoji: true)
+        config.englishCandidatesEnabled = false
+        _ = try backend.reloadDictionaries(config)
+        try assertCandidates(english: false, emoji: true)
+        config.emojiCandidatesEnabled = false
+        _ = try backend.reloadDictionaries(config)
+        try assertCandidates(english: false, emoji: false)
+    }
+
+    func testOfficialLegacyABIRejectsBundledAndStaleEmojiAndInferredLevels() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installed = try installCandidateRelease(in: directory)
+        let bundleURL = directory.appendingPathComponent("Fixture.bundle")
+        let contents = bundleURL.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources")
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.lingxi.test.annotation"],
+                                                      format: .xml, options: 0)
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+        let bundledEmoji = resources.appendingPathComponent("emoji-annotations.tsv")
+        try Data("# lingxi-emoji-resource-v1 word emoji\n好\t💎\n".utf8).write(to: bundledEmoji)
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
+        let base = try XCTUnwrap(installed.url(for: "official-base"))
+        let english = try XCTUnwrap(installed.url(for: "english"))
+        try Data("A1\thao\n".utf8).write(to: english.deletingLastPathComponent().appendingPathComponent("levels-en.tsv"))
+        let learn = directory.appendingPathComponent("learn")
+        try files.createDirectory(at: learn, withIntermediateDirectories: true)
+        let legacy = HostConfig(dictPath: base.path, learnDir: learn.path, pageSize: 8, scheme: HostConfig.schemeQuanpin,
+                                englishPath: english.path)
+        let bundled = try RustFFIBackend(config: legacy, emojiResourceBundle: bundle)
+        XCTAssertTrue(try haoCandidates(bundled).contains("💎"))
+        try bundled.setStatisticsDay(20270128)
+        XCTAssertTrue(try bundled.statistics().levelsAvailable)
+        bundled.destroy()
+        let explicit = try RustFFIBackend(config: legacy, emojiPath: bundledEmoji.path, emojiResourceBundle: bundle)
+        defer { explicit.destroy() }
+        XCTAssertTrue(try haoCandidates(explicit).contains("💎"))
+
+        let library = DictionaryLibrary(root: directory.appendingPathComponent("dict"))
+        _ = try library.setExtensionEnabled("official-domain", enabled: false, bundledSeed: base)
+        try files.removeItem(at: XCTUnwrap(installed.url(for: "emoji")))
+        let official = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertNil(official.distribution)
+        XCTAssertTrue(official.hasAuthoritativeOfficialSelection)
+        XCTAssertNil(official.emojiPath)
+        XCTAssertNil(official.levelsPath)
+        let fresh = try RustFFIBackend(config: official, emojiResourceBundle: bundle)
+        defer { fresh.destroy() }
+        XCTAssertFalse(try haoCandidates(fresh).contains("💎"))
+        try fresh.setStatisticsDay(20270128)
+        XCTAssertFalse(try fresh.statistics().levelsAvailable)
+        _ = try explicit.reloadDictionaries(official)
+        XCTAssertFalse(try haoCandidates(explicit).contains("💎"))
+        try explicit.setStatisticsDay(20270128)
+        XCTAssertFalse(try explicit.statistics().levelsAvailable)
     }
 
     func testEmojiPanelReopenClearsDeletedResourceOnSameHandle() throws {

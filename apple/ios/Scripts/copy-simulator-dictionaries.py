@@ -83,7 +83,8 @@ def copy_installation(source: Path, destination: Path) -> str:
         raise ValueError("Destination release identity already has a different manifest")
 
     receipts_file = destination / "receipts.json"
-    receipts = json.loads(receipts_file.read_text()) if receipts_file.exists() else {}
+    has_receipts = receipts_file.exists() or receipts_file.is_symlink()
+    receipts = json.loads(receipts_file.read_text()) if has_receipts else {}
     if state.get("active") == active:
         # Never mutate live payloads of an active release, even to repair a failed copy.
         if not existing_manifest.exists():
@@ -91,8 +92,24 @@ def copy_installation(source: Path, destination: Path) -> str:
         for relative, resource in files:
             target = destination / relative
             verify_file(target, resource)
-            if receipts.get(f"{active}/{resource['id']}") != receipt_for(active, target, relative, resource):
+            key = f"{active}/{resource['id']}"
+            expected = receipt_for(active, target, relative, resource)
+            if has_receipts and receipts.get(key) != expected:
                 raise ValueError(f"Active destination receipt mismatch: {relative}")
+            if not has_receipts:
+                receipts[key] = expected
+        if not has_receipts:
+            # Older provisioning did not write receipts. Publish only after every live payload verifies.
+            with tempfile.TemporaryDirectory(prefix="manual-copy-", dir=destination) as temporary:
+                staged_receipts = Path(temporary) / "receipts.json"
+                staged_receipts.write_text(json.dumps(receipts) + "\n")
+                try:
+                    os.link(staged_receipts, receipts_file)
+                except FileExistsError:
+                    # Do not overwrite an index published after the initial absence check.
+                    existing = json.loads(receipts_file.read_text())
+                    if any(existing.get(key) != receipt for key, receipt in receipts.items()):
+                        raise ValueError("Active destination receipt mismatch") from None
         return active
 
     # Stage and verify the entire release before publishing any destination files.

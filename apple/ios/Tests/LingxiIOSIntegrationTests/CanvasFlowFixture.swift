@@ -118,6 +118,12 @@ final class CanvasFlowFixture {
         tap(key.hitFrame)
     }
 
+    func tapBottomAction(_ action: KeyboardKeyAction) throws {
+        let keys = try #require(root.keyboardLayout?.rows.last)
+        let key = try #require(keys.first { $0.action == action })
+        tap(key.hitFrame)
+    }
+
     func tapLabel(_ label: String) throws {
         let key = try #require(root.keyboardLayout?.keys.first { $0.label == label })
         tap(key.hitFrame)

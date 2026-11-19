@@ -38,7 +38,9 @@ struct KeyboardLifecycleTests {
         try store.save(IOSConfiguration().withInputPreferences(
             englishCandidates: mode != "off", emojiCandidates: mode != "off"))
         let controller = OfflineKeyboardController()
-        let paths = try IOSResourcePaths(dictionaryPath: dictionary.path)
+        let paths = try IOSResourcePaths(dictionaryPath: dictionary.path,
+            englishPath: mode == "missing" ? nil : root.appendingPathComponent("english-words.tsv").path,
+            emojiPath: mode == "missing" ? nil : root.appendingPathComponent("emoji-annotations.tsv").path)
         controller.resourcePaths = { paths }
         controller.configurationStore = store
         controller.loadViewIfNeeded()
@@ -343,12 +345,11 @@ struct KeyboardLifecycleTests {
         controller.renderKeyboard(traits: keyboardTraits(width: 402, height: 288))
         let root = try #require(controller.rootView)
         let keys = try #require(root.keyboardLayout).keys.filter {
-            switch $0.action {
-            case .alphabet, .numbersMore, .width: true
-            default: false
-            }
+            $0.action == .alphabet || $0.action == .symbols
         }
-        #expect(keys.count == 3)
+        #expect(keys.contains { $0.action == .alphabet })
+        #expect(keys.contains { $0.action == .symbols })
+        #expect(keys.count == 2)
         for key in keys {
             let width = (key.label as NSString).size(withAttributes: [.font: KeyboardKeyView.font(for: key, traits: root.traitCollection)]).width
             #expect(width <= key.visualFrame.width - 6)
@@ -428,7 +429,8 @@ struct KeyboardLifecycleTests {
         let initial = try #require(configurations.first)
         #expect(initial.scheme == .ziguang && initial.pageSize == 5)
         #expect(!initial.jianpinEnabled && initial.fuzzyMask == IOSFuzzyRule.zZH.maskBit)
-        #expect(!initial.learningEnabled && !initial.englishCandidatesEnabled && !initial.emojiCandidatesEnabled)
+        #expect(!initial.learningEnabled && initial.englishCandidatesEnabled && initial.emojiCandidatesEnabled)
+        #expect(initial.englishPath == nil && initial.emojiPath == nil)
         #expect(initial.showPinyinInCandidates && initial.chinesePunctuationMode == .halfwidth)
 
         try controller.session?.deactivate()

@@ -44,11 +44,14 @@ final class TrackAABILayoutTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<LxFrameV1>.size, 112)
         XCTAssertEqual(MemoryLayout<LxCandidateV1>.size, 32)
 
-        XCTAssertEqual(MemoryLayout<LxFrame>.size, 120)
+        XCTAssertEqual(MemoryLayout<LxFrame>.size, 136)
         XCTAssertEqual(MemoryLayout<LxFrame>.alignment, 8)
         XCTAssertEqual(MemoryLayout<LxFrame>.offset(of: \.error_detail), 96)
         XCTAssertEqual(MemoryLayout<LxFrame>.offset(of: \.candidate_abi_version), 112)
         XCTAssertEqual(MemoryLayout<LxFrame>.offset(of: \.candidate_stride), 116)
+        XCTAssertEqual(MemoryLayout<LxFrame>.offset(of: \.pinyin_choices_ptr), 120)
+        XCTAssertEqual(MemoryLayout<LxFrame>.offset(of: \.pinyin_choices_count), 128)
+        XCTAssertEqual(MemoryLayout<LxFrame>.offset(of: \.pinyin_choices_stride), 132)
     }
 
     func testSliceResultLayouts() {

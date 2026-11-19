@@ -363,6 +363,16 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(try store.load().l2AssociationEnabled, false)
     }
 
+    func testDirectDoublePinyinAssignmentPersistsOnReload() throws {
+        var configuration = try store.load()
+        configuration.inputScheme = "ziguang"
+        try store.save(configuration)
+
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.inputScheme, "ziguang")
+        XCTAssertEqual(reloaded.shuangpinScheme, .ziguang)
+    }
+
     func testTwoLevelInputMethodSelectionPreservesDoublePinyinChoice() throws {
         var configuration = LingxiConfiguration.default
         configuration.inputScheme = "xiaohe"

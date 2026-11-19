@@ -151,7 +151,7 @@ final class InputControllerApplySettingsTests: XCTestCase {
             }
             let views = descendants(try XCTUnwrap(preferences.window?.contentView))
             let scheme = try XCTUnwrap(views.first {
-                $0.accessibilityIdentifier() == "Preferences.scheme"
+                $0.accessibilityIdentifier() == "Preferences.inputMethod"
             } as? NSPopUpButton)
             let jianpin = try XCTUnwrap(views.first {
                 $0.accessibilityIdentifier() == "Preferences.scheme.jianpin"

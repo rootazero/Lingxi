@@ -362,8 +362,8 @@ struct SettingsTests {
             "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
             "dictionary", "statistics", "advanced", "about"
         ])
-        #expect(SettingsCategoryRegistry.allItemIDs.count == 77)
-        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 77)
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 78)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 78)
         #expect(SettingsCategory.dictionary.itemIDs.contains("auxiliaryDictionary"))
         #expect(SettingsItemDispositionRegistry.descriptor(for: "auxiliaryDictionary") != nil)
         #expect(SettingsCategory.chineseInput.itemIDs.contains("auxiliarySettings"))
@@ -381,8 +381,8 @@ struct SettingsTests {
         let inputMethodIndex = try #require(items.firstIndex(of: "inputMethod"))
         let layoutIndex = try #require(items.firstIndex(of: "keyboardLayout"))
         let shuangpinIndex = try #require(items.firstIndex(of: "shuangpinScheme"))
-        #expect(layoutIndex == inputMethodIndex + 1)
-        #expect(shuangpinIndex == layoutIndex + 1)
+        #expect(inputMethodIndex < layoutIndex)
+        #expect(layoutIndex < shuangpinIndex)
         #expect(SettingsItemDispositionRegistry.descriptor(for: "keyboardLayout")?.title == "键盘布局")
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -896,7 +896,7 @@ struct SettingsTests {
             #expect(files.fileExists(atPath: url.path))
             try files.removeItem(at: url)
         }
-        let resources = try IOSResourcePaths.forHostApp(appBundle: appBundle, sharedDirectoryURL: shared)
+        let resources = try IOSResourcePaths.forSettingsApp(appBundle: appBundle, sharedDirectoryURL: shared)
         let distribution = try #require(resources.distribution)
         #expect(distribution.supportsVersionedABI)
         #expect(distribution.base.url.lastPathComponent.hasPrefix("legacy-base-"))

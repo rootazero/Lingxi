@@ -505,7 +505,7 @@ fn explicit_snapshot_skips_bad_extension_with_identity_and_cause() {
         .save(&good_path, 1)
         .unwrap();
     fs::write(&bad_path, b"not a dictionary").unwrap();
-    let manifests = vec![
+    let manifests = [
         manifest("base", LexiconKind::Base, "base.tsv"),
         manifest("healthy-extension", LexiconKind::Domain, "good.lx"),
         manifest("broken-extension", LexiconKind::Domain, "bad.lx"),

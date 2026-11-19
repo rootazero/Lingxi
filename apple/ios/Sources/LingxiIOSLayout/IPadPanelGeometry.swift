@@ -104,12 +104,12 @@ enum IPadPanelGeometry {
             let third = literals(["%", "-", "~", "…", "\\", ";", ":", "!", "?"], state: state, policy: policy)
             if wide {
                 return [
-                    controls([.numbers]) + first,
+                    controls([.tab]) + first,
                     controls([.numbers]) + second + controls([.returnAction(action)]),
-                    controls([.symbols]) + third + controls([.numbers])
+                    controls([.symbols]) + third + controls([.symbols])
                 ]
             }
-            return [first, second + controls([.returnAction(action)]), controls([.symbols]) + third + controls([.numbers])]
+            return [first, second + controls([.returnAction(action)]), controls([.symbols]) + third + controls([.symbols])]
         }
         return [
             literals(["·", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="], state: state, policy: policy) + controls([.delete]),
@@ -166,8 +166,7 @@ enum IPadPanelGeometry {
         } else {
             weights = [57, 57, 57, 330, 91.5, 91.5]
         }
-        let numberAction: KeyboardKeyAction = state.layer == .symbols ? .numbers : .numbersMore
-        let actions: [KeyboardKeyAction] = [.globe, .emoji, .dictation, .space, numberAction, .hideKeyboard]
+        let actions: [KeyboardKeyAction] = [.globe, .emoji, .dictation, .space, .numbers, .hideKeyboard]
         let keys = zip(actions, weights).map { KeyboardGeometry.Key(action: $0.0, weight: $0.1) }
         return KeyboardGeometry.Row(keys: keys, y: source.y, height: source.height,
             left: source.left, right: source.right, gap: source.gaps.first ?? 7)

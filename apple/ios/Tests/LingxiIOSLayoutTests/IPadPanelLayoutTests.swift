@@ -57,14 +57,38 @@ func iPadNumericRowsMatchNativeMeasurements(_ sample: (Double, Double, [Int])) {
     for layer in panelLayers {
         let layout = iPadPanelLayout(width: width, height: height, layer: layer)
         #expect(layout.rows.map(\.count) == counts, "\(width) \(layer)")
-        #expect(layout.rows.dropLast().flatMap { $0 }.allSatisfy { key in
-            if case .alphabet = key.action { return false }
-            return key.label != "拼音"
-        })
+        if layer == .numbers {
+            let bodyActions = layout.rows.dropLast().flatMap { $0 }.map(\.action)
+            if width < 1000 {
+                #expect(bodyActions.contains(.symbols))
+            } else {
+                #expect(!bodyActions.contains(.symbols))
+            }
+            #expect(layout.rows.last!.map(\.action).contains(.numbers))
+        }
+        if layer == .symbols {
+            #expect(layout.rows.dropLast().flatMap { $0 }.contains { $0.action == .numbers })
+        }
         #expect(layout.rows.dropLast().flatMap { $0 }.contains { key in
             if case .returnAction = key.action { return true }
             return false
         })
+    }
+}
+
+@Test("iPad numeric navigation remains at the measured switch positions")
+func iPadNumericNavigationUsesExplicitPositions() {
+    let narrow = iPadPanelLayout(width: 756, height: 340, layer: .numbers)
+    #expect(narrow.rows[2].first?.action == .symbols)
+    #expect(narrow.rows[2].last?.action == .symbols)
+
+    let wide = iPadPanelLayout(width: 834, height: 340, layer: .numbers)
+    #expect(wide.rows[0].first?.action == .tab)
+    #expect(wide.rows[1].first?.action == .numbers)
+    #expect(wide.rows[2].first?.action == .symbols)
+    #expect(wide.rows[2].last?.action == .symbols)
+    for (width, height) in [(756.0, 340.0), (834.0, 340.0), (1032.0, 403.0)] {
+        #expect(iPadPanelLayout(width: width, height: height, layer: .numbers).rows.last!.map(\.action).contains(.numbers))
     }
 }
 
@@ -76,11 +100,7 @@ func iPadPanelFooterMatchesRequestedNavigation(_ sample: (Double, Double)) {
     for layer in [KeyboardInputState.Layer.alphabet] + panelLayers {
         let layout = iPadPanelLayout(width: width, height: height, layer: layer)
         let actions = layout.rows.last!.map(\.action)
-        let numberAction: KeyboardKeyAction = switch layer {
-        case .symbols: .numbers
-        case .alphabet: .numbers
-        default: .numbersMore
-        }
+        let numberAction: KeyboardKeyAction = .numbers
         #expect(actions == [.globe, .emoji, .dictation, .space, numberAction, .hideKeyboard])
         #expect(!actions.contains(.switchToLatin))
     }

@@ -221,9 +221,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         if emojiPanel {
             return
         }
-        let iPad = layout.mode == .iPadCompactPortrait || layout.mode == .iPadFullPortrait || layout.mode == .iPadSplitPortrait
         CandidateStripView.draw(layout.candidateStrip, traits: traitCollection,
-            statusMessage: iPad ? nil : visibleStatusText, panelEchoText: panelEchoText)
+            statusMessage: visibleStatusText, panelEchoText: panelEchoText)
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
             let message = visibleStatusText ?? ""
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),

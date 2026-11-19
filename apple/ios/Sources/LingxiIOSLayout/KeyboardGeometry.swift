@@ -539,12 +539,15 @@ enum KeyboardGeometry {
         default: label = key.label; available = true
         }
         let system = key.action == .globe || key.action == .hideKeyboard
+        let accessibilityLabel = key.action == .numbers
+            ? (state.layer == .numbers ? "返回字母键盘" : "数字键盘")
+            : label
         let glyph: String? = switch key.action {
         case .returnAction where nineKey && composing: nil
         default: symbol(key.action, state: state)
         }
         return KeyboardKeyLayout(action: key.action, visualFrame: key.visualFrame, hitFrame: key.hitFrame,
-            accessibilityFrame: key.accessibilityFrame, label: label, accessibilityLabel: label,
+            accessibilityFrame: key.accessibilityFrame, label: label, accessibilityLabel: accessibilityLabel,
             isEnabled: key.isEnabled && available && (system || textEnabled), accessibilityIdentifier: key.accessibilityIdentifier,
             symbolName: glyph,
             secondaryLegend: secondaryLegend(key, state: state, mode: mode), usesNineKeyStyle: nineKey)

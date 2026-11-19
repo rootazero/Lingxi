@@ -217,19 +217,20 @@ struct KeyboardFlowIntegrationTests {
         #expect(flow.root.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
         #expect(flow.engine.processed.count == before + 1)
         #expect(flow.session.hasComposition && !flow.host.textView.text.contains("，"))
-        try flow.tap(.alphabet)
+        try flow.tap(.numbers)
         try flow.tap(.returnAction(.return))
         #expect(flow.host.textView.text == "你hao")
     }
 
     @Test func layerCaseWidthAndLanguageChangesUseCurrentSessionWithoutReset() throws {
-        let flow = try CanvasFlowFixture(profile: "ipad13")
+        let flow = try CanvasFlowFixture(profile: "ipad11")
         defer { flow.close() }
         try flow.type("ni")
         let epoch = flow.session.engineEpoch, generation = flow.session.frame!.generation
         try flow.tap(.numbers)
         try flow.tap(.symbols)
-        try flow.tap(.alphabet)
+        try flow.tap(.numbers)
+        try flow.tap(.numbers)
         try flow.tap(.shift)
         #expect(flow.session.frame?.generation == generation && flow.session.engineEpoch == epoch)
         try flow.tapLabel("A")
@@ -240,13 +241,31 @@ struct KeyboardFlowIntegrationTests {
         try flow.tap(.switchToLatin)
         try flow.tap(.numbers)
         try flow.tapLabel("1")
+        try flow.tap(.symbols)
         try flow.tapLabel(".") // Own numeric evidence selects intelligent halfwidth.
         #expect(flow.host.textView.text == "niAb1.")
-        try flow.tap(.width(.auto))
-        try flow.tap(.width(.half))
+        // Native iPad panels do not render width controls; exercise the shared state action.
+        #expect(flow.router.activate(.key(.width(.auto))))
+        #expect(flow.router.activate(.key(.width(.half))))
         try flow.tapLabel("。") // Explicit fullwidth overrides own ASCII evidence.
         #expect(flow.host.textView.text == "niAb1.。")
         #expect(flow.session.engineEpoch == epoch)
+    }
+
+    @Test func numericFooterReturnsToAlphabetAndSymbolFooterReturnsToNumbers() throws {
+        let flow = try CanvasFlowFixture(profile: "ipad11")
+        defer { flow.close() }
+        try flow.tap(.numbers)
+        #expect(flow.router.inputState.layer == .numbers)
+        try flow.tapBottomAction(.numbers)
+        #expect(flow.router.inputState.layer == .alphabet)
+        try flow.tap(.numbers)
+        try flow.tap(.symbols)
+        #expect(flow.router.inputState.layer == .symbols)
+        try flow.tapBottomAction(.numbers)
+        #expect(flow.router.inputState.layer == .numbers)
+        try flow.tapBottomAction(.numbers)
+        #expect(flow.router.inputState.layer == .alphabet)
     }
 
     @Test func expandedRealCandidatesKeepOrderAndOriginalTokensAfterRecreationAreRejected() throws {

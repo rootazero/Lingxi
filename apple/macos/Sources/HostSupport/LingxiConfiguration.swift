@@ -104,7 +104,12 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// Runtime projection; preserve unsupported persisted values until an explicit selection.
     public var inputScheme: String {
         get { Self.normalizedInputScheme(persistedInputScheme) }
-        set { persistedInputScheme = newValue }
+        set {
+            persistedInputScheme = newValue
+            if let scheme = InputShuangpinScheme(rawValue: newValue) {
+                persistedShuangpinScheme = scheme.rawValue
+            }
+        }
     }
     public var inputMethod: InputMethodFamily? {
         switch persistedInputScheme {

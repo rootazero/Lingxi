@@ -158,7 +158,9 @@ final class KeyboardInteractionRouter {
         }
         switch action {
         case .shift: tapShift()
-        case .numbers: try transition(to: .numbers)
+        case .numbers:
+            // The numeric panel's 123 key returns to letters; elsewhere it enters the panel.
+            try transition(to: inputState.layer == .numbers ? .alphabet : .numbers)
         case .numbersMore: try transition(to: .numbersMore)
         case .symbols: try transition(to: .symbols)
         case .punctuation: try transition(to: .punctuation)

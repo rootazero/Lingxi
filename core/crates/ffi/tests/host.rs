@@ -1441,13 +1441,11 @@ fn scheme_info_covers_every_frozen_code() {
         assert_eq!(&key, name);
     }
 
-    for code in [99u32] {
-        assert_eq!(
-            read_scheme_info(host, code).0,
-            LxStatus::InvalidArgument,
-            "越界 code {code} 必须拒绝"
-        );
-    }
+    assert_eq!(
+        read_scheme_info(host, 99u32).0,
+        LxStatus::InvalidArgument,
+        "越界 code 99 必须拒绝"
+    );
     assert_eq!(
         read_scheme_info(ptr::null_mut(), 0).0,
         LxStatus::InvalidArgument

@@ -45,6 +45,27 @@ fn bench_learning_runs_six_real_scenarios_from_independent_copies() {
     .unwrap();
     let before = snapshot(&learner);
 
+    let unsupported = Command::new(env!("CARGO_BIN_EXE_lingxi"))
+        .args([
+            "bench-learning",
+            "--dict",
+            dict.to_str().unwrap(),
+            "--learner",
+            learner.to_str().unwrap(),
+            "--scheme",
+            "ninekey",
+        ])
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    let stderr = String::from_utf8(unsupported.stderr).unwrap();
+    assert!(stderr.contains("invalid value 'ninekey'"), "{stderr}");
+    assert!(
+        stderr.contains("possible values: quanpin, xiaohe"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&learner), before);
+
     for scheme in ["quanpin", "xiaohe"] {
         let report = tmp.path().join(format!("{scheme}.txt"));
         let output = Command::new(env!("CARGO_BIN_EXE_lingxi"))

@@ -236,6 +236,9 @@ fn trial(
 }
 
 fn parts(base: &Base, scheme: &InputScheme) -> Result<Vec<Part>, Box<dyn std::error::Error>> {
+    if matches!(scheme, InputScheme::NineKey) {
+        return Err("bench-learning does not support ninekey".into());
+    }
     let mut found = Vec::new();
     for entry in base.dict.entries() {
         if entry.text.chars().count() != 1 {
@@ -250,6 +253,7 @@ fn parts(base: &Base, scheme: &InputScheme) -> Result<Vec<Part>, Box<dyn std::er
         let keys = match &scheme {
             InputScheme::QuanPin => syllable(*id).map(|s| s.as_bytes().to_vec()),
             InputScheme::DoublePinyin(layout) => layout.encode(*id).map(|pair| pair.to_vec()),
+            InputScheme::NineKey => None,
         };
         if let Some(keys) = keys {
             found.push(Part {
@@ -739,6 +743,18 @@ pub fn run(options: &Options) -> CommandResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_nine_key_benchmark_scheme_explicitly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dict = engine::testkit::write_sample_lx(tmp.path());
+        let base = Base::open(&dict).unwrap();
+        let error = match parts(&base, &InputScheme::NineKey) {
+            Ok(_) => panic!("bench-learning must reject the nine-key scheme"),
+            Err(error) => error.to_string(),
+        };
+        assert_eq!(error, "bench-learning does not support ninekey");
+    }
 
     #[test]
     fn measured_learner_recalls_confirmed_expression_beyond_legacy_word_limit() {

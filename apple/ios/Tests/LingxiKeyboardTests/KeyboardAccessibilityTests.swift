@@ -162,7 +162,15 @@ struct KeyboardAccessibilityTests {
         let layout = KeyboardLayout.make(traits: traits, frame: session.frame!)
         root.render(layout: layout, frame: session.frame!, tokens: [])
         let schemeAction: KeyboardKeyAction = width == 440 ? .space : .switchToLatin
-        let key = try #require((layout.rows.flatMap { $0 } + layout.bottomActions).first { $0.action == schemeAction })
+        if width == 756 {
+            // The narrow iPad profile has no language switch key.
+            #expect(!layout.keys.contains { $0.action == .switchToLatin })
+            let space = try #require(layout.keys.first { $0.action == .space })
+            #expect(!root.canShowSchemeChoices(at: CGPoint(x: space.hitFrame.x + 2, y: space.hitFrame.y + 2)))
+            try session.deactivate()
+            return
+        }
+        let key = try #require(layout.keys.first { $0.action == schemeAction })
         let point = CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)
         var anchors: [CGRect] = []
         let activationEvents = engine.events.count
@@ -177,10 +185,18 @@ struct KeyboardAccessibilityTests {
         root.render(layout: KeyboardLayout.make(traits: traits, frame: session.frame!, textEnabled: false), frame: session.frame!, tokens: [])
         #expect(!root.canShowSchemeChoices(at: point) && !root.showSchemeChoices(at: point))
         let composing = testFrame(1, pending: "ni", indices: [0])
-        root.render(layout: KeyboardLayout.make(traits: traits, frame: composing, candidatesExpanded: true), frame: composing, tokens: [])
-        let visible = width == 440 || width == 756 // Other language keys are covered by the expanded panel.
-        #expect(root.canShowSchemeChoices(at: point) == visible)
-        #expect(root.showSchemeChoices(at: point) == visible)
+        let expanded = KeyboardLayout.make(traits: traits, frame: composing, candidatesExpanded: true)
+        root.render(layout: expanded, frame: composing, tokens: [])
+        // The phone row shifts during composition. Test the current hit frame, not the old one.
+        let expandedPoint: CGPoint
+        if width == 440 {
+            let hit = try #require(expanded.keys.first { $0.action == .space }).hitFrame.cgRect
+            expandedPoint = CGPoint(x: hit.midX, y: hit.midY)
+        } else {
+            expandedPoint = point
+        }
+        #expect(root.canShowSchemeChoices(at: expandedPoint) == (width == 440))
+        #expect(root.showSchemeChoices(at: expandedPoint) == (width == 440))
         root.render(layout: KeyboardLayout.make(traits: keyboardTraits(context: .email), frame: session.frame!), frame: session.frame!, tokens: [])
         #expect(!root.canShowSchemeChoices(at: point) && !root.showSchemeChoices(at: point))
         router.deactivate()
@@ -433,7 +449,7 @@ struct KeyboardAccessibilityTests {
         root.endTouch(id: 2, at: .zero)
         #expect(host.textView.text == "w")
         #expect(root.layer.sublayers?.filter { $0 is CAShapeLayer }.count == 2)
-        #expect(!root.subviews.contains { $0 is UIControl })
+        #expect(!root.subviews.contains { $0 is UIControl && !$0.isHidden })
         let image = UIGraphicsImageRenderer(size: root.bounds.size).image { root.layer.render(in: $0.cgContext) }
         #expect(image.size.width == 440)
         try session.deactivate()
@@ -452,9 +468,10 @@ struct KeyboardAccessibilityTests {
         root.render(layout: layout, frame: testFrame(0), tokens: [])
         root.layoutIfNeeded()
         let material = try #require(root.subviews.first as? UIVisualEffectView)
-        #expect(root.subviews.count == 2)
-        #expect(root.subviews.last !== material)
-        #expect(root.subviews.last?.isUserInteractionEnabled == false)
+        #expect(material.isHidden)
+        let visibleSubviews = root.subviews.filter { !$0.isHidden }
+        #expect(visibleSubviews.count == 1)
+        #expect(visibleSubviews.first?.isUserInteractionEnabled == false)
         let globe = try #require((layout.rows.flatMap { $0 } + layout.bottomActions).first { $0.action == .globe }).hitFrame
         let point = CGPoint(x: globe.x + 5, y: globe.y + 5)
         root.beginTouch(id: 1, at: point, forwardInputModeList: { lists += 1 })
@@ -513,7 +530,7 @@ struct KeyboardAccessibilityTests {
             (layout.rows.flatMap { $0 } + layout.bottomActions).flatMap { [$0.visualFrame, $0.hitFrame, $0.accessibilityFrame] }
         #expect(rects.allSatisfy { !$0.cgRect.intersects(diagnostic.cgRect) || $0.width == 0 || $0.height == 0 })
         root.layoutIfNeeded()
-        let surface = try #require(root.subviews.last)
+        let surface = try #require(root.subviews.first { !$0.isHidden && !$0.isUserInteractionEnabled })
         surface.layer.displayIfNeeded()
         let renderer = UIGraphicsImageRenderer(size: root.bounds.size)
         let image = renderer.image { context in

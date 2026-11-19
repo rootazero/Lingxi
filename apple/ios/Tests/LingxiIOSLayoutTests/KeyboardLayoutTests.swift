@@ -312,6 +312,23 @@ func traitStability(_ appearance: KeyboardTraits.Appearance, _ size: KeyboardTra
     }
 }
 
+@Test("iPad 123 key keeps its keycap and announces the destination")
+func iPadNumericNavigationAccessibility() throws {
+    let traits = layoutTraits(idiom: .pad, width: 834, height: 340,
+                              viewport: KeyboardSize(width: 834, height: 1400),
+                              safeArea: KeyboardInsets(bottom: 20))
+    for (layer, destination) in [
+        (KeyboardInputState.Layer.alphabet, "数字键盘"),
+        (.symbols, "数字键盘"),
+        (.numbers, "返回字母键盘")
+    ] {
+        let layout = KeyboardLayout.make(traits: traits, frame: layoutFrame(), inputState: .init(layer: layer))
+        let key = try #require(layout.rows.last?.first { $0.action == .numbers })
+        #expect(key.label == "123")
+        #expect(key.accessibilityLabel == destination)
+    }
+}
+
 @Test("Shared Return action controls labels and enabled state", arguments: [
     (KeyboardReturnAction.return, "换行", true),
     (.search(enabled: true), "搜索", true), (.search(enabled: false), "搜索", false),

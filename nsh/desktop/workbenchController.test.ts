@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import { DesktopHost, developmentDictionaryPaths } from "./native";
-import type { DesktopKey, DesktopSettings, DesktopSnapshot, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, OutputProofStatus, OutputSnapshot, SupplementalSources, WindowInput } from "./native";
+import type { DesktopKey, DesktopSettings, DesktopSnapshot, AiPreferences, AiSettingsResult, AiSettingsUpdate, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, OutputProofStatus, OutputSnapshot, SupplementalSources, WindowInput } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -22,6 +22,14 @@ function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
 }
 
 class FakeHost implements WorkbenchHost {
+  setAiFirstRow() {}
+  aiState() { return { availability: "test", cloudOrigin: "", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: [], preview: null }; }
+  async advanceAi() { return this.aiState(); }
+  setCloudConsent() { return { preferences: this.ai, saved: true, error: "" }; }
+  selectAi() { return this.frame; }
+  async startRewrite() { return this.aiState(); }
+  confirmRewrite() { return this.aiState(); }
+  cancelRewrite() { return this.aiState(); }
   frame = snapshot({
     candidates: [{ text: "你好", keySpan: 2, kind: 0, source: 0, flags: 0 }],
     rawInput: "nihao",
@@ -45,6 +53,12 @@ class FakeHost implements WorkbenchHost {
     learningEnabled: true, statisticsClearPending: false, userWords: 0, counts: 0, ngrams: 0,
     tick: 0, droppedEntries: 0, skippedLines: 0, blockedFiles: 0, corruptFiles: 0,
   };
+  ai: AiPreferences = {
+    masterEnabled: false, l2Enabled: false, l3AutoConsent: false, provider: "local", replacementSlots: 2,
+    localEndpoint: "http://127.0.0.1:1234/v1/chat/completions", localModel: "local-model",
+    cloudEndpoint: "https://api.example.com/v1/chat/completions", cloudModel: "cloud-model",
+    hasCloudKey: false, cloudConsent: null,
+  };
   settings: DesktopSettings = {
     inputScheme: "quanpin",
     inputModeSwitchKey: "shift",
@@ -66,6 +80,23 @@ class FakeHost implements WorkbenchHost {
   inputs: WindowInput[] = [];
   mode: InputMode = "chinese";
   snapshot(): DesktopSnapshot { return { ...this.frame }; }
+  aiPreferences(): AiPreferences { return { ...this.ai }; }
+  configureAi(update: AiSettingsUpdate): AiSettingsResult {
+    this.ai = {
+      ...this.ai,
+      masterEnabled: update.masterEnabled,
+      l2Enabled: update.l2Enabled,
+      l3AutoConsent: update.l3AutoConsent,
+      provider: update.provider,
+      replacementSlots: update.replacementSlots,
+      localEndpoint: update.localEndpoint,
+      localModel: update.localModel,
+      cloudEndpoint: update.cloudEndpoint,
+      cloudModel: update.cloudModel,
+      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : this.ai.hasCloudKey,
+    };
+    return { preferences: { ...this.ai }, saved: true, error: "" };
+  }
   processInput(input: WindowInput): DesktopSnapshot {
     this.inputs.push(input);
     return this.processKey({ key: input.logicalKey || "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt });

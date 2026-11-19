@@ -4,5 +4,5 @@
   "version": "1.0.0",
   "build": 1,
   "rust": ".",
-  "capabilities": { "host": ["persist", "applySettings", "reloadConfig"] }
+  "capabilities": { "host": ["persist", "applySettings", "reloadConfig", "aiPreferences", "configureAi"], "windows": true }
 }

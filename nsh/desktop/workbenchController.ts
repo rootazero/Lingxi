@@ -3,6 +3,10 @@ import type {
   DesktopKey,
   DesktopSettings,
   DesktopSnapshot,
+  AiPreferences,
+  AiState,
+  AiSettingsResult,
+  AiSettingsUpdate,
   InputMode,
   InputState,
   WindowInput,
@@ -26,6 +30,16 @@ export type WorkbenchHost = {
   select(index: number): DesktopSnapshot;
   outputSnapshot(): OutputSnapshot;
   outputProof(): OutputProofStatus;
+  aiPreferences(): AiPreferences;
+  aiState(): AiState;
+  setAiFirstRow(generation: number, count: number): void;
+  advanceAi(): Promise<AiState>;
+  setCloudConsent(scope: string, granted: boolean): AiSettingsResult;
+  selectAi(token: string, generation: number): DesktopSnapshot;
+  startRewrite(): Promise<AiState>;
+  confirmRewrite(field: string, request: string): AiState;
+  cancelRewrite(): AiState;
+  configureAi(update: AiSettingsUpdate): AiSettingsResult;
   clearOutput(): OutputSnapshot;
   undoOutput(expectedRevision: number): boolean;
   consumeCommit(): string;

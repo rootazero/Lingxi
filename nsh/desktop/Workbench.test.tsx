@@ -50,7 +50,7 @@ test("dictionary picker ignores a delayed import result after reloadConfig", asy
   await app.press("设置分类：词库");
   await app.press("导入基础词库");
   expect(app.texts()).toContain("fixture-dialog-open");
-  await app.press("重新读取配置");
+  await app.keyboard.press("ctrl+r");
   await new Promise((resolve) => setTimeout(resolve, 1100));
   expect(app.texts()).toContain("dictionary import calls: 0");
   expect(app.texts()).toContain("dictionary export calls: 0");
@@ -91,10 +91,10 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
 
   await app.press("你好");
   expect(app.texts()).toContain("已提交：你好");
-  expect(app.texts()).toContain("原生证明：可读回 · l1Candidate · 修订 1");
+
   await app.press("清空输出");
   expect(app.texts()).toContain("已提交：—");
-  expect(app.texts()).toContain("原生证明：不可用 · 修订 2");
+
   expect(app.texts()).toContain("已提交：—");
 
   await app.press("设置");
@@ -102,7 +102,7 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
   expect(app.texts()).toContain("输入方案：quanpin");
   await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：8");
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("编码：—");
 });
 
@@ -179,8 +179,8 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   await app.keyboard.press("a");
   expect(app.texts()).toContain("processKey calls: 0");
 
-  await app.press("返回工作台");
-  await app.press("点击此处输入");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("拼音输入框");
   await app.keyboard.press("a");
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 2");
@@ -189,16 +189,16 @@ test("Preferences native keys are not routed to the Workbench and bindings retur
   await app.press("设置");
   await app.keyboard.press("c");
   expect(app.texts()).toContain("processKey calls: 2");
-  await app.press("返回工作台");
-  await app.press("点击此处输入");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("拼音输入框");
   await app.keyboard.press("d");
   expect(app.texts()).toContain("processKey calls: 3");
 
   await app.press("设置");
   await app.keyboard.press("e");
   expect(app.texts()).toContain("processKey calls: 3");
-  await app.press("返回工作台");
-  await app.press("点击此处输入");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("拼音输入框");
   await app.keyboard.press("f");
   expect(app.texts()).toContain("processKey calls: 4");
 });
@@ -211,7 +211,7 @@ test("capture release sends a typed focus boundary before Preferences remount", 
   expect(app.texts()).toContain("focusLost calls: 0");
   await app.press("设置");
   expect(app.texts()).toContain("focusLost calls: 1");
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   await app.press("设置");
   expect(app.texts()).toContain("focusLost calls: 2");
 });
@@ -227,15 +227,15 @@ test("production capture sessions reject stale callbacks and accept each fresh P
   expect(app.texts()).toContain("capture window: input-preview");
 
   await app.press("设置");
-  await app.press("返回工作台");
-  await app.press("点击此处输入");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("拼音输入框");
   await app.keyboard.press("a");
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
 
   await app.press("设置");
-  await app.press("返回工作台");
-  await app.press("点击此处输入");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("拼音输入框");
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
@@ -248,15 +248,15 @@ test("production capture unavailable remount shows one error and fallback remain
     host: { params: { controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [2] } },
   });
   await app.press("设置");
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
   expect(app.texts().filter((text) => text === "原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入").length).toBe(1);
 
-  await app.press("点击此处输入");
+  await app.press("拼音输入框");
   await app.keyboard.press("a");
   await app.press("设置");
-  await app.press("返回工作台");
-  await app.press("点击此处输入");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("拼音输入框");
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 1");
 });
@@ -266,11 +266,11 @@ test("capture recovers after an unavailable session becomes available", async ()
     host: { params: { controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [2] } },
   });
   await app.press("设置");
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
 
   await app.press("设置");
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).not.toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
   expect(app.texts()).toContain("capture session: 5 active: true");
   await app.keyboard.press("a");
@@ -338,7 +338,7 @@ test("idle adoption updates visible catalog and learning after unrelated setting
   await app.press("设置分类：词库");
   expect(app.texts()).toContain("当前基础词库：old-base");
   expect(app.texts().some((text) => text.includes("待应用：基础 new-base"))).toBe(true);
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("编码：nihao");
   await app.press("你号");
   expect(app.texts()).toContain("已提交：你号");
@@ -348,4 +348,58 @@ test("idle adoption updates visible catalog and learning after unrelated setting
   expect(app.texts().some((text) => text.includes("待应用：基础"))).toBe(false);
   await app.press("设置分类：通用");
   expect(app.texts()).toContain("用户词：0 · 计数：1 · n-gram：1 · tick：1");
+});
+
+// Exercises the production component's explicit intent and display/confirmation flow;
+// real native transaction/proof/network behavior is separately tested in WindowsHost.
+test("AI rewrite shows complete replacement and requires confirm; cancel and stale previews never apply", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: { params: { rewritePreview: true } } });
+  await app.press("你好");
+  expect(app.texts()).toContain("已提交：你好");
+  await app.press("请求显式改写预览");
+  expect(app.texts()).toContain("完整替换文本：你好，世界");
+  expect(app.texts()).toContain("改写原文：你好");
+  expect(app.texts()).toContain("已提交：你好");
+  await app.press("取消改写");
+  expect(app.texts()).toContain("已提交：你好");
+  expect(app.shows("确认应用改写")).toBe(false);
+  await app.press("请求显式改写预览");
+  await app.press("确认应用改写");
+  expect(app.texts()).toContain("已提交：你好，世界");
+  await app.press("撤销输出");
+  expect(app.texts()).toContain("已提交：你好");
+  await app.press("请求显式改写预览");
+  await app.press("清空输出");
+  expect(app.shows("确认应用改写")).toBe(false);
+  expect(app.texts()).toContain("已提交：—");
+});
+
+// Catches a fallback-keymap window blur retaining native proof/send authority.
+test("fallback focus release invalidates the native owner even after capture is unavailable", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700,
+    host: { params: { observeFocusLost: true } } });
+  expect(app.texts()).toContain("focusLost calls: 1");
+  await app.press("设置");
+  expect(app.texts()).toContain("focusLost calls: 2");
+});
+
+test("native AI overlay words render with their own one-shot token selection", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: { params: { aiWords: true } } });
+  expect(app.shows("AI 候选 妮你")).toBe(true);
+  await app.press("AI 候选 妮你");
+  expect(app.texts()).toContain("已提交：妮你");
+  expect(app.shows("AI 候选 妮你")).toBe(false);
+  expect(app.texts()).toContain("编码：—");
+});
+
+test("vertical AI overlays preserve every original L1 candidate at narrow and wide sizes", async () => {
+  for (const width of [640, 1000]) {
+    const app = await open("./Workbench.fixture.tsx", { platform: "windows", width, height: 800,
+      host: { params: { vertical: true, aiWords: true, twoAiWords: true } } });
+    expect(app.shows("AI 候选 妮你")).toBe(true);
+    expect(app.shows("AI 候选 你妮")).toBe(true);
+    expect(app.texts()).toContain("妮好");
+    await app.press("妮好");
+    expect(app.texts()).toContain("已提交：妮好");
+  }
 });

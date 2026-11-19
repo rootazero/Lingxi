@@ -402,6 +402,8 @@ impl FfiHost {
         let effects = l2::deliver_result(self.handle.as_ptr(), identity, now_ms, payload)?;
         self.l2.clear_request();
         self.l2.remember_effects(&effects);
+        let generation = self.current_frame()?.generation;
+        l2::apply_local_promotion(self.handle.as_ptr(), generation)?;
         Ok(())
     }
 
@@ -431,6 +433,11 @@ impl FfiHost {
         let frame = l2::select_l2(self.handle.as_ptr(), token_id, generation)?;
         self.l2.clear_overlay();
         copy_frame(self.handle, frame)
+    }
+
+    pub(crate) fn l2_promotion_installed(&self) -> bool {
+        self.current_frame()
+            .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))
     }
 
     pub(crate) fn now_ms(&self) -> u64 {

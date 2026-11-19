@@ -720,3 +720,157 @@ fn cloud_l2_real_loopback_job_still_publishes_shared_candidates_once() {
 
 #[path = "cloud_rewrite.rs"]
 mod rewrite_tests;
+
+// Catches bridge admission before a complete, natively proven sentence boundary.
+#[test]
+fn cloud_l3_workbench_boundary_never_admits_a_word_or_raw_enter() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut host = fixture.host("https://127.0.0.1:12345/v1/chat/completions", true);
+    produce(&mut host);
+    assert!(host.start_sentence_l3_request().unwrap().is_none());
+    assert_eq!(host.consume_commit(), "理");
+    host.process_key(key("ni"));
+    host.process_key(DesktopKey {
+        key: "Enter".into(),
+        text: String::new(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+    });
+    host.process_key(key("."));
+    assert!(host.start_sentence_l3_request().unwrap().is_none());
+    assert_eq!(host.output_snapshot().text, "理ni。");
+}
+
+#[test]
+fn cloud_l3_workbench_boundary_applies_only_proven_sentence_and_native_undo() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut reply = correction();
+    reply["expected_utf8_digest"] = json!(format::ai_contract::digest("理。".as_bytes()));
+    reply["replacement_text"] = json!("里。");
+    let server = Server::new(reply);
+    let mut host = fixture.host(&server.endpoint, true);
+    produce(&mut host);
+    host.process_key(key("."));
+    assert_eq!(host.output_snapshot().text, "理。");
+    let stats = host.learning_statistics().statistics;
+    let commit = host.consume_commit();
+    let job = crate::transport::with_cloud_loopback(&server.endpoint, || {
+        host.start_sentence_l3_request()
+    })
+    .unwrap()
+    .unwrap();
+    let (_, body) = server.received();
+    let request: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(request["expected_text"], "理。");
+    server.release();
+    let completion = thread::spawn(move || job.wait()).join().unwrap();
+    assert!(matches!(
+        host.complete_cloud_l3_request(completion, PrivacyFact::KnownNonSensitive),
+        Ok(CloudL3Outcome::Applied(_))
+    ));
+    assert_eq!(host.output_snapshot().text, "里。");
+    assert_eq!(host.consume_commit(), "");
+    assert_eq!(commit, "理。");
+    assert_eq!(host.learning_statistics().statistics, stats);
+    let revision = host.output_snapshot().revision;
+    assert!(host.undo_output(revision));
+    assert_eq!(host.output_snapshot().text, "理。");
+    assert!(host.output_proof().is_none());
+    assert!(host.start_sentence_l3_request().unwrap().is_none());
+}
+
+// Provider confidence cannot grant authority; this exact seven-syllable word is
+// independently re-proved and promoted only by the shared local risk policy.
+#[test]
+fn cloud_l2_workbench_complete_exact_uses_native_local_risk_promotion() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let server = Server::new(json!({"schema_version":1,"words":[{
+        "text":"你偎倚在我怀里","pinyin":"ni wei yi zai wo huai li","type":"exact","confidence":0.1}],
+        "decision":{"action":"promote","target":"你偎倚在我怀里","pinyin":"ni wei yi zai wo huai li","confidence":0.1}}));
+    let mut host = fixture.host(&server.endpoint, true);
+    let mut preferences = update(&host);
+    preferences.l2_enabled = true;
+    preferences.cloud_consent.as_mut().unwrap().field_scope =
+        crate::ai::CLOUD_L2_FIELD_SCOPE.into();
+    host.configure_ai(preferences).unwrap();
+    let before = host.process_key(key("niweiyizaiwohuaili"));
+    assert_ne!(before.candidates[0].text, "你偎倚在我怀里");
+    host.set_l2_first_row_count(before.generation, 2).unwrap();
+    let (_, now, _) = host.pending_l2_wake().unwrap();
+    host.fire_l2_wake(now).unwrap();
+    let mut request = admission(&host, &server.origin);
+    request.field_scope = crate::ai::CLOUD_L2_FIELD_SCOPE.into();
+    let job = crate::transport::with_cloud_loopback(&server.endpoint, || {
+        host.start_cloud_l2_request(request, now)
+    })
+    .unwrap();
+    server.received();
+    server.release();
+    let completion = thread::spawn(move || job.wait()).join().unwrap();
+    let frame = host.complete_cloud_l2_request(completion, now).unwrap();
+    assert_eq!(frame.candidates[0].text, "你偎倚在我怀里");
+    assert!(host.l2_promotion_installed());
+    assert_eq!(frame.candidates[1].text, before.candidates[0].text);
+    let stats = host.learning_statistics().statistics;
+    host.select(0);
+    assert_eq!(host.output_snapshot().text, "你偎倚在我怀里");
+    assert!(host.output_proof().is_none());
+    assert_eq!(host.consume_commit(), "你偎倚在我怀里");
+    assert_eq!(host.consume_commit(), "");
+    // Current shared Engine policy owns explicit-selection learning exactly once;
+    // neither provider completion nor the UI bridge records a second observation.
+    let learned = host.learning_statistics().statistics;
+    assert_eq!(learned.tick, stats.tick + 1);
+    assert_eq!(learned.counts, stats.counts + 1);
+}
+
+#[test]
+fn cloud_l2_workbench_model_confidence_cannot_override_short_word_risk() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let server = Server::new(json!({"schema_version":1,"words":[{
+        "text":"妮你","pinyin":"ni ni","type":"bounded_continuation","confidence":1.0}],
+        "decision":{"action":"promote","target":"妮你","pinyin":"ni ni","confidence":1.0}}));
+    let mut host = fixture.host(&server.endpoint, true);
+    let mut preferences = update(&host);
+    preferences.l2_enabled = true;
+    preferences.cloud_consent.as_mut().unwrap().field_scope =
+        crate::ai::CLOUD_L2_FIELD_SCOPE.into();
+    host.configure_ai(preferences).unwrap();
+    let frame = host.process_key(key("ni"));
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    let (_, now, _) = host.pending_l2_wake().unwrap();
+    host.fire_l2_wake(now).unwrap();
+    let mut request = admission(&host, &server.origin);
+    request.field_scope = crate::ai::CLOUD_L2_FIELD_SCOPE.into();
+    let job = crate::transport::with_cloud_loopback(&server.endpoint, || {
+        host.start_cloud_l2_request(request, now)
+    })
+    .unwrap();
+    server.received();
+    server.release();
+    let completion = thread::spawn(move || job.wait()).join().unwrap();
+    let applied = host.complete_cloud_l2_request(completion, now).unwrap();
+    assert_eq!(applied.candidates[0].text, frame.candidates[0].text);
+    assert!(!host.l2_promotion_installed());
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.result.replacement_candidates[0].text, "妮你");
+    let stats = host.learning_statistics().statistics;
+    host.select_l2_candidate(overlay.token_ids[0], overlay.frame_generation)
+        .unwrap();
+    assert_eq!(host.consume_commit(), "妮你");
+    assert_eq!(host.consume_commit(), "");
+    let learned = host.learning_statistics().statistics;
+    assert_eq!(learned.tick, stats.tick + 1);
+    assert_eq!(learned.counts, stats.counts + 1);
+    assert!(host.output_proof().is_none());
+    assert!(host
+        .select_l2_candidate(overlay.token_ids[0], overlay.frame_generation)
+        .is_err());
+    assert_eq!(host.learning_statistics().statistics, learned);
+}

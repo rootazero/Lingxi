@@ -572,7 +572,8 @@ pub(crate) fn valid_cloud_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 4096 && key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
-pub(crate) fn cloud_origin(endpoint: &str) -> Option<String> {
+/// Validated normalized HTTPS origin shared by native admission and settings UI.
+pub fn cloud_origin(endpoint: &str) -> Option<String> {
     validate_cloud_endpoint(endpoint).ok()?;
     #[cfg(windows)]
     {

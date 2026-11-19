@@ -5,6 +5,10 @@ import type { WorkbenchHost } from "./workbenchController";
 import type {
   DesktopSettings,
   DesktopSnapshot,
+  AiPreferences,
+  AiState,
+  AiSettingsResult,
+  AiSettingsUpdate,
   DictionaryLibrarySnapshot,
   DictionaryOperationResult,
   DictionaryRole,
@@ -148,6 +152,22 @@ let dictionaryLibraryState: DictionaryLibrarySnapshot = typeof host.params.dicti
 let learningStatisticsState: LearningStatistics = typeof host.params.learningStatistics === "object" && host.params.learningStatistics !== null
   ? host.params.learningStatistics as LearningStatistics
   : defaultLearningStatistics;
+const defaultAiPreferences: AiPreferences = {
+  masterEnabled: false,
+  l2Enabled: false,
+  l3AutoConsent: false,
+  provider: "local",
+  replacementSlots: 2,
+  localEndpoint: "http://127.0.0.1:1234/v1/chat/completions",
+  localModel: "local-model",
+  cloudEndpoint: "https://api.example.com/v1/chat/completions",
+  cloudModel: "cloud-model",
+  hasCloudKey: false,
+  cloudConsent: null,
+};
+let aiPreferencesState: AiPreferences = typeof host.params.aiPreferences === "object" && host.params.aiPreferences !== null
+  ? { ...defaultAiPreferences, ...host.params.aiPreferences as Partial<AiPreferences> }
+  : defaultAiPreferences;
 let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
@@ -220,10 +240,74 @@ const outputProof = (): OutputProofStatus => ({
   source: outputText.length > 0 ? "l1Candidate" : "",
 });
 
+let previewRevision = -1;
+let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudOrigin: "https://api.example.com", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+const fixtureAiState = () => {
+  if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
+  return { ...fixtureAi };
+};
 const fakeHost: WorkbenchHost = {
+  aiState: fixtureAiState,
+  setAiFirstRow: () => {},
+  advanceAi: async () => fixtureAiState(),
+  setCloudConsent: (scope, granted) => {
+    host.post("setCloudConsent", { scope, granted });
+    aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin: "https://api.example.com", policyRevision: 1, fieldScope: scope, granted } };
+    return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
+  },
+  selectAi: (token, generation) => {
+    const word = fixtureAi.words.find((word) => word.token === token && word.generation === generation);
+    if (!word || generation !== frame.generation) return { ...frame };
+    fixtureAi = { ...fixtureAi, words: [] };
+    return commitFrame(word.text);
+  },
+  startRewrite: async () => {
+    if (host.params.rewritePreview) {
+      previewRevision = outputRevision;
+      fixtureAi = { ...fixtureAi, preview: { original: outputText, replacement: "你好，世界", field: "fixture-field", request: "fixture-request" }, rewriteStatus: "改写预览：请核对完整替换文本后明确确认" };
+    }
+    return fixtureAiState();
+  },
+  confirmRewrite: (field, request) => {
+    const preview = fixtureAiState().preview;
+    if (preview?.field === field && preview.request === request) {
+      outputHistory.push(outputText); outputText = preview.replacement; outputRevision += 1;
+      fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "改写已确认；可撤销原生输出" };
+    }
+    return fixtureAiState();
+  },
+  cancelRewrite: () => { fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "改写已取消；输出未变" }; return fixtureAiState(); },
   snapshot: () => ({ ...frame }),
   outputSnapshot,
   outputProof,
+  aiPreferences: () => ({ ...aiPreferencesState, cloudConsent: aiPreferencesState.cloudConsent ? { ...aiPreferencesState.cloudConsent } : null }),
+  configureAi: (update): AiSettingsResult => {
+    host.post("configureAi", {
+      provider: update.provider,
+      masterEnabled: update.masterEnabled,
+      l2Enabled: update.l2Enabled,
+      l3AutoConsent: update.l3AutoConsent,
+      replacementSlots: update.replacementSlots,
+      cloudKeyAction: update.cloudKeyAction,
+      cloudKeyProvided: update.cloudKeyAction === "replace",
+    });
+    const error = typeof host.params.aiSaveError === "string" ? host.params.aiSaveError : "";
+    if (error) return { preferences: { ...aiPreferencesState }, saved: false, error };
+    aiPreferencesState = {
+      ...aiPreferencesState,
+      masterEnabled: update.masterEnabled,
+      l2Enabled: update.l2Enabled,
+      l3AutoConsent: update.l3AutoConsent,
+      provider: update.provider,
+      replacementSlots: update.replacementSlots,
+      localEndpoint: update.localEndpoint,
+      localModel: update.localModel,
+      cloudEndpoint: update.cloudEndpoint,
+      cloudModel: update.cloudModel,
+      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : aiPreferencesState.hasCloudKey,
+    };
+    return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
+  },
   clearOutput: () => {
     outputText = "";
     outputHistory = [];
@@ -431,7 +515,7 @@ mount(() => (
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen preserveInitialWindowBounds capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

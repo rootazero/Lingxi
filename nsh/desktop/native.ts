@@ -112,6 +112,38 @@ export type DesktopSettings = {
   candidateHorizontalWidth: number;
   showPinyinInCandidates: boolean;
 };
+export type AiProvider = "local" | "cloud";
+export type AiCloudConsent = {
+  origin: string;
+  policyRevision: number;
+  fieldScope: string;
+  granted: boolean;
+};
+export type AiPreferences = {
+  masterEnabled: boolean;
+  l2Enabled: boolean;
+  l3AutoConsent: boolean;
+  provider: string;
+  replacementSlots: number;
+  localEndpoint: string;
+  localModel: string;
+  cloudEndpoint: string;
+  cloudModel: string;
+  hasCloudKey: boolean;
+  cloudConsent?: AiCloudConsent | null;
+};
+export type AiSettingsDraft = Omit<AiPreferences, "provider"> & {
+  provider: AiProvider;
+  cloudKeyAction: "keep" | "replace" | "clear";
+  cloudKey: string;
+};
+export type AiSettingsUpdate = Omit<AiSettingsDraft, "hasCloudKey" | "cloudConsent">;
+export type AiSettingsResult = {
+  preferences: AiPreferences;
+  saved: boolean;
+  error: string;
+};
+
 export type SettingsResult = {
   settings: DesktopSettings;
   snapshot: DesktopSnapshot;
@@ -204,3 +236,15 @@ export type LibraryDialogResult = {
   cancelled: boolean;
   error: string;
 };
+
+export type AiWord = { text: string; token: string; generation: number };
+export type RewritePreview = { original: string; replacement: string; field: string; request: string };
+export type AiState = {
+  availability: string; cloudOrigin: string; l2Status: string; l3Status: string; rewriteStatus: string;
+  promoted: boolean; words: AiWord[]; preview?: RewritePreview | null;
+};
+export const cloudScopes = {
+  l2: "cloud-l2-v1:composition.keys,composition.candidates,context",
+  l3: "cloud-l3-auto-v1:produced-sentence",
+  rewrite: "cloud-rewrite-v1:produced-text",
+} as const;

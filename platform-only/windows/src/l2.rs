@@ -356,3 +356,97 @@ fn bytes(value: &[u8]) -> LxBytes {
         _pad: 0,
     }
 }
+
+/// Apply only IDs granted by the shared local risk policy. The public apply
+/// API revalidates the full stamp, navigation/freeze, target and once state.
+pub(crate) fn apply_local_promotion(host: *mut LxHost, generation: u64) -> Result<(), String> {
+    let Some(ready) = promotion_readiness(host, generation)? else {
+        return Ok(());
+    };
+    if ready.flags & 2 == 0 || ready.rejection != 0 {
+        return Ok(());
+    }
+    if ready.dimension != 0
+        || ready.display_revision == 0
+        || ready.stable_id == 0
+        || !(1..=2).contains(&ready.target_kind)
+    {
+        return Err("invalid pending promotion".into());
+    }
+    let mut frame = ptr::null();
+    // SAFETY: same live serial handle; IDs from its copied readiness. Apply
+    // itself, not this display adapter, owns every authority check.
+    let status = unsafe {
+        ffi::ai_abi::lx_host_apply_l2_promotion(
+            host,
+            generation,
+            ready.display_revision,
+            ready.stable_id,
+            &mut frame,
+        )
+    };
+    if status != LxStatus::Ok {
+        return Err(format!("native promotion refused: {status:?}"));
+    }
+    Ok(())
+}
+/// Display marker only; this query never grants or applies a promotion.
+pub(crate) fn promotion_installed(host: *mut LxHost, generation: u64) -> bool {
+    promotion_readiness(host, generation)
+        .ok()
+        .flatten()
+        .is_some_and(|ready| ready.flags & 4 != 0)
+}
+struct PromotionReadiness {
+    flags: u32,
+    rejection: u32,
+    dimension: u32,
+    display_revision: u64,
+    stable_id: u64,
+    target_kind: u32,
+}
+/// The public ABI is frozen schema4/kind29, exactly 64 bytes; its shared Rust
+/// decoder is crate-private. Copy before the next handle call, check the version
+/// and identity once, then pass typed fields inward (never provider authority).
+fn promotion_readiness(
+    host: *mut LxHost,
+    generation: u64,
+) -> Result<Option<PromotionReadiness>, String> {
+    let mut bytes = LxBytes {
+        ptr: ptr::null(),
+        len: 0,
+        _pad: 0,
+    };
+    // SAFETY: live handle exclusively used by this serial owner; writable output.
+    let status =
+        unsafe { ffi::ai_abi::lx_host_l2_promotion_readiness(host, generation, &mut bytes) };
+    if status != LxStatus::Ok {
+        return Ok(None);
+    }
+    if bytes.len != 64 || bytes.ptr.is_null() {
+        return Err("invalid promotion readiness length".into());
+    }
+    // SAFETY: ABI guarantees 64 borrowed readable bytes until the next call.
+    let data: [u8; 64] = unsafe { slice::from_raw_parts(bytes.ptr, 64) }
+        .try_into()
+        .unwrap();
+    let u32_at = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    let u64_at = |at| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+    if u32_at(0) != 4
+        || u32_at(4) != 29
+        || u32_at(8) & !7 != 0
+        || u32_at(20) != 0
+        || u32_at(52) != 0
+        || u64_at(24) != generation
+    {
+        return Err("invalid promotion readiness identity".into());
+    }
+    Ok(Some(PromotionReadiness {
+        flags: u32_at(8),
+        rejection: u32_at(12),
+        dimension: u32_at(16),
+        display_revision: u64_at(32),
+        stable_id: u64_at(40),
+        target_kind: u32_at(48),
+    }))
+}

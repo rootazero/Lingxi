@@ -1117,6 +1117,41 @@ impl WindowsHost {
         Ok(self.ai_preferences.view())
     }
 
+    /// The canonical engine clock, used only to schedule its already-issued wake.
+    pub fn ai_now_ms(&self) -> u64 {
+        self.engine.as_ref().map_or(0, FfiHost::now_ms)
+    }
+
+    /// Workbench automatic trigger: native proof/readback and sentence boundary,
+    /// not a JavaScript inference from displayed text. All send gates still apply.
+    #[cfg(windows)]
+    pub fn start_sentence_l3_request(
+        &mut self,
+    ) -> Result<Option<crate::provider::CloudL3Job>, crate::provider::CloudL3Error> {
+        if !self.frame.raw_input.is_empty() {
+            return Ok(None);
+        }
+        let Some(text) = self.output_proof().and_then(|proof| self.read_output_proof(&proof)) else {
+            return Ok(None);
+        };
+        if !text.ends_with(['。', '！', '？']) {
+            return Ok(None);
+        }
+        let identity = self.ai_admission_identity();
+        let admission = AdmissionRequest {
+            origin: crate::ai::cloud_origin(&self.ai_preferences.cloud_endpoint).unwrap_or_default(),
+            field_scope: CLOUD_L3_AUTO_SCOPE.to_owned(),
+            // This API targets only this process's noneditable Workbench model.
+            // It never accepts external field privacy or a client-supplied proof.
+            privacy: PrivacyFact::KnownNonSensitive,
+            config_revision: identity.config_revision,
+            host_epoch: identity.host_epoch,
+            output_epoch: identity.output_epoch,
+            deadline: Instant::now() + std::time::Duration::from_millis(8300),
+        };
+        self.start_cloud_l3_request(admission).map(Some)
+    }
+
     pub fn pending_l2_wake(&self) -> Option<(u64, u64, u64)> {
         self.engine
             .as_ref()
@@ -1156,6 +1191,11 @@ impl WindowsHost {
             .as_mut()
             .ok_or_else(|| "engine is unavailable".to_owned())?
             .set_l2_first_row_count(generation, count)
+    }
+
+    /// Presentation-only marker from the actual installed native projection.
+    pub fn l2_promotion_installed(&self) -> bool {
+        self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
     }
 
     pub fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {

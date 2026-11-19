@@ -1,13 +1,50 @@
 import { expect, test } from "nsh/test";
 import { DesktopHost, contractVersion, developmentDictionaryPaths } from "./native";
-import type { DesktopSettings } from "./native";
+import type { AiSettingsUpdate, DesktopSettings } from "./native";
 
 const wrapperContractVersion = contractVersion;
 
-test("native and wrapper contract versions agree at version 6", async () => {
+test("native and wrapper contract versions agree at version 7", async () => {
   const { contractVersion } = await import("lingxi-desktop/native");
-  expect(contractVersion()).toBe("6");
+  expect(contractVersion()).toBe("7");
   expect(wrapperContractVersion()).toBe(contractVersion());
+});
+
+test("DesktopHost persists AI preferences without exposing the configured key", () => {
+  const configName = `native-ai-settings-${Date.now()}.json`;
+  const host = contractHost({}, configName);
+  const current = host.aiPreferences();
+  const update: AiSettingsUpdate = {
+    masterEnabled: true,
+    l2Enabled: true,
+    l3AutoConsent: true,
+    provider: "local",
+    replacementSlots: 1,
+    localEndpoint: current.localEndpoint,
+    localModel: "fixture-local-model",
+    cloudEndpoint: current.cloudEndpoint,
+    cloudModel: current.cloudModel,
+    cloudKeyAction: "keep",
+    cloudKey: "",
+  };
+  const saved = host.configureAi(update);
+  expect(saved.saved).toBe(true);
+  expect(saved.preferences.masterEnabled).toBe(true);
+  expect(saved.preferences.replacementSlots).toBe(1);
+  expect(saved.preferences.localModel).toBe("fixture-local-model");
+  expect(saved.preferences.hasCloudKey).toBe(false);
+  expect(JSON.stringify(saved.preferences)).not.toContain("cloudKey");
+  host.dispose();
+
+  const reloaded = contractHost({}, configName);
+  const persisted = reloaded.aiPreferences();
+  expect(persisted.masterEnabled).toBe(true);
+  expect(persisted.l2Enabled).toBe(true);
+  expect(persisted.l3AutoConsent).toBe(true);
+  expect(persisted.replacementSlots).toBe(1);
+  expect(persisted.localModel).toBe("fixture-local-model");
+  expect(persisted.hasCloudKey).toBe(false);
+  reloaded.dispose();
 });
 
 test("DesktopHost types nihao and consumes the selected commit once", () => {
@@ -35,8 +72,8 @@ test("DesktopHost types nihao and consumes the selected commit once", () => {
     config,
     dictionaries.basePath,
     dictionaries.domainPath,
-    dictionaries.appPath,
-    `${dictionaries.appPath}/.nsh/native-test-config.json`,
+    `${dictionaries.appPath}/.nsh/test-data/native-l1-learning`,
+    `${dictionaries.appPath}/.nsh/test-data/native-test-config.json`,
   );
 
   expect(host.snapshot().error).toBe("");
@@ -152,8 +189,8 @@ function contractHost(settings: Partial<DesktopSettings> = {}, configName = "nat
     },
     dictionaries.basePath,
     dictionaries.domainPath,
-    dictionaries.appPath,
-    `${dictionaries.appPath}/.nsh/${configName}`,
+    `${dictionaries.appPath}/.nsh/test-data/${configName}-learning`,
+    `${dictionaries.appPath}/.nsh/test-data/${configName}`,
   );
 }
 
@@ -232,8 +269,8 @@ test("DesktopHost bridge preserves decoded non-US English text and consumes each
   }
   host.dispose();
 });
-test("native contract exposes version 6 and round-trips every selection threshold", () => {
-  expect(contractVersion()).toBe("6");
+test("native contract exposes version 7 and round-trips every selection threshold", () => {
+  expect(contractVersion()).toBe("7");
   for (const threshold of [1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
     const next: DesktopSettings = {
@@ -484,5 +521,73 @@ test("DesktopHost round-trips every public settings field through apply, setting
   expect(loaded.settings).toEqual(next);
   expect(reloaded.settings().settings).toEqual(next);
   reloaded.dispose();
+  host.dispose();
+});
+
+// Catches leaking write-only secrets or treating saving as a send grant in the real bridge.
+test("native AI key actions and separate grants retain redacted state", async () => {
+  const name = `native-ai-grants-${Date.now()}.json`;
+  const host = contractHost({}, name);
+  const p = host.aiPreferences();
+  const update: AiSettingsUpdate = { ...p, provider: "cloud", cloudKeyAction: "replace", cloudKey: "synthetic-write-only-key" };
+  expect(host.configureAi(update).saved).toBe(true);
+  expect(host.aiPreferences().hasCloudKey).toBe(true);
+  expect(host.aiPreferences().cloudConsent?.granted ?? false).toBe(false);
+  expect(JSON.stringify(host.aiPreferences())).not.toContain("synthetic-write-only-key");
+  const granted = host.setCloudConsent("cloud-rewrite-v1:produced-text", true);
+  expect(granted.saved).toBe(true);
+  expect(granted.preferences.cloudConsent?.fieldScope).toBe("cloud-rewrite-v1:produced-text");
+  const scopeChanged = host.setCloudConsent("cloud-l3-auto-v1:produced-sentence", true);
+  expect(scopeChanged.preferences.cloudConsent?.fieldScope).toBe("cloud-l3-auto-v1:produced-sentence");
+  expect(host.setCloudConsent("all-fields", true).saved).toBe(false);
+  expect(host.setCloudConsent("cloud-l3-auto-v1:produced-sentence", false).preferences.cloudConsent?.granted).toBe(false);
+  expect(host.configureAi({ ...update, cloudKeyAction: "keep", cloudKey: "ignored-replacement" }).preferences.hasCloudKey).toBe(true);
+  expect(host.configureAi({ ...update, cloudKeyAction: "clear", cloudKey: "" }).preferences.hasCloudKey).toBe(false);
+  host.dispose();
+});
+// Catches holding a class borrow across the async bridge and accidentally disabling synchronous L1.
+test("native async advance default-off leaves synchronous L1 and commit once intact", async () => {
+  const host = contractHost({}, `native-ai-off-${Date.now()}.json`);
+  const pending = host.advanceAi();
+  const typed = contractType(host, "nihao");
+  expect(typed.rawInput).toBe("nihao");
+  const selected = host.select(typed.windowStart);
+  const output = host.outputSnapshot();
+  expect(output.text).toBe(selected.commit);
+  await pending;
+  expect(host.outputSnapshot().text).toBe(output.text);
+  expect(host.consumeCommit()).toBe(selected.commit);
+  expect(host.consumeCommit()).toBe("");
+  const rewrite = await host.startRewrite();
+  expect(rewrite.preview == null).toBe(true);
+  expect(host.outputSnapshot().text).toBe(output.text);
+  host.dispose();
+});
+
+test("native AI Scheduler wakes and reports local failure without blocking newer L1 input", async () => {
+  const host = contractHost({}, `native-ai-local-failure-${Date.now()}.json`);
+  const p = host.aiPreferences();
+  expect(host.configureAi({ ...p, provider: "local", masterEnabled: true, l2Enabled: true,
+    localEndpoint: "http://127.0.0.1:1/v1/chat/completions", localModel: "isolated-unavailable-model",
+    cloudKeyAction: "keep", cloudKey: "" }).saved).toBe(true);
+  const first = contractType(host, "ni");
+  host.setAiFirstRow(first.generation, first.candidates.length);
+  const oldWake = host.advanceAi();
+  const latest = contractType(host, "hao");
+  expect(latest.rawInput).toBe("nihao");
+  host.setAiFirstRow(latest.generation, latest.candidates.length);
+  const latestWake = host.advanceAi();
+  await oldWake;
+  await latestWake;
+  expect(host.snapshot().rawInput).toBe("nihao");
+  // A real refused connection may outlive the canonical Scheduler deadline.
+  // Both failures are safe; a wrong admission origin must fail this assertion.
+  const status = host.aiState().l2Status;
+  expect(status.includes("Transport") || status.includes("Expired")).toBe(true);
+  expect(host.aiState().words.length).toBe(0);
+  expect(host.outputSnapshot().text).toBe("");
+  expect(host.select(latest.windowStart).commit.length).toBeGreaterThan(0);
+  expect(host.consumeCommit().length).toBeGreaterThan(0);
+  expect(host.consumeCommit()).toBe("");
   host.dispose();
 });

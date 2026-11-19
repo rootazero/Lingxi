@@ -1,3 +1,4 @@
+mod ai_bridge;
 mod library_dialog;
 mod window_input;
 
@@ -7,8 +8,13 @@ use lingxi_windows::desktop as platform;
 #[cfg(not(target_os = "windows"))]
 compile_error!("the NSH desktop platform adapter is currently implemented only for Windows");
 
+use lingxi_windows::ai::{
+    AiPreferencesView, AiSettingsUpdate, CloudConsentRecord, ProviderPreference, SecretUpdate,
+};
 use lingxi_windows::input::{InputMode, InputState};
-use lingxi_windows::types::{OutputSnapshot, OutputSource, OutputSpan, SupplementalSourceStatus, SupplementalSources};
+use lingxi_windows::types::{
+    OutputSnapshot, OutputSource, OutputSpan, SupplementalSourceStatus, SupplementalSources,
+};
 use lingxi_windows::{
     DictionaryEntry, DictionaryLibrarySnapshot, DictionaryOperationResult, DictionaryRole,
     LearningOperationResult, LearningStatistics,
@@ -31,7 +37,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "6".to_owned()
+        "7".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.
@@ -55,6 +61,7 @@ impl Native {
     ) -> DesktopHost {
         DesktopHost {
             host: platform::create_user_host(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            ai: ai_bridge::AiBridge::default(),
         }
     }
 
@@ -481,6 +488,91 @@ pub struct DesktopInfoObject {
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AiCloudConsentObject {
+    pub origin: String,
+    pub policy_revision: u64,
+    pub field_scope: String,
+    pub granted: bool,
+}
+
+impl From<CloudConsentRecord> for AiCloudConsentObject {
+    fn from(consent: CloudConsentRecord) -> Self {
+        Self {
+            origin: consent.origin,
+            policy_revision: consent.policy_revision,
+            field_scope: consent.field_scope,
+            granted: consent.granted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AiPreferencesObject {
+    pub master_enabled: bool,
+    pub l2_enabled: bool,
+    pub l3_auto_consent: bool,
+    pub provider: String,
+    pub replacement_slots: u32,
+    pub local_endpoint: String,
+    pub local_model: String,
+    pub cloud_endpoint: String,
+    pub cloud_model: String,
+    pub has_cloud_key: bool,
+    pub cloud_consent: Option<AiCloudConsentObject>,
+}
+
+impl From<AiPreferencesView> for AiPreferencesObject {
+    fn from(preferences: AiPreferencesView) -> Self {
+        Self {
+            master_enabled: preferences.master_enabled,
+            l2_enabled: preferences.l2_enabled,
+            l3_auto_consent: preferences.l3_auto_consent,
+            provider: match preferences.provider {
+                ProviderPreference::Local => "local".to_owned(),
+                ProviderPreference::Cloud => "cloud".to_owned(),
+            },
+            replacement_slots: u32::from(preferences.replacement_slots),
+            local_endpoint: preferences.local_endpoint,
+            local_model: preferences.local_model,
+            cloud_endpoint: preferences.cloud_endpoint,
+            cloud_model: preferences.cloud_model,
+            has_cloud_key: preferences.has_cloud_key,
+            cloud_consent: preferences.cloud_consent.map(Into::into),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, JsObject)]
+pub struct AiSettingsUpdateObject {
+    pub master_enabled: bool,
+    pub l2_enabled: bool,
+    pub l3_auto_consent: bool,
+    pub provider: String,
+    pub replacement_slots: u32,
+    pub local_endpoint: String,
+    pub local_model: String,
+    pub cloud_endpoint: String,
+    pub cloud_model: String,
+    pub cloud_key_action: String,
+    pub cloud_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AiSettingsResultObject {
+    pub preferences: AiPreferencesObject,
+    pub saved: bool,
+    pub error: String,
+}
+
+fn ai_settings_failure(host: &NativeHost, error: &str) -> AiSettingsResultObject {
+    AiSettingsResultObject {
+        preferences: host.ai_preferences().into(),
+        saved: false,
+        error: error.to_owned(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct InfoResultObject {
     pub info: DesktopInfoObject,
     pub error: String,
@@ -490,6 +582,7 @@ pub struct InfoResultObject {
 #[class]
 pub struct DesktopHost {
     host: NativeHost,
+    ai: ai_bridge::AiBridge,
 }
 
 #[class]
@@ -510,6 +603,7 @@ impl DesktopHost {
                 learning_dir,
                 config_path,
             ),
+            ai: ai_bridge::AiBridge::default(),
         }
     }
 
@@ -568,6 +662,90 @@ impl DesktopHost {
     /// Reloads settings from the configured store without saving them.
     pub fn reload_config(&mut self) -> SettingsResultObject {
         self.host.reload_config().into()
+    }
+
+    /// Returns AI settings without exposing the stored API key.
+    pub fn ai_preferences(&self) -> AiPreferencesObject {
+        self.host.ai_preferences().into()
+    }
+
+    /// Saves AI settings through the native config store; the API key is write-only.
+    pub fn configure_ai(&mut self, update: AiSettingsUpdateObject) -> AiSettingsResultObject {
+        let provider = match update.provider.as_str() {
+            "local" => ProviderPreference::Local,
+            "cloud" => ProviderPreference::Cloud,
+            _ => return ai_settings_failure(&self.host, "AI 设置无效"),
+        };
+        let cloud_key = match update.cloud_key_action.as_str() {
+            "keep" => SecretUpdate::Keep,
+            "replace" => SecretUpdate::Replace(update.cloud_key),
+            "clear" => SecretUpdate::Clear,
+            _ => return ai_settings_failure(&self.host, "API key 操作无效"),
+        };
+        let replacement_slots = match u8::try_from(update.replacement_slots) {
+            Ok(value) => value,
+            Err(_) => return ai_settings_failure(&self.host, "AI 替换槽位无效"),
+        };
+        let current = self.host.ai_preferences();
+        let native_update = AiSettingsUpdate {
+            master_enabled: update.master_enabled,
+            l2_enabled: update.l2_enabled,
+            l3_auto_consent: update.l3_auto_consent,
+            provider,
+            replacement_slots,
+            local_endpoint: update.local_endpoint,
+            local_model: update.local_model,
+            cloud_endpoint: update.cloud_endpoint,
+            cloud_model: update.cloud_model,
+            cloud_consent: current.cloud_consent,
+            cloud_key,
+        };
+        match self.host.configure_ai(native_update) {
+            Ok(preferences) => AiSettingsResultObject {
+                preferences: preferences.into(),
+                saved: true,
+                error: String::new(),
+            },
+            Err(error) => ai_settings_failure(&self.host, &error),
+        }
+    }
+
+    /// Grants only the saved endpoint and exact purpose, separately from key saving.
+    pub fn set_cloud_consent(&mut self, scope: String, granted: bool) -> AiSettingsResultObject {
+        ai_bridge::consent(&mut self.host, &scope, granted)
+    }
+    /// Read-only service and native output preview projection.
+    pub fn ai_state(&mut self) -> ai_bridge::AiStateObject {
+        self.ai.snapshot(&self.host)
+    }
+    /// No host borrow or FFI handle crosses the await/worker boundary.
+    pub async fn advance_ai(this: Instance<Self>) -> ai_bridge::AiStateObject {
+        ai_bridge::advance(this).await
+    }
+    /// Reports the real candidate layout count, not a provider trust decision.
+    pub fn set_ai_first_row(&mut self, generation: u64, count: u32) {
+        let _ = self.host.set_l2_first_row_count(generation, count);
+    }
+    /// Selects the current native L2 token once, never a client L1 index.
+    pub fn select_ai(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
+        if let Ok(token) = token.parse() {
+            let _ = self.host.select_l2_candidate(token, generation);
+        }
+        self.host.snapshot().into()
+    }
+    /// Explicit Polish intent produces preview only.
+    pub async fn start_rewrite(this: Instance<Self>) -> ai_bridge::AiStateObject {
+        ai_bridge::rewrite(this).await
+    }
+    /// Applies only a current native proposal following explicit user confirmation.
+    pub fn confirm_rewrite(&mut self, field: String, request: String) -> ai_bridge::AiStateObject {
+        ai_bridge::confirm(self, &field, &request);
+        self.ai.snapshot(&self.host)
+    }
+    /// Nonblocking cancellation of a pending request or native preview.
+    pub fn cancel_rewrite(&mut self) -> ai_bridge::AiStateObject {
+        ai_bridge::cancel(self);
+        self.ai.snapshot(&self.host)
     }
 
     /// Returns the current supplemental source availability and replacement state.
@@ -744,7 +922,11 @@ fn fuzzy_mask(fuzzy: &FuzzyConfig) -> u32 {
     .fold(
         0,
         |mask, (bit, enabled)| {
-            if enabled { mask | (1 << bit) } else { mask }
+            if enabled {
+                mask | (1 << bit)
+            } else {
+                mask
+            }
         },
     )
 }

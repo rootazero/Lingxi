@@ -55,8 +55,12 @@ struct DictionaryServiceTests {
         let receipts = try Data(contentsOf: index)
         let original = try Data(contentsOf: base)
         let damaged = original.prefix(3)
-        if truncated { try damaged.write(to: base) } else { try files.removeItem(at: base) }
-        #expect(try installation.hostResources()?.activeReleaseID == nil)
+        if truncated {
+            try files.removeItem(at: index)
+            try damaged.write(to: base)
+        } else { try files.removeItem(at: base) }
+        #expect(try installation.hostResources()?.activeReleaseID == (truncated ? installed.release.releaseID : nil))
+        #expect(try installation.hostResources(verifyBaseManifest: true)?.activeReleaseID == nil)
         await service.check(manual: true)
         #expect(await service.snapshot().lastHTTPStatus == 304)
         #expect(await service.snapshot().phase == .available)
@@ -68,6 +72,7 @@ struct DictionaryServiceTests {
             else { #expect(!files.fileExists(atPath: base.path)) }
         }
         try checkPriorBase()
+        if truncated { try receipts.write(to: index, options: .atomic) }
         // Exercise both an unreadable index and a valid index that cannot be replaced.
         let malformed = Data("[]".utf8)
         if truncated { try files.setAttributes([.immutable: true], ofItemAtPath: index.path) }

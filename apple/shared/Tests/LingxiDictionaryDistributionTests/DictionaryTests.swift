@@ -466,6 +466,37 @@ struct DictionaryInstallationTests {
         #expect(damaged.extensions.isEmpty)
     }
 
+    @Test func officialPayloadSymlinkEscapesAreRejectedWithoutDroppingHealthyBase() throws {
+        let files = FileManager.default
+
+        let baseRoot = try temporaryRoot()
+        let baseOutside = try temporaryRoot()
+        defer { try? files.removeItem(at: baseRoot); try? files.removeItem(at: baseOutside) }
+        let baseInstallation = DictionaryInstallation(root: baseRoot)
+        try installOfficialForTest(installation: baseInstallation, root: baseRoot)
+        let baseRelease = try #require(try baseInstallation.active())
+        let base = try #require(baseRelease.url(for: "official-base"))
+        try Data(contentsOf: base).write(to: baseOutside.appendingPathComponent(base.lastPathComponent))
+        try files.removeItem(at: base.deletingLastPathComponent())
+        try files.createSymbolicLink(at: base.deletingLastPathComponent(), withDestinationURL: baseOutside)
+        #expect(try baseInstallation.hostResources() == nil)
+
+        let extensionRoot = try temporaryRoot()
+        let extensionOutside = try temporaryRoot()
+        defer { try? files.removeItem(at: extensionRoot); try? files.removeItem(at: extensionOutside) }
+        let extensionInstallation = DictionaryInstallation(root: extensionRoot)
+        try installOfficialForTest(installation: extensionInstallation, root: extensionRoot)
+        let extensionRelease = try #require(try extensionInstallation.active())
+        let healthyBase = try #require(extensionRelease.url(for: "official-base"))
+        let extensionFile = try #require(extensionRelease.url(for: "official-domain"))
+        try Data(contentsOf: extensionFile).write(to: extensionOutside.appendingPathComponent(extensionFile.lastPathComponent))
+        try files.removeItem(at: extensionFile.deletingLastPathComponent())
+        try files.createSymbolicLink(at: extensionFile.deletingLastPathComponent(), withDestinationURL: extensionOutside)
+        let resources = try #require(try extensionInstallation.hostResources())
+        #expect(resources.base.url == healthyBase)
+        #expect(resources.extensions.isEmpty)
+    }
+
     @Test func replacedOfficialSidecarsAreOmittedOnlyWhenReceiptsExist() throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let installation = DictionaryInstallation(root: root)

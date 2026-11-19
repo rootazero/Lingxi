@@ -27,7 +27,7 @@ public struct DictionaryHostResources: Equatable, Sendable {
 }
 
 extension DictionaryInstallation {
-    public func hostResources() throws -> DictionaryHostResources? {
+    public func hostResources(verifyBaseManifest: Bool = false) throws -> DictionaryHostResources? {
         var official = try? active()
         var hasReceiptIndex = false
         var cachedIndex: ReceiptIndex?
@@ -39,7 +39,9 @@ extension DictionaryInstallation {
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
                 if let base = release.release.resources.first(where: { $0.kind == "base" }),
+                   contained(release.url(resource: base)),
                    readable(release.url(resource: base)),
+                   (!verifyBaseManifest || matchesManifest(base, file: release.url(resource: base))),
                    index == nil || receipts[base.id].map({ receiptMatches($0, resource: base, installed: release) }) == true {
                     hasReceiptIndex = index != nil
                     cachedIndex = index
@@ -56,7 +58,7 @@ extension DictionaryInstallation {
         let state = (try? selection()) ?? DictionarySelectionState()
         func verified(_ resource: DictionaryResource, in installed: InstalledDictionaryRelease) -> DictionaryHostResources.Resource? {
             let url = installed.url(resource: resource)
-            guard readable(url),
+            guard contained(url), readable(url),
                   !hasReceiptIndex || verification[resource.id].map({ receiptMatches($0, resource: resource, installed: installed) }) == true
             else { return nil }
             return .init(id: resource.id, url: url)
@@ -64,6 +66,14 @@ extension DictionaryInstallation {
         func readable(_ url: URL) -> Bool {
             FileManager.default.isReadableFile(atPath: url.path)
                 && (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        func contained(_ url: URL) -> Bool {
+            (try? dictionaryRelativePath(root: root, file: url)) != nil
+        }
+        func matchesManifest(_ resource: DictionaryResource, file: URL) -> Bool {
+            guard let length = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  length == resource.byteLength else { return false }
+            return (try? dictionarySHA256(file: file)) == resource.sha256
         }
         func resources(_ kind: String) -> [DictionaryHostResources.Resource] {
             guard let official else { return [] }

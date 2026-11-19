@@ -214,6 +214,20 @@ No device/UI test this round. Keyboard checks continue to rely on the existing l
 
 No device/UI testing. FFI and ABI files remain protected and unchanged; Task 6 report remains protected and unchanged. No reset, stash or push.
 
+### Final whole-branch review blockers fixed at `1c9ca774`
+
+The foreground same-release check now opts into manifest byte-length/SHA verification for the active official base only when deciding whether a cached `304` needs repair. The default `hostResources()` path remains lightweight, so keyboard startup does not hash the base. A receipt-less truncated base therefore remains visible to the host projection but is detected by the foreground updater and repaired through the cached `304` path.
+
+Official base, extension, and sidecar payload selection now applies `dictionaryRelativePath(root:file:)` before returning any URL. Symlinked release directories that resolve outside the dictionary root are rejected for the base, while an escaping optional extension is skipped without dropping a healthy base.
+
+| Guarded gate | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2 --filter 'DictionaryServiceTests|DictionaryTests'` | 47 tests passed, including receipt-less truncated-base cached-304 repair and official base/extension symlink escape coverage. |
+| `git diff --check` | Passed. |
+
+Residual limits: no device/UI testing, physical-device validation, or crash-interruption test was added in this scoped fix. The protected unstaged FFI and Task 6 changes remain outside the commit; no reset, stash, or push was performed.
+
+
 ### Same-release base repair follow-up to `cc8af6f6`
 
 The HTTP service regression reproduced the reviewer's `Dictionary resource mismatch: base.lx` after truncating the installed base to three bytes. Preparation now uses the verified download for a missing or invalid active base, retains the verified installed paths for the other resources, and preflights that combination before offering activation and again before publication.

@@ -79,11 +79,13 @@ public struct DictionaryInstallation: Sendable {
     }
 
     struct ReceiptIndex {
+        let originalBytes: Data
         let entries: [String: Any]
         private var decoded: [String: DictionaryVerificationReceipt] = [:]
         private var malformed: Set<String> = []
 
-        init(entries: [String: Any]) {
+        init(entries: [String: Any], originalBytes: Data) {
+            self.originalBytes = originalBytes
             self.entries = entries
             let decoder = JSONDecoder()
             for (key, entry) in entries {
@@ -131,7 +133,7 @@ public struct DictionaryInstallation: Sendable {
             if let onMalformed { onMalformed(data); return nil }
             throw DictionaryDistributionError.invalid("Invalid dictionary verification receipt index")
         }
-        return ReceiptIndex(entries: entries)
+        return ReceiptIndex(entries: entries, originalBytes: data)
     }
 
     public func importedResources() throws -> [DictionaryImportedResource] {
@@ -269,7 +271,9 @@ public struct DictionaryInstallation: Sendable {
             }
         }
         // All target resources have already passed whole-release native validation.
-        _ = try bindReceipts(for: installation, index: index, updates: &updates, skippingFailures: { _ in false }) { _, _ in }
+        _ = try bindReceipts(for: installation, index: index, updates: &updates, onInvalidReceipt: {
+            replacedMalformedIndex = index?.originalBytes
+        }, skippingFailures: { _ in false }) { _, _ in }
         try saveReceiptUpdates(updates, index: index)
         return replacedMalformedIndex
     }
@@ -295,6 +299,7 @@ public struct DictionaryInstallation: Sendable {
     }
 
     private func bindReceipts(for installed: InstalledDictionaryRelease, index: ReceiptIndex?, updates: inout [String: Any],
+                              onInvalidReceipt: (() -> Void)? = nil,
                               skippingFailures: (DictionaryResource) -> Bool, validate: (URL, DictionaryResource) throws -> Void) throws -> [String] {
         let releaseID = installed.release.releaseID
         let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
@@ -303,12 +308,19 @@ public struct DictionaryInstallation: Sendable {
         for resource in resources.filter({ $0.kind == "base" }) + resources.filter({ $0.kind != "base" }) {
             do {
                 let file = installed.url(resource: resource)
-                if index?.isMalformed(releaseID: releaseID, resourceID: resource.id) == true {
-                    throw DictionaryDistributionError.invalid("Malformed dictionary verification receipt")
-                }
-                if let existing = receipts[resource.id] {
-                    try validateReceiptBinding(existing, resource: resource, releaseID: releaseID, file: file)
-                    if existing.fileIdentity == (try dictionaryFileIdentity(file)) { continue }
+                var renewIdentity = false
+                do {
+                    if index?.isMalformed(releaseID: releaseID, resourceID: resource.id) == true {
+                        throw DictionaryDistributionError.invalid("Malformed dictionary verification receipt")
+                    }
+                    if let existing = receipts[resource.id] {
+                        try validateReceiptBinding(existing, resource: resource, releaseID: releaseID, file: file)
+                        if existing.fileIdentity == (try dictionaryFileIdentity(file)) { continue }
+                        renewIdentity = true
+                    }
+                } catch {
+                    guard let onInvalidReceipt else { throw error }
+                    onInvalidReceipt()
                 }
                 let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
                 guard value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256 else {
@@ -317,7 +329,7 @@ public struct DictionaryInstallation: Sendable {
                 try validate(file, resource)
                 try validateReceiptIdentity(value, resource: resource, releaseID: releaseID, file: file)
                 let key = "\(releaseID)/\(resource.id)"
-                if receipts[resource.id] != nil,
+                if renewIdentity,
                    var previous = (index?.entries[key] ?? index?.entries[resource.id]) as? [String: Any] {
                     // Only identity changed. Keep additional fields written by other host versions.
                     previous[DictionaryVerificationReceipt.CodingKeys.fileIdentity.rawValue] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value.fileIdentity))

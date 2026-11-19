@@ -257,3 +257,17 @@ The cached HTTP 304 regression adds a third repair case: a truncated base with n
 | Linked iOS `RustFFISmokeTests` (archive and fixture as above) | 21 passed. |
 
 No physical-device or concurrent filesystem mutation tests were run. The protected unstaged FFI and Task 6 diff retained the SHA-256 recorded above. No reset, stash or push.
+
+### Review 14e15c22-ea6b-402c-9495-fd45bd308f64 against `04e22c5b`
+
+Both service regressions (explicit reinstall and rollback) first failed with `Malformed dictionary verification receipt` when only the base entry lacked `file_identity`. After whole-release preflight, target publication now rebuilds an undecodable or incorrectly bound receipt from the verified resource. Healthy entries, including unknown fields, survive the atomic index merge. Startup, backfill and outgoing-release validation retain their prior rules.
+
+The service test covers six cases: a broken index, a missing identity and a wrong digest, each on reinstall and rollback. An immutable index prevented reinstall from changing the damaged base or active pointer; direct activation then reused the staged download. An immutable rollback pointer left the previous index bytes and active projection intact. The test also checks native rejection before publication.
+
+| Suite | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2` | 67 passed (10 + 48 + 9), including the six recovery cases. |
+| macOS `BridgeTests` and `FrameGateTests` product builds and direct `xcrun xctest` | 108 and 116 XCTest passed, plus 3 Swift Testing in FrameGateTests. |
+| Linked iOS `RustFFISmokeTests` (archive and fixture as above) | 21 passed. |
+
+No physical-device, concurrent-writer or crash-interruption testing. The protected FFI and Task 6 diff was not changed.

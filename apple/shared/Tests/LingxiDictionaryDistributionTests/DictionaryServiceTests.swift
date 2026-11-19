@@ -365,8 +365,11 @@ struct DictionaryServiceTests {
         #expect(try installation.receipts(forReleaseID: outgoing.release.releaseID) == oldReceipts)
     }
 
-    @Test(arguments: [true, false])
-    func malformedReceiptIndexRecoversOnReinstallOrRollback(rollback: Bool) async throws {
+    enum ReceiptDamage: CaseIterable { case brokenIndex, missingIdentity, wrongDigest }
+
+    @Test(arguments: [true, false], ReceiptDamage.allCases)
+    func malformedReceiptIndexRecoversOnReinstallOrRollback(rollback: Bool, damage: ReceiptDamage) async throws {
+        let malformedEntry = damage != .brokenIndex
         let files = FileManager.default
         let root = try temporaryRoot()
         defer { try? files.removeItem(at: root) }
@@ -390,10 +393,25 @@ struct DictionaryServiceTests {
         let index = root.appendingPathComponent("receipts.json")
         let pointer = root.appendingPathComponent("active.json")
         let oldPointer = try Data(contentsOf: pointer)
-        let malformed = Data("{broken".utf8)
+        let base = try #require(target.release.resources.first { $0.kind == "base" })
+        let key = "\(target.release.releaseID)/\(base.id)"
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: [String: Any]])
+        let malformed: Data
+        if malformedEntry {
+            if damage == .missingIdentity { entries[key]?.removeValue(forKey: "file_identity") }
+            else { entries[key]?["sha256"] = String(repeating: "0", count: 64) }
+            let companion = try #require(target.release.resources.first { $0.kind == "english" })
+            entries["\(target.release.releaseID)/\(companion.id)"]?["future_field"] = "preserve me"
+            malformed = try JSONSerialization.data(withJSONObject: entries)
+        } else { malformed = Data("{broken".utf8) }
         try malformed.write(to: index, options: .atomic)
-        #expect(try installation.hostResources() == nil)
+        let expectedActive = rollback && malformedEntry ? current.release.releaseID : nil
+        #expect(try installation.hostResources()?.activeReleaseID == expectedActive)
+        let damaged = Data([0])
         if !rollback {
+            #expect(throws: (any Error).self) { try installation.backfillReceipts { _, _ in } }
+            #expect(try Data(contentsOf: index) == malformed)
+            if malformedEntry { try damaged.write(to: target.url(resource: base)) }
             await service.check(manual: true)
             try #require(await service.snapshot().phase == .available)
             await service.installAvailable()
@@ -416,9 +434,17 @@ struct DictionaryServiceTests {
             await #expect(throws: (any Error).self) { try await recover() }
             #expect(try Data(contentsOf: index) == malformed)
             #expect(try Data(contentsOf: pointer) == oldPointer)
-            #expect(try installation.hostResources() == nil)
+            #expect(try installation.hostResources()?.activeReleaseID == expectedActive)
+            if !rollback && malformedEntry { #expect(try Data(contentsOf: target.url(resource: base)) == damaged) }
         }
+        // Retry the prepared activation directly, without another download.
         try await recover()
+        if malformedEntry {
+            var published = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: [String: Any]])
+            #expect(published.removeValue(forKey: key)?["file_identity"] != nil)
+            entries.removeValue(forKey: key)
+            #expect(NSDictionary(dictionary: published).isEqual(to: entries))
+        }
         let projection = try #require(try installation.hostResources())
         #expect(projection.supportsVersionedABI)
         #expect(projection.activeReleaseID == target.release.releaseID)

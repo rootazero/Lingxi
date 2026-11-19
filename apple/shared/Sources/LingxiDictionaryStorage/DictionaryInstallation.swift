@@ -452,12 +452,14 @@ public struct DictionaryInstallation: Sendable {
     }
 
     @discardableResult
-    public func rollback(validateResource: DictionaryResourceValidator,
+    public func rollback(capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities,
+                         validateResource: DictionaryResourceValidator,
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws -> InstalledDictionaryRelease {
         var value = try state()
         guard let previous = value.previous, let target = try load(previous) else {
             throw DictionaryDistributionError.invalid("No previous dictionary installation")
         }
+        try target.release.validate(capabilities: capabilities)
         try finalize(target, validateResource: validateResource, validateRelease: validateRelease)
         if let active = value.active { value.blocked.insert(active) }
         value.previous = nil

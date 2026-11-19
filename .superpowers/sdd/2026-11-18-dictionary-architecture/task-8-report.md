@@ -170,3 +170,15 @@ The iOS and macOS legacy import paths honor the declared kind: extensions use na
 | `cd apple/macos && swift build --jobs 2 --product FrameGateTests`, then `xcrun xctest .build/out/Products/Debug/FrameGateTests.xctest` | 116 XCTest + 3 Swift Testing passed; includes direct mismatched-LM role validation |
 
 No device or full package run. Protected Task 6 files remain unstaged; no push, reset, or stash.
+
+## Review of `c12bb413`: invalid rollback targets and missing current manifests
+
+Rollback validates the persisted target manifest against the service's supported capabilities before native validation, receipt publication, or changing `active.json`. A catalog check now loads and validates the installed manifest before marking an identical offered release current. An unreadable manifest reports a failure with rollback or replacement guidance; a different offered release and a healthy rollback target remain usable without the outgoing manifest.
+
+| Gate | Result |
+| --- | --- |
+| New service regressions against `c12bb413` | Both failed as expected: rollback accepted empty resources and unsupported capabilities and changed `active.json`; the same-ID check reported current with a missing manifest. |
+| `swift test --package-path apple/shared --jobs 2 --filter DictionaryServiceTests` | 14 passed. Rejected rollbacks skipped native validators and left `active.json` and `receipts.json` byte-for-byte unchanged. Missing-manifest replacement and healthy rollback still passed. |
+| `swift test --package-path apple/shared --jobs 2` | All 61 passed (10 + 42 + 9). |
+
+This round did not rerun app or device tests. The protected unstaged diff (both FFI files and the Task 6 report) retained SHA-256 `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480`. No push, reset, or stash.

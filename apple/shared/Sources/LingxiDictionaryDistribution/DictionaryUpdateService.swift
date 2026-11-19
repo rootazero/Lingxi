@@ -99,7 +99,7 @@ public actor DictionaryUpdateService {
     }
 
     public func rollback() throws {
-        let target = try installation.rollback(validateResource: validateResource, validateRelease: validate)
+        let target = try installation.rollback(capabilities: supported, validateResource: validateResource, validateRelease: validate)
         prepared = nil
         available = nil
         view.activeReleaseID = target.release.releaseID
@@ -157,6 +157,10 @@ public actor DictionaryUpdateService {
             view.availableReleaseID = nil
             if let entry {
                 if entry.releaseID == activeID {
+                    guard let installed = try? installation.active(), installed.release.releaseID == entry.releaseID else {
+                        throw DictionaryDistributionError.invalid("Cannot load the installed dictionary manifest; roll back or install a replacement")
+                    }
+                    try installed.release.validate(capabilities: supported)
                     view.phase = .current
                 } else {
                     let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)

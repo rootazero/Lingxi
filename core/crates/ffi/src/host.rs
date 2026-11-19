@@ -1704,7 +1704,9 @@ fn process_decoded(
     if intent == engine::SelectionIntent::Explicit
         && !matches!(
             decoded,
-            DecodedEvent::Select { .. } | DecodedEvent::Space { .. } | DecodedEvent::SelectPinyin { .. }
+            DecodedEvent::Select { .. }
+                | DecodedEvent::Space { .. }
+                | DecodedEvent::SelectPinyin { .. }
         )
     {
         return Err(LxStatus::InvalidArgument);
@@ -4577,10 +4579,7 @@ mod tests {
             "切换小鹤后 `hc` 应命中「好」：{texts:?}"
         );
 
-        assert_eq!(
-            unsafe { lx_host_set_scheme(host, 8) },
-            LxStatus::Ok
-        );
+        assert_eq!(unsafe { lx_host_set_scheme(host, 8) }, LxStatus::Ok);
         assert_eq!(
             unsafe { lx_host_set_scheme(host, u32::MAX) },
             LxStatus::InvalidArgument,

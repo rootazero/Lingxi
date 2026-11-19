@@ -146,6 +146,19 @@ impl AiPreferences {
             })
     }
 
+    pub(crate) fn cloud_l3_grant_revision(&self) -> Option<u64> {
+        let origin = cloud_origin(&self.cloud_endpoint)?;
+        self.cloud_consent
+            .as_ref()
+            .filter(|consent| {
+                consent.granted
+                    && consent.policy_revision != 0
+                    && consent.origin == origin
+                    && consent.field_scope == CLOUD_L3_AUTO_SCOPE
+            })
+            .map(|consent| consent.policy_revision)
+    }
+
     pub(crate) fn cloud_key(&self) -> Option<&str> {
         self.cloud_api_key
             .as_deref()
@@ -472,6 +485,7 @@ pub enum L3AutomaticDenialReason {
     StaleIdentity,
     ProviderUnavailable,
     InvalidEndpoint,
+    CloudGrantRequired,
     NoEligibleProof,
     ReadbackMismatch,
 }

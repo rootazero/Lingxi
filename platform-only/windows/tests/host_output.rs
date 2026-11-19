@@ -151,9 +151,18 @@ fn configure_l3(host: &mut WindowsHost, master: bool, consent: bool, provider: P
         replacement_slots: view.replacement_slots,
         local_endpoint: view.local_endpoint,
         local_model: view.local_model,
-        cloud_endpoint: view.cloud_endpoint,
+        cloud_endpoint: view.cloud_endpoint.clone(),
         cloud_model: view.cloud_model,
-        cloud_consent: view.cloud_consent,
+        cloud_consent: Some(lingxi_windows::ai::CloudConsentRecord {
+            origin: view
+                .cloud_endpoint
+                .strip_suffix("/v1/chat/completions")
+                .unwrap()
+                .to_owned(),
+            policy_revision: 7,
+            field_scope: CLOUD_L3_AUTO_SCOPE.into(),
+            granted: true,
+        }),
         cloud_key: if provider == ProviderPreference::Cloud {
             SecretUpdate::Replace("fixture-cloud-key".to_owned())
         } else {

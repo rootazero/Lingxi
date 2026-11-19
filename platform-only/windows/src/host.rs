@@ -881,6 +881,9 @@ impl WindowsHost {
         if crate::ai::validate_cloud_endpoint(&self.ai_preferences.cloud_endpoint).is_err() {
             return Err(L3AutomaticDenialReason::InvalidEndpoint);
         }
+        if self.ai_preferences.cloud_l3_grant_revision().is_none() {
+            return Err(L3AutomaticDenialReason::CloudGrantRequired);
+        }
         let proof = self
             .output
             .proof(self.engine_epoch, self.ai_output_epoch)
@@ -1346,6 +1349,140 @@ impl WindowsHost {
         now_ms: u64,
     ) -> Result<DesktopSnapshot, crate::provider::CloudL2Error> {
         self.complete_local_l2_request(completion, now_ms)
+    }
+
+    /// Starts CloudAuto work from the current native proof. The caller must wait on
+    /// the returned owned job outside this serial owner, then deliver it back here.
+    #[cfg(windows)]
+    pub fn start_cloud_l3_request(
+        &mut self,
+        mut admission: AdmissionRequest,
+    ) -> Result<crate::provider::CloudL3Job, crate::provider::CloudL3Error> {
+        use crate::provider::{CloudL3Error, CloudL3Job};
+        admission.deadline = admission
+            .deadline
+            .min(Instant::now() + std::time::Duration::from_millis(8300));
+        let (permit, grant_revision) = self.admit_cloud_l3(&admission)?;
+        let request = self
+            .prepare_l3_provider_request(&permit)
+            .map_err(CloudL3Error::Request)?;
+        if self.local_provider.l3_started.as_ref() == Some(permit.proof()) {
+            return Err(CloudL3Error::AlreadyStarted);
+        }
+        if self.next_ai_request_id == u64::MAX {
+            return Err(CloudL3Error::Unavailable);
+        }
+        let body = crate::provider::encode_l3_request(&self.ai_preferences, &request)?;
+        let transport = crate::transport::start_cloud_post(
+            &self.ai_preferences.cloud_endpoint,
+            &body,
+            self.ai_preferences
+                .cloud_key()
+                .ok_or(CloudL3Error::Unavailable)?,
+        )
+        .map_err(|_| CloudL3Error::Transport)?;
+        let cancellation = CloudL3Job::cancellation(&transport);
+        let id = self
+            .register_ai_cancellation(Box::new(cancellation.clone()))
+            .map_err(|_| CloudL3Error::Unavailable)?;
+        self.local_provider.l3_started = Some(permit.proof().clone());
+        Ok(CloudL3Job::new(
+            transport,
+            self.local_provider.owner.clone(),
+            id,
+            admission,
+            permit,
+            grant_revision,
+            request,
+            cancellation,
+        ))
+    }
+
+    #[cfg(windows)]
+    fn admit_cloud_l3(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<(L3AutomaticAdmissionPermit, u64), crate::provider::CloudL3Error> {
+        use crate::provider::CloudL3Error;
+        let permit = self
+            .admit_l3_auto(&L3AutomaticAdmissionRequest {
+                provider_scope: request.field_scope.clone(),
+                config_revision: request.config_revision,
+                host_epoch: request.host_epoch,
+                output_epoch: request.output_epoch,
+                deadline: request.deadline,
+            })
+            .map_err(CloudL3Error::Admission)?;
+        if request.privacy != crate::ai::PrivacyFact::KnownNonSensitive {
+            return Err(CloudL3Error::PrivacyUnknownOrSensitive);
+        }
+        if crate::ai::cloud_origin(&self.ai_preferences.cloud_endpoint).as_deref()
+            != Some(request.origin.as_str())
+        {
+            return Err(CloudL3Error::WrongOrigin);
+        }
+        let revision = self
+            .ai_preferences
+            .cloud_l3_grant_revision()
+            .ok_or(CloudL3Error::Unavailable)?;
+        if !crate::provider::cloud_available(&self.ai_preferences) {
+            return Err(CloudL3Error::Unavailable);
+        }
+        Ok((permit, revision))
+    }
+
+    /// Deliver only on the original serial host owner with a fresh privacy fact.
+    /// Consumes delivery authority even when validation fails. No legacy commit or
+    /// learning event is produced by this atomic native output correction.
+    #[cfg(windows)]
+    pub fn complete_cloud_l3_request(
+        &mut self,
+        completion: crate::provider::CloudL3Completion,
+        privacy: crate::ai::PrivacyFact,
+    ) -> Result<crate::provider::CloudL3Outcome, crate::provider::CloudL3Error> {
+        use crate::provider::{CloudL3Error, CloudL3Outcome};
+        let context = completion.context;
+        if !std::sync::Arc::ptr_eq(&context.owner, &self.local_provider.owner) {
+            return Err(CloudL3Error::Stale);
+        }
+        if !self.finish_ai_request(context.id) {
+            return Err(CloudL3Error::AlreadyConsumed);
+        }
+        if context.is_cancelled() {
+            return Err(CloudL3Error::Cancelled);
+        }
+        if Instant::now() >= context.admission.deadline {
+            return Err(CloudL3Error::Expired);
+        }
+        let mut admission = context.admission.clone();
+        admission.privacy = privacy;
+        let (permit, grant_revision) = self.admit_cloud_l3(&admission)?;
+        if permit != context.permit || grant_revision != context.grant_revision {
+            return Err(CloudL3Error::Stale);
+        }
+        let request = self
+            .prepare_l3_provider_request(&permit)
+            .map_err(CloudL3Error::Request)?;
+        if request != context.request {
+            return Err(CloudL3Error::Stale);
+        }
+        let response = completion.payload?;
+        let preview = response
+            .as_ref()
+            .map(|response| self.prepare_l3_correction(response))
+            .transpose()
+            .map_err(CloudL3Error::Correction)?;
+        if Instant::now() >= context.admission.deadline {
+            return Err(CloudL3Error::Expired);
+        }
+        context.claim()?;
+        match preview {
+            None => Ok(CloudL3Outcome::Abstained),
+            Some(preview) => self
+                .apply_l3_correction(&preview)
+                .map(CloudL3Outcome::Applied)
+                .map_err(CloudL3Error::Correction),
+        }
     }
 
     pub fn register_ai_cancellation(

@@ -1,5 +1,11 @@
 #![cfg(windows)]
 
+#[cfg(test)]
+#[path = "../tests/support/cloud_loopback.rs"]
+mod cloud_loopback;
+#[cfg(test)]
+pub(crate) use cloud_loopback::with_cloud_loopback;
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
@@ -317,11 +323,10 @@ pub(crate) fn start_cloud_post(
     body: &[u8],
     key: &str,
 ) -> Result<AsyncRequest, TransportError> {
-    start_owned_post(
-        LocalEndpoint::parse_cloud(endpoint)?,
-        body,
-        request_headers(Some(key))?,
-    )
+    let endpoint = LocalEndpoint::parse_cloud(endpoint)?;
+    #[cfg(test)]
+    let endpoint = cloud_loopback::project(endpoint);
+    start_owned_post(endpoint, body, request_headers(Some(key))?)
 }
 
 fn start_owned_post(

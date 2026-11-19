@@ -166,7 +166,7 @@ public actor DictionaryUpdateService {
                     let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
                     try requireSuccess(requireHTTP(manifestResponse))
                     guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
-                    let release = try JSONDecoder().decode(DictionaryRelease.self, from: manifestBytes)
+                    let release = try DictionaryRelease.decodeManifest(manifestBytes)
                     try release.validate(capabilities: supported)
                     guard release.releaseID == entry.releaseID, release.capabilities == entry.capabilities else {
                         throw DictionaryDistributionError.invalid("Dictionary manifest identity mismatch")

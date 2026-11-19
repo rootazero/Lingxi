@@ -102,6 +102,24 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatch"):
             release.verify_release(self.output)
 
+    def test_oversize_release_is_not_published(self):
+        self.recipe["resources"][0]["license"] = "x" * (256 * 1024)
+        self.save_recipe()
+        with self.assertRaisesRegex(ValueError, "manifest too large"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_promotion_checks_exact_serialized_size(self):
+        self.build()
+        path = self.output / "manifest.json"
+        exact = path.read_bytes().ljust(256 * 1024, b" ")
+        path.write_bytes(exact)
+        args = ({"schema_version": 1, "releases": []}, self.output, "lx1", "https://example.org/manifest.json")
+        self.assertEqual(release.promote_channel(*args)["releases"][0]["manifest_sha256"], hashlib.sha256(exact).hexdigest())
+        path.write_bytes(exact + b" ")
+        with self.assertRaisesRegex(ValueError, "manifest too large"):
+            release.promote_channel(*args)
+
     def test_missing_license_is_rejected(self):
         del self.recipe["resources"][0]["license"]
         self.save_recipe()

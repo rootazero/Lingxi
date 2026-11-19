@@ -31,6 +31,15 @@ public struct DictionaryResource: Codable, Equatable, Sendable {
 }
 
 public struct DictionaryRelease: Codable, Equatable, Sendable {
+    // The distribution adapter's limit; flat lexicon manifests have a separate contract.
+    static func validateManifestSize(_ bytes: Data) throws {
+        guard bytes.count <= 256 * 1024 else { throw DictionaryDistributionError.invalid("Dictionary release manifest too large") }
+    }
+
+    public static func decodeManifest(_ bytes: Data) throws -> Self {
+        try validateManifestSize(bytes)
+        return try JSONDecoder().decode(Self.self, from: bytes)
+    }
     public var schemaVersion: Int
     public var releaseID: String
     public var toolRevision: String

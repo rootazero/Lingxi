@@ -22,6 +22,8 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.3)
         updated = {**manifest, "resources": [{**r, "url": f"{origin}/{r['filename']}"} for r in manifest["resources"]]}
         body = json.dumps(updated).encode()
+        if mode == "oversize-manifest":
+            body = body.ljust(256 * 1024 + 1, b" ")
         if self.path == "/channel.json":
             if self.headers.get("If-None-Match") == etag:
                 self.send_response(304)

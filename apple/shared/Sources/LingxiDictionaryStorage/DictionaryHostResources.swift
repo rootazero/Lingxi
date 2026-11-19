@@ -34,6 +34,7 @@ extension DictionaryInstallation {
         var verification: [String: DictionaryVerificationReceipt] = [:]
         if let release = official {
             do {
+                try release.release.validate(capabilities: DictionaryCatalog.supportedCapabilities)
                 let index = try receiptIndex()
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
@@ -47,7 +48,7 @@ extension DictionaryInstallation {
                     official = nil
                 }
             } catch {
-                // An unreadable or invalid index cannot enable the pre-receipt path.
+                // Neither an incompatible manifest nor an invalid index enables the legacy path.
                 official = nil
             }
         }
@@ -141,7 +142,7 @@ extension DictionaryInstallation {
             english: english, emoji: emoji, emojiSearch: emojiSearch,
             levels: levels, auxiliary: auxiliary,
             activeReleaseID: releaseID, previousReleaseID: (try? previous())?.release.releaseID,
-            manifest: try official.map { try Data(contentsOf: $0.directory.appendingPathComponent("manifest.json")) } ?? Data(),
+            manifest: official?.manifestBytes ?? Data(),
             imported: imports, conflictingImportIDs: conflictingImportIDs,
             receipts: verification.values.filter { included.contains($0.resourceID) }.sorted { $0.resourceID < $1.resourceID },
             supportsVersionedABI: official == nil || hasReceiptIndex)

@@ -3,6 +3,7 @@ import Foundation
 public struct InstalledDictionaryRelease: Sendable {
     public let directory: URL
     public let release: DictionaryRelease
+    let manifestBytes: Data
     public func url(for id: String) -> URL? {
         release.resources.first(where: { $0.id == id }).map { url(resource: $0) }
     }
@@ -183,40 +184,41 @@ public struct DictionaryInstallation: Sendable {
         try validateRelease(installation)
         // A failed active.json write must leave the old base bound in the published index.
         let index = try receiptIndex()
-        var entries = index?.entries ?? [:]
+        var updates: [String: Any] = [:]
         // The pointer must decode, but a missing outgoing manifest leaves nothing to backfill.
         // Existing receipts for that release stay in the index.
         if let outgoing = try activeReleaseID(), outgoing != installation.release.releaseID,
            let current = try? load(outgoing) {
-            _ = try bindReceipts(for: current, index: index, entries: &entries, skippingFailures: { _ in true }) {
+            _ = try bindReceipts(for: current, index: index, updates: &updates, skippingFailures: { _ in true }) {
                 try validateResource($0, $1, current)
             }
         }
         // All target resources have already passed whole-release native validation.
-        _ = try bindReceipts(for: installation, index: index, entries: &entries, skippingFailures: { _ in false }) { _, _ in }
-        if entries.count != index?.entries.count { try saveReceiptEntries(entries) }
+        _ = try bindReceipts(for: installation, index: index, updates: &updates, skippingFailures: { _ in false }) { _, _ in }
+        try saveReceiptUpdates(updates, index: index)
     }
 
     public func needsReceiptBackfill(_ installed: InstalledDictionaryRelease) throws -> Bool {
         let receipts = try receipts(forReleaseID: installed.release.releaseID)
         return installed.release.resources.contains { resource in
-            (resource.kind == "base" || resource.kind == "extension") && receipts[resource.id] == nil
+            receipts[resource.id].map { !receiptMatches($0, resource: resource, installed: installed) } ?? true
         }
     }
 
-    /// Missing receipts are distinct from invalid receipts. Optional extension failures are diagnosed and skipped.
+    /// Only the foreground validator may renew a manifest-bound receipt for a changed file identity.
     @discardableResult
     public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
         guard let installed = try active() else { return [] }
+        try installed.release.validate(capabilities: DictionaryCatalog.supportedCapabilities)
         let index = try receiptIndex()
-        var entries = index?.entries ?? [:]
-        let diagnostics = try bindReceipts(for: installed, index: index, entries: &entries,
+        var updates: [String: Any] = [:]
+        let diagnostics = try bindReceipts(for: installed, index: index, updates: &updates,
                                            skippingFailures: { $0.kind == "extension" }, validate: validate)
-        if entries.count != index?.entries.count { try saveReceiptEntries(entries) }
+        try saveReceiptUpdates(updates, index: index)
         return diagnostics
     }
 
-    private func bindReceipts(for installed: InstalledDictionaryRelease, index: ReceiptIndex?, entries: inout [String: Any],
+    private func bindReceipts(for installed: InstalledDictionaryRelease, index: ReceiptIndex?, updates: inout [String: Any],
                               skippingFailures: (DictionaryResource) -> Bool, validate: (URL, DictionaryResource) throws -> Void) throws -> [String] {
         let releaseID = installed.release.releaseID
         let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
@@ -229,16 +231,23 @@ public struct DictionaryInstallation: Sendable {
                     throw DictionaryDistributionError.invalid("Malformed dictionary verification receipt")
                 }
                 if let existing = receipts[resource.id] {
-                    // As in host resolution, bind an already-verified receipt to its current file identity.
-                    try validateReceiptIdentity(existing, resource: resource, releaseID: releaseID, file: file)
+                    try validateReceiptBinding(existing, resource: resource, releaseID: releaseID, file: file)
+                    if existing.fileIdentity == (try dictionaryFileIdentity(file)) { continue }
+                }
+                let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
+                guard value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256 else {
+                    throw DictionaryDistributionError.invalid("Dictionary manifest binding mismatch: \(resource.id)")
+                }
+                try validate(file, resource)
+                try validateReceiptIdentity(value, resource: resource, releaseID: releaseID, file: file)
+                let key = "\(releaseID)/\(resource.id)"
+                if receipts[resource.id] != nil,
+                   var previous = (index?.entries[key] ?? index?.entries[resource.id]) as? [String: Any] {
+                    // Only identity changed. Keep additional fields written by other host versions.
+                    previous[DictionaryVerificationReceipt.CodingKeys.fileIdentity.rawValue] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value.fileIdentity))
+                    updates[key] = previous
                 } else {
-                    let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
-                    guard value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256 else {
-                        throw DictionaryDistributionError.invalid("Dictionary manifest binding mismatch: \(resource.id)")
-                    }
-                    try validate(file, resource)
-                    try validateReceiptIdentity(value, resource: resource, releaseID: releaseID, file: file)
-                    entries["\(releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+                    updates[key] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
                 }
             } catch {
                 guard skippingFailures(resource) else { throw error }
@@ -399,6 +408,10 @@ public struct DictionaryInstallation: Sendable {
 
     public func prepare(stage: URL, release: DictionaryRelease, capabilities: [String: Int]) throws -> InstalledDictionaryRelease {
         try release.validate(capabilities: capabilities)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let manifestBytes = try encoder.encode(release)
+        try DictionaryRelease.validateManifestSize(manifestBytes)
         let stagingRoot = root.appendingPathComponent("staging").standardizedFileURL
         guard stage.standardizedFileURL.path.hasPrefix(stagingRoot.path + "/"),
               stage.resolvingSymlinksInPath() == stage.standardizedFileURL else {
@@ -430,9 +443,9 @@ public struct DictionaryInstallation: Sendable {
             try FileManager.default.moveItem(at: grouped, to: target)
         }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(release).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
+        try manifestBytes.write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
         try FileManager.default.moveItem(at: stage, to: destination)
-        let installed = InstalledDictionaryRelease(directory: destination, release: release)
+        let installed = InstalledDictionaryRelease(directory: destination, release: release, manifestBytes: manifestBytes)
         // Receipt issuance is deferred until finalize(_:validate:) after native validation.
         return installed
     }
@@ -468,7 +481,9 @@ public struct DictionaryInstallation: Sendable {
         return target
     }
 
-    private func saveReceiptEntries(_ entries: [String: Any]) throws {
+    private func saveReceiptUpdates(_ updates: [String: Any], index: ReceiptIndex?) throws {
+        guard !updates.isEmpty else { return }
+        let entries = (index?.entries ?? [:]).merging(updates) { _, new in new }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: entries).write(to: root.appendingPathComponent("receipts.json"), options: .atomic)
     }
@@ -477,9 +492,10 @@ public struct DictionaryInstallation: Sendable {
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw DictionaryDistributionError.invalid("Dictionary resource is not a regular file") }
         let length = UInt64(try fileLength(file))
+        let identity = try dictionaryFileIdentity(file)
         return DictionaryVerificationReceipt(resourceID: resourceID, releaseID: releaseID,
             relativePath: try dictionaryRelativePath(root: root, file: file), byteLength: length,
-            sha256: try dictionarySHA256(file: file), fileIdentity: try dictionaryFileIdentity(file))
+            sha256: try dictionarySHA256(file: file), fileIdentity: identity)
     }
 
     public func importReceiptMatches(_ record: DictionaryImportedResource) -> Bool {
@@ -508,10 +524,17 @@ public struct DictionaryInstallation: Sendable {
         }.map(\.id))
     }
     private func validateReceiptIdentity(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
+        try validateReceiptBinding(value, resource: resource, releaseID: releaseID, file: file)
+        guard value.fileIdentity == (try dictionaryFileIdentity(file)) else {
+            throw DictionaryDistributionError.invalid("Dictionary verification receipt mismatch")
+        }
+    }
+
+    private func validateReceiptBinding(_ value: DictionaryVerificationReceipt, resource: DictionaryResource, releaseID: String, file: URL) throws {
         guard value.resourceID == resource.id, value.releaseID == releaseID,
               value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256,
               value.relativePath == (try dictionaryRelativePath(root: root, file: file)),
-              value.byteLength == UInt64(try fileLength(file)), value.fileIdentity == (try dictionaryFileIdentity(file)) else {
+              value.byteLength == UInt64(try fileLength(file)) else {
             throw DictionaryDistributionError.invalid("Dictionary verification receipt mismatch")
         }
     }
@@ -543,9 +566,10 @@ public struct DictionaryInstallation: Sendable {
         guard let id else { return nil }
         guard DictionaryRelease.validReleaseID(id) else { throw DictionaryDistributionError.invalid("Invalid installed dictionary ID") }
         let directory = root.appendingPathComponent("releases/\(id)")
-        let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json")))
+        let manifestBytes = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+        let release = try DictionaryRelease.decodeManifest(manifestBytes)
         guard release.releaseID == id else { throw DictionaryDistributionError.invalid("Installed dictionary identity mismatch") }
-        return InstalledDictionaryRelease(directory: directory, release: release)
+        return InstalledDictionaryRelease(directory: directory, release: release, manifestBytes: manifestBytes)
     }
 
     private func state() throws -> State {

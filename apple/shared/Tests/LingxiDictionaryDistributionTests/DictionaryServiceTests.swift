@@ -34,6 +34,22 @@ private final class ValidationCalls: @unchecked Sendable {
 
 @Suite("Dictionary HTTP installation")
 struct DictionaryServiceTests {
+    @Test func oversizedWireManifestCannotReplaceActiveDictionary() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try HTTPFixture()
+        let original = try DictionaryUpdateService(root: root, channelURL: first.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        await original.check(manual: true)
+        try await original.activatePrepared()
+        let active = root.appendingPathComponent("active.json")
+        let pointer = try Data(contentsOf: active)
+        let server = try HTTPFixture(mode: "oversize-manifest", root: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v2"))
+        let update = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        await update.check(manual: true)
+        #expect(await update.snapshot().message?.contains("manifest too large") == true)
+        #expect(try Data(contentsOf: active) == pointer)
+    }
+
     @Test func firstRunInstallsThenUnchangedCatalogReusesCache() async throws {
         let server = try HTTPFixture()
         let root = try temporaryRoot()

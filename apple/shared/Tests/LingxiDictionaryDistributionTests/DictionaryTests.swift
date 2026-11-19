@@ -69,6 +69,20 @@ struct DictionaryInstallationTests {
         #expect(FileManager.default.fileExists(atPath: stage.path))
     }
 
+    @Test func prepareRejectsOversizedEncodedManifestBeforeMovingPayloads() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let stage = root.appendingPathComponent("staging/oversized")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        var release = try manifest()
+        release.resources[0].license = String(repeating: "x", count: 256 * 1024)
+        #expect(throws: (any Error).self) { try installation.prepare(stage: stage, release: release, capabilities: capabilities) }
+        #expect(FileManager.default.fileExists(atPath: stage.appendingPathComponent("base.lx").path))
+        #expect(try installation.active() == nil)
+    }
+
     @Test func retryDoesNotReuseCorruptedCompletedRelease() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

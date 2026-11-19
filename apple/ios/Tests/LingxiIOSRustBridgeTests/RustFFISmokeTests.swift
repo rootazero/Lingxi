@@ -151,17 +151,17 @@ struct RustFFISmokeTests {
         }
     }
 
-    @Test func mismatchedLanguageModelCannotReplaceActiveBase() throws {
+    private func withLXReleases(_ body: (DictionaryInstallation, InstalledDictionaryRelease, InstalledDictionaryRelease) throws -> Void) throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
-        let installation = DictionaryInstallation(root: root)
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../distribution/fixtures").standardizedFileURL
         let source = fixtures.appendingPathComponent("synthetic-v1/release")
         let mismatched = try Data(contentsOf: fixtures.appendingPathComponent("validation/mismatched-lm.lx"))
         func prepare(_ id: String, base: Data) throws -> InstalledDictionaryRelease {
-            let stage = root.appendingPathComponent("staging/\(id)")
+            let stage = installation.root.appendingPathComponent("staging/\(id)")
             try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
             try files.copyItem(at: source, to: stage)
             var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
@@ -180,18 +180,108 @@ struct RustFFISmokeTests {
             }
             return try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
         }
-        func adopt(_ release: InstalledDictionaryRelease) throws {
-            try installation.finalize(release, validateResource: IOSDictionaryReleaseValidation.validate,
-                                      validateRelease: IOSDictionaryReleaseValidation.validate)
-            try installation.activate(release)
-        }
-        // The same LX is usable as an extension: only the base consumes the embedded LM.
         let good = try prepare("2026.11.13.1", base: Data(contentsOf: dictionaryURL()))
-        try adopt(good)
         let bad = try prepare("2026.11.14.1", base: mismatched)
-        #expect(throws: (any Error).self) { try adopt(bad) }
-        #expect(try installation.active()?.release.releaseID == good.release.releaseID)
-        #expect(try installation.receipts(forReleaseID: bad.release.releaseID).isEmpty)
+        try body(installation, good, bad)
+    }
+
+    private func adopt(_ release: InstalledDictionaryRelease, in installation: DictionaryInstallation) throws {
+        try installation.finalize(release, validateResource: IOSDictionaryReleaseValidation.validate,
+                                  validateRelease: IOSDictionaryReleaseValidation.validate)
+        try installation.activate(release)
+    }
+
+    @Test func mismatchedLanguageModelCannotReplaceActiveBase() throws {
+        // The same LX is usable as an extension: only the base consumes the embedded LM.
+        try withLXReleases { installation, good, bad in
+            try adopt(good, in: installation)
+            #expect(throws: (any Error).self) { try adopt(bad, in: installation) }
+            #expect(try installation.active()?.release.releaseID == good.release.releaseID)
+            #expect(try installation.receipts(forReleaseID: bad.release.releaseID).isEmpty)
+        }
+    }
+
+    @Test @MainActor func coldKeyboardEnforcesManifestCapabilitiesAndReleaseSize() throws {
+        try withLXReleases { installation, good, candidate in
+            try adopt(good, in: installation)
+            let manifest = good.directory.appendingPathComponent("manifest.json")
+            var bytes = try Data(contentsOf: manifest)
+            let active = installation.root.appendingPathComponent("active.json")
+            let pointer = try Data(contentsOf: active)
+            func paths() throws -> IOSResourcePaths {
+                try IOSResourcePaths.forKeyboard(sharedDirectoryURL: installation.root.deletingLastPathComponent())
+            }
+            bytes.append(Data(repeating: 32, count: 256 * 1024 - bytes.count))
+            try bytes.write(to: manifest)
+            let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: paths(), configuration: IOSConfiguration()))
+            defer { engine.destroy() }
+            #expect(try engine.dictionaryInfo().path == good.url(for: "official-base")?.path)
+            bytes.append(32)
+            let candidateManifest = candidate.directory.appendingPathComponent("manifest.json")
+            var candidateBytes = try Data(contentsOf: candidateManifest)
+            candidateBytes.append(Data(repeating: 32, count: 256 * 1024 + 1 - candidateBytes.count))
+            try candidateBytes.write(to: candidateManifest)
+            #expect(throws: (any Error).self) { try installation.activate(candidate) }
+            try bytes.write(to: manifest)
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+
+            var incompatible = good.release
+            incompatible.capabilities["lx"] = 99
+            let incompatibleBytes = try JSONEncoder().encode(incompatible)
+            try incompatibleBytes.write(to: manifest)
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            try FileManager.default.removeItem(at: installation.root.appendingPathComponent("receipts.json"))
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            #expect(try Data(contentsOf: active) == pointer)
+            #expect(try Data(contentsOf: manifest) == incompatibleBytes)
+        }
+    }
+
+    @Test @MainActor func foregroundRenewsTouchedBaseButNotAlteredBytes() throws {
+        try withLXReleases { installation, good, _ in
+            try adopt(good, in: installation)
+            let root = installation.root
+            let receipts = root.appendingPathComponent("receipts.json")
+            let baseKey = "\(good.release.releaseID)/official-base"
+            var index = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: receipts)) as? [String: [String: Any]])
+            index[baseKey]?["future_field"] = "preserved"
+            try JSONSerialization.data(withJSONObject: index).write(to: receipts)
+            let original = try Data(contentsOf: receipts)
+            let base = try #require(good.url(for: "official-base"))
+            func paths() throws -> IOSResourcePaths { try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root.deletingLastPathComponent()) }
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: base.path)
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            #expect(try Data(contentsOf: receipts) == original)
+            try IOSDictionaryReleaseValidation.backfillReceipts(in: root)
+            let renewed = try Data(contentsOf: receipts)
+            #expect(renewed != original)
+            let renewedIndex = try #require(JSONSerialization.jsonObject(with: renewed) as? [String: [String: Any]])
+            #expect(renewedIndex[baseKey]?["future_field"] as? String == "preserved")
+            let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: paths(), configuration: IOSConfiguration()))
+            defer { engine.destroy() }
+            #expect(try engine.dictionaryInfo().path == base.path)
+            var altered = try Data(contentsOf: base)
+            altered[0] ^= 1
+            try altered.write(to: base, options: .atomic)
+            #expect(throws: (any Error).self) { try IOSDictionaryReleaseValidation.backfillReceipts(in: root) }
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            #expect(try Data(contentsOf: receipts) == renewed)
+        }
+    }
+
+    @Test func foregroundRejectsHashMatchingBaseWithInvalidNativeFormat() throws {
+        try withLXReleases { installation, _, release in
+            // Simulate receipts issued by an older validator that did not open the embedded LM.
+            try installation.finalize(release) { _, _ in }
+            try installation.activate(release)
+            let receipts = installation.root.appendingPathComponent("receipts.json")
+            let original = try Data(contentsOf: receipts)
+            let base = try #require(release.url(for: "official-base"))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 20)], ofItemAtPath: base.path)
+            #expect(throws: (any Error).self) { try IOSDictionaryReleaseValidation.backfillReceipts(in: installation.root) }
+            #expect(try Data(contentsOf: receipts) == original)
+            #expect(try installation.hostResources() == nil)
+        }
     }
 
     private func learningRows(_ directory: URL, _ name: String) throws -> String {

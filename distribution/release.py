@@ -10,6 +10,7 @@ import tempfile
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+MAX_RELEASE_MANIFEST_BYTES = 256 * 1024
 KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"}
 
 
@@ -121,8 +122,16 @@ def build_release(source: Path, output: Path, release_id: str, base_url: str) ->
     return manifest
 
 
+def read_manifest(directory: Path) -> dict:
+    with (directory / "manifest.json").open("rb") as stream:
+        data = stream.read(MAX_RELEASE_MANIFEST_BYTES + 1)
+    if len(data) > MAX_RELEASE_MANIFEST_BYTES:
+        raise ValueError("dictionary release manifest too large")
+    return validate_manifest(json.loads(data.decode("utf-8")))
+
+
 def verify_release(directory: Path) -> dict:
-    manifest = validate_manifest(json.loads((directory / "manifest.json").read_text(encoding="utf-8")))
+    manifest = read_manifest(directory)
     for resource in manifest["resources"]:
         path = directory / resource["filename"]
         if path.is_symlink() or not path.is_file() or path.stat().st_size != resource["byte_length"] or digest(path) != resource["sha256"]:
@@ -157,7 +166,7 @@ def verify_remote(manifest_url, expected_hash):
         download(manifest_url, root / "manifest.json")
         if digest(root / "manifest.json") != expected_hash:
             raise ValueError("remote manifest mismatch")
-        manifest = validate_manifest(json.loads((root / "manifest.json").read_text(encoding="utf-8")))
+        manifest = read_manifest(root)
         for resource in manifest["resources"]:
             download(resource["url"], root / resource["filename"])
         return verify_release(root)

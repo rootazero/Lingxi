@@ -182,3 +182,19 @@ Rollback validates the persisted target manifest against the service's supported
 | `swift test --package-path apple/shared --jobs 2` | All 61 passed (10 + 42 + 9). |
 
 This round did not rerun app or device tests. The protected unstaged diff (both FFI files and the Task 6 report) retained SHA-256 `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480`. No push, reset, or stash.
+
+### Final review of `570e3f37`: offline loading, receipt renewal and manifest size
+
+- Cold keyboard startup checks the active manifest's supported capabilities before exposing official paths, with or without a receipt index. The native host receives the exact bytes that were checked. Rejection leaves the installation and pointer in place for recovery; imported and legacy lookup retain their existing precedence.
+- Keyboard reads still check receipt identity without hashing or writing. A foreground backfill now recognizes stale identity, checks the original manifest binding and current SHA-256, invokes platform validation, rechecks identity, and atomically publishes the renewed receipt. A changed base or hash-matching base with an invalid embedded LM cannot obtain a new receipt. A bad optional extension is still isolated. Unchanged entries do not need revalidation.
+- The publisher, HTTP client, direct installer and installed-manifest reader use the native **distribution release** limit (262,144 serialized bytes, inclusive). The flat lexicon contract remains unchanged. A linked host opens an exactly-at-limit manifest; one extra byte prevents activation without changing `active.json`.
+
+| Gate | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2` | 63 passed (10 + 44 + 9), including the oversized HTTP manifest, direct preparation and existing rollback regressions. |
+| Linked iOS `RustFFISmokeTests`, same archive/fixture command as above | 20 passed, including both cold-start ABI paths, the inclusive size boundary, and positive/negative foreground receipt renewal. |
+| macOS `swift build --jobs 2 --product FrameGateTests` and direct `xcrun xctest .build/out/Products/Debug/FrameGateTests.xctest` | 116 XCTest + 3 Swift Testing passed. |
+| `python3 -m unittest discover -s distribution -p 'test*.py'` | 18 passed, 1 skipped (PowerShell unavailable); oversize build did not publish, promotion accepted exactly the limit and rejected one byte more. |
+| In `core`: `../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict --test distribution_catalog -p ffi --test versioned` | 19 adapter + 13 versioned FFI passed. No Rust or ABI changes. |
+
+No device/UI test this round. Keyboard checks continue to rely on the existing length/mtime identity contract, not on a fresh digest. The protected FFI diff and Task 6 report remained unstaged and matched their original combined SHA-256 recorded above. No reset, stash or push.

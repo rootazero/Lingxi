@@ -129,23 +129,27 @@ impl Base {
             return Base::open_with_domains(&path_for(base_manifest), &domain_refs)
                 .map(|base| (base, Vec::new()));
         }
-        let mut base = Base::open_base(&path_for(base_manifest))?;
+        let path = path_for(base_manifest);
+        let mut base = if snapshot.official_provenance(&base_manifest.id).is_some() {
+            Base::open_lx_base(&path)?
+        } else {
+            Base::open_base(&path)?
+        };
         let mut diagnostics = Vec::new();
         let dictionaries: Vec<_> = enabled
             .iter()
             .filter(|manifest| matches!(manifest.kind, LexiconKind::Domain | LexiconKind::User))
             .filter_map(|manifest| {
                 let path = path_for(manifest);
-                if path.extension().and_then(|ext| ext.to_str()) != Some("lx") {
+                let official = snapshot.official_provenance(&manifest.id);
+                if official.is_none() && path.extension().and_then(|ext| ext.to_str()) != Some("lx")
+                {
                     return None;
                 }
                 match Dictionary::open(&path) {
                     Ok(dictionary) => Some(dictionary),
                     Err(error) => {
-                        let id = snapshot.official_provenance(&manifest.id).map_or_else(
-                            || manifest.id.as_str(),
-                            |official| official.resource_id.as_str(),
-                        );
+                        let id = official.map_or(manifest.id.as_str(), |p| p.resource_id.as_str());
                         diagnostics
                             .push(format!("{id}: failed to open extension payload: {error}"));
                         None
@@ -192,11 +196,21 @@ impl Base {
     }
 
     fn open_base(path: &Path) -> Result<Base, Error> {
-        let is_tsv = path.extension().and_then(|ext| ext.to_str()) == Some("tsv");
-        if is_tsv {
-            let src = std::fs::read_to_string(path)?;
-            return Base::from_tsv(&src);
+        if path.extension().and_then(|ext| ext.to_str()) == Some("tsv") {
+            use std::io::{BufRead, BufReader, Read};
+
+            // Legacy path-only callers may supply either plain TSV or a published LX named *.tsv.
+            let mut reader = BufReader::new(fs::File::open(path)?);
+            if !reader.fill_buf()?.starts_with(&format::MAGIC) {
+                let mut src = String::new();
+                reader.read_to_string(&mut src)?;
+                return Base::from_tsv(&src);
+            }
         }
+        Base::open_lx_base(path)
+    }
+
+    fn open_lx_base(path: &Path) -> Result<Base, Error> {
         let container = Arc::new(Container::open(path).map_err(dict::Error::from)?);
         let dict = Dictionary::from_container(Arc::clone(&container))?;
         let lm = if container.section(TAG_BOFF).is_some() {
@@ -288,6 +302,10 @@ mod tests {
         let lx = dir.path().join("d.lx");
         Base::from_tsv(SAMPLE).unwrap().dict.save(&lx, 1).unwrap();
         assert_eq!(Base::open(&lx).unwrap().dict.len(), 54);
+
+        // A pre-receipt host has only a path, even for a published LX named like a text file.
+        std::fs::rename(lx, &tsv).unwrap();
+        assert_eq!(Base::open(&tsv).unwrap().dict.len(), 54);
     }
 
     #[test]

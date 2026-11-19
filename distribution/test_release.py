@@ -55,6 +55,20 @@ class ReleaseTests(unittest.TestCase):
         return release.build_release(self.source, self.output, "2026.11.13.1",
                                      "https://example.org/releases/download/2026.11.13.1")
 
+    def test_safe_bin_names_preserve_official_lx_payloads(self):
+        lx = (Path(__file__).resolve().parents[1] / "apple/macos/Tests/Fixtures/candidate-reload.lx").read_bytes()
+        names = {"official-base": "base.bin", "official-domain": "extension.bin"}
+        for resource in self.recipe["resources"]:
+            if resource["id"] in names:
+                resource["filename"] = names[resource["id"]]
+                (self.source / resource["filename"]).write_bytes(lx)
+        self.save_recipe()
+        self.build()
+        manifest = release.verify_release(self.output)
+        self.assertEqual({r["id"]: r["filename"] for r in manifest["resources"] if r["id"] in names}, names)
+        for filename in names.values():
+            self.assertEqual((self.output / filename).read_bytes(), lx)
+
     def test_build_release_includes_runtime_dependencies(self):
         manifest = self.build()
         release.verify_release(self.output)

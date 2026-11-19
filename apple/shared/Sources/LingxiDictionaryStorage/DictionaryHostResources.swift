@@ -38,7 +38,7 @@ extension DictionaryInstallation {
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
                 if let base = release.release.resources.first(where: { $0.kind == "base" }),
-                   readable(release.url(resource: base)), base.filename.hasSuffix(".lx"),
+                   readable(release.url(resource: base)),
                    index == nil || receipts[base.id].map({ receiptMatches($0, resource: base, installed: release) }) == true {
                     hasReceiptIndex = index != nil
                     cachedIndex = index
@@ -70,8 +70,7 @@ extension DictionaryInstallation {
                 return official.release.resources.filter { $0.kind == kind }.compactMap { resource in
                     let url = official.url(resource: resource)
                     let reason: String
-                    if !resource.filename.hasSuffix(".lx") { reason = "expected an .lx payload" }
-                    else if !readable(url) { reason = "unreadable payload" }
+                    if !readable(url) { reason = "unreadable payload" }
                     else if cachedIndex?.isMalformed(releaseID: official.release.releaseID, resourceID: resource.id) == true {
                         reason = "malformed verification receipt"
                     } else if let result = verified(resource, in: official) { return result }
@@ -101,7 +100,7 @@ extension DictionaryInstallation {
         let base: DictionaryHostResources.Resource
         var imports: [DictionaryImportedResource] = []
         if official != nil {
-            guard let selected = singleton("base"), selected.url.pathExtension == "lx" else { return nil }
+            guard let selected = singleton("base") else { return nil }
             base = selected
         } else {
             let bases = records.filter { $0.kind == "base" && usable($0) }

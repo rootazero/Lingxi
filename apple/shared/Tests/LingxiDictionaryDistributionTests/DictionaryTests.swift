@@ -408,6 +408,50 @@ struct DictionaryInstallationTests {
         #expect(resources.supportsVersionedABI)
     }
 
+    @Test func officialBinPayloadsResolveByKindWithAndWithoutReceipts() throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let stage = root.appendingPathComponent("staging/renamed")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        let lx = try Data(contentsOf: fixture.appendingPathComponent("../../../apple/macos/Tests/Fixtures/candidate-reload.lx"))
+        var release = try manifest()
+        let filenames = ["base": "base.bin", "extension": "extension.bin"]
+        for index in release.resources.indices {
+            var resource = release.resources[index]
+            guard let name = filenames[resource.kind] else { continue }
+            try FileManager.default.removeItem(at: stage.appendingPathComponent(resource.filename))
+            try lx.write(to: stage.appendingPathComponent(name))
+            resource.filename = name
+            resource.url = resource.url.deletingLastPathComponent().appendingPathComponent(name)
+            resource.sha256 = dictionarySHA256(lx)
+            resource.byteLength = Int64(lx.count)
+            release.resources[index] = resource
+        }
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: capabilities)
+        try installation.activate(installed)
+        func checkSelection(versioned: Bool) throws {
+            let selected = try #require(try installation.hostResources())
+            #expect(selected.supportsVersionedABI == versioned)
+            #expect(selected.base.url.lastPathComponent == "base.bin")
+            #expect(selected.extensions.map(\.url.lastPathComponent) == ["extension.bin"])
+            #expect(selected.english?.id == "english")
+        }
+        try checkSelection(versioned: false)
+        try installation.finalize(installed) { file, resource in
+            if filenames[resource.kind] != nil {
+                let actual = try Data(contentsOf: file)
+                #expect(actual == lx)
+            }
+        }
+        try checkSelection(versioned: true)
+        let domain = try #require(installed.url(for: "official-domain"))
+        try Data("bad".utf8).write(to: domain, options: .atomic)
+        let damaged = try #require(try installation.hostResources())
+        #expect(damaged.base.url.lastPathComponent == "base.bin")
+        #expect(damaged.extensions.isEmpty)
+    }
+
     @Test func replacedOfficialSidecarsAreOmittedOnlyWhenReceiptsExist() throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let installation = DictionaryInstallation(root: root)

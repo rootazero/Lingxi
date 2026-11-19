@@ -189,13 +189,6 @@ pub fn build_snapshot_with_diagnostics(
             let result: Result<(LexiconManifest, PayloadFingerprint, PathBuf), CatalogError> =
                 (|| {
                     validate_path_component(&resource.filename)?;
-                    if !resource.filename.ends_with(".lx") {
-                        return Err(DistributionError::Resource {
-                            id: resource.id.clone(),
-                            reason: "lexicon resource must use .lx payload",
-                        }
-                        .into());
-                    }
                     let relative = official_path(&resource.kind, release_id, &resource.filename)?;
                     let path = confined(root, &relative)?;
                     let fingerprint = validate_receipt_and_payload(

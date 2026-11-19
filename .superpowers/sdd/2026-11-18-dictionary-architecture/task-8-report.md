@@ -100,3 +100,21 @@ The full workspace CLI compile failure, all-target workspace Clippy baseline fai
 | `git diff --check`; protected patch `git apply --reverse --check` (worktree), `git apply --cached --check` (index), normalized diff comparison | All passed; saved patch blob `287620166ce572054d4a4e86dcca6b5517b66303`. Task 6 report remains unstaged (worktree blob `b828dc9e5d0d3708e925527877dede90031171d0`). |
 
 Confirmed scope limitation: the publisher accepts any safe filename, but the existing Rust and Swift hosts require `.lx` for official base and extension payloads. Publishing a non-`.lx` base prevents official base adoption; a non-`.lx` extension is omitted. This round did not change payload recognition. The previously documented full-workspace Rust CLI/Clippy, hosted iOS XCTest, and full macOS Swift blockers were not rerun; no device, interactive keyboard, or performance claim is made. No push, reset, or stash.
+
+## Review of `df21b260`: published lexicons with non-`.lx` names
+
+The prior filename limitation is fixed without changing the publisher or schema. Swift projects official lexicons by validated manifest kind and receipt (or the existing pre-receipt path). The Rust adapter still checks confinement, receipt identity, length and native LX parsing. The engine opens official snapshot entries as LX regardless of basename; imports and sidecars keep their previous rules. The legacy path-only base loader recognizes an LX header under a `.tsv` name and still parses actual TSV text.
+
+The publisher built and verified `base.bin` and `extension.bin` containing the checked-in `candidate-reload.lx` bytes. Swift selected both before and after receipt issuance; after the extension was overwritten, it retained the verified base and omitted the extension. Swift tests use a validator callback comparing the fixture bytes, not a linked FFI validator. Native tests build real LX containers, reject malformed bytes even with matching receipt metadata, and retain a healthy base and domain with an original-ID diagnostic when a second domain is damaged after snapshot creation.
+
+| Gate (all exit 0) | Result |
+| --- | --- |
+| `python3 -m unittest distribution.test_release distribution.test_packaging` | 17 run: 16 passed, 1 PowerShell test skipped |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict --test distribution_catalog -p engine --test catalog_adoption` | 19 adapter and 12 engine adoption tests passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict -p engine -p ffi` | 1,255 passed, 0 failed, 8 ignored |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo fmt --all --check` and guarded `cargo clippy -j 2 -p dict -p engine -p ffi --lib -- -D warnings` | Both passed |
+| `cd apple/shared && swift test --jobs 2` | 56 passed (10 + 37 + 9) |
+| `cd apple/ios && swift test --jobs 2 --filter DownloadedDictionaryTests` | 5 passed |
+| `git diff --check`; saved FFI patch reverse worktree / forward index checks and normalized comparison | Passed; FFI patch blob `287620166ce572054d4a4e86dcca6b5517b66303` and unstaged Task 6 report blob `b828dc9e5d0d3708e925527877dede90031171d0` unchanged |
+
+No full-workspace, device, hosted XCTest, interactive keyboard, or performance rerun in this fix. No protected files staged; no push, reset, or stash.

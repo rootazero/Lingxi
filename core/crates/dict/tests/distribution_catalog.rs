@@ -20,6 +20,10 @@ fn payload(path: &Path) -> FileIdentity {
         .unwrap()
         .to_lx_bytes(1);
     fs::write(path, bytes).unwrap();
+    file_identity(path)
+}
+
+fn file_identity(path: &Path) -> FileIdentity {
     let meta = fs::metadata(path).unwrap();
     let modified = meta
         .modified()
@@ -198,6 +202,57 @@ fn bad_extension_is_skipped_with_identifiable_diagnostic() {
     assert!(snapshot.list().is_empty());
     assert!(diagnostics.iter().any(|message| message.contains("bad")));
 }
+#[test]
+fn malformed_official_bin_is_rejected_by_its_contents_not_its_filename() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base_path = BASE_PATH.replace("base.lx", "base.bin");
+    let ext_path = EXT_PATH.replace("a.lx", "extension.bin");
+    let mut base = install(root, "official-base", &base_path);
+    let mut ext = install(root, "official-ext-a", &ext_path);
+    // Keep both receipts current so the native parser, not an identity mismatch, rejects the bytes.
+    let damage = |receipt: &mut VerificationReceipt| {
+        let path = root.join(&receipt.relative_path);
+        fs::write(&path, b"bad").unwrap();
+        receipt.file_identity = file_identity(&path);
+        receipt.byte_length = 3;
+    };
+    let snapshot = |base: &VerificationReceipt, ext: &VerificationReceipt| {
+        let json = String::from_utf8(manifest(base.byte_length, ext.byte_length))
+            .unwrap()
+            .replace("base.lx", "base.bin")
+            .replace("a.lx", "extension.bin");
+        build_snapshot_with_diagnostics(
+            root,
+            json.as_bytes(),
+            Some(RELEASE),
+            None,
+            &[],
+            &[],
+            &[base.clone(), ext.clone()],
+        )
+    };
+    let (healthy, diagnostics) = snapshot(&base, &ext).unwrap();
+    assert_eq!(healthy.enabled().count(), 2);
+    assert!(diagnostics.is_empty());
+    damage(&mut ext);
+    let (degraded, diagnostics) = snapshot(&base, &ext).unwrap();
+    assert_eq!(
+        degraded.enabled().next().unwrap().kind,
+        dict::LexiconKind::Base
+    );
+    assert_eq!(degraded.enabled().count(), 1);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("official-ext-a") && diagnostics[0].contains("file too small"));
+    damage(&mut base);
+    assert!(
+        snapshot(&base, &ext)
+            .unwrap_err()
+            .to_string()
+            .contains("file too small")
+    );
+}
+
 #[test]
 fn adopts_checked_in_v1_provenance_without_inventing_attribution_or_rehashing() {
     const FIXTURE: &str =

@@ -532,18 +532,18 @@ fn explicit_snapshot_skips_bad_extension_with_identity_and_cause() {
 }
 
 #[test]
-fn engine_open_failure_reports_original_official_extension_id() {
+fn official_bin_payloads_load_and_report_damaged_extension_by_original_id() {
     let temp = tempfile::tempdir().unwrap();
     let mut receipts = Vec::new();
     let mut resources = Vec::new();
     let release = "2026.11.18.1";
     let sha = "0".repeat(64);
-    for (id, kind, category) in [
-        ("base", "base", "base"),
-        ("good", "extension", "extensions"),
-        ("Broken", "extension", "extensions"),
+    for (id, kind, category, filename) in [
+        ("base", "base", "base", "base.bin"),
+        ("good", "extension", "extensions", "extension.bin"),
+        ("Broken", "extension", "extensions", "broken.bin"),
     ] {
-        let relative = format!("{category}/official/{release}/{id}.lx");
+        let relative = format!("{category}/official/{release}/{filename}");
         let path = temp.path().join(&relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         dict::Dictionary::parse_tsv(BASE_TSV)
@@ -568,7 +568,7 @@ fn engine_open_failure_reports_original_official_extension_id() {
                 modified_nanoseconds: modified.subsec_nanos(),
             },
         });
-        resources.push(format!(r#"{{"id":"{id}","kind":"{kind}","filename":"{id}.lx","byte_length":{len},"sha256":"{sha}"}}"#));
+        resources.push(format!(r#"{{"id":"{id}","kind":"{kind}","filename":"{filename}","byte_length":{len},"sha256":"{sha}"}}"#));
     }
     let manifest = format!(
         r#"{{"schema_version":1,"release_id":"{release}","resources":[{}]}}"#,

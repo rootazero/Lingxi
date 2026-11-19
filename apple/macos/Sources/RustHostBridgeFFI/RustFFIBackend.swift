@@ -68,7 +68,21 @@ public final class RustFFIBackend: HostBackend {
     }
 
     /// Read entry count with the native parser using a standalone, non-learning host.
-    public static func validateImportedDictionary(_ file: URL, kind _: String) throws -> DictionaryImportValidation {
+    public static func validateImportedDictionary(_ file: URL, kind: String) throws -> DictionaryImportValidation {
+        guard kind == "base" || kind == "extension" else {
+            throw DictionaryDistributionError.invalid("Unsupported imported dictionary kind: \(kind)")
+        }
+        let path = Array(file.path.utf8)
+        if kind == "extension" {
+            var count: UInt32 = 0
+            let status = path.withUnsafeBufferPointer {
+                lx_dictionary_entry_count(LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0), &count)
+            }
+            guard status == 0, count > 0 else {
+                throw DictionaryDistributionError.invalid("词库条目校验失败：\(file.lastPathComponent)")
+            }
+            return DictionaryImportValidation(formatVersion: 1, entryCount: count)
+        }
         let backend = try RustFFIBackend(config: HostConfig(dictPath: file.path, learnDir: "", pageSize: 8,
             scheme: HostConfig.schemeQuanpin, englishCandidatesEnabled: false, emojiCandidatesEnabled: false,
             allowsBundledEnglishFallback: false), emojiResourceBundle: Bundle(for: RustFFIBackend.self))

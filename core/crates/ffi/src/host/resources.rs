@@ -10,6 +10,33 @@ pub const LX_RESOURCE_KIND_EMOJI: u32 = 3;
 pub const LX_RESOURCE_KIND_EMOJI_SEARCH: u32 = 4;
 pub const LX_RESOURCE_KIND_LEVELS: u32 = 5;
 
+/// Read the nonempty LX dictionary's entry count without opening its embedded language model.
+///
+/// # Safety
+/// `path.ptr` points to `path.len` readable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_dictionary_entry_count(path: LxBytes, out_count: *mut u32) -> LxStatus {
+    ffi_guard(
+        || {
+            if out_count.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let path = match unsafe { read_optional_path(path) } {
+                Ok(Some(path)) => path,
+                Ok(None) => return LxStatus::InvalidArgument,
+                Err(status) => return status,
+            };
+            let dictionary = match Dictionary::open(&path) {
+                Ok(dictionary) if !dictionary.is_empty() => dictionary,
+                _ => return LxStatus::InvalidArgument,
+            };
+            unsafe { out_count.write(u32::try_from(dictionary.len()).unwrap_or(u32::MAX)) };
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// Validate a nonempty dictionary/sidecar using the production parser.
 /// This performs file I/O and must only run during installation or import.
 ///

@@ -153,3 +153,20 @@ V1 create and reload both log the rejected import ID `broken`, retain the select
 | `apple/macos`: `swift build --jobs 2 --product FrameGateTests` then `xcrun xctest .build/debug/FrameGateTests.xctest` | 115 XCTest + 3 Swift Testing passed |
 
 No device, performance, full workspace, or full macOS package run. The extra native base open happens during validation, not on keystrokes; its installation-time cost has not been measured. Protected unstaged files were left outside the commit. No push, reset, or stash.
+
+## Final review follow-up: recoverable active manifest and legacy import roles
+
+Update-service initialization and checks now decode and validate the active-state ID without opening the active release manifest. Finalization still requires valid active-state decoding and fully validates the target release, while treating an unavailable outgoing manifest as best-effort receipt preservation; existing outgoing receipts remain indexed. Regressions start a fresh service after deleting the outgoing manifest and verify replacement and rollback, plus ensure malformed active state cannot finalize or initialize the service.
+
+The iOS and macOS legacy import paths honor the declared kind: extensions use native dictionary-only parsing, while bases retain embedded-LM validation. The 54-entry / 55-word mismatched-LM fixture is accepted as an extension through the direct validator and iOS migration path, but rejected as a base.
+
+| Gate | Result |
+| --- | --- |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo fmt --all --check` | Passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p ffi --test resource_validation` | 3 passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo build --release -j 2 -p ffi` | Passed; refreshed native archive and generated API header |
+| `cd apple/shared && swift test --jobs 2` | 59 passed (10 + 40 + 9); includes replacement, rollback, malformed-state protections |
+| Linked iOS `RustFFISmokeTests` with `LINGXI_IOS_NATIVE_FFI_TESTS` and rebuilt archive | 17 passed; includes extension migration with the mismatched-LM fixture and base rejection |
+| `cd apple/macos && swift build --jobs 2 --product FrameGateTests`, then `xcrun xctest .build/out/Products/Debug/FrameGateTests.xctest` | 116 XCTest + 3 Swift Testing passed; includes direct mismatched-LM role validation |
+
+No device or full package run. Protected Task 6 files remain unstaged; no push, reset, or stash.

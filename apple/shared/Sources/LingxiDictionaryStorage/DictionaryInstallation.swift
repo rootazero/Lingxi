@@ -53,6 +53,15 @@ public struct DictionaryInstallation: Sendable {
 
     public init(root: URL) { self.root = root }
 
+    /// Update checks need the pointer even if the outgoing manifest is damaged.
+    public func activeReleaseID() throws -> String? {
+        let id = try state().active
+        if let id, !DictionaryRelease.validReleaseID(id) {
+            throw DictionaryDistributionError.invalid("Invalid installed dictionary ID")
+        }
+        return id
+    }
+
     public func active() throws -> InstalledDictionaryRelease? {
         try load(state().active)
     }
@@ -175,7 +184,10 @@ public struct DictionaryInstallation: Sendable {
         // A failed active.json write must leave the old base bound in the published index.
         let index = try receiptIndex()
         var entries = index?.entries ?? [:]
-        if let current = try active(), current.release.releaseID != installation.release.releaseID {
+        // The pointer must decode, but a missing outgoing manifest leaves nothing to backfill.
+        // Existing receipts for that release stay in the index.
+        if let outgoing = try activeReleaseID(), outgoing != installation.release.releaseID,
+           let current = try? load(outgoing) {
             _ = try bindReceipts(for: current, index: index, entries: &entries, skippingFailures: { _ in true }) {
                 try validateResource($0, $1, current)
             }

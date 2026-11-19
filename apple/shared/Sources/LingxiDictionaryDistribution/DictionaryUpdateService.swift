@@ -60,7 +60,7 @@ public actor DictionaryUpdateService {
         persistent = FileManager.default.fileExists(atPath: file.path)
             ? try JSONDecoder().decode(Persistent.self, from: Data(contentsOf: file)) : Persistent()
         view.policy = persistent.policy
-        view.activeReleaseID = try installation.active()?.release.releaseID
+        view.activeReleaseID = try installation.activeReleaseID()
     }
 
     public func snapshot() -> DictionaryUpdateSnapshot { view }
@@ -147,16 +147,16 @@ public actor DictionaryUpdateService {
             }
             let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
             let entry = try catalog.compatibleRelease(capabilities: supported)
-            let active = try installation.active()
-            view.activeWithdrawn = active.map { catalog.withdrawnReleaseIDs.contains($0.release.releaseID) } ?? false
-            view.activeReleaseID = active?.release.releaseID
+            let activeID = try installation.activeReleaseID()
+            view.activeWithdrawn = activeID.map { catalog.withdrawnReleaseIDs.contains($0) } ?? false
+            view.activeReleaseID = activeID
             // Withdrawal takes precedence over ignored-version and current-version UI.
             view.message = view.activeWithdrawn ? "Installed dictionary release was withdrawn; roll back or install a replacement" : nil
             prepared = nil
             available = nil
             view.availableReleaseID = nil
             if let entry {
-                if entry.releaseID == active?.release.releaseID {
+                if entry.releaseID == activeID {
                     view.phase = .current
                 } else {
                     let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
@@ -185,8 +185,8 @@ public actor DictionaryUpdateService {
             view.policy = persistent.policy
             view.completedChecks += 1
             try save()
-            if available != nil && (active == nil || persistent.policy.automaticInstall) {
-                await performInstall(manual: active == nil)
+            if available != nil && (activeID == nil || persistent.policy.automaticInstall) {
+                await performInstall(manual: activeID == nil)
             }
         } catch is CancellationError {
             view.phase = .idle

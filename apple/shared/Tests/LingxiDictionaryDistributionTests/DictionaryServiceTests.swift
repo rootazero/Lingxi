@@ -184,6 +184,53 @@ struct DictionaryServiceTests {
         #expect(resources.base.url == target.url(for: "official-base"))
     }
 
+    @Test(arguments: [false, true])
+    func updateServiceRecoversFromMissingActiveManifest(rollback: Bool) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let previous = try prepare("2026.11.11.1", in: installation)
+        let outgoing = try prepare("2026.11.12.1", in: installation)
+        for release in [previous, outgoing] {
+            try installation.finalize(release) { _, _ in }
+            try installation.activate(release)
+        }
+        let oldReceipts = try installation.receipts()
+        try FileManager.default.removeItem(at: outgoing.directory.appendingPathComponent("manifest.json"))
+        let server = try HTTPFixture()
+        let calls = ValidationCalls()
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel,
+            validateResource: { _, _, _ in }, validate: { _ in calls.record() })
+        #expect(await service.snapshot().activeReleaseID == outgoing.release.releaseID)
+        if rollback {
+            try await service.rollback()
+        } else {
+            await service.check(manual: true)
+            #expect(await service.snapshot().phase == .available)
+            await service.installAvailable()
+            try await service.activatePrepared()
+        }
+        let expected = rollback ? previous.release.releaseID : "2026.11.13.1"
+        #expect(calls.value == (rollback ? 1 : 2))
+        #expect(await service.snapshot().activeReleaseID == expected)
+        #expect(try installation.active()?.release.releaseID == expected)
+        #expect(try installation.hostResources()?.supportsVersionedABI == true)
+        #expect(try installation.receipts(forReleaseID: outgoing.release.releaseID) == oldReceipts)
+    }
+
+    @Test func malformedActiveStateCannotPublishReceiptsOrStartService() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let target = try prepare("2026.11.12.1", in: installation)
+        try Data("{broken".utf8).write(to: root.appendingPathComponent("active.json"))
+        #expect(throws: (any Error).self) { try installation.finalize(target) { _, _ in } }
+        #expect(try installation.receipts(forReleaseID: target.release.releaseID).isEmpty)
+        #expect(throws: (any Error).self) {
+            try DictionaryUpdateService(root: root, channelURL: nil, validateResource: { _, _, _ in }, validate: { _ in })
+        }
+    }
+
     @Test func zeroReceiptCandidateAndRollbackSurviveStateWriteFailures() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

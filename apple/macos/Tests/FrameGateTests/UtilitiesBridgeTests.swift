@@ -640,6 +640,13 @@ final class UtilitiesBridgeTests: XCTestCase {
         return installed
     }
 
+    func testLegacyImportValidationHonorsKindForMismatchedLanguageModel() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/validation/mismatched-lm.lx").standardizedFileURL
+        XCTAssertEqual(try RustFFIBackend.validateImportedDictionary(url, kind: "extension").entryCount, 54)
+        XCTAssertThrowsError(try RustFFIBackend.validateImportedDictionary(url, kind: "base"))
+    }
+
     func testOnlyTheOfficialBaseMustOpenTheLanguageModel() throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

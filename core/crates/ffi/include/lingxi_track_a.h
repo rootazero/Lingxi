@@ -2110,6 +2110,14 @@ LxStatus lx_host_auxiliary_slice(struct lx_host *host,
                                  struct LxAuxiliaryView *out_view);
 
 /**
+ * Read the nonempty LX dictionary's entry count without opening its embedded language model.
+ *
+ * # Safety
+ * `path.ptr` points to `path.len` readable bytes for this call.
+ */
+LxStatus lx_dictionary_entry_count(struct LxBytes path, uint32_t *out_count);
+
+/**
  * Validate a nonempty dictionary/sidecar using the production parser.
  * This performs file I/O and must only run during installation or import.
  *

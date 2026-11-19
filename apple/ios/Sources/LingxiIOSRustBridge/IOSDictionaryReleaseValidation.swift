@@ -15,9 +15,23 @@ public enum IOSDictionaryReleaseValidation {
         }
     }
 
-    /// Inspect a standalone legacy LX with the production dictionary parser and no learning store.
-    public static func validateLegacyDictionary(_ file: URL, kind _: String) throws -> DictionaryImportValidation {
+    /// Inspect a standalone legacy LX with the production parser and preserve its declared role.
+    public static func validateLegacyDictionary(_ file: URL, kind: String) throws -> DictionaryImportValidation {
+        guard kind == "base" || kind == "extension" else {
+            throw DictionaryDistributionError.invalid("Unsupported legacy dictionary kind: \(kind)")
+        }
         #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
+        let path = Array(file.path.utf8)
+        if kind == "extension" {
+            var count: UInt32 = 0
+            let status = path.withUnsafeBufferPointer {
+                lx_dictionary_entry_count(LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0), &count)
+            }
+            guard status == 0, count > 0 else {
+                throw DictionaryDistributionError.invalid("词库条目校验失败：\(file.lastPathComponent)")
+            }
+            return DictionaryImportValidation(formatVersion: 1, entryCount: count)
+        }
         var handle: OpaquePointer?
         let status = Array(file.path.utf8).withUnsafeBufferPointer { path in
             var raw = LxHostConfig()

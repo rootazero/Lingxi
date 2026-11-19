@@ -133,6 +133,22 @@ struct RustFFISmokeTests {
             #expect(validation.formatVersion == 1)
             #expect(validation.entryCount == entryCount)
         }
+        let distributionFixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/validation/mismatched-lm.lx").standardizedFileURL
+        let extensionValidation = try IOSDictionaryReleaseValidation.validateLegacyDictionary(distributionFixtures, kind: "extension")
+        #expect(extensionValidation.entryCount == 54)
+        #expect(throws: (any Error).self) {
+            try IOSDictionaryReleaseValidation.validateLegacyDictionary(distributionFixtures, kind: "base")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let imported = try DictionaryInstallation(root: root).importLegacyWithDiagnostics(
+            sources: [(distributionFixtures, "extension")], validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
+        #expect(imported.records.first?.kind == "extension")
+        #expect(throws: (any Error).self) {
+            try DictionaryInstallation(root: root).importLegacy(sources: [(distributionFixtures, "base")],
+                validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
+        }
     }
 
     @Test func mismatchedLanguageModelCannotReplaceActiveBase() throws {

@@ -98,7 +98,7 @@ public actor DictionaryUpdateService {
             }
         }
         try installation.finalize(prepared, validateResource: validateResource, validateRelease: validate)
-        if !prepared.isBaseRepair { try installation.activate(prepared) }
+        if !prepared.hasStagedRepairs { try installation.activate(prepared) }
         discardPrepared()
         view.activeReleaseID = prepared.release.releaseID
         view.phase = .current
@@ -232,13 +232,13 @@ public actor DictionaryUpdateService {
                 view.downloadBytes += resource.byteLength
             }
             let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
-            if candidate.isBaseRepair {
+            if candidate.release.releaseID == (try installation.activeReleaseID()) {
                 try installation.preflight(candidate, validateRelease: validate)
             } else {
                 try installation.finalize(candidate, validateResource: validateResource, validateRelease: validate)
             }
             try Task.checkCancellation()
-            if candidate.isBaseRepair { repairStage = stage }
+            if candidate.hasStagedRepairs { repairStage = stage }
             prepared = candidate
             view.phase = .readyToActivate
         } catch is CancellationError {

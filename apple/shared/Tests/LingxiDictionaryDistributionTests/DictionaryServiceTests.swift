@@ -37,7 +37,7 @@ struct DictionaryServiceTests {
     enum BaseRepairCase: CaseIterable { case missing, truncated, truncatedWithoutReceipts }
 
     @Test(arguments: BaseRepairCase.allCases)
-    func sameReleaseBaseRepair(scenario: BaseRepairCase) async throws {
+    func sameReleaseRepairsBaseAndSidecar(scenario: BaseRepairCase) async throws {
         let truncated = scenario != .missing
         let server = try HTTPFixture()
         let root = try temporaryRoot()
@@ -47,6 +47,8 @@ struct DictionaryServiceTests {
         let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { installed in
             let base = try #require(installed.url(kind: "base"))
             #expect(try String(contentsOf: base, encoding: .utf8) == "Synthetic licensed test data\n")
+            let sidecar = try #require(installed.url(kind: "english"))
+            #expect(try Data(contentsOf: sidecar) == Data(contentsOf: fixture.appendingPathComponent("release/english-words.tsv")))
         })
         await service.check(manual: true)
         try await service.activatePrepared()
@@ -57,11 +59,17 @@ struct DictionaryServiceTests {
         let index = root.appendingPathComponent("receipts.json")
         let receipts = try Data(contentsOf: index)
         let original = try Data(contentsOf: base)
+        let sidecar = try #require(installed.url(kind: "english"))
+        let originalSidecar = try Data(contentsOf: sidecar)
         let damaged = original.prefix(3)
         if truncated {
             try files.removeItem(at: index)
             try damaged.write(to: base)
-        } else { try files.removeItem(at: base) }
+            try damaged.write(to: sidecar)
+        } else {
+            try files.removeItem(at: base)
+            try files.removeItem(at: sidecar)
+        }
         #expect(try installation.hostResources()?.activeReleaseID == (truncated ? installed.release.releaseID : nil))
         #expect(try installation.hostResources(verifyBaseManifest: true)?.activeReleaseID == nil)
         await service.check(manual: true)
@@ -70,32 +78,32 @@ struct DictionaryServiceTests {
         await service.installAvailable()
         let snapshot = await service.snapshot()
         try #require(snapshot.phase == .readyToActivate, "\(snapshot.message ?? "")")
-        func checkPriorBase() throws {
-            if truncated { #expect(try Data(contentsOf: base) == damaged) }
-            else { #expect(!files.fileExists(atPath: base.path)) }
+        func checkPriorFiles() throws {
+            for file in [base, sidecar] {
+                if truncated { #expect(try Data(contentsOf: file) == damaged) }
+                else { #expect(!files.fileExists(atPath: file.path)) }
+            }
         }
-        try checkPriorBase()
+        try checkPriorFiles()
         if scenario == .truncatedWithoutReceipts {
             #expect(!files.fileExists(atPath: index.path))
         } else {
-            // Exercise both an unreadable index and a valid index that cannot be replaced.
-            let malformed = Data("[]".utf8)
-            if truncated {
-                try receipts.write(to: index, options: .atomic)
-                try files.setAttributes([.immutable: true], ofItemAtPath: index.path)
-            } else { try malformed.write(to: index, options: .atomic) }
-            defer { if truncated { try? files.setAttributes([.immutable: false], ofItemAtPath: index.path) } }
+            let priorIndex = truncated ? receipts : Data("[]".utf8)
+            try priorIndex.write(to: index, options: .atomic)
+            try files.setAttributes([.immutable: true], ofItemAtPath: index.path)
+            defer { try? files.setAttributes([.immutable: false], ofItemAtPath: index.path) }
             await #expect(throws: (any Error).self) { try await service.activatePrepared() }
-            try checkPriorBase()
-            #expect(try Data(contentsOf: index) == (truncated ? receipts : malformed))
+            try checkPriorFiles()
+            #expect(try Data(contentsOf: index) == priorIndex)
             #expect(try Data(contentsOf: pointerURL) == pointer)
-            if !truncated { try receipts.write(to: index, options: .atomic) }
         }
         try await service.activatePrepared()
         let projected = try #require(try installation.hostResources(verifyBaseManifest: true))
         #expect(projected.base.url == base)
         #expect(projected.supportsVersionedABI)
         #expect(try Data(contentsOf: base) == original)
+        #expect(try Data(contentsOf: sidecar) == originalSidecar)
+        #expect(projected.english?.url == sidecar)
         #expect(try Data(contentsOf: pointerURL) == pointer)
         #expect(try installation.active()?.release == installed.release)
         #expect(try installation.previous() == nil)
@@ -355,6 +363,71 @@ struct DictionaryServiceTests {
         #expect(try installation.active()?.release.releaseID == expected)
         #expect(try installation.hostResources()?.supportsVersionedABI == true)
         #expect(try installation.receipts(forReleaseID: outgoing.release.releaseID) == oldReceipts)
+    }
+
+    @Test(arguments: [true, false])
+    func malformedReceiptIndexRecoversOnReinstallOrRollback(rollback: Bool) async throws {
+        let files = FileManager.default
+        let root = try temporaryRoot()
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let server = try HTTPFixture()
+        let refuseValidation = root.appendingPathComponent("refuse-validation")
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel,
+            validateResource: { _, _, _ in }, validate: { _ in
+                if FileManager.default.fileExists(atPath: refuseValidation.path) { throw DictionaryDistributionError.invalid("native rejection") }
+            })
+        if rollback {
+            let previous = try prepare("2026.11.12.1", in: installation)
+            try installation.finalize(previous) { _, _ in }
+            try installation.activate(previous)
+        }
+        await service.check(manual: true)
+        if rollback { await service.installAvailable() }
+        try await service.activatePrepared()
+        let current = try #require(try installation.active())
+        let target = try #require(rollback ? installation.previous() : current)
+        let index = root.appendingPathComponent("receipts.json")
+        let pointer = root.appendingPathComponent("active.json")
+        let oldPointer = try Data(contentsOf: pointer)
+        let malformed = Data("{broken".utf8)
+        try malformed.write(to: index, options: .atomic)
+        #expect(try installation.hostResources() == nil)
+        if !rollback {
+            await service.check(manual: true)
+            try #require(await service.snapshot().phase == .available)
+            await service.installAvailable()
+            try #require(await service.snapshot().phase == .readyToActivate)
+            #expect(try Data(contentsOf: index) == malformed)
+        }
+        func recover() async throws {
+            if rollback { try await service.rollback() } else { try await service.activatePrepared() }
+        }
+        // Neither a failed native check nor a failed commit can publish this recovery.
+        try Data().write(to: refuseValidation)
+        await #expect(throws: (any Error).self) { try await recover() }
+        #expect(try Data(contentsOf: index) == malformed)
+        #expect(try Data(contentsOf: pointer) == oldPointer)
+        try files.removeItem(at: refuseValidation)
+        let locked = rollback ? pointer : index
+        try files.setAttributes([.immutable: true], ofItemAtPath: locked.path)
+        do {
+            defer { try? files.setAttributes([.immutable: false], ofItemAtPath: locked.path) }
+            await #expect(throws: (any Error).self) { try await recover() }
+            #expect(try Data(contentsOf: index) == malformed)
+            #expect(try Data(contentsOf: pointer) == oldPointer)
+            #expect(try installation.hostResources() == nil)
+        }
+        try await recover()
+        let projection = try #require(try installation.hostResources())
+        #expect(projection.supportsVersionedABI)
+        #expect(projection.activeReleaseID == target.release.releaseID)
+        #expect(projection.english?.url == target.url(kind: "english"))
+        #expect(try installation.receipts().count == target.release.resources.count)
+        if rollback {
+            #expect(try installation.blockedReleaseIDs() == [current.release.releaseID])
+            #expect(try installation.receipts(forReleaseID: current.release.releaseID).count == current.release.resources.count)
+        } else { #expect(try Data(contentsOf: pointer) == oldPointer) }
     }
 
     @Test(arguments: [true, false])

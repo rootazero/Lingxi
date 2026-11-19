@@ -4,8 +4,8 @@ public struct InstalledDictionaryRelease: Sendable {
     public let directory: URL
     public let release: DictionaryRelease
     let manifestBytes: Data
-    fileprivate var stagedBase: URL?
-    public var isBaseRepair: Bool { stagedBase != nil }
+    fileprivate var stagedResources: [String: URL] = [:]
+    public var hasStagedRepairs: Bool { !stagedResources.isEmpty }
     public func url(for id: String) -> URL? {
         release.resources.first(where: { $0.id == id }).map { url(resource: $0) }
     }
@@ -14,7 +14,7 @@ public struct InstalledDictionaryRelease: Sendable {
     }
 
     public func url(resource: DictionaryResource) -> URL {
-        if resource.kind == "base", let stagedBase { return stagedBase }
+        if let staged = stagedResources[resource.id] { return staged }
         let root = directory.deletingLastPathComponent().deletingLastPathComponent()
         return root.appendingPathComponent(resource.installedPath(releaseID: release.releaseID))
     }
@@ -115,7 +115,7 @@ public struct DictionaryInstallation: Sendable {
         }
     }
 
-    func receiptIndex() throws -> ReceiptIndex? {
+    func receiptIndex(onMalformed: ((Data) -> Void)? = nil) throws -> ReceiptIndex? {
         let file = root.appendingPathComponent("receipts.json")
         let data: Data
         do {
@@ -125,7 +125,10 @@ public struct DictionaryInstallation: Sendable {
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) != nil { throw error }
             return nil
         }
-        guard let entries = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let entries = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            // Only a validated foreground release may replace an undecodable index.
+            // Read failures above are never interpreted as missing or malformed data.
+            if let onMalformed { onMalformed(data); return nil }
             throw DictionaryDistributionError.invalid("Invalid dictionary verification receipt index")
         }
         return ReceiptIndex(entries: entries)
@@ -197,12 +200,11 @@ public struct DictionaryInstallation: Sendable {
                          validateResource: DictionaryResourceValidator,
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         try preflight(installation, validateRelease: validateRelease)
-        if let staged = installation.stagedBase {
-            guard let current = try active(), current.release == installation.release,
-                  let destination = current.url(kind: "base") else {
+        if installation.hasStagedRepairs {
+            guard let current = try active(), current.release == installation.release else {
                 throw DictionaryDistributionError.invalid("Active dictionary changed during repair")
             }
-            try replaceBase(at: destination, from: staged) {
+            try replaceResources(in: current, staged: installation.stagedResources) {
                 try publishReceipts(current, validateResource: validateResource)
             }
         } else {
@@ -210,39 +212,53 @@ public struct DictionaryInstallation: Sendable {
         }
     }
 
-    private func replaceBase(at destination: URL, from staged: URL, publishReceipts: () throws -> Void) throws {
+    private func replaceResources(in current: InstalledDictionaryRelease, staged: [String: URL], publishReceipts: () throws -> Void) throws {
         let files = FileManager.default
-        _ = try dictionaryRelativePath(root: root, file: destination)
-        let directory = destination.deletingLastPathComponent()
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Rename a sibling copy so readers never see partial bytes and staging survives a retry.
-        func publish(_ file: URL) throws {
+        func publish(_ file: URL, at destination: URL) throws {
             guard rename(file.path, destination.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         }
-        let replacement = directory.appendingPathComponent(".repair-\(UUID().uuidString)")
-        defer { try? files.removeItem(at: replacement) }
-        try files.copyItem(at: staged, to: replacement)
-        let backup = directory.appendingPathComponent(".backup-\(UUID().uuidString)")
-        let hadBase = files.fileExists(atPath: destination.path)
-        if hadBase {
-            guard try destination.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                throw DictionaryDistributionError.invalid("Installed base is not a regular file")
+        var published: [(destination: URL, backup: URL?)] = []
+        do {
+            // Restore companions before exposing a missing base to pre-receipt readers.
+            let resources = current.release.resources
+            for resource in resources.filter({ $0.kind != "base" }) + resources.filter({ $0.kind == "base" }) {
+                guard let source = staged[resource.id] else { continue }
+                let destination = current.url(resource: resource)
+                _ = try dictionaryRelativePath(root: root, file: destination)
+                let directory = destination.deletingLastPathComponent()
+                try files.createDirectory(at: directory, withIntermediateDirectories: true)
+                let replacement = directory.appendingPathComponent(".repair-\(UUID().uuidString)")
+                defer { try? files.removeItem(at: replacement) }
+                try files.copyItem(at: source, to: replacement)
+                var backup: URL?
+                if files.fileExists(atPath: destination.path) {
+                    guard try destination.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                        throw DictionaryDistributionError.invalid("Installed dictionary resource is not a regular file")
+                    }
+                    let link = directory.appendingPathComponent(".backup-\(UUID().uuidString)")
+                    try files.linkItem(at: destination, to: link)
+                    backup = link
+                }
+                do { try publish(replacement, at: destination) }
+                catch { if let backup { try? files.removeItem(at: backup) }; throw error }
+                published.append((destination, backup))
             }
-            try files.copyItem(at: destination, to: backup)
-        }
-        do { try publish(replacement) }
-        catch { if hadBase { try? files.removeItem(at: backup) }; throw error }
-        do { try publishReceipts() }
-        catch {
-            if hadBase { try publish(backup) } else { try files.removeItem(at: destination) }
+            try publishReceipts()
+        } catch {
+            for (destination, backup) in published.reversed() {
+                if let backup { try publish(backup, at: destination) }
+                else { try files.removeItem(at: destination) }
+            }
             throw error
         }
-        if hadBase { try? files.removeItem(at: backup) }
+        for (_, backup) in published { if let backup { try? files.removeItem(at: backup) } }
     }
 
-    private func publishReceipts(_ installation: InstalledDictionaryRelease, validateResource: DictionaryResourceValidator) throws {
+    @discardableResult
+    private func publishReceipts(_ installation: InstalledDictionaryRelease, validateResource: DictionaryResourceValidator) throws -> Data? {
         // A failed active.json write must leave the old base bound in the published index.
-        let index = try receiptIndex()
+        var replacedMalformedIndex: Data?
+        let index = try receiptIndex { replacedMalformedIndex = $0 }
         var updates: [String: Any] = [:]
         // The pointer must decode, but a missing outgoing manifest leaves nothing to backfill.
         // Existing receipts for that release stay in the index.
@@ -255,6 +271,7 @@ public struct DictionaryInstallation: Sendable {
         // All target resources have already passed whole-release native validation.
         _ = try bindReceipts(for: installation, index: index, updates: &updates, skippingFailures: { _ in false }) { _, _ in }
         try saveReceiptUpdates(updates, index: index)
+        return replacedMalformedIndex
     }
 
     public func needsReceiptBackfill(_ installed: InstalledDictionaryRelease) throws -> Bool {
@@ -486,12 +503,11 @@ public struct DictionaryInstallation: Sendable {
             for resource in release.resources {
                 do { try verify(resource, at: existing.url(resource: resource)) }
                 catch {
-                    guard resource.kind == "base", try activeReleaseID() == release.releaseID else { throw error }
-                    // All staged resources were verified above; retain other installed paths for preflight.
-                    candidate.stagedBase = stage.appendingPathComponent(resource.filename)
+                    guard try activeReleaseID() == release.releaseID else { throw error }
+                    candidate.stagedResources[resource.id] = stage.appendingPathComponent(resource.filename)
                 }
             }
-            if !candidate.isBaseRepair { try FileManager.default.removeItem(at: stage) }
+            if !candidate.hasStagedRepairs { try FileManager.default.removeItem(at: stage) }
             return candidate
         }
         // Category directories may be left by an interrupted prepare, but are never
@@ -541,11 +557,18 @@ public struct DictionaryInstallation: Sendable {
             throw DictionaryDistributionError.invalid("No previous dictionary installation")
         }
         try target.release.validate(capabilities: capabilities)
-        try finalize(target, validateResource: validateResource, validateRelease: validateRelease)
+        try preflight(target, validateRelease: validateRelease)
+        let replacedMalformedIndex = try publishReceipts(target, validateResource: validateResource)
         if let active = value.active { value.blocked.insert(active) }
         value.previous = nil
         value.active = previous
-        try save(value)
+        do { try save(value) }
+        catch {
+            if let replacedMalformedIndex {
+                try replacedMalformedIndex.write(to: root.appendingPathComponent("receipts.json"), options: .atomic)
+            }
+            throw error
+        }
         return target
     }
 

@@ -367,6 +367,80 @@ struct DictionaryServiceTests {
 
     enum ReceiptDamage: CaseIterable { case brokenIndex, missingIdentity, wrongDigest }
 
+    @Test(arguments: [true, false])
+    func automaticPreparationCannotReplaceMalformedIndex(firstInstall: Bool) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        if !firstInstall {
+            let previous = try prepare("2026.11.12.1", in: installation)
+            try installation.finalize(previous) { _, _ in }
+            try installation.activate(previous)
+        }
+        let activeID = try installation.activeReleaseID()
+        let index = root.appendingPathComponent("receipts.json")
+        let malformed = Data("{broken".utf8)
+        try malformed.write(to: index, options: .atomic)
+        let server = try HTTPFixture()
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel,
+            validateResource: { _, _, _ in }, validate: { _ in })
+        var policy = await service.snapshot().policy
+        policy.automaticInstall = true
+        try await service.setPolicy(policy)
+        await service.check()
+        try #require(await service.snapshot().phase == .available)
+        #expect(try Data(contentsOf: index) == malformed)
+        #expect(try installation.activeReleaseID() == activeID)
+        await service.installAvailable()
+        try await service.activatePrepared()
+        #expect(try installation.hostResources()?.activeReleaseID == "2026.11.13.1")
+    }
+
+    @Test(arguments: ReceiptDamage.allCases)
+    func dueAutomaticInstallRequiresExplicitReinstallForMalformedReceipt(damage: ReceiptDamage) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try HTTPFixture()
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel,
+            validateResource: { _, _, _ in }, validate: { _ in })
+        let installation = DictionaryInstallation(root: root)
+        await service.check()
+        try await service.activatePrepared()
+        let installed = try #require(try installation.active())
+        let index = root.appendingPathComponent("receipts.json")
+        let pointer = root.appendingPathComponent("active.json")
+        let oldPointer = try Data(contentsOf: pointer)
+        let malformed: Data
+        if damage == .brokenIndex { malformed = Data("{broken".utf8) }
+        else {
+            let base = try #require(installed.release.resources.first { $0.kind == "base" })
+            let key = "\(installed.release.releaseID)/\(base.id)"
+            var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: [String: Any]])
+            if damage == .missingIdentity { entries[key]?.removeValue(forKey: "file_identity") }
+            else { entries[key]?["sha256"] = String(repeating: "0", count: 64) }
+            malformed = try JSONSerialization.data(withJSONObject: entries)
+        }
+        try malformed.write(to: index, options: .atomic)
+        var policy = await service.snapshot().policy
+        policy.automaticInstall = true
+        policy.nextCheck = .distantPast
+        try await service.setPolicy(policy)
+        await service.check()
+        try #require(await service.snapshot().phase == .readyToActivate)
+        #expect(try Data(contentsOf: index) == malformed)
+        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        #expect(try Data(contentsOf: index) == malformed)
+        #expect(try Data(contentsOf: pointer) == oldPointer)
+        #expect(try installation.hostResources()?.activeReleaseID == nil)
+        try #require(await service.snapshot().phase == .available)
+
+        await service.installAvailable()
+        try #require(await service.snapshot().phase == .readyToActivate)
+        try await service.activatePrepared()
+        #expect(try installation.hostResources()?.activeReleaseID == installed.release.releaseID)
+        #expect(try Data(contentsOf: pointer) == oldPointer)
+    }
+
     @Test(arguments: [true, false], ReceiptDamage.allCases)
     func malformedReceiptIndexRecoversOnReinstallOrRollback(rollback: Bool, damage: ReceiptDamage) async throws {
         let malformedEntry = damage != .brokenIndex

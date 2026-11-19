@@ -29,6 +29,7 @@ public actor DictionaryUpdateService {
         let code: Int
         let retryAfter: TimeInterval?
     }
+    private enum InstallIntent { case firstInstall, automaticUpdate, userRequested }
     private let installation: DictionaryInstallation
     private let channelURL: URL?
     private let supported: [String: Int]
@@ -39,7 +40,7 @@ public actor DictionaryUpdateService {
     private var persistent: Persistent
     private var view = DictionaryUpdateSnapshot()
     private var available: DictionaryRelease?
-    private var prepared: InstalledDictionaryRelease?
+    private var prepared: (candidate: InstalledDictionaryRelease, intent: InstallIntent)?
     private var repairStage: URL?
 
     private func discardPrepared() {
@@ -83,24 +84,29 @@ public actor DictionaryUpdateService {
 
     public func installAvailable() async {
         if let operation { await operation.value; return }
-        let task = Task { await performInstall(manual: true) }
+        let task = Task { await performInstall(intent: .userRequested) }
         operation = task
         await task.value
         operation = nil
     }
 
     public func activatePrepared() throws {
-        guard let prepared else { throw DictionaryDistributionError.invalid("No preflighted dictionary release") }
+        guard let (candidate, intent) = prepared else { throw DictionaryDistributionError.invalid("No preflighted dictionary release") }
         if let data = persistent.catalog {
             let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
-            guard !catalog.withdrawnReleaseIDs.contains(prepared.release.releaseID) else {
+            guard !catalog.withdrawnReleaseIDs.contains(candidate.release.releaseID) else {
                 throw DictionaryDistributionError.invalid("Dictionary release was withdrawn")
             }
         }
-        try installation.finalize(prepared, validateResource: validateResource, validateRelease: validate)
-        if !prepared.hasStagedRepairs { try installation.activate(prepared) }
+        do {
+            try finalize(candidate, intent: intent)
+        } catch let error as DictionaryReceiptRepairRequired {
+            offerReinstall(error)
+            throw error
+        }
+        if !candidate.hasStagedRepairs { try installation.activate(candidate) }
         discardPrepared()
-        view.activeReleaseID = prepared.release.releaseID
+        view.activeReleaseID = candidate.release.releaseID
         view.phase = .current
         view.message = nil
     }
@@ -200,7 +206,7 @@ public actor DictionaryUpdateService {
             view.completedChecks += 1
             try save()
             if available != nil && (activeID == nil || persistent.policy.automaticInstall) {
-                await performInstall(manual: activeID == nil)
+                await performInstall(intent: activeID == nil ? .firstInstall : .automaticUpdate)
             }
         } catch is CancellationError {
             view.phase = .idle
@@ -210,7 +216,18 @@ public actor DictionaryUpdateService {
         }
     }
 
-    private func performInstall(manual: Bool) async {
+    private func offerReinstall(_ error: DictionaryReceiptRepairRequired) {
+        discardPrepared()
+        view.phase = .available
+        view.message = error.localizedDescription
+    }
+
+    private func finalize(_ candidate: InstalledDictionaryRelease, intent: InstallIntent) throws {
+        try installation.finalize(candidate, repairMalformedReceipts: intent == .userRequested,
+                                  validateResource: validateResource, validateRelease: validate)
+    }
+
+    private func performInstall(intent: InstallIntent) async {
         guard let available else { return }
         let stage = installation.root.appendingPathComponent("staging/\(UUID().uuidString)")
         view.phase = .downloading
@@ -222,8 +239,8 @@ public actor DictionaryUpdateService {
             for resource in available.resources {
                 try Task.checkCancellation()
                 var request = URLRequest(url: resource.url)
-                request.allowsConstrainedNetworkAccess = manual
-                request.allowsExpensiveNetworkAccess = manual
+                request.allowsConstrainedNetworkAccess = intent != .automaticUpdate
+                request.allowsExpensiveNetworkAccess = intent != .automaticUpdate
                 let (temporary, response) = try await session.download(for: request)
                 defer { try? FileManager.default.removeItem(at: temporary) }
                 try requireSuccess(requireHTTP(response))
@@ -235,12 +252,14 @@ public actor DictionaryUpdateService {
             if candidate.release.releaseID == (try installation.activeReleaseID()) {
                 try installation.preflight(candidate, validateRelease: validate)
             } else {
-                try installation.finalize(candidate, validateResource: validateResource, validateRelease: validate)
+                try finalize(candidate, intent: intent)
             }
             try Task.checkCancellation()
             if candidate.hasStagedRepairs { repairStage = stage }
-            prepared = candidate
+            prepared = (candidate, intent)
             view.phase = .readyToActivate
+        } catch let error as DictionaryReceiptRepairRequired {
+            offerReinstall(error)
         } catch is CancellationError {
             view.phase = .available
             view.message = "Dictionary download cancelled"

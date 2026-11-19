@@ -1,5 +1,9 @@
 import Foundation
 
+package struct DictionaryReceiptRepairRequired: LocalizedError {
+    package var errorDescription: String? { "Dictionary verification receipt is invalid; reinstall the dictionary to repair it" }
+}
+
 public struct InstalledDictionaryRelease: Sendable {
     public let directory: URL
     public let release: DictionaryRelease
@@ -117,7 +121,7 @@ public struct DictionaryInstallation: Sendable {
         }
     }
 
-    func receiptIndex(onMalformed: ((Data) -> Void)? = nil) throws -> ReceiptIndex? {
+    func receiptIndex(onMalformed: ((Data) throws -> Void)? = nil) throws -> ReceiptIndex? {
         let file = root.appendingPathComponent("receipts.json")
         let data: Data
         do {
@@ -130,7 +134,7 @@ public struct DictionaryInstallation: Sendable {
         guard let entries = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             // Only a validated foreground release may replace an undecodable index.
             // Read failures above are never interpreted as missing or malformed data.
-            if let onMalformed { onMalformed(data); return nil }
+            if let onMalformed { try onMalformed(data); return nil }
             throw DictionaryDistributionError.invalid("Invalid dictionary verification receipt index")
         }
         return ReceiptIndex(entries: entries, originalBytes: data)
@@ -199,6 +203,7 @@ public struct DictionaryInstallation: Sendable {
 
     /// Runs a whole-release validator once before binding receipts to the verified files.
     public func finalize(_ installation: InstalledDictionaryRelease,
+                         repairMalformedReceipts: Bool = false,
                          validateResource: DictionaryResourceValidator,
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         try preflight(installation, validateRelease: validateRelease)
@@ -207,10 +212,10 @@ public struct DictionaryInstallation: Sendable {
                 throw DictionaryDistributionError.invalid("Active dictionary changed during repair")
             }
             try replaceResources(in: current, staged: installation.stagedResources) {
-                try publishReceipts(current, validateResource: validateResource)
+                try publishReceipts(current, repairMalformedReceipts: repairMalformedReceipts, validateResource: validateResource)
             }
         } else {
-            try publishReceipts(installation, validateResource: validateResource)
+            try publishReceipts(installation, repairMalformedReceipts: repairMalformedReceipts, validateResource: validateResource)
         }
     }
 
@@ -257,10 +262,14 @@ public struct DictionaryInstallation: Sendable {
     }
 
     @discardableResult
-    private func publishReceipts(_ installation: InstalledDictionaryRelease, validateResource: DictionaryResourceValidator) throws -> Data? {
+    private func publishReceipts(_ installation: InstalledDictionaryRelease, repairMalformedReceipts: Bool,
+                                 validateResource: DictionaryResourceValidator) throws -> Data? {
         // A failed active.json write must leave the old base bound in the published index.
         var replacedMalformedIndex: Data?
-        let index = try receiptIndex { replacedMalformedIndex = $0 }
+        let index = try receiptIndex {
+            guard repairMalformedReceipts else { throw DictionaryReceiptRepairRequired() }
+            replacedMalformedIndex = $0
+        }
         var updates: [String: Any] = [:]
         // The pointer must decode, but a missing outgoing manifest leaves nothing to backfill.
         // Existing receipts for that release stay in the index.
@@ -272,6 +281,7 @@ public struct DictionaryInstallation: Sendable {
         }
         // All target resources have already passed whole-release native validation.
         _ = try bindReceipts(for: installation, index: index, updates: &updates, onInvalidReceipt: {
+            guard repairMalformedReceipts else { throw DictionaryReceiptRepairRequired() }
             replacedMalformedIndex = index?.originalBytes
         }, skippingFailures: { _ in false }) { _, _ in }
         try saveReceiptUpdates(updates, index: index)
@@ -299,7 +309,7 @@ public struct DictionaryInstallation: Sendable {
     }
 
     private func bindReceipts(for installed: InstalledDictionaryRelease, index: ReceiptIndex?, updates: inout [String: Any],
-                              onInvalidReceipt: (() -> Void)? = nil,
+                              onInvalidReceipt: (() throws -> Void)? = nil,
                               skippingFailures: (DictionaryResource) -> Bool, validate: (URL, DictionaryResource) throws -> Void) throws -> [String] {
         let releaseID = installed.release.releaseID
         let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
@@ -320,7 +330,7 @@ public struct DictionaryInstallation: Sendable {
                     }
                 } catch {
                     guard let onInvalidReceipt else { throw error }
-                    onInvalidReceipt()
+                    try onInvalidReceipt()
                 }
                 let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
                 guard value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256 else {
@@ -570,7 +580,7 @@ public struct DictionaryInstallation: Sendable {
         }
         try target.release.validate(capabilities: capabilities)
         try preflight(target, validateRelease: validateRelease)
-        let replacedMalformedIndex = try publishReceipts(target, validateResource: validateResource)
+        let replacedMalformedIndex = try publishReceipts(target, repairMalformedReceipts: true, validateResource: validateResource)
         if let active = value.active { value.blocked.insert(active) }
         value.previous = nil
         value.active = previous

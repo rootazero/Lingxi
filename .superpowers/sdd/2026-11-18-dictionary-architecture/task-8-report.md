@@ -271,3 +271,17 @@ The service test covers six cases: a broken index, a missing identity and a wron
 | Linked iOS `RustFFISmokeTests` (archive and fixture as above) | 21 passed. |
 
 No physical-device, concurrent-writer or crash-interruption testing. The protected FFI and Task 6 diff was not changed.
+
+### Review 081a1e74-b537-4107-a67d-cdb75004d0b9 against `819e98a0`
+
+On the reviewed commit, a due `check()` with automatic installation enabled followed by `activatePrepared()` silently rewrote the damaged receipt in all three cases: broken JSON, missing identity and wrong digest. The regression uses the HTTP fixture and real service and storage, not a mock coordinator.
+
+Prepared releases now retain their install intent. Both receipt publication points require an explicit install request or rollback before replacing malformed data. An automatic attempt encountering that damage leaves the receipt bytes and active pointer unchanged and makes the release available for explicit reinstall. That action repairs the index after validation. Ordinary startup/backfill and retries after failed writes retain their prior behavior.
+
+| Suite | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2` | 69 passed (10 + 50 + 9). Includes the three due-check/activation cases, strict preparation for first installs and different releases, and existing failed-write retries. |
+| macOS `BridgeTests` and `FrameGateTests` product builds and direct `xcrun xctest` | 108 and 116 XCTest passed, plus 3 Swift Testing in FrameGateTests. |
+| Linked iOS `RustFFISmokeTests` (archive and fixture as above) | 21 passed. |
+
+No physical-device, UI or concurrent-writer testing. The protected FFI and Task 6 diff retained SHA-256 `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480`.

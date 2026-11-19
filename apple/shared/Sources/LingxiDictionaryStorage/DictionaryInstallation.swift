@@ -5,7 +5,7 @@ public struct InstalledDictionaryRelease: Sendable {
     public let release: DictionaryRelease
     let manifestBytes: Data
     fileprivate var stagedBase: URL?
-    public var isMissingBaseRepair: Bool { stagedBase != nil }
+    public var isBaseRepair: Bool { stagedBase != nil }
     public func url(for id: String) -> URL? {
         release.resources.first(where: { $0.id == id }).map { url(resource: $0) }
     }
@@ -202,18 +202,42 @@ public struct DictionaryInstallation: Sendable {
                   let destination = current.url(kind: "base") else {
                 throw DictionaryDistributionError.invalid("Active dictionary changed during repair")
             }
-            // Link only into an absent path. Readers see either the entire preflighted file or nothing.
-            _ = try dictionaryRelativePath(root: root, file: destination)
-            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.linkItem(at: staged, to: destination)
-            do { try publishReceipts(current, validateResource: validateResource) }
-            catch {
-                try FileManager.default.removeItem(at: destination)
-                throw error
+            try replaceBase(at: destination, from: staged) {
+                try publishReceipts(current, validateResource: validateResource)
             }
         } else {
             try publishReceipts(installation, validateResource: validateResource)
         }
+    }
+
+    private func replaceBase(at destination: URL, from staged: URL, publishReceipts: () throws -> Void) throws {
+        let files = FileManager.default
+        _ = try dictionaryRelativePath(root: root, file: destination)
+        let directory = destination.deletingLastPathComponent()
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Rename a sibling copy so readers never see partial bytes and staging survives a retry.
+        func publish(_ file: URL) throws {
+            guard rename(file.path, destination.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        }
+        let replacement = directory.appendingPathComponent(".repair-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: replacement) }
+        try files.copyItem(at: staged, to: replacement)
+        let backup = directory.appendingPathComponent(".backup-\(UUID().uuidString)")
+        let hadBase = files.fileExists(atPath: destination.path)
+        if hadBase {
+            guard try destination.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw DictionaryDistributionError.invalid("Installed base is not a regular file")
+            }
+            try files.copyItem(at: destination, to: backup)
+        }
+        do { try publish(replacement) }
+        catch { if hadBase { try? files.removeItem(at: backup) }; throw error }
+        do { try publishReceipts() }
+        catch {
+            if hadBase { try publish(backup) } else { try files.removeItem(at: destination) }
+            throw error
+        }
+        if hadBase { try? files.removeItem(at: backup) }
     }
 
     private func publishReceipts(_ installation: InstalledDictionaryRelease, validateResource: DictionaryResourceValidator) throws {
@@ -458,17 +482,17 @@ public struct DictionaryInstallation: Sendable {
             guard let existing = try load(release.releaseID), existing.release == release else {
                 throw DictionaryDistributionError.invalid("Published dictionary release changed: \(release.releaseID)")
             }
-            if let base = release.resources.first(where: { $0.kind == "base" }),
-               !FileManager.default.fileExists(atPath: existing.url(resource: base).path),
-               try activeReleaseID() == release.releaseID {
-                var repair = existing
-                repair.stagedBase = stage.appendingPathComponent(base.filename)
-                try verify(release) { repair.url(resource: $0) }
-                return repair
+            var candidate = existing
+            for resource in release.resources {
+                do { try verify(resource, at: existing.url(resource: resource)) }
+                catch {
+                    guard resource.kind == "base", try activeReleaseID() == release.releaseID else { throw error }
+                    // All staged resources were verified above; retain other installed paths for preflight.
+                    candidate.stagedBase = stage.appendingPathComponent(resource.filename)
+                }
             }
-            try verify(release) { existing.url(resource: $0) }
-            try FileManager.default.removeItem(at: stage)
-            return existing
+            if !candidate.isBaseRepair { try FileManager.default.removeItem(at: stage) }
+            return candidate
         }
         // Category directories may be left by an interrupted prepare, but are never
         // active until the completed manifest and single active record are committed.
@@ -594,14 +618,15 @@ public struct DictionaryInstallation: Sendable {
         try JSONEncoder().encode(value).write(to: file, options: .atomic)
     }
     private func verify(_ release: DictionaryRelease, url: (DictionaryResource) -> URL) throws {
-        for resource in release.resources {
-            let file = url(resource)
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  Int64(values.fileSize ?? -1) == resource.byteLength,
-                  try dictionarySHA256(file: file) == resource.sha256 else {
-                throw DictionaryDistributionError.invalid("Dictionary resource mismatch: \(resource.filename)")
-            }
+        for resource in release.resources { try verify(resource, at: url(resource)) }
+    }
+
+    private func verify(_ resource: DictionaryResource, at file: URL) throws {
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              Int64(values.fileSize ?? -1) == resource.byteLength,
+              try dictionarySHA256(file: file) == resource.sha256 else {
+            throw DictionaryDistributionError.invalid("Dictionary resource mismatch: \(resource.filename)")
         }
     }
 

@@ -213,3 +213,18 @@ No device/UI test this round. Keyboard checks continue to rely on the existing l
 | macOS `swift build --jobs 2 --product FrameGateTests` and `xcrun xctest .build/out/Products/Debug/FrameGateTests.xctest` | 116 XCTest + 3 Swift Testing passed. |
 
 No device/UI testing. FFI and ABI files remain protected and unchanged; Task 6 report remains protected and unchanged. No reset, stash or push.
+
+### Same-release base repair follow-up to `cc8af6f6`
+
+The HTTP service regression reproduced the reviewer's `Dictionary resource mismatch: base.lx` after truncating the installed base to three bytes. Preparation now uses the verified download for a missing or invalid active base, retains the verified installed paths for the other resources, and preflights that combination before offering activation and again before publication.
+
+Activation copies the staged base to a sibling of the destination and publishes it by atomic rename; it does not require hard links. If a damaged file exists, a backup remains available until receipt publication succeeds. Publication failure restores the damaged bytes (or removes the new base if previously absent), without consuming staging or updating `active.json`.
+
+| Guarded gate | Result |
+| --- | --- |
+| Shared Swift package, `sameReleaseBaseRepair` | Red on the truncated case before the fix; green on both cases after. A valid but immutable receipt index forces the actual atomic write to fail; the missing-file case retains its malformed-index check. Retrying without another download restores the original base bytes and host projection, preserves byte-identical `active.json`, and the next check reports current. |
+| `swift test --package-path apple/shared --jobs 2` | 65 passed (10 + 46 + 9). |
+| Linked iOS `RustFFISmokeTests`, using the archive/fixture command above | 21 passed. |
+| macOS `FrameGateTests` product build and direct `xcrun xctest` | 116 XCTest + 3 Swift Testing passed. |
+
+All four gates used `apple/Scripts/cargo-guarded.sh`. Abrupt process termination between payload and receipt publication and physical-device behavior were not tested. The protected unstaged FFI and Task 6 diff retained SHA-256 `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480`. No reset, stash or push.

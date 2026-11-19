@@ -34,7 +34,8 @@ private final class ValidationCalls: @unchecked Sendable {
 
 @Suite("Dictionary HTTP installation")
 struct DictionaryServiceTests {
-    @Test func missingBaseCanBeRepairedFromUnchangedChannel() async throws {
+    @Test(arguments: [false, true])
+    func sameReleaseBaseRepair(truncated: Bool) async throws {
         let server = try HTTPFixture()
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -52,23 +53,35 @@ struct DictionaryServiceTests {
         let pointer = try Data(contentsOf: pointerURL)
         let index = root.appendingPathComponent("receipts.json")
         let receipts = try Data(contentsOf: index)
-        try files.removeItem(at: base)
+        let original = try Data(contentsOf: base)
+        let damaged = original.prefix(3)
+        if truncated { try damaged.write(to: base) } else { try files.removeItem(at: base) }
+        #expect(try installation.hostResources()?.activeReleaseID == nil)
         await service.check(manual: true)
         #expect(await service.snapshot().lastHTTPStatus == 304)
         #expect(await service.snapshot().phase == .available)
         await service.installAvailable()
-        #expect(await service.snapshot().phase == .readyToActivate)
-        #expect(!files.fileExists(atPath: base.path))
-        // Force a failure while binding the installed receipts, then retry the same staged file.
+        let snapshot = await service.snapshot()
+        try #require(snapshot.phase == .readyToActivate, "\(snapshot.message ?? "")")
+        func checkPriorBase() throws {
+            if truncated { #expect(try Data(contentsOf: base) == damaged) }
+            else { #expect(!files.fileExists(atPath: base.path)) }
+        }
+        try checkPriorBase()
+        // Exercise both an unreadable index and a valid index that cannot be replaced.
         let malformed = Data("[]".utf8)
-        try malformed.write(to: index, options: .atomic)
+        if truncated { try files.setAttributes([.immutable: true], ofItemAtPath: index.path) }
+        else { try malformed.write(to: index, options: .atomic) }
+        defer { if truncated { try? files.setAttributes([.immutable: false], ofItemAtPath: index.path) } }
         await #expect(throws: (any Error).self) { try await service.activatePrepared() }
-        #expect(!files.fileExists(atPath: base.path))
-        #expect(try Data(contentsOf: index) == malformed)
+        try checkPriorBase()
+        #expect(try Data(contentsOf: index) == (truncated ? receipts : malformed))
         #expect(try Data(contentsOf: pointerURL) == pointer)
-        try receipts.write(to: index, options: .atomic)
+        if truncated { try files.setAttributes([.immutable: false], ofItemAtPath: index.path) }
+        else { try receipts.write(to: index, options: .atomic) }
         try await service.activatePrepared()
         #expect(try installation.hostResources()?.base.url == base)
+        #expect(try Data(contentsOf: base) == original)
         #expect(try Data(contentsOf: pointerURL) == pointer)
         #expect(try installation.active()?.release == installed.release)
         #expect(try installation.previous() == nil)

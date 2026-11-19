@@ -2125,11 +2125,14 @@ public final class InputController: IMKInputController {
             let nowMs = Self.monotonicMilliseconds()
             _ = process(.escape(nowMs: nowMs), nowMs: nowMs, client: senderClient)
         }
+        // InputMethodKit delivers this callback on the main thread; none of these values escape it.
         nonisolated(unsafe) let utilityController = self
-        if let handled = MainActor.assumeIsolated({ utilityController.handleTranslationKey(event, client: senderClient) }) {
-            return handled
-        }
-        if let handled = MainActor.assumeIsolated({ utilityController.handleUtilityKey(event, client: senderClient) }) {
+        nonisolated(unsafe) let utilityEvent = event
+        nonisolated(unsafe) let utilityClient = senderClient
+        if let handled = MainActor.assumeIsolated({
+            utilityController.handleTranslationKey(utilityEvent, client: utilityClient)
+                ?? utilityController.handleUtilityKey(utilityEvent, client: utilityClient)
+        }) {
             return handled
         }
         // Voice is independent of L1, so Esc reaches it before the dictionary guard. An active take

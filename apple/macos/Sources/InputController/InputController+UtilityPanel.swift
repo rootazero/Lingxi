@@ -102,22 +102,22 @@ extension InputController {
     func startUtilityRefreshIfNeeded() {
         guard utilityRefreshTimer == nil, config.dateTimeCandidatesEnabled,
               panel.visibleSnapshot != nil else { return }
-        utilityRefreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            nonisolated(unsafe) let controller = self
-            MainActor.assumeIsolated {
-                guard let self = controller else { return }
-                guard self.config.dateTimeCandidatesEnabled, self.panel.visibleSnapshot != nil,
-                      let client = self.hostContext.sync({ self.session?.isActive == true ? self.session?.client : nil }),
-                      !self.secureInputProvider() else {
-                    self.utilityRefreshTimer?.invalidate()
-                    self.utilityRefreshTimer = nil
-                    return
-                }
-                if let update = try? self.bridge?.utilities(.dateTime(Self.utilityDateTime()),
-                    context: .init(nowMs: Self.monotonicMilliseconds(), targetToken: self.utilityTargetToken(client), secure: false)) {
-                    _ = self.apply(frame: update.frame, client: client)
-                }
+        let refresh: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            guard self.config.dateTimeCandidatesEnabled, self.panel.visibleSnapshot != nil,
+                  let client = self.hostContext.sync({ self.session?.isActive == true ? self.session?.client : nil }),
+                  !self.secureInputProvider() else {
+                self.utilityRefreshTimer?.invalidate()
+                self.utilityRefreshTimer = nil
+                return
             }
+            if let update = try? self.bridge?.utilities(.dateTime(Self.utilityDateTime()),
+                context: .init(nowMs: Self.monotonicMilliseconds(), targetToken: self.utilityTargetToken(client), secure: false)) {
+                _ = self.apply(frame: update.frame, client: client)
+            }
+        }
+        utilityRefreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated { refresh() }
         }
     }
 

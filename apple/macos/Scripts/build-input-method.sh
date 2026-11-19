@@ -54,6 +54,10 @@ usage() {
   --dist DIR     产物目录（默认 apple/macos/dist）
   --install      额外复制到 ~/Library/Input Methods/（默认仅构建安装包，不安装）
   --app-only     仅构建开发用 .app，不生成 pkg/DMG
+  --manual-dictionaries
+                 仅用于 --app-only 本机构建；不配置词库渠道，需手动安装词库
+  --signing-identity ID
+                 使用指定的 codesign 身份（例如 Apple Development 证书）
   --no-sign      跳过 codesign，同时不生成 pkg/DMG（默认 ad-hoc 签名）
   --no-build     跳过 Rust/Swift build，只复用本工作树 gate 已登记的 receipt 与匹配产物
   --bin-dir DIR  指定可执行文件所在目录（默认取 swift build --show-bin-path；供测试隔离）
@@ -93,6 +97,8 @@ DO_SIGN=1
 DO_PACKAGE=1
 DO_BUILD=1
 ALLOW_DIRTY=0
+MANUAL_DICTIONARIES=0
+SIGNING_IDENTITY="-"
 BIN_DIR_OVERRIDE=""
 EXECUTABLE_NAME="LingxiHost"
 BUNDLE_NAME="Lingxi.app"
@@ -113,6 +119,8 @@ while [[ $# -gt 0 ]]; do
     --dist)     DIST_DIR="$2"; shift 2 ;;
     --install)  DO_INSTALL=1; shift ;;
     --app-only) DO_PACKAGE=0; shift ;;
+    --manual-dictionaries) MANUAL_DICTIONARIES=1; shift ;;
+    --signing-identity) [[ $# -ge 2 && -n "$2" ]] || fail "--signing-identity requires ID"; SIGNING_IDENTITY="$2"; shift 2 ;;
     --no-sign)  DO_SIGN=0; DO_PACKAGE=0; shift ;;
     --no-build) DO_BUILD=0; shift ;;
     --bin-dir)  BIN_DIR_OVERRIDE="$2"; shift 2 ;;
@@ -193,12 +201,17 @@ fi
 python3 "${VOICE_METADATA_VERIFIER}" usage "${INFOPLIST_SRC}" || fail "语音权限描述验证失败"
 python3 "${VOICE_METADATA_VERIFIER}" entitlements "${ENTITLEMENTS_SRC}" || fail "语音 entitlement 验证失败"
 DICTIONARY_CHANNEL="${LINGXI_DICTIONARY_CHANNEL_URL:-}"
-python3 - "${DICTIONARY_CHANNEL}" <<'PYCHANNEL' || fail "发布构建必须设置 HTTPS LINGXI_DICTIONARY_CHANNEL_URL"
+if [[ "${MANUAL_DICTIONARIES}" -eq 1 ]]; then
+  [[ "${DO_PACKAGE}" -eq 0 ]] || fail "--manual-dictionaries 需要 --app-only"
+  [[ -z "${DICTIONARY_CHANNEL}" ]] || fail "--manual-dictionaries 不接受 LINGXI_DICTIONARY_CHANNEL_URL"
+else
+  python3 - "${DICTIONARY_CHANNEL}" <<'PYCHANNEL' || fail "发布构建必须设置 HTTPS LINGXI_DICTIONARY_CHANNEL_URL"
 import sys
 from urllib.parse import urlsplit
 u = urlsplit(sys.argv[1])
 assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
 PYCHANNEL
+fi
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
 # 图标是入库资源：先检查文件，再用 design/ 源临时渲染比对；不在构建时改写入库资源。
 for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
@@ -333,7 +346,9 @@ fi
 cp "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}" "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}"
 cp "${ICON_RESOURCES_DIR}/${MENUBAR_ICON_NAME}" "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}"
 cp "${INFOPLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
-plutil -replace LingxiDictionaryChannelURL -string "${DICTIONARY_CHANNEL}" "${APP_DIR}/Contents/Info.plist"
+if [[ "${MANUAL_DICTIONARIES}" -eq 0 ]]; then
+  plutil -replace LingxiDictionaryChannelURL -string "${DICTIONARY_CHANNEL}" "${APP_DIR}/Contents/Info.plist"
+fi
 for lproj in "${PACKAGE_DIR}/Sources/MacInputMethodApp/Localization/"*.lproj; do
   [[ -f "${lproj}/InfoPlist.strings" ]] || fail "本地化目录缺少 InfoPlist.strings: ${lproj}"
   plutil -lint "${lproj}/InfoPlist.strings" >/dev/null || fail "InfoPlist.strings 非法: ${lproj}"
@@ -454,28 +469,36 @@ if [[ "${DO_SIGN}" -eq 1 ]]; then
   # 固定 4 KiB 页：与链接器签名一致，去签名后 Mach-O 头字节不变，manifest 的
   # executableUnsignedSha256 才能在签名后复核（默认 16 KiB 页会改动头部 2 字节）。
   if [[ -f "${TRANSLATION_LOCK}" ]]; then
-    codesign --force --sign - --timestamp=none --pagesize 4096 "${APP_DIR}/Contents/Helpers/LingxiTranslationHelper" >/dev/null \
+    codesign --force --sign "${SIGNING_IDENTITY}" --timestamp=none --pagesize 4096 "${APP_DIR}/Contents/Helpers/LingxiTranslationHelper" >/dev/null \
       || fail "翻译 helper 签名失败"
     codesign --verify --strict "${APP_DIR}/Contents/Helpers/LingxiTranslationHelper" || fail "翻译 helper 签名校验失败"
   fi
-  codesign --force --sign - --timestamp=none --pagesize 4096 --entitlements "${ENTITLEMENTS_SRC}" "${APP_DIR}" >/dev/null \
+  codesign --force --sign "${SIGNING_IDENTITY}" --timestamp=none --pagesize 4096 --entitlements "${ENTITLEMENTS_SRC}" "${APP_DIR}" >/dev/null \
     || fail "codesign 失败"
   codesign --verify --strict "${APP_DIR}" \
     || fail "签名校验失败"
-  signature="$(codesign -dv "${APP_DIR}" 2>&1 | sed -n 's/^Signature=//p')"
-  echo "    signature=${signature:-<unknown>}"
+  if [[ "${SIGNING_IDENTITY}" == "-" ]]; then
+    echo "    signature=adhoc"
+  else
+    authority="$(codesign -dv "${APP_DIR}" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
+    echo "    signature=${authority:-${SIGNING_IDENTITY}}"
+  fi
 else
   step "跳过签名（--no-sign）"
 fi
 
 # 整体核对：manifest 与 bundle、archive、头文件、提交树逐项一致；失败即终止，不进入安装。
-VERIFY_ARGS=(--bundle "${APP_DIR}" --manifest "${APP_DIR}/${MANIFEST_RELATIVE}"
-             --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}")
-[[ "${DO_SIGN}" -eq 1 ]] && VERIFY_ARGS+=(--require-signature)
-# 安装只放行干净提交树；其余场景可由 --allow-dirty 降级为警告。
-if [[ "${ALLOW_DIRTY}" -eq 1 && "${DO_INSTALL}" -eq 0 ]]; then VERIFY_ARGS+=(--allow-dirty); fi
+verify_bundle() {
+  local bundle="$1"
+  local args=(--bundle "${bundle}" --manifest "${bundle}/${MANIFEST_RELATIVE}"
+              --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}")
+  if [[ "${DO_SIGN}" -eq 1 ]]; then args+=(--require-signature); fi
+  if [[ "${MANUAL_DICTIONARIES}" -eq 1 ]]; then args+=(--manual-dictionaries); fi
+  if [[ "${ALLOW_DIRTY}" -eq 1 && "${DO_INSTALL}" -eq 0 ]]; then args+=(--allow-dirty); fi
+  bash "${VERIFIER}" "${args[@]}"
+}
 step "核对 bundle 身份（verify-navigation-bundle.sh）"
-bash "${VERIFIER}" "${VERIFY_ARGS[@]}" || fail "bundle 身份核对未通过，终止（未安装）"
+verify_bundle "${APP_DIR}" || fail "bundle 身份核对未通过，终止（未安装）"
 [[ "$(release_source_fingerprint "${REPO_ROOT}")" == "${SOURCE_BEFORE}" ]] || fail "组装期间源码/HEAD/tree 变化"
 [[ "$(release_sha256 "${RUST_STATICLIB}")" == "${ARCHIVE_BEFORE}" ]] || fail "组装期间 archive 变化"
 if [[ "${DO_BUILD}" -eq 1 && -z "$(release_dirty_status "${REPO_ROOT}")" ]]; then
@@ -527,9 +550,7 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   STAGED_BUNDLE="${STAGED_DIR}/${BUNDLE_NAME}"
   cp -R "${APP_DIR}" "${STAGED_BUNDLE}" || fail "staged 复制失败：旧包保持不变"
   install_one_step "staged verify（pre-swap）"
-  bash "${VERIFIER}" --bundle "${STAGED_BUNDLE}" --manifest "${STAGED_BUNDLE}/${MANIFEST_RELATIVE}" \
-    --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" --require-signature \
-    || fail "staged 副本核对未通过：旧包保持不变"
+  verify_bundle "${STAGED_BUNDLE}" || fail "staged 副本核对未通过：旧包保持不变"
   [[ -z "$(release_dirty_status "${REPO_ROOT}")" && "$(release_source_fingerprint "${REPO_ROOT}")" == "${SOURCE_BEFORE}" ]] \
     || fail "安装前源码/HEAD/tree 变化"
 
@@ -542,9 +563,7 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   INSTALL_ATTEMPTED=1
   mv "${STAGED_BUNDLE}" "${TARGET}" || fail "切换安装路径失败：将恢复旧包"
   install_one_step "installed verify（post-swap）"
-  bash "${VERIFIER}" --bundle "${TARGET}" --manifest "${TARGET}/${MANIFEST_RELATIVE}" \
-    --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" --require-signature \
-    || fail "已安装副本核对未通过：将恢复旧包"
+  verify_bundle "${TARGET}" || fail "已安装副本核对未通过：将恢复旧包"
   INSTALL_COMMITTED=1
 
   echo "已安装。在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」，"

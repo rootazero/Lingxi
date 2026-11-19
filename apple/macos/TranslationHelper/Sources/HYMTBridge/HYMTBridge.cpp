@@ -65,9 +65,10 @@ extern "C" char *hymt_translate(const char *prompt, uint64_t expected) {
     const auto vocab = llama_model_get_vocab(model);
     const auto length = static_cast<int32_t>(std::strlen(prompt));
     int32_t count = llama_tokenize(vocab, prompt, length, nullptr, 0, true, true);
-    if (count >= 0 || -count > 12000) return nullptr;
-    std::vector<llama_token> tokens(-count);
-    count = llama_tokenize(vocab, prompt, length, tokens.data(), tokens.size(), true, true);
+    if (count >= 0 || count < -12000) return nullptr;
+    const int32_t capacity = -count;
+    std::vector<llama_token> tokens(capacity);
+    count = llama_tokenize(vocab, prompt, length, tokens.data(), capacity, true, true);
     if (count <= 0) return nullptr;
     for (int32_t offset = 0; offset < count; offset += 256) {
         if (aborted(nullptr)) return nullptr;

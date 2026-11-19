@@ -445,6 +445,20 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn('LINGXI_DICTIONARY_CHANNEL_URL', result.stdout)
 
+    def test_manual_dictionaries_are_limited_to_local_app_builds(self):
+        result = self.run_build('--manual-dictionaries', LINGXI_DICTIONARY_CHANNEL_URL='')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('--app-only', result.stdout)
+        result = self.run_build('--app-only', '--manual-dictionaries', LINGXI_DICTIONARY_CHANNEL_URL='')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        with (self.manifest.parents[1] / 'Info.plist').open('rb') as file:
+            self.assertNotIn('LingxiDictionaryChannelURL', plistlib.load(file))
+        result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(self.manifest.parents[2]),
+                                 '--manifest', str(self.manifest), '--repo-root', str(self.repo)],
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('HTTPS', result.stdout + result.stderr)
+
     def test_channel_is_present_in_packaged_info(self):
         self.good_build()
         with (self.manifest.parents[1] / 'Info.plist').open('rb') as file:

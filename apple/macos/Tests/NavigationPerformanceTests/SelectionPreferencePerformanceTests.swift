@@ -12,6 +12,11 @@ import Testing
 /// Synthetic offline profiling only. No IMK activation, platform input capture, network transport,
 /// or SecureInputState override. Direct offscreen rendering is not an InputController privacy test.
 @MainActor
+private final class SelectionPerformanceClock {
+    var now: UInt64 = 100
+}
+
+@MainActor
 struct SelectionPreferencePerformanceTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LINGXI_SELECTION_PERF"] == "1"))
     func selectionPreferenceScenarios() throws {
@@ -35,14 +40,14 @@ struct SelectionPreferencePerformanceTests {
         let panel = CandidatePanelController(presentation: .offscreen)
         defer { panel.hide() }
         let timers = ExpressionPerformanceTimers()
-        var now: UInt64 = 100
+        let clock = SelectionPerformanceClock()
         var pending: (AIL2Request, AIRequestStamp)?
         var requests = 0
-        let ai = RustAIHostBridge(host: host, handleEpoch: 7, clock: { now })
+        let ai = RustAIHostBridge(host: host, handleEpoch: 7, clock: { clock.now })
         let port = TrackBProviderPort(rank: { _ in Issue.record("Unexpected legacy rank") },
             continuation: { _ in Issue.record("Unexpected continuation") }, cancel: { _ in }, revoke: { _ in },
             invalidate: {}, l2: { requests += 1; pending = ($0, $1) })
-        let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: 7, provider: port, timers: timers, clock: { now })
+        let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: 7, provider: port, timers: timers, clock: { clock.now })
         let publisher = ExpressionPerformancePublisher()
         coordinator.publisher = publisher
         coordinator.activate(session: 1, activation: 4, client: 3,
@@ -51,7 +56,7 @@ struct SelectionPreferencePerformanceTests {
             mode: .local, consentRevision: 1, origin: "fixture", fieldScope: "fixture", consentGranted: true, configuration: nil)
         coordinator.updateL2Config(L2ConfigV2(configRevision: 1, capabilityRevision: 1, aiEnabled: true, mode: .local,
             continuationEnabled: false, tailSlots: 2, cloudPolicy: .disabled, consentRevision: 1,
-            cloudReady: false, localModelIdentity: nil), now_ms: now)
+            cloudReady: false, localModelIdentity: nil), now_ms: clock.now)
         #expect(coordinator.rejectedEvents == 0)
         let keys = scenario == "domain_prefix" ? "chuandaoqiao" : (scenario == "multiple_readings" ? "xian" : "hao")
         let warmups = 200, samples = 2000
@@ -67,9 +72,9 @@ struct SelectionPreferencePerformanceTests {
             try pipe.close()
         }
         for iteration in 0..<(warmups + samples) {
-            now += 1000
-            timers.now = now
-            let reset = try #require(host.process(.reset(nowMs: now)))
+            clock.now += 1000
+            timers.now = clock.now
+            let reset = try #require(host.process(.reset(nowMs: clock.now)))
             coordinator.compositionChanged(.key(.otherMutation), frameGeneration: reset.generation)
             timers.cancelAll(); pending = nil
             let inputStart = DispatchTime.now().uptimeNanoseconds
@@ -78,10 +83,10 @@ struct SelectionPreferencePerformanceTests {
             for byte in keys.utf8 {
                 let start = DispatchTime.now().uptimeNanoseconds
                 if let counter, counter.begin() != 0 { Issue.record("Allocation counter ownership failed"); return }
-                let next = host.process(.char(byte, nowMs: now))
+                let next = host.process(.char(byte, nowMs: clock.now))
                 let allocations = counter?.end()
                 let end = DispatchTime.now().uptimeNanoseconds
-                frame = try #require(next)
+                frame = next
                 if let allocations { #expect(allocations != UInt64.max); if iteration >= warmups { allocationEvents.append(allocations) } }
                 if iteration >= warmups { keyTimes.append(Double(end - start) / 1_000_000) }
                 let current = try #require(frame)
@@ -98,7 +103,7 @@ struct SelectionPreferencePerformanceTests {
             }
             panel.show(frame: current, cursorRect: .zero, targetScreen: nil)
             if iteration >= warmups { firstCandidates.append(try #require(first)) }
-            now += 150; timers.now = now; timers.fire()
+            clock.now += 150; timers.now = clock.now; timers.fire()
             if let request = pending {
                 let reading = request.0.payload.normalized_pinyin.split(separator: " ").map(String.init)
                 let text: String
@@ -120,13 +125,13 @@ struct SelectionPreferencePerformanceTests {
                 publisher.overlays.removeAll(keepingCapacity: true)
             } else { missing += 1 }
             if scenario == "continuous_commits" {
-                let committed = try #require(host.process(.select(index: 0, nowMs: now), selectionIntent: .explicit))
+                let committed = try #require(host.process(.select(index: 0, nowMs: clock.now), selectionIntent: .explicit))
                 coordinator.committed(frameGeneration: committed.generation, receipt: nil)
             }
             if scenario == "maintenance" {
                 let start = DispatchTime.now().uptimeNanoseconds
                 try host.persist()
-                _ = host.maintain(nowMs: now)
+                _ = host.maintain(nowMs: clock.now)
                 if iteration >= warmups { maintenance.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000) }
             }
         }

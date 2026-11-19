@@ -111,7 +111,7 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         _ = try backend.loadAuxiliaryTable(path: table.path, rule: .none)
         _ = try backend.setAuxiliaryConfig(AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true))
         _ = try type("haha", into: backend)
-        XCTAssertTrue(try backend.canAcceptInputKey(59))
+        XCTAssertTrue(backend.canAcceptInputKey(59))
         let filtered = try type(";n", into: backend)
         let candidate = try XCTUnwrap(filtered.candidates.first)
         XCTAssertEqual(candidate.text, "哈哈")
@@ -143,13 +143,13 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         let missing = url("missing-auxiliary.tsv").path
         XCTAssertThrowsError(try backend.loadAuxiliaryTable(path: missing, rule: .none))
         XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
-        XCTAssertTrue(try backend.canAcceptInputKey(59))
+        XCTAssertTrue(backend.canAcceptInputKey(59))
 
         XCTAssertThrowsError(try bridge.applyAuxiliaryRuntime(config: options, tablePath: missing, rule: .none, builtinPath: nil))
         _ = try backend.process(.escape(nowMs: 2))
         let plain = try type("haha", into: backend)
         XCTAssertFalse(try XCTUnwrap(plain.auxiliaryView).isAvailable)
-        XCTAssertFalse(try backend.canAcceptInputKey(59))
+        XCTAssertFalse(backend.canAcceptInputKey(59))
         XCTAssertEqual(plain.candidates.first?.text, "哈哈")
         XCTAssertEqual(try backend.process(.space(nowMs: 3)).commit, "哈哈")
     }

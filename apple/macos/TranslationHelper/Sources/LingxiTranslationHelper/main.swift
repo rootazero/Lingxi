@@ -23,15 +23,17 @@ while let line = readLine() {
           let request = command["request"] as? [String: Any],
           let source = request["source"] as? String, !source.isEmpty, source.unicodeScalars.count <= 4096,
           let target = request["target_language"] as? String, let language = languages[target],
-          let id = request["request_id"] as? NSNumber, let generation = request["generation"] as? NSNumber else { continue }
+          let id = request["request_id"] as? NSNumber, let generation = request["generation"] as? NSNumber,
+          let requestData = try? JSONSerialization.data(withJSONObject: request) else { continue }
     let requestID = id.uint64Value
     let requestGeneration = generation.uint64Value
     let expected = hymt_cancel()
     worker.async {
+        guard hymt_epoch() == expected,
+              let request = try? JSONSerialization.jsonObject(with: requestData) as? [String: Any] else { return }
         // Request IDs are local to a Rust controller; preserve the whole identity
         // so a buffered reply cannot be adopted by another controller's request.
         let identity: [String: Any] = ["request_id": requestID, "generation": requestGeneration, "request": request]
-        guard hymt_epoch() == expected else { return }
         send(identity.merging(["type": "phase", "phase": "loading"]) { _, new in new })
         guard hymt_load(path, expected) == 0 else {
             if hymt_epoch() == expected { send(identity.merging(["type": "error", "code": "load_failed"]) { _, new in new }) }

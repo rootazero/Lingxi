@@ -3,6 +3,11 @@ import XCTest
 @testable import InputController
 
 @MainActor
+private final class SecureInputFixture {
+    var value = false
+}
+
+@MainActor
 private final class HistoryReader: ClipboardReader {
     var changeCount = 0
     var result: ClipboardReadResult = .text("existing")
@@ -21,15 +26,15 @@ private final class HistoryReader: ClipboardReader {
 final class ClipboardHistoryTests: XCTestCase {
     func test_os_secure_input_is_checked_on_every_poll() {
         let reader = HistoryReader()
-        var secureEventInput = false
-        let service = ClipboardHistoryService(reader: reader, secureEventInput: { secureEventInput })
+        let state = SecureInputFixture()
+        let service = ClipboardHistoryService(reader: reader, secureEventInput: { state.value })
         service.privacyChanged(secure: false)
         service.setEnabled(true)
-        secureEventInput = true
+        state.value = true
         reader.copy("secret")
         service.poll()
         XCTAssertEqual(reader.plainTextReadCount, 0)
-        secureEventInput = false
+        state.value = false
         service.poll()
         XCTAssertTrue(service.items.isEmpty)
         reader.copy("normal")
@@ -166,7 +171,7 @@ final class ClipboardHistoryTests: XCTestCase {
     func test_polling_timer_does_not_retain_service() {
         let reader = HistoryReader()
         var service: ClipboardHistoryService? = ClipboardHistoryService(reader: reader, secureEventInput: { false })
-        weak var released = service
+        weak let released = service
         service?.privacyChanged(secure: false)
         service?.setEnabled(true)
         service = nil

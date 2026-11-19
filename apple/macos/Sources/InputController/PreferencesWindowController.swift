@@ -1738,7 +1738,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 $0.auxiliary.showAnnotations = auxiliaryAnnotationsCheckbox.state == .on
                 $0.auxiliary.keepEmpty = auxiliaryKeepEmptyCheckbox.state == .on
             }
-            try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
+            _ = try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
             auxiliaryStatusLabel.stringValue = "辅助码设置已应用。"
             refreshInputSettingsControls()
         } catch {
@@ -1751,7 +1751,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let trigger = sender.selectedItem?.representedObject as? String else { return }
         do {
             let config = try updateConfiguration { $0.auxiliary.trigger = AuxiliaryCodeSettings.normalizedTrigger(trigger) }
-            try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
+            _ = try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
             auxiliaryStatusLabel.stringValue = "辅助码触发键已应用。"
         } catch {
             refreshInputSettingsControls()
@@ -1772,7 +1772,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         do {
             let library = auxiliaryTableLibrary
             try library.select(id)
-            var config = try updateConfiguration {
+            let config = try updateConfiguration {
                 $0.auxiliary.activeTableID = id
                 $0.auxiliary.tablePath = nil
             }
@@ -1787,7 +1787,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             refreshAuxiliaryDictionaryControls()
             auxiliaryDictionaryStatusLabel.stringValue = "已选择 \(selected.manifest.displayName)，\(activeController()?.bridge == nil ? "下次激活输入法时" : "")生效。"
         } catch {
-            try? auxiliaryTableLibrary.select(previous.activeTableID ?? "builtin-strokes")
+            _ = try? auxiliaryTableLibrary.select(previous.activeTableID ?? "builtin-strokes")
             do {
                 _ = try updateConfiguration {
                     $0.auxiliary.activeTableID = previous.activeTableID
@@ -1850,8 +1850,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     builtinPath: bundledAuxiliaryPath
                 )
             } catch {
-                try? library.select(snapshot.activeTableID ?? "builtin-strokes")
-                try? updateConfiguration {
+                _ = try? library.select(snapshot.activeTableID ?? "builtin-strokes")
+                _ = try? updateConfiguration {
                     $0.auxiliary.activeTableID = snapshot.activeTableID
                     $0.auxiliary.tablePath = nil
                 }

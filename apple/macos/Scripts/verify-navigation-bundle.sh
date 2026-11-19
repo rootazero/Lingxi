@@ -13,7 +13,7 @@
 #
 # 用法：
 #   verify-navigation-bundle.sh --bundle APP --manifest JSON [--repo-root DIR] [--archive FILE]
-#                               [--header FILE] [--allow-dirty] [--require-signature]
+#                               [--header FILE] [--allow-dirty] [--require-signature] [--manual-dictionaries]
 #   verify-navigation-bundle.sh --emit-manifest --bundle APP --manifest OUT --repo-root DIR
 #                               --archive FILE [--header FILE] [--configuration NAME]
 #   verify-navigation-bundle.sh --check-archive --archive FILE [--header FILE | --repo-root DIR]
@@ -47,6 +47,7 @@ ARCHIVE=""
 HEADER=""
 CONFIGURATION="unspecified"
 ALLOW_DIRTY=0
+MANUAL_DICTIONARIES=0
 REQUIRE_SIGNATURE=0
 CHECK_TARGET=""
 RECEIPT_EXECUTABLE=""
@@ -76,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --check-receipt)      MODE="check-receipt"; shift ;;
     --receipt-executable) [[ $# -ge 2 ]] || usage_error "--receipt-executable 需要参数"; RECEIPT_EXECUTABLE="$2"; shift 2 ;;
     --allow-dirty)        ALLOW_DIRTY=1; shift ;;
+    --manual-dictionaries) MANUAL_DICTIONARIES=1; shift ;;
     --require-signature)  REQUIRE_SIGNATURE=1; shift ;;
     -h|--help)            usage; exit 0 ;;
     *) usage_error "未知参数: $1" ;;
@@ -96,12 +98,19 @@ sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
 # 可执行文件 hash 取「去掉签名后」的字节：codesign 会改写 Mach-O，
 # 而 manifest 位于被签名密封的 Resources 里，只能在签名前写，所以两端都用同一个去签名口径。
 unsigned_sha256_of() {
-  local tmp
+  local tmp entitlements
   tmp="$(mktemp "${TMPDIR:-/tmp}/lingxi-unsigned.XXXXXX")" || return 1
+  entitlements="$(mktemp "${TMPDIR:-/tmp}/lingxi-entitlements.XXXXXX")" || { rm -f "${tmp}"; return 1; }
   cp "$1" "${tmp}"
+  codesign --display --entitlements :- "${tmp}" >"${entitlements}" 2>/dev/null || true
+  codesign --remove-signature "${tmp}" >/dev/null 2>&1 || true
+  local sign_args=(--force --sign - --timestamp=none --pagesize 4096)
+  if [[ -s "${entitlements}" ]]; then sign_args+=(--entitlements "${entitlements}"); fi
+  if [[ "$(basename "$1")" == "LingxiHost" ]]; then sign_args+=(--identifier com.lingxi.inputmethod.TrackA); fi
+  codesign "${sign_args[@]}" "${tmp}" >/dev/null 2>&1 || true
   codesign --remove-signature "${tmp}" >/dev/null 2>&1 || true
   sha256_of "${tmp}"
-  rm -f "${tmp}"
+  rm -f "${tmp}" "${entitlements}"
 }
 
 # 头文件声明的全部 lx_* 导出函数名（唯一 ABI 契约），一行一个。
@@ -424,13 +433,17 @@ if [[ -d "${res}" ]]; then
   done < <(find "${res}" -type f | sort)
 fi
 
-python3 - "${contents}/Info.plist" <<'PYCHANNEL' || fail_check "缺少有效的 HTTPS 词库分发渠道"
+python3 - "${contents}/Info.plist" "${MANUAL_DICTIONARIES}" <<'PYCHANNEL' || fail_check "词库分发渠道与构建模式不符：发布包必须使用 HTTPS，手动安装包不得配置渠道"
 import plistlib, sys
 from urllib.parse import urlsplit
 with open(sys.argv[1], "rb") as file:
-    channel = plistlib.load(file).get("LingxiDictionaryChannelURL", "")
-u = urlsplit(channel)
-assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
+    info = plistlib.load(file)
+key = "LingxiDictionaryChannelURL"
+if sys.argv[2] == "1":
+    assert key not in info
+else:
+    u = urlsplit(info[key])
+    assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
 PYCHANNEL
 
 # Independently pinned notices are mandatory; any model-bearing directory must be complete.

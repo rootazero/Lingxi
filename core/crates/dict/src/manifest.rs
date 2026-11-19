@@ -151,19 +151,6 @@ impl LexiconId {
         Ok(LexiconId(raw.to_string()))
     }
 
-    /// Maps a release-v1 resource ID while keeping flat-manifest IDs parseable.
-    /// Invalid publisher IDs use a precomputed bounded namespace ID; the original remains in
-    /// `OfficialProvenance`.
-    pub(crate) fn from_release_id(
-        raw: &str,
-        generated: Option<&LexiconId>,
-    ) -> Result<Self, ManifestError> {
-        match Self::parse(raw) {
-            Ok(id) => Ok(id),
-            Err(error) => generated.cloned().ok_or(error),
-        }
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -249,16 +236,6 @@ impl LexiconManifest {
 
     /// 校验全部字段约束；`parse` 与导入路径都会调用。
     pub fn validate(&self) -> Result<(), ManifestError> {
-        self.validate_with_license_limit(true)
-    }
-
-    /// Snapshot validation permits release-v1 publisher metadata to retain its full license
-    /// provenance. Flat manifests keep the historical 256-byte limit through `validate`.
-    pub(crate) fn validate_for_snapshot(&self) -> Result<(), ManifestError> {
-        self.validate_with_license_limit(self.origin != LexiconOrigin::Bundled)
-    }
-
-    fn validate_with_license_limit(&self, limit_license: bool) -> Result<(), ManifestError> {
         if self.schema_version != LEXICON_MANIFEST_SCHEMA_VERSION {
             return Err(ManifestError::UnknownSchema {
                 found: self.schema_version,
@@ -266,16 +243,7 @@ impl LexiconManifest {
             });
         }
         validate_text("name", &self.name, MAX_NAME_BYTES, false)?;
-        validate_text(
-            "license",
-            &self.license,
-            if limit_license {
-                MAX_LICENSE_BYTES
-            } else {
-                usize::MAX
-            },
-            false,
-        )?;
+        validate_text("license", &self.license, MAX_LICENSE_BYTES, false)?;
         validate_text(
             "attribution",
             &self.attribution,

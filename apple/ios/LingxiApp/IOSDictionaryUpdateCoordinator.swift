@@ -29,6 +29,7 @@ final class IOSDictionaryUpdateCoordinator {
         do {
             service = try DictionaryUpdateService(root: root,
                 channelURL: channelURL ?? (Bundle.main.object(forInfoDictionaryKey: "LingxiDictionaryChannelURL") as? String).flatMap(URL.init(string:)),
+                validateResource: IOSDictionaryReleaseValidation.validate,
                 validate: IOSDictionaryReleaseValidation.validate)
         } catch {
             service = nil

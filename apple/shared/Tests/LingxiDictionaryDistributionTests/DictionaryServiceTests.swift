@@ -39,7 +39,7 @@ struct DictionaryServiceTests {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let calls = ValidationCalls()
-        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validate: { installed in
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { installed in
             calls.record()
             guard let base = installed.url(for: "official-base"), try String(contentsOf: base, encoding: .utf8) == "Synthetic licensed test data\n" else {
                 throw DictionaryDistributionError.invalid("Actual resource preflight failed")
@@ -55,7 +55,7 @@ struct DictionaryServiceTests {
         await service.check(manual: true)
         #expect(await service.snapshot().lastHTTPStatus == 304)
         #expect(await service.snapshot().phase == .current)
-        let reopened = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validate: { _ in })
+        let reopened = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await reopened.check(manual: true)
         #expect(await reopened.snapshot().lastHTTPStatus == 304)
         #expect(await reopened.snapshot().activeReleaseID == "2026.11.13.1")
@@ -65,11 +65,11 @@ struct DictionaryServiceTests {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let first = try HTTPFixture()
-        let initial = try DictionaryUpdateService(root: root, channelURL: first.channel, jitter: 0, validate: { _ in })
+        let initial = try DictionaryUpdateService(root: root, channelURL: first.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await initial.check(manual: true)
         try await initial.activatePrepared()
         let second = try HTTPFixture(root: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v2"))
-        let update = try DictionaryUpdateService(root: root, channelURL: second.channel, jitter: 0, validate: { _ in })
+        let update = try DictionaryUpdateService(root: root, channelURL: second.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await update.check(manual: true)
         #expect(await update.snapshot().phase == .available)
         #expect(try DictionaryInstallation(root: root).active()?.release.releaseID == "2026.11.13.1")
@@ -89,63 +89,120 @@ struct DictionaryServiceTests {
         broken.resources = broken.resources.map { var resource = $0; resource.version = broken.releaseID; return resource }
         try JSONEncoder().encode(broken).write(to: manifestURL)
         let bad = try HTTPFixture(mode: "bad-file", root: brokenRoot)
-        let failed = try DictionaryUpdateService(root: root, channelURL: bad.channel, jitter: 0, validate: { _ in })
+        let failed = try DictionaryUpdateService(root: root, channelURL: bad.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await failed.check(manual: true)
         #expect(await failed.snapshot().phase == .failed)
         #expect(try DictionaryInstallation(root: root).active()?.release.releaseID == "2026.11.14.1")
         try await failed.rollback()
         #expect(await failed.snapshot().activeReleaseID == "2026.11.13.1")
-        let reopened = try DictionaryUpdateService(root: root, channelURL: second.channel, jitter: 0, validate: { _ in })
+        let reopened = try DictionaryUpdateService(root: root, channelURL: second.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await reopened.check(manual: true)
         #expect(await reopened.snapshot().phase == .current)
         #expect(await reopened.snapshot().availableReleaseID == nil)
         #expect(try DictionaryInstallation(root: root).blockedReleaseIDs().contains("2026.11.14.1"))
     }
 
-    @Test func rollbackReceiptBindsTwoPreUpgradeReleasesBeforePublishing() async throws {
+    private func prepare(_ id: String, in installation: DictionaryInstallation) throws -> InstalledDictionaryRelease {
+        let stage = installation.root.appendingPathComponent("staging/\(id)")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.releaseID = id
+        release.resources = release.resources.map { var item = $0; item.version = id; return item }
+        return try installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
+    }
+
+    @Test(arguments: ["missing-file", "malformed-receipt", "native-rejected"])
+    func damagedCurrentExtensionAllowsReplacement(mode: String) throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let installation = DictionaryInstallation(root: root)
-        func install(_ id: String) throws -> InstalledDictionaryRelease {
-            let stage = root.appendingPathComponent("staging/\(id)")
-            try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
-            var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
-            release.releaseID = id
-            release.resources = release.resources.map { var item = $0; item.version = id; return item }
-            let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
-            try installation.finalize(installed, validateRelease: { _ in })
-            try installation.activate(installed)
-            return installed
+        let current = try prepare("2026.11.13.1", in: installation)
+        let target = try prepare("2026.11.14.1", in: installation)
+        try installation.finalize(current) { _, _ in }; try installation.activate(current)
+        let indexURL = root.appendingPathComponent("receipts.json")
+        func readIndex() throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
         }
-        let older = try install("2026.11.12.1")
-        let newer = try install("2026.11.13.1")
-        #expect(try installation.receipts(forReleaseID: older.release.releaseID).isEmpty == false)
-        #expect(try installation.receipts(forReleaseID: newer.release.releaseID).isEmpty == false)
-        #expect(try installation.hostResources()?.supportsVersionedABI == true)
-        let candidateStage = root.appendingPathComponent("staging/2026.11.14.1")
-        try FileManager.default.createDirectory(at: candidateStage.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: candidateStage)
-        var candidateRelease = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: candidateStage.appendingPathComponent("manifest.json")))
-        candidateRelease.releaseID = "2026.11.14.1"
-        candidateRelease.resources = candidateRelease.resources.map { var item = $0; item.version = candidateRelease.releaseID; return item }
-        let candidate = try installation.prepare(stage: candidateStage, release: candidateRelease, capabilities: DictionaryUpdateService.capabilities)
-        try installation.finalize(candidate, validateRelease: { _ in })
-        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o555)], ofItemAtPath: root.path)
+        var index = try readIndex()
+        let baseKey = "\(current.release.releaseID)/official-base"
+        let domainKey = "\(current.release.releaseID)/official-domain"
+        var base = try #require(index[baseKey] as? [String: Any])
+        base["preservationMarker"] = "original receipt"
+        index[baseKey] = base
+        switch mode {
+        case "missing-file": try FileManager.default.removeItem(at: #require(current.url(for: "official-domain")))
+        case "malformed-receipt": index[domainKey] = "invalid receipt"
+        default: index.removeValue(forKey: domainKey)
+        }
+        try JSONSerialization.data(withJSONObject: index).write(to: indexURL)
+        let calls = ValidationCalls()
+        let validate: DictionaryResourceValidator = { _, resource, installed in
+            #expect(resource.id == "official-domain" && installed.release.releaseID == current.release.releaseID)
+            calls.record()
+            throw DictionaryDistributionError.invalid("native parser rejected extension")
+        }
+        try installation.finalize(target, validateResource: validate, validateRelease: { _ in })
+        #expect(calls.value == (mode == "native-rejected" ? 1 : 0))
+        let published = try readIndex()
+        #expect((published[baseKey] as? [String: Any])?["preservationMarker"] as? String == "original receipt")
+        if mode == "malformed-receipt" { #expect(published[domainKey] as? String == "invalid receipt") }
+        if mode == "native-rejected" { #expect(published[domainKey] == nil) }
+        let resolved = try #require(try installation.hostResources())
+        #expect(resolved.base.url == current.url(for: "official-base"))
+        #expect(resolved.extensions.isEmpty)
+        let diagnostics = try installation.backfillReceipts { file, resource in try validate(file, resource, current) }
+        #expect(diagnostics.count == 1 && diagnostics[0].contains("official-domain"))
+        try installation.activate(target)
+        #expect(try installation.hostResources()?.extensions.map(\.id) == ["official-domain"])
+    }
+
+    @Test func zeroReceiptCandidateAndRollbackSurviveStateWriteFailures() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let older = try prepare("2026.11.12.1", in: installation)
+        let newer = try prepare("2026.11.13.1", in: installation)
+        try installation.activate(older)
+        try installation.activate(newer)
+        let candidate = try prepare("2026.11.14.1", in: installation)
+        #expect(try installation.receipts().isEmpty)
+        let statePath = root.appendingPathComponent("active.json").path
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: statePath)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: statePath) }
+        let calls = ValidationCalls()
+        let validateCurrent: DictionaryResourceValidator = { _, _, installed in
+            #expect(installed.release.releaseID == newer.release.releaseID)
+            calls.record()
+        }
+        try installation.finalize(candidate, validateResource: validateCurrent, validateRelease: { _ in })
         #expect(throws: (any Error).self) { try installation.activate(candidate) }
-        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: root.path)
+        #expect(try installation.receipts(forReleaseID: candidate.release.releaseID).count == candidate.release.resources.count)
+        #expect(calls.value == newer.release.resources.count)
+        #expect(try installation.hostResources()?.supportsVersionedABI == true)
         #expect(try installation.active()?.release.releaseID == newer.release.releaseID)
         #expect(try installation.hostResources()?.base.url == newer.url(for: "official-base"))
         let channel = URL(string: "https://example.invalid/channel.json")!
-        let refused = try DictionaryUpdateService(root: root, channelURL: channel, validate: { _ in
+        let refused = try DictionaryUpdateService(root: root, channelURL: channel, validateResource: { _, _, _ in }, validate: { _ in
             throw DictionaryDistributionError.invalid("rollback preflight rejected")
         })
         await #expect(throws: (any Error).self) { try await refused.rollback() }
         #expect(try installation.hostResources()?.base.url == newer.url(for: "official-base"))
         #expect(try installation.previous()?.release.releaseID == older.release.releaseID)
-        let accepted = try DictionaryUpdateService(root: root, channelURL: channel, validate: { installed in
+        // Simulate a second pre-upgrade launch, this time through the real rollback path.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
+        #expect(try installation.receipts().isEmpty)
+        #expect(try installation.receipts(forReleaseID: older.release.releaseID).isEmpty)
+        let accepted = try DictionaryUpdateService(root: root, channelURL: channel, validateResource: validateCurrent, validate: { installed in
             #expect(installed.release.releaseID == older.release.releaseID)
         })
+        await #expect(throws: (any Error).self) { try await accepted.rollback() }
+        #expect(try installation.receipts(forReleaseID: older.release.releaseID).count == older.release.resources.count)
+        #expect(calls.value == 2 * newer.release.resources.count)
+        #expect(try installation.hostResources()?.base.url == newer.url(for: "official-base"))
+        #expect(try installation.hostResources()?.supportsVersionedABI == true)
+        #expect(try installation.previous()?.release.releaseID == older.release.releaseID)
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: statePath)
         try await accepted.rollback()
         let resources = try installation.hostResources()
         let resolved = try #require(resources)
@@ -165,7 +222,7 @@ struct DictionaryServiceTests {
         old.resources = old.resources.map { var resource = $0; resource.version = old.releaseID; return resource }
         let installation = DictionaryInstallation(root: root)
         try installation.activate(installation.prepare(stage: stage, release: old, capabilities: DictionaryUpdateService.capabilities))
-        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validate: { _ in })
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { _ in })
         await service.check(manual: true)
         #expect(await service.snapshot().phase == .available)
         var policy = await service.snapshot().policy
@@ -180,7 +237,7 @@ struct DictionaryServiceTests {
         let server = try HTTPFixture(mode: mode)
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validate: { _ in })
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await service.check(manual: true)
         #expect(await service.snapshot().phase == .failed)
         #expect(try DictionaryInstallation(root: root).active() == nil)
@@ -191,11 +248,11 @@ struct DictionaryServiceTests {
         let server = try HTTPFixture(mode: "rate-limit")
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validate: { _ in })
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await service.check(manual: true)
         let policy = await service.snapshot().policy
         #expect(try #require(policy.nextCheck).timeIntervalSince(try #require(policy.lastAttempt)) == 3600)
-        let missing = try DictionaryUpdateService(root: root.appendingPathComponent("missing"), channelURL: nil, validate: { _ in })
+        let missing = try DictionaryUpdateService(root: root.appendingPathComponent("missing"), channelURL: nil, validateResource: { _, _, _ in }, validate: { _ in })
         await missing.check(manual: true)
         #expect(await missing.snapshot().phase == .failed)
         #expect(await missing.snapshot().message?.contains("channel") == true)
@@ -205,7 +262,7 @@ struct DictionaryServiceTests {
         let server = try HTTPFixture(mode: "slow")
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validate: { _ in })
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         async let first: Void = service.check(manual: true)
         async let second: Void = service.check(manual: true)
         _ = await (first, second)
@@ -221,7 +278,7 @@ struct DictionaryServiceTests {
         let server = try HTTPFixture()
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validate: { _ in
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { _ in
             throw DictionaryDistributionError.invalid("Native engine rejected data")
         })
         await service.check(manual: true)

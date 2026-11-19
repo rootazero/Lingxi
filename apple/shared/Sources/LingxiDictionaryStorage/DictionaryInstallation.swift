@@ -41,6 +41,8 @@ public struct DictionaryLegacyImportResult: Sendable {
     public let diagnostics: [DictionaryImportDiagnostic]
     public init(records: [DictionaryImportedResource], diagnostics: [DictionaryImportDiagnostic]) { self.records = records; self.diagnostics = diagnostics }
 }
+public typealias DictionaryResourceValidator = @Sendable (URL, DictionaryResource, InstalledDictionaryRelease) throws -> Void
+
 public struct DictionaryInstallation: Sendable {
     public let root: URL
     private struct State: Codable {
@@ -159,17 +161,28 @@ public struct DictionaryInstallation: Sendable {
     /// Finalizes a prepared release only after host/native validation, then persists its receipts.
     public func finalize(_ installation: InstalledDictionaryRelease,
                          validate: @Sendable (URL, DictionaryResource) throws -> Void) throws {
-        try finalize(installation) { installed in
+        try finalize(installation, validateResource: { file, resource, _ in try validate(file, resource) }) { installed in
             for resource in installed.release.resources { try validate(installed.url(resource: resource), resource) }
         }
     }
 
     /// Runs a whole-release validator once before binding receipts to the verified files.
     public func finalize(_ installation: InstalledDictionaryRelease,
+                         validateResource: DictionaryResourceValidator,
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         try verify(installation.release) { installation.url(resource: $0) }
         try validateRelease(installation)
-        try writeReceipts(for: installation.release, installation: installation)
+        // A failed active.json write must leave the old base bound in the published index.
+        let index = try receiptIndex()
+        var entries = index?.entries ?? [:]
+        if let current = try active(), current.release.releaseID != installation.release.releaseID {
+            _ = try bindReceipts(for: current, index: index, entries: &entries, skipDamagedExtensions: true) {
+                try validateResource($0, $1, current)
+            }
+        }
+        // All target resources have already passed whole-release native validation.
+        _ = try bindReceipts(for: installation, index: index, entries: &entries, skipDamagedExtensions: false) { _, _ in }
+        if entries.count != index?.entries.count { try saveReceiptEntries(entries) }
     }
 
     public func needsReceiptBackfill(_ installed: InstalledDictionaryRelease) throws -> Bool {
@@ -183,12 +196,18 @@ public struct DictionaryInstallation: Sendable {
     @discardableResult
     public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
         guard let installed = try active() else { return [] }
-        let releaseID = installed.release.releaseID
         let index = try receiptIndex()
-        let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
         var entries = index?.entries ?? [:]
+        let diagnostics = try bindReceipts(for: installed, index: index, entries: &entries, skipDamagedExtensions: true, validate: validate)
+        if entries.count != index?.entries.count { try saveReceiptEntries(entries) }
+        return diagnostics
+    }
+
+    private func bindReceipts(for installed: InstalledDictionaryRelease, index: ReceiptIndex?, entries: inout [String: Any],
+                              skipDamagedExtensions: Bool, validate: (URL, DictionaryResource) throws -> Void) throws -> [String] {
+        let releaseID = installed.release.releaseID
+        let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
         var diagnostics: [String] = []
-        var addedReceipt = false
         let resources = installed.release.resources
         for resource in resources.filter({ $0.kind == "base" }) + resources.filter({ $0.kind != "base" }) {
             do {
@@ -200,19 +219,21 @@ public struct DictionaryInstallation: Sendable {
                     // As in host resolution, bind an already-verified receipt to its current file identity.
                     try validateReceiptIdentity(existing, resource: resource, releaseID: releaseID, file: file)
                 } else {
-                    guard try fileLength(file) == resource.byteLength, try dictionarySHA256(file: file) == resource.sha256 else {
+                    let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
+                    guard value.byteLength == UInt64(exactly: resource.byteLength), value.sha256 == resource.sha256 else {
                         throw DictionaryDistributionError.invalid("Dictionary manifest binding mismatch: \(resource.id)")
                     }
                     try validate(file, resource)
-                    let value = try receipt(resourceID: resource.id, releaseID: releaseID, file: file)
+                    try validateReceiptIdentity(value, resource: resource, releaseID: releaseID, file: file)
                     entries["\(releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
-                    addedReceipt = true
                 }
             } catch {
-                if resource.kind == "extension" { diagnostics.append("\(resource.id): \(error.localizedDescription)") } else { throw error }
+                guard skipDamagedExtensions && resource.kind == "extension" else { throw error }
+                let diagnostic = "\(resource.id): \(error.localizedDescription)"
+                diagnostics.append(diagnostic)
+                NSLog("Skipping dictionary extension %@", diagnostic)
             }
         }
-        if addedReceipt { try saveReceiptEntries(entries) }
         return diagnostics
     }
 
@@ -418,38 +439,18 @@ public struct DictionaryInstallation: Sendable {
     }
 
     @discardableResult
-    public func rollback(validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws -> InstalledDictionaryRelease {
+    public func rollback(validateResource: DictionaryResourceValidator,
+                         validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws -> InstalledDictionaryRelease {
         var value = try state()
         guard let previous = value.previous, let target = try load(previous) else {
             throw DictionaryDistributionError.invalid("No previous dictionary installation")
         }
-        try finalize(target, validateRelease: validateRelease)
+        try finalize(target, validateResource: validateResource, validateRelease: validateRelease)
         if let active = value.active { value.blocked.insert(active) }
         value.previous = nil
         value.active = previous
         try save(value)
         return target
-    }
-
-    private func writeReceipts(for release: DictionaryRelease, installation: InstalledDictionaryRelease) throws {
-        // Publish a complete index. If this is an upgrade or rollback, first preserve the
-        // pre-receipt active release so a later active.json failure cannot strand it.
-        var entries = try receiptIndex()?.entries ?? [:]
-        if let activeID = try state().active,
-           activeID != release.releaseID,
-           let active = try load(activeID) {
-            try verify(active.release) { active.url(resource: $0) }
-            for resource in active.release.resources {
-                let value = try receipt(resourceID: resource.id, releaseID: activeID, file: active.url(resource: resource))
-                entries["\(activeID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
-            }
-        }
-        for resource in release.resources {
-            let file = installation.url(resource: resource)
-            let value = try receipt(resourceID: resource.id, releaseID: release.releaseID, file: file)
-            entries["\(release.releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
-        }
-        try saveReceiptEntries(entries)
     }
 
     private func saveReceiptEntries(_ entries: [String: Any]) throws {

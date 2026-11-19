@@ -59,6 +59,7 @@ pub struct ImportedResource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfficialProvenance {
     pub resource_id: String,
+    pub filename: String,
     pub release_id: String,
     pub source_revision: Option<String>,
     pub tool_revision: Option<String>,
@@ -174,7 +175,7 @@ pub fn build_snapshot_with_diagnostics(
             .filter(|resource| resource.kind == "license")
             .map(|resource| resource.id.as_str())
             .collect();
-        let release_ids = release_lexicon_ids(&manifest.resources)?;
+        let release_ids = release_lexicon_ids(&manifest.resources, imported_selection_ids)?;
         for resource in &manifest.resources {
             let kind = match resource.kind.as_str() {
                 "base" => LexiconKind::Base,
@@ -201,7 +202,7 @@ pub fn build_snapshot_with_diagnostics(
                         &path, &relative, resource, release_id, receipts,
                     )?;
                     Ok((
-                        lex_manifest(&manifest, resource, kind, &release_ids)?,
+                        lex_manifest(resource, kind, &release_ids)?,
                         fingerprint,
                         path,
                     ))
@@ -212,6 +213,7 @@ pub fn build_snapshot_with_diagnostics(
                         entry.0.id.clone(),
                         OfficialProvenance {
                             resource_id: resource.id.clone(),
+                            filename: resource.filename.clone(),
                             release_id: manifest.release_id.clone(),
                             source_revision: manifest.source_revision.clone(),
                             tool_revision: manifest.tool_revision.clone(),
@@ -480,27 +482,31 @@ fn validate_receipt(
 
 fn release_lexicon_ids(
     resources: &[Resource],
+    selected_imports: &[String],
 ) -> Result<BTreeMap<String, LexiconId>, CatalogError> {
-    let literal_ids: BTreeSet<String> = resources
+    let imported_ids: BTreeSet<_> = selected_imports.iter().map(String::as_str).collect();
+    let reserved: BTreeSet<_> = resources
         .iter()
-        .filter_map(|resource| LexiconId::parse(&resource.id).ok())
-        .map(|id| id.as_str().to_owned())
+        .map(|resource| resource.id.as_str())
+        .chain(imported_ids.iter().copied())
         .collect();
-    let invalid_ids: BTreeSet<String> = resources
+    let needs_alias: BTreeSet<String> = resources
         .iter()
         .filter(|resource| matches!(resource.kind.as_str(), "base" | "extension"))
-        .filter(|resource| LexiconId::parse(&resource.id).is_err())
+        .filter(|resource| {
+            LexiconId::parse(&resource.id).is_err() || imported_ids.contains(resource.id.as_str())
+        })
         .map(|resource| resource.id.clone())
         .collect();
     let mut generated = BTreeMap::new();
     let mut ordinal = 0u32;
-    for resource_id in invalid_ids {
+    for resource_id in needs_alias {
         let id = loop {
             let candidate = format!("release-{ordinal:x}");
             ordinal = ordinal
                 .checked_add(1)
                 .ok_or_else(|| CatalogError::Snapshot("release ID namespace exhausted".into()))?;
-            if !literal_ids.contains(&candidate) {
+            if !reserved.contains(candidate.as_str()) {
                 break LexiconId::parse(&candidate)
                     .map_err(|_| CatalogError::Snapshot("invalid generated release ID".into()))?;
             }
@@ -511,41 +517,33 @@ fn release_lexicon_ids(
 }
 
 fn lex_manifest(
-    release: &ReleaseManifest,
     resource: &Resource,
     kind: LexiconKind,
     release_ids: &BTreeMap<String, LexiconId>,
 ) -> Result<LexiconManifest, CatalogError> {
-    let id = LexiconId::from_release_id(&resource.id, release_ids.get(&resource.id))
-        .map_err(|e| DistributionError::Manifest(e.to_string()))?;
-    let file_name = Path::new(&resource.filename)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| CatalogError::Snapshot("invalid payload filename".into()))?
-        .to_owned();
+    let id = match release_ids.get(&resource.id) {
+        Some(alias) => alias.clone(),
+        None => LexiconId::parse(&resource.id)?,
+    };
+    // The explicit payload path and official provenance are authoritative. Keep the
+    // internal flat record valid without normalizing or truncating publisher evidence.
+    let file_name = format!("{id}.lx");
     let manifest = LexiconManifest {
         schema_version: 1,
         id,
         kind,
         origin: LexiconOrigin::Bundled,
         name: file_name.clone(),
-        license: resource
-            .license
-            .clone()
-            .unwrap_or_else(|| "unspecified".into()),
+        license: "see official provenance".into(),
         attribution: String::new(),
-        source: resource.url.clone().unwrap_or_default(),
-        source_revision: release.source_revision.clone().unwrap_or_default(),
-        data_version: if resource.version.is_empty() {
-            "unknown".into()
-        } else {
-            resource.version.clone()
-        },
+        source: String::new(),
+        source_revision: String::new(),
+        data_version: "1".into(),
         sha256: Some(resource.sha256.clone()),
         entry_count: resource.entry_count,
         file_name,
     };
-    manifest.validate_for_snapshot()?;
+    manifest.validate()?;
     Ok(manifest)
 }
 fn local_manifest(
@@ -633,8 +631,19 @@ impl Resource {
             })
             .transpose()?
             .unwrap_or_default();
+        let id = text("id")?;
+        // Mirrors distribution/release.py:safe_name; this grammar is broader than LexiconId.
+        if !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(DistributionError::Manifest(format!(
+                "invalid resource id `{id}`"
+            )));
+        }
         Ok(Self {
-            id: text("id")?,
+            id,
             kind: text("kind")?,
             filename: text("filename")?,
             byte_length: number("byte_length")?,

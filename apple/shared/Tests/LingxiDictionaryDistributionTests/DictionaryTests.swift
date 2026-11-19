@@ -109,10 +109,10 @@ struct DictionaryInstallationTests {
         let second = try installation.prepare(stage: secondStage, release: secondRelease, capabilities: capabilities)
         try installation.activate(second)
         #expect(try installation.previous()?.release.releaseID == "2026.11.13.1")
-        try installation.rollback { _ in }
+        try installation.rollback(validateResource: { _, _, _ in }) { _ in }
         #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         #expect(try installation.blockedReleaseIDs().contains("2026.11.14.1") == true)
-        #expect(throws: (any Error).self) { try installation.rollback { _ in } }
+        #expect(throws: (any Error).self) { try installation.rollback(validateResource: { _, _, _ in }) { _ in } }
         #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         secondRelease.resources[0].license = "changed immutable metadata"
         let thirdStage = root.appendingPathComponent("staging/third")
@@ -237,7 +237,7 @@ struct DictionaryInstallationTests {
         #expect(throws: (any Error).self) { try installation.finalize(b) { _, _ in } }
         try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
         try receiptBackup.write(to: root.appendingPathComponent("receipts.json"))
-        try installation.finalize(b) { _, _ in }; try installation.activate(b); try installation.rollback { _ in }
+        try installation.finalize(b) { _, _ in }; try installation.activate(b); try installation.rollback(validateResource: { _, _, _ in }) { _ in }
         let rolledBackReceipt = try #require(try installation.receipts(forReleaseID: a.release.releaseID)["official-base"])
         #expect(rolledBackReceipt.resourceID == aReceipt.resourceID)
         #expect(rolledBackReceipt.releaseID == aReceipt.releaseID)

@@ -246,12 +246,12 @@ fn adopts_checked_in_v1_provenance_without_inventing_attribution_or_rehashing() 
             provenance.url,
             Some(format!(
                 "https://example.org/releases/download/{FIXTURE_RELEASE}/{}",
-                entry.file_name
+                provenance.filename
             ))
         );
         assert_eq!(provenance.license.as_deref(), Some("test-only"));
         assert_eq!(provenance.license_dependencies, ["notice"]);
-        assert_eq!(entry.source_revision, "b".repeat(40));
+        entry.validate().unwrap();
         assert_eq!(entry.origin, dict::LexiconOrigin::Bundled);
         assert_eq!(entry.sha256.as_deref(), Some(FIXTURE_SHA));
         assert!(entry.attribution.is_empty());
@@ -260,21 +260,38 @@ fn adopts_checked_in_v1_provenance_without_inventing_attribution_or_rehashing() 
 }
 
 #[test]
-fn retains_publisher_valid_long_license_in_official_provenance() {
+fn full_release_metadata_round_trips_without_relaxing_flat_snapshots() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let base = install(root, "official-base", BASE_PATH);
-    let license = "L".repeat(257);
-    let release = format!(
-        r#"{{"schema_version":1,"release_id":"2026.11.18.1","resources":[{{"id":"official-base","kind":"base","filename":"base.lx","byte_length":{},"sha256":"{}","license":"{}"}}]}}"#,
-        base.byte_length,
-        "0".repeat(64),
-        license
+    let version = format!("2026.11.13.{}", "1".repeat(70));
+    let filename = format!("{}.lx", "a".repeat(140));
+    let url = format!("https://example.org/{}", "s".repeat(1024));
+    let license = format!("{}\nsecond line\u{7f}", "L".repeat(257));
+    let mut base = install(
+        root,
+        "official-base",
+        &format!("base/official/{version}/{filename}"),
     );
+    base.release_id = Some(version.clone());
+    base.sha256 = "bd2661a03d5e93d6ed7d0fc0c335e868b6bff219379a4fb550a60028d8cd9dfc".into();
+    let release =
+        include_str!("../../../../distribution/fixtures/synthetic-v1/release/manifest.json")
+            .replace(
+                "https://example.org/releases/download/2026.11.13.1/base.lx",
+                &url,
+            )
+            .replace("2026.11.13.1", &version)
+            .replace("base.lx", &filename)
+            .replace("test-only", &license.replace('\n', "\\n"))
+            .replacen(
+                "\"byte_length\": 29",
+                &format!("\"byte_length\": {}", base.byte_length),
+                1,
+            );
     let snapshot = build_snapshot(
         root,
         release.as_bytes(),
-        Some(RELEASE),
+        Some(&version),
         None,
         &[],
         &[],
@@ -282,15 +299,16 @@ fn retains_publisher_valid_long_license_in_official_provenance() {
     )
     .unwrap();
     let entry = snapshot.enabled().next().unwrap();
-    assert_eq!(entry.license, license);
-    assert_eq!(
-        snapshot
-            .official_provenance(&entry.id)
-            .unwrap()
-            .license
-            .as_deref(),
-        Some(license.as_str())
-    );
+    entry.validate().unwrap();
+    let provenance = snapshot.official_provenance(&entry.id).unwrap();
+    assert_eq!(provenance.license.as_deref(), Some(license.as_str()));
+    assert_eq!(provenance.url.as_deref(), Some(url.as_str()));
+    assert_eq!(provenance.version, version);
+    assert_eq!(provenance.filename, filename);
+    assert_eq!(provenance.license_dependencies, ["notice"]);
+    let mut flat = entry.clone();
+    flat.license = "L".repeat(257);
+    assert!(dict::LexiconSnapshot::new(1, vec![flat], vec![entry.id.clone()]).is_err());
 }
 
 #[test]
@@ -346,6 +364,65 @@ fn release_ids_are_bounded_parseable_and_collision_safe() {
             .resource_id,
         "Base"
     );
+}
+
+#[test]
+fn release_aliases_reserve_selected_imports_and_literal_collisions() {
+    let temp = tempfile::tempdir().unwrap();
+    for official in ["Base", "release-0"] {
+        let root = temp.path();
+        let mut imported = import_base(root);
+        imported.id = "release-0".into();
+        imported.receipt.resource_id = imported.id.clone();
+        imported.kind = dict::LexiconKind::Domain;
+        let base = install(root, official, BASE_PATH);
+        let bytes = String::from_utf8(manifest(base.byte_length, 1))
+            .unwrap()
+            .replace("official-base", official);
+        let snapshot = build_snapshot(
+            root,
+            bytes.as_bytes(),
+            Some(RELEASE),
+            None,
+            &[imported.id.clone()],
+            &[imported],
+            &[base],
+        )
+        .unwrap();
+        let id = dict::LexiconId::parse("release-0").unwrap();
+        assert_eq!(snapshot.enabled().count(), 2);
+        assert!(snapshot.official_provenance(&id).is_none());
+        let base = snapshot
+            .enabled()
+            .find(|entry| entry.kind == dict::LexiconKind::Base)
+            .unwrap();
+        assert_ne!(base.id, id);
+        assert_eq!(
+            snapshot.official_provenance(&base.id).unwrap().resource_id,
+            official
+        );
+    }
+}
+
+#[test]
+fn malformed_external_ids_are_rejected_before_alias_allocation() {
+    let temp = tempfile::tempdir().unwrap();
+    for id in ["bad/id", "-prefix", "non ascii", "", "dots/.."] {
+        let bytes = String::from_utf8(manifest(1, 1))
+            .unwrap()
+            .replace("official-base", id);
+        let error = build_snapshot(
+            temp.path(),
+            bytes.as_bytes(),
+            Some(RELEASE),
+            None,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("invalid resource id"), "{error}");
+    }
 }
 
 #[test]

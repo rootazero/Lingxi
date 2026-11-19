@@ -11,7 +11,7 @@ extension RustFFIBackend {
         }
     }
 
-    static func validateDictionaryResource(_ url: URL, resource: DictionaryResource, installed: InstalledDictionaryRelease) throws {
+    public static func validateDictionaryResource(_ url: URL, resource: DictionaryResource, installed: InstalledDictionaryRelease) throws {
         if resource.kind == "auxiliary" {
             let manifest = try auxiliaryManifest(for: resource, installed: installed)
             let stats = try inspectAuxiliaryResource(path: url.path, rule: manifest.wordRule)

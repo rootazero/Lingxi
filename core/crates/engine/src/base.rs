@@ -142,10 +142,12 @@ impl Base {
                 match Dictionary::open(&path) {
                     Ok(dictionary) => Some(dictionary),
                     Err(error) => {
-                        diagnostics.push(format!(
-                            "{}: failed to open extension payload: {}",
-                            manifest.id, error
-                        ));
+                        let id = snapshot.official_provenance(&manifest.id).map_or_else(
+                            || manifest.id.as_str(),
+                            |official| official.resource_id.as_str(),
+                        );
+                        diagnostics
+                            .push(format!("{id}: failed to open extension payload: {error}"));
                         None
                     }
                 }

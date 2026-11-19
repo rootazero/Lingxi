@@ -76,3 +76,27 @@ Compared the before/after `18a9f19f` snapshots for `core/crates/ffi/src/host.rs`
 | `git diff --check` | Exit 0 |
 
 The full workspace CLI compile failure, all-target workspace Clippy baseline failure, hosted iOS XCTest dependency failure, and full macOS Swift baseline failure documented above were not changed or rerun in this fix loop. Interactive keyboard reload, physical devices, and performance percentiles remain unverified. No push, reset, stash, or protected-file staging was performed.
+
+## Review of `faf7296e`: five fixes and interrupted-write evidence
+
+1. Finalization uses the same per-resource binding as backfill for the current release. It retains verified receipt objects, checks their file identities, and calls the platform native parser for missing receipts. A missing extension file, malformed receipt, or native validation rejection logs `official-domain` and the cause without blocking the healthy target. The regression checks all three cases, including retention of an unknown field in the base receipt and non-replacement of the malformed extension receipt. The target still requires whole-release validation.
+2. Official lexicons use a strict internal flat manifest with an explicit payload path. The original ID, filename, release/version, revisions, URL, license text and license dependencies remain available in official provenance. Ordinary bundled and user flat manifests retain the same limits. The publisher's `distribution.release.validate_manifest` accepted the full synthetic-v1 fixture with a 143-byte filename, 1,044-byte HTTPS URL, 270-byte multiline license containing DEL, and 81-byte version. The Rust fixture-derived test opens a real LX and compares the original values; a flat bundled entry with a 257-byte license still fails.
+3. Alias allocation reserves selected imported IDs and official literals, including an official ID equal to an imported ID. Mixed official/import snapshots preserve distinct, parseable IDs and original provenance.
+4. A post-snapshot engine-open failure reports `Broken: failed to open extension payload: file too small: 3 bytes`, not a generated alias. The healthy base and domain still load.
+5. Resource IDs must match the publisher's `[A-Za-z0-9][A-Za-z0-9._-]*` before alias allocation. Invalid raw IDs (including `bad/id`) are rejected.
+
+`zeroReceiptCandidateAndRollbackSurviveStateWriteFailures` starts each failure path with zero receipts and makes only `active.json` immutable. Candidate finalization and actual service rollback both publish six target receipts before their state writes fail; the old base still resolves through the versioned ABI. Rollback succeeds after removing immutability. Validators are injected spies in the service regressions; both app builds below compile the production native validators.
+
+| Gate (all exit 0) | Result |
+| --- | --- |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict --test distribution_catalog` | 18 passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p engine --test catalog_adoption` | 12 passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict -p engine -p ffi` | 1,254 passed, 0 failed, 8 ignored |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo fmt --all --check` and guarded `cargo clippy -j 2 -p dict -p engine -p ffi --lib -- -D warnings` | Both passed |
+| `cd apple/shared && swift test --jobs 2 --filter DictionaryServiceTests` and full `swift test --jobs 2` | 9 focused; 55 total |
+| `cd apple/ios && swift test --jobs 2` | 297 passed |
+| `cd apple/macos && swift build --jobs 2 --target InputController` | Build passed with existing concurrency warnings |
+| `cd apple/ios && xcodebuild -jobs 2 -scheme LingxiIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/lingxi-task7-ios-derived build` | `BUILD SUCCEEDED` |
+| `git diff --check`; protected patch `git apply --reverse --check` (worktree), `git apply --cached --check` (index), normalized diff comparison | All passed; saved patch blob `287620166ce572054d4a4e86dcca6b5517b66303`. Task 6 report remains unstaged (worktree blob `b828dc9e5d0d3708e925527877dede90031171d0`). |
+
+Confirmed scope limitation: the publisher accepts any safe filename, but the existing Rust and Swift hosts require `.lx` for official base and extension payloads. Publishing a non-`.lx` base prevents official base adoption; a non-`.lx` extension is omitted. This round did not change payload recognition. The previously documented full-workspace Rust CLI/Clippy, hosted iOS XCTest, and full macOS Swift blockers were not rerun; no device, interactive keyboard, or performance claim is made. No push, reset, or stash.

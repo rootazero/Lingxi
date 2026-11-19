@@ -17,6 +17,7 @@ extension InputController {
         updater.start(
             configurationDirectory: LingxiConfigurationStore.shared.directoryURL,
             channelURL: (Bundle.main.object(forInfoDictionaryKey: "LingxiDictionaryChannelURL") as? String).flatMap(URL.init(string:)),
+            validateResource: RustFFIBackend.validateDictionaryResource,
             validate: RustFFIBackend.validateDictionaryRelease)
         if HostConfig.defaultBase() == nil {
             PreferencesWindowController.shared.show(category: .dictionary)

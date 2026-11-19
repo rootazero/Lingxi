@@ -34,6 +34,7 @@ public actor DictionaryUpdateService {
     private let supported: [String: Int]
     private let session: URLSession
     private let jitter: TimeInterval
+    private let validateResource: DictionaryResourceValidator
     private let validate: @Sendable (InstalledDictionaryRelease) throws -> Void
     private var persistent: Persistent
     private var view = DictionaryUpdateSnapshot()
@@ -43,11 +44,13 @@ public actor DictionaryUpdateService {
 
     public init(root: URL, channelURL: URL?, capabilities: [String: Int] = DictionaryUpdateService.capabilities,
                 session: URLSession? = nil, jitter: TimeInterval = 0,
+                validateResource: @escaping DictionaryResourceValidator,
                 validate: @escaping @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         installation = DictionaryInstallation(root: root)
         self.channelURL = channelURL
         supported = capabilities
         self.jitter = jitter
+        self.validateResource = validateResource
         self.validate = validate
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
@@ -87,7 +90,7 @@ public actor DictionaryUpdateService {
                 throw DictionaryDistributionError.invalid("Dictionary release was withdrawn")
             }
         }
-        try installation.finalize(prepared, validateRelease: validate)
+        try installation.finalize(prepared, validateResource: validateResource, validateRelease: validate)
         try installation.activate(prepared)
         self.prepared = nil
         view.activeReleaseID = prepared.release.releaseID
@@ -96,7 +99,7 @@ public actor DictionaryUpdateService {
     }
 
     public func rollback() throws {
-        let target = try installation.rollback(validateRelease: validate)
+        let target = try installation.rollback(validateResource: validateResource, validateRelease: validate)
         prepared = nil
         available = nil
         view.activeReleaseID = target.release.releaseID
@@ -214,7 +217,7 @@ public actor DictionaryUpdateService {
                 view.downloadBytes += resource.byteLength
             }
             let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
-            try installation.finalize(candidate, validateRelease: validate)
+            try installation.finalize(candidate, validateResource: validateResource, validateRelease: validate)
             try Task.checkCancellation()
             prepared = candidate
             view.phase = .readyToActivate

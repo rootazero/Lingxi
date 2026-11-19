@@ -23,12 +23,13 @@ public final class DictionaryUpdateCoordinator {
     public init() {}
 
     public func start(configurationDirectory: URL, channelURL: URL?,
+                      validateResource: @escaping DictionaryResourceValidator,
                       validate: @escaping @Sendable (InstalledDictionaryRelease) throws -> Void) {
         guard service == nil else { return }
         do {
             service = try DictionaryUpdateService(
                 root: configurationDirectory.appendingPathComponent("dict"), channelURL: channelURL,
-                jitter: Double.random(in: 0...7200), validate: validate)
+                jitter: Double.random(in: 0...7200), validateResource: validateResource, validate: validate)
         } catch {
             errorMessage = error.localizedDescription
             notify()

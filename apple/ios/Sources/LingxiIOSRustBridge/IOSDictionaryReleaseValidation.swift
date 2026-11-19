@@ -51,7 +51,7 @@ public enum IOSDictionaryReleaseValidation {
         }
     }
 
-    private static func validate(_ file: URL, resource: DictionaryResource, installed: InstalledDictionaryRelease) throws {
+    public static func validate(_ file: URL, resource: DictionaryResource, installed: InstalledDictionaryRelease) throws {
         #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
         let path = Array(file.path.utf8)
         if resource.kind == "auxiliary" {

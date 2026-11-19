@@ -532,6 +532,69 @@ fn explicit_snapshot_skips_bad_extension_with_identity_and_cause() {
 }
 
 #[test]
+fn engine_open_failure_reports_original_official_extension_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut receipts = Vec::new();
+    let mut resources = Vec::new();
+    let release = "2026.11.18.1";
+    let sha = "0".repeat(64);
+    for (id, kind, category) in [
+        ("base", "base", "base"),
+        ("good", "extension", "extensions"),
+        ("Broken", "extension", "extensions"),
+    ] {
+        let relative = format!("{category}/official/{release}/{id}.lx");
+        let path = temp.path().join(&relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        dict::Dictionary::parse_tsv(BASE_TSV)
+            .unwrap()
+            .save(&path, 1)
+            .unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        let len = meta.len();
+        let modified = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        receipts.push(dict::VerificationReceipt {
+            resource_id: id.into(),
+            release_id: Some(release.into()),
+            relative_path: relative,
+            byte_length: len,
+            sha256: sha.clone(),
+            file_identity: dict::FileIdentity {
+                modified_seconds: modified.as_secs(),
+                modified_nanoseconds: modified.subsec_nanos(),
+            },
+        });
+        resources.push(format!(r#"{{"id":"{id}","kind":"{kind}","filename":"{id}.lx","byte_length":{len},"sha256":"{sha}"}}"#));
+    }
+    let manifest = format!(
+        r#"{{"schema_version":1,"release_id":"{release}","resources":[{}]}}"#,
+        resources.join(",")
+    );
+    let snapshot = dict::build_snapshot(
+        temp.path(),
+        manifest.as_bytes(),
+        Some(release),
+        None,
+        &[],
+        &[],
+        &receipts,
+    )
+    .unwrap();
+    assert_eq!(snapshot.enabled().count(), 3);
+    fs::write(temp.path().join(&receipts[2].relative_path), b"bad").unwrap();
+    let (base, diagnostics) = Base::open_snapshot_with_diagnostics(temp.path(), &snapshot).unwrap();
+    assert!(base.domain.is_some());
+    assert_eq!(
+        diagnostics,
+        ["Broken: failed to open extension payload: file too small: 3 bytes"]
+    );
+}
+
+#[test]
 fn reload_catalog_adopts_catalog_and_same_content_is_a_noop() {
     let temp = tempfile::tempdir().unwrap();
     write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);

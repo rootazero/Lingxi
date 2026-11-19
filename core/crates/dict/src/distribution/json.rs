@@ -166,13 +166,13 @@ impl<'a> JsonValueParser<'a> {
                         _ => return Err(self.error("unsupported escape")),
                     }
                 }
-                b if b.is_ascii_control() => {
+                b if b < 0x20 => {
                     return Err(self.error("control character in string"));
                 }
                 _ => {
                     let start = self.pos;
                     while let Some(byte) = self.text.get(self.pos).copied() {
-                        if byte == b'"' || byte == b'\\' || byte.is_ascii_control() {
+                        if byte == b'"' || byte == b'\\' || byte < 0x20 {
                             break;
                         }
                         self.pos += 1;

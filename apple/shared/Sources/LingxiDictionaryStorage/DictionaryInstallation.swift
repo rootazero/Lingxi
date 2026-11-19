@@ -357,15 +357,37 @@ public struct DictionaryInstallation: Sendable {
         return diagnostics
     }
 
+    /// A link at the dictionary root resolves away, so every child path would validate inside the
+    /// link target. Missing roots are created later and have no link to follow yet.
+    private func requireTrustedRoot() throws {
+        guard root.standardizedFileURL.lastPathComponent == root.lastPathComponent else {
+            throw DictionaryDistributionError.invalid("Invalid dictionary root: \(root.path)")
+        }
+        // `attributesOfItem` reports the item itself, so a link is caught even when its target is missing.
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: root.path) else { return }
+        guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else {
+            throw DictionaryDistributionError.invalid("Dictionary root is a symbolic link: \(root.path)")
+        }
+        let parent = root.deletingLastPathComponent().resolvingSymlinksInPath()
+        let expected = parent.appendingPathComponent(root.lastPathComponent, isDirectory: true)
+        guard root.resolvingSymlinksInPath() == expected else {
+            throw DictionaryDistributionError.invalid("Dictionary root is not the expected directory: \(root.path)")
+        }
+    }
+
     /// Check every existing parent before creating any missing directories. Resolving just
     /// the final path can miss a symlink when a later component does not exist yet.
     public func validateImportDirectory(_ directory: URL) throws {
-        let components = directory.pathComponents
-        guard components.starts(with: root.pathComponents) else {
+        try requireTrustedRoot()
+        guard !directory.pathComponents.contains(where: { $0 == ".." || $0 == "." }) else {
+            throw DictionaryDistributionError.invalid("Invalid import directory component")
+        }
+        let components = directory.standardizedFileURL.pathComponents
+        guard components.starts(with: root.standardizedFileURL.pathComponents) else {
             throw DictionaryDistributionError.invalid("Import directory is outside the dictionary root")
         }
-        var parent = root.resolvingSymlinksInPath()
-        for component in components.dropFirst(root.pathComponents.count) {
+        var parent = root.standardizedFileURL
+        for component in components.dropFirst(root.standardizedFileURL.pathComponents.count) {
             guard component != "..", component != "." else {
                 throw DictionaryDistributionError.invalid("Invalid import directory component")
             }
@@ -628,6 +650,7 @@ public struct DictionaryInstallation: Sendable {
     }
 
     private func receipt(resourceID: String, releaseID: String?, file: URL) throws -> DictionaryVerificationReceipt {
+        try requireTrustedRoot()
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw DictionaryDistributionError.invalid("Dictionary resource is not a regular file") }
         let length = UInt64(try fileLength(file))
@@ -639,6 +662,7 @@ public struct DictionaryInstallation: Sendable {
 
     public func importReceiptMatches(_ record: DictionaryImportedResource) -> Bool {
         let value = record.receipt
+        guard (try? requireTrustedRoot()) != nil else { return false }
         let directory = root.resolvingSymlinksInPath()
         let file = directory.appendingPathComponent(record.path)
         return value.resourceID == record.id && value.releaseID == nil

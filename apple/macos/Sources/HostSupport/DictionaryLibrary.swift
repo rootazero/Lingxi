@@ -58,6 +58,7 @@ public enum DictionaryLibraryError: LocalizedError {
     case unknownDictionary(String)
     case cannotReplaceActiveBase
     case exportDestinationMissing
+    case invalidImportedIdentity(String)
 
     public var errorDescription: String? {
         switch self {
@@ -66,6 +67,7 @@ public enum DictionaryLibraryError: LocalizedError {
         case let .unknownDictionary(id): return "找不到词库：\(id)"
         case .cannotReplaceActiveBase: return "无法替换当前生效的基础词库。"
         case .exportDestinationMissing: return "导出目录不可用。"
+        case let .invalidImportedIdentity(id): return "词库标识不安全：\(id)"
         }
     }
 }
@@ -191,6 +193,9 @@ public final class DictionaryLibrary: @unchecked Sendable {
             let marker = root.appendingPathComponent("legacy-library-imports-registered")
             try migrateLegacy()
             let installation = DictionaryInstallation(root: root.resolvingSymlinksInPath())
+            // The migration marker skips migrateLegacy's own check, so the import parents are verified
+            // here before any record, selection, or state write.
+            try validateImportDirectories(in: installation)
             // Earlier builds could write the marker while still registering unsafe basenames.
             let byID = Dictionary(grouping: try installation.importedResources(), by: \.id)
             for id in byID.keys.sorted() {
@@ -466,10 +471,17 @@ public final class DictionaryLibrary: @unchecked Sendable {
 
     private func prepareDirectories() throws {
         let installation = DictionaryInstallation(root: root)
-        try installation.validateImportDirectory(baseRoot)
-        try installation.validateImportDirectory(extensionRoot)
+        try validateImportDirectories(in: installation)
         try fileManager.createDirectory(at: baseRoot, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: extensionRoot, withIntermediateDirectories: true)
+    }
+
+    /// Both canonical import directories share one trust policy with the receipt path.
+    private func validateImportDirectories(in installation: DictionaryInstallation) throws {
+        try installation.validateImportDirectory(
+            installation.root.appendingPathComponent("base/imported", isDirectory: true))
+        try installation.validateImportDirectory(
+            installation.root.appendingPathComponent("extensions/imported", isDirectory: true))
     }
 
     private func loadState() throws -> State {
@@ -495,15 +507,21 @@ public final class DictionaryLibrary: @unchecked Sendable {
                                       publish: (String) throws -> T) throws -> T {
         let source = installation.root.appendingPathComponent(path)
         guard !Self.isNativeFilename(source.lastPathComponent) else { return try publish(path) }
-        try installation.validateImportDirectory(source.deletingLastPathComponent())
+        // The directory is checked first, then the record identity, so nothing is linked before both hold.
+        let directory = source.deletingLastPathComponent()
+        try installation.validateImportDirectory(directory)
         let prefix = (path as NSString).deletingLastPathComponent
         // Keep the old filename and inode available. A symlink is not a valid receipt payload.
         let stem = String(id.prefix(100))
+        guard DictionaryRelease.validName(stem) else { throw DictionaryLibraryError.invalidImportedIdentity(id) }
         var suffix = 0
         while true {
             let filename = suffix == 0 ? "\(stem).lx" : "\(stem)-\(suffix).lx"
             let nativePath = "\(prefix)/\(filename)"
-            let destination = installation.root.appendingPathComponent(nativePath)
+            let destination = directory.appendingPathComponent(filename)
+            guard destination.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL else {
+                throw DictionaryLibraryError.invalidImportedIdentity(id)
+            }
             do {
                 try fileManager.linkItem(at: source, to: destination)
             } catch let error as CocoaError where error.code == .fileWriteFileExists {

@@ -299,3 +299,24 @@ Same-release checks now verify all manifest payloads and their receipt bindings 
 | macOS `HostSupportTests` build and direct `xcrun xctest -XCTest HostSupportTests.DictionaryLibraryTests` | 4 passed. Full `swift test` still fails at the documented `newFrameDecodeHeaderTests.swift` missing pinyin initializer arguments. |
 
 The protected diff retained the SHA-256 above. No UI, physical-device or concurrent filesystem mutation tests were run.
+
+## Review follow-up after `a85ea81f`: root link, marker-skipped preflight, identifier boundary
+
+Review artifact `86899c87-6252-4b46-8212-ed11d56f47d8_coding-reviewer_output.md` left three accepted findings. Same-release optional repair was not changed.
+
+1. `DictionaryInstallation.validateImportDirectory` started traversal at `root.resolvingSymlinksInPath()`, so a link at `dict` itself was followed and the shared legacy import wrote into the link target before the receipt rejected the path. `requireTrustedRoot()` now rejects a root that is a symbolic link (via `attributesOfItem`, which reports the item itself even for a dangling link) and requires an existing root to resolve to the expected child of its resolved parent; a missing root is created later and has nothing to follow. `validateImportDirectory`, `receipt(resourceID:releaseID:file:)` and `importReceiptMatches` share that policy, so receipt generation and matching use the same root trust as the pre-write check. Directory traversal still starts at the root and rejects `.`/`..` components.
+2. `DictionaryLibrary.backfillLegacyImports` inherited its link check from `migrateLegacy()`, which returns immediately once `legacy-library-migrated` exists. Both canonical import directories are now verified through `validateImportDirectories(in:)` right after the installation is built and before any rebind, registration, selection or state write; `prepareDirectories` uses the same helper. Before the fix the marker-present case threw only at `saveState` after `imports.json` had grown from 3 to 569 bytes.
+3. `withNativePayload` derived the destination filename from the persisted record ID after checking only the source parent, so the first hard link was attempted outside the verified directory and only the publish step failed (`User dictionary payload changed during rebinding`). The directory is now checked, then the ID is validated with `DictionaryRelease.validName(String(id.prefix(100)))`, and the destination is built as a direct child of the checked directory with an explicit parent assertion before `linkItem`. Rejection uses the new `DictionaryLibraryError.invalidImportedIdentity`.
+
+Regressions: `legacyImportRejectsLinkedDictionaryRoot` (shared; pre-fix the import did not throw and wrote payload plus receipt into the link target), `testBackfillRejectsLinkedImportParentWhenLegacyMigrationIsMarkedComplete` (pre-fix: registry mutated before failure), `testBackfillRejectsUnsafeIdentifierBeforeLinking` (pre-fix: a hard link was materialized at `root/extensions/escaped.lx` and the failure surfaced as a distribution error), `testBackfillRenamesLegacyPayloadWithValidIdentifier` (healthy rebind to `extensions/imported/import-legacy.lx` retained).
+
+| Check | Result |
+| --- | --- |
+| `cd apple/shared && swift test --jobs 2` | Exit 0; 72 passed (10 + 53 + 9) |
+| `cd apple/ios && swift test --jobs 2` | Exit 0; 297 passed |
+| `cd apple/macos && swift build --jobs 2 --product HostSupportTests` then `xcrun xctest -XCTest HostSupportTests.DictionaryLibraryTests .build/out/Products/Debug/HostSupportTests.xctest` | Exit 0; 7 passed |
+| `cd apple/macos && swift build --jobs 2 --target InputController` | Build complete |
+| `git diff --check` | Exit 0 |
+| Protected unstaged diff SHA-256 (task-6-report.md, host.rs, lib.rs) | Unchanged at `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480` |
+
+Baseline limitations, unchanged by this round and unrelated to the diff: full `swift test` in `apple/macos` still fails to build `Tests/FFIBridgeTests/newFrameDecodeHeaderTests.swift:42` and `:160` (missing `pinyin_choices_ptr`, `pinyin_choices_count`, `pinyin_choices_stride`); running the whole `HostSupportTests` bundle reports 12 failures from the single `LingxiConfigurationTests.testAllEightInputSchemesRoundTripAndPreserveOtherSettings` settings round-trip, which also fails when run alone and touches no dictionary code. Hosted iOS XCTest dependency failure noted earlier was not rerun.

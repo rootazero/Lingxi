@@ -44,6 +44,24 @@ struct DictionaryInstallationTests {
         if linkPath != "staging" { #expect(!files.fileExists(atPath: root.appendingPathComponent("staging").path)) }
     }
 
+    @Test func legacyImportRejectsLinkedDictionaryRoot() throws {
+        let files = FileManager.default
+        let sandbox = try temporaryRoot()
+        defer { try? files.removeItem(at: sandbox) }
+        // `dict` itself is the link, so every child path validates only after the link is followed.
+        let outside = sandbox.appendingPathComponent("outside")
+        let root = sandbox.appendingPathComponent("dict")
+        try files.createDirectory(at: outside, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: root, withDestinationURL: outside)
+        let source = fixture.appendingPathComponent("release/base.lx")
+        #expect(throws: (any Error).self) {
+            try DictionaryInstallation(root: root).importLegacy(sources: [(source, "base")]) { _, _ in
+                DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+            }
+        }
+        #expect(try files.contentsOfDirectory(atPath: outside.path).isEmpty)
+    }
+
     @Test func goldenCatalogSelectsCompatibleReleaseAndRejectsUnsupportedSchema() throws {
         var catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: Data(contentsOf: fixture.appendingPathComponent("channel.json")))
         #expect(try catalog.compatibleRelease(capabilities: capabilities)?.releaseID == "2026.11.13.1")

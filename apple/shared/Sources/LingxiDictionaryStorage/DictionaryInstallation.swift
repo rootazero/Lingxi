@@ -357,6 +357,30 @@ public struct DictionaryInstallation: Sendable {
         return diagnostics
     }
 
+    /// Check every existing parent before creating any missing directories. Resolving just
+    /// the final path can miss a symlink when a later component does not exist yet.
+    public func validateImportDirectory(_ directory: URL) throws {
+        let components = directory.pathComponents
+        guard components.starts(with: root.pathComponents) else {
+            throw DictionaryDistributionError.invalid("Import directory is outside the dictionary root")
+        }
+        var parent = root.resolvingSymlinksInPath()
+        for component in components.dropFirst(root.pathComponents.count) {
+            guard component != "..", component != "." else {
+                throw DictionaryDistributionError.invalid("Invalid import directory component")
+            }
+            parent.appendPathComponent(component, isDirectory: true)
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: parent.path)
+                guard attributes[.type] as? FileAttributeType == .typeDirectory else {
+                    throw DictionaryDistributionError.invalid("Import parent is not a directory: \(parent.path)")
+                }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                continue
+            }
+        }
+    }
+
     /// Registers an already-placed flat user import without copying or changing its identity.
     @discardableResult
     public func backfillUserImport(id: String, kind: String, relativePath: String,
@@ -426,6 +450,8 @@ public struct DictionaryInstallation: Sendable {
             let id = "legacy-\(source.kind)-\(digest.prefix(16))"
             let relative = "\(source.kind == "base" ? "base" : "extensions")/imported/\(id).lx"
             let target = root.appendingPathComponent(relative)
+            let staging = root.appendingPathComponent("staging/import-\(id)-\(UUID().uuidString)")
+            try validateImportDirectory(target.deletingLastPathComponent())
             if let existing = records.first(where: { $0.id == id }) {
                 guard existing.kind == source.kind, existing.provenance == .migratedLegacy,
                       existing.path == relative,
@@ -440,7 +466,7 @@ public struct DictionaryInstallation: Sendable {
                 }
                 continue
             }
-            let staging = root.appendingPathComponent("staging/import-\(id)-\(UUID().uuidString)")
+            try validateImportDirectory(staging.deletingLastPathComponent())
             defer { try? FileManager.default.removeItem(at: staging) }
             if !FileManager.default.fileExists(atPath: target.path) {
                 try FileManager.default.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -665,6 +691,23 @@ public struct DictionaryInstallation: Sendable {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: file, options: .atomic)
     }
+    /// Update checks verify the whole manifest, even resources a working keyboard can skip.
+    package func isComplete(_ installed: InstalledDictionaryRelease) -> Bool {
+        do {
+            let receipts = try receiptIndex()?.receipts(forReleaseID: installed.release.releaseID)
+            for resource in installed.release.resources {
+                let file = installed.url(resource: resource)
+                _ = try dictionaryRelativePath(root: root, file: file)
+                if let receipts {
+                    guard let receipt = receipts[resource.id],
+                          receiptMatches(receipt, resource: resource, installed: installed) else { return false }
+                }
+                try verify(resource, at: file)
+            }
+            return true
+        } catch { return false }
+    }
+
     private func verify(_ release: DictionaryRelease, url: (DictionaryResource) -> URL) throws {
         for resource in release.resources { try verify(resource, at: url(resource)) }
     }

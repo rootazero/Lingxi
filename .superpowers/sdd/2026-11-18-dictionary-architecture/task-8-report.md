@@ -285,3 +285,17 @@ Prepared releases now retain their install intent. Both receipt publication poin
 | Linked iOS `RustFFISmokeTests` (archive and fixture as above) | 21 passed. |
 
 No physical-device, UI or concurrent-writer testing. The protected FFI and Task 6 diff retained SHA-256 `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480`.
+
+### Review 693cc9e8-6413-4888-9c12-450b96abe94c against `1dfea339`
+
+Legacy imports check staging and destination parents before directory creation, copying or moving. macOS checks both library import directories before preparing either one. Tests cover links at staging, the category and the imported directory. Rejection leaves the outside directory empty and the import registry byte-for-byte unchanged.
+
+Same-release checks now verify all manifest payloads and their receipt bindings when an index exists. The keyboard still uses the healthy base if an optional resource is unavailable. HTTP service tests cover a missing English file, same-length English corruption and a malformed domain receipt. Automatic installation and activation leave the malformed receipt unchanged. Explicit reinstall restores the resource, and the next check reports `.current`.
+
+| Check | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2` | 71 passed (10 + 52 + 9). Both new parameterized tests also passed under a focused filter. |
+| `swift test --package-path apple/ios --jobs 2` | 297 passed. |
+| macOS `HostSupportTests` build and direct `xcrun xctest -XCTest HostSupportTests.DictionaryLibraryTests` | 4 passed. Full `swift test` still fails at the documented `newFrameDecodeHeaderTests.swift` missing pinyin initializer arguments. |
+
+The protected diff retained the SHA-256 above. No UI, physical-device or concurrent filesystem mutation tests were run.

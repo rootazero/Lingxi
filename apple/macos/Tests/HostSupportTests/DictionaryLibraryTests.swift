@@ -6,6 +6,27 @@ final class DictionaryLibraryTests: XCTestCase {
     private static let validateFixture: @Sendable (URL, String) throws -> DictionaryImportValidation = { _, _ in
         DictionaryImportValidation(formatVersion: 1, entryCount: 1)
     }
+    func testRejectsLinkedImportParentBeforePreparingDirectories() throws {
+        let files = FileManager.default
+        let sandbox = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let outside = sandbox.appendingPathComponent("outside")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        try files.createDirectory(at: outside, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: root.appendingPathComponent("extensions"), withDestinationURL: outside)
+        let registry = root.appendingPathComponent("imports.json")
+        let original = Data("[]\n".utf8)
+        try original.write(to: registry)
+        let source = sandbox.appendingPathComponent("custom.lx")
+        try Data([1]).write(to: source)
+        let library = DictionaryLibrary(root: root)
+        XCTAssertThrowsError(try library.importExtension(from: source, validate: Self.validateFixture))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: outside.path), [])
+        XCTAssertEqual(try Data(contentsOf: registry), original)
+        XCTAssertFalse(files.fileExists(atPath: root.appendingPathComponent("base").path))
+    }
+
     func testKeepsOneSelectedBaseAndAllowsMultipleEnabledExtensions() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("DictionaryLibraryTests-\(UUID().uuidString)", isDirectory: true)

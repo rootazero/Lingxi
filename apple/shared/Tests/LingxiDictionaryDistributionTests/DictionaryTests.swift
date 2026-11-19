@@ -19,6 +19,31 @@ func temporaryRoot() throws -> URL {
 
 @Suite("Dictionary catalog and installation")
 struct DictionaryInstallationTests {
+    @Test(arguments: ["staging", "base", "base/imported"])
+    func legacyImportRejectsLinkedParent(linkPath: String) throws {
+        let files = FileManager.default
+        let sandbox = try temporaryRoot()
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let outside = sandbox.appendingPathComponent("outside")
+        let link = root.appendingPathComponent(linkPath)
+        try files.createDirectory(at: outside, withIntermediateDirectories: true)
+        try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: link, withDestinationURL: outside)
+        let registry = root.appendingPathComponent("imports.json")
+        let original = Data("[]\n".utf8)
+        try original.write(to: registry)
+        let source = fixture.appendingPathComponent("release/base.lx")
+        #expect(throws: (any Error).self) {
+            try DictionaryInstallation(root: root).importLegacy(sources: [(source, "base")]) { _, _ in
+                DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+            }
+        }
+        #expect(try files.contentsOfDirectory(atPath: outside.path).isEmpty)
+        #expect(try Data(contentsOf: registry) == original)
+        if linkPath != "staging" { #expect(!files.fileExists(atPath: root.appendingPathComponent("staging").path)) }
+    }
+
     @Test func goldenCatalogSelectsCompatibleReleaseAndRejectsUnsupportedSchema() throws {
         var catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: Data(contentsOf: fixture.appendingPathComponent("channel.json")))
         #expect(try catalog.compatibleRelease(capabilities: capabilities)?.releaseID == "2026.11.13.1")

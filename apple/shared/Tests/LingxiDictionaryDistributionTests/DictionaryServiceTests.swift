@@ -111,6 +111,60 @@ struct DictionaryServiceTests {
         #expect(await service.snapshot().phase == .current)
     }
 
+    enum OptionalDamage: CaseIterable { case missingEnglish, corruptEnglish, malformedDomainReceipt }
+
+    @Test(arguments: OptionalDamage.allCases)
+    func optionalDamageOffersSameReleaseWithoutDisablingBase(damage: OptionalDamage) async throws {
+        let files = FileManager.default
+        let server = try HTTPFixture()
+        let root = try temporaryRoot()
+        defer { try? files.removeItem(at: root) }
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel,
+            validateResource: { _, _, _ in }, validate: { _ in })
+        let installation = DictionaryInstallation(root: root)
+        await service.check()
+        try await service.activatePrepared()
+        let installed = try #require(try installation.active())
+        let english = try #require(installed.url(kind: "english"))
+        let original = try Data(contentsOf: english)
+        let index = root.appendingPathComponent("receipts.json")
+        switch damage {
+        case .missingEnglish: try files.removeItem(at: english)
+        case .corruptEnglish: try Data(repeating: 0, count: original.count).write(to: english)
+        case .malformedDomainReceipt:
+            var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any])
+            entries["\(installed.release.releaseID)/official-domain"] = "invalid receipt"
+            try JSONSerialization.data(withJSONObject: entries).write(to: index, options: .atomic)
+        }
+        let priorIndex = try Data(contentsOf: index)
+        let runtime = try #require(try installation.hostResources())
+        #expect(runtime.activeReleaseID == installed.release.releaseID)
+        #expect(runtime.base.url == installed.url(kind: "base"))
+        if damage == .missingEnglish { #expect(runtime.english == nil) }
+        if damage == .malformedDomainReceipt { #expect(runtime.extensions.isEmpty) }
+        var policy = await service.snapshot().policy
+        policy.nextCheck = .distantPast
+        policy.automaticInstall = damage == .malformedDomainReceipt
+        try await service.setPolicy(policy)
+        await service.check()
+        #expect(try Data(contentsOf: index) == priorIndex)
+        if damage == .malformedDomainReceipt {
+            try #require(await service.snapshot().phase == .readyToActivate)
+            await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        }
+        let offer = await service.snapshot()
+        try #require(offer.phase == .available && offer.availableReleaseID == installed.release.releaseID)
+        #expect(try Data(contentsOf: index) == priorIndex)
+        await service.installAvailable()
+        try await service.activatePrepared()
+        let repaired = try #require(try installation.hostResources())
+        #expect(repaired.english?.url == english)
+        #expect(try Data(contentsOf: english) == original)
+        #expect(repaired.extensions.map(\.id) == ["official-domain"])
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .current)
+    }
+
     @Test(arguments: [255, 256, 257])
     func activationEnforcesNativeLexiconBudget(officialCount: Int) async throws {
         let files = FileManager.default

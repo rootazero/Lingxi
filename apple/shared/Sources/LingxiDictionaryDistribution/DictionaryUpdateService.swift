@@ -175,7 +175,7 @@ public actor DictionaryUpdateService {
                         throw DictionaryDistributionError.invalid("Cannot load the installed dictionary manifest; roll back or install a replacement")
                     }
                     try installed.release.validate(capabilities: supported)
-                    needsDownload = try installation.hostResources(verifyBaseManifest: true)?.activeReleaseID != entry.releaseID
+                    needsDownload = !installation.isComplete(installed)
                 }
                 if needsDownload {
                     let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)

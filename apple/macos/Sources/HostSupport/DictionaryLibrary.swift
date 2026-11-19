@@ -465,6 +465,9 @@ public final class DictionaryLibrary: @unchecked Sendable {
     }
 
     private func prepareDirectories() throws {
+        let installation = DictionaryInstallation(root: root)
+        try installation.validateImportDirectory(baseRoot)
+        try installation.validateImportDirectory(extensionRoot)
         try fileManager.createDirectory(at: baseRoot, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: extensionRoot, withIntermediateDirectories: true)
     }
@@ -492,6 +495,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
                                       publish: (String) throws -> T) throws -> T {
         let source = installation.root.appendingPathComponent(path)
         guard !Self.isNativeFilename(source.lastPathComponent) else { return try publish(path) }
+        try installation.validateImportDirectory(source.deletingLastPathComponent())
         let prefix = (path as NSString).deletingLastPathComponent
         // Keep the old filename and inode available. A symlink is not a valid receipt payload.
         let stem = String(id.prefix(100))

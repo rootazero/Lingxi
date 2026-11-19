@@ -118,3 +118,19 @@ The publisher built and verified `base.bin` and `extension.bin` containing the c
 | `git diff --check`; saved FFI patch reverse worktree / forward index checks and normalized comparison | Passed; FFI patch blob `287620166ce572054d4a4e86dcca6b5517b66303` and unstaged Task 6 report blob `b828dc9e5d0d3708e925527877dede90031171d0` unchanged |
 
 No full-workspace, device, hosted XCTest, interactive keyboard, or performance rerun in this fix. No protected files staged; no push, reset, or stash.
+
+## Review of `b8695878`: official resources before receipts
+
+Both Apple host bridges now use the Rust LX parser on the selected official base and on each selected official extension before invoking the explicit-path ABI. The macOS path-only configuration retains the manifest resource IDs, including when the library selection cannot use V1. A rejected base prevents creation; a rejected optional extension logs its ID and parser status and does not remove other extensions. Legacy path callers without official metadata still use the original TSV/LX dispatch. No receipt is written by host creation.
+
+The new linked iOS regression failed on the previous code with dictionary-stage status 8. With the fix, an LX named `base.tsv` opens with 54 entries and the host returns `赃` from the healthy sibling after the other extension is corrupted. The log names `official-domain` and status 1. After replacing only the base with plain TSV, official creation fails, but the same bytes at the same path open as one entry through the legacy entrypoint. A separate linked macOS regression exercises `HostConfig.installedBundle` and `RustFFIBackend` directly.
+
+| Gate | Result |
+| --- | --- |
+| In `core`: `../apple/Scripts/cargo-guarded.sh cargo build --release -j 2 -p ffi` | Passed; current native archive used in linked tests |
+| In `core`: `../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict --test distribution_catalog -p engine --test catalog_adoption -p ffi --test versioned` | 19 + 12 + 12 passed |
+| In `apple/ios`: `LINGXI_IOS_TEST_DICTIONARY="$PWD/.build/ffi-fixtures/sample.lx" swift test --jobs 2 --scratch-path /tmp/lingxi-task7-final-native -Xswiftc -DLINGXI_IOS_NATIVE_FFI_TESTS -Xlinker "$PWD/../../core/target/release/libffi.a" --filter RustFFISmokeTests` | 16 passed |
+| In `apple/ios`: `swift test --jobs 2 --filter DownloadedDictionaryTests` | 5 passed, no native archive needed |
+| In `apple/macos`: `swift build --jobs 2 --product <suite>` then `xcrun xctest .build/debug/<suite>.xctest` | `FrameGateTests`: 114 XCTest + 3 Swift Testing; `BridgeTests`: 108 XCTest; all passed |
+
+`swift test --jobs 2 --filter 'UtilitiesBridgeTests|DownloadedDictionaryTests'` in `apple/macos` still hits the unrelated baseline `newFrameDecodeHeaderTests.swift:42` and `:160` missing `pinyin_choices_*` arguments; the directly built test products above ran instead. The pre-receipt fallback validates then reopens explicit paths: as before, it assumes release files are not concurrently replaced during host creation. No device or performance run. The protected FFI diff and Task 6 report matched their pre-work hashes and remained unstaged. No push, reset, or stash.

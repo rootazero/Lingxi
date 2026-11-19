@@ -45,13 +45,15 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         self.learningDiagnostic = learningDiagnostic
         self.learningLease = lease
         let dictionary = Array(effectiveConfiguration.dictionaryPath.utf8)
-        let domain = Array((effectiveConfiguration.domainPath ?? "").utf8)
+        let distribution = effectiveConfiguration.distribution
         let learning = Array((effectiveConfiguration.learningDirectoryPath ?? "").utf8)
         let english = Array((effectiveConfiguration.englishPath ?? "").utf8)
         let emoji = Array((effectiveConfiguration.emojiPath ?? "").utf8)
         var created: OpaquePointer?
         let status = dictionary.withUnsafeBufferPointer { dictionaryBuffer in
-            domain.withUnsafeBufferPointer { domainBuffer in
+            withHostDomainPaths(basePath: effectiveConfiguration.dictionaryPath, domainPath: effectiveConfiguration.domainPath,
+                                official: distribution?.supportsVersionedABI == false ? distribution : nil,
+                                validateFile: lx_resource_validate_file) { domainBuffer in
                 learning.withUnsafeBufferPointer { learningBuffer in
                     english.withUnsafeBufferPointer { englishBuffer in
                         emoji.withUnsafeBufferPointer { emojiBuffer in
@@ -71,7 +73,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
                             raw.emoji_path = Self.bytes(emojiBuffer)
                             raw.english_candidates_enabled = effectiveConfiguration.englishCandidatesEnabled ? 1 : 0
                             raw.emoji_candidates_enabled = effectiveConfiguration.emojiCandidatesEnabled ? 1 : 0
-                            if let distribution = effectiveConfiguration.distribution, distribution.supportsVersionedABI {
+                            if let distribution, distribution.supportsVersionedABI {
                                 return withDictionaryDistribution(distribution) { lx_host_create_v1(&raw, &$0, &created) }
                             }
                             if domainBuffer.isEmpty {

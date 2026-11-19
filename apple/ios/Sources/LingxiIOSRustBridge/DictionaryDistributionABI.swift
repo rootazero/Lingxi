@@ -2,6 +2,39 @@ import CLingxiTrackA
 import Foundation
 import LingxiDictionaryStorage
 
+// The path ABI cannot distinguish a published LX named *.tsv from a legacy text file.
+// Keep manifest identity until native preflight, and pass only the selected healthy domains.
+func withHostDomainPaths(basePath: String, domainPath: String?, official: DictionaryHostResources?,
+                         validateFile: (UInt32, LxBytes) -> UInt32,
+                         create: (UnsafeBufferPointer<UInt8>) -> UInt32) -> UInt32 {
+    guard let official, official.activeReleaseID != nil else {
+        return Array((domainPath ?? "").utf8).withUnsafeBufferPointer(create)
+    }
+    func validateLX(_ path: String) -> UInt32 {
+        Array(path.utf8).withUnsafeBufferPointer {
+            validateFile(UInt32(LX_RESOURCE_KIND_LX), LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
+        }
+    }
+    if basePath == official.base.url.path {
+        let status = validateLX(basePath)
+        guard status == 0 else {
+            NSLog("Invalid official dictionary base %@: LX validation failed (status %u)", official.base.id, status)
+            return status
+        }
+    }
+    let imports = Set(official.imported.map(\.id))
+    let domains = official.extensions.filter { !imports.contains($0.id) }
+    let paths = (domainPath ?? "").split(separator: "\n").filter { path in
+        guard let resource = domains.first(where: { $0.url.path == path }) else { return true }
+        let status = validateLX(resource.url.path)
+        if status != 0 {
+            NSLog("Skipping official dictionary extension %@: LX validation failed (status %u)", resource.id, status)
+        }
+        return status == 0
+    }
+    return Array(paths.joined(separator: "\n").utf8).withUnsafeBufferPointer(create)
+}
+
 // All buffers, including the C arrays, are borrowed by Rust only during body.
 func withDictionaryDistribution<Result>(
     _ resources: DictionaryHostResources, _ body: (inout LxHostDistributionV1) -> Result

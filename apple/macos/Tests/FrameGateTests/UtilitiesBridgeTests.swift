@@ -601,7 +601,7 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertFalse(files.fileExists(atPath: installation.root.appendingPathComponent("receipts.json").path))
     }
 
-    private func installCandidateRelease(in directory: URL) throws -> InstalledDictionaryRelease {
+    private func installCandidateRelease(in directory: URL, preReceipt: Bool = false) throws -> InstalledDictionaryRelease {
         let files = FileManager.default
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let fixture = source.appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
@@ -617,6 +617,10 @@ final class UtilitiesBridgeTests: XCTestCase {
         // Same synthetic vocabulary as Scripts/prepare-ios-ffi-tests.sh; no production lexicon.
         let base = try Data(contentsOf: source.appendingPathComponent("../Fixtures/candidate-reload.lx"))
         for index in release.resources.indices {
+            if preReceipt, release.resources[index].kind == "base" {
+                release.resources[index].filename = "base.tsv"
+                release.resources[index].url = release.resources[index].url.deletingLastPathComponent().appendingPathComponent("base.tsv")
+            }
             let resource = release.resources[index]
             let data: Data
             switch resource.kind {
@@ -631,9 +635,26 @@ final class UtilitiesBridgeTests: XCTestCase {
             release.resources[index].sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         }
         let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
-        try installation.finalize(installed) { _, _ in }
+        if !preReceipt { try installation.finalize(installed) { _, _ in } }
         try installation.activate(installed)
         return installed
+    }
+
+    func testPreReceiptOfficialPathsRetainResourceKindsAtHostCreation() throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installed = try installCandidateRelease(in: directory, preReceipt: true)
+        let broken = try XCTUnwrap(installed.url(for: "official-domain"))
+        try Data([0, 1, 2]).write(to: broken, options: .atomic)
+        let config = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertNil(config.distribution)
+        XCTAssertTrue(config.domainPaths.contains(broken.path))
+        let host = try RustFFIBackend(config: config)
+        XCTAssertTrue(try haoCandidates(host).contains("好"))
+        host.destroy()
+        let base = try XCTUnwrap(installed.url(for: "official-base"))
+        try Data("你\tni\t100\n".utf8).write(to: base, options: .atomic)
+        XCTAssertThrowsError(try RustFFIBackend(config: config))
     }
 
     private func haoCandidates(_ backend: RustFFIBackend) throws -> [String] {

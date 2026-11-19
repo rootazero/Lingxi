@@ -32,6 +32,8 @@ public struct HostConfig: Equatable, Sendable {
     public var emojiPath: String?
     public var levelsPath: String?
     public var distribution: DictionaryHostResources?
+    /// Official resource IDs for native validation when the selection needs explicit paths.
+    public private(set) var pathOnlyOfficialResources: DictionaryHostResources?
     public var learnDir: String
     /// 候选页大小。
     public var pageSize: UInt32
@@ -243,7 +245,7 @@ public struct HostConfig: Equatable, Sendable {
                 && Set(selection.extensions.map(\.url.path)) == Set(domainPaths)
                 ? selection : nil
         }
-        return HostConfig(
+        var config = HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
             pageSize: min(max(pageSize, 5), 8),
@@ -260,5 +262,9 @@ public struct HostConfig: Equatable, Sendable {
             allowsBundledEnglishFallback: selection?.activeReleaseID == nil,
             officialSelection: selection?.activeReleaseID != nil
         )
+        if distribution == nil, selection?.activeReleaseID != nil {
+            config.pathOnlyOfficialResources = selection
+        }
+        return config
     }
 }

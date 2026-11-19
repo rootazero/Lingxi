@@ -100,15 +100,17 @@ public final class RustFFIBackend: HostBackend {
             ? emojiResourceBundle.url(forResource: Self.emojiResourceName, withExtension: "tsv")?.path : nil
         let emojiPath = (legacy ? emojiPath : nil) ?? config.emojiPath ?? bundledEmojiPath
         let dict = Array(config.dictPath.utf8)
-        let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
         let english = englishPath.map { Array($0.utf8) } ?? []
         let emoji = emojiPath.map { Array($0.utf8) } ?? []
 
+        let versioned = config.distribution.flatMap { $0.supportsVersionedABI ? $0 : nil }
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
-                domain.withUnsafeBufferPointer { domainBuffer in
+                withHostDomainPaths(basePath: config.dictPath, domainPath: config.domainPath,
+                                    official: versioned == nil ? config.distribution ?? config.pathOnlyOfficialResources : nil,
+                                    validateFile: lx_resource_validate_file) { domainBuffer in
                     english.withUnsafeBufferPointer { englishBuffer in
                         emoji.withUnsafeBufferPointer { emojiBuffer in
                             var raw = LxHostConfig(
@@ -150,8 +152,8 @@ public final class RustFFIBackend: HostBackend {
                                 english_candidates_enabled: config.englishCandidatesEnabled ? 1 : 0,
                                 emoji_candidates_enabled: config.emojiCandidatesEnabled ? 1 : 0
                             )
-                            if let distribution = config.distribution {
-                                return withDictionaryDistribution(distribution) { UInt32(lx_host_create_v1(&raw, &$0, &handle)) }
+                            if let versioned {
+                                return withDictionaryDistribution(versioned) { UInt32(lx_host_create_v1(&raw, &$0, &handle)) }
                             }
                             if domainBuffer.isEmpty {
                                 return UInt32(lx_host_create(&raw, &handle))
@@ -209,7 +211,7 @@ public final class RustFFIBackend: HostBackend {
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         // V1 reload updates the tables, but candidate enable flags are creation-only.
-        if let distribution = config.distribution,
+        if let distribution = config.distribution, distribution.supportsVersionedABI,
            config.englishCandidatesEnabled == englishCandidatesEnabled,
            config.emojiCandidatesEnabled == emojiCandidatesEnabled {
             let status = withDictionaryDistribution(distribution) { UInt32(lx_host_reload_v1(handle, &$0)) }

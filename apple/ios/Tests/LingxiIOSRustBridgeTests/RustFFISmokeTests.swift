@@ -195,6 +195,67 @@ struct RustFFISmokeTests {
 
     @Test
     @MainActor
+    func preReceiptOfficialHostRequiresLXAndIsolatesMalformedExtension() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let stage = installation.root.appendingPathComponent("staging/test")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        let sample = try dictionaryURL()
+        let originalDomain = try #require(release.resources.first { $0.kind == "extension" })
+        var sibling = originalDomain
+        sibling.id = "healthy-sibling"
+        release.resources.append(sibling)
+        release.defaultResourceIDs.append(sibling.id)
+        for index in release.resources.indices {
+            var resource = release.resources[index]
+            let source: URL, filename: String
+            switch resource.id {
+            case "official-base": (source, filename) = (sample, "base.tsv")
+            case originalDomain.id: (source, filename) = (sample.deletingLastPathComponent().appendingPathComponent("zun.lx"), "first.bin")
+            case sibling.id: (source, filename) = (sample.deletingLastPathComponent().appendingPathComponent("zang.lx"), "second.bin")
+            default: continue
+            }
+            let bytes = try Data(contentsOf: source)
+            resource.filename = filename
+            resource.url = resource.url.deletingLastPathComponent().appendingPathComponent(filename)
+            resource.byteLength = Int64(bytes.count)
+            resource.sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            try bytes.write(to: stage.appendingPathComponent(filename))
+            release.resources[index] = resource
+        }
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.activate(installed)
+        let base = try #require(installed.url(for: "official-base"))
+        let broken = try #require(installed.url(for: originalDomain.id))
+        try Data([0, 1, 2]).write(to: broken, options: .atomic)
+        let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        #expect(paths.distribution?.supportsVersionedABI == false)
+        let config = try IOSRustHostConfiguration(resources: paths, configuration: IOSConfiguration().withScheme(.quanpin))
+        let engine = try RustFFIEngine(configuration: config)
+        #expect(try engine.dictionaryInfo().entryCount == 54)
+        var frame = try engine.process(.reset(nowMs: 1))
+        for (index, byte) in "zang".utf8.enumerated() {
+            frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
+        }
+        #expect(frame.candidates.contains { $0.text == "赃" })
+        engine.destroy()
+
+        // Same path and bytes: official kind requires LX; a genuine path caller still reads TSV.
+        try Data("你\tni\t100\n".utf8).write(to: base, options: .atomic)
+        #expect(throws: IOSHostError.self) { try RustFFIEngine(configuration: config) }
+        let legacy = try RustFFIEngine(configuration: IOSRustHostConfiguration(dictionaryPath: base.path))
+        defer { legacy.destroy() }
+        #expect(try legacy.dictionaryInfo().entryCount == 1)
+    }
+
+    @Test
+    @MainActor
     func legacyBootstrapImportOnlyAndOfficialReactivation() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)

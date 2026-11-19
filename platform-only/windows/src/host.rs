@@ -1485,6 +1485,284 @@ impl WindowsHost {
         }
     }
 
+    /// Starts only an explicit user intent, never an automatic-L3 operation.
+    /// Wait outside this serial owner and return the copied completion here.
+    #[cfg(windows)]
+    pub fn start_rewrite_request(
+        &mut self,
+        intent: crate::rewrite::RewriteIntent,
+        mut admission: AdmissionRequest,
+    ) -> Result<crate::rewrite::RewriteJob, crate::rewrite::RewriteError> {
+        use crate::rewrite::{RewriteCancellation, RewriteContext, RewriteError, RewriteJob};
+        admission.deadline = admission
+            .deadline
+            .min(Instant::now() + std::time::Duration::from_millis(8300));
+        let (proof, grant_revision, request) = self.admit_rewrite(intent, &admission)?;
+        if self
+            .local_provider
+            .rewrite
+            .active
+            .as_ref()
+            .is_some_and(|(_, cancel)| cancel.is_waiting())
+            || self.local_provider.rewrite.preview.is_some()
+        {
+            return Err(RewriteError::AlreadyStarted);
+        }
+        if let Some((id, _)) = self.local_provider.rewrite.active.take() {
+            self.finish_ai_request(id);
+        }
+        if self.next_ai_request_id == u64::MAX {
+            return Err(RewriteError::Unavailable);
+        }
+        let body = crate::rewrite::encode_request(&self.ai_preferences, &request)?;
+        let transport = crate::transport::start_cloud_post(
+            &self.ai_preferences.cloud_endpoint,
+            &body,
+            self.ai_preferences
+                .cloud_key()
+                .ok_or(RewriteError::Unavailable)?,
+        )
+        .map_err(|_| RewriteError::Transport)?;
+        let cancellation = RewriteCancellation::new(&transport);
+        let id = self
+            .register_ai_cancellation(Box::new(cancellation.clone()))
+            .map_err(|_| RewriteError::Unavailable)?;
+        self.local_provider.rewrite.active = Some((id, cancellation.clone()));
+        Ok(RewriteJob {
+            transport: Some(transport),
+            context: RewriteContext {
+                owner: self.local_provider.owner.clone(),
+                id,
+                admission,
+                proof,
+                grant_revision,
+                request,
+                cancellation,
+            },
+        })
+    }
+
+    #[cfg(windows)]
+    fn admit_rewrite(
+        &self,
+        intent: crate::rewrite::RewriteIntent,
+        admission: &AdmissionRequest,
+    ) -> Result<(OutputProof, u64, crate::rewrite::RewriteRequest), crate::rewrite::RewriteError>
+    {
+        use crate::ai::{ProviderPreference, CLOUD_REWRITE_SCOPE};
+        use crate::rewrite::{RewriteError, RewriteRequest};
+        if !self.ai_preferences.master_enabled {
+            return Err(RewriteError::MasterDisabled);
+        }
+        if !self.ai_admission_open {
+            return Err(RewriteError::AdmissionClosed);
+        }
+        if admission.field_scope != CLOUD_REWRITE_SCOPE {
+            return Err(RewriteError::WrongScope);
+        }
+        if admission.privacy != PrivacyFact::KnownNonSensitive {
+            return Err(RewriteError::PrivacyUnknownOrSensitive);
+        }
+        if Instant::now() >= admission.deadline {
+            return Err(RewriteError::Expired);
+        }
+        let identity = self.ai_admission_identity();
+        if (
+            admission.config_revision,
+            admission.host_epoch,
+            admission.output_epoch,
+        ) != (
+            identity.config_revision,
+            identity.host_epoch,
+            identity.output_epoch,
+        ) {
+            return Err(RewriteError::Stale);
+        }
+        if self.ai_preferences.provider != ProviderPreference::Cloud
+            || self.ai_preferences.cloud_key().is_none()
+            || !crate::provider::cloud_available(&self.ai_preferences)
+        {
+            return Err(RewriteError::Unavailable);
+        }
+        if crate::ai::cloud_origin(&self.ai_preferences.cloud_endpoint).as_deref()
+            != Some(admission.origin.as_str())
+        {
+            return Err(RewriteError::WrongOrigin);
+        }
+        let grant_revision = self
+            .ai_preferences
+            .cloud_consent
+            .as_ref()
+            .filter(|grant| {
+                grant.granted
+                    && grant.policy_revision != 0
+                    && grant.origin == admission.origin
+                    && grant.field_scope == CLOUD_REWRITE_SCOPE
+            })
+            .map(|grant| grant.policy_revision)
+            .ok_or(RewriteError::CloudGrantRequired)?;
+        let proof = self
+            .output
+            .proof(self.engine_epoch, self.ai_output_epoch)
+            .ok_or(RewriteError::NoEligibleProof)?;
+        let text = self.read_output_proof(&proof).ok_or(RewriteError::Stale)?;
+        let request = RewriteRequest::new(intent, text)?;
+        Ok((proof, grant_revision, request))
+    }
+
+    #[cfg(windows)]
+    fn revalidate_rewrite(
+        &self,
+        context: &crate::rewrite::RewriteContext,
+        privacy: PrivacyFact,
+    ) -> Result<(), crate::rewrite::RewriteError> {
+        let mut admission = context.admission.clone();
+        admission.privacy = privacy;
+        let (proof, revision, request) = self.admit_rewrite(context.request.intent, &admission)?;
+        if proof != context.proof
+            || revision != context.grant_revision
+            || request != context.request
+        {
+            return Err(crate::rewrite::RewriteError::Stale);
+        }
+        Ok(())
+    }
+
+    /// Produces a native preview only; even valid complete proposals cannot edit output.
+    /// Duplicate/cross-host deliveries cannot consume another request or preview.
+    #[cfg(windows)]
+    pub fn complete_rewrite_request(
+        &mut self,
+        completion: crate::rewrite::RewriteCompletion,
+        privacy: PrivacyFact,
+    ) -> Result<crate::rewrite::RewriteOutcome, crate::rewrite::RewriteError> {
+        use crate::rewrite::{
+            PendingRewrite, RewriteError, RewriteOutcome, RewritePreview, RewritePreviewToken,
+        };
+        let context = completion.context;
+        if !std::sync::Arc::ptr_eq(&context.owner, &self.local_provider.owner) {
+            return Err(RewriteError::Stale);
+        }
+        if !self.finish_ai_request(context.id) {
+            return Err(RewriteError::AlreadyConsumed);
+        }
+        if self
+            .local_provider
+            .rewrite
+            .active
+            .as_ref()
+            .map(|(id, _)| *id)
+            != Some(context.id)
+        {
+            return Err(RewriteError::Stale);
+        }
+        self.local_provider.rewrite.active = None;
+        if !context.cancellation.is_waiting() {
+            return Err(RewriteError::Cancelled);
+        }
+        self.revalidate_rewrite(&context, privacy)?;
+        let Some(replacement_text) = completion.payload? else {
+            context.cancellation.cancel()?;
+            return Ok(RewriteOutcome::Abstained);
+        };
+        if replacement_text == context.request.expected_text {
+            context.cancellation.cancel()?;
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        if Instant::now() >= context.admission.deadline {
+            return Err(RewriteError::Expired);
+        }
+        context.cancellation.preview()?;
+        let view = RewritePreview {
+            token: RewritePreviewToken {
+                field_scope: context.proof.field_scope(),
+                request_id: context.id,
+            },
+            intent: context.request.intent,
+            expected_text: context.request.expected_text.clone(),
+            replacement_text,
+            output_revision: context.proof.revision(),
+            start_utf16: context.proof.start_utf16(),
+            end_utf16: context.proof.end_utf16(),
+        };
+        self.local_provider.rewrite.preview = Some(PendingRewrite {
+            context,
+            view: view.clone(),
+        });
+        Ok(RewriteOutcome::Preview(view))
+    }
+
+    /// Only this separate explicit-confirmation operation can replace native output.
+    /// The token locates a native proposal; client-supplied preview text is never used.
+    #[cfg(windows)]
+    pub fn confirm_rewrite(
+        &mut self,
+        token: crate::rewrite::RewritePreviewToken,
+        privacy: PrivacyFact,
+    ) -> Result<OutputSnapshot, crate::rewrite::RewriteError> {
+        use crate::rewrite::RewriteError;
+        if self
+            .local_provider
+            .rewrite
+            .preview
+            .as_ref()
+            .map(|pending| pending.view.token)
+            != Some(token)
+        {
+            return Err(RewriteError::Stale);
+        }
+        let pending = self
+            .local_provider
+            .rewrite
+            .preview
+            .take()
+            .ok_or(RewriteError::AlreadyConsumed)?;
+        if !pending.context.cancellation.is_preview() {
+            return Err(RewriteError::Cancelled);
+        }
+        self.revalidate_rewrite(&pending.context, privacy)?;
+        if Instant::now() >= pending.context.admission.deadline {
+            return Err(RewriteError::Expired);
+        }
+        pending.context.cancellation.claim()?;
+        self.output
+            .apply_rewrite(
+                &pending.context.proof,
+                &pending.context.request.expected_text,
+                &pending.view.replacement_text,
+                self.engine_epoch,
+                self.ai_output_epoch,
+            )
+            .map_err(RewriteError::Output)?;
+        self.invalidate_output_context();
+        self.snapshot();
+        Ok(self.output.snapshot())
+    }
+
+    #[cfg(windows)]
+    pub fn cancel_rewrite(
+        &mut self,
+        token: crate::rewrite::RewritePreviewToken,
+    ) -> Result<(), crate::rewrite::RewriteError> {
+        if self
+            .local_provider
+            .rewrite
+            .preview
+            .as_ref()
+            .map(|pending| pending.view.token)
+            != Some(token)
+        {
+            return Err(crate::rewrite::RewriteError::Stale);
+        }
+        let pending = self
+            .local_provider
+            .rewrite
+            .preview
+            .take()
+            .ok_or(crate::rewrite::RewriteError::AlreadyConsumed)?;
+        pending.context.cancellation.cancel()
+    }
+
     pub fn register_ai_cancellation(
         &mut self,
         cancellation: Box<dyn AiRequestCancellation>,
@@ -1506,6 +1784,10 @@ impl WindowsHost {
 
     fn close_ai_admission(&mut self) -> bool {
         self.ai_admission_open = false;
+        #[cfg(windows)]
+        if let Some(pending) = self.local_provider.rewrite.preview.take() {
+            let _ = pending.context.cancellation.cancel();
+        }
         let Some(next_epoch) = self.ai_output_epoch.checked_add(1) else {
             self.output.revoke_proof();
             return false;

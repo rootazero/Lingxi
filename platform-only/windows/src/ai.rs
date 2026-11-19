@@ -6,6 +6,7 @@ use std::time::Instant;
 pub const CLOUD_L2_FIELD_SCOPE: &str =
     "cloud-l2-v1:composition.keys,composition.candidates,context";
 pub const CLOUD_L3_AUTO_SCOPE: &str = "cloud-l3-auto-v1:produced-sentence";
+pub const CLOUD_REWRITE_SCOPE: &str = "cloud-rewrite-v1:produced-text";
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.deepseek.com/v1/chat/completions";
 const DEFAULT_CLOUD_MODEL: &str = "deepseek-chat";
 const DEFAULT_LOCAL_ENDPOINT: &str = "http://127.0.0.1:1234/v1/chat/completions";

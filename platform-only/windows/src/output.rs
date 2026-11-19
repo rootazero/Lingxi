@@ -97,6 +97,12 @@ enum UndoRecord {
         utf16_len: u32,
         spans_len: usize,
     },
+    #[cfg(windows)]
+    Rewrite {
+        text: String,
+        spans: Vec<OutputSpan>,
+        utf16_len: u32,
+    },
     Correction {
         text: String,
         spans: Vec<OutputSpan>,
@@ -407,6 +413,92 @@ impl OutputDocument {
         Ok(())
     }
 
+    /// Full explicit replacement of the same conservative proven tail. Unlike a
+    /// typo correction this never creates suppression or reusable L3 evidence.
+    #[cfg(windows)]
+    pub(crate) fn apply_rewrite(
+        &mut self,
+        proof: &OutputProof,
+        expected: &str,
+        replacement: &str,
+        host_epoch: u64,
+        output_epoch: u64,
+    ) -> Result<(), OutputCorrectionError> {
+        if self.read_proof(proof, host_epoch, output_epoch) != Some(expected)
+            || proof.end_utf16 != self.utf16_len
+            || replacement.is_empty()
+            || replacement == expected
+        {
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        let start = self
+            .byte_offset(proof.start_utf16)
+            .ok_or(OutputCorrectionError::StalePreview)?;
+        if self
+            .spans
+            .iter()
+            .any(|span| span.start_utf16 < proof.start_utf16 && span.end_utf16 > proof.start_utf16)
+        {
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        let mut text = self.text[..start].to_owned();
+        text.push_str(replacement);
+        let utf16_len = u32::try_from(text.encode_utf16().count())
+            .map_err(|_| OutputCorrectionError::CapacityExhausted)?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(OutputCorrectionError::CapacityExhausted)?;
+        let mut spans: Vec<_> = self
+            .spans
+            .iter()
+            .filter(|span| span.end_utf16 <= proof.start_utf16)
+            .cloned()
+            .collect();
+        // Keep the established UI source projection; request/transaction kinds are separate.
+        spans.push(OutputSpan {
+            start_utf16: proof.start_utf16,
+            end_utf16: utf16_len,
+            source: OutputSource::Correction,
+            trusted: false,
+            engine_epoch: host_epoch,
+            generation: None,
+        });
+        if text.get(start..) != Some(replacement) {
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        let previous_undo = self.undo.clone();
+        let previous_proof = self.proof.clone();
+        self.undo = Some(UndoRecord::Rewrite {
+            text: std::mem::replace(&mut self.text, text),
+            spans: std::mem::replace(&mut self.spans, spans),
+            utf16_len: self.utf16_len,
+        });
+        self.utf16_len = utf16_len;
+        self.revision = revision;
+        self.digest = Sha256::digest(self.text.as_bytes()).into();
+        self.proof = None;
+        // Read back from the exact same model before returning success.
+        if self.text.get(start..) != Some(replacement) {
+            if let Some(UndoRecord::Rewrite {
+                text,
+                spans,
+                utf16_len,
+            }) = self.undo.take()
+            {
+                self.text = text;
+                self.spans = spans;
+                self.utf16_len = utf16_len;
+                self.revision -= 1;
+                self.digest = Sha256::digest(self.text.as_bytes()).into();
+                self.undo = previous_undo;
+                self.proof = previous_proof;
+            }
+            return Err(OutputCorrectionError::StalePreview);
+        }
+        Ok(())
+    }
+
     pub(crate) fn correction_is_suppressed(&self, response: &L3ProviderResponse) -> bool {
         let Some(suppressed) = self.suppressed_correction.as_ref() else {
             return false;
@@ -504,6 +596,16 @@ impl OutputDocument {
                 self.text.truncate(byte_len);
                 self.utf16_len = utf16_len;
                 self.spans.truncate(spans_len);
+            }
+            #[cfg(windows)]
+            UndoRecord::Rewrite {
+                text,
+                spans,
+                utf16_len,
+            } => {
+                self.text = text;
+                self.spans = spans;
+                self.utf16_len = utf16_len;
             }
             UndoRecord::Correction {
                 text,

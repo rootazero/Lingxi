@@ -11,6 +11,8 @@ mod output;
 pub mod provider;
 pub mod resources;
 #[cfg(windows)]
+pub mod rewrite;
+#[cfg(windows)]
 pub mod transport;
 pub mod types;
 #[cfg(windows)]

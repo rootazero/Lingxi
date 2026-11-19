@@ -717,3 +717,6 @@ fn cloud_l2_real_loopback_job_still_publishes_shared_candidates_once() {
     assert_eq!(host.consume_commit(), "");
     assert!(host.complete_cloud_l2_request(replay, wake).is_err());
 }
+
+#[path = "cloud_rewrite.rs"]
+mod rewrite_tests;

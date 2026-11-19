@@ -102,6 +102,26 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatch"):
             release.verify_release(self.output)
 
+    def test_publication_lexicon_limit_excludes_sidecars(self):
+        extension = self.recipe["resources"][1]
+
+        def add(index):
+            name = f"domain-{index}.lx"
+            self.recipe["resources"].append({**extension, "id": f"domain-{index}", "filename": name})
+            (self.source / name).write_bytes(b"extension")
+
+        for index in range(253):  # one base and two extensions already present
+            add(index)
+        self.save_recipe()
+        self.build()
+        self.assertTrue(self.output.is_dir())
+        add(253)
+        self.save_recipe()
+        self.output = self.root / "overflow"
+        with self.assertRaisesRegex(ValueError, "256 lexicon"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
     def test_oversize_release_is_not_published(self):
         self.recipe["resources"][0]["license"] = "x" * (256 * 1024)
         self.save_recipe()

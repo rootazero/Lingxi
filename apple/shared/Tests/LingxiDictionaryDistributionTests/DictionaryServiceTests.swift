@@ -34,6 +34,102 @@ private final class ValidationCalls: @unchecked Sendable {
 
 @Suite("Dictionary HTTP installation")
 struct DictionaryServiceTests {
+    @Test func missingBaseCanBeRepairedFromUnchangedChannel() async throws {
+        let server = try HTTPFixture()
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = FileManager.default
+        let installation = DictionaryInstallation(root: root)
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { installed in
+            let base = try #require(installed.url(kind: "base"))
+            #expect(try String(contentsOf: base, encoding: .utf8) == "Synthetic licensed test data\n")
+        })
+        await service.check(manual: true)
+        try await service.activatePrepared()
+        let installed = try #require(try installation.active())
+        let base = try #require(installed.url(kind: "base"))
+        let pointerURL = root.appendingPathComponent("active.json")
+        let pointer = try Data(contentsOf: pointerURL)
+        let index = root.appendingPathComponent("receipts.json")
+        let receipts = try Data(contentsOf: index)
+        try files.removeItem(at: base)
+        await service.check(manual: true)
+        #expect(await service.snapshot().lastHTTPStatus == 304)
+        #expect(await service.snapshot().phase == .available)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(!files.fileExists(atPath: base.path))
+        // Force a failure while binding the installed receipts, then retry the same staged file.
+        let malformed = Data("[]".utf8)
+        try malformed.write(to: index, options: .atomic)
+        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        #expect(!files.fileExists(atPath: base.path))
+        #expect(try Data(contentsOf: index) == malformed)
+        #expect(try Data(contentsOf: pointerURL) == pointer)
+        try receipts.write(to: index, options: .atomic)
+        try await service.activatePrepared()
+        #expect(try installation.hostResources()?.base.url == base)
+        #expect(try Data(contentsOf: pointerURL) == pointer)
+        #expect(try installation.active()?.release == installed.release)
+        #expect(try installation.previous() == nil)
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .current)
+    }
+
+    @Test(arguments: [255, 256, 257])
+    func activationEnforcesNativeLexiconBudget(officialCount: Int) async throws {
+        let files = FileManager.default
+        let root = try temporaryRoot()
+        defer { try? files.removeItem(at: root) }
+        let source = root.appendingPathComponent("server")
+        try files.copyItem(at: fixture, to: source)
+        let releaseDirectory = source.appendingPathComponent("release")
+        let manifest = releaseDirectory.appendingPathComponent("manifest.json")
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: manifest))
+        let template = try #require(release.resources.first { $0.kind == "extension" })
+        let count = release.resources.filter { ["base", "extension"].contains($0.kind) }.count
+        for i in count..<officialCount {
+            var extra = template
+            extra.id = "domain-\(i)"
+            extra.filename = "domain-\(i).lx"
+            try files.linkItem(at: releaseDirectory.appendingPathComponent(template.filename), to: releaseDirectory.appendingPathComponent(extra.filename))
+            release.resources.append(extra)
+        }
+        try JSONEncoder().encode(release).write(to: manifest)
+        let server = try HTTPFixture(root: source)
+        let installation = DictionaryInstallation(root: root)
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { _ in })
+        await service.check(manual: true)
+        if officialCount == 257 {
+            #expect(await service.snapshot().phase == .failed)
+            #expect(await service.snapshot().message?.contains("256 lexicon") == true)
+            #expect(try installation.activeReleaseID() == nil)
+            return
+        }
+        #expect(await service.snapshot().phase == .readyToActivate)
+        // Selection changed after preflight; the final count must include this import.
+        let path = "extensions/imported/user.lx"
+        let file = root.appendingPathComponent(path)
+        try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: releaseDirectory.appendingPathComponent(template.filename), to: file)
+        let record = try installation.backfillUserImport(id: "user", kind: "extension", relativePath: path) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
+        let selected = DictionarySelectionState(enabledExtensionIDs: [record.id])
+        try installation.setSelection(selected)
+        if officialCount == 255 {
+            try await service.activatePrepared()
+            #expect(try installation.hostResources()?.extensions.count == 255)
+            return
+        }
+        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        #expect(try installation.activeReleaseID() == nil)
+        try installation.setSelection(DictionarySelectionState())
+        try await service.activatePrepared()
+        #expect(try installation.hostResources()?.extensions.count == 255)
+        #expect(throws: (any Error).self) { try installation.setSelection(selected) }
+        #expect(try installation.selection().enabledExtensionIDs.isEmpty)
+    }
     @Test func oversizedWireManifestCannotReplaceActiveDictionary() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

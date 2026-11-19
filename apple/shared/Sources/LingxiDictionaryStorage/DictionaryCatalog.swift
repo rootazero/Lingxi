@@ -54,7 +54,18 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
         case defaultResourceIDs = "default_resource_ids"
     }
 
+    // Must match the native distribution adapter's MAX_LEXICONS.
+    static let maxLexicons = 256
+    var lexiconCount: Int { resources.filter { $0.kind == "base" || $0.kind == "extension" }.count }
+
+    func validateLexiconCount(selectedExtensions: Int) throws {
+        guard lexiconCount + selectedExtensions <= Self.maxLexicons else {
+            throw DictionaryDistributionError.invalid("Dictionary selection exceeds the 256 lexicon limit")
+        }
+    }
+
     public func validate(capabilities supported: [String: Int]) throws {
+        try validateLexiconCount(selectedExtensions: 0)
         guard schemaVersion == 1, Self.validReleaseID(releaseID),
               toolRevision.wholeMatch(of: /[0-9a-f]{40}/) != nil,
               sourceRevision.wholeMatch(of: /[0-9a-f]{40}/) != nil,
@@ -214,10 +225,14 @@ func dictionaryFileIdentity(_ file: URL) throws -> DictionaryFileIdentity {
     var value = stat()
     guard stat(file.path, &value) == 0 else { throw DictionaryDistributionError.invalid("Unable to stat dictionary resource") }
     #if canImport(Darwin)
-    return DictionaryFileIdentity(modifiedSeconds: UInt64(value.st_mtimespec.tv_sec), modifiedNanoseconds: UInt32(value.st_mtimespec.tv_nsec))
+    let modified = value.st_mtimespec
     #else
-    return DictionaryFileIdentity(modifiedSeconds: UInt64(value.st_mtim.tv_sec), modifiedNanoseconds: UInt32(value.st_mtim.tv_nsec))
+    let modified = value.st_mtim
     #endif
+    guard let seconds = UInt64(exactly: modified.tv_sec), let nanos = UInt32(exactly: modified.tv_nsec) else {
+        throw DictionaryDistributionError.invalid("Unrepresentable dictionary modification time")
+    }
+    return DictionaryFileIdentity(modifiedSeconds: seconds, modifiedNanoseconds: nanos)
 }
 
 func dictionaryRelativePath(root: URL, file: URL) throws -> String {

@@ -4,6 +4,8 @@ public struct InstalledDictionaryRelease: Sendable {
     public let directory: URL
     public let release: DictionaryRelease
     let manifestBytes: Data
+    fileprivate var stagedBase: URL?
+    public var isMissingBaseRepair: Bool { stagedBase != nil }
     public func url(for id: String) -> URL? {
         release.resources.first(where: { $0.id == id }).map { url(resource: $0) }
     }
@@ -12,6 +14,7 @@ public struct InstalledDictionaryRelease: Sendable {
     }
 
     public func url(resource: DictionaryResource) -> URL {
+        if resource.kind == "base", let stagedBase { return stagedBase }
         let root = directory.deletingLastPathComponent().deletingLastPathComponent()
         return root.appendingPathComponent(resource.installedPath(releaseID: release.releaseID))
     }
@@ -165,6 +168,12 @@ public struct DictionaryInstallation: Sendable {
         guard value.enabledExtensionIDs.allSatisfy({ byID[$0]?.kind == "extension" }) else {
             throw DictionaryDistributionError.invalid("Selected dictionary is not an extension")
         }
+        if let release = try active()?.release {
+            try release.validateLexiconCount(selectedExtensions: value.enabledExtensionIDs.count)
+        } else if value.enabledExtensionIDs.count >= DictionaryRelease.maxLexicons {
+            // An import-only host still needs one base.
+            throw DictionaryDistributionError.invalid("Dictionary selection exceeds the 256 lexicon limit")
+        }
         try saveJSON(value, at: root.appendingPathComponent("selection.json"))
     }
 
@@ -176,12 +185,38 @@ public struct DictionaryInstallation: Sendable {
         }
     }
 
+    public func preflight(_ installation: InstalledDictionaryRelease,
+                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
+        try installation.release.validateLexiconCount(selectedExtensions: selection().enabledExtensionIDs.count)
+        try verify(installation.release) { installation.url(resource: $0) }
+        try validateRelease(installation)
+    }
+
     /// Runs a whole-release validator once before binding receipts to the verified files.
     public func finalize(_ installation: InstalledDictionaryRelease,
                          validateResource: DictionaryResourceValidator,
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
-        try verify(installation.release) { installation.url(resource: $0) }
-        try validateRelease(installation)
+        try preflight(installation, validateRelease: validateRelease)
+        if let staged = installation.stagedBase {
+            guard let current = try active(), current.release == installation.release,
+                  let destination = current.url(kind: "base") else {
+                throw DictionaryDistributionError.invalid("Active dictionary changed during repair")
+            }
+            // Link only into an absent path. Readers see either the entire preflighted file or nothing.
+            _ = try dictionaryRelativePath(root: root, file: destination)
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.linkItem(at: staged, to: destination)
+            do { try publishReceipts(current, validateResource: validateResource) }
+            catch {
+                try FileManager.default.removeItem(at: destination)
+                throw error
+            }
+        } else {
+            try publishReceipts(installation, validateResource: validateResource)
+        }
+    }
+
+    private func publishReceipts(_ installation: InstalledDictionaryRelease, validateResource: DictionaryResourceValidator) throws {
         // A failed active.json write must leave the old base bound in the published index.
         let index = try receiptIndex()
         var updates: [String: Any] = [:]
@@ -423,6 +458,14 @@ public struct DictionaryInstallation: Sendable {
             guard let existing = try load(release.releaseID), existing.release == release else {
                 throw DictionaryDistributionError.invalid("Published dictionary release changed: \(release.releaseID)")
             }
+            if let base = release.resources.first(where: { $0.kind == "base" }),
+               !FileManager.default.fileExists(atPath: existing.url(resource: base).path),
+               try activeReleaseID() == release.releaseID {
+                var repair = existing
+                repair.stagedBase = stage.appendingPathComponent(base.filename)
+                try verify(release) { repair.url(resource: $0) }
+                return repair
+            }
             try verify(release) { existing.url(resource: $0) }
             try FileManager.default.removeItem(at: stage)
             return existing
@@ -457,6 +500,7 @@ public struct DictionaryInstallation: Sendable {
               try load(installation.release.releaseID)?.release == installation.release else {
             throw DictionaryDistributionError.invalid("Unprepared dictionary installation")
         }
+        try installation.release.validateLexiconCount(selectedExtensions: selection().enabledExtensionIDs.count)
         var value = try state()
         guard value.active != installation.release.releaseID else { return }
         value.previous = value.active

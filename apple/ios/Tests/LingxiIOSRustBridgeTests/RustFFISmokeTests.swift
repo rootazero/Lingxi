@@ -201,6 +201,21 @@ struct RustFFISmokeTests {
         }
     }
 
+    @Test @MainActor func negativeExtensionTimestampDoesNotPreventColdKeyboardStartup() throws {
+        try withLXReleases { installation, good, _ in
+            try adopt(good, in: installation)
+            let domain = try #require(good.url(kind: "extension"))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: -10)], ofItemAtPath: domain.path)
+            let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: installation.root.deletingLastPathComponent())
+            #expect(paths.distribution?.extensions.isEmpty == true)
+            let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: paths, configuration: IOSConfiguration()))
+            defer { engine.destroy() }
+            #expect(try engine.dictionaryInfo().path == good.url(kind: "base")?.path)
+            let diagnostics = try installation.backfillReceipts { _, _ in }
+            #expect(diagnostics.count == 1 && diagnostics[0].contains("official-domain"))
+        }
+    }
+
     @Test @MainActor func coldKeyboardEnforcesManifestCapabilitiesAndReleaseSize() throws {
         try withLXReleases { installation, good, candidate in
             try adopt(good, in: installation)

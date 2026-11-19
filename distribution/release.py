@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 MAX_RELEASE_MANIFEST_BYTES = 256 * 1024
+MAX_LEXICONS = 256  # native distribution adapter, excluding sidecars
 KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"}
 
 
@@ -54,6 +55,8 @@ def validate_manifest(manifest):
         raise ValueError("duplicate or reserved resource filename/id")
     if len([r for r in resources if r["kind"] == "base"]) != 1:
         raise ValueError("one base resource is required")
+    if sum(r["kind"] in ("base", "extension") for r in resources) > MAX_LEXICONS:
+        raise ValueError("release exceeds the 256 lexicon limit")
     if not manifest["default_resource_ids"] or not set(manifest["default_resource_ids"]).issubset(ids):
         raise ValueError("invalid default resource ids")
     by_id = {r["id"]: r for r in resources}

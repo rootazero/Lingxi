@@ -40,6 +40,13 @@ public actor DictionaryUpdateService {
     private var view = DictionaryUpdateSnapshot()
     private var available: DictionaryRelease?
     private var prepared: InstalledDictionaryRelease?
+    private var repairStage: URL?
+
+    private func discardPrepared() {
+        if let repairStage { try? FileManager.default.removeItem(at: repairStage) }
+        repairStage = nil
+        prepared = nil
+    }
     private var operation: Task<Void, Never>?
 
     public init(root: URL, channelURL: URL?, capabilities: [String: Int] = DictionaryUpdateService.capabilities,
@@ -91,8 +98,8 @@ public actor DictionaryUpdateService {
             }
         }
         try installation.finalize(prepared, validateResource: validateResource, validateRelease: validate)
-        try installation.activate(prepared)
-        self.prepared = nil
+        if !prepared.isMissingBaseRepair { try installation.activate(prepared) }
+        discardPrepared()
         view.activeReleaseID = prepared.release.releaseID
         view.phase = .current
         view.message = nil
@@ -100,7 +107,7 @@ public actor DictionaryUpdateService {
 
     public func rollback() throws {
         let target = try installation.rollback(capabilities: supported, validateResource: validateResource, validateRelease: validate)
-        prepared = nil
+        discardPrepared()
         available = nil
         view.activeReleaseID = target.release.releaseID
         view.availableReleaseID = nil
@@ -112,7 +119,7 @@ public actor DictionaryUpdateService {
         persistent.policy = policy
         view.policy = policy
         if view.phase == .available, !view.activeWithdrawn,
-           let releaseID = view.availableReleaseID, policy.ignoredReleaseID == releaseID {
+           let releaseID = view.availableReleaseID, releaseID != view.activeReleaseID, policy.ignoredReleaseID == releaseID {
             available = nil
             view.availableReleaseID = nil
             view.phase = .current
@@ -152,17 +159,19 @@ public actor DictionaryUpdateService {
             view.activeReleaseID = activeID
             // Withdrawal takes precedence over ignored-version and current-version UI.
             view.message = view.activeWithdrawn ? "Installed dictionary release was withdrawn; roll back or install a replacement" : nil
-            prepared = nil
+            discardPrepared()
             available = nil
             view.availableReleaseID = nil
             if let entry {
+                var needsDownload = true
                 if entry.releaseID == activeID {
                     guard let installed = try? installation.active(), installed.release.releaseID == entry.releaseID else {
                         throw DictionaryDistributionError.invalid("Cannot load the installed dictionary manifest; roll back or install a replacement")
                     }
                     try installed.release.validate(capabilities: supported)
-                    view.phase = .current
-                } else {
+                    needsDownload = try installation.hostResources()?.activeReleaseID != entry.releaseID
+                }
+                if needsDownload {
                     let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
                     try requireSuccess(requireHTTP(manifestResponse))
                     guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
@@ -171,13 +180,14 @@ public actor DictionaryUpdateService {
                     guard release.releaseID == entry.releaseID, release.capabilities == entry.capabilities else {
                         throw DictionaryDistributionError.invalid("Dictionary manifest identity mismatch")
                     }
-                    if persistent.policy.shouldOffer(release.releaseID, withdrawn: false, blocked: try installation.blockedReleaseIDs()) {
+                    let blocked = try installation.blockedReleaseIDs()
+                    if entry.releaseID == activeID || persistent.policy.shouldOffer(release.releaseID, withdrawn: false, blocked: blocked) {
                         available = release
                         view.availableReleaseID = release.releaseID
                         view.totalBytes = release.resources.reduce(0) { $0 + $1.byteLength }
                         view.phase = .available
                     } else { view.phase = .current }
-                }
+                } else { view.phase = .current }
             } else {
                 view.phase = .incompatible
                 view.message = "No compatible dictionary release is available; check for an App update"
@@ -205,7 +215,8 @@ public actor DictionaryUpdateService {
         let stage = installation.root.appendingPathComponent("staging/\(UUID().uuidString)")
         view.phase = .downloading
         view.downloadBytes = 0
-        defer { try? FileManager.default.removeItem(at: stage) }
+        discardPrepared()
+        defer { if repairStage != stage { try? FileManager.default.removeItem(at: stage) } }
         do {
             try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
             for resource in available.resources {
@@ -221,8 +232,13 @@ public actor DictionaryUpdateService {
                 view.downloadBytes += resource.byteLength
             }
             let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
-            try installation.finalize(candidate, validateResource: validateResource, validateRelease: validate)
+            if candidate.isMissingBaseRepair {
+                try installation.preflight(candidate, validateRelease: validate)
+            } else {
+                try installation.finalize(candidate, validateResource: validateResource, validateRelease: validate)
+            }
             try Task.checkCancellation()
+            if candidate.isMissingBaseRepair { repairStage = stage }
             prepared = candidate
             view.phase = .readyToActivate
         } catch is CancellationError {

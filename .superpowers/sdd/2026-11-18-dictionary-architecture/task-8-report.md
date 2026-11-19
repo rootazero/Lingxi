@@ -198,3 +198,18 @@ This round did not rerun app or device tests. The protected unstaged diff (both 
 | In `core`: `../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict --test distribution_catalog -p ffi --test versioned` | 19 adapter + 13 versioned FFI passed. No Rust or ABI changes. |
 
 No device/UI test this round. Keyboard checks continue to rely on the existing length/mtime identity contract, not on a fresh digest. The protected FFI diff and Task 6 report remained unstaged and matched their original combined SHA-256 recorded above. No reset, stash or push.
+
+### Final whole-branch findings at `e5157cb9`
+
+- Same-release repair: when the channel still offers the active release but the host projection cannot find its base, the service downloads that exact signed/hashed manifest's resources, verifies and native-preflights the staged base, then links it into the missing installed path. It leaves `active.json` and release identity untouched. Receipt publication failure removes the newly linked file and leaves the old index/pointer intact; the staged download remains available for retry. A subsequent unchanged-channel check reports current once repaired.
+- Native lexicon budget: publisher and Swift release validation reject more than 256 official base/extension lexicons. Selection writes, release preflight and activation include selected imported extensions. Boundary coverage accepts 256; rejects 257; and checks 255 official plus one import succeeds while 256 plus one import fails if selection changes after preflight.
+- Timestamp isolation: file identity conversion uses exact signed-to-unsigned conversion and returns a validation error for negative timestamps. Linked native iOS startup skips that invalid optional extension and still opens the healthy base.
+
+| Gate | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2` | 65 passed (10 + 46 + 9), including same-release repair with receipt-failure retry and selection/publication boundaries. |
+| `python3 -m unittest discover -s distribution -p 'test*.py'` | 19 passed, 1 skipped; publisher accepts 256 and rejects 257 lexicons. |
+| Linked iOS `RustFFISmokeTests` with `LINGXI_IOS_NATIVE_FFI_TESTS` | 21 passed; includes negative optional-extension mtime isolation. |
+| macOS `swift build --jobs 2 --product FrameGateTests` and `xcrun xctest .build/out/Products/Debug/FrameGateTests.xctest` | 116 XCTest + 3 Swift Testing passed. |
+
+No device/UI testing. FFI and ABI files remain protected and unchanged; Task 6 report remains protected and unchanged. No reset, stash or push.

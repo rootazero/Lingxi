@@ -97,7 +97,7 @@ export class WorkbenchController {
     if (this.disposed) return;
     const library = this.host.dictionaryLibrary();
     const learning = this.host.learningStatistics();
-    this.state.dictionaryLibrary = library;
+    this.updateDictionaryLibrary(library);
     this.state.learning = learning.statistics;
     this.state.maintenanceError = [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
     this.apply(learning.snapshot);
@@ -105,7 +105,7 @@ export class WorkbenchController {
 
   applyDictionaryResult(result: DictionaryOperationResult): void {
     if (this.disposed) return;
-    this.state.dictionaryLibrary = result.library;
+    this.updateDictionaryLibrary(result.library);
     this.state.dictionaryOperation = { applied: result.applied, saved: result.saved, cancelled: result.cancelled, error: result.error };
     this.state.maintenanceError = result.error ?? result.library.libraryError ?? "";
     this.apply(result.snapshot);
@@ -211,13 +211,25 @@ export class WorkbenchController {
     this.state.committedText = this.state.output.text;
   }
 
+  private updateDictionaryLibrary(library: DictionaryLibrarySnapshot): void {
+    const previous = this.state.dictionaryLibrary;
+    this.state.dictionaryLibrary = library;
+    const extensions = library.enabledExtensionIds;
+    if (library.effectiveBaseId !== previous.effectiveBaseId ||
+      extensions.length !== previous.enabledExtensionIds.length ||
+      extensions.some((id, index) => id !== previous.enabledExtensionIds[index])) {
+      const info = this.host.info();
+      this.state.dictionary = info.error ? null : info.info;
+    }
+  }
+
   private apply(snapshot: DesktopSnapshot): void {
     const becameIdle = this.state.snapshot.rawInput.length > 0 && snapshot.rawInput.length === 0;
     this.state.snapshot = snapshot;
     this.refreshOutput();
     this.state.supplementalSources = this.host.supplementalSources();
     if (becameIdle) {
-      this.state.dictionaryLibrary = this.host.dictionaryLibrary();
+      this.updateDictionaryLibrary(this.host.dictionaryLibrary());
       this.state.learning = this.host.learningStatistics().statistics;
     }
     const commit = this.host.consumeCommit();

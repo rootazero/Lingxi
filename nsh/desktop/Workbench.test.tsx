@@ -1,5 +1,28 @@
 import { expect, open, test } from "nsh/test";
 
+test("Workbench refreshes the mounted Dictionary summary after a live base switch", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700, host: { params: { dictionaryLibrary: {
+      entries: [
+        { id: "bundled-base", role: "base", displayName: "Bundled base", path: "fixture.lx", byteLength: 1024, sha256: "fixture-base-sha", entryCount: 10, keyCount: 2, bundled: true, available: true, error: null },
+        { id: "private-base", role: "base", displayName: "Private base", path: "private.lx", byteLength: 2048, sha256: "fixture-private-sha", entryCount: 12, keyCount: 8, bundled: false, available: true, error: null },
+      ],
+      effectiveBaseId: "bundled-base", enabledExtensionIds: [],
+      pendingDesiredBaseId: null, pendingEnabledExtensionIds: [], pendingMessage: null, libraryError: null,
+    } } },
+  });
+  if (app.shows("设置")) await app.press("设置");
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("词库路径：fixture.lx");
+  expect(app.texts()).toContain("词条：10 · 键数：2");
+
+  await app.press("选择基础词库 private-base");
+  expect(app.texts()).toContain("当前基础词库：private-base");
+  expect(app.texts()).toContain("词库路径：private.lx");
+  expect(app.texts()).toContain("词条：12 · 键数：8");
+  expect(app.texts()).not.toContain("词库路径：fixture.lx");
+});
+
 test("dictionary picker ignores a delayed result after selection changes context", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,

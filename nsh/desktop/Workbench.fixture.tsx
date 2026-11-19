@@ -293,13 +293,18 @@ const fakeHost: WorkbenchHost = {
     inputMode = mode;
     return { ...frame };
   },
-  info: () => ({
-    info: {
-      dictionaryPath: typeof host.params.dictionaryPath === "string" ? host.params.dictionaryPath : "fixture.lx", entryCount: 10, keyCount: 2,
-      hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0,
-    },
-    error: typeof host.params.infoError === "string" ? host.params.infoError : "",
-  }),
+  info: () => {
+    const privateBase = dictionaryLibraryState.entries.find((entry) =>
+      entry.id === dictionaryLibraryState.effectiveBaseId && entry.role === "base" && !entry.bundled);
+    return {
+      info: {
+        dictionaryPath: privateBase?.path ?? (typeof host.params.dictionaryPath === "string" ? host.params.dictionaryPath : "fixture.lx"),
+        entryCount: privateBase?.entryCount ?? 10, keyCount: privateBase?.keyCount ?? 2,
+        hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0,
+      },
+      error: typeof host.params.infoError === "string" ? host.params.infoError : "",
+    };
+  },
   supplementalSources: () => ({
     english: { ...sourceState.english },
     emoji: { ...sourceState.emoji },

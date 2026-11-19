@@ -27,6 +27,10 @@ class FakeHost implements WorkbenchHost {
     rawInput: "nihao",
   });
   keys: DesktopKey[] = [];
+  infoResult = {
+    info: { dictionaryPath: "base.lx", entryCount: 1, keyCount: 1, hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0 },
+    error: "",
+  };
   persists = 0;
   persistResult = "";
   dictionary: DictionaryLibrarySnapshot = {
@@ -104,12 +108,7 @@ class FakeHost implements WorkbenchHost {
   reloadConfig() {
     return { settings: { ...this.settings }, snapshot: this.snapshot(), persistenceError: "" };
   }
-  info() {
-    return {
-      info: { dictionaryPath: "base.lx", entryCount: 1, keyCount: 1, hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0 },
-      error: "",
-    };
-  }
+  info() { return this.infoResult; }
   persist(): string { this.persists += 1; return this.persistResult; }
   supplementalSources(): SupplementalSources {
     return {
@@ -423,6 +422,50 @@ test("real source replacements preserve distinct commits with reused generations
 });
 
 
+test("WorkbenchController refreshes metadata after a live base switch even before it is saved", () => {
+  const host = new FakeHost();
+  host.frame = snapshot();
+  const { value } = controller(host);
+  host.infoResult.info = { ...host.infoResult.info, dictionaryPath: "private.lx", entryCount: 12, keyCount: 8 };
+  const result = host.selectBaseDictionary("private-base");
+  value.applyDictionaryResult({ ...result, saved: false, error: "selection could not be saved" });
+
+  expect(value.state.dictionary).toMatchObject({ dictionaryPath: "private.lx", entryCount: 12, keyCount: 8 });
+  expect(value.state.maintenanceError).toBe("selection could not be saved");
+});
+
+test("WorkbenchController retains current metadata for import-only catalog updates", () => {
+  const { host, value } = controller();
+  host.infoResult.error = "engine metadata unavailable";
+  host.dictionary.entries.push({
+    id: "imported-base", role: "base", displayName: "Imported base", path: "imported.lx", byteLength: 1024,
+    sha256: "imported-sha", entryCount: 12, keyCount: 8, bundled: false, available: true, error: null,
+  });
+  value.applyDictionaryResult(host.importDictionary());
+  value.refreshMaintenance();
+
+  expect(value.state.dictionaryLibrary.entries.map((entry) => entry.id)).toEqual(["imported-base"]);
+  expect(value.state.dictionary).toMatchObject({ dictionaryPath: "base.lx", entryCount: 1, keyCount: 1 });
+});
+
+test("WorkbenchController retains current metadata for a save-only retry", () => {
+  const { host, value } = controller();
+  host.infoResult.error = "engine metadata unavailable";
+  const retry = host.selectBaseDictionary("base");
+  value.applyDictionaryResult({ ...retry, applied: false });
+
+  expect(value.state.dictionary).toMatchObject({ dictionaryPath: "base.lx", entryCount: 1, keyCount: 1 });
+});
+
+test("WorkbenchController clears old metadata if the new effective extension selection cannot be read", () => {
+  const { host, value } = controller();
+  host.infoResult.error = "engine metadata unavailable";
+  value.applyDictionaryResult(host.setExtensionEnabled("private-extension", true));
+
+  expect(value.state.dictionary).toBe(null);
+  expect(value.state.startupError).toBe("");
+});
+
 test("real pending catalog adoption refreshes maintenance after key2 reaches idle", () => {
   const dictionaries = developmentDictionaryPaths();
   const root = `${dictionaries.appPath}/.nsh/controller-maintenance-${Date.now()}`;
@@ -438,14 +481,17 @@ test("real pending catalog adoption refreshes maintenance after key2 reaches idl
   const host = createHost();
   const value = new WorkbenchController(host, () => () => {});
   try {
+    const bundled = host.info().info;
     const imported = host.importDictionary("base", dictionaries.basePath);
     expect(imported.error).toBe(null);
-    const importedId = imported.entry!.id;
+    const privateBase = imported.entry!;
+    const importedId = privateBase.id;
     value.applyDictionaryResult(imported);
     for (const letter of "ni") value.key(letter);
     value.applyDictionaryResult(host.selectBaseDictionary(importedId));
     expect(value.state.dictionaryLibrary.effectiveBaseId).toBe("bundled-base");
     expect(value.state.dictionaryLibrary.pendingDesiredBaseId).toBe(importedId);
+    expect(value.state.dictionary).toMatchObject({ dictionaryPath: bundled.dictionaryPath, entryCount: bundled.entryCount, keyCount: bundled.keyCount });
     const settings = host.applySettings({ ...host.settings().settings, englishCandidatesEnabled: false, selectionThreshold: 2 });
     value.adoptSnapshot(settings.snapshot);
     value.refreshMaintenance();
@@ -457,6 +503,7 @@ test("real pending catalog adoption refreshes maintenance after key2 reaches idl
     expect(host.dictionaryLibrary().effectiveBaseId).toBe(importedId);
     expect(value.state.dictionaryLibrary.effectiveBaseId).toBe(importedId);
     expect(value.state.dictionaryLibrary.pendingDesiredBaseId).toBe(null);
+    expect(value.state.dictionary).toMatchObject({ dictionaryPath: privateBase.path, entryCount: privateBase.entryCount, keyCount: privateBase.keyCount });
     expect(value.state.learning).toEqual(host.learningStatistics().statistics);
     expect(value.state.learning.counts).toBeGreaterThan(0);
     value.flushPersistence();

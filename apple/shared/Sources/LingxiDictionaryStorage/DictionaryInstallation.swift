@@ -176,12 +176,12 @@ public struct DictionaryInstallation: Sendable {
         let index = try receiptIndex()
         var entries = index?.entries ?? [:]
         if let current = try active(), current.release.releaseID != installation.release.releaseID {
-            _ = try bindReceipts(for: current, index: index, entries: &entries, skipDamagedExtensions: true) {
+            _ = try bindReceipts(for: current, index: index, entries: &entries, skippingFailures: { _ in true }) {
                 try validateResource($0, $1, current)
             }
         }
         // All target resources have already passed whole-release native validation.
-        _ = try bindReceipts(for: installation, index: index, entries: &entries, skipDamagedExtensions: false) { _, _ in }
+        _ = try bindReceipts(for: installation, index: index, entries: &entries, skippingFailures: { _ in false }) { _, _ in }
         if entries.count != index?.entries.count { try saveReceiptEntries(entries) }
     }
 
@@ -198,13 +198,14 @@ public struct DictionaryInstallation: Sendable {
         guard let installed = try active() else { return [] }
         let index = try receiptIndex()
         var entries = index?.entries ?? [:]
-        let diagnostics = try bindReceipts(for: installed, index: index, entries: &entries, skipDamagedExtensions: true, validate: validate)
+        let diagnostics = try bindReceipts(for: installed, index: index, entries: &entries,
+                                           skippingFailures: { $0.kind == "extension" }, validate: validate)
         if entries.count != index?.entries.count { try saveReceiptEntries(entries) }
         return diagnostics
     }
 
     private func bindReceipts(for installed: InstalledDictionaryRelease, index: ReceiptIndex?, entries: inout [String: Any],
-                              skipDamagedExtensions: Bool, validate: (URL, DictionaryResource) throws -> Void) throws -> [String] {
+                              skippingFailures: (DictionaryResource) -> Bool, validate: (URL, DictionaryResource) throws -> Void) throws -> [String] {
         let releaseID = installed.release.releaseID
         let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
         var diagnostics: [String] = []
@@ -228,10 +229,10 @@ public struct DictionaryInstallation: Sendable {
                     entries["\(releaseID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
                 }
             } catch {
-                guard skipDamagedExtensions && resource.kind == "extension" else { throw error }
+                guard skippingFailures(resource) else { throw error }
                 let diagnostic = "\(resource.id): \(error.localizedDescription)"
                 diagnostics.append(diagnostic)
-                NSLog("Skipping dictionary extension %@", diagnostic)
+                NSLog("Skipping dictionary receipt %@/%@", releaseID, diagnostic)
             }
         }
         return diagnostics

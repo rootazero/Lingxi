@@ -915,15 +915,6 @@ unsafe fn distribution_snapshot(
             "Skipping dictionary extension {diagnostic}"
         );
     }
-    // Official optional extensions can be skipped, but rejected explicit imports must
-    // still fail reload rather than silently changing the user's selection.
-    if imported.iter().any(|item| {
-        item.kind != LexiconKind::Base
-            && selected_ids.contains(item.id.as_str())
-            && !snapshot.enabled().any(|entry| entry.id.as_str() == item.id)
-    }) {
-        return Err(LxStatus::InvalidArgument);
-    }
     let base_path = snapshot
         .enabled()
         .find(|manifest| manifest.kind == LexiconKind::Base)

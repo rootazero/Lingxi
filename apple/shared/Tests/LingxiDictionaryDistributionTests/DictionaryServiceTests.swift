@@ -157,6 +157,33 @@ struct DictionaryServiceTests {
         #expect(try installation.hostResources()?.extensions.map(\.id) == ["official-domain"])
     }
 
+    @Test(arguments: [false, true])
+    func missingActiveBaseDoesNotBlockRecovery(rollback: Bool) throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let previous = try prepare("2026.11.12.1", in: installation)
+        let current = try prepare("2026.11.13.1", in: installation)
+        for release in [previous, current] {
+            try installation.finalize(release) { _, _ in }
+            try installation.activate(release)
+        }
+        try FileManager.default.removeItem(at: #require(current.url(for: "official-base")))
+        let target: InstalledDictionaryRelease
+        if rollback {
+            target = try installation.rollback(validateResource: { _, _, _ in }) { _ in }
+            #expect(target.release.releaseID == previous.release.releaseID)
+        } else {
+            target = try prepare("2026.11.14.1", in: installation)
+            try installation.finalize(target) { _, _ in }
+            try installation.activate(target)
+        }
+        #expect(try installation.active()?.release.releaseID == target.release.releaseID)
+        let resources = try #require(try installation.hostResources())
+        #expect(resources.supportsVersionedABI)
+        #expect(resources.base.url == target.url(for: "official-base"))
+    }
+
     @Test func zeroReceiptCandidateAndRollbackSurviveStateWriteFailures() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

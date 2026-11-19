@@ -536,14 +536,36 @@ fn platform_owned_role_rejects_an_otherwise_valid_reload() {
 }
 
 #[test]
-fn unknown_selection_rejects_an_otherwise_valid_reload() {
+fn unknown_or_duplicate_selection_rejects_create_and_reload() {
     let fixture = ReloadFixture::new();
     let records = [fixture.replacement_record()];
-    let selected = [bytes("replacement"), bytes("unknown")];
-    fixture.assert_rejected(
-        &distribution(fixture.root.path(), &selected, &records, &[]),
-        LxStatus::InvalidArgument,
+    for id in ["unknown", "replacement"] {
+        let selected = [bytes("replacement"), bytes(id)];
+        let input = distribution(fixture.root.path(), &selected, &records, &[]);
+        let mut host = ptr::null_mut();
+        assert_eq!(
+            unsafe { lx_host_create_v1(&config(&fixture.legacy), &input, &mut host) },
+            LxStatus::InvalidArgument
+        );
+        assert!(host.is_null());
+        fixture.assert_rejected(&input, LxStatus::InvalidArgument);
+    }
+}
+
+#[test]
+fn invalid_selected_base_payload_rejects_create_and_reload() {
+    let fixture = ReloadFixture::new();
+    std::fs::write(&fixture.replacement, b"not an LX payload").unwrap();
+    let records = [fixture.replacement_record()];
+    let selected = [bytes("replacement")];
+    let input = distribution(fixture.root.path(), &selected, &records, &[]);
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create_v1(&config(&fixture.legacy), &input, &mut host) },
+        LxStatus::Internal
     );
+    assert!(host.is_null());
+    fixture.assert_rejected(&input, LxStatus::Internal);
 }
 
 #[test]
@@ -560,19 +582,43 @@ fn no_base_rejects_with_only_known_ids() {
 }
 
 #[test]
-fn corrupt_optional_extension_diagnostic_rejects_an_otherwise_valid_reload() {
+fn corrupt_optional_import_is_omitted_on_create_and_reload() {
     let fixture = ReloadFixture::new();
     let broken = fixture.root.path().join("broken.lx");
     std::fs::write(&broken, b"not an LX payload").unwrap();
+    let sibling = fixture.root.path().join("sibling.lx");
+    Dictionary::parse_tsv("皓\thao\t9000\n")
+        .unwrap()
+        .save(&sibling, 1)
+        .unwrap();
     let records = [
         fixture.replacement_record(),
         imported(&broken, "broken", "broken.lx", 2),
+        imported(&sibling, "sibling", "sibling.lx", 2),
     ];
-    let selected = [bytes("replacement"), bytes("broken")];
-    fixture.assert_rejected(
-        &distribution(fixture.root.path(), &selected, &records, &[]),
-        LxStatus::InvalidArgument,
-    );
+    let selected = [bytes("replacement"), bytes("broken"), bytes("sibling")];
+    let input = distribution(fixture.root.path(), &selected, &records, &[]);
+    let cfg = config(&fixture.legacy);
+    for reload in [false, true] {
+        let mut host = ptr::null_mut();
+        if reload {
+            assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);
+            assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+        } else {
+            assert_eq!(
+                unsafe { lx_host_create_v1(&cfg, &input, &mut host) },
+                LxStatus::Ok
+            );
+        }
+        assert_replacement(&fixture, host);
+        assert!(
+            frame_content(host)
+                .candidates
+                .iter()
+                .any(|(text, ..)| text == "皓")
+        );
+        unsafe { lx_host_destroy(host) };
+    }
 }
 
 fn assert_malformed_sidecar_rejected(role: u32) {

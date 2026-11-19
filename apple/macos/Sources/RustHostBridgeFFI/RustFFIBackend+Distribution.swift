@@ -35,6 +35,8 @@ extension RustFFIBackend {
         guard status == 0 else {
             throw DictionaryDistributionError.invalid("词库格式校验失败：\(resource.filename)")
         }
+        // A base must be LX even under a .tsv name, and its embedded LM must open.
+        if resource.kind == "base" { _ = try validateImportedDictionary(url, kind: resource.kind) }
     }
 
     public static func auxiliaryManifest(for resource: DictionaryResource, installed: InstalledDictionaryRelease) throws -> AuxiliaryTableManifest {

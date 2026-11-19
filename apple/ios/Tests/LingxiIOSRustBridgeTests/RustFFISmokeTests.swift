@@ -135,6 +135,49 @@ struct RustFFISmokeTests {
         }
     }
 
+    @Test func mismatchedLanguageModelCannotReplaceActiveBase() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures").standardizedFileURL
+        let source = fixtures.appendingPathComponent("synthetic-v1/release")
+        let mismatched = try Data(contentsOf: fixtures.appendingPathComponent("validation/mismatched-lm.lx"))
+        func prepare(_ id: String, base: Data) throws -> InstalledDictionaryRelease {
+            let stage = root.appendingPathComponent("staging/\(id)")
+            try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: source, to: stage)
+            var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+            release.releaseID = id
+            release.resources.removeAll { !["base", "extension", "license"].contains($0.kind) }
+            let kept = Set(release.resources.map(\.id))
+            release.defaultResourceIDs = release.defaultResourceIDs.filter(kept.contains)
+            for i in release.resources.indices {
+                release.resources[i].version = id
+                release.resources[i].dependencies = release.resources[i].dependencies.filter(kept.contains)
+                guard release.resources[i].kind != "license" else { continue }
+                let bytes = release.resources[i].kind == "base" ? base : mismatched
+                try bytes.write(to: stage.appendingPathComponent(release.resources[i].filename))
+                release.resources[i].byteLength = Int64(bytes.count)
+                release.resources[i].sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            }
+            return try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        }
+        func adopt(_ release: InstalledDictionaryRelease) throws {
+            try installation.finalize(release, validateResource: IOSDictionaryReleaseValidation.validate,
+                                      validateRelease: IOSDictionaryReleaseValidation.validate)
+            try installation.activate(release)
+        }
+        // The same LX is usable as an extension: only the base consumes the embedded LM.
+        let good = try prepare("2026.11.13.1", base: Data(contentsOf: dictionaryURL()))
+        try adopt(good)
+        let bad = try prepare("2026.11.14.1", base: mismatched)
+        #expect(throws: (any Error).self) { try adopt(bad) }
+        #expect(try installation.active()?.release.releaseID == good.release.releaseID)
+        #expect(try installation.receipts(forReleaseID: bad.release.releaseID).isEmpty)
+    }
+
     private func learningRows(_ directory: URL, _ name: String) throws -> String {
         let manifest = directory.appendingPathComponent("learning-current")
         guard FileManager.default.fileExists(atPath: manifest.path) else { return "" }

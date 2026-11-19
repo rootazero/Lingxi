@@ -640,6 +640,18 @@ final class UtilitiesBridgeTests: XCTestCase {
         return installed
     }
 
+    func testOnlyTheOfficialBaseMustOpenTheLanguageModel() throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installed = try installCandidateRelease(in: directory)
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/validation/mismatched-lm.lx").standardizedFileURL
+        let base = try XCTUnwrap(installed.release.resources.first { $0.kind == "base" })
+        let domain = try XCTUnwrap(installed.release.resources.first { $0.kind == "extension" })
+        XCTAssertThrowsError(try RustFFIBackend.validateDictionaryResource(url, resource: base, installed: installed))
+        XCTAssertNoThrow(try RustFFIBackend.validateDictionaryResource(url, resource: domain, installed: installed))
+    }
+
     func testPreReceiptOfficialPathsRetainResourceKindsAtHostCreation() throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

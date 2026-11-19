@@ -78,6 +78,8 @@ public enum IOSDictionaryReleaseValidation {
             lx_resource_validate_file(kind, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0))
         }
         guard status == 0 else { throw DictionaryDistributionError.invalid("词库格式校验失败：\(resource.filename)") }
+        // A base must be LX even under a .tsv name, and its embedded LM must open.
+        if resource.kind == "base" { _ = try validateLegacyDictionary(file, kind: resource.kind) }
         #else
         throw DictionaryDistributionError.invalid("Native dictionary validation requires the Rust backend")
         #endif

@@ -134,3 +134,22 @@ The new linked iOS regression failed on the previous code with dictionary-stage 
 | In `apple/macos`: `swift build --jobs 2 --product <suite>` then `xcrun xctest .build/debug/<suite>.xctest` | `FrameGateTests`: 114 XCTest + 3 Swift Testing; `BridgeTests`: 108 XCTest; all passed |
 
 `swift test --jobs 2 --filter 'UtilitiesBridgeTests|DownloadedDictionaryTests'` in `apple/macos` still hits the unrelated baseline `newFrameDecodeHeaderTests.swift:42` and `:160` missing `pinyin_choices_*` arguments; the directly built test products above ran instead. The pre-receipt fallback validates then reopens explicit paths: as before, it assumes release files are not concurrently replaced during host creation. No device or performance run. The protected FFI diff and Task 6 report matched their pre-work hashes and remained unstaged. No push, reset, or stash.
+
+## Review of `7ea1b79e`: replacement, base LM validation, optional imports
+
+Finalization preserves any usable outgoing receipts without requiring an already-damaged outgoing resource to validate. The target must still pass hash, native validation and receipt binding. Deleting only the active base no longer blocks replacement or rollback. The pre-existing interrupted `active.json` write tests still resolve the healthy outgoing base.
+
+Both Apple installation validators require a nonempty LX dictionary, and additionally open a base with their existing standalone native host. Extensions do not consume the base LM. `distribution/fixtures/validation/mismatched-lm.lx` is the synthetic `apple/macos/Tests/Fixtures/candidate-reload.lx` with only the BOFF byte length at offset 192 changed from 220 to 224: the last four zero padding bytes become an extra empty successor row. Rust confirms 54 dictionary entries vs 55 LM words. Both Apple validators accept it as an extension and reject it as a base. The iOS installation test confirms that rejection leaves the previous release active and writes no candidate receipts.
+
+V1 create and reload both log the rejected import ID `broken`, retain the selected base and return the healthy imported sibling's candidate. Only the live snapshot omits the bad payload; there is no selection-store write. Unknown and duplicate selection IDs and a corrupt selected base still fail both operations; failed reload preserves the old frame, candidates and source path. No change to the C ABI, legacy dispatch, or release schema.
+
+| Gate | Result |
+| --- | --- |
+| In `core`, via `../apple/Scripts/cargo-guarded.sh`: `cargo test -j 2 -p ffi --test versioned --test resource_validation -p dict --test distribution_catalog -p engine --test catalog_adoption` | 13 V1 FFI, 3 resource validation, 19 adapter, 12 engine adoption passed |
+| Guarded `cargo test -j 2 -p dict -p engine -p ffi` | 1,257 passed, 0 failed, 8 ignored |
+| Guarded `cargo fmt --all --check`, `cargo clippy -j 2 -p dict -p engine -p ffi --lib -- -D warnings`, and `cargo build --release -j 2 -p ffi` | All passed |
+| `apple/shared`: `swift test --jobs 2` | 57 passed (10 + 38 + 9), including both recovery directions and interrupted writes |
+| `apple/ios`: linked `RustFFISmokeTests` command in the preceding section, using the rebuilt archive | 17 passed |
+| `apple/macos`: `swift build --jobs 2 --product FrameGateTests` then `xcrun xctest .build/debug/FrameGateTests.xctest` | 115 XCTest + 3 Swift Testing passed |
+
+No device, performance, full workspace, or full macOS package run. The extra native base open happens during validation, not on keystrokes; its installation-time cost has not been measured. Protected unstaged files were left outside the commit. No push, reset, or stash.

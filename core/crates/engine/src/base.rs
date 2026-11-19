@@ -93,8 +93,11 @@ impl Base {
         self
     }
 
-    /// Load one base and the selected supported extensions from a catalog snapshot.
-    pub fn open_snapshot(root: &Path, snapshot: &LexiconSnapshot) -> Result<Base, Error> {
+    /// Load one base and selected extensions, retaining diagnostics for optional extension failures.
+    pub fn open_snapshot_with_diagnostics(
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+    ) -> Result<(Base, Vec<String>), Error> {
         let enabled: Vec<_> = snapshot.enabled().collect();
         let bases: Vec<_> = enabled
             .iter()
@@ -123,23 +126,40 @@ impl Base {
                 .map(|manifest| path_for(manifest))
                 .collect();
             let domain_refs: Vec<&Path> = domain_paths.iter().map(PathBuf::as_path).collect();
-            return Base::open_with_domains(&path_for(base_manifest), &domain_refs);
+            return Base::open_with_domains(&path_for(base_manifest), &domain_refs)
+                .map(|base| (base, Vec::new()));
         }
         let mut base = Base::open_base(&path_for(base_manifest))?;
+        let mut diagnostics = Vec::new();
         let dictionaries: Vec<_> = enabled
             .iter()
             .filter(|manifest| matches!(manifest.kind, LexiconKind::Domain | LexiconKind::User))
             .filter_map(|manifest| {
                 let path = path_for(manifest);
-                (path.extension().and_then(|ext| ext.to_str()) == Some("lx"))
-                    .then(|| Dictionary::open(&path).ok())
-                    .flatten()
+                if path.extension().and_then(|ext| ext.to_str()) != Some("lx") {
+                    return None;
+                }
+                match Dictionary::open(&path) {
+                    Ok(dictionary) => Some(dictionary),
+                    Err(error) => {
+                        diagnostics.push(format!(
+                            "{}: failed to open extension payload: {}",
+                            manifest.id, error
+                        ));
+                        None
+                    }
+                }
             })
             .collect();
         if !dictionaries.is_empty() {
             base.domain = Some(Dictionary::merge(dictionaries)?);
         }
-        Ok(base)
+        Ok((base, diagnostics))
+    }
+
+    /// Load one base and the selected supported extensions from a catalog snapshot.
+    pub fn open_snapshot(root: &Path, snapshot: &LexiconSnapshot) -> Result<Base, Error> {
+        Self::open_snapshot_with_diagnostics(root, snapshot).map(|(base, _)| base)
     }
 
     /// `.tsv` 解析进内存；其他扩展名按 `.lx` mmap 打开，有 `BOFF` 节就装上语言模型。

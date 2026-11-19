@@ -494,6 +494,44 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
 }
 
 #[test]
+fn explicit_snapshot_skips_bad_extension_with_identity_and_cause() {
+    let temp = tempfile::tempdir().unwrap();
+    let base_path = temp.path().join("base.tsv");
+    let good_path = temp.path().join("good.lx");
+    let bad_path = temp.path().join("bad.lx");
+    fs::write(&base_path, BASE_TSV).unwrap();
+    dict::Dictionary::parse_tsv("域词\tyu ci\t9000\n")
+        .unwrap()
+        .save(&good_path, 1)
+        .unwrap();
+    fs::write(&bad_path, b"not a dictionary").unwrap();
+    let manifests = vec![
+        manifest("base", LexiconKind::Base, "base.tsv"),
+        manifest("healthy-extension", LexiconKind::Domain, "good.lx"),
+        manifest("broken-extension", LexiconKind::Domain, "bad.lx"),
+    ];
+    let snapshot = LexiconSnapshot::with_payload_paths(
+        1,
+        vec![
+            (manifests[0].clone(), Default::default(), base_path),
+            (manifests[1].clone(), Default::default(), good_path),
+            (manifests[2].clone(), Default::default(), bad_path),
+        ],
+        vec![
+            LexiconId::parse("base").unwrap(),
+            LexiconId::parse("healthy-extension").unwrap(),
+            LexiconId::parse("broken-extension").unwrap(),
+        ],
+    )
+    .unwrap();
+    let (base, diagnostics) = Base::open_snapshot_with_diagnostics(temp.path(), &snapshot).unwrap();
+    assert!(base.domain.is_some());
+    assert!(diagnostics.iter().any(|message| {
+        message.contains("broken-extension") && message.contains("failed to open extension payload")
+    }));
+}
+
+#[test]
 fn reload_catalog_adopts_catalog_and_same_content_is_a_noop() {
     let temp = tempfile::tempdir().unwrap();
     write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);

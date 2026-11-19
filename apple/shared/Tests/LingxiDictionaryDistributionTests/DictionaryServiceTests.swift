@@ -114,15 +114,28 @@ struct DictionaryServiceTests {
             release.releaseID = id
             release.resources = release.resources.map { var item = $0; item.version = id; return item }
             let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
+            try installation.finalize(installed, validateRelease: { _ in })
             try installation.activate(installed)
             return installed
         }
         let older = try install("2026.11.12.1")
         let newer = try install("2026.11.13.1")
-        #expect(try installation.receipts(forReleaseID: older.release.releaseID).isEmpty)
-        #expect(try installation.receipts(forReleaseID: newer.release.releaseID).isEmpty)
-        try installation.backfillReceipts { _, _ in }
+        #expect(try installation.receipts(forReleaseID: older.release.releaseID).isEmpty == false)
+        #expect(try installation.receipts(forReleaseID: newer.release.releaseID).isEmpty == false)
         #expect(try installation.hostResources()?.supportsVersionedABI == true)
+        let candidateStage = root.appendingPathComponent("staging/2026.11.14.1")
+        try FileManager.default.createDirectory(at: candidateStage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: candidateStage)
+        var candidateRelease = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: candidateStage.appendingPathComponent("manifest.json")))
+        candidateRelease.releaseID = "2026.11.14.1"
+        candidateRelease.resources = candidateRelease.resources.map { var item = $0; item.version = candidateRelease.releaseID; return item }
+        let candidate = try installation.prepare(stage: candidateStage, release: candidateRelease, capabilities: DictionaryUpdateService.capabilities)
+        try installation.finalize(candidate, validateRelease: { _ in })
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o555)], ofItemAtPath: root.path)
+        #expect(throws: (any Error).self) { try installation.activate(candidate) }
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: root.path)
+        #expect(try installation.active()?.release.releaseID == newer.release.releaseID)
+        #expect(try installation.hostResources()?.base.url == newer.url(for: "official-base"))
         let channel = URL(string: "https://example.invalid/channel.json")!
         let refused = try DictionaryUpdateService(root: root, channelURL: channel, validate: { _ in
             throw DictionaryDistributionError.invalid("rollback preflight rejected")

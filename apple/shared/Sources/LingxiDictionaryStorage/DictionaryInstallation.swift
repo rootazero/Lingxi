@@ -432,8 +432,18 @@ public struct DictionaryInstallation: Sendable {
     }
 
     private func writeReceipts(for release: DictionaryRelease, installation: InstalledDictionaryRelease) throws {
-        // Preserve unrelated entries, even if they could not be decoded.
+        // Publish a complete index. If this is an upgrade or rollback, first preserve the
+        // pre-receipt active release so a later active.json failure cannot strand it.
         var entries = try receiptIndex()?.entries ?? [:]
+        if let activeID = try state().active,
+           activeID != release.releaseID,
+           let active = try load(activeID) {
+            try verify(active.release) { active.url(resource: $0) }
+            for resource in active.release.resources {
+                let value = try receipt(resourceID: resource.id, releaseID: activeID, file: active.url(resource: resource))
+                entries["\(activeID)/\(resource.id)"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+            }
+        }
         for resource in release.resources {
             let file = installation.url(resource: resource)
             let value = try receipt(resourceID: resource.id, releaseID: release.releaseID, file: file)

@@ -174,6 +174,7 @@ pub fn build_snapshot_with_diagnostics(
             .filter(|resource| resource.kind == "license")
             .map(|resource| resource.id.as_str())
             .collect();
+        let release_ids = release_lexicon_ids(&manifest.resources)?;
         for resource in &manifest.resources {
             let kind = match resource.kind.as_str() {
                 "base" => LexiconKind::Base,
@@ -199,7 +200,11 @@ pub fn build_snapshot_with_diagnostics(
                     let fingerprint = validate_receipt_and_payload(
                         &path, &relative, resource, release_id, receipts,
                     )?;
-                    Ok((lex_manifest(&manifest, resource, kind)?, fingerprint, path))
+                    Ok((
+                        lex_manifest(&manifest, resource, kind, &release_ids)?,
+                        fingerprint,
+                        path,
+                    ))
                 })();
             match result {
                 Ok(entry) => {
@@ -473,12 +478,45 @@ fn validate_receipt(
     })
 }
 
+fn release_lexicon_ids(
+    resources: &[Resource],
+) -> Result<BTreeMap<String, LexiconId>, CatalogError> {
+    let literal_ids: BTreeSet<String> = resources
+        .iter()
+        .filter_map(|resource| LexiconId::parse(&resource.id).ok())
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    let invalid_ids: BTreeSet<String> = resources
+        .iter()
+        .filter(|resource| matches!(resource.kind.as_str(), "base" | "extension"))
+        .filter(|resource| LexiconId::parse(&resource.id).is_err())
+        .map(|resource| resource.id.clone())
+        .collect();
+    let mut generated = BTreeMap::new();
+    let mut ordinal = 0u32;
+    for resource_id in invalid_ids {
+        let id = loop {
+            let candidate = format!("release-{ordinal:x}");
+            ordinal = ordinal
+                .checked_add(1)
+                .ok_or_else(|| CatalogError::Snapshot("release ID namespace exhausted".into()))?;
+            if !literal_ids.contains(&candidate) {
+                break LexiconId::parse(&candidate)
+                    .map_err(|_| CatalogError::Snapshot("invalid generated release ID".into()))?;
+            }
+        };
+        generated.insert(resource_id, id);
+    }
+    Ok(generated)
+}
+
 fn lex_manifest(
     release: &ReleaseManifest,
     resource: &Resource,
     kind: LexiconKind,
+    release_ids: &BTreeMap<String, LexiconId>,
 ) -> Result<LexiconManifest, CatalogError> {
-    let id = LexiconId::from_release_id(&resource.id)
+    let id = LexiconId::from_release_id(&resource.id, release_ids.get(&resource.id))
         .map_err(|e| DistributionError::Manifest(e.to_string()))?;
     let file_name = Path::new(&resource.filename)
         .file_name()
@@ -498,12 +536,16 @@ fn lex_manifest(
         attribution: String::new(),
         source: resource.url.clone().unwrap_or_default(),
         source_revision: release.source_revision.clone().unwrap_or_default(),
-        data_version: resource.version.clone(),
+        data_version: if resource.version.is_empty() {
+            "unknown".into()
+        } else {
+            resource.version.clone()
+        },
         sha256: Some(resource.sha256.clone()),
         entry_count: resource.entry_count,
         file_name,
     };
-    manifest.validate()?;
+    manifest.validate_for_snapshot()?;
     Ok(manifest)
 }
 fn local_manifest(

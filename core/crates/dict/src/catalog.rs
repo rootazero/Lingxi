@@ -157,7 +157,7 @@ impl LexiconSnapshot {
         }
         // 公开字段可以绕过解析器直接构造；快照是最后一道校验，不能信任字段。
         for manifest in &manifests {
-            manifest.validate()?;
+            manifest.validate_for_snapshot()?;
         }
         if !payload_paths.is_empty() && payload_paths.len() != manifests.len() {
             return Err(CatalogError::Snapshot("payload path count mismatch".into()));

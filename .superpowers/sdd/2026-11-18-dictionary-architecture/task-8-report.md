@@ -56,3 +56,23 @@ No memory guard refusals. Interactive keyboard reload and physical devices were 
 Full Rust workspace test/CLI and all-target Clippy, hosted iOS XCTest, and full macOS `swift test` were not rerun; the previous blockers above remain open. Interactive keyboard reload, physical devices, and performance percentiles remain unverified. No final whole-branch review was run.
 
 Compared the before/after `18a9f19f` snapshots for `core/crates/ffi/src/host.rs` and `core/crates/ffi/src/lib.rs` against the saved protected patch (blob `287620166ce572054d4a4e86dcca6b5517b66303`). The Task 6 cleanup in that commit is disjoint from the three saved hunks, so no corrective inverse was needed. The saved patch applies in reverse in the working tree and forward against the index; the normalized unstaged FFI diff exactly matches it.
+
+## Final-review fix loop after the preceding round
+
+- Swift receipt publication now carries forward and verifies the pre-receipt active release before adding candidate or rollback receipts. Candidate activation failure after receipt publication leaves the prior active release and base usable; the regression covers a failed active-state write and does not backfill receipts first.
+- Official V1 snapshot validation accepts publisher-valid license metadata longer than the flat manifest limit while `LexiconManifest::validate()` remains strict for flat/user inputs. The original license is retained in the official manifest and `OfficialProvenance`; the 257-byte regression passes.
+- Invalid external release IDs are mapped to bounded parser-valid generated IDs in a reserved namespace, skipping literal IDs and prior generated IDs. Original IDs remain in provenance. The regression covers `Base`, `base`, and literal `release-0`, checks parseability and the 64-byte bound, and confirms provenance identity.
+- Explicit engine extension open failures now return diagnostics containing extension identity and the underlying cause while healthy base/extensions remain loaded. Existing reload APIs delegate to the diagnostics path and preserve the existing stderr diagnostic behavior.
+
+| Gate | This fix loop |
+| --- | --- |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict --test distribution_catalog` | Exit 0; 16 passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p engine --test catalog_adoption` | Exit 0; 11 passed |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo test -j 2 -p dict -p engine -p ffi` | Exit 0; 1,248 passed, 8 ignored |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo fmt --all --check` | Exit 0 |
+| `cd core && ../apple/Scripts/cargo-guarded.sh cargo clippy -j 2 -p dict -p engine -p ffi --lib -- -D warnings` | Exit 0 |
+| `cd apple/shared && swift test --jobs 2 --filter DictionaryServiceTests` | Exit 0; 8 passed |
+| `cd apple/shared && swift test --jobs 2` | Exit 0; 54 tests passed across 5 suites |
+| `git diff --check` | Exit 0 |
+
+The full workspace CLI compile failure, all-target workspace Clippy baseline failure, hosted iOS XCTest dependency failure, and full macOS Swift baseline failure documented above were not changed or rerun in this fix loop. Interactive keyboard reload, physical devices, and performance percentiles remain unverified. No push, reset, stash, or protected-file staging was performed.

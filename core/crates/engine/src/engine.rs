@@ -187,14 +187,26 @@ impl Engine {
         root: &Path,
         snapshot: &LexiconSnapshot,
     ) -> Result<Frame, Error> {
+        let (frame, diagnostics) = self.reload_snapshot_with_diagnostics(root, snapshot)?;
+        for diagnostic in diagnostics {
+            eprintln!("Skipping dictionary extension {diagnostic}");
+        }
+        Ok(frame)
+    }
+
+    pub fn reload_snapshot_with_diagnostics(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+    ) -> Result<(Frame, Vec<String>), Error> {
         if self
             .adopted_snapshot
             .as_ref()
             .is_some_and(|current| current.same_content(snapshot))
         {
-            return Ok(self.frame());
+            return Ok((self.frame(), Vec::new()));
         }
-        let mut next = Base::open_snapshot(root, snapshot)?;
+        let (mut next, diagnostics) = Base::open_snapshot_with_diagnostics(root, snapshot)?;
         // English and emoji live outside catalog snapshots; keep the host-owned indexes while
         // replacing only dictionary/domain/LM data. Moving them happens after the fallible open.
         next.english = self.base.english.take();
@@ -202,7 +214,7 @@ impl Engine {
         next.emoji_error = self.base.emoji_error.take();
         let frame = self.reload_base(next);
         self.adopted_snapshot = Some(snapshot.clone());
-        Ok(frame)
+        Ok((frame, diagnostics))
     }
 
     pub fn reload_snapshot_with_sidecars(
@@ -212,6 +224,25 @@ impl Engine {
         english_path: Option<&Path>,
         emoji_path: Option<&Path>,
     ) -> Result<Frame, Error> {
+        let (frame, diagnostics) = self.reload_snapshot_with_sidecars_with_diagnostics(
+            root,
+            snapshot,
+            english_path,
+            emoji_path,
+        )?;
+        for diagnostic in diagnostics {
+            eprintln!("Skipping dictionary extension {diagnostic}");
+        }
+        Ok(frame)
+    }
+
+    pub fn reload_snapshot_with_sidecars_with_diagnostics(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+        english_path: Option<&Path>,
+        emoji_path: Option<&Path>,
+    ) -> Result<(Frame, Vec<String>), Error> {
         if english_path.is_none()
             && emoji_path.is_none()
             && self.base.english.is_none()
@@ -222,9 +253,9 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|current| current.same_content(snapshot))
         {
-            return Ok(self.frame());
+            return Ok((self.frame(), Vec::new()));
         }
-        let mut next = Base::open_snapshot(root, snapshot)?;
+        let (mut next, diagnostics) = Base::open_snapshot_with_diagnostics(root, snapshot)?;
         if let Some(path) = english_path {
             next = next.with_english_path(path);
             if next
@@ -244,7 +275,7 @@ impl Engine {
         }
         let frame = self.reload_base(next);
         self.adopted_snapshot = Some(snapshot.clone());
-        Ok(frame)
+        Ok((frame, diagnostics))
     }
     pub fn reload_catalog(&mut self, root: &Path) -> Result<Frame, Error> {
         let catalog = LexiconCatalog::new(root)?;

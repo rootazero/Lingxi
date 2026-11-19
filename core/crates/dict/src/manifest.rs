@@ -151,30 +151,17 @@ impl LexiconId {
         Ok(LexiconId(raw.to_string()))
     }
 
-    /// Maps a release-v1 resource ID without changing the flat-manifest ID grammar.
-    /// Escaped IDs are snapshot-only: release entries carry explicit payload paths.
-    pub(crate) fn from_release_id(raw: &str) -> Result<Self, ManifestError> {
-        if let Ok(id) = Self::parse(raw) {
-            return Ok(id);
+    /// Maps a release-v1 resource ID while keeping flat-manifest IDs parseable.
+    /// Invalid publisher IDs use a precomputed bounded namespace ID; the original remains in
+    /// `OfficialProvenance`.
+    pub(crate) fn from_release_id(
+        raw: &str,
+        generated: Option<&LexiconId>,
+    ) -> Result<Self, ManifestError> {
+        match Self::parse(raw) {
+            Ok(id) => Ok(id),
+            Err(error) => generated.cloned().ok_or(error),
         }
-        if !raw
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            || !raw
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-        {
-            return Err(ManifestError::InvalidId(raw.to_string()));
-        }
-        // `..` cannot occur in a flat ID. Hex encoding is injective and order-independent.
-        let hex = b"0123456789abcdef";
-        let mut encoded = String::from("release..");
-        for byte in raw.bytes() {
-            encoded.push(char::from(hex[usize::from(byte >> 4)]));
-            encoded.push(char::from(hex[usize::from(byte & 0xf)]));
-        }
-        Ok(Self(encoded))
     }
 
     pub fn as_str(&self) -> &str {
@@ -262,6 +249,16 @@ impl LexiconManifest {
 
     /// 校验全部字段约束；`parse` 与导入路径都会调用。
     pub fn validate(&self) -> Result<(), ManifestError> {
+        self.validate_with_license_limit(true)
+    }
+
+    /// Snapshot validation permits release-v1 publisher metadata to retain its full license
+    /// provenance. Flat manifests keep the historical 256-byte limit through `validate`.
+    pub(crate) fn validate_for_snapshot(&self) -> Result<(), ManifestError> {
+        self.validate_with_license_limit(self.origin != LexiconOrigin::Bundled)
+    }
+
+    fn validate_with_license_limit(&self, limit_license: bool) -> Result<(), ManifestError> {
         if self.schema_version != LEXICON_MANIFEST_SCHEMA_VERSION {
             return Err(ManifestError::UnknownSchema {
                 found: self.schema_version,
@@ -269,7 +266,16 @@ impl LexiconManifest {
             });
         }
         validate_text("name", &self.name, MAX_NAME_BYTES, false)?;
-        validate_text("license", &self.license, MAX_LICENSE_BYTES, false)?;
+        validate_text(
+            "license",
+            &self.license,
+            if limit_license {
+                MAX_LICENSE_BYTES
+            } else {
+                usize::MAX
+            },
+            false,
+        )?;
         validate_text(
             "attribution",
             &self.attribution,

@@ -260,6 +260,95 @@ fn adopts_checked_in_v1_provenance_without_inventing_attribution_or_rehashing() 
 }
 
 #[test]
+fn retains_publisher_valid_long_license_in_official_provenance() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = install(root, "official-base", BASE_PATH);
+    let license = "L".repeat(257);
+    let release = format!(
+        r#"{{"schema_version":1,"release_id":"2026.11.18.1","resources":[{{"id":"official-base","kind":"base","filename":"base.lx","byte_length":{},"sha256":"{}","license":"{}"}}]}}"#,
+        base.byte_length,
+        "0".repeat(64),
+        license
+    );
+    let snapshot = build_snapshot(
+        root,
+        release.as_bytes(),
+        Some(RELEASE),
+        None,
+        &[],
+        &[],
+        &[base],
+    )
+    .unwrap();
+    let entry = snapshot.enabled().next().unwrap();
+    assert_eq!(entry.license, license);
+    assert_eq!(
+        snapshot
+            .official_provenance(&entry.id)
+            .unwrap()
+            .license
+            .as_deref(),
+        Some(license.as_str())
+    );
+}
+
+#[test]
+fn release_ids_are_bounded_parseable_and_collision_safe() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = install(root, "Base", "base/official/2026.11.18.1/base.lx");
+    let literal = install(root, "base", "extensions/official/2026.11.18.1/literal.lx");
+    let namespace = install(
+        root,
+        "release-0",
+        "extensions/official/2026.11.18.1/namespace.lx",
+    );
+    let manifest = format!(
+        r#"{{"schema_version":1,"release_id":"2026.11.18.1","resources":[
+        {{"id":"Base","kind":"base","filename":"base.lx","byte_length":{},"sha256":"{}"}},
+        {{"id":"base","kind":"extension","filename":"literal.lx","byte_length":{},"sha256":"{}"}},
+        {{"id":"release-0","kind":"extension","filename":"namespace.lx","byte_length":{},"sha256":"{}"}}
+        ]}}"#,
+        base.byte_length,
+        "0".repeat(64),
+        literal.byte_length,
+        "0".repeat(64),
+        namespace.byte_length,
+        "0".repeat(64),
+    );
+    let snapshot = build_snapshot(
+        root,
+        manifest.as_bytes(),
+        Some(RELEASE),
+        None,
+        &[],
+        &[],
+        &[base, literal, namespace],
+    )
+    .unwrap();
+    let ids: Vec<_> = snapshot.enabled().map(|entry| entry.id.as_str()).collect();
+    assert!(
+        ids.iter()
+            .all(|id| id.len() <= 64 && dict::LexiconId::parse(id).is_ok())
+    );
+    assert!(ids.contains(&"base"));
+    assert!(ids.contains(&"release-0"));
+    let generated = ids
+        .iter()
+        .find(|id| **id != "base" && **id != "release-0")
+        .unwrap();
+    assert_ne!(*generated, "release-0");
+    assert_eq!(
+        snapshot
+            .official_provenance(&dict::LexiconId::parse(generated).unwrap())
+            .unwrap()
+            .resource_id,
+        "Base"
+    );
+}
+
+#[test]
 fn parser_accepts_utf8_and_json_escapes() {
     let temp = tempfile::tempdir().unwrap();
     let raw = char::from_u32(0x4e2d).unwrap().to_string();

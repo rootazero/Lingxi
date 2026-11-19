@@ -584,7 +584,10 @@ public struct DictionaryInstallation: Sendable {
 
     /// Filter official resources using the same bindings as the host projection, including descriptors.
     public func boundOfficialResources(in installed: InstalledDictionaryRelease, kinds: Set<String>) throws -> Set<String> {
-        let candidates = installed.release.resources.filter { kinds.contains($0.kind) }
+        let candidates = installed.release.resources.filter { resource in
+            kinds.contains(resource.kind)
+                && (try? dictionaryRelativePath(root: root, file: installed.url(resource: resource))) != nil
+        }
         guard let index = try receiptIndex() else { return Set(candidates.map(\.id)) }
         let receipts = index.receipts(forReleaseID: installed.release.releaseID)
         return Set(candidates.filter { resource in

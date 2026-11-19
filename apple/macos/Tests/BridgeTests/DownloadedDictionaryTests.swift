@@ -134,6 +134,24 @@ final class DownloadedDictionaryTests: XCTestCase {
         XCTAssertFalse(try library.snapshot().items.contains { $0.id == id })
         try FileManager.default.removeItem(at: installation.root.appendingPathComponent("receipts.json"))
         XCTAssertTrue(try library.snapshot().items.contains { $0.id == id })
+
+        let draft = try library.stageImport(data: Data("星\tns\n".utf8), sourceName: "user.tsv", compatibility: .none, rule: .none)
+        let snapshot = try library.commitImport(draft, stats: .init(read: 1, usable: 1))
+        let imported = try XCTUnwrap(snapshot.items.first { !$0.isOfficial })
+        let files = FileManager.default
+        for resourceURL in [item.tableURL, descriptorURL] {
+            let parent = resourceURL.deletingLastPathComponent()
+            let saved = parent.appendingPathExtension("saved")
+            try files.moveItem(at: parent, to: saved)
+            try files.createSymbolicLink(at: parent, withDestinationURL: saved)
+            let filtered = try library.snapshot()
+            XCTAssertFalse(filtered.items.contains { $0.isDownloaded && $0.id == id }, resourceURL.lastPathComponent)
+            XCTAssertTrue(filtered.items.contains(imported))
+            XCTAssertEqual(try installation.hostResources()?.base.url, installed.url(kind: "base"))
+            try files.removeItem(at: parent)
+            try files.moveItem(at: saved, to: parent)
+            XCTAssertTrue(try library.snapshot().items.contains(item))
+        }
     }
 
     func testLegacyImportValidationFailurePreservesFilenameSelectionAndPaths() throws {

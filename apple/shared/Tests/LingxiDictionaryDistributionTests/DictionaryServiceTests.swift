@@ -34,8 +34,11 @@ private final class ValidationCalls: @unchecked Sendable {
 
 @Suite("Dictionary HTTP installation")
 struct DictionaryServiceTests {
-    @Test(arguments: [false, true])
-    func sameReleaseBaseRepair(truncated: Bool) async throws {
+    enum BaseRepairCase: CaseIterable { case missing, truncated, truncatedWithoutReceipts }
+
+    @Test(arguments: BaseRepairCase.allCases)
+    func sameReleaseBaseRepair(scenario: BaseRepairCase) async throws {
+        let truncated = scenario != .missing
         let server = try HTTPFixture()
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -72,20 +75,26 @@ struct DictionaryServiceTests {
             else { #expect(!files.fileExists(atPath: base.path)) }
         }
         try checkPriorBase()
-        if truncated { try receipts.write(to: index, options: .atomic) }
-        // Exercise both an unreadable index and a valid index that cannot be replaced.
-        let malformed = Data("[]".utf8)
-        if truncated { try files.setAttributes([.immutable: true], ofItemAtPath: index.path) }
-        else { try malformed.write(to: index, options: .atomic) }
-        defer { if truncated { try? files.setAttributes([.immutable: false], ofItemAtPath: index.path) } }
-        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
-        try checkPriorBase()
-        #expect(try Data(contentsOf: index) == (truncated ? receipts : malformed))
-        #expect(try Data(contentsOf: pointerURL) == pointer)
-        if truncated { try files.setAttributes([.immutable: false], ofItemAtPath: index.path) }
-        else { try receipts.write(to: index, options: .atomic) }
+        if scenario == .truncatedWithoutReceipts {
+            #expect(!files.fileExists(atPath: index.path))
+        } else {
+            // Exercise both an unreadable index and a valid index that cannot be replaced.
+            let malformed = Data("[]".utf8)
+            if truncated {
+                try receipts.write(to: index, options: .atomic)
+                try files.setAttributes([.immutable: true], ofItemAtPath: index.path)
+            } else { try malformed.write(to: index, options: .atomic) }
+            defer { if truncated { try? files.setAttributes([.immutable: false], ofItemAtPath: index.path) } }
+            await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+            try checkPriorBase()
+            #expect(try Data(contentsOf: index) == (truncated ? receipts : malformed))
+            #expect(try Data(contentsOf: pointerURL) == pointer)
+            if !truncated { try receipts.write(to: index, options: .atomic) }
+        }
         try await service.activatePrepared()
-        #expect(try installation.hostResources()?.base.url == base)
+        let projected = try #require(try installation.hostResources(verifyBaseManifest: true))
+        #expect(projected.base.url == base)
+        #expect(projected.supportsVersionedABI)
         #expect(try Data(contentsOf: base) == original)
         #expect(try Data(contentsOf: pointerURL) == pointer)
         #expect(try installation.active()?.release == installed.release)

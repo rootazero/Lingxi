@@ -242,3 +242,18 @@ Activation copies the staged base to a sibling of the destination and publishes 
 | macOS `FrameGateTests` product build and direct `xcrun xctest` | 116 XCTest + 3 Swift Testing passed. |
 
 All four gates used `apple/Scripts/cargo-guarded.sh`. Abrupt process termination between payload and receipt publication and physical-device behavior were not tested. The protected unstaged FFI and Task 6 diff retained SHA-256 `ef1963406a45d10463c9a30bbd4b6311ce55bcc2465b889727726bab09649480`. No reset, stash or push.
+
+### Review 77e079de-7776-49b4-85d7-20ce36f3475b against `cd2cc85d`
+
+`boundOfficialResources` now applies `dictionaryRelativePath` to each candidate before choosing the indexed or receipt-less path. The macOS snapshot regression independently substitutes a symlink for the installed table's parent and the metadata descriptor's parent. Both assertions failed before the fix. Afterward, each snapshot omits the affected download and retains the healthy imported table; the official base remains available. Restoring the directory makes the download visible again.
+
+The cached HTTP 304 regression adds a third repair case: a truncated base with no receipt index from the update check through the start of activation. Successful activation republishes receipts, returns the original base bytes through the manifest-verified host projection, leaves `active.json` unchanged, and the next check reports current. The malformed and immutable index rollback cases remain covered.
+
+| Guarded suite | Result |
+| --- | --- |
+| `swift test --package-path apple/shared --jobs 2` | 66 passed (10 + 47 + 9); focused `sameReleaseBaseRepair` also passed all three cases. |
+| macOS `BridgeTests` product build and direct `xcrun xctest` | 108 passed, including the snapshot regression. |
+| macOS `FrameGateTests` product build and direct `xcrun xctest` | 116 XCTest and 3 Swift Testing passed. |
+| Linked iOS `RustFFISmokeTests` (archive and fixture as above) | 21 passed. |
+
+No physical-device or concurrent filesystem mutation tests were run. The protected unstaged FFI and Task 6 diff retained the SHA-256 recorded above. No reset, stash or push.

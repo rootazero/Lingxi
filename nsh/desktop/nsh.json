@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "build": 1,
   "rust": ".",
+  "nsh": "=0.6.0",
   "capabilities": { "host": ["persist", "applySettings", "reloadConfig", "aiPreferences", "configureAi"], "windows": true }
 }

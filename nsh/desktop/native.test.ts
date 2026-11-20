@@ -4,7 +4,7 @@ import type { AiSettingsUpdate, DesktopSettings } from "./native";
 
 const wrapperContractVersion = contractVersion;
 
-test("native and wrapper contract versions agree at version 7", async () => {
+test("native and wrapper contract versions agree at version 8", async () => {
   const { contractVersion } = await import("lingxi-desktop/native");
   expect(contractVersion()).toBe("8");
   expect(wrapperContractVersion()).toBe(contractVersion());
@@ -269,7 +269,7 @@ test("DesktopHost bridge preserves decoded non-US English text and consumes each
   }
   host.dispose();
 });
-test("native contract exposes version 7 and round-trips every selection threshold", () => {
+test("native contract exposes version 8 and round-trips every selection threshold", () => {
   expect(contractVersion()).toBe("8");
   for (const threshold of [1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);

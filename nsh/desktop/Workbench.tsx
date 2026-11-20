@@ -8,6 +8,7 @@ import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import type {
+  VoiceState,
   DesktopSettings,
   DesktopSnapshot,
   AiPreferences,
@@ -29,6 +30,18 @@ function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
     cloudKey: "",
     cloudKeyAction: "keep",
   };
+}
+
+function voiceStatus(state: VoiceState): string {
+  if (state.recording) return "正在录音";
+  switch (state.stage) {
+    case "preparing": return "正在验证设备与语言模型";
+    case "finalizing": return "正在停止录音并完成识别";
+    case "completed": return state.ticket ? "识别完成，等待确认" : "未识别到文本";
+    case "confirmed": return "已确认插入";
+    case "failed": return "失败";
+    default: return "未录音";
+  }
 }
 
 function editingText(snapshot: DesktopSnapshot): string {
@@ -83,6 +96,7 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
+  const voice = signal(controller.state.voice);
   committedText.set(controller.state.committedText);
   function requestNativeCapture() {
     if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
@@ -194,6 +208,7 @@ export function Workbench(props: {
   }
 
   function synchronize(runAi = true) {
+    voice.set(controller.state.voice);
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
@@ -466,6 +481,7 @@ export function Workbench(props: {
           if (!event.open) {
             inputPreviewFocused.set(false);
             releaseNativeCapture();
+            synchronize(false);
           }
           inputPreviewOpen.set(event.open);
         }}
@@ -549,6 +565,27 @@ export function Workbench(props: {
             }}
           />
           <View style={{ minHeight: 32, flexDirection: "column", gap: 8 }}>
+            <View accessibilityLabel="本地语音预览" style={{ flexDirection: "column", gap: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: "bold", color: theme.candidateText }}>本地语音输入</Text>
+              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>识别语言：{voice().language}</Text>
+              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{voice().availability}</Text>
+              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
+              <Text style={{ fontSize: 12, color: theme.errorText }}>{voice().error}</Text>
+              <Button accessibilityLabel="开始本地语音" disabled={["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>开始本地语音</Text>
+              </Button>
+              <Button accessibilityLabel="结束录音" disabled={!["preparing", "capturing"].includes(voice().stage)} onPress={() => { controller.finishVoice(); synchronize(false); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>结束录音</Text>
+              </Button>
+              <Text style={{ fontSize: 13, color: theme.candidateText }}>语音临时预览：{voice().partial || "—"}</Text>
+              <Text style={{ fontSize: 13, color: theme.candidateText }}>语音最终预览：{voice().finalText || "—"}</Text>
+              <Button accessibilityLabel="确认插入语音" disabled={!voice().ticket} onPress={() => { controller.confirmVoice(); synchronize(false); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>确认插入语音</Text>
+              </Button>
+              <Button accessibilityLabel="取消语音" disabled={!["preparing", "capturing", "finalizing", "completed"].includes(voice().stage)} onPress={() => { controller.cancelVoice(); synchronize(false); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>取消语音</Text>
+              </Button>
+            </View>
             <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().availability}</Text>
             <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().l2Status} {aiState().l3Status}</Text>
             <Text style={{ fontSize: 12, color: theme.errorText }}>{aiBridgeError()}</Text>

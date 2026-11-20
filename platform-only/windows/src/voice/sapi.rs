@@ -15,14 +15,20 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 
-use super::{SyntheticPcm, VoiceError, VoiceSession, Worker, WorkerEvent, WorkerMessage};
+use super::{SyntheticPcm, VoiceError, VoiceEvents, VoiceSession, Worker, WorkerEvent, WorkerMessage};
 
 const TOKEN: &str =
     r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Recognizers\Tokens\MS-2052-80-DESK";
 const WAVE_FORMAT: GUID = GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
 
 fn native<T>(value: windows::core::Result<T>) -> Result<T, VoiceError> {
-    value.map_err(|_| VoiceError::Native)
+    value.map_err(|error| {
+        if error.code().0 == 0x80070005u32 as i32 {
+            VoiceError::Permission
+        } else {
+            VoiceError::Native
+        }
+    })
 }
 
 // Only this OS synchronization capability is shared, never SAPI's borrowed event handle.
@@ -54,21 +60,24 @@ pub(super) fn spawn_synthetic(
     session: VoiceSession,
     pcm: SyntheticPcm,
     deadline: Instant,
+    events: Arc<VoiceEvents>,
 ) -> Result<Worker, VoiceError> {
-    spawn(session, CaptureInput::Synthetic(pcm), deadline)
+    spawn(session, CaptureInput::Synthetic(pcm), deadline, events)
 }
 
 pub(super) fn spawn_microphone(
     session: VoiceSession,
     deadline: Instant,
+    events: Arc<VoiceEvents>,
 ) -> Result<Worker, VoiceError> {
-    spawn(session, CaptureInput::Microphone, deadline)
+    spawn(session, CaptureInput::Microphone, deadline, events)
 }
 
 fn spawn(
     session: VoiceSession,
     input: CaptureInput,
     deadline: Instant,
+    events: Arc<VoiceEvents>,
 ) -> Result<Worker, VoiceError> {
     let cancel = Cancellation::new()?;
     let finish = Cancellation::new()?;
@@ -94,6 +103,7 @@ fn spawn(
                     session,
                     event: WorkerEvent::Started,
                 });
+                events.notify();
             };
             let partial_event = |text| {
                 *worker_partial
@@ -110,6 +120,7 @@ fn spawn(
                         worker_partial_pending.store(false, Ordering::Release);
                     }
                 }
+                events.notify();
             };
             let result = match input {
                 CaptureInput::Synthetic(pcm) => run(pcm, deadline, &worker_cancel, started),
@@ -125,6 +136,10 @@ fn spawn(
                 session,
                 event: WorkerEvent::Stopped(result),
             });
+            // Close senders before waking so the serial owner can release the worker.
+            drop(partial_send);
+            drop(send);
+            events.notify();
         })
         .map_err(|_| VoiceError::Native)?;
     Ok(Worker {
@@ -368,12 +383,26 @@ fn run(
     let token: ISpObjectToken =
         native(unsafe { CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER) })?;
     let token_id: Vec<u16> = TOKEN.encode_utf16().chain([0]).collect();
-    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) })?;
-    native(unsafe { recognizer.SetRecognizer(&token) })?;
+    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) }).map_err(
+        |e| {
+            if e == VoiceError::Permission {
+                e
+            } else {
+                VoiceError::RecognizerUnavailable
+            }
+        },
+    )?;
+    native(unsafe { recognizer.SetRecognizer(&token) }).map_err(|e| {
+        if e == VoiceError::Permission {
+            e
+        } else {
+            VoiceError::RecognizerUnavailable
+        }
+    })?;
     let selected = native(unsafe { recognizer.GetRecognizer() })?;
     let actual = ComString(native(unsafe { selected.GetId() })?).copy(1024)?;
     if actual != TOKEN {
-        return Err(VoiceError::Native);
+        return Err(VoiceError::RecognizerUnavailable);
     }
     #[cfg(test)]
     eprintln!("SAPI exact token readback={actual}");
@@ -458,6 +487,13 @@ fn run_microphone(
     let mut microphone = MicrophoneInput {
         inner: native(unsafe {
             CoCreateInstance::<_, ISpMMSysAudio>(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)
+        })
+        .map_err(|e| {
+            if e == VoiceError::Permission {
+                e
+            } else {
+                VoiceError::MicrophoneUnavailable
+            }
         })?,
         closed: false,
     };
@@ -466,14 +502,34 @@ fn run_microphone(
     let token: ISpObjectToken =
         native(unsafe { CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER) })?;
     let token_id: Vec<u16> = TOKEN.encode_utf16().chain([0]).collect();
-    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) })?;
-    native(unsafe { recognizer.SetRecognizer(&token) })?;
+    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) }).map_err(
+        |e| {
+            if e == VoiceError::Permission {
+                e
+            } else {
+                VoiceError::RecognizerUnavailable
+            }
+        },
+    )?;
+    native(unsafe { recognizer.SetRecognizer(&token) }).map_err(|e| {
+        if e == VoiceError::Permission {
+            e
+        } else {
+            VoiceError::RecognizerUnavailable
+        }
+    })?;
     let selected = native(unsafe { recognizer.GetRecognizer() })?;
     let actual = ComString(native(unsafe { selected.GetId() })?).copy(1024)?;
     if actual != TOKEN {
-        return Err(VoiceError::Native);
+        return Err(VoiceError::RecognizerUnavailable);
     }
-    native(unsafe { recognizer.SetInput(&microphone.inner, true) })?;
+    native(unsafe { recognizer.SetInput(&microphone.inner, true) }).map_err(|e| {
+        if e == VoiceError::Permission {
+            e
+        } else {
+            VoiceError::MicrophoneUnavailable
+        }
+    })?;
     let context = native(unsafe { recognizer.CreateRecoContext() })?;
     native(unsafe { context.SetNotifyWin32Event() })?;
     let notify = unsafe { context.GetNotifyEventHandle() };
@@ -502,7 +558,13 @@ fn run_microphone(
     check_cancel_deadline(cancel, deadline)?;
     native(unsafe { active.grammar.SetDictationState(SPRS_ACTIVE) })?;
     native(unsafe { active.recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS) })?;
-    microphone.start()?;
+    microphone.start().map_err(|e| {
+        if e == VoiceError::Permission {
+            e
+        } else {
+            VoiceError::MicrophoneUnavailable
+        }
+    })?;
     let result = observe_microphone(
         &active,
         notify,

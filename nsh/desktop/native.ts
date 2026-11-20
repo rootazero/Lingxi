@@ -248,3 +248,18 @@ export const cloudScopes = {
   l3: "cloud-l3-auto-v1:produced-sentence",
   rewrite: "cloud-rewrite-v1:produced-text",
 } as const;
+
+
+/** Native owns the final text; only the opaque ticket is accepted at confirmation. */
+export type VoiceState = {
+  session: string;
+  generation: string;
+  stage: string;
+  language: string;
+  availability: string;
+  recording: boolean;
+  partial: string;
+  finalText: string;
+  ticket: string;
+  error: string;
+};

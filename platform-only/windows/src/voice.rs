@@ -1,8 +1,8 @@
-//! Isolated explicit synthetic-PCM sessions, not an offline availability claim.
+//! Explicit native microphone/synthetic sessions with event-driven, ticketed previews.
 //! The host invalidates sessions whenever their configuration or output identity changes.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -72,6 +72,96 @@ pub enum VoiceError {
     TextLimit,
     EventPayload,
     Exhausted,
+    Permission,
+    RecognizerUnavailable,
+    MicrophoneUnavailable,
+}
+
+/// Copied preview and event identity. Confirmation still requires the native ticket.
+pub struct VoiceUpdate {
+    pub generation: u64,
+    pub stage: &'static str,
+    pub preview: VoicePreview,
+    pub error: Option<VoiceError>,
+    pub language: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct EventState {
+    generation: u64,
+    closed: bool,
+    waiting: bool,
+}
+
+#[derive(Default)]
+pub(super) struct VoiceEvents {
+    state: Mutex<EventState>,
+    changed: Condvar,
+}
+
+impl VoiceEvents {
+    fn generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub(super) fn notify(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match state.generation.checked_add(1) {
+            Some(generation) => state.generation = generation,
+            None => state.closed = true,
+        }
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Owns only synchronization state, never a host, COM object or NSH Scope.
+pub struct VoiceEventWait {
+    events: Arc<VoiceEvents>,
+    after: u64,
+    deadline: Instant,
+}
+
+impl VoiceEventWait {
+    pub fn wait(self) -> Result<u64, VoiceError> {
+        let mut state = self.events.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if state.closed {
+                return Err(VoiceError::Cancelled);
+            }
+            if state.generation > self.after {
+                return Ok(state.generation);
+            }
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(VoiceError::Deadline);
+            }
+            // The actual session deadline, never a periodic wake/poll interval.
+            state = self
+                .events
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for VoiceEventWait {
+    fn drop(&mut self) {
+        self.events
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting = false;
+    }
 }
 
 /// Only the validated E1 format; bytes are never logged or persisted.
@@ -117,6 +207,10 @@ pub struct VoiceOwner {
     pending: Option<RecognizedFinal>,
     worker: Option<Worker>,
     disposed: bool,
+    events: Arc<VoiceEvents>,
+    deadline: Instant,
+    last_error: Option<VoiceError>,
+    recognizer_ready: bool,
 }
 
 impl Default for VoiceOwner {
@@ -137,6 +231,10 @@ impl Default for VoiceOwner {
             pending: None,
             worker: None,
             disposed: false,
+            events: Arc::default(),
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+            last_error: None,
+            recognizer_ready: false,
         }
     }
 }
@@ -156,9 +254,11 @@ impl VoiceOwner {
         }
         self.poll(now_ms);
         let session = self.admit(session_id, privacy, now_ms)?;
-        match sapi::spawn_synthetic(session, pcm, deadline) {
+        self.deadline = deadline;
+        match sapi::spawn_synthetic(session, pcm, deadline, self.events.clone()) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
+                self.last_error = Some(error);
                 self.apply(session, failure(), now_ms);
                 return Err(error);
             }
@@ -177,9 +277,11 @@ impl VoiceOwner {
         }
         self.poll(now_ms);
         let session = self.admit(session_id, privacy, now_ms)?;
-        match sapi::spawn_microphone(session, deadline) {
+        self.deadline = deadline;
+        match sapi::spawn_microphone(session, deadline, self.events.clone()) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
+                self.last_error = Some(error);
                 self.apply(session, failure(), now_ms);
                 return Err(error);
             }
@@ -221,6 +323,10 @@ impl VoiceOwner {
             epoch,
             session_id,
         };
+        self.events.close();
+        self.events = Arc::default();
+        self.last_error = None;
+        self.recognizer_ready = false;
         self.partial.clear();
         self.current = Some(session);
         self.sequence = 1;
@@ -281,14 +387,20 @@ impl VoiceOwner {
             return;
         }
         match message.event {
-            WorkerEvent::Started => self.apply(session, VoicePayload::Ready, now_ms),
+            WorkerEvent::Started => {
+                self.recognizer_ready = true;
+                self.apply(session, VoicePayload::Ready, now_ms);
+            }
             WorkerEvent::Partial(text) => {
                 self.apply(session, VoicePayload::Hypothesis(text), now_ms)
             }
             WorkerEvent::Stopped(Ok(text)) if text.len() <= ::ai::MAX_VOICE_TEXT_BYTES => {
                 self.apply(session, VoicePayload::Final(text), now_ms);
             }
-            WorkerEvent::Stopped(_) => self.apply(session, failure(), now_ms),
+            WorkerEvent::Stopped(result) => {
+                self.last_error = Some(result.err().unwrap_or(VoiceError::TextLimit));
+                self.apply(session, failure(), now_ms);
+            }
         }
     }
 
@@ -307,6 +419,7 @@ impl VoiceOwner {
                         worker.messages = None;
                     }
                     if self.state.is_active() {
+                        self.last_error = Some(VoiceError::Native);
                         if let Some(session) = self.current {
                             self.apply(session, failure(), now_ms);
                         }
@@ -344,9 +457,9 @@ impl VoiceOwner {
         if self
             .worker
             .as_ref()
-            .is_some_and(|worker| worker.messages.is_none() && worker.thread.is_finished())
+            .is_some_and(|worker| worker.messages.is_none() || worker.thread.is_finished())
         {
-            self.worker = None; // Drop a finished handle; never join/wait on this serial owner.
+            self.worker = None; // Sender is gone; never join/wait on this serial owner.
         }
         self.state.clone()
     }
@@ -363,12 +476,68 @@ impl VoiceOwner {
     }
 
     pub fn finish(&mut self, session: VoiceSession, now_ms: u64) {
+        if self.current != Some(session)
+            || !matches!(self.state, VoiceState::Preparing | VoiceState::Capturing)
+        {
+            return;
+        }
         self.apply(session, VoicePayload::Finish, now_ms);
+        self.events.notify();
         if self.current == Some(session) {
             if let Some(worker) = self.worker.as_ref().filter(|worker| worker.microphone) {
                 worker.finish.signal();
             }
         }
+    }
+
+    /// Sample before draining: an event racing the drain stays newer than this cursor.
+    pub fn event_update(&mut self, session: VoiceSession, now_ms: u64) -> Option<VoiceUpdate> {
+        if self.current != Some(session) {
+            return None;
+        }
+        let generation = self.events.generation();
+        self.poll(now_ms);
+        Some(VoiceUpdate {
+            generation,
+            stage: match self.state {
+                VoiceState::Idle => "idle",
+                VoiceState::Preparing => "preparing",
+                VoiceState::Capturing => "capturing",
+                VoiceState::Finalizing => "finalizing",
+                VoiceState::Completed => "completed",
+                VoiceState::Cancelled => "cancelled",
+                VoiceState::Failed(_) => "failed",
+            },
+            preview: self.preview(session)?,
+            error: self.last_error,
+            language: self.recognizer_ready.then_some("zh-CN"),
+        })
+    }
+
+    pub fn wait_for_event(
+        &self,
+        session: VoiceSession,
+        after: u64,
+    ) -> Result<VoiceEventWait, VoiceError> {
+        if self.current != Some(session) || session.epoch != self.epoch {
+            return Err(VoiceError::InvalidSession);
+        }
+        let mut state = self.events.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed || after > state.generation {
+            return Err(VoiceError::InvalidSession);
+        }
+        if state.waiting {
+            return Err(VoiceError::Busy);
+        }
+        if self.state.is_terminal() && state.generation <= after {
+            return Err(VoiceError::InvalidSession);
+        }
+        state.waiting = true;
+        Ok(VoiceEventWait {
+            events: self.events.clone(),
+            after,
+            deadline: self.deadline,
+        })
     }
 
     pub fn preview(&self, session: VoiceSession) -> Option<VoicePreview> {
@@ -420,6 +589,7 @@ impl VoiceOwner {
             },
             0,
         );
+        self.events.notify();
     }
 
     pub fn cancel(&mut self, session: VoiceSession, now_ms: u64) {
@@ -431,6 +601,7 @@ impl VoiceOwner {
 
     /// Future integration must explicitly call this for host/config/privacy replacement.
     pub fn invalidate(&mut self, now_ms: u64) {
+        self.events.close();
         let old = self.current.take();
         self.pending = None;
         self.partial.clear();
@@ -475,6 +646,131 @@ fn failure() -> VoicePayload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn event_wait_wakes_for_native_event_and_rejects_duplicate_wait() {
+        let mut owner = VoiceOwner::default();
+        let session = ready(&mut owner, 81);
+        let update = owner.event_update(session, 0).unwrap();
+        let wait = owner.wait_for_event(session, update.generation).unwrap();
+        assert!(matches!(
+            owner.wait_for_event(session, update.generation),
+            Err(VoiceError::Busy)
+        ));
+        let thread = std::thread::spawn(move || wait.wait());
+        owner.inject_recognized_final_for_test(session, "原生预览");
+        assert!(thread.join().unwrap().unwrap() > update.generation);
+        let update = owner.event_update(session, 0).unwrap();
+        assert_eq!(update.preview.final_text(), Some("原生预览"));
+        assert_eq!(update.stage, "completed");
+    }
+
+    #[test]
+    fn event_wait_cannot_lose_an_event_before_registration() {
+        let mut owner = VoiceOwner::default();
+        let session = ready(&mut owner, 82);
+        let generation = owner.event_update(session, 0).unwrap().generation;
+        owner.inject_recognized_final_for_test(session, "已到达");
+        assert!(
+            owner
+                .wait_for_event(session, generation)
+                .unwrap()
+                .wait()
+                .unwrap()
+                > generation
+        );
+    }
+
+    #[test]
+    fn event_wait_wakes_on_cancel_close_and_rejects_stale_session() {
+        for close in [false, true] {
+            let mut owner = VoiceOwner::default();
+            let session = ready(&mut owner, 83);
+            let generation = owner.event_update(session, 0).unwrap().generation;
+            let wait = owner.wait_for_event(session, generation).unwrap();
+            let thread = std::thread::spawn(move || wait.wait());
+            if close {
+                owner.dispose(0);
+            } else {
+                owner.cancel(session, 0);
+            }
+            assert_eq!(thread.join().unwrap(), Err(VoiceError::Cancelled));
+            assert!(owner.event_update(session, 0).is_none());
+            assert!(matches!(
+                owner.wait_for_event(session, generation),
+                Err(VoiceError::InvalidSession)
+            ));
+        }
+    }
+
+    #[test]
+    fn event_wait_finish_failure_deadline_and_drop_release() {
+        let mut owner = VoiceOwner::default();
+        let session = ready(&mut owner, 84);
+        let generation = owner.event_update(session, 0).unwrap().generation;
+        let dropped = owner.wait_for_event(session, generation).unwrap();
+        drop(dropped);
+        let wait = owner.wait_for_event(session, generation).unwrap();
+        owner.finish(session, 1);
+        assert!(wait.wait().unwrap() > generation);
+        let update = owner.event_update(session, 1).unwrap();
+        assert_eq!(update.stage, "finalizing");
+        owner.finish(session, 1);
+        assert_eq!(
+            owner.event_update(session, 1).unwrap().generation,
+            update.generation
+        );
+        assert_eq!(update.language, Some("zh-CN"));
+        let wait = owner.wait_for_event(session, update.generation).unwrap();
+        owner.deliver(
+            WorkerMessage {
+                session,
+                event: WorkerEvent::Stopped(Err(VoiceError::Permission)),
+            },
+            2,
+        );
+        owner.events.notify();
+        assert!(wait.wait().unwrap() > update.generation);
+        let update = owner.event_update(session, 2).unwrap();
+        assert_eq!(update.error, Some(VoiceError::Permission));
+        assert_eq!(update.stage, "failed");
+        assert!(update.preview.ticket().is_none());
+        owner.cancel(session, 3);
+        let session = ready(&mut owner, 85);
+        owner.deadline = Instant::now();
+        let generation = owner.event_update(session, 0).unwrap().generation;
+        assert_eq!(
+            owner.wait_for_event(session, generation).unwrap().wait(),
+            Err(VoiceError::Deadline)
+        );
+        let wait = owner.wait_for_event(session, generation).unwrap();
+        drop(owner);
+        assert_eq!(wait.wait(), Err(VoiceError::Cancelled));
+    }
+
+    #[test]
+    fn event_projection_does_not_claim_language_ready_before_native_started() {
+        let mut owner = VoiceOwner::default();
+        let session = owner.admit(86, PrivacyFact::KnownNonSensitive, 0).unwrap();
+        owner.finish(session, 1);
+        assert_eq!(owner.event_update(session, 1).unwrap().language, None);
+        owner.deliver(
+            WorkerMessage {
+                session,
+                event: WorkerEvent::Started,
+            },
+            2,
+        );
+        assert_eq!(
+            owner.event_update(session, 2).unwrap().language,
+            Some("zh-CN")
+        );
+        owner.cancel(session, 3);
+        let next = ready(&mut owner, 87);
+        let before = owner.event_update(next, 0).unwrap().generation;
+        owner.finish(session, 4);
+        assert_eq!(owner.event_update(next, 0).unwrap().generation, before);
+    }
+
     fn ready(owner: &mut VoiceOwner, id: u64) -> VoiceSession {
         let session = owner.admit(id, PrivacyFact::KnownNonSensitive, 0).unwrap();
         owner.deliver(

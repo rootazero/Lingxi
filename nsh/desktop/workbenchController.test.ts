@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { mapKeystroke, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import { DesktopHost, developmentDictionaryPaths } from "./native";
-import type { DesktopKey, DesktopSettings, DesktopSnapshot, AiPreferences, AiSettingsResult, AiSettingsUpdate, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, OutputProofStatus, OutputSnapshot, SupplementalSources, WindowInput } from "./native";
+import type { VoiceState, DesktopKey, DesktopSettings, DesktopSnapshot, AiPreferences, AiSettingsResult, AiSettingsUpdate, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, OutputProofStatus, OutputSnapshot, SupplementalSources, WindowInput } from "./native";
 
 function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   return {
@@ -22,6 +22,25 @@ function snapshot(overrides: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
 }
 
 class FakeHost implements WorkbenchHost {
+  voice: VoiceState = { session: "", generation: "0", stage: "idle", language: "未验证", availability: "未验证", recording: false, partial: "", finalText: "", ticket: "", error: "" };
+  voiceWaits = 0;
+  voiceConfirms: string[] = [];
+  voiceDelivery: ((state: VoiceState) => void) | null = null;
+  voiceState() { return { ...this.voice }; }
+  startVoice() { this.voice = { ...this.voice, session: "owner:1", generation: "0", stage: "capturing", recording: true }; return this.voiceState(); }
+  finishVoice() { this.voice = { ...this.voice, stage: "finalizing", recording: false }; return this.voiceState(); }
+  nextVoiceEvent() { this.voiceWaits += 1; return new Promise<VoiceState>((resolve) => { this.voiceDelivery = resolve; }); }
+  emitVoice(patch: Partial<VoiceState>) { this.voice = { ...this.voice, generation: String(Number(this.voice.generation) + 1), ...patch }; this.voiceDelivery?.(this.voiceState()); this.voiceDelivery = null; }
+  cancelVoice() { this.emitVoice({ stage: "cancelled", recording: false, partial: "", finalText: "", ticket: "" }); return this.voiceState(); }
+  closeVoice() { return this.cancelVoice(); }
+  confirmVoice(ticket: string) {
+    this.voiceConfirms.push(ticket);
+    if (!ticket || ticket !== this.voice.ticket) return { ...this.voiceState(), error: "stale ticket" };
+    this.appendOutput(this.voice.finalText);
+    this.pendingCommit = this.voice.finalText;
+    this.voice = { ...this.voice, stage: "confirmed", finalText: "", ticket: "" };
+    return this.voiceState();
+  }
   setAiFirstRow() {}
   aiState() { return { availability: "test", cloudOrigin: "", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: [], preview: null }; }
   async advanceAi() { return this.aiState(); }
@@ -547,4 +566,101 @@ test("real pending catalog adoption refreshes maintenance after key2 reaches idl
     value.dispose();
     host.dispose();
   }
+});
+
+
+test("voice events keep partial/final independent and insert only a native ticket once", async () => {
+  const host = new FakeHost();
+  const controller = new WorkbenchController(host, () => () => {});
+  const frame = JSON.stringify(controller.state.snapshot);
+  const ai = JSON.stringify(host.aiState());
+  const learning = JSON.stringify(host.learning);
+  let partialReceived = () => {};
+  const partial = new Promise<void>((resolve) => { partialReceived = resolve; });
+  const stream = controller.startVoice(() => { if (controller.state.voice.partial) partialReceived(); });
+  expect(host.voiceWaits).toBe(1);
+  host.emitVoice({ partial: "正在识别" });
+  await partial;
+  expect(controller.state.voice.partial).toBe("正在识别");
+  expect(controller.state.voice.finalText).toBe("");
+  expect(controller.state.committedText).toBe("");
+  expect(host.voiceWaits).toBe(2);
+  host.emitVoice({ stage: "completed", recording: false, partial: "", finalText: "本地语音", ticket: "owner:1:final" });
+  await stream;
+  expect(controller.state.voice.finalText).toBe("本地语音");
+  expect(controller.state.committedText).toBe("");
+  expect(JSON.stringify(controller.state.snapshot)).toBe(frame);
+  expect(JSON.stringify(host.aiState())).toBe(ai);
+  expect(JSON.stringify(host.learning)).toBe(learning);
+  controller.confirmVoice();
+  expect(controller.state.committedText).toBe("本地语音");
+  controller.confirmVoice();
+  expect(controller.state.committedText).toBe("本地语音");
+  expect(host.voiceConfirms).toEqual(["owner:1:final"]);
+  controller.dispose();
+});
+
+test("voice has one event subscription and cancellation ignores a late result", async () => {
+  const host = new FakeHost();
+  const controller = new WorkbenchController(host, () => () => {});
+  const stream = controller.startVoice();
+  const late = host.voiceDelivery!;
+  host.cancelVoice = () => { host.voice = { ...host.voice, stage: "cancelled", recording: false, partial: "", finalText: "", ticket: "" }; return host.voiceState(); };
+  await controller.startVoice();
+  expect(host.voiceWaits).toBe(1);
+  controller.cancelVoice();
+  late({ ...host.voiceState(), stage: "completed", finalText: "迟到", ticket: "old" });
+  await stream;
+  expect(controller.state.voice.stage).toBe("cancelled");
+  expect(controller.state.voice.ticket).toBe("");
+  expect(controller.state.committedText).toBe("");
+  controller.dispose();
+});
+
+test("voice close releases a pending wait and bridge rejection is visible", async () => {
+  const host = new FakeHost();
+  const controller = new WorkbenchController(host, () => () => {});
+  const stream = controller.startVoice();
+  controller.dispose();
+  await stream;
+  expect(host.voiceState().stage).toBe("cancelled");
+  const failed = new FakeHost();
+  failed.nextVoiceEvent = () => Promise.reject(new Error("native unavailable"));
+  const other = new WorkbenchController(failed, () => () => {});
+  await other.startVoice();
+  expect(other.state.voice.stage).toBe("failed");
+  expect(other.state.voice.error.length > 0).toBe(true);
+  expect(other.state.committedText).toBe("");
+  other.dispose();
+});
+
+
+test("voice rejects wrong native identity and a nonadvancing event without retrying", async () => {
+  for (const wrongSession of [false, true]) {
+    const host = new FakeHost();
+    const controller = new WorkbenchController(host, () => () => {});
+    const stream = controller.startVoice();
+    host.voiceDelivery!({ ...host.voiceState(), session: wrongSession ? "other-owner" : host.voice.session });
+    await stream;
+    expect(controller.state.voice.stage).toBe("failed");
+    expect(controller.state.voice.ticket).toBe("");
+    expect(host.voiceWaits).toBe(1);
+    expect(controller.state.committedText).toBe("");
+    controller.dispose();
+  }
+});
+
+test("voice refresh discards a final ticket when native settings or output invalidates it", async () => {
+  const host = new FakeHost();
+  const controller = new WorkbenchController(host, () => () => {});
+  const stream = controller.startVoice();
+  host.emitVoice({ stage: "completed", recording: false, finalText: "过期预览", ticket: "owner:1:final" });
+  await stream;
+  host.voice = { ...host.voice, stage: "cancelled", finalText: "", ticket: "" };
+  controller.adoptSnapshot(host.snapshot());
+  expect(controller.state.voice.ticket).toBe("");
+  controller.confirmVoice();
+  expect(host.voiceConfirms).toEqual([]);
+  expect(controller.state.committedText).toBe("");
+  controller.dispose();
 });

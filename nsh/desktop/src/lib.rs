@@ -1,4 +1,5 @@
 mod ai_bridge;
+mod voice_bridge;
 mod library_dialog;
 mod window_input;
 
@@ -37,7 +38,7 @@ struct Native;
 impl Native {
     /// Returns the desktop native contract version.
     pub fn contract_version() -> String {
-        "7".to_owned()
+        "8".to_owned()
     }
 
     /// Measures candidate text with the measurer captured by the component.
@@ -62,6 +63,7 @@ impl Native {
         DesktopHost {
             host: platform::create_user_host(Path::new(env!("CARGO_MANIFEST_DIR"))),
             ai: ai_bridge::AiBridge::default(),
+            voice: voice_bridge::VoiceBridge::default(),
         }
     }
 
@@ -279,6 +281,7 @@ fn output_source(source: OutputSource) -> String {
         OutputSource::Direct => "direct",
         OutputSource::Punctuation => "punctuation",
         OutputSource::Correction => "correction",
+        OutputSource::Voice => "voice",
     }
     .to_owned()
 }
@@ -583,6 +586,7 @@ pub struct InfoResultObject {
 pub struct DesktopHost {
     host: NativeHost,
     ai: ai_bridge::AiBridge,
+    voice: voice_bridge::VoiceBridge,
 }
 
 #[class]
@@ -604,6 +608,7 @@ impl DesktopHost {
                 config_path,
             ),
             ai: ai_bridge::AiBridge::default(),
+            voice: voice_bridge::VoiceBridge::default(),
         }
     }
 
@@ -746,6 +751,39 @@ impl DesktopHost {
     pub fn cancel_rewrite(&mut self) -> ai_bridge::AiStateObject {
         ai_bridge::cancel(self);
         self.ai.snapshot(&self.host)
+    }
+
+    /// Independent native voice projection; it never modifies L1 or AI.
+    pub fn voice_state(&mut self) -> voice_bridge::VoiceStateObject {
+        self.voice.snapshot(&mut self.host)
+    }
+    /// Explicit user action, never started by navigation or rendering.
+    pub fn start_voice(&mut self) -> voice_bridge::VoiceStateObject {
+        self.voice.start(&mut self.host)
+    }
+    /// Stops capture and waits for its final native event.
+    pub fn finish_voice(&mut self, session: String) -> voice_bridge::VoiceStateObject {
+        self.voice.finish(&mut self.host, &session)
+    }
+    /// Cancels only the matching native voice session.
+    pub fn cancel_voice(&mut self, session: String) -> voice_bridge::VoiceStateObject {
+        self.voice.cancel(&mut self.host, &session)
+    }
+    /// Releases capture and wakes the pending wait on view teardown.
+    pub fn close_voice(&mut self) -> voice_bridge::VoiceStateObject {
+        self.voice.close(&mut self.host)
+    }
+    /// Awaits one native generation change without borrowing the host.
+    pub async fn next_voice_event(
+        this: Instance<Self>,
+        session: String,
+        generation: String,
+    ) -> voice_bridge::VoiceStateObject {
+        voice_bridge::next_event(this, session, generation).await
+    }
+    /// JS supplies an opaque ticket only, never a transcript.
+    pub fn confirm_voice(&mut self, ticket: String) -> voice_bridge::VoiceStateObject {
+        self.voice.confirm(&mut self.host, &ticket)
     }
 
     /// Returns the current supplemental source availability and replacement state.

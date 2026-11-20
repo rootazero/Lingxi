@@ -522,6 +522,27 @@ impl WindowsHost {
     }
 
     #[cfg(windows)]
+    pub fn voice_update(
+        &mut self,
+        session: crate::voice::VoiceSession,
+        now_ms: u64,
+    ) -> Option<crate::voice::VoiceUpdate> {
+        self.voice.as_mut()?.event_update(session, now_ms)
+    }
+
+    #[cfg(windows)]
+    pub fn wait_for_voice_event(
+        &self,
+        session: crate::voice::VoiceSession,
+        generation: u64,
+    ) -> Result<crate::voice::VoiceEventWait, crate::voice::VoiceError> {
+        self.voice
+            .as_ref()
+            .ok_or(crate::voice::VoiceError::InvalidSession)?
+            .wait_for_event(session, generation)
+    }
+
+    #[cfg(windows)]
     pub fn confirm_voice(&mut self, ticket: crate::voice::VoiceTicket) -> bool {
         if self.engine.is_none() {
             return false;
@@ -3043,6 +3064,55 @@ mod windows_voice_tests {
         host.inject_synthetic_voice_final_for_test(session, "stale");
         host.finish_synthetic_voice(session, 2);
         host.voice_preview(session).unwrap().ticket().unwrap()
+    }
+
+    #[test]
+    fn voice_event_wait_releases_for_host_identity_changes_and_drop() {
+        let (_guard, _root, mut host) = fixture();
+        for id in 30..34 {
+            let session = host
+                .admit_synthetic_voice_for_test(id, PrivacyFact::KnownNonSensitive, 0)
+                .unwrap();
+            let before = host.output_snapshot();
+            let update = host.voice_update(session, 0).unwrap();
+            let wait = host
+                .wait_for_voice_event(session, update.generation)
+                .unwrap();
+            let thread = std::thread::spawn(move || wait.wait());
+            match id {
+                30 => {
+                    host.process_input(focus_lost());
+                }
+                31 => {
+                    host.clear_output();
+                }
+                32 => {
+                    let mut settings = host.settings();
+                    settings.page_size = 5;
+                    host.apply_settings(settings);
+                }
+                _ => {
+                    host.append_host_output("direct", OutputSource::Direct, false);
+                }
+            }
+            assert_eq!(thread.join().unwrap(), Err(VoiceError::Cancelled));
+            assert!(host.voice_update(session, 0).is_none());
+            host.inject_synthetic_voice_final_for_test(session, "late");
+            assert!(host.voice_preview(session).is_none());
+            if id < 33 {
+                assert_eq!(host.output_snapshot().text, before.text);
+            }
+        }
+        let session = host
+            .admit_synthetic_voice_for_test(34, PrivacyFact::KnownNonSensitive, 0)
+            .unwrap();
+        let update = host.voice_update(session, 0).unwrap();
+        let wait = host
+            .wait_for_voice_event(session, update.generation)
+            .unwrap();
+        let thread = std::thread::spawn(move || wait.wait());
+        drop(host);
+        assert_eq!(thread.join().unwrap(), Err(VoiceError::Cancelled));
     }
 
     #[test]

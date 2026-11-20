@@ -1,4 +1,5 @@
 import type {
+  VoiceState,
   DesktopInfo,
   DesktopKey,
   DesktopSettings,
@@ -25,6 +26,13 @@ import type {
 } from "./native";
 
 export type WorkbenchHost = {
+  voiceState(): VoiceState;
+  startVoice(): VoiceState;
+  finishVoice(session: string): VoiceState;
+  cancelVoice(session: string): VoiceState;
+  closeVoice(): VoiceState;
+  nextVoiceEvent(session: string, generation: string): Promise<VoiceState>;
+  confirmVoice(ticket: string): VoiceState;
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
@@ -65,6 +73,7 @@ export type Scheduler = (callback: () => void, delayMs: number) => () => void;
 
 export class WorkbenchController {
   readonly state: {
+    voice: VoiceState;
     snapshot: DesktopSnapshot;
     output: OutputSnapshot;
     proof: OutputProofStatus;
@@ -81,6 +90,7 @@ export class WorkbenchController {
   };
   private cancelPersist: (() => void) | null = null;
   private disposed = false;
+  private voiceEpoch = 0;
 
   constructor(
     private readonly host: WorkbenchHost,
@@ -91,6 +101,7 @@ export class WorkbenchController {
   ) {
     const info = host.info();
     this.state = {
+      voice: host.voiceState(),
       snapshot: host.snapshot(),
       output: host.outputSnapshot(),
       proof: host.outputProof(),
@@ -105,6 +116,54 @@ export class WorkbenchController {
       learningOperation: null,
       maintenanceError: "",
     };
+  }
+
+  async startVoice(onChange: () => void = () => {}): Promise<void> {
+    if (this.disposed || voiceActive(this.state.voice) || this.state.voice.ticket) return;
+    const epoch = ++this.voiceEpoch;
+    this.state.voice = this.host.startVoice();
+    onChange();
+    const session = this.state.voice.session;
+    while (!this.disposed && epoch === this.voiceEpoch && voiceActive(this.state.voice)) {
+      const generation = this.state.voice.generation;
+      try {
+        // One native event wait; no render/timer polling or transcript delivery from JS.
+        const next = await this.host.nextVoiceEvent(session, generation);
+        if (this.disposed || epoch !== this.voiceEpoch) return;
+        if (next.session !== session || (voiceActive(next) && BigInt(next.generation) <= BigInt(generation))) {
+          this.host.closeVoice();
+          this.state.voice = { ...this.state.voice, stage: "failed", recording: false, ticket: "", partial: "", finalText: "", error: "原生语音事件身份或代次无效，请重新开始" };
+          onChange();
+          return;
+        }
+        this.state.voice = next;
+        onChange();
+      } catch {
+        if (this.disposed || epoch !== this.voiceEpoch) return;
+        this.host.closeVoice();
+        this.state.voice = { ...this.state.voice, stage: "failed", recording: false, ticket: "", partial: "", finalText: "", error: "原生语音事件等待失败，请重新开始" };
+        onChange();
+        return;
+      }
+    }
+  }
+
+  finishVoice(): void {
+    if (this.disposed || !voiceActive(this.state.voice)) return;
+    this.state.voice = this.host.finishVoice(this.state.voice.session);
+  }
+
+  cancelVoice(): void {
+    if (this.disposed) return;
+    ++this.voiceEpoch;
+    this.state.voice = this.host.cancelVoice(this.state.voice.session);
+  }
+
+  confirmVoice(): void {
+    if (this.disposed || !this.state.voice.ticket) return;
+    ++this.voiceEpoch;
+    this.state.voice = this.host.confirmVoice(this.state.voice.ticket);
+    this.apply(this.host.snapshot());
   }
 
   refreshMaintenance(): void {
@@ -215,11 +274,14 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    ++this.voiceEpoch;
+    this.host.closeVoice();
     this.cancelScheduledPersist();
     this.disposed = true;
   }
 
   private refreshOutput(): void {
+    this.state.voice = this.host.voiceState();
     this.state.output = this.host.outputSnapshot();
     this.state.proof = this.host.outputProof();
     this.state.committedText = this.state.output.text;
@@ -306,4 +368,8 @@ export function mapKeystroke(
 
 function namedKey(key: string): DesktopKey {
   return { key, text: key === " " ? " " : "", shift: false, ctrl: false, alt: false };
+}
+
+function voiceActive(state: VoiceState): boolean {
+  return state.stage === "preparing" || state.stage === "capturing" || state.stage === "finalizing";
 }

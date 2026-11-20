@@ -3,6 +3,7 @@ import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
 import type {
+  VoiceState,
   DesktopSettings,
   DesktopSnapshot,
   AiPreferences,
@@ -246,7 +247,41 @@ const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
 };
+let fixtureVoice: VoiceState = { session: "", generation: "0", stage: "idle", language: "fixture zh-CN", availability: "fixture：未使用麦克风", recording: false, partial: "", finalText: "", ticket: "", error: "" };
+let voiceRevision = 0;
+let voiceResolve: ((state: VoiceState) => void) | null = null;
+function voiceEvent(patch: Partial<VoiceState>) {
+  fixtureVoice = { ...fixtureVoice, generation: String(Number(fixtureVoice.generation) + 1), ...patch };
+  const resolve = voiceResolve;
+  voiceResolve = null;
+  resolve?.({ ...fixtureVoice });
+  return { ...fixtureVoice };
+}
+function cancelFixtureVoice() { return voiceEvent({ stage: "cancelled", recording: false, partial: "", finalText: "", ticket: "" }); }
+function fixtureVoiceState() {
+  if (fixtureVoice.session && voiceRevision !== outputRevision && fixtureVoice.stage !== "confirmed") cancelFixtureVoice();
+  return { ...fixtureVoice };
+}
 const fakeHost: WorkbenchHost = {
+  voiceState: fixtureVoiceState,
+  startVoice: () => {
+    voiceRevision = outputRevision;
+    const error = typeof host.params.voiceError === "string" ? host.params.voiceError : "";
+    fixtureVoice = { ...fixtureVoice, session: "fixture-voice:1", generation: "0", stage: error ? "failed" : "capturing", recording: !error, partial: error ? "" : "本地临时文本", finalText: "", ticket: "", error };
+    return fixtureVoiceState();
+  },
+  finishVoice: () => voiceEvent({ stage: "completed", recording: false, partial: "", finalText: "本地最终文本", ticket: "fixture-voice:1:final" }),
+  cancelVoice: cancelFixtureVoice,
+  closeVoice: cancelFixtureVoice,
+  nextVoiceEvent: () => new Promise<VoiceState>((resolve) => { voiceResolve = resolve; }),
+  confirmVoice: (ticket) => {
+    if (ticket && ticket === fixtureVoiceState().ticket) {
+      outputHistory.push(outputText); outputText += fixtureVoice.finalText; outputRevision += 1;
+      pendingCommit = fixtureVoice.finalText;
+      return voiceEvent({ stage: "confirmed", finalText: "", ticket: "" });
+    }
+    return { ...fixtureVoice, error: "fixture stale ticket" };
+  },
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
   advanceAi: async () => fixtureAiState(),

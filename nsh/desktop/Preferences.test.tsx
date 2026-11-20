@@ -113,7 +113,6 @@ test("preferences categories are navigable", async () => {
   const text = app.texts().join("\n");
   expect(text).not.toContain("API key");
   expect(text).not.toContain("TSF");
-  expect(text).not.toContain("语音");
   expect(text).not.toContain("剪贴板");
 });
 

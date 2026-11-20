@@ -7,7 +7,8 @@ use std::path::Path;
 use engine::testkit::SAMPLE_TSV;
 use ffi::LxUtilitiesFrameV1;
 use ffi::abi::{LX_HOST_CONFIG_VERSION, LxBytes, LxHostConfig, LxStatus};
-use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_utilities_v1};
+use ffi::ai_abi::lx_host_display_pinyin;
+use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_persist, lx_host_utilities_v1};
 use serde_json::{Value, json};
 
 type UtilityFramePtr = *const LxUtilitiesFrameV1;
@@ -291,6 +292,50 @@ fn setup_inline_date() -> (tempfile::TempDir, *mut LxHost) {
         json!({"year":2026,"month":11,"day":10,"weekday":2,"hour":23,"minute":59,"second":59,"timezone":"Asia/Shanghai"}),
     );
     (dir, host)
+}
+
+#[test]
+fn datetime_refresh_after_persist_returns_current_frame_without_repeating_commit() {
+    let (_dir, host) = setup_inline_date();
+    for ch in b"ni" {
+        utility(host, "input", json!({"event":"char","value":ch}));
+    }
+    let committed = utility(host, "input", json!({"event":"space"}));
+    let committed = unsafe { &*(*committed).frame };
+    assert_ne!(committed.commit.len, 0);
+    let committed_generation = committed.generation;
+    assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+
+    let refresh = utility(
+        host,
+        "datetime",
+        json!({"year":2026,"month":11,"day":11,"weekday":3,"hour":0,"minute":0,"second":0,"timezone":"Asia/Shanghai"}),
+    );
+    let refresh = unsafe { &*(*refresh).frame };
+    let generation = refresh.generation;
+    let commit_len = refresh.commit.len;
+    let mut pinyin = empty_bytes();
+    assert_eq!(
+        unsafe { lx_host_display_pinyin(host, generation, &mut pinyin) },
+        LxStatus::Ok,
+        "the host must be able to decode the datetime frame before routing the next letter"
+    );
+    assert_eq!(pinyin.len, 0);
+    assert_eq!(commit_len, 0);
+    assert_eq!(
+        unsafe { lx_host_display_pinyin(host, committed_generation, &mut pinyin) },
+        LxStatus::StaleResult
+    );
+
+    let next = utility(host, "input", json!({"event":"char","value":110}));
+    let generation = unsafe { (*(*next).frame).generation };
+    assert_eq!(
+        unsafe { lx_host_display_pinyin(host, generation, &mut pinyin) },
+        LxStatus::Ok
+    );
+    assert_eq!(pinyin.len, 1);
+    assert_eq!(unsafe { *pinyin.ptr }, b'n');
+    unsafe { lx_host_destroy(host) };
 }
 
 #[test]

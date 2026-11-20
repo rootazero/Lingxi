@@ -3428,7 +3428,15 @@ unsafe fn utilities_process_impl(
                 )?
                 .0
         } else {
-            inner.store.current()
+            let current = inner.store.current();
+            // SAFETY: the pointer refers to the live frame owned by this store.
+            if unsafe { (*current).generation } == inner.generation {
+                current
+            } else {
+                // Persist can invalidate the published frame without replacing it.
+                // Refresh from current state without replaying the previous commit.
+                inner.publish()?
+            }
         };
         (update.utility, update.commit, frame)
     };

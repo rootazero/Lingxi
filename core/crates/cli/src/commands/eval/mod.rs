@@ -32,9 +32,15 @@ pub struct Options {
     /// 可选扩展词库 .lx；查询、教学与学习后重评使用同一资源
     #[arg(long)]
     pub domain: Option<PathBuf>,
-    /// quanpin 或 xiaohe，决定取第 2 还是第 3 列
+    /// 全拼或内建双拼。旧版 TSV 仅支持 quanpin / xiaohe。
     #[arg(long, default_value = "quanpin")]
     pub scheme: String,
+    /// 用规范读音标注生成指定方案的按键。
+    #[arg(long, requires = "readings", conflicts_with_all = ["raw_keys", "learn", "learner"])]
+    pub canonical_keys: bool,
+    /// 读取两列或三列 TSV（参考文本、实际拼音按键、可选辅助码）。
+    #[arg(long, conflicts_with_all = ["readings", "learn", "learner"])]
+    pub raw_keys: bool,
     /// 覆盖引擎常数，如 --tune max_keys=96；可重复
     #[arg(long = "tune")]
     pub tunes: Vec<String>,
@@ -107,17 +113,49 @@ pub fn run(options: &Options) -> CommandResult {
 fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
     paths::validate(options)?;
     let scheme = InputScheme::by_name(&options.scheme)
-        .ok_or_else(|| format!("unknown scheme `{}`; use quanpin or xiaohe", options.scheme))?;
-    let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
+        .filter(|scheme| !matches!(scheme, InputScheme::NineKey))
+        .ok_or_else(|| format!("unknown or unsupported eval scheme `{}`", options.scheme))?;
     let src = std::fs::read_to_string(&options.set)?;
-    let mut cases = set::parse_set(&src, &options.scheme)?;
+    let mut cases = if options.raw_keys {
+        set::parse_raw_set(&src, &scheme)?
+    } else {
+        let columns = if options.canonical_keys {
+            "quanpin"
+        } else {
+            &options.scheme
+        };
+        set::parse_set(&src, columns)?
+    };
+    if let Some(case) = cases.iter().find(|case| case.auxiliary_code.is_some()) {
+        return Err(format!(
+            "line {}: auxiliary trials require candidate diagnostics",
+            case.line
+        )
+        .into());
+    }
     if options.learner_config.is_some() && options.learn.is_none() && options.learner.is_none() {
         return Err("--learner-config requires --learn or --learner".into());
     }
     let learner_config = learner_config::load(options.learner_config.as_deref())?;
     if let Some(path) = &options.readings {
         readings::attach(path, &mut cases)?;
+        if options.canonical_keys {
+            for case in &mut cases {
+                match case
+                    .canonical
+                    .as_ref()
+                    .and_then(|reading| readings::encode_for_layout(&reading.syllables, &scheme))
+                {
+                    Some(keys) => case.keys = keys,
+                    None => {
+                        case.keys.clear();
+                        case.skip_reason = Some("unrepresentable_layout");
+                    }
+                }
+            }
+        }
     }
+    let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
     let dict_bytes = std::fs::metadata(&options.dict)?.len();
     let domain_bytes = options
         .domain
@@ -163,17 +201,20 @@ fn evaluate(
     let mut cases = Vec::new();
     let started = Instant::now();
     for case in limited(setup, options.limit) {
-        if case.keys.len() > setup.config.max_keys {
+        if let Some(reason) = case
+            .skip_reason
+            .or_else(|| (case.keys.len() > setup.config.max_keys).then_some("max_keys"))
+        {
             stats.skipped += 1;
             if options.report_json.is_some() {
-                cases.push(json_report::CaseResult::new(case, None));
+                cases.push(json_report::CaseResult::new(case, Err(reason)));
             }
             continue;
         }
         let hypothesis = convert(&mut engine, &case.keys, &mut stats);
         stats.record(case.line, &case.sentence, &hypothesis);
         if options.report_json.is_some() {
-            cases.push(json_report::CaseResult::new(case, Some(hypothesis)));
+            cases.push(json_report::CaseResult::new(case, Ok(hypothesis)));
         }
     }
     Ok(Pass {

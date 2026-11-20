@@ -21,8 +21,9 @@ pub(super) struct CaseResult {
 }
 
 impl CaseResult {
-    pub fn new(case: &Case, hypothesis: Option<String>) -> Self {
-        let skipped = hypothesis.is_none();
+    pub fn new(case: &Case, result: Result<String, &'static str>) -> Self {
+        let reason = result.as_ref().err().copied();
+        let hypothesis = result.ok();
         let matched = hypothesis
             .as_deref()
             .map(|h| metrics::char_matches(&case.sentence, h).0);
@@ -30,8 +31,12 @@ impl CaseResult {
         Self {
             data_row: case.data_row,
             physical_line: case.line,
-            status: if skipped { "skipped" } else { "evaluated" },
-            reason: skipped.then_some("max_keys"),
+            status: if reason.is_some() {
+                "skipped"
+            } else {
+                "evaluated"
+            },
+            reason,
             reference: case.sentence.clone(),
             hypothesis,
             typed_keys: case.keys.clone(),

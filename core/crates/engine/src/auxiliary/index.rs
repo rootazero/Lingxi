@@ -124,11 +124,14 @@ impl AuxiliaryIndex {
         if len < 2 {
             return None;
         }
-        if self.rule == AuxiliaryWordRule::FirstLast {
-            code[1] = code[len - 1];
-            len = 2;
+        match self.rule {
+            AuxiliaryWordRule::None => None,
+            AuxiliaryWordRule::FirstLast => {
+                code[1] = code[len - 1];
+                Some((code, 2))
+            }
+            AuxiliaryWordRule::Stroke => Some((code, len)),
         }
-        Some((code, len))
     }
 
     /// 单字的「首码 / 首笔」= 其显式首个码的首字母；非汉字或缺码返回 `None`。
@@ -138,6 +141,7 @@ impl AuxiliaryIndex {
         }
         let mut buf = [0u8; 4];
         let text = c.encode_utf8(&mut buf);
+        // parse_record only admits lowercase ASCII codes.
         self.explicit_codes(text)?.first()?.bytes().next()
     }
 }

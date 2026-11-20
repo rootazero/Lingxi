@@ -52,7 +52,8 @@ def split(all_path: Path, train_path: Path, heldout_path: Path, cap: int = 20000
             if cap > 0:
                 candidates.update(dict.fromkeys(clauses(sentence)))
 
-    # A clause from a held-out parent can also occur in a different training parent.
+    # Drop identical normalized clauses from the training split. This exploratory
+    # filter does not establish source-group independence or exclude substrings.
     if candidates:
         with train_path.open("r", encoding="utf-8") as train:
             for line in train:

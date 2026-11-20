@@ -6,6 +6,7 @@
 - `base.lx` 和 `domain.lx` 的实际字节分别为 `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` 和 `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0`，与本地安装版 `2026.11.17.1` 的 `manifest.json` 条目一致。该发布清单未包含辅助表。试验使用空学习状态、默认 48 键上限、同一基础 LM，扩展评测只增挂 `domain.lx`。
 - 原创短句、长句与开发集输入来自本提交祖先中 `core/assets/eval/` 下的 `hand-200.tsv`、`hand-long-60.tsv`、`l1-ranking-dev.tsv` 及同名 `.readings.json`。前两者保留既有验收角色，后者仅用于开发。短句的读音大部分从旧双列唯一恢复，长句有原人工标注。资源发布清单能验证字节身份，训练数据排除关系与独立文档分组仍缺证据。等价双拼布局只作为独立回放结果报告。
 - 当批 JSON、命令脚本及生成记录在本机 `/tmp/lingxi-candidate-eval.g226bF/`。使用既有 `lx-build keys` 对三个原创集合分别生成了 200、60、48 行，丢弃均为 0。`hand-200`、`hand-long-60`、`l1-ranking-dev` 的生成记录 SHA-256 依次为 `29e0a40d37abf61b421c9089457bfe0cfaa5e9ab034233ece185e25636ce8eee`、`2bbd80520895c8071f5ede3a6a124c767e97c04505fb321a47f19006404b79d4`、`f20cc7ee109efaeed967b2c253d25a67d9298cc85cf9570a2ab7105a95ca01e7`。生成使用的本地 `vocab-base.tsv` 和 `counts/base/unigram.tsv` SHA-256 分别为 `a7953e91ba9369ee32da88452ddb665ee31ba51e9276c7281946e6dc2c00ff12`、`ca18cfd409f7cab8b207e13ad8ff0b1bd93ef2d70436f913f0037a209a18c8cd`。该记录验证编码，训练排除仍待验证。
+- `b5010366` 对应的 CLI SHA-256 为 `62843bda19bd9828b02349b8a05b9170328871d372c88ea873a9bc0680a6eae5`。`hand-200` 八布局和两种词库组合的 16 份新报告在 `/tmp/lingxi-eval-digest.lZgj64/`，逐条评测结果与原基线一致，报告记录的输入 SHA-256 均为 `eaa747de1c1aefd7b0eeab06e404f739eb21f2e14610d5d0052dad94190c3438`。
 
 ## 原创样本基线
 

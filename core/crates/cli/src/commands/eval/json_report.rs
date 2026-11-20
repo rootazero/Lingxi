@@ -18,6 +18,8 @@ pub(super) struct CaseResult {
     pub matched: Option<usize>,
     pub ref_chars: usize,
     pub exact: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<super::diagnostics::CandidateObservation>,
 }
 
 impl CaseResult {
@@ -47,6 +49,7 @@ impl CaseResult {
             matched,
             ref_chars: case.sentence.chars().count(),
             exact,
+            diagnostics: None,
         }
     }
 }
@@ -62,6 +65,8 @@ struct CaseReport<'a> {
 struct PassReport<'a> {
     kind: &'a str,
     totals: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate_diagnostics: Option<Value>,
     cases: Vec<CaseReport<'a>>,
 }
 
@@ -73,6 +78,8 @@ struct EvaluationReport<'a> {
     dict: &'a Path,
     domain: Option<&'a Path>,
     domain_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aux_table: Option<&'a Path>,
     engine_config: Value,
     learner_config: Value,
     learning_mode: &'a str,
@@ -143,6 +150,7 @@ pub(super) fn write(
         dict: &options.dict,
         domain: options.domain.as_deref(),
         domain_bytes: setup.domain_bytes,
+        aux_table: options.aux_table.as_deref(),
         engine_config: engine_config(setup),
         learner_config: learner_config(setup),
         learning_mode: if options.learn.is_some() {
@@ -159,6 +167,9 @@ pub(super) fn write(
             .map(|(kind, pass)| PassReport {
                 kind,
                 totals: totals(pass),
+                candidate_diagnostics: options
+                    .candidate_diagnostics
+                    .then(|| super::diagnostics::totals(pass)),
                 cases: pass
                     .cases
                     .iter()

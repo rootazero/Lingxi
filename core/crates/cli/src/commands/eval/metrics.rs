@@ -25,6 +25,7 @@ pub struct Stats {
     pub keys: usize,
     pub buckets: [Bucket; 4],
     pub latencies_us: Vec<u32>,
+    pub auxiliary_latencies_us: Vec<u32>,
     /// 每句末 `Space`（上屏键）的延迟（spec §11.2）。
     pub commit_latencies_us: Vec<u32>,
     /// (行号, 参考, 假设)，最多 MAX_ERRORS 条。

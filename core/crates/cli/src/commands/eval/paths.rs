@@ -18,6 +18,7 @@ pub(super) fn validate(options: &Options) -> Result<(), Box<dyn std::error::Erro
     let mut inputs = vec![options.dict.as_path(), options.set.as_path()];
     inputs.extend(options.domain.as_deref());
     inputs.extend(options.readings.as_deref());
+    inputs.extend(options.aux_table.as_deref());
     inputs.extend(options.learner_config.as_deref());
     let inputs = inputs
         .into_iter()

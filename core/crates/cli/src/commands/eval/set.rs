@@ -61,9 +61,13 @@ pub(super) fn parse_raw_set(src: &str, scheme: &InputScheme) -> Result<Vec<Case>
                 "line {number}: invalid keys `{keys}` for the selected layout"
             ));
         }
-        if code.is_some_and(|code| !code.bytes().all(|key| key.is_ascii_lowercase())) {
+        if code.is_some_and(|code| {
+            code.len() > engine::constants::AUX_CODE_MAX_LEN
+                || !code.bytes().all(|key| key.is_ascii_lowercase())
+        }) {
             return Err(format!(
-                "line {number}: auxiliary code must contain only [a-z]"
+                "line {number}: auxiliary code must contain 1–{} ASCII lowercase letters",
+                engine::constants::AUX_CODE_MAX_LEN
             ));
         }
         Ok((keys, code))

@@ -70,6 +70,35 @@ fn canonical_readings_replay_every_builtin_layout() {
 }
 
 #[test]
+fn unrepresentable_layout_preserves_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let readings = dir.path().join("readings.json");
+    std::fs::write(&readings, r#"{"schema_version":1,"rows":[{"data_row":1,"sentence":"咯","syllables":["lo"],"canonical_quanpin":"lo","canonical_xiaohe":"lo","tags":[],"source":"manual"}]}"#).unwrap();
+    let result = row(
+        dir.path(),
+        eval(
+            dir.path(),
+            "# comment\n\n咯\tlo\tlo\n",
+            &[
+                "--canonical-keys",
+                "--readings",
+                readings.to_str().unwrap(),
+                "--scheme",
+                "xiaohe",
+            ],
+        ),
+    );
+    assert_eq!(result["physical_line"], 3);
+    assert_eq!(result["data_row"], 1);
+    assert_eq!(result["reference"], "咯");
+    assert_eq!(result["canonical_keys"]["quanpin"], "lo");
+    assert_eq!(result["status"], "skipped");
+    assert_eq!(result["reason"], "unrepresentable_layout");
+    assert_eq!(result["typed_keys"], "");
+    assert!(result["exact"].is_null());
+}
+
+#[test]
 fn raw_microsoft_semicolon_is_a_pinyin_key() {
     let dir = tempfile::tempdir().unwrap();
     let result = row(

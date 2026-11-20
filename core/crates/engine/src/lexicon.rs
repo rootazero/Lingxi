@@ -117,9 +117,8 @@ impl<'a> Lexicon<'a> {
         Lexicon { base, domain, user }
     }
 
-    /// base 部分按 (一元降序, id 升序) 取前 `base_limit`（每格取词数，spec §7.2），user 部分全部
-    /// 追加、不参与截断。前缀候选传 `usize::MAX`。`base_limit == 0` 时 base 部分为空、只剩用户词；
-    /// 引擎不会传 0（`span_candidates` / `abbrev_span_candidates` 经 `EngineConfig::set` 拒绝 0）。
+    /// 按 (一元降序, id 升序) 取基础候选，再用扩展候选补足 `base_limit`。
+    /// 用户词全部追加，不参与静态预算。前缀候选传 `usize::MAX`。
     pub fn lookup(&self, specs: &[SyllableSpec], base_limit: usize) -> Vec<WordId> {
         let mut base: Vec<(WordId, f32)> = self
             .base
@@ -127,15 +126,18 @@ impl<'a> Lexicon<'a> {
             .into_iter()
             .filter_map(|id| self.base.logp(id).map(|logp| (id, logp)))
             .collect();
-        base.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        // 去重基准取**截断前**的 base 结果：领域词与 base 的同形词只保留 base 那一个。
-        let mut seen: HashSet<&str> = base
-            .iter()
-            .filter_map(|&(id, _)| self.base.text(id))
-            .collect();
-        base.truncate(base_limit);
+        let by_score =
+            |a: &(WordId, f32), b: &(WordId, f32)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
+        if base.len() > base_limit {
+            base.select_nth_unstable_by(base_limit, by_score);
+            base.truncate(base_limit);
+        }
+        base.sort_unstable_by(by_score);
         let mut out: Vec<WordId> = base.into_iter().map(|(id, _)| id).collect();
-        if let Some(domain) = self.domain {
+        let remaining = base_limit - out.len();
+        if let Some(domain) = self.domain.filter(|_| remaining > 0) {
+            // A nonempty remainder means every scored base hit is still present.
+            let seen: HashSet<&str> = out.iter().filter_map(|&id| self.base.text(id)).collect();
             let mut hits: Vec<(WordId, f32)> = domain
                 .lookup(specs)
                 .into_iter()
@@ -146,14 +148,12 @@ impl<'a> Lexicon<'a> {
                     (!seen.contains(text)).then_some((domain_id(index), domain.logp(index)?))
                 })
                 .collect();
-            hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            seen.extend(
-                hits.iter()
-                    .filter_map(|&(id, _)| domain.text(domain_index(id))),
-            );
+            if hits.len() > remaining {
+                hits.select_nth_unstable_by(remaining, by_score);
+                hits.truncate(remaining);
+            }
+            hits.sort_unstable_by(by_score);
             out.extend(hits.into_iter().map(|(id, _)| id));
-            // 领域词只补 base 截断后剩余的槽位；没有剩余槽位时不改变既有排序。
-            out.truncate(base_limit);
         }
         if let Some(user) = self.user {
             out.extend(

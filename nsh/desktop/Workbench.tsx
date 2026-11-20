@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, signal, Scroll, Text, View } from "nsh";
+import { cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
@@ -84,9 +84,9 @@ export function Workbench(props: {
   const persistenceError = signal("");
   const settingsError = signal(props.initialPersistenceError ?? "");
   const inputPreviewOpen = signal(props.initialPreviewOpen ?? false);
-  const inputPreviewFocused = signal(props.initialPreviewOpen ?? false);
+  const inputPreviewFocused = signal(false);
   const captureEnabled = signal(false);
-  const captureRequested = signal(props.initialPreviewOpen ?? false);
+  const captureRequested = signal(false);
   let captureGeneration = 0;
   const captureError = signal("");
   const controller = new WorkbenchController(host, (callback, delayMs) => {
@@ -108,18 +108,26 @@ export function Workbench(props: {
   }
 
   function releaseNativeCapture() {
-    if (captureRequested() || captureEnabled() || inputPreviewOpen()) controller.focusLost();
-    releaseKeymap();
     captureGeneration += 1;
+    releaseKeymap();
     captureEnabled.set(false);
     captureRequested.set(false);
+    controller.focusLost();
+  }
+
+  function setPreviewFocused(focused: boolean) {
+    if (inputPreviewFocused() === focused) return false;
+    inputPreviewFocused.set(focused);
+    if (focused) requestNativeCapture();
+    else releaseNativeCapture();
+    return true;
   }
 
   let releaseKeymap = () => {};
   cleanup(() => {
     alive = false;
+    setPreviewFocused(false);
     releaseKeymap();
-    controller.focusLost();
     host.cancelRewrite();
     controller.dispose();
   });
@@ -363,8 +371,18 @@ export function Workbench(props: {
     refreshMaintenance();
   }
 
+  effect(() => {
+    const open = inputPreviewOpen();
+    // NSH 0.6.0 reports the first state without emitting onFocusChange.
+    const focused = open && Window.get("input-preview")?.state()?.focused === true;
+    untracked(() => {
+      if (setPreviewFocused(focused) && !focused) synchronize(open);
+    });
+  });
+
   windowRef.on("focusChange", (event) => {
-    if (!event.focused && !inputPreviewFocused()) {
+    // The open preview owns its focus boundary, including transfers from Settings.
+    if (!event.focused && !inputPreviewOpen()) {
       controller.focusLost();
       controller.blur();
       synchronize();
@@ -374,9 +392,8 @@ export function Workbench(props: {
     controller.flushPersistence();
   });
   windowRef.on("close", () => {
-    inputPreviewFocused.set(false);
+    setPreviewFocused(false);
     inputPreviewOpen.set(false);
-    releaseNativeCapture();
     controller.flushPersistence();
     alive = false;
     host.cancelRewrite();
@@ -479,21 +496,10 @@ export function Workbench(props: {
         open={inputPreviewOpen()}
         onOpenChange={(event) => {
           if (!event.open) {
-            inputPreviewFocused.set(false);
-            releaseNativeCapture();
+            setPreviewFocused(false);
             synchronize(false);
           }
           inputPreviewOpen.set(event.open);
-        }}
-        onFocusChange={(event) => {
-          inputPreviewFocused.set(event.focused);
-          if (event.focused) {
-            requestNativeCapture();
-            focusCompositionInput();
-            return;
-          }
-          releaseNativeCapture();
-          synchronize();
         }}
       >
         <Scroll accessibilityLabel="输入预览内容" style={{ flex: 1, backgroundColor: theme.panelBackground }} contentStyle={{ flexDirection: "column", gap: 16, padding: 20 }}>

@@ -216,6 +216,37 @@ test("capture release sends a typed focus boundary before Preferences remount", 
   expect(app.texts()).toContain("focusLost calls: 2");
 });
 
+test("Workbench captures on the first reported preview focus and after close/reopen", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { startPreviewClosed: true, controlledCapture: true, observeKeys: true, observeFocusLost: true } },
+  });
+  const preview = app.window("input-preview");
+  expect(preview.state()).toBe(null);
+  expect(app.texts()).toContain("capture session: -1 active: false");
+  await app.keyboard.press("a");
+  expect(app.texts()).toContain("processKey calls: 0");
+
+  await app.keyboard.press("ctrl+shift+p");
+  expect(preview.state()?.focused).toBe(true);
+  expect(app.texts()).toContain("capture session: 1 active: true");
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.texts()).toContain("capture session: 1 active: true");
+  expect(app.texts()).toContain("focusLost calls: 0");
+
+  await preview.pressClose();
+  expect(preview.state()).toBe(null);
+  expect(app.texts()).toContain("focusLost calls: 1");
+  await app.keyboard.press("b");
+  expect(app.texts()).toContain("processKey calls: 0");
+
+  await app.keyboard.press("ctrl+shift+p");
+  expect(preview.state()?.focused).toBe(true);
+  expect(app.texts()).toContain("capture session: 3 active: true");
+  expect(app.texts()).not.toContain("STALE");
+  expect(app.texts()).toContain("focusLost calls: 1");
+});
+
 test("production capture sessions reject stale callbacks and accept each fresh Preferences remount", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,
@@ -223,7 +254,7 @@ test("production capture sessions reject stale callbacks and accept each fresh P
   });
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
-  expect(app.texts()).toContain("capture session: 0 active: true");
+  expect(app.texts()).toContain("capture session: 1 active: true");
   expect(app.texts()).toContain("capture window: input-preview");
 
   await app.press("设置");
@@ -239,13 +270,13 @@ test("production capture sessions reject stale callbacks and accept each fresh P
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
-  expect(app.texts()).toContain("capture session: 4 active: true");
+  expect(app.texts()).toContain("capture session: 5 active: true");
 });
 
 test("production capture unavailable remount shows one error and fallback remains single bound", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,
-    host: { params: { controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [2] } },
+    host: { params: { controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [3] } },
   });
   await app.press("设置");
   await app.keyboard.press("ctrl+shift+p");
@@ -260,21 +291,28 @@ test("production capture unavailable remount shows one error and fallback remain
   await app.keyboard.press("b");
   expect(app.texts()).toContain("processKey calls: 1");
 });
-test("capture recovers after an unavailable session becomes available", async () => {
+test("Workbench uses L1 fallback on first-open capture failure and retries only on fresh focus", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,
-    host: { params: { controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [2] } },
+    host: { params: { startPreviewClosed: true, controlledCapture: true, observeKeys: true, unavailableCaptureSessions: [1] } },
   });
-  await app.press("设置");
   await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
 
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.texts()).toContain("capture session: 1 active: false");
+  expect(app.texts()).toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
+  await app.keyboard.press("a");
+  expect(app.texts()).toContain("processKey calls: 1");
+
   await app.press("设置");
+  await app.keyboard.press("b");
+  expect(app.texts()).toContain("processKey calls: 1");
   await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).not.toContain("原生输入捕获不可用：fixture_capture_unavailable；已回退到基础 L1 输入");
-  expect(app.texts()).toContain("capture session: 5 active: true");
-  await app.keyboard.press("a");
-  expect(app.texts()).toContain("processKey calls: 0");
+  expect(app.texts()).toContain("capture session: 4 active: true");
+  await app.keyboard.press("c");
+  expect(app.texts()).toContain("processKey calls: 1");
 });
 
 test("resource errors lock real keyboard and candidate selection", async () => {

@@ -215,6 +215,22 @@ fn derivation_requires_every_scalar_to_be_a_covered_han_character() {
             assert_eq!(index.first_code(text), None, "{rule:?}: {text}");
         }
         assert_eq!(index.first_code("一𠀀").as_deref(), Some("hn"));
+        for (text, stroke) in [("一二三", "hsp"), ("一二三一𠀀", "hspn")] {
+            let expected = match (rule, text) {
+                (AuxiliaryWordRule::Stroke, _) => stroke,
+                (_, "一二三") => "hp",
+                _ => "hn",
+            };
+            assert_eq!(index.first_code(text).as_deref(), Some(expected));
+            assert!(index.any_code_starts_with(text, expected.as_bytes()));
+            assert_eq!(
+                index
+                    .matching_code(text, &expected.as_bytes()[..1])
+                    .as_deref(),
+                Some(expected)
+            );
+            assert!(!index.any_code_starts_with(text, b"z"));
+        }
     }
     let explicit = AuxiliaryIndex::parse("一A二\taa\n", AuxiliaryWordRule::Stroke).unwrap();
     assert_eq!(explicit.first_code("一A二").as_deref(), Some("aa"));
@@ -492,4 +508,50 @@ fn explicit_aux_selects_a_record_the_span_budget_pruned_out_of_the_lattice() {
         assert!(frame.candidates.is_empty());
         assert!(zero.auxiliary_snapshot().active);
     }
+}
+
+#[test]
+fn imported_multicode_and_derived_words_share_the_frozen_candidate_order() {
+    let base = Base::from_tsv(
+        "星河\txing he\t10000\n星和\txing he\t8000\n星\txing\t7000\n河\the\t6000\n和\the\t5000\n",
+    )
+    .unwrap();
+    let mut engine = Engine::new(base, EngineConfig::new(InputScheme::QuanPin));
+    // Deliberately unsorted: the canonical explicit code is `aa`, but `hd` must
+    // still match. The explicit codes also suppress the otherwise derived `hs`.
+    let table = AuxiliaryIndex::parse(
+        "星=hs\n河=ss\n和=ds\n星河\thd\n星河\taa\n",
+        AuxiliaryWordRule::FirstLast,
+    )
+    .unwrap();
+    assert_eq!(table.stats().usable, 5);
+    engine.set_auxiliary_index(Some(table));
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            show_annotations: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+
+    let baseline = type_keys(&mut engine, "xinghe");
+    let original = texts(&engine, &baseline);
+    let expected: Vec<_> = original
+        .iter()
+        .filter(|text| matches!(text.as_str(), "星河" | "星和"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(engine.auxiliary_annotation("星河").as_deref(), Some("aa"));
+    assert_eq!(engine.auxiliary_annotation("星和").as_deref(), Some("hd"));
+    let filtered = type_keys(&mut engine, ";hd");
+    assert_eq!(texts(&engine, &filtered), expected);
+    assert_eq!(engine.auxiliary_annotation("星河").as_deref(), Some("hd"));
+    assert_eq!(engine.auxiliary_annotation("星和").as_deref(), Some("hd"));
+    assert_eq!(engine.keys(), b"xinghe");
+    let restored = engine.handle(KeyEvent::Escape);
+    assert_eq!(texts(&engine, &restored), original);
+    let no_match = type_keys(&mut engine, ";hs");
+    assert!(!texts(&engine, &no_match).iter().any(|text| text == "星河"));
+    assert_eq!(engine.auxiliary_annotation("星河"), None);
 }

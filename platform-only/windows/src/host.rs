@@ -838,6 +838,10 @@ impl WindowsHost {
             self.error_status = "engineError";
             return false;
         }
+        #[cfg(windows)]
+        if trusted {
+            self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        }
         self.frame.commit.push_str(text);
         self.pending_commit.push_str(text);
         self.punctuation.did_commit(text);
@@ -2804,6 +2808,10 @@ impl WindowsHost {
                         self.ai_output_epoch,
                     );
                     let recorded = receipt.is_some();
+                    #[cfg(windows)]
+                    if recorded && trusted {
+                        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+                    }
                     let verified = receipt.as_ref().is_some_and(|receipt| {
                         receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
                     });
@@ -2946,8 +2954,8 @@ mod windows_voice_tests {
     use crate::config::ConfigStore;
     use crate::input::{InputPhase, WindowInput};
     use crate::resources::{OptionalResourcePath, ResourcePaths};
-    use crate::types::DesktopConfig;
-    use crate::voice::{SyntheticPcm, VoiceError};
+    use crate::types::{DesktopConfig, DesktopKey, OutputSource};
+    use crate::voice::{SyntheticPcm, VoiceError, VoiceSession, VoiceTicket};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3003,6 +3011,61 @@ mod windows_voice_tests {
             alt_gr: false,
             repeat: false,
         }
+    }
+
+    fn press(host: &mut WindowsHost, key: &str) -> crate::types::DesktopSnapshot {
+        host.process_key(DesktopKey {
+            key: key.to_owned(),
+            text: key.to_owned(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        })
+    }
+
+    fn compose_li(host: &mut WindowsHost) -> u32 {
+        press(host, "l");
+        let mut frame = press(host, "i");
+        loop {
+            if let Some(local) = frame
+                .candidates
+                .iter()
+                .position(|candidate| candidate.text == "理")
+            {
+                return frame.window_start + local as u32;
+            }
+            assert!(frame.has_more, "missing candidate 理 for li");
+            frame = host.move_page(1);
+        }
+    }
+
+    fn final_ticket(host: &mut WindowsHost, session: VoiceSession) -> VoiceTicket {
+        host.inject_synthetic_voice_final_for_test(session, "stale");
+        host.finish_synthetic_voice(session, 2);
+        host.voice_preview(session).unwrap().ticket().unwrap()
+    }
+
+    #[test]
+    fn unchanged_or_unavailable_output_preserves_voice_ticket() {
+        let (_guard, _root, mut host) = fixture();
+        let session = host
+            .admit_synthetic_voice_for_test(24, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let ticket = final_ticket(&mut host, session);
+        let before = host.output_snapshot();
+        assert!(host.append_host_output("", OutputSource::Punctuation, true));
+        assert_eq!(host.output_snapshot(), before);
+        assert_eq!(host.voice_preview(session).unwrap().ticket(), Some(ticket));
+
+        let engine = host.engine.take();
+        assert!(!host.append_host_output("，", OutputSource::Punctuation, true));
+        assert_eq!(host.output_snapshot(), before);
+        assert_eq!(host.voice_preview(session).unwrap().ticket(), Some(ticket));
+        host.engine = engine;
+
+        assert!(host.confirm_voice(ticket));
+        assert_eq!(host.output_snapshot().text, "stale");
+        assert!(!host.confirm_voice(ticket));
     }
 
     #[test]
@@ -3068,6 +3131,82 @@ mod windows_voice_tests {
     }
 
     #[test]
+    fn voice_ticket_is_rejected_after_trusted_l1_commit() {
+        let (_guard, _root, mut host) = fixture();
+        let index = compose_li(&mut host);
+        let session = host
+            .admit_synthetic_voice_for_test(20, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let ticket = final_ticket(&mut host, session);
+
+        assert_eq!(host.select(index).commit, "理");
+        let output = host.output_snapshot();
+        assert_eq!(output.text, "理");
+        assert_eq!(output.spans[0].source, OutputSource::L1Candidate);
+        assert!(output.spans[0].trusted);
+        let proof = host.output_proof().unwrap();
+        assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理"));
+        assert!(!host.confirm_voice(ticket));
+        assert!(host.voice_preview(session).is_none());
+        assert_eq!(host.output_snapshot(), output);
+        assert_eq!(host.consume_commit(), "理");
+        assert!(host.consume_commit().is_empty());
+    }
+
+    #[test]
+    fn voice_ticket_is_rejected_after_trusted_punctuation_commit() {
+        let (_guard, _root, mut host) = fixture();
+        let index = compose_li(&mut host);
+        assert_eq!(host.select(index).commit, "理");
+        assert_eq!(host.consume_commit(), "理");
+        let session = host
+            .admit_synthetic_voice_for_test(21, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let ticket = final_ticket(&mut host, session);
+
+        assert_eq!(press(&mut host, ",").commit, "，");
+        let output = host.output_snapshot();
+        assert_eq!(output.text, "理，");
+        assert_eq!(output.spans[1].source, OutputSource::Punctuation);
+        assert!(output.spans[1].trusted);
+        let proof = host.output_proof().unwrap();
+        assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理，"));
+        assert!(!host.confirm_voice(ticket));
+        assert!(host.voice_preview(session).is_none());
+        assert_eq!(host.output_snapshot(), output);
+        assert_eq!(host.consume_commit(), "，");
+        assert!(host.consume_commit().is_empty());
+    }
+
+    #[test]
+    fn trusted_output_cancels_active_voice_but_composition_does_not() {
+        let (_guard, _root, mut host) = fixture();
+        let first = host
+            .admit_synthetic_voice_for_test(22, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let initial = host.output_snapshot();
+        let index = compose_li(&mut host);
+        assert_eq!(host.output_snapshot(), initial);
+        assert!(host.voice_preview(first).unwrap().ticket().is_none());
+
+        assert_eq!(host.select(index).commit, "理");
+        assert!(host.voice_preview(first).is_none());
+        host.inject_synthetic_voice_final_for_test(first, "late l1");
+        assert!(host.voice_preview(first).is_none());
+
+        let second = host
+            .admit_synthetic_voice_for_test(23, PrivacyFact::KnownNonSensitive, 2)
+            .unwrap();
+        assert!(host.voice_preview(second).unwrap().ticket().is_none());
+        assert_eq!(host.consume_commit(), "理");
+        assert_eq!(press(&mut host, ",").commit, "，");
+        assert!(host.voice_preview(second).is_none());
+        host.inject_synthetic_voice_final_for_test(second, "late punctuation");
+        assert!(host.voice_preview(second).is_none());
+        assert_eq!(host.output_snapshot().text, "理，");
+    }
+
+    #[test]
     fn host_voice_rejects_privacy_and_preserves_pending_until_fresh_fact() {
         let (_guard, _root, mut host) = fixture();
         assert_eq!(
@@ -3108,6 +3247,7 @@ mod windows_voice_tests {
                 .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
                 .is_none());
         }
+
         {
             let (_guard, _root, mut host) = fixture();
             let session = host

@@ -122,14 +122,47 @@ fn partial_selection_exits_auxiliary_before_the_remaining_pinyin_is_selected() {
 }
 
 #[test]
-fn semicolon_completes_microsoft_double_pinyin_before_it_can_open_auxiliary() {
-    let mut engine = engine(InputScheme::by_name("microsoft").unwrap());
-    type_keys(&mut engine, "x;");
-    assert_eq!(engine.keys(), b"x;");
-    assert!(!engine.auxiliary_snapshot().active);
-    type_keys(&mut engine, ";");
-    assert!(engine.auxiliary_snapshot().active);
-    assert_eq!(engine.keys(), b"x;");
+fn semicolon_completes_the_syllable_before_it_can_open_auxiliary() {
+    // Generalizes the original Microsoft-only case: every registered table that spells `ing` with
+    // `;` must consume it as a syllable key first and only treat the next `;` as the trigger.
+    let mut covered = 0;
+    for builtin in pinyin::BuiltinDoublePinyin::ALL {
+        let scheme = pinyin::DoublePinyinScheme::builtin(builtin).unwrap();
+        let keys = scheme.encode(engine::syllable_id("xing").unwrap()).unwrap();
+        if !keys.contains(&b';') {
+            continue;
+        }
+        covered += 1;
+
+        let mut engine = engine(InputScheme::DoublePinyin(scheme));
+        for key in keys {
+            engine.handle(KeyEvent::Char(key));
+        }
+        assert_eq!(engine.keys(), &keys, "{builtin:?}: raw bytes keep `;`");
+        assert_eq!(engine.display_pinyin(), "xing", "{builtin:?}");
+        assert!(!engine.auxiliary_snapshot().active, "{builtin:?}");
+
+        engine.handle(KeyEvent::Char(b';'));
+        assert!(engine.auxiliary_snapshot().active, "{builtin:?}");
+        assert_eq!(
+            engine.keys(),
+            &keys,
+            "{builtin:?}: the trigger is not part of the span"
+        );
+
+        let filtered = type_keys(&mut engine, "ns");
+        assert_eq!(texts(&engine, &filtered), ["星"], "{builtin:?}");
+        assert_eq!(filtered.candidates[0].key_span, 2, "{builtin:?}");
+        assert_eq!(
+            engine.keys(),
+            &keys,
+            "{builtin:?}: auxiliary codes stay out of the raw keys"
+        );
+    }
+    assert_eq!(
+        covered, 3,
+        "microsoft, sogou and ziguang spell `ing` with `;`"
+    );
 }
 
 #[test]
@@ -389,4 +422,76 @@ fn mixed_valid_and_oversized_records_reject_the_entire_table() {
         .unwrap()
         .stats();
     assert_eq!((stats.read, stats.usable, stats.skipped), (2, 1, 1));
+}
+
+// --- Auxiliary codes and the span budget (Task 3) ------------------------------------------
+//
+// Original fixture: six base homophones of one exact reading plus a seventh record that carries the
+// documented code. `span_candidates = 6` drops the seventh from `Lexicon::lookup`, yet the candidate
+// pool still contains it because the prefix path looks exact spans up without a budget. The tests
+// below pin that measured behaviour instead of the plan's assumed "pruned means invisible".
+
+const PRUNED_HOMOPHONES: &str = "\
+星\txing\t900
+行\txing\t800
+型\txing\t700
+醒\txing\t600
+幸\txing\t500
+杏\txing\t400
+猩\txing\t1
+";
+
+const PRUNED_TABLE: &str = "猩\ths\n";
+
+fn pruned_engine(span_candidates: usize) -> Engine {
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config
+        .set("span_candidates", &span_candidates.to_string())
+        .unwrap();
+    let mut engine = Engine::new(Base::from_tsv(PRUNED_HOMOPHONES).unwrap(), config);
+    engine.set_auxiliary_index(Some(
+        AuxiliaryIndex::parse(PRUNED_TABLE, AuxiliaryWordRule::None).unwrap(),
+    ));
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    engine
+}
+
+#[test]
+fn explicit_aux_selects_a_record_the_span_budget_pruned_out_of_the_lattice() {
+    let mut budgeted = pruned_engine(6);
+    let baseline_frame = type_keys(&mut budgeted, "xing");
+    let before = texts(&budgeted, &baseline_frame);
+    // The budget dropped the record from the lattice lookup, but the prefix pool still admits it,
+    // so it stays visible last (base source tier, lowest unigram) rather than disappearing.
+    assert_eq!(before.last().map(String::as_str), Some("猩"));
+    assert_eq!(before.len(), 7);
+
+    let mut expanded = pruned_engine(7);
+    let expanded_frame = type_keys(&mut expanded, "xing");
+    let expanded_before = texts(&expanded, &expanded_frame);
+    // Raising only the budget does not change the visible order: same records, same tiers.
+    assert_eq!(expanded_before, before);
+
+    // `;hs` filters to the one documented record on both budgets; the trigger alone changes nothing.
+    let trigger_frame = type_keys(&mut budgeted, ";");
+    let triggered = texts(&budgeted, &trigger_frame);
+    assert_eq!(triggered, before);
+    let filtered = type_keys(&mut budgeted, "hs");
+    assert_eq!(texts(&budgeted, &filtered), ["猩"]);
+    assert_eq!(budgeted.keys(), b"xing");
+    assert!(filtered.candidates.iter().all(|item| item.key_span == 4));
+    assert_eq!(
+        budgeted.handle(KeyEvent::Select(0)).commit.as_deref(),
+        Some("猩")
+    );
+
+    // A code nothing matches stays a genuine zero-result frame on either budget.
+    let mut zero = pruned_engine(7);
+    type_keys(&mut zero, "xing;zz");
+    assert!(zero.candidates(0, 100).is_empty());
 }

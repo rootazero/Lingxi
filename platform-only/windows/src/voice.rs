@@ -1,7 +1,8 @@
 //! Isolated explicit synthetic-PCM sessions, not an offline availability claim.
-//! Callers must invalidate on host/config/privacy changes; there is no host wiring here.
-use std::sync::atomic::{AtomicU64, Ordering};
+//! The host invalidates sessions whenever their configuration or output identity changes.
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -28,6 +29,34 @@ pub struct VoiceSession {
 pub struct RecognizedFinal {
     pub session: VoiceSession,
     pub text: String,
+    pub ticket: VoiceTicket,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceTicket {
+    session: VoiceSession,
+    sequence: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoicePreview {
+    partial: String,
+    final_text: Option<String>,
+    ticket: Option<VoiceTicket>,
+}
+
+impl VoicePreview {
+    pub fn partial(&self) -> &str {
+        &self.partial
+    }
+
+    pub fn final_text(&self) -> Option<&str> {
+        self.final_text.as_deref()
+    }
+
+    pub fn ticket(&self) -> Option<VoiceTicket> {
+        self.ticket
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +86,7 @@ impl SyntheticPcm {
 }
 
 pub(super) enum WorkerEvent {
+    Partial(String),
     Started,
     Stopped(Result<String, VoiceError>),
 }
@@ -65,6 +95,10 @@ pub(super) struct WorkerMessage {
     event: WorkerEvent,
 }
 struct Worker {
+    finish: sapi::Cancellation,
+    partial: Arc<Mutex<Option<String>>>,
+    partial_pending: Arc<AtomicBool>,
+    microphone: bool,
     cancel: sapi::Cancellation,
     messages: Option<Receiver<WorkerMessage>>,
     thread: JoinHandle<()>,
@@ -74,6 +108,8 @@ struct Worker {
 pub struct VoiceOwner {
     owner_id: u64,
     runtime: AiRuntime,
+    partial: String,
+    next_ticket: u64,
     epoch: u64,
     current: Option<VoiceSession>,
     sequence: u64,
@@ -93,6 +129,8 @@ impl Default for VoiceOwner {
                 .unwrap_or(0),
             runtime,
             epoch: 0,
+            partial: String::new(),
+            next_ticket: 1,
             current: None,
             sequence: 0,
             state: VoiceState::Idle,
@@ -118,7 +156,28 @@ impl VoiceOwner {
         }
         self.poll(now_ms);
         let session = self.admit(session_id, privacy, now_ms)?;
-        match sapi::spawn(session, pcm, deadline) {
+        match sapi::spawn_synthetic(session, pcm, deadline) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => {
+                self.apply(session, failure(), now_ms);
+                return Err(error);
+            }
+        }
+        Ok(session)
+    }
+    pub fn start_microphone(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        deadline: Instant,
+        now_ms: u64,
+    ) -> Result<VoiceSession, VoiceError> {
+        if deadline <= Instant::now() {
+            return Err(VoiceError::Deadline);
+        }
+        self.poll(now_ms);
+        let session = self.admit(session_id, privacy, now_ms)?;
+        match sapi::spawn_microphone(session, deadline) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
                 self.apply(session, failure(), now_ms);
@@ -162,6 +221,7 @@ impl VoiceOwner {
             epoch,
             session_id,
         };
+        self.partial.clear();
         self.current = Some(session);
         self.sequence = 1;
         self.pending = None;
@@ -188,16 +248,29 @@ impl VoiceOwner {
     }
 
     fn accept_frame(&mut self, session: VoiceSession, mut frame: VoiceFrame) {
-        // Only this terminal shared-runtime result is consumable; never dispatch effects.
         if frame.is_terminal() && frame.session_id == Some(session.session_id.into()) {
             if let Some(final_text) = frame.final_text.take() {
                 if final_text.origin == FinalOrigin::Recognized {
-                    self.pending = Some(RecognizedFinal {
-                        session,
-                        text: final_text.text,
-                    });
+                    if let Some(next_ticket) = self.next_ticket.checked_add(1) {
+                        let ticket = VoiceTicket {
+                            session,
+                            sequence: self.next_ticket,
+                        };
+                        self.pending = Some(RecognizedFinal {
+                            session,
+                            text: final_text.text,
+                            ticket,
+                        });
+                        self.next_ticket = next_ticket;
+                    }
                 }
             }
+        }
+        if let Some(preview) = frame.preview.take() {
+            self.partial = preview;
+        }
+        if frame.is_terminal() {
+            self.partial.clear();
         }
         self.state = frame.state;
     }
@@ -209,6 +282,9 @@ impl VoiceOwner {
         }
         match message.event {
             WorkerEvent::Started => self.apply(session, VoicePayload::Ready, now_ms),
+            WorkerEvent::Partial(text) => {
+                self.apply(session, VoicePayload::Hypothesis(text), now_ms)
+            }
             WorkerEvent::Stopped(Ok(text)) if text.len() <= ::ai::MAX_VOICE_TEXT_BYTES => {
                 self.apply(session, VoicePayload::Final(text), now_ms);
             }
@@ -239,6 +315,30 @@ impl VoiceOwner {
                 }
                 _ => break,
             };
+            let message = match message {
+                WorkerMessage {
+                    session,
+                    event: WorkerEvent::Partial(_),
+                } => {
+                    let Some(worker) = self.worker.as_ref() else {
+                        continue;
+                    };
+                    worker.partial_pending.store(false, Ordering::Release);
+                    let text = worker
+                        .partial
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take();
+                    let Some(text) = text else {
+                        continue;
+                    };
+                    WorkerMessage {
+                        session,
+                        event: WorkerEvent::Partial(text),
+                    }
+                }
+                message => message,
+            };
             self.deliver(message, now_ms);
         }
         if self
@@ -264,6 +364,33 @@ impl VoiceOwner {
 
     pub fn finish(&mut self, session: VoiceSession, now_ms: u64) {
         self.apply(session, VoicePayload::Finish, now_ms);
+        if self.current == Some(session) {
+            if let Some(worker) = self.worker.as_ref().filter(|worker| worker.microphone) {
+                worker.finish.signal();
+            }
+        }
+    }
+
+    pub fn preview(&self, session: VoiceSession) -> Option<VoicePreview> {
+        if self.current != Some(session) || session.epoch != self.epoch {
+            return None;
+        }
+        let pending = self.pending.as_ref();
+        Some(VoicePreview {
+            partial: self.partial.clone(),
+            final_text: pending.map(|final_text| final_text.text.clone()),
+            ticket: pending.map(|final_text| final_text.ticket),
+        })
+    }
+
+    pub fn take_final_for_ticket(&mut self, ticket: VoiceTicket) -> Option<RecognizedFinal> {
+        if self.current != Some(ticket.session) || ticket.session.epoch != self.epoch {
+            return None;
+        }
+        if self.pending.as_ref().map(|pending| pending.ticket) != Some(ticket) {
+            return None;
+        }
+        self.pending.take()
     }
 
     pub fn take_final(&mut self, session: VoiceSession) -> Option<RecognizedFinal> {
@@ -306,6 +433,7 @@ impl VoiceOwner {
     pub fn invalidate(&mut self, now_ms: u64) {
         let old = self.current.take();
         self.pending = None;
+        self.partial.clear();
         // Invalidate delivery before the worker can be signaled, including already queued results.
         match self.epoch.checked_add(1) {
             Some(epoch) => self.epoch = epoch,
@@ -515,5 +643,39 @@ mod tests {
             owner.admit(1, PrivacyFact::KnownNonSensitive, 4),
             Err(VoiceError::InvalidSession)
         );
+    }
+
+    #[test]
+    fn hypothesis_replaces_preview_and_ticket_is_bound_and_consumed_once() {
+        let mut owner = VoiceOwner::default();
+        let session = ready(&mut owner, 1);
+        for text in ["first", "latest"] {
+            owner.deliver(
+                WorkerMessage {
+                    session,
+                    event: WorkerEvent::Partial(text.into()),
+                },
+                2,
+            );
+        }
+        assert_eq!(owner.preview(session).unwrap().partial(), "latest");
+        result(&mut owner, session, "final");
+        let preview = owner.preview(session).unwrap();
+        let ticket = preview.ticket().unwrap();
+        assert_eq!(preview.final_text(), Some("final"));
+
+        let mut other = VoiceOwner::default();
+        let other_session = ready(&mut other, 2);
+        result(&mut other, other_session, "other final");
+        let other_ticket = other.preview(other_session).unwrap().ticket().unwrap();
+        assert!(other.take_final_for_ticket(ticket).is_none());
+        assert_eq!(
+            other.take_final_for_ticket(other_ticket).unwrap().text,
+            "other final"
+        );
+        assert_eq!(owner.take_final_for_ticket(ticket).unwrap().text, "final");
+        assert!(owner.take_final_for_ticket(ticket).is_none());
+        owner.invalidate(5);
+        assert!(owner.preview(session).is_none());
     }
 }

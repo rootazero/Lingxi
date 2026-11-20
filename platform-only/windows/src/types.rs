@@ -265,6 +265,7 @@ pub enum OutputSource {
     Direct,
     Punctuation,
     Correction,
+    Voice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

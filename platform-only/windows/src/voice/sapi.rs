@@ -1,7 +1,8 @@
 //! SAPI apartment and payload ownership. No interfaces leave this thread.
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use windows::core::{IUnknown, Interface, GUID, PCWSTR, PWSTR};
@@ -44,25 +45,82 @@ impl Cancellation {
     }
 }
 
-pub(super) fn spawn(
+enum CaptureInput {
+    Synthetic(SyntheticPcm),
+    Microphone,
+}
+
+pub(super) fn spawn_synthetic(
     session: VoiceSession,
     pcm: SyntheticPcm,
     deadline: Instant,
 ) -> Result<Worker, VoiceError> {
+    spawn(session, CaptureInput::Synthetic(pcm), deadline)
+}
+
+pub(super) fn spawn_microphone(
+    session: VoiceSession,
+    deadline: Instant,
+) -> Result<Worker, VoiceError> {
+    spawn(session, CaptureInput::Microphone, deadline)
+}
+
+fn spawn(
+    session: VoiceSession,
+    input: CaptureInput,
+    deadline: Instant,
+) -> Result<Worker, VoiceError> {
     let cancel = Cancellation::new()?;
+    let finish = Cancellation::new()?;
+    let partial = Arc::new(Mutex::new(None));
+    let partial_pending = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
-    // One start and one stopped message, with no per-hypothesis queue or audio delivery.
-    let (send, messages) = mpsc::sync_channel(2);
+    let worker_finish = finish.clone();
+    let worker_partial = partial.clone();
+    let worker_partial_pending = partial_pending.clone();
+    let microphone = matches!(input, CaptureInput::Microphone);
+    let thread_name = if microphone {
+        "lingxi-microphone-sapi"
+    } else {
+        "lingxi-synthetic-sapi"
+    };
+    let (send, messages) = mpsc::sync_channel(3);
     let thread = std::thread::Builder::new()
-        .name("lingxi-synthetic-sapi".into())
+        .name(thread_name.into())
         .spawn(move || {
-            let result = run(pcm, deadline, &worker_cancel, || {
+            let partial_send = send.clone();
+            let started = || {
                 let _ = send.try_send(WorkerMessage {
                     session,
                     event: WorkerEvent::Started,
                 });
-            });
-            // run has released every COM object and uninitialized the apartment before this send.
+            };
+            let partial_event = |text| {
+                *worker_partial
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(text);
+                if !worker_partial_pending.swap(true, Ordering::AcqRel) {
+                    if partial_send
+                        .try_send(WorkerMessage {
+                            session,
+                            event: WorkerEvent::Partial(String::new()),
+                        })
+                        .is_err()
+                    {
+                        worker_partial_pending.store(false, Ordering::Release);
+                    }
+                }
+            };
+            let result = match input {
+                CaptureInput::Synthetic(pcm) => run(pcm, deadline, &worker_cancel, started),
+                CaptureInput::Microphone => run_microphone(
+                    deadline,
+                    &worker_cancel,
+                    &worker_finish,
+                    started,
+                    partial_event,
+                ),
+            };
             let _ = send.try_send(WorkerMessage {
                 session,
                 event: WorkerEvent::Stopped(result),
@@ -71,6 +129,10 @@ pub(super) fn spawn(
         .map_err(|_| VoiceError::Native)?;
     Ok(Worker {
         cancel,
+        finish,
+        partial,
+        partial_pending,
+        microphone,
         messages: Some(messages),
         thread,
     })
@@ -202,6 +264,37 @@ impl Drop for InputStream {
 }
 
 // Drop runs even on activation/event errors, before InputStream and Apartment drop.
+struct MicrophoneInput {
+    inner: ISpMMSysAudio,
+    closed: bool,
+}
+impl MicrophoneInput {
+    fn start(&self) -> Result<(), VoiceError> {
+        native(unsafe { self.inner.SetState(SPAS_RUN, 0) })
+    }
+
+    fn stop(&self) -> Result<(), VoiceError> {
+        native(unsafe { self.inner.SetState(SPAS_STOP, 0) })
+    }
+
+    fn close(&mut self) -> Result<(), VoiceError> {
+        let stopped = unsafe { self.inner.SetState(SPAS_STOP, 0) };
+        let closed = unsafe { self.inner.SetState(SPAS_CLOSED, 0) };
+        self.closed = closed.is_ok();
+        native(stopped)?;
+        native(closed)
+    }
+}
+impl Drop for MicrophoneInput {
+    fn drop(&mut self) {
+        if !self.closed {
+            let _ = unsafe { self.inner.SetState(SPAS_STOP, 0) };
+            let _ = unsafe { self.inner.SetState(SPAS_CLOSED, 0) };
+            self.closed = true;
+        }
+    }
+}
+
 struct ActiveRecognizer {
     recognizer: ISpRecognizer,
     context: ISpRecoContext,
@@ -353,6 +446,83 @@ fn check_cancel_deadline(cancel: &Cancellation, deadline: Instant) -> Result<(),
     }
 }
 
+fn run_microphone(
+    deadline: Instant,
+    cancel: &Cancellation,
+    finish: &Cancellation,
+    started: impl Fn(),
+    partial: impl FnMut(String),
+) -> Result<String, VoiceError> {
+    native(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() })?;
+    let _apartment = Apartment;
+    let mut microphone = MicrophoneInput {
+        inner: native(unsafe {
+            CoCreateInstance::<_, ISpMMSysAudio>(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)
+        })?,
+        closed: false,
+    };
+    let recognizer: ISpRecognizer =
+        native(unsafe { CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER) })?;
+    let token: ISpObjectToken =
+        native(unsafe { CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER) })?;
+    let token_id: Vec<u16> = TOKEN.encode_utf16().chain([0]).collect();
+    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) })?;
+    native(unsafe { recognizer.SetRecognizer(&token) })?;
+    let selected = native(unsafe { recognizer.GetRecognizer() })?;
+    let actual = ComString(native(unsafe { selected.GetId() })?).copy(1024)?;
+    if actual != TOKEN {
+        return Err(VoiceError::Native);
+    }
+    native(unsafe { recognizer.SetInput(&microphone.inner, true) })?;
+    let context = native(unsafe { recognizer.CreateRecoContext() })?;
+    native(unsafe { context.SetNotifyWin32Event() })?;
+    let notify = unsafe { context.GetNotifyEventHandle() };
+    if notify.is_invalid() {
+        return Err(VoiceError::Native);
+    }
+    let interest = [
+        SPEI_RESERVED1,
+        SPEI_RESERVED2,
+        SPEI_START_SR_STREAM,
+        SPEI_HYPOTHESIS,
+        SPEI_RECOGNITION,
+        SPEI_END_SR_STREAM,
+    ]
+    .into_iter()
+    .fold(0, |mask, event| mask | (1u64 << event.0));
+    native(unsafe { context.SetInterest(interest, interest) })?;
+    let grammar = native(unsafe { context.CreateGrammar(1) })?;
+    let mut active = ActiveRecognizer {
+        recognizer,
+        context,
+        grammar,
+        stopped: false,
+    };
+    native(unsafe { active.grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC) })?;
+    check_cancel_deadline(cancel, deadline)?;
+    native(unsafe { active.grammar.SetDictationState(SPRS_ACTIVE) })?;
+    native(unsafe { active.recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS) })?;
+    microphone.start()?;
+    let result = observe_microphone(
+        &active,
+        notify,
+        cancel,
+        finish,
+        deadline,
+        started,
+        partial,
+        &mut microphone,
+    );
+    let stopped = active.stop();
+    drop(active);
+    drop(selected);
+    drop(token);
+    microphone.close()?;
+    drop(microphone);
+    stopped?;
+    result
+}
+
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
@@ -448,6 +618,77 @@ fn observe(
                     #[cfg(test)]
                     eprintln!("SAPI SPEI_END_SR_STREAM");
                     // EOS lParam is an HRESULT, not an allocated pointer.
+                    if (event.0.lParam.0 as i32) < 0 {
+                        return Err(VoiceError::Native);
+                    }
+                    check_cancel_deadline(cancel, deadline)?;
+                    return Ok(transcript);
+                }
+                _ => return Err(VoiceError::EventPayload),
+            }
+        }
+    }
+}
+
+fn observe_microphone(
+    active: &ActiveRecognizer,
+    notify: HANDLE,
+    cancel: &Cancellation,
+    finish: &Cancellation,
+    deadline: Instant,
+    started: impl Fn(),
+    mut partial: impl FnMut(String),
+    microphone: &MicrophoneInput,
+) -> Result<String, VoiceError> {
+    let mut saw_start = false;
+    let mut finishing = false;
+    let mut transcript = String::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(VoiceError::Deadline);
+        }
+        let wait_ms = remaining.as_millis().clamp(1, u32::MAX as u128 - 1) as u32;
+        let mut handles = vec![cancel.handle()];
+        if !finishing {
+            handles.push(finish.handle());
+        }
+        handles.push(notify);
+        let notify_index = handles.len() as u32 - 1;
+        match unsafe { WaitForMultipleObjects(&handles, false, wait_ms) } {
+            WAIT_OBJECT_0 => return Err(VoiceError::Cancelled),
+            WAIT_TIMEOUT => return Err(VoiceError::Deadline),
+            value if !finishing && value.0 == WAIT_OBJECT_0.0 + 1 => {
+                microphone.stop()?;
+                native(unsafe { active.recognizer.SetRecoState(SPRST_INACTIVE) })?;
+                finishing = true;
+                continue;
+            }
+            value if value.0 == WAIT_OBJECT_0.0 + notify_index => {}
+            _ => return Err(VoiceError::Native),
+        }
+        for _ in 0..256 {
+            check_cancel_deadline(cancel, deadline)?;
+            let Some(event) = next_event(&active.context)? else {
+                break;
+            };
+            match event.id() {
+                SPEI_START_SR_STREAM if !saw_start && event.kind() == SPET_LPARAM_IS_UNDEFINED => {
+                    saw_start = true;
+                    started();
+                }
+                SPEI_HYPOTHESIS if saw_start => {
+                    let text = event.text()?;
+                    partial(text);
+                }
+                SPEI_RECOGNITION if saw_start => {
+                    let text = event.text()?;
+                    if transcript.len() + text.len() > ::ai::MAX_VOICE_TEXT_BYTES {
+                        return Err(VoiceError::TextLimit);
+                    }
+                    transcript.push_str(&text);
+                }
+                SPEI_END_SR_STREAM if saw_start && event.kind() == SPET_LPARAM_IS_UNDEFINED => {
                     if (event.0.lParam.0 as i32) < 0 {
                         return Err(VoiceError::Native);
                     }

@@ -498,6 +498,43 @@ impl WindowsHost {
             owner.finish(session, now_ms);
         }
     }
+    #[cfg(windows)]
+    pub fn start_voice_microphone(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        deadline: Instant,
+        now_ms: u64,
+    ) -> Result<crate::voice::VoiceSession, crate::voice::VoiceError> {
+        if self.engine.is_none() {
+            return Err(crate::voice::VoiceError::Native);
+        }
+        self.voice_owner()
+            .start_microphone(session_id, privacy, deadline, now_ms)
+    }
+
+    #[cfg(windows)]
+    pub fn voice_preview(
+        &self,
+        session: crate::voice::VoiceSession,
+    ) -> Option<crate::voice::VoicePreview> {
+        self.voice.as_ref()?.preview(session)
+    }
+
+    #[cfg(windows)]
+    pub fn confirm_voice(&mut self, ticket: crate::voice::VoiceTicket) -> bool {
+        if self.engine.is_none() {
+            return false;
+        }
+        let Some(final_text) = self
+            .voice
+            .as_mut()
+            .and_then(|owner| owner.take_final_for_ticket(ticket))
+        else {
+            return false;
+        };
+        self.append_host_output(&final_text.text, OutputSource::Voice, false)
+    }
 
     #[cfg(windows)]
     pub fn poll_synthetic_voice(&mut self, now_ms: u64) -> ::ai::VoiceState {
@@ -1023,6 +1060,8 @@ impl WindowsHost {
     }
 
     fn invalidate_output_context(&mut self) {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         self.ai_admission_open = false;
         let identity_advanced = self.close_ai_admission();
         if let Err(error) = self.signal_ai_requests() {
@@ -2989,6 +3028,46 @@ mod windows_voice_tests {
     }
 
     #[test]
+    fn voice_confirmation_consumes_native_ticket_once_as_untrusted_output() {
+        let (_guard, _root, mut host) = fixture();
+        let before = host.snapshot();
+        let session = host
+            .admit_synthetic_voice_for_test(18, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "语音内容");
+        host.finish_synthetic_voice(session, 2);
+        let preview = host.voice_preview(session).unwrap();
+        assert_eq!(preview.final_text(), Some("语音内容"));
+        let ticket = preview.ticket().unwrap();
+        assert!(host.confirm_voice(ticket));
+        let output = host.output_snapshot();
+        assert_eq!(output.text, "语音内容");
+        assert_eq!(output.spans.len(), 1);
+        assert_eq!(output.spans[0].source, crate::types::OutputSource::Voice);
+        assert!(!output.spans[0].trusted);
+        assert!(host.output_proof().is_none());
+        assert!(!host.confirm_voice(ticket));
+        let after = host.snapshot();
+        assert_eq!(after.generation, before.generation);
+        assert_eq!(after.raw_input, before.raw_input);
+        assert_eq!(after.candidates, before.candidates);
+    }
+
+    #[test]
+    fn voice_ticket_is_rejected_after_focus_invalidation() {
+        let (_guard, _root, mut host) = fixture();
+        let session = host
+            .admit_synthetic_voice_for_test(19, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "stale");
+        host.finish_synthetic_voice(session, 2);
+        let ticket = host.voice_preview(session).unwrap().ticket().unwrap();
+        host.process_input(focus_lost());
+        assert!(!host.confirm_voice(ticket));
+        assert!(host.output_snapshot().text.is_empty());
+    }
+
+    #[test]
     fn host_voice_rejects_privacy_and_preserves_pending_until_fresh_fact() {
         let (_guard, _root, mut host) = fixture();
         assert_eq!(
@@ -3035,6 +3114,7 @@ mod windows_voice_tests {
                 .admit_synthetic_voice_for_test(4, PrivacyFact::KnownNonSensitive, 2)
                 .unwrap();
             host.inject_synthetic_voice_final_for_test(session, "config");
+            let ticket = host.voice_preview(session).unwrap().ticket().unwrap();
             let view = host.ai_preferences();
             host.configure_ai(AiSettingsUpdate {
                 master_enabled: view.master_enabled,
@@ -3050,6 +3130,7 @@ mod windows_voice_tests {
                 cloud_key: SecretUpdate::Keep,
             })
             .unwrap();
+            assert!(!host.confirm_voice(ticket));
             assert!(host
                 .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
                 .is_none());

@@ -1805,7 +1805,11 @@ public final class InputController: IMKInputController {
                 catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
             }
         }
-        guard let client = sender as? any IMKTextInput else { return }
+        let senderClient = sender as? any IMKTextInput
+        if Self.inputRouteProbeEnabled {
+            Self.inputRouteProbeLog.notice("activate clientAvailable=\(senderClient != nil, privacy: .public) bridgeAvailable=\(self.bridge != nil, privacy: .public)")
+        }
+        guard let client = senderClient else { return }
         dictionaryUnavailableNotified = false
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
@@ -1931,6 +1935,7 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        if Self.inputRouteProbeEnabled { Self.inputRouteProbeLog.notice("deactivate") }
         nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
             InputUtilityServices.clipboardHistory.privacyChanged(secure: nil)
@@ -2084,8 +2089,38 @@ public final class InputController: IMKInputController {
         }
     }
 
+    // Temporary opt-in diagnostic: only route metadata, never event characters or frame text.
+    static let inputRouteProbeEnabled = UserDefaults.standard.bool(forKey: "LingxiInputRouteProbe")
+        || ProcessInfo.processInfo.environment["LINGXI_INPUT_ROUTE_PROBE"] == "1"
+    static let inputRouteProbeLog = Logger(subsystem: "com.lingxi.inputmethod", category: "InputRouteProbe")
+    private var inputRouteProbeWasSecure = false
+
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
+        let probe = Self.inputRouteProbeEnabled && event.type == .keyDown
+        let secure = probe && secureInputProvider()
+        if probe, secure != inputRouteProbeWasSecure {
+            inputRouteProbeWasSecure = secure
+            Self.inputRouteProbeLog.notice("secure-input=\(secure, privacy: .public)")
+        }
+        let probeLetter = probe && !secure && event.modifierFlags.isDisjoint(with: Self.handedBackModifiers)
+            && event.characters?.utf8.count == 1
+            && event.characters?.utf8.first.map({ (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) }) == true
+        if !probeLetter { return routeInputEvent(event, client: sender, probeRoute: nil) }
+
+        let client = sender as? any IMKTextInput
+        let (activation, clientMatches, composing) = hostContext.sync {
+            (currentActivation, client != nil && session?.client === client, session?.hasComposition ?? false)
+        }
+        let mode = String(describing: inputMode)
+        let controller = ObjectIdentifier(self).hashValue
+        var route = "other"
+        let consumed = routeInputEvent(event, client: sender, probeRoute: { route = $0 })
+        Self.inputRouteProbeLog.notice("letter route=\(route, privacy: .public) consumed=\(consumed, privacy: .public) mode=\(mode, privacy: .public) controller=\(controller, privacy: .public) activation=\(activation, privacy: .public) clientMatches=\(clientMatches, privacy: .public) composing=\(composing, privacy: .public)")
+        return consumed
+    }
+
+    private func routeInputEvent(_ event: NSEvent, client sender: Any?, probeRoute: ((String) -> Void)?) -> Bool {
         // Finish a forwarded native deletion at the first callback, before any new event
         // can mutate the document. A replacement still waits for its verified commit.
         finishL2FeedbackEdit(receipt: nil, client: sender as? any IMKTextInput)
@@ -2133,6 +2168,7 @@ public final class InputController: IMKInputController {
             utilityController.handleTranslationKey(utilityEvent, client: utilityClient)
                 ?? utilityController.handleUtilityKey(utilityEvent, client: utilityClient)
         }) {
+            probeRoute?("translation-or-utility")
             return handled
         }
         // Voice is independent of L1, so Esc reaches it before the dictionary guard. An active take
@@ -2152,6 +2188,7 @@ public final class InputController: IMKInputController {
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
         guard bridge != nil else {
+            probeRoute?("dictionary-unavailable")
             notifyDictionaryUnavailable(client: sender as? any IMKTextInput)
             return false
         }
@@ -2220,12 +2257,14 @@ public final class InputController: IMKInputController {
            let characters = event.characters,
            event.keyCode != 33 && event.keyCode != 30,
            !characters.isEmpty {
+            probeRoute?("mixed-ascii")
             return handleMixedASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
         // 空组合 Shift 英文状态优先于普通语义路由：退格、确认和继续输入都
         // 必须保持 marked text 与候选面板同步。
         if shiftASCIIComposition != nil {
+            probeRoute?("shift-ascii")
             return handleShiftASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
@@ -2261,6 +2300,7 @@ public final class InputController: IMKInputController {
             // Native mixed input keeps a Shift/CapsLock letter in the active marked
             // composition. Do not flush the pinyin candidate or write the letter
             // directly; the following Space confirms the whole ASCII composition.
+            probeRoute?("mixed-ascii-uppercase")
             beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
                                        separator: "",
                                        client: senderClient)
@@ -2286,6 +2326,7 @@ public final class InputController: IMKInputController {
         // Cmd/Ctrl/Option/Fn（含组合）一律交还应用，与 ``KeyEventNormalizer`` 的
         // handedBackModifiers 对齐；否则英文模式会吞掉 Cmd+C / Cmd+V 等系统快捷键。
         if inputMode == .english {
+            probeRoute?("english")
             if let characters = event.characters, !characters.isEmpty,
                characters.unicodeScalars.allSatisfy({ scalar in
                    // AppKit 功能键使用私用区，不是可插入文本；保留 ZWJ 等格式字符，
@@ -2373,7 +2414,8 @@ public final class InputController: IMKInputController {
                 accepts: { [bridge] in bridge?.canAcceptInputKey($0) == true }) {
             // 与普通可打印字符同一条引擎路径（normalizer 对 `;` 也产出 `.char(0x3B)`），
             // 不另建 applyFrame、不直写 marked text。
-            return process(.char(key, nowMs: nowMs), nowMs: nowMs, client: senderClient)
+            probeRoute?("engine-special-key")
+            return process(.char(key, nowMs: nowMs), nowMs: nowMs, client: senderClient, probeRoute: probeRoute)
         }
 
         if let characters = event.characters, !characters.isEmpty,
@@ -2456,6 +2498,7 @@ public final class InputController: IMKInputController {
            let scalar = characters.unicodeScalars.first,
            CharacterSet.uppercaseLetters.contains(scalar),
            (event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.capsLock)) {
+            probeRoute?("shift-ascii-start")
             beginShiftASCIIComposition(characters, client: senderClient)
             return true
         }
@@ -2488,6 +2531,7 @@ public final class InputController: IMKInputController {
         // `RustHostBridge.process`，只有 `.engine` 允许跨 FFI。
         switch semantic.dispatch {
         case .passToClient:
+            probeRoute?("normalizer-passthrough")
             // 应用处理后的光标/文本无法再证明；本地 ledger 保守失效。
             invalidateL3ProducedSpans(reason: 2)
             // 不发引擎事件、不消费。
@@ -2497,7 +2541,8 @@ public final class InputController: IMKInputController {
         case .candidateAction(let action):
             return handleCandidateAction(action, nowMs: nowMs, client: sender as? any IMKTextInput)
         case .engine(let engineEvent):
-            return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
+            probeRoute?("engine")
+            return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput, probeRoute: probeRoute)
         }
     }
 
@@ -2882,7 +2927,8 @@ public final class InputController: IMKInputController {
     private func process(
         _ semantic: SemanticEvent,
         nowMs: UInt64,
-        client: (any IMKTextInput)?
+        client: (any IMKTextInput)?,
+        probeRoute: ((String) -> Void)? = nil
     ) -> Bool {
         let selectionIntent: SelectionIntent = hostContext.sync {
             let intent: SelectionIntent
@@ -3000,8 +3046,12 @@ public final class InputController: IMKInputController {
         updateStatisticsDayIfNeeded()
         updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else { return nil }
+            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else {
+                probeRoute?("engine-no-frame")
+                return nil
+            }
             if frame.error != nil {
+                probeRoute?("engine-frame-error")
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
                 resetEngineOnHostQueue(nowMs: nowMs)
                 return nil
@@ -3029,7 +3079,17 @@ public final class InputController: IMKInputController {
                String(describing: semantic), frame.generation, changed ? 1 : 0)
         NSLog("[Lingxi DEBUG]   shouldConsume: %@", changed ? "true (will apply)" : "false (rejected)")
         #endif
-        guard changed else { return false }
+        guard changed else {
+            probeRoute?("engine-generation-rejected")
+            return false
+        }
+        if probeRoute != nil {
+            if frame.commit?.isEmpty == false {
+                probeRoute?("engine-commit")
+            } else {
+                probeRoute?(frame.markedText.isEmpty ? "engine-empty" : "engine-marked")
+            }
+        }
 
         hostContext.sync {
             switch semantic {

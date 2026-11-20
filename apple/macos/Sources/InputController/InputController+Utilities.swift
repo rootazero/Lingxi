@@ -49,6 +49,13 @@ extension InputController {
         } catch UtilityBridgeError.unsupportedBackend {
             return bridge.process(semantic, selectionIntent: selectionIntent)
         } catch {
+            if Self.inputRouteProbeEnabled && !context.secure {
+                if let bridgeError = error as? BridgeError {
+                    Self.inputRouteProbeLog.error("utilities failed status=\(bridgeError.status, privacy: .public) stage=\(bridgeError.stage, privacy: .public) code=\(bridgeError.code, privacy: .public)")
+                } else {
+                    Self.inputRouteProbeLog.error("utilities failed type=\(String(describing: type(of: error)), privacy: .public)")
+                }
+            }
             return nil
         }
     }

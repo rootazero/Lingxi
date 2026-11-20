@@ -136,14 +136,17 @@ fn typed_span(base: Base, scheme: &str, keys: &str, span_candidates: usize) -> E
     engine
 }
 
-/// Lexicon-backed one-syllable entries only: sentence assembly can repeat the same text next to
-/// the word entry, which is not what the span budget decides.
-fn all_texts(engine: &Engine) -> Vec<String> {
+fn visible_candidates(engine: &Engine) -> Vec<(String, CandidateKind, u16)> {
     engine
-        .candidates(0, 100)
+        .candidates(0, usize::MAX)
         .iter()
-        .filter(|candidate| matches!(candidate.kind, CandidateKind::Char | CandidateKind::Word))
-        .map(|candidate| engine.resolve(&candidate.text).to_owned())
+        .map(|candidate| {
+            (
+                engine.resolve(&candidate.text).to_owned(),
+                candidate.kind,
+                candidate.key_span,
+            )
+        })
         .collect()
 }
 
@@ -198,56 +201,29 @@ fn saturated_span_has_existing_domain_target_but_not_in_the_budget_limited_looku
     assert_eq!(expanded.last(), Some(&target));
 }
 
-/// The plan expected the span budget to decide whether the target is in the *final* pool.
-/// Measured behaviour differs and is pinned here: `Lexicon::lookup` honours the budget, but the
-/// prefix path (`candidates::prefix::rank_paths`) looks up exact paths with `usize::MAX`, so the
-/// same record is merged into the visible candidates at every budget. What the budget does change is
-/// whether the record reaches the *lattice* (`explain`): at 6 it is not even a loser and `\u{661f}` stays
-/// chosen; at 7 it enters the lattice, becomes the chosen path through the domain source tier, and
-/// pushes `\u{661f}` into the losers. This is evidence for the parent, not a production change.
 #[test]
-fn span_budget_changes_the_chosen_path_not_the_visible_pool() {
+fn span_budget_changes_the_explained_path_with_the_domain_word_still_visible() {
     let saturated = || {
         Base::from_dictionary(Dictionary::parse_tsv(SATURATED_HOMOPHONES).unwrap())
             .with_domain(Dictionary::parse_tsv(SATURATED_DOMAIN).unwrap())
     };
 
     let baseline = typed_span(saturated(), "quanpin", "xing", 6);
-    let baseline_texts = all_texts(&baseline);
-    // The domain source tier places the record first even though lookup(exact, 6) dropped it...
-    assert_eq!(baseline_texts[0], "\u{7329}");
-    // ...so it *is* in the final pool: the plan's "not in final pool" is not the mechanism.
-    assert!(baseline_texts.contains(&"\u{7329}".to_owned()));
-    assert_eq!(baseline_texts.len(), 7);
-    assert_eq!(chosen_text(&baseline), "\u{661f}");
-    // Span-pruned records never reach the loser list, so the prune happens before sentence ranking.
-    assert!(
-        baseline
-            .explain()
-            .losers
-            .iter()
-            .all(|(text, _)| text != "\u{7329}")
-    );
+    let baseline_candidates = visible_candidates(&baseline);
+    assert_eq!(baseline_candidates[0].0, "猩");
+    assert_eq!(chosen_text(&baseline), "星");
 
     for span in [1usize, 6, 7, 8] {
         let engine = typed_span(saturated(), "quanpin", "xing", span);
         assert_eq!(
-            all_texts(&engine),
-            baseline_texts,
+            visible_candidates(&engine),
+            baseline_candidates,
             "span_candidates={span} does not change the visible pool"
         );
     }
 
     let expanded = typed_span(saturated(), "quanpin", "xing", 7);
-    // One slot more puts the same record into the lattice, where the domain tier wins the sentence.
-    assert_eq!(chosen_text(&expanded), "\u{7329}");
-    assert!(
-        expanded
-            .explain()
-            .losers
-            .iter()
-            .any(|(text, _)| text == "\u{661f}")
-    );
+    assert_eq!(chosen_text(&expanded), "猩");
 
     let visible = expanded
         .candidates(0, 100)

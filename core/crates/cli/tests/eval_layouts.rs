@@ -35,6 +35,21 @@ fn row(dir: &Path, output: Output) -> Value {
 }
 
 #[test]
+fn report_records_the_digest_of_the_consumed_set_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = "# comment\r\n星\txing\txk\r\n";
+    let output = eval(dir.path(), input, &[]);
+    row(dir.path(), output);
+    std::fs::write(dir.path().join("set.tsv"), "醒\txing\txk\n").unwrap();
+
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("out.json")).unwrap()).unwrap();
+    assert_eq!(report["set_sha256"], format!("{:x}", Sha256::digest(input)));
+}
+
+#[test]
 fn canonical_readings_replay_every_builtin_layout() {
     let dir = tempfile::tempdir().unwrap();
     let readings = dir.path().join("readings.json");

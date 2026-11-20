@@ -2,7 +2,6 @@
 
 import argparse
 from collections import Counter, defaultdict
-import hashlib
 import json
 from pathlib import Path
 import random
@@ -151,10 +150,12 @@ def main():
     try:
         baseline, candidate, manifest = (json.loads(path.read_bytes()) for path in
                                          (options.baseline, options.candidate, options.manifest))
+        expected = manifest["set_sha256"]
+        if not isinstance(expected, str) or len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise ValueError("frozen set_sha256 must be a lowercase SHA-256 digest")
         for report in (baseline, candidate):
-            with Path(report["set"]).open("rb") as source:
-                if hashlib.file_digest(source, "sha256").hexdigest() != manifest["set_sha256"]:
-                    raise ValueError("report set differs from frozen SHA-256")
+            if report.get("set_sha256") != expected:
+                raise ValueError("report set digest missing or differs from frozen SHA-256")
         result = compare(baseline, candidate, _index(manifest["rows"]), seed=options.seed, metric=options.metric)
         result["source_set_id"] = manifest["source_set_id"]
     except (OSError, KeyError, TypeError, ValueError) as error:

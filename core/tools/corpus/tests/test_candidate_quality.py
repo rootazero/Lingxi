@@ -1,3 +1,7 @@
+import hashlib
+import json
+import sys
+
 import pytest
 
 from corpus import candidate_quality as quality
@@ -36,6 +40,40 @@ def test_pairing_and_layout_identity():
                          ([dict(right[0], typed_keys="xin"), right[1]], "identity")):
         with pytest.raises(ValueError, match=message):
             quality.compare(report("quanpin", left), report("quanpin", bad), rows, seed=42)
+
+
+def test_frozen_manifest_rejects_stale_reports_after_set_replacement(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "set.tsv"
+    original = "星\txing\txk\n".encode()
+    replacement = "醒\txing\txk\n".encode()
+    path.write_bytes(replacement)
+
+    pair = report("quanpin", [row(1, True)])
+    pair["set"] = str(path)
+    pair["set_sha256"] = hashlib.sha256(original).hexdigest()
+    left, right, manifest = (tmp_path / name for name in ("left.json", "right.json", "manifest.json"))
+    left.write_text(json.dumps(pair))
+    right.write_text(json.dumps(pair))
+    frozen = {
+        "source_set_id": "synthetic",
+        "set_sha256": hashlib.sha256(replacement).hexdigest(),
+        "rows": [{"data_row": 1, "bucket": "exact", "cluster_id": "source-1"}],
+    }
+    manifest.write_text(json.dumps(frozen))
+    monkeypatch.setattr(sys, "argv", ["candidate_quality", str(left), str(right), str(manifest), "--seed", "1"])
+
+    with pytest.raises(SystemExit) as error:
+        quality.main()
+    assert error.value.code == 2
+    assert "report set digest" in capsys.readouterr().err
+
+    pair["set_sha256"] = frozen["set_sha256"]
+    pair["passes"][0]["cases"][0]["reference"] = "醒"
+    left.write_text(json.dumps(pair))
+    right.write_text(json.dumps(pair))
+    path.unlink()
+    quality.main()
+    assert json.loads(capsys.readouterr().out)["source_set_id"] == "synthetic"
 
 
 def test_aux_unavailable_and_no_code_control_are_not_scored():

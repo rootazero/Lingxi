@@ -441,7 +441,7 @@ const PRUNED_HOMOPHONES: &str = "\
 猩\txing\t1
 ";
 
-const PRUNED_TABLE: &str = "猩\ths\n";
+const PRUNED_TABLE: &str = "星\ths\n猩\ths\n";
 
 fn pruned_engine(span_candidates: usize) -> Engine {
     let mut config = EngineConfig::new(InputScheme::QuanPin);
@@ -463,35 +463,33 @@ fn pruned_engine(span_candidates: usize) -> Engine {
 
 #[test]
 fn explicit_aux_selects_a_record_the_span_budget_pruned_out_of_the_lattice() {
-    let mut budgeted = pruned_engine(6);
-    let baseline_frame = type_keys(&mut budgeted, "xing");
-    let before = texts(&budgeted, &baseline_frame);
-    // The budget dropped the record from the lattice lookup, but the prefix pool still admits it,
-    // so it stays visible last (base source tier, lowest unigram) rather than disappearing.
-    assert_eq!(before.last().map(String::as_str), Some("猩"));
-    assert_eq!(before.len(), 7);
+    for span in [6, 7] {
+        let mut engine = pruned_engine(span);
+        let baseline = type_keys(&mut engine, "xing");
+        let before = texts(&engine, &baseline);
+        assert_eq!(before.last().map(String::as_str), Some("猩"));
+        assert_eq!(before.len(), 7);
 
-    let mut expanded = pruned_engine(7);
-    let expanded_frame = type_keys(&mut expanded, "xing");
-    let expanded_before = texts(&expanded, &expanded_frame);
-    // Raising only the budget does not change the visible order: same records, same tiers.
-    assert_eq!(expanded_before, before);
+        let triggered = type_keys(&mut engine, ";");
+        assert_eq!(texts(&engine, &triggered), before);
+        let expected: Vec<_> = before
+            .iter()
+            .filter(|text| matches!(text.as_str(), "星" | "猩"))
+            .cloned()
+            .collect();
+        assert_eq!(expected, ["星", "猩"]);
+        let filtered = type_keys(&mut engine, "hs");
+        assert_eq!(texts(&engine, &filtered), expected);
+        assert_eq!(engine.keys(), b"xing");
+        assert!(filtered.candidates.iter().all(|item| item.key_span == 4));
+        assert_eq!(
+            engine.handle(KeyEvent::Select(1)).commit.as_deref(),
+            Some("猩")
+        );
 
-    // `;hs` filters to the one documented record on both budgets; the trigger alone changes nothing.
-    let trigger_frame = type_keys(&mut budgeted, ";");
-    let triggered = texts(&budgeted, &trigger_frame);
-    assert_eq!(triggered, before);
-    let filtered = type_keys(&mut budgeted, "hs");
-    assert_eq!(texts(&budgeted, &filtered), ["猩"]);
-    assert_eq!(budgeted.keys(), b"xing");
-    assert!(filtered.candidates.iter().all(|item| item.key_span == 4));
-    assert_eq!(
-        budgeted.handle(KeyEvent::Select(0)).commit.as_deref(),
-        Some("猩")
-    );
-
-    // A code nothing matches stays a genuine zero-result frame on either budget.
-    let mut zero = pruned_engine(7);
-    type_keys(&mut zero, "xing;zz");
-    assert!(zero.candidates(0, 100).is_empty());
+        let mut zero = pruned_engine(span);
+        let frame = type_keys(&mut zero, "xing;zz");
+        assert!(frame.candidates.is_empty());
+        assert!(zero.auxiliary_snapshot().active);
+    }
 }

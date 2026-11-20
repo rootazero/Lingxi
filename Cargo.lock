@@ -157,6 +157,7 @@ dependencies = [
  "pinyin",
  "serde",
  "serde_json",
+ "sha2",
  "statistics",
  "tempfile",
 ]

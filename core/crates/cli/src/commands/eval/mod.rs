@@ -24,6 +24,7 @@ use super::CommandResult;
 use crate::tune;
 use metrics::Stats;
 use report::RunInfo;
+use sha2::{Digest, Sha256};
 
 #[derive(Args)]
 pub struct Options {
@@ -94,6 +95,7 @@ pub struct Options {
 struct Setup {
     config: EngineConfig,
     cases: Vec<set::Case>,
+    set_sha256: String,
     dict_bytes: u64,
     domain_bytes: Option<u64>,
     learner_config: learning::LearnerConfig,
@@ -180,6 +182,7 @@ fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
     Ok(Setup {
         config,
         cases,
+        set_sha256: format!("{:x}", Sha256::digest(src.as_bytes())),
         dict_bytes,
         domain_bytes,
         learner_config,

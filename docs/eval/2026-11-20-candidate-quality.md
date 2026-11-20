@@ -78,7 +78,7 @@ target/release/lingxi eval --dict "$BASE" --set "$AUX_RAW" --raw-keys \
   --aux-table "$AUX_TABLE" --report-json "$AUX_OUT" --candidate-diagnostics
 ```
 
-配对用 `python -m corpus.candidate_quality BASELINE_JSON CANDIDATE_JSON MANIFEST --seed SEED`，从 `core/tools/corpus/` 运行。清单记录 `source_set_id`、`set_sha256` 及 `rows` 数组，每行含 `data_row`、`cluster_id`、`bucket` 及可选 `auxiliary_code`。每次对同一套件与布局配对。用 `--metric auxiliary` 计算辅助可选率，缺资源与未激活从试验分母剔除。统计输出同时给逐行配对计数和按文档或对话分组的区间与单侧检验。此轮资源比较只有探索性计数，未对没有独立分组来源的集合套用推断。
+配对用 `python -m corpus.candidate_quality BASELINE_JSON CANDIDATE_JSON MANIFEST --seed SEED`，从 `core/tools/corpus/` 运行。清单记录 `source_set_id`、`set_sha256` 及 `rows` 数组，每行含 `data_row`、`cluster_id`、`bucket` 及可选 `auxiliary_code`。每次对同一套件与布局配对。比较器校验 CLI 在评估时写入的 `set_sha256`，早期未记录摘要的报告需用新版 CLI 重跑后才可配对。用 `--metric auxiliary` 计算辅助可选率，缺资源与未激活从试验分母剔除。统计输出同时给逐行配对计数和按文档或对话分组的区间与单侧检验。此轮资源比较只有探索性计数，未对没有独立分组来源的集合套用推断。
 
 ## 发布判定
 

@@ -43,7 +43,7 @@ enum Command {
         explain: bool,
     },
     /// 在评测集上逐键跑引擎，报告整句首选率、字准确率与每键延迟
-    Eval(commands::eval::Options),
+    Eval(Box<commands::eval::Options>),
     /// 生成满容量合成学习表（words.tsv / counts.tsv / ngram.tsv），供学习层的延迟评测
     SynthLearning(commands::synth::Options),
     /// 用真实引擎测学习层满容量建词和长期无维护运行

@@ -243,6 +243,7 @@ test("Workbench captures on the first reported preview focus and after close/reo
   await app.keyboard.press("ctrl+shift+p");
   expect(preview.state()?.focused).toBe(true);
   expect(app.texts()).toContain("capture session: 3 active: true");
+  expect(app.texts()).toContain("processKey calls: 0");
   expect(app.texts()).not.toContain("STALE");
   expect(app.texts()).toContain("focusLost calls: 1");
 });

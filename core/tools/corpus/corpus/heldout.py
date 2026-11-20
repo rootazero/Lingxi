@@ -1,4 +1,4 @@
-"""留出：按句子哈希取 1%，从训练集剔除；留出句按非 CJK 字符切成 4–40 字的短句给评测。"""
+"""按整句哈希划分训练集，再从留出句选取训练集未见的 4–40 字子句。"""
 
 from __future__ import annotations
 
@@ -35,10 +35,10 @@ def split(all_path: Path, train_path: Path, heldout_path: Path, cap: int = 20000
     heldout_path = Path(heldout_path)
     train_path.parent.mkdir(parents=True, exist_ok=True)
     heldout_path.parent.mkdir(parents=True, exist_ok=True)
+    candidates: dict[str, None] = {}
     with (
         Path(all_path).open("r", encoding="utf-8") as src,
         train_path.open("w", encoding="utf-8") as train,
-        heldout_path.open("w", encoding="utf-8") as held,
     ):
         for line in src:
             sentence = line.rstrip("\n")
@@ -49,9 +49,22 @@ def split(all_path: Path, train_path: Path, heldout_path: Path, cap: int = 20000
                 train.write(sentence + "\n")
                 continue
             stats.heldout_sentences += 1
-            for clause in clauses(sentence):
-                if stats.heldout_clauses >= cap:
+            if cap > 0:
+                candidates.update(dict.fromkeys(clauses(sentence)))
+
+    # A clause from a held-out parent can also occur in a different training parent.
+    if candidates:
+        with train_path.open("r", encoding="utf-8") as train:
+            for line in train:
+                for clause in clauses(line):
+                    candidates.pop(clause, None)
+                if not candidates:
                     break
-                stats.heldout_clauses += 1
-                held.write(clause + "\n")
+
+    with heldout_path.open("w", encoding="utf-8") as held:
+        for clause in candidates:
+            if stats.heldout_clauses >= cap:
+                break
+            held.write(clause + "\n")
+            stats.heldout_clauses += 1
     return stats

@@ -854,6 +854,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
+				"ARCHS[sdk=iphonesimulator*]" = arm64;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				"LINGXI_IOS_FFI_ARCHIVE[sdk=iphoneos*]" = "$(SRCROOT)/../../core/target/aarch64-apple-ios/release/libffi.a";

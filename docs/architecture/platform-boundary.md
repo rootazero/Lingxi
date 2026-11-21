@@ -41,6 +41,7 @@ Unsupported or unverified local toolchains stop at the corresponding gate. The c
 
 ## 构建与签名
 
+- 直接在 Xcode 构建 iOS 前，首次检出或更新 Rust/FFI 后，从仓库根运行 `bash apple/ios/Scripts/build-rust-ios.sh`。Xcode 使用生成的本地静态库，不会自动重建 Rust；Debug 与 Release 的模拟器构建都只支持 `arm64`。
 - simulator CI lane：复用共享 Rust simulator archive，使用 `CODE_SIGNING_ALLOWED=NO`；interactive simulator lane 使用 Xcode 本地签名，供键盘宿主连接验证。
 - device/archive lane：必须显式提供 Apple signing identity、team/profile 或 `xcodebuild` 等价签名参数；未提供时只能报告“未执行”，不得伪造已签名结果。
 - Xcode 构建前只清理已知旧词库 staging，不进行网络下载；不得未经审查加入 Xcode shell-script build phase。资源更新由宿主生命周期服务异步执行。

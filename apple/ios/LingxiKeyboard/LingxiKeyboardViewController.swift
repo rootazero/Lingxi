@@ -219,7 +219,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             locale: { [weak self] in Locale(identifier: self?.effectiveConfiguration.voiceLocaleIdentifier ?? Locale.current.identifier) },
             insertText: { [weak self] text in self?.textDocumentProxy.insertText(text) })
         speech.onChange = { [weak self, weak speech] in
-            guard let self, let speech else { return }
+            guard self != nil, let speech else { return }
             if case let .failed(message) = speech.status {
                 UIAccessibility.post(notification: .announcement, argument: message)
             }

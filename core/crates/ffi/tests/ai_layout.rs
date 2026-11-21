@@ -2,7 +2,7 @@
 use core::mem::{align_of, offset_of, size_of};
 use ffi::LxHost;
 use ffi::abi::*;
-use ffi::ai_abi::{LxAiBatch, LxAiEffect, LxAiEvent, LxAiIdentity, LxAiResult};
+use ffi::ai_abi::{LxAiBatch, LxAiEffect, LxAiEvent, LxAiIdentity, LxAiInput, LxAiResult};
 
 macro_rules! layout {
     ($ty:ty, $size:expr, $($field:ident => $offset:expr),+ $(,)?) => {
@@ -20,6 +20,14 @@ fn ai_identity_layout() {
         composition_revision => 56, context_revision => 64, candidate_revision => 72,
         publication_revision => 80, anchor_revision => 88, frame_generation => 96,
         transaction_id => 104, apply_nonce => 112);
+}
+
+#[test]
+fn ai_input_layout() {
+    layout!(LxAiInput, 64,
+        size => 0, version => 4, kind => 8, arg0 => 12,
+        session_id => 16, client_token => 24, activation_token => 32,
+        input_epoch => 40, observed_frame_generation => 48, now_ms => 56);
 }
 
 #[test]
@@ -51,6 +59,9 @@ fn ai_batch_layout() {
 fn ai_export_signatures() {
     let _: unsafe extern "C" fn(*mut LxHost, *const LxAiEvent, *mut *const LxAiBatch) -> LxStatus =
         ffi::lx_host_ai_process;
+    let _: unsafe extern "C" fn(*mut LxHost, *const LxAiInput, *mut *const LxAiBatch) -> LxStatus =
+        ffi::lx_host_ai_process_input;
+
     let _: unsafe extern "C" fn(
         *mut LxHost,
         *const LxAiResult,

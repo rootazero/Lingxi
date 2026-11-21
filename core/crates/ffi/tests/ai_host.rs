@@ -14,7 +14,10 @@ use core::mem::size_of;
 use core::ptr;
 
 use ffi::abi::{LX_EV_RESET, LxEvent, LxStatus};
-use ffi::ai_abi::{LxAiBatch, lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot};
+use ffi::ai_abi::{
+    LX_AI_INPUT_DELETE, LX_AI_INPUT_KEY_INPUT, LX_AI_INPUT_VERSION, LxAiBatch, LxAiInput,
+    lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_process_input, lx_host_ai_snapshot,
+};
 
 use ai_host_support::{
     DEBOUNCE_TIMER, DELETE_KIND, HostHandle, KEY_INPUT_KIND, RANK_DEADLINE_TIMER, RANK_WAKE_KIND,
@@ -41,8 +44,120 @@ fn reset_event() -> LxEvent {
     }
 }
 
-// === out_batch NULL：三个入口都必须返回 InvalidArgument，且不得 panic ===
+#[test]
+fn public_input_boundary_derives_generation_and_stamps_candidate_revision() {
+    let h = HostHandle::new();
+    let id = base_identity();
+    let activate = ai_host_support::activate_payload();
+    let activate_event = make_event(id, 9, 0, 0, 0, 0, &activate);
+    let mut out: *const LxAiBatch = ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(h.0, &activate_event, &mut out) },
+        LxStatus::Ok
+    );
+    let config_payload = config_changed_payload();
+    let config_event = make_event(id, 12, 0, 0, 0, 0, &config_payload);
+    assert_eq!(
+        unsafe { lx_host_ai_process(h.0, &config_event, &mut out) },
+        LxStatus::Ok
+    );
 
+    let input = LxAiInput {
+        size: core::mem::size_of::<LxAiInput>() as u32,
+        version: LX_AI_INPUT_VERSION,
+        kind: LX_AI_INPUT_KEY_INPUT,
+        arg0: 1,
+        session_id: id.session_id,
+        client_token: id.client_token,
+        activation_token: id.activation_token,
+        input_epoch: id.input_epoch,
+        observed_frame_generation: 0,
+        now_ms: 0,
+    };
+    assert_eq!(
+        unsafe { lx_host_ai_process_input(h.0, &input, &mut out) },
+        LxStatus::Ok
+    );
+    unsafe {
+        let batch = &*out;
+        assert_eq!(batch.effect_count, 1);
+        let effects = core::slice::from_raw_parts(
+            batch.effects.ptr.cast::<ffi::ai_abi::LxAiEffect>(),
+            batch.effect_count as usize,
+        );
+        assert_eq!(effects[0].kind, 1);
+        assert_eq!(effects[0].identity.generation, 2);
+        assert_eq!(effects[0].identity.candidate_revision, 1);
+    }
+
+    let mut duplicate_out: *const LxAiBatch = core::ptr::NonNull::<LxAiBatch>::dangling().as_ptr();
+    assert_eq!(
+        unsafe { lx_host_ai_process_input(h.0, &input, &mut duplicate_out) },
+        LxStatus::StaleResult
+    );
+    assert!(duplicate_out.is_null());
+}
+#[test]
+fn public_input_boundary_rejects_stale_scope_and_accepts_delete() {
+    let h = HostHandle::new();
+    let id = base_identity();
+    let activate = ai_host_support::activate_payload();
+    let config_payload = config_changed_payload();
+    let mut out: *const LxAiBatch = ptr::null();
+    let activate_event = make_event(id, 9, 0, 0, 0, 0, &activate);
+    let config_event = make_event(id, 12, 0, 0, 0, 0, &config_payload);
+    assert_eq!(
+        unsafe { lx_host_ai_process(h.0, &activate_event, &mut out) },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_ai_process(h.0, &config_event, &mut out) },
+        LxStatus::Ok
+    );
+
+    let stale_scope = LxAiInput {
+        size: core::mem::size_of::<LxAiInput>() as u32,
+        version: LX_AI_INPUT_VERSION,
+        kind: LX_AI_INPUT_DELETE,
+        arg0: 1,
+        session_id: id.session_id,
+        client_token: id.client_token,
+        activation_token: id.activation_token,
+        input_epoch: id.input_epoch + 1,
+        observed_frame_generation: 0,
+        now_ms: 1,
+    };
+    assert_eq!(
+        unsafe { lx_host_ai_process_input(h.0, &stale_scope, &mut out) },
+        LxStatus::StaleResult
+    );
+
+    let input = LxAiInput {
+        input_epoch: id.input_epoch,
+        ..stale_scope
+    };
+    assert_eq!(
+        unsafe { lx_host_ai_process_input(h.0, &input, &mut out) },
+        LxStatus::Ok
+    );
+    unsafe {
+        let batch = &*out;
+        assert_eq!(batch.effect_count, 1);
+        let effects = core::slice::from_raw_parts(
+            batch.effects.ptr.cast::<ffi::ai_abi::LxAiEffect>(),
+            batch.effect_count as usize,
+        );
+        assert_eq!(effects[0].identity.generation, 2);
+        assert_eq!(effects[0].identity.candidate_revision, 1);
+    }
+
+    let mut duplicate_out: *const LxAiBatch = core::ptr::NonNull::<LxAiBatch>::dangling().as_ptr();
+    assert_eq!(
+        unsafe { lx_host_ai_process_input(h.0, &input, &mut duplicate_out) },
+        LxStatus::StaleResult
+    );
+    assert!(duplicate_out.is_null());
+}
 #[test]
 fn out_batch_null_process_returns_invalid_argument() {
     let h = HostHandle::new();

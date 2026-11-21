@@ -49,7 +49,33 @@ pub unsafe extern "C" fn lx_host_clear_expression_memory(host: *mut LxHost) -> L
     )
 }
 
-/// 本地身份戳，size 120 / align 8；不是 LE payload。
+/// Version 1 public L2 input boundary. The host supplies the copied L1 frame context;
+/// Core derives the TrackBC input identity from accepted state and stamps candidate revision.
+/// Empty effects can mean accepted disabled/secure input. Only successful publication
+/// spends the observed frame; refusal leaves it retryable. L1/Engine/TrackBC counters
+/// are independent. This entry does not synthesize legacy-v1 request-only revisions;
+/// a v1-configured wake alone does not guarantee a dispatchable RankRequest. Windows
+/// dispatch uses the existing versioned config (event 21) and Engine registration path.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LxAiInput {
+    pub size: u32,
+    pub version: u32,
+    pub kind: u32,
+    pub arg0: u32,
+    pub session_id: u64,
+    pub client_token: u64,
+    pub activation_token: u64,
+    pub input_epoch: u64,
+    pub observed_frame_generation: u64,
+    pub now_ms: u64,
+}
+
+pub const LX_AI_INPUT_VERSION: u32 = 1;
+pub const LX_AI_INPUT_KEY_INPUT: u32 = 1;
+pub const LX_AI_INPUT_DELETE: u32 = 2;
+
+/// Local identity stamp, size 120 / align 8; not an LE payload.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LxAiIdentity {
@@ -124,6 +150,27 @@ pub struct LxAiBatch {
     pub effect_count: u32,
     pub reserved0: u32,
     pub effects: LxBytes,
+}
+
+/// `lx_host_ai_process_input`: admit one copied L1 KeyInput/Delete mutation.
+/// Core derives the TrackBC generation and candidate revision, then publishes the
+/// same borrowed batch as `lx_host_ai_process`.
+/// # Safety
+/// `host` is a live handle; `input` is readable for this call; `out_batch` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_ai_process_input(
+    host: *mut LxHost,
+    input: *const LxAiInput,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || unsafe { ai_host::exports::process_input_impl(host, input, out_batch) },
+        LxStatus::Internal,
+    )
 }
 
 /// `lx_host_ai_process`：处理一条 Track B/C 事件，发布一个 borrowed batch。

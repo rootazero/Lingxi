@@ -8,10 +8,13 @@ For the cross-platform boundary and target status, see [the platform architectur
 
 - Windows and PowerShell 5.1 or later.
 - Rust and Cargo on `PATH`.
-- NSH 0.5.0. Install with `irm https://nsh.dev/install.ps1 | iex`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
-- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent. The Windows scripts only stage these files; they never generate or download another dictionary set.
+- NSH 0.6.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
+- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent.
+- Formal `core/data/out/english-words.tsv`, `emoji-annotations.tsv`, `NOTICE-english.txt` and `NOTICE-emoji.txt`. Prepare these only when needed; staging copies and validates the official resource set without regenerating it.
 
-## Reproducible validation and package
+## Validation and packaging
+
+The release workflow does not enforce locked dependency resolution. Both standalone Cargo locks (`platform-only/windows/Cargo.lock` and `nsh/desktop/Cargo.lock`) are ignored local files; the root `Cargo.lock` does not lock those workspaces. The exact NSH crate pins do not pin every transitive dependency or validate the NSH executable on `PATH`. This workflow is not a guarantee of identical dependency resolution or build bytes across machines.
 
 From the repository root, run:
 
@@ -21,13 +24,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\nsh\desktop\scripts\build-
 
 The script resolves the repository from its own location, so invoking it by absolute path works from any caller working directory. It fails on script errors and every nonzero external exit code, and runs these steps in order:
 
-1. Stage the official dictionaries and their SHA256 manifest.
+1. Stage the four official dictionaries, two NOTICE files and their SHA256 manifest.
 2. Run `cargo test --manifest-path platform-only/windows/Cargo.toml`.
 3. Run `nsh check` from `nsh/desktop`.
 4. Run `nsh test` from `nsh/desktop`.
 5. Run `nsh package --target windows` from `nsh/desktop`.
 
-It prints the resulting package directory and executable, and fails if `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is absent. Packaging also follows NSH's normal Windows output behavior; this script does not create or sign an installer.
+It prints the resulting package directory and executable, and fails if `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is absent. NSH 0.6.0 normally writes a Windows package directory, ZIP and Inno Setup script; NSH can also build the installer when Inno Setup 6 is installed. Lingxi's build script adds no installer or signing steps.
 
 ## Development run
 
@@ -39,25 +42,24 @@ Set-Location nsh\desktop
 nsh run
 ```
 
-If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly; packaged executables resolve staged resources beside the exe under `nsh/assets/resources`, with `resources` as the secondary packaged layout.
+If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly when no complete package layout exists. Packaged executables resolve staged resources beside the exe under `nsh/assets/resources`, with `resources` as the secondary packaged layout. A complete package must have a valid `manifest.json`: base/domain metadata and bytes are mandatory; each optional English/Emoji source degrades independently on missing, invalid, oversized or mismatching data/metadata. A rejected package manifest does not fall back to development files.
 
 ## Isolated APPDATA testing
 
-Use a disposable PowerShell window so the override cannot leak into later commands. From `nsh/desktop`:
+Launch the packaged exe with an override on the child process only. From the repository root:
 
 ```powershell
-$env:APPDATA = Join-Path $env:TEMP 'lingxi-nsh-isolated-appdata'
-New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
-nsh run
+$proofExe = (Resolve-Path '.\nsh\desktop\.nsh\out\lingxi-desktop\lingxi-desktop.exe').Path
+$proofData = Join-Path $env:TEMP ('lingxi-nsh-proof-' + [Guid]::NewGuid().ToString('N'))
+$start = New-Object System.Diagnostics.ProcessStartInfo
+$start.FileName = $proofExe
+$start.WorkingDirectory = Split-Path -Parent $proofExe
+$start.UseShellExecute = $false
+$start.EnvironmentVariables['APPDATA'] = $proofData
+$ownedProcess = [System.Diagnostics.Process]::Start($start)
 ```
 
-To test the directory package instead, replace `nsh run` with:
-
-```powershell
-& .\.nsh\out\lingxi-desktop\lingxi-desktop.exe
-```
-
-The child app inherits the isolated `APPDATA`; close that PowerShell window to discard the override.
+Close the launched app when finished. The parent environment and real user configuration are unchanged.
 
 ## Configuration
 
@@ -69,7 +71,10 @@ The user configuration is `%APPDATA%\Lingxi\config.json`; learning data is store
   "inputScheme": "quanpin",
   "jianpinEnabled": true,
   "page_size": 8,
+  "selection_threshold": 1,
   "learning_paused": false,
+  "english_candidates_enabled": true,
+  "emoji_candidates_enabled": true,
   "showPinyinInCandidates": false,
   "candidateOrientation": "horizontal",
   "candidateHorizontalWidth": 398,
@@ -89,19 +94,73 @@ The user configuration is `%APPDATA%\Lingxi\config.json`; learning data is store
 
 A missing file uses defaults. Invalid JSON is reported in the UI rather than silently replaced. Page size is clamped to 5–8 and horizontal candidate width to 280–800 when loaded.
 
-## Official resource staging
+## Official resource preparation and staging
 
-`nsh/desktop/scripts/stage-resources.ps1` copies only `core/data/out/base.lx` and `domain.lx` into `nsh/desktop/resources/dictionaries/` and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. `App.tsx` passes both `?url` imports to the native bootstrap so NSH retains them in `nsh/assets/resources/`; the build script fails if either packaged dictionary is absent. Generated dictionaries and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun the staging script alone whenever official core outputs change. See `nsh/desktop/resources/README.md` for the staging-only command.
+`nsh/desktop/scripts/prepare-supplemental-resources.ps1` needs local Git caches at `core/data/raw/esdb/.git` and `core/data/raw/typos/.git` with the committed blobs at the revisions in `core/tools/corpus/sources.toml`. Use a Git version that supports `--no-lazy-fetch`. Preparation does not fetch Git objects, check out a revision or trust archives or working-tree files. It checks SHA256 on the exact blob bytes and the five CSpell and three Unicode inputs in a new input directory under `LX_TASK1_EVIDENCE_ROOT`. Extra CSpell files in the cache are not staged. Without `-Offline`, absent CSpell/Unicode files can be downloaded into that directory and verified; existing raw caches are never written or repaired.
 
-## Last reported evidence
+For offline generation, use `-Offline -PythonPath <existing-corpus-python.exe>` with an existing Python environment that can run `corpus.cli`. The default offline executable is `core/tools/corpus/.venv/Scripts/python.exe`; offline mode does not run `uv` or provision Python. The preparation command writes to `core/data/out` in its own repository. To test without touching those outputs, run `nsh/desktop/scripts/tests/prepare-supplemental-resources.test.ps1 -EvidenceRoot <external-directory> -PythonPath <existing-corpus-python.exe>` with the official caches present. The test copies its inputs to a fresh external directory and retains the results there.
 
-Current controller evidence:
+`nsh/desktop/scripts/stage-resources.ps1` copies `core/data/out/base.lx`, `domain.lx`, `english-words.tsv` and `emoji-annotations.tsv` into `nsh/desktop/resources/dictionaries/`, copies both NOTICE files into `resources/`, and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. `App.tsx` retains the resource, NOTICE and manifest `?url` imports so NSH includes them in `nsh/assets/resources/`; the build script checks that all are packaged. Runtime package admission hashes actual dictionary bytes against the manifest before engine admission, with strict base/domain errors and independent optional-source status/reasons. This adds startup I/O and no hashing to the key path. Generated assets and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun staging alone whenever official outputs change. See `nsh/desktop/resources/README.md` for the staging command.
+
+## Modes and platform keys verification (2026-11-14)
+
+The current Task 4 release evidence is recorded in the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md). It uses the package from source HEAD `b144a0227c3f5120a2e59a05ecabe3911bc72d04`: EXE **66,254,336 bytes**, SHA-256 `969f94c5f1968c53e8688baf5a50e7614402aeb74609dc97155364c256074bbe`; UI bundle `nsh/bundle.nshc` **35,073 bytes**, SHA-256 `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`; ZIP **76,490,696 bytes**, SHA-256 `0e0a85034192cb84413b2c17eb0b660160757db86d9ff299dd1a97f87d65a0ff`. The 11 ZIP payloads were hash-checked against the package identity record at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-package-identity.json`.
+
+The canonical evidence reused without a source change is Windows cargo **91/91 passed**, NSH check passed, NSH **88/88 passed**, and release `l1_perf` with 201 samples: P50 **1.207300 ms**, P95 **1.358200 ms**, P99 **1.808400 ms**, max **1.882100 ms**. These host-path timings exclude NSH rendering. Current native release controls passed 6/6, and the bounded modes probe passed 6/6 limited observable cases. The current release also measured owned-HWND client rectangles of **2000×1600** and **1280×1600** at 192 DPI for logical 1000×800 and 640×800 windows. ChineseInput Preferences operated all four mode-switch choices, both Chinese and English punctuation widths, and smart punctuation; restart/reload, foreign-sentinel retention, wrong-typed config, and isolated save/read failure were recorded.
+
+The current packaged UI entry is `nsh/desktop/App.tsx`; `nsh/desktop/Preferences.tsx` exposes the four mode/punctuation settings in the ChineseInput category. This corrects the earlier partial evidence's UI-absence statement. The current evidence uses child-only `APPDATA`, owned HWND verification, UI Automation, and explicitly labeled synthetic `SendKeys`/Win32 key input. It does not claim physical keyboard F completion.
+
+Phase B is deliberately incomplete. The active thread remained HKL `0x8040804`; read-only HKLM inspection found registered `00000409` `KBDUS.DLL` and `00000407` `KBDGR.DLL`, but no layout activation was attempted. Microsoft documents that `LoadKeyboardLayoutW` loads an input locale for the entire system on Windows 8 and later, and `KLF_ACTIVATE` loads/activates it system-wide; `ActivateKeyboardLayout` requires an already loaded HKL. See [LoadKeyboardLayoutW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadkeyboardlayoutw) and [ActivateKeyboardLayout](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-activatekeyboardlayout). Registration means the layouts are available in the registry, not loaded or active; the alternate-layout gate is **BLOCKED/INCOMPLETE**. The historical renderer pixel P95 values **63.6063 / 33.0539 / 32.2648 ms** remain above the **≤20 ms** target. Physical keyboard F, full Preferences Tab/Space/Enter acceptance, macOS C–F, and startup I/O remain future or unavailable gates.
+
+### Round-3 I3/I4 follow-up (2026-11-15)
+
+The round-3 authoritative record is `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-agent-output.60df7d7e.cde729d6.ab7eb340.7fedc08e.md`. The corrected platform-key helper used actual Workbench mode buttons and live mode assertions before each case. It passed 6/8 bounded synthetic cases: Shift symbol/repeat, disabled switch, Xiaohe raw `nihc`, Preferences cycles, and orderly close. Configured Control-alone reaches English, but raw Ctrl+A still composes `a` in Chinese; configured CapsLock does not flip the live mode. An external production-component fixture rebuilt and ran with the current `window_input.rs`; it recorded existing owned-renderer Caps/ctrl/alt payload facts, but the intended new Control/Caps marker was absent, so the host-policy trace remains unresolved.
+
+The corrected punctuation helper stopped at its required first ordinary-`n` setup after explicit Chinese mode: the UI still showed Chinese fullwidth mode but no encoding or submitted output. It did not promote any matrix case. Both I3 failures, the I4 setup failure, and the exact helper exits are retained in the detailed report. The round-2 records remain immutable. No product source changed, so canonical suites and package/perf evidence remain the previously recorded reused results. Task 4 stays incomplete at the alternate-layout, physical F, accessibility, pixel, startup, unknown/dead/IME, modifier, and full punctuation gates.
+
+## English and Emoji verification (2026-11-14)
+
+The current milestone-A Task4 formal-package proof is complete, pending parent review. Canonical Windows all-targets passed **73 tests (3 + 13 + 21 + 19 + 17)**; the existing release build, NSH check and **69/69 NSH tests** exited 0. The native contract is **3**. See the [English/Emoji verification](../../docs/superpowers/verification/2026-11-14-nsh-english-emoji.md) for source provenance, complete identities, exact commands, current native captures and excluded harness attempts.
+
+The current package was built from `3557bd84cf91223a3847b44c64b181ac0bf6db51`. EXE: **66,098,176 bytes**, SHA-256 `73e91ba191abb8f1dec80a049512ff4aaea5f190c0a1c9ffec76da93ffc1f251`. ZIP: **76,418,031 bytes**, SHA-256 `6bf4cb804df1e66d3cc32e9acd3d0600560a5ed25ef53d40ec018206b6d7758c`. `task4-package-identity-v5.json` under `C:/Temp/lingxi-nsh-english-emoji-20261114/` verifies four dictionaries, both NOTICEs and the packaged manifest against staged files and ZIP entries. The native EXE is unchanged from the prior Rust-equivalent package; the separate UI bundle and fresh ZIP carry the controller correction and are additionally hashed/bound in `task4-package-payload-identity-v5.json` and `task4-native-package-bindings-v5.json`. Formal English has **187,093 entries / 10,464,985 bytes**; Emoji has **8,794 entries / 133,838 bytes**. Official base/domain hashes remain unchanged.
+
+Five current native runs provide **60 bounded screenshots across six owned launches** at 192 DPI. Real `hello → hello`, `applic → application` and `nihao → 👋` display/select correctly; a separate real-host helper proves English kind 1 **with flag 1** and Emoji kind 5. Independent source disable, missing/malformed/hash-mismatched optional package resources, active pending/latest-pair application and one-shot commit pass. A real threshold 2→1 transition produces provisional then established learning, preserves it across source host replacement without replaying an old commit or losing a new one, and retains actual candidate order after reload/restart. Logical clients 1000×800 and 640×800 measured 2000×1600 and 1280×1600 physical pixels on the current 3024×1898 desktop; real long-error text wraps at both widths. Child-only APPDATA and owned-window UIA/SendKeys were used throughout.
+
+Current direct-host release timing has 201 samples: P50 **1.228000 ms**, P95 **1.402700 ms**, P99 **2.083700 ms**, max **2.130700 ms**; NSH rendering is excluded. Historical first-pixel P95 **63.6063 / 33.0539 / 32.2648 ms**, `external_boundary_confirmed`, and the **unmet ≤20 ms gate** remain unchanged. Native Preferences Tab/Space/Enter remains intentionally **OPEN until final milestone F**; this UIA/composition proof does not close that gate. Milestones B–F and whole-milestone acceptance remain with the parent.
+
+## Historical validation evidence
+
+Historical foundation evidence (the smoke and package checks below predate the settings-parity package):
 
 - Rust tests: **1 + 9 + 15 + 7 passed** (library, config, host L1, resources); NSH tests: **52/52 passed**. `nsh check` passed.
 - A real native Windows Workbench smoke test typed `nihao`, produced real candidates, paged with `=`/`-`, and committed `你好` with digit `1`.
 - The production directory package and ZIP were built. The directory was copied to `C:\Temp\lingxi-independent`, launched from a neutral working directory with isolated `APPDATA`, and committed `你好` from the real 600,000-entry dictionary. Packaged base/domain SHA256 values matched `core/data/out`; no checkout fallback was needed.
 - With packaged dictionaries removed, release displayed a missing-`base.lx` resource error instead of using development files. With malformed isolated `config.json`, release displayed the JSON error and left the file SHA256 unchanged.
-- Windows UI Automation invoked the real Preferences controls (coordinate mouse injection was not reliable). The app saved `xiaohe`, page size 6, vertical candidates and pinyin assistance; after restart UI Automation read all four values back. Real `nihc` input then decoded to `nihao` and rendered vertical candidates including `你好`.
+- Windows UI Automation invoked the real Preferences controls (coordinate mouse injection was not reliable). The app saved `xiaohe`, page size 6, vertical candidates and pinyin assistance; after restart UI Automation read all four values back. Real `nihc` input showed decoded composition `nihao`; commit records preserve the raw `nihc` input semantics, while vertical candidates included `你好`.
+
+Earlier settings-parity verification: **41 Rust tests passed (2 + 11 + 21 + 7), 64/64 NSH tests passed, `nsh check` and the build exited 0; the mandatory Windows Preferences keyboard gate remained blocked.** See the [2026-11-14 settings-parity verification](../../docs/superpowers/verification/2026-11-14-nsh-macos-settings-parity.md) for that package's evidence and remaining gate.
+
+### Historical settings parity verification (2026-11-14)
+
+Task 4 fix round 3 updates the rebuilt Windows release package record with machine-verified evidence-integrity artifacts. Status is **in progress**: package, settings, resource, paging, composition, layout and persistence-error gates pass, while the mandatory native Windows Preferences keyboard gate remains blocked by the installed NSH runtime. The native contract version is **2**. Preferences exposes the fixed categories, in order: `general`, `candidateWindow`, `chineseInput`, `fuzzy`, `dictionary`. The disk field is `selection_threshold`, default `1`, with accepted values `1` through `4`.
+
+The package was rebuilt from source `68790bf92a8c8dcb4f85b0f90447bb10e9e02214` with `nsh/desktop/scripts/build-windows.ps1`; the build, absolute `nsh check`, and absolute `nsh test` all exited 0. The canonical NSH result is **64 tests: 64 passed, 0 failed**. The packaged executable is 66,035,200 bytes, SHA-256 `9cbf4fa3d2341a54b9dd904256fa93e961c37b7e2c06a276780ed8ce5bb1efa1`; the ZIP is 75,036,269 bytes, SHA-256 `be99e337a8b47ca532bd073927bfd0ca865143f408309dce990625780f11a605`. Packaged `base.lx` and `domain.lx` still match the official `core/data/out` files byte-for-byte: 53,270,120 / `3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef` and 38,329,568 / `f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0`.
+
+The new direct-host release example reported 201 samples: P50 **1.3748 ms**, P95 **1.7022 ms**, P99 **2.1565 ms**, max **2.3792 ms**, excluding NSH rendering. The canonical Rust source result is the Task4A run of **41 passed** in `task4a-cargo-all-targets.log`; no Rust source changed after that run. The round3 package-identity readback is machine-generated at `C:/Temp/lingxi-nsh-settings-parity-20261114/task4-round3-package-identity.json`; hash and size lines are in `task4-postfix-package-hashes-sha256.txt` and `task4-postfix-package-sizes.txt`. Every round3 native JSON record embeds the current executable identity before launch.
+
+Every round3 native launch used `System.Diagnostics.ProcessStartInfo` with `UseShellExecute = false` and a fresh child-only `APPDATA` directory. Screenshots were bounded to the owned HWND. The per-monitor-V2 measurement thread used 192 DPI and restored its prior context in `finally`. Fresh five-page captures are in `task4-round3-native-corrected.json`, with ten screenshots under `screenshots/round3-corrected-*`; requested logical clients 1000×800 and 640×800 measured 2000×1600 and 1280×1600 physical pixels. The wide layout uses left navigation; the narrow layout uses compact top navigation, and candidate controls remain visible.
+
+The round3 Preferences probe used `round3-postfix-appdata`, opened all five categories, applied `selection_threshold` 1, 2, 3 and 4, reloaded with 4 visible, and restarted with the same isolated APPDATA with 4 still visible. Its complete transition record is `task4-round3-native-preferences.json`, with five `screenshots/round3-native-*` captures. A fresh typed-invalid configuration probe against the same executable is `task4-round3-native-invalid-config.json` with screenshot `screenshots/round3-invalid-config.png`; it showed the configuration error and dictionary-unavailable state.
+
+The current release directory was copied to `C:\Temp\lingxi-nsh-settings-parity-20261114\round3-postfix-long-package\lingxi-installed-resources-with-a-deliberately-long-path-for-settings-parity-20261114`. Before launch, its executable and official dictionaries were hashed; the copied executable SHA-256 is `9cbf4fa3d2341a54b9dd904256fa93e961c37b7e2c06a276780ed8ce5bb1efa1`. At both sizes its dictionary page displayed the wrapped `\\?...base.lx` path and 600,000 entries / 434,942 keys. Replacing its `config.json` with a directory and applying a threshold displayed the real warning `已生效但未保存：configuration I/O failed: 拒绝访问。 (os error 5)`. Evidence is `task4-round3-native-long-corrected.json` and `screenshots/round3-longpath-{1000,640}-{dictionary,real-error}.png`; valid configuration was restored in `finally`.
+
+The new package's native paging probe entered `ni` with page size 5. Page 1 exposed `1 你`, `2 尼`, `3 妮`, `4 拟`, `5 泥`; `下一页` exposed `1 妳`, `2 倪`, `3 逆`, `4 暱`, `5 腻`. UI Automation `InvokePattern` on visible page-2 button `1 妳` committed exactly `妳`, cleared the encoding and left `已提交：妳`; the activation method and owned-window screenshots are recorded in `task4-native-fix-round1.json` and `fix-round1-page{1,2}*.png`.
+
+The new package's keyboard probe entered full-pinyin `nihao`, then used physical Down, Tab and Right before Space. Down changed the visible page and selection to `你要`; Tab kept the visible selection at `你要`; Right changed it to `你还`; Space committed exactly `你还` and cleared the encoding. This is successful pre-Space navigation and commit evidence, recorded in `task4-native-composition-navigation.json` and its five owned-window screenshots. A separate Xiaohe `nihc` probe showed decoded composition `nihao` while the raw commit record preserved raw-input semantics (`已提交：nihaonihc` in that isolated sequence); it does not claim that decoded text was committed. Numeric selection, orientation and pause/resume were also exercised.
+
+The remaining mandatory native gate is Preferences keyboard category traversal and activation. On the rebuilt package, an owned-window physical click established General `HasKeyboardFocus=true`; twelve physical TAB events all left the focus on General, and TAB+Space and TAB+Enter left General active. A targeted second probe used UIA `SetFocus()` on Candidate: `IsKeyboardFocusable=true` and `HasKeyboardFocus=true` were observed, but physical Space and Enter left the focus on Candidate and left the General page's 23 UIA names unchanged. Evidence is in `task4-postfix-preferences-focus.json` and `task4-postfix-preferences-candidate-focus.json`. This is a concrete Windows runtime/framework limitation, not a headless assertion: the declared `ViewRef.focus()` and `focusable` documentation scopes Tab traversal to platforms that implement it (explicitly macOS/web), and `KeyBindingOptions.passThrough` only affects keys consumed by app bindings. `Workbench.tsx` removes its bindings while Preferences is open; the installed runtime exposes only `nsh-windows-app.exe` and `nsh-windows-host.exe`, with no supported public Windows focus traversal API or readable implementation. Building an app-specific focus router would risk divergent Tab and accessibility semantics, so no unsupported product edit was made.
+
+The historical real-pixel presentation results remain `63.6063 / 33.0539 / 32.2648 ms` P95 with `external_boundary_confirmed`; the ≤20 ms P95 target remains unmet. The detailed command records, screenshots, JSON probes and report are in the verification evidence root and the [verification record](../../docs/superpowers/verification/2026-11-14-nsh-macos-settings-parity.md). Installer/signing, separate-user installation, second-display, macOS, Linux and Android acceptance remain outside this Windows package task.
 
 ### Performance (2026-11-13)
 
@@ -181,7 +240,25 @@ Screenshots and the machine-readable result are retained outside the repository 
 - [x] Narrow/wide candidate widths, light/dark switching and resize in the real native visual runtime; screenshots and report retained outside the repository.
 - [ ] Installer creation/signing and installation under a separate Windows user account. Inno Setup is not installed; NSH emitted an `.iss` file but no installer.
 
-## Release limitations and cross-platform gates
+### Modes and platform-key verification (2026-11-15, fix round 1)
+
+The current packaged Windows release was built from source `b144a0227c3f5120a2e59a05ecabe3911bc72d04` and verified against EXE SHA-256 `969f94c5f1968c53e8688baf5a50e7614402aeb74609dc97155364c256074bbe`, UI bundle `nsh/bundle.nshc` SHA-256 `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`, and package ZIP SHA-256 `0e0a85034192cb84413b2c17eb0b660160757db86d9ff299dd1a97f87d65a0ff`. Full package identity and payload hashes are recorded outside Git at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-package-identity.json`.
+
+Fix-round settings evidence used BOM-free config writes, actual UI clickable points, isolated child `APPDATA`, and owned HWND checks. It asserted UI and disk values for Shift/Control/Caps Lock/disabled, Chinese and English punctuation widths, and smart punctuation; restart/reload, wrong-type JSON, and applied-unsaved save-error behavior all passed. The machine record is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix1-settings-pass3/settings.json`.
+
+Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed [Task 4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md).
+
+
+### Modes and platform-key verification (2026-11-15, fix round 2)
+
+Round 2 reused the same package and canonical Windows evidence; no product source changed. The controls/width helper passed with six current-release PNGs at logical 1000 and 640 widths, top/lower Preferences captures, UIA bounds/scroll records, and a multiline production configuration error from a valid BOM-free file with an invalid `selection_threshold` string. Evidence: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-controls-width/controls-width.json`.
+
+The platform-key helper retained exact synthetic raw-key assertions and exited 2. Shift symbol/repeat behavior, disabled switching, Xiaohe raw `nihc` exact-once, two Preferences cycles, and orderly close passed. Configured Control-alone and CapsLock did not flip the current release mode despite disk values `control` and `capsLock`; the pure host CapsLock regression passed 1/1. This remains an unresolved native/bridge/runtime discrepancy pending event-chain tracing. Evidence and source-boundary notes: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-platform-keys/platform-keys-investigation.json`.
+
+The punctuation matrix executed 9 data-driven cases over Chinese/English width settings and smart punctuation, including comma/period/question/exclamation, decimal, URL/email/date/path, and quotes. It exited 2: the current harness did not observe the expected Chinese composition after `nihao`, so Chinese cases remain FAIL/incomplete; two direct English cases passed. Evidence: `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix2-punctuation-matrix/punctuation-matrix.json`. No physical keyboard or alternate layout claim is made.
+
+Physical keyboard F, alternate layout, full accessibility navigation, historical pixel P95, startup I/O, unresolved modifier transport, and complete punctuation semantics remain open.
+
 
 The final real-screen first-candidate P95 values remain above the 20 ms target: **62.5448 / 32.9194 / 63.5118 ms**. The direct host path is within its separate local budget, but it does not replace the real-screen measurement. Installer creation, installation under a separate Windows user, and code signing remain unverified; NSH produced an `.iss` description, not a signed installer. An independent gstack/design-builder review is also unverified, so this evidence does not claim that review.
 
@@ -189,3 +266,53 @@ Linux native implementation and display/input acceptance are blocked by the lack
 
 
 No TSF or other system-wide IME integration, AI features, Linux fcitx5, Android, installer signing, or independent design-builder review is included in this foundation.
+
+### Current Task 4 final fix wave (2026-11-15, source 68d286768e217b31b21e343224fff60670170c24)
+
+The actual native repeat stream is now covered at the host boundary. The RED test interleaved `KeyDown(Unidentified, repeat=false)`, `Text("1", repeat=false)`, `KeyDown(Unidentified, repeat=true)`, and `Text("1", repeat=true)`; before the correction, the repeated keydown cleared the candidate marker and the repeated text committed an idle digit. The same stream was exercised for Space. `WindowsHost` now preserves the marker only across repeated `Unidentified` keydown events and continues clearing it at fresh keydown, keyup, focus-loss, selection and paging boundaries. Idle digit and English repeated text remain direct commits. The corrected host test passed 1/1, and the idle/English preservation test passed 1/1. RED/GREEN output is retained at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-host-repeat-red.log` and `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-host-repeat-green.log`.
+
+The source correction commit preceded the release build. The canonical build command was run from the worktree root with `nsh/desktop/scripts/build-windows.ps1`; its literal Rust sections were 3 + 15 + 25 + 21 + 20 + 17 = **101 passed**, NSH check passed, and NSH test reported **89 passed, 0 failed**. The NSH result reconciles as `src\lib.rs` native window-input **13**, plus JavaScript **76**: Preferences 20, Workbench 14, candidate layout 8, native 12, theme 4 and workbench controller 18. The former 88 total was 13 native plus 75 JavaScript before the final Workbench session assertion. Build stdout is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-canonical-build-68d28676.log`; explicit `cd platform-only/windows && cargo test --all-targets` stdout is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-all-targets-68d28676.log` and passed 101 tests plus a zero-test example target.
+
+The release package was built from source `68d286768e217b31b21e343224fff60670170c24`. EXE: **66,256,896 bytes**, SHA-256 `694b0907a4140f03adf76af85622f55b729e60f8e47241dbe42b464cc4d163dc`; UI bundle: **35,286 bytes**, SHA-256 `629aaa7c16230ed34e236f44375fef69e3caf209a7110fe2549a63bb5e9be36f`; ZIP: **76,492,316 bytes**, SHA-256 `fbbfb00d51878e47af4b53e95978c61ff417f0b046d45f32105bda8f2362b334`. The complete 11-payload identity record is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-package-identity-68d28676.json`.
+
+Fresh release proof used owned foreground HWND/UIA, child-only APPDATA and bounded Win32 key input. The affected repeat package record `C:/Temp/lingxi-nsh-english-emoji-20261114/final-fix-native-affected-repeat-3.json` passed 7 bounded cases, including real held digit and Space key paths with one submitted target and no extra encoding, active composition preservation while Shift was held through Preferences release, English/Emoji selection and independent source disable. The current punctuation matrix against this package passed 12/12 at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-current-punctuation-proof-68d28676-rerun/punctuation-matrix.json`. Current host performance is recorded at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-current-host-perf-68d28676.log`: 201 samples, P50/P95/P99/max **1.2701 / 1.3996 / 2.2175 / 2.7389 ms**, excluding NSH rendering.
+
+The component fixture now reports the live capture session and active prop. The production lifecycle test observed the initial session and a later replacement session with `active: true`; it also rejected stale input/status callbacks and accepted no stale commit. The Workbench test command passed **14/14**, with its complete log at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/final-fix-workbench-session.log`.
+
+The earlier broad native failure is diagnosed rather than relabeled: its preserved APPDATA config ended with `english_candidates_enabled: true` and `emoji_candidates_enabled: false` after the preceding intentional independent-disable/pending-pair sequence, while the harness expected both sources to be enabled immediately after reload. A corrected copy changed only that expected Emoji state to disabled and ran in fresh isolated APPDATA; it passed 38 records. The original failure remains at `C:/Temp/lingxi-nsh-english-emoji-20261114/final-fix-native-current.json`, and corrected evidence is `C:/Temp/lingxi-nsh-english-emoji-20261114/final-fix-native-current-corrected-2.json`.
+
+Physical Preferences keyboard F, alternate layout, accessibility traversal, historical real-screen P95 above 20 ms, startup I/O, installer/signing and non-Windows gates remain open. Parent review is required before this wave is accepted.
+
+### Current Task 4 recovery note (2026-11-15, source f9c3a874)
+
+The current Windows package remains in progress. Package identity is recorded at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-final-release/package-identity.json`: EXE SHA-256 `068265bd9e647864b876da75e01d2410f5eff02587b6f4d24cb0b006cbd44f33` (66,255,872 bytes), UI bundle SHA-256 `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb` (35,073 bytes), and ZIP SHA-256 `d8ad78ab40f09fb1dd07b4bc9bcd260d47ef92a3a283596af887abb50ab11bc8` (76,491,659 bytes). The manifest/resource hashes match.
+
+The current package punctuation matrix remains 10/12 PASS: `cn-url` and `cn-email` are still FAIL. A fresh source-only actual-host fixture at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-production-host-trace-round4-url-email/trace.jsonl` drove both cases with Chinese mode, halfwidth punctuation, smart punctuation enabled, and CapsLock false. The 216-line/49,540-byte trace records the actual `NshWindow`, production component availability, shared conversion, and DesktopHost. It reaches the URL/email prefixes, then shows the first `a`/`x` continuation arriving unchanged through component/shared conversion while DesktopHost has empty structured context and creates Chinese candidates; subsequent periods commit `啊.`/`月.`. This is a concrete runtime RED, not an exact package PASS. The earlier 7,483-byte CapsLock-stalled trace remains preserved separately and is not counted as URL/email evidence.
+
+The package build/test evidence is reused from the unchanged current package: Windows groups 3 + 15 + 22 + 21 + 20 + 17 passed, NSH 88/88 passed, and the release host timing record has 201 samples with P50/P95/P99/max `1.207300/1.358200/1.808400/1.882100 ms`, excluding NSH rendering. Physical keyboard F, alternate layout, real-screen ≤20 ms P95, startup I/O, Preferences keyboard accessibility, unknown/dead/IME, full punctuation semantics, and installer/signing gates remain open. See the [current modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and [Task 4 recovery report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md) for evidence paths and limits.
+
+### Current Task 4 source correction (2026-11-15, Shift-prefix fix)
+
+The f9 package failures and the pre-fix component/shared/DesktopHost RED remain preserved in the verification record. The parent-approved trace localized the first drop to the temporary Shift raw-commit path in `platform-only/windows/src/host.rs:325-342`, which omitted `PunctuationState::did_commit` after a successful temporary `Enter` commit. Commit `5f1073147357de6a9d429fce88f9cda889324e8e` adds that one call and a focused host regression at `platform-only/windows/tests/host_input.rs:526`; the regression passes URL/email in both Chinese punctuation widths with per-message snapshot/consume-once checks.
+
+The corrected canonical build used process-local `CARGO_TARGET_DIR=C:\Temp\lingxi-nsh-english-emoji-20261114\proof\target` and exited 0. Windows groups passed **3 + 15 + 23 + 21 + 20 + 17 = 99**, NSH passed **88/88**, and package/resource validation completed. Current identity is recorded at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-package-identity-5f107314.json`: EXE **66,255,872 bytes**, SHA-256 `bf9007d006ea376b827cc79f1a0830ad73ac4feccb327c554a459029e13b2271`; UI bundle **35,073 bytes**, SHA-256 `26b0d42f3bc1b94e240df4d8b9e1d6f83185d7209b5de76a69f007f38a4602bb`; ZIP **76,491,642 bytes**, SHA-256 `6d089a7661546e0ea52688383f1404a6ad1573bb5154a990ef755f910ad5466f`. All 11 ZIP payloads and four manifest resources match.
+
+The current owned-window/UIA punctuation matrix at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-release-punctuation-o/punctuation-matrix.json` passes **12/12** with child-only APPDATA and synthetic SendKeys/keybd_event input. It records `capsInitial=false` and `capsRestored=true`; `cn-url` commits `https://a.com` and `cn-email` commits `x@y.com`. Current-source release host timing at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-host-perf-5f107314.log` is 201 samples, P50/P95/P99/max **1.206500/1.319600/1.883300/2.030600 ms**, excluding NSH rendering.
+
+This scoped fix does not close physical keyboard F, alternate layout, full Preferences keyboard accessibility, startup I/O, historical real-screen ≤20 ms P95, unknown/dead/IME, broader modifier/punctuation, installer/signing, or non-Windows gates. Milestone B remains incomplete. The full evidence is in the [updated verification record](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and [updated Task 4 fix4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md).
+
+## Dictionary and learning verification (2026-11-15)
+
+Task 5 source commit `6f9a2e79e8677849bf42e1ba4b20b239eb276b35` adds trusted producer normalization for development dictionary paths and invalidates stale native picker results when the dictionary context changes. The existing import-side `ParentDir` rejection remains unchanged. Source tests, `nsh check`, the Workbench suite (16/16), Windows Cargo all-targets, and the official `build-windows.ps1` command completed without a reported test failure.
+
+The historical package identity and native records are retained at `C:/Temp/lingxi-nsh-dictionary-learning-20261115/`: `task5-package-inventory.json`, `native-launch-smoke.json`, and `native-ui-library.json`. That executable is 66,591,744 bytes with SHA-256 `f4d78accc29f4528288b47ec6a89770791623cc75734f62b26a7c00fb35d9385`; that ZIP is 76,617,025 bytes with SHA-256 `ef6839f428bce66f0d1d734d16dbfd3635c0803502cdf1faaa6a8fb6d95c0d34`. The package launched in an isolated child-only `%APPDATA%` and UI Automation read the bundled base (600,000 entries) and domain (862,255 entries) metadata. Preferences, dictionary navigation, base selection and extension toggling passed. Import and export native dialog discovery remained incomplete in that historical attempt; the separate continuation below records subsequent evidence.
+
+The required `cargo run --manifest-path platform-only/windows/Cargo.toml --release --example l1_perf` command, plus a larger-stack release rerun and a debug rerun, ended with Windows `STATUS_STACK_OVERFLOW` before samples. No P50/P95/P99/max metric is claimed. The detailed historical gate matrix and exact command outcomes are in [the Task 5 verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md).
+
+The follow-up Task 5 continuation exercises these native dialogs and records both the original source package and an explicitly authorized, narrowly scoped correction with separate evidence. Its test evidence reproduces and fixes stale maintenance views after idle adoption. See the [continuation execution report](../../.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-continuation-report.md); this pointer does not supersede any unresolved acceptance gate above.
+
+### Current package reconciliation (2026-11-19)
+
+Current product source `a14c36600f322da0188b7967979c25a432b25525` contains a one-line heap allocation for the 1 MiB `copy_bounded` buffer. The exact source passed Release all-targets **261/0/1**, explicit NSH **124/124**, and host-only Release `l1_perf` P50/P95/P99/max **1.301500 / 1.472600 / 1.836300 / 2.176800 ms** (20 warmups/201 samples, no NSH rendering). The unchanged official build script produced a package after a retained OpenSSL child-PATH fixture correction; all 11 payloads match their ZIP entries. ZIP SHA-256 is `9547ca7b0fdc22076d7e07cc030e59a5b3e6f89bdb8d39855a8bfe835337147c`.
+
+The fixed package passed a bounded real native-dialog import smoke (5/5), retained inactive-import semantics and a byte-identical private dictionary, and recorded owned 192-DPI wide/narrow captures. Complete parent-pinned native behavior, the exact delta and current package are mapped separately in [the verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md) and [Task 5 report](../../.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-report.md). Native capture/#19, physical keyboard F, installer/signing, startup/import I/O and NSH rendering latency remain open; no PMv2 claim is made for the capture runner.

@@ -1,8 +1,97 @@
-import { host, mount, signal, View } from "nsh";
+import { host, mount, signal, Text, View } from "nsh";
 import { Workbench } from "./Workbench";
-import { CandidateTextMeasurement } from "./native";
+import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot } from "./native";
+import type {
+  VoiceState,
+  DesktopSettings,
+  DesktopSnapshot,
+  AiPreferences,
+  AiState,
+  AiSettingsResult,
+  AiSettingsUpdate,
+  DictionaryLibrarySnapshot,
+  DictionaryOperationResult,
+  DictionaryRole,
+  InputMode,
+  InputState,
+  LearningOperationResult,
+  LearningStatistics,
+  OutputProofStatus,
+  OutputSnapshot,
+  SupplementalSources,
+  WindowInput,
+} from "./native";
+
+type FixtureLibraryDialogProps = {
+  token: number;
+  operation: "import" | "export";
+  onResult: (event: { result: {
+    token: number;
+    operation: "import" | "export";
+    path: string;
+    cancelled: boolean;
+    error: string;
+  } }) => void;
+};
+const scheduledLibraryDialogKeys = new Set<string>();
+function DelayedLibraryDialog(props: FixtureLibraryDialogProps) {
+  const key = `${String(host.params.delayedLibraryDialogKey ?? "default")}:${props.token}:${props.operation}`;
+  if (!scheduledLibraryDialogKeys.has(key)) {
+    scheduledLibraryDialogKeys.add(key);
+    setTimeout(() => {
+      props.onResult({ result: {
+      token: props.token,
+      operation: props.operation,
+      path: "stale-import.lx",
+      cancelled: false,
+      error: "",
+    } });
+    }, 1000);
+  }
+  return <Text>fixture-dialog-open</Text>;
+}
+const delayedLibraryDialog = DelayedLibraryDialog as unknown as typeof LibraryDialog;
+
+type CaptureStatus = { session: number; available: boolean; error: string };
+type CaptureInput = { session: number; input: WindowInput };
+type ControlledCaptureProps = {
+  windowId: string;
+  active: boolean;
+  session: number;
+  onInput: (event: { input: CaptureInput }) => void;
+  onStatus: (event: { status: CaptureStatus }) => void;
+};
+
+let controlledCaptureSession: number | null = null;
+const observedCaptureSession = signal(-1);
+const observedCaptureActive = signal(false);
+const observedCaptureWindowId = signal("");
+function ControlledCapture(props: ControlledCaptureProps) {
+  observedCaptureWindowId.set(props.windowId);
+  const previous = controlledCaptureSession;
+  if (previous !== props.session) {
+    if (previous !== null) {
+      props.onInput({ input: { session: previous, input: {
+        phase: "text", logicalKey: "", decodedText: "STALE", shift: false, ctrl: false,
+        alt: false, meta: false, capsLock: false, altGr: false, repeat: false,
+      } } });
+      props.onStatus({ status: { session: previous, available: false, error: "stale_capture" } });
+    }
+    const unavailable = Array.isArray(host.params.unavailableCaptureSessions)
+      && (host.params.unavailableCaptureSessions as unknown[]).includes(props.session);
+    props.onStatus({ status: {
+      session: props.session,
+      available: !unavailable,
+      error: unavailable ? "fixture_capture_unavailable" : "",
+    } });
+    observedCaptureSession.set(props.session);
+    observedCaptureActive.set(props.active);
+    controlledCaptureSession = props.session;
+  }
+  return <View />;
+}
+const controlledCapture = ControlledCapture as unknown as typeof OwnedWindowInput;
 
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
@@ -17,7 +106,7 @@ let frame: DesktopSnapshot = {
   preedit: [{ text: distinctPreedit ? rawPreedit ? "raw-segments" : "pending-segments" : "nihao", kind: rawPreedit ? 2 : 1 }],
   displayPinyin: host.params.noPinyin === true ? "" : "ni hao",
   rawInput: distinctPreedit ? "raw-fallback" : "nihao",
-  candidates,
+  candidates: candidates.slice(0, 8),
   windowStart: 0,
   highlight: 0,
   hasMore: true,
@@ -26,9 +115,67 @@ let frame: DesktopSnapshot = {
     ? "fixture resources unavailable"
     : host.params.configError === true ? "fixture config invalid" : "",
 };
+let sourceState: SupplementalSources = typeof host.params.supplementalSources === "object" && host.params.supplementalSources !== null
+  ? host.params.supplementalSources as SupplementalSources
+  : {
+      english: { available: true, enabled: true, path: "english-words.tsv", error: "" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    };
+const defaultDictionaryLibrary: DictionaryLibrarySnapshot = {
+  entries: [
+    { id: "bundled-base", role: "base", displayName: "Bundled base", path: "fixture-base.lx", byteLength: 1024, sha256: "fixture-base-sha", entryCount: 10, keyCount: 2, bundled: true, available: true, error: null },
+    { id: "bundled-domain", role: "extension", displayName: "Bundled domain", path: "fixture-domain.lx", byteLength: 512, sha256: "fixture-domain-sha", entryCount: 4, keyCount: 1, bundled: true, available: true, error: null },
+  ],
+  effectiveBaseId: "bundled-base",
+  enabledExtensionIds: ["bundled-domain"],
+  pendingDesiredBaseId: null,
+  pendingEnabledExtensionIds: [],
+  pendingMessage: null,
+  libraryError: null,
+};
+const defaultLearningStatistics: LearningStatistics = {
+  learningEnabled: true,
+  statisticsClearPending: false,
+  userWords: 3,
+  counts: 8,
+  ngrams: 2,
+  tick: 4,
+  droppedEntries: 0,
+  skippedLines: 0,
+  blockedFiles: 0,
+  corruptFiles: 0,
+};
+let dictionaryLibraryState: DictionaryLibrarySnapshot = typeof host.params.dictionaryLibrary === "object" && host.params.dictionaryLibrary !== null
+  ? host.params.dictionaryLibrary as DictionaryLibrarySnapshot
+  : defaultDictionaryLibrary;
+let learningStatisticsState: LearningStatistics = typeof host.params.learningStatistics === "object" && host.params.learningStatistics !== null
+  ? host.params.learningStatistics as LearningStatistics
+  : defaultLearningStatistics;
+const defaultAiPreferences: AiPreferences = {
+  masterEnabled: false,
+  l2Enabled: false,
+  l3AutoConsent: false,
+  provider: "local",
+  replacementSlots: 2,
+  localEndpoint: "http://127.0.0.1:1234/v1/chat/completions",
+  localModel: "local-model",
+  cloudEndpoint: "https://api.example.com/v1/chat/completions",
+  cloudModel: "cloud-model",
+  hasCloudKey: false,
+  cloudConsent: null,
+};
+let aiPreferencesState: AiPreferences = typeof host.params.aiPreferences === "object" && host.params.aiPreferences !== null
+  ? { ...defaultAiPreferences, ...host.params.aiPreferences as Partial<AiPreferences> }
+  : defaultAiPreferences;
 let persistCount = 0;
 let applyCount = 0;
 let reloadCount = 0;
+const dictionaryImportCount = signal(0);
+const dictionaryExportCount = signal(0);
+const processKeyCount = signal(0);
+const focusLostCount = signal(0);
 
 function settingOverrides(name: string): Partial<DesktopSettings> {
   const value = host.params[name];
@@ -40,7 +187,35 @@ function snapshotOverrides(name: string): Partial<DesktopSnapshot> {
   return typeof value === "object" && value !== null ? value as Partial<DesktopSnapshot> : {};
 }
 
+let pendingCommit = "";
+let outputText = "";
+let outputRevision = 0;
+let outputHistory: string[] = [];
+let inputMode: InputMode = "chinese";
+
+function fixtureInputKey(input: WindowInput) {
+  if (input.phase === "text") return { key: "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
+  const logical: Record<string, string> = {
+    Enter: "Enter", Backspace: "Backspace", Escape: "Escape", Tab: "Tab",
+    ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
+    PageUp: "PageUp", PageDown: "PageDown", " ": " ",
+  };
+  const key = logical[input.logicalKey] ?? input.decodedText;
+  return { key, text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
+}
+
+
 function commitFrame(text: string): DesktopSnapshot {
+  if (typeof host.params.dictionaryAfterCommit === "object" && host.params.dictionaryAfterCommit !== null) {
+    dictionaryLibraryState = host.params.dictionaryAfterCommit as DictionaryLibrarySnapshot;
+  }
+  if (typeof host.params.learningAfterCommit === "object" && host.params.learningAfterCommit !== null) {
+    learningStatisticsState = host.params.learningAfterCommit as LearningStatistics;
+  }
+  pendingCommit = text;
+  outputHistory.push(outputText);
+  outputText += text;
+  outputRevision += 1;
   frame = {
     ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "",
     rawInput: "", candidates: [], windowStart: 0, highlight: 0, hasMore: false,
@@ -49,18 +224,156 @@ function commitFrame(text: string): DesktopSnapshot {
   return { ...frame };
 }
 
+const outputSnapshot = (): OutputSnapshot => ({
+  text: outputText,
+  revision: outputRevision,
+  digest: new Uint8Array(32),
+  utf16Len: outputText.length,
+  canUndo: outputHistory.length > 0,
+  spans: [],
+});
+const outputProof = (): OutputProofStatus => ({
+  eligible: outputText.length > 0,
+  readback: outputText,
+  revision: outputRevision,
+  startUtf16: 0,
+  endUtf16: outputText.length,
+  source: outputText.length > 0 ? "l1Candidate" : "",
+});
+
+let previewRevision = -1;
+let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudOrigin: "https://api.example.com", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+const fixtureAiState = () => {
+  if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
+  return { ...fixtureAi };
+};
+let fixtureVoice: VoiceState = { session: "", generation: "0", stage: "idle", language: "fixture zh-CN", availability: "fixture：未使用麦克风", recording: false, partial: "", finalText: "", ticket: "", error: "" };
+let voiceRevision = 0;
+let voiceResolve: ((state: VoiceState) => void) | null = null;
+function voiceEvent(patch: Partial<VoiceState>) {
+  fixtureVoice = { ...fixtureVoice, generation: String(Number(fixtureVoice.generation) + 1), ...patch };
+  const resolve = voiceResolve;
+  voiceResolve = null;
+  resolve?.({ ...fixtureVoice });
+  return { ...fixtureVoice };
+}
+function cancelFixtureVoice() { return voiceEvent({ stage: "cancelled", recording: false, partial: "", finalText: "", ticket: "" }); }
+function fixtureVoiceState() {
+  if (fixtureVoice.session && voiceRevision !== outputRevision && fixtureVoice.stage !== "confirmed") cancelFixtureVoice();
+  return { ...fixtureVoice };
+}
 const fakeHost: WorkbenchHost = {
+  voiceState: fixtureVoiceState,
+  startVoice: () => {
+    voiceRevision = outputRevision;
+    const error = typeof host.params.voiceError === "string" ? host.params.voiceError : "";
+    fixtureVoice = { ...fixtureVoice, session: "fixture-voice:1", generation: "0", stage: error ? "failed" : "capturing", recording: !error, partial: error ? "" : "本地临时文本", finalText: "", ticket: "", error };
+    return fixtureVoiceState();
+  },
+  finishVoice: () => voiceEvent({ stage: "completed", recording: false, partial: "", finalText: "本地最终文本", ticket: "fixture-voice:1:final" }),
+  cancelVoice: cancelFixtureVoice,
+  closeVoice: cancelFixtureVoice,
+  nextVoiceEvent: () => new Promise<VoiceState>((resolve) => { voiceResolve = resolve; }),
+  confirmVoice: (ticket) => {
+    if (ticket && ticket === fixtureVoiceState().ticket) {
+      outputHistory.push(outputText); outputText += fixtureVoice.finalText; outputRevision += 1;
+      pendingCommit = fixtureVoice.finalText;
+      return voiceEvent({ stage: "confirmed", finalText: "", ticket: "" });
+    }
+    return { ...fixtureVoice, error: "fixture stale ticket" };
+  },
+  aiState: fixtureAiState,
+  setAiFirstRow: () => {},
+  advanceAi: async () => fixtureAiState(),
+  setCloudConsent: (scope, granted) => {
+    host.post("setCloudConsent", { scope, granted });
+    aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin: "https://api.example.com", policyRevision: 1, fieldScope: scope, granted } };
+    return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
+  },
+  selectAi: (token, generation) => {
+    const word = fixtureAi.words.find((word) => word.token === token && word.generation === generation);
+    if (!word || generation !== frame.generation) return { ...frame };
+    fixtureAi = { ...fixtureAi, words: [] };
+    return commitFrame(word.text);
+  },
+  startRewrite: async () => {
+    if (host.params.rewritePreview) {
+      previewRevision = outputRevision;
+      fixtureAi = { ...fixtureAi, preview: { original: outputText, replacement: "你好，世界", field: "fixture-field", request: "fixture-request" }, rewriteStatus: "改写预览：请核对完整替换文本后明确确认" };
+    }
+    return fixtureAiState();
+  },
+  confirmRewrite: (field, request) => {
+    const preview = fixtureAiState().preview;
+    if (preview?.field === field && preview.request === request) {
+      outputHistory.push(outputText); outputText = preview.replacement; outputRevision += 1;
+      fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "改写已确认；可撤销原生输出" };
+    }
+    return fixtureAiState();
+  },
+  cancelRewrite: () => { fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "改写已取消；输出未变" }; return fixtureAiState(); },
   snapshot: () => ({ ...frame }),
+  outputSnapshot,
+  outputProof,
+  aiPreferences: () => ({ ...aiPreferencesState, cloudConsent: aiPreferencesState.cloudConsent ? { ...aiPreferencesState.cloudConsent } : null }),
+  configureAi: (update): AiSettingsResult => {
+    host.post("configureAi", {
+      provider: update.provider,
+      masterEnabled: update.masterEnabled,
+      l2Enabled: update.l2Enabled,
+      l3AutoConsent: update.l3AutoConsent,
+      replacementSlots: update.replacementSlots,
+      cloudKeyAction: update.cloudKeyAction,
+      cloudKeyProvided: update.cloudKeyAction === "replace",
+    });
+    const error = typeof host.params.aiSaveError === "string" ? host.params.aiSaveError : "";
+    if (error) return { preferences: { ...aiPreferencesState }, saved: false, error };
+    aiPreferencesState = {
+      ...aiPreferencesState,
+      masterEnabled: update.masterEnabled,
+      l2Enabled: update.l2Enabled,
+      l3AutoConsent: update.l3AutoConsent,
+      provider: update.provider,
+      replacementSlots: update.replacementSlots,
+      localEndpoint: update.localEndpoint,
+      localModel: update.localModel,
+      cloudEndpoint: update.cloudEndpoint,
+      cloudModel: update.cloudModel,
+      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : aiPreferencesState.hasCloudKey,
+    };
+    return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
+  },
+  clearOutput: () => {
+    outputText = "";
+    outputHistory = [];
+    outputRevision += 1;
+    return outputSnapshot();
+  },
+  undoOutput: (expectedRevision) => {
+    if (expectedRevision !== outputRevision || outputHistory.length === 0) return false;
+    outputText = outputHistory.pop() ?? "";
+    outputRevision += 1;
+    return true;
+  },
+  consumeCommit: () => {
+    const commit = pendingCommit;
+    pendingCommit = "";
+    return commit;
+  },
   processKey: (key) => {
+    if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
+      sourceState = host.params.sourceAfterKey as SupplementalSources;
+    }
+    if (host.params.observeKeys === true) processKeyCount.update((count) => count + 1);
     if (key.ctrl || key.alt) return { ...frame };
     if (key.key === "=" || key.key === "]" || key.key === "PageDown") {
       if (!frame.hasMore) return { ...frame };
-      frame = { ...frame, generation: frame.generation + 1, windowStart: 8, hasMore: false, commit: "" };
+      frame = { ...frame, generation: frame.generation + 1, candidates: candidates.slice(8, 16), windowStart: 8, hasMore: false, commit: "" };
       return { ...frame };
     }
     if (key.key === "-" || key.key === "[" || key.key === "PageUp") {
       if (frame.windowStart === 0) return { ...frame };
-      frame = { ...frame, generation: frame.generation + 1, candidates, windowStart: 0, hasMore: true, commit: "" };
+      frame = { ...frame, generation: frame.generation + 1, candidates: candidates.slice(0, 8), windowStart: 0, hasMore: true, commit: "" };
       return { ...frame };
     }
     if (key.key === "Escape") {
@@ -74,25 +387,82 @@ const fakeHost: WorkbenchHost = {
     }
     if (key.key === "Enter") return commitFrame(key.shift ? frame.rawInput : frame.candidates[frame.highlight]?.text ?? frame.rawInput);
     if (key.key === " ") return commitFrame(frame.candidates[frame.highlight]?.text ?? "");
-    if (/^[0-9]$/.test(key.key)) return commitFrame(frame.candidates[(Number(key.key) + 9) % 10]?.text ?? "");
+    if (/^[0-9]$/.test(key.key) && frame.candidates.length) {
+      const offset = Number(key.key) - 1;
+      return offset < frame.candidates.length
+        ? commitFrame(frame.candidates[offset].text)
+        : { ...frame };
+    }
     if (key.text.length === 1) {
       const rawInput = frame.rawInput + key.text;
       frame = { ...frame, generation: frame.generation + 1, preedit: [{ text: rawInput, kind: 1 }], rawInput, commit: "" };
     }
     return { ...frame };
   },
-  select: (index) => commitFrame(frame.candidates[index]?.text ?? ""),
-  info: () => ({
-    info: {
-      dictionaryPath: "fixture.lx", entryCount: 10, keyCount: 2,
-      hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0,
-    },
-    error: typeof host.params.infoError === "string" ? host.params.infoError : "",
+  select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
+  processInput: (input) => {
+    if (input.phase === "focus_lost") {
+      if (host.params.observeFocusLost === true) focusLostCount.update((count) => count + 1);
+      return { ...frame };
+    }
+    return fakeHost.processKey(fixtureInputKey(input));
+  },
+  inputState: () => ({ mode: inputMode, punctuationMode: inputMode === "chinese" ? "fullwidth" : "halfwidth" } as InputState),
+  setInputMode: (mode) => {
+    inputMode = mode;
+    return { ...frame };
+  },
+  info: () => {
+    const privateBase = dictionaryLibraryState.entries.find((entry) =>
+      entry.id === dictionaryLibraryState.effectiveBaseId && entry.role === "base" && !entry.bundled);
+    return {
+      info: {
+        dictionaryPath: privateBase?.path ?? (typeof host.params.dictionaryPath === "string" ? host.params.dictionaryPath : "fixture.lx"),
+        entryCount: privateBase?.entryCount ?? 10, keyCount: privateBase?.keyCount ?? 2,
+        hasLanguageModel: true, hasLearner: true, scheme: "quanpin", schemeCode: 0,
+      },
+      error: typeof host.params.infoError === "string" ? host.params.infoError : "",
+    };
+  },
+  supplementalSources: () => ({
+    english: { ...sourceState.english },
+    emoji: { ...sourceState.emoji },
+    pending: sourceState.pending,
+    pendingMessage: sourceState.pendingMessage,
   }),
   persist: () => {
     persistCount += 1;
     if (host.params.observePersistence === true) host.post("persist", { count: persistCount });
     return "";
+  },
+  dictionaryLibrary: () => ({ ...dictionaryLibraryState, entries: dictionaryLibraryState.entries.map((entry) => ({ ...entry })) }),
+  importDictionary: (role: DictionaryRole, source: string): DictionaryOperationResult => {
+    dictionaryImportCount.update((count) => count + 1);
+    const entry = { ...dictionaryLibraryState.entries[role === "base" ? 0 : 1], id: `${role.toLowerCase()}-imported`, role, path: source, bundled: false };
+    dictionaryLibraryState = { ...dictionaryLibraryState, entries: [...dictionaryLibraryState.entries, entry] };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry, applied: true, saved: true, cancelled: false, error: null };
+  },
+  selectBaseDictionary: (id: string): DictionaryOperationResult => {
+    const saveOnly = host.params.dictionarySelectionSaveRetry === true && dictionaryLibraryState.effectiveBaseId === id;
+    dictionaryLibraryState = { ...dictionaryLibraryState, effectiveBaseId: id };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: !saveOnly, saved: saveOnly || host.params.dictionaryOperationUnsaved !== true, cancelled: false, error: null };
+  },
+  setExtensionEnabled: (id: string, enabled: boolean): DictionaryOperationResult => {
+    const ids = dictionaryLibraryState.enabledExtensionIds.filter((entryId) => entryId !== id);
+    dictionaryLibraryState = { ...dictionaryLibraryState, enabledExtensionIds: enabled ? [...ids, id] : ids };
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: true, saved: true, cancelled: false, error: null };
+  },
+  exportDictionary: (id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult => {
+    dictionaryExportCount.update((count) => count + 1);
+    return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: overwriteConfirmed, saved: overwriteConfirmed, cancelled: !overwriteConfirmed, error: overwriteConfirmed ? null : "overwrite confirmation required" };
+  },
+  learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false, error: null }),
+  clearLearningStatistics: (): LearningOperationResult => {
+    learningStatisticsState = { ...learningStatisticsState, counts: 0, ngrams: 0, tick: 0 };
+    return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
+  },
+  clearPersonalExpressions: (): LearningOperationResult => {
+    return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
   },
   applySettings: (next) => {
     applyCount += 1;
@@ -103,7 +473,16 @@ const fakeHost: WorkbenchHost = {
         persistenceError: "fixture resources unavailable",
       };
     }
-    actualSettings = { ...next, ...settingOverrides("returnedSettings") };
+    if (typeof host.params.sourceAfterApply === "object" && host.params.sourceAfterApply !== null) {
+      sourceState = host.params.sourceAfterApply as SupplementalSources;
+    }
+    const returnedSettings = { ...next, ...settingOverrides("returnedSettings") };
+    const effectiveSettings: DesktopSettings = {
+      ...returnedSettings,
+      englishCandidatesEnabled: sourceState.english.available && returnedSettings.englishCandidatesEnabled,
+      emojiCandidatesEnabled: sourceState.emoji.available && returnedSettings.emojiCandidatesEnabled,
+    };
+    actualSettings = effectiveSettings;
     frame = {
       ...frame,
       generation: frame.generation + 1,
@@ -137,12 +516,23 @@ const fakeHost: WorkbenchHost = {
   },
 };
 
+const useControlledCapture = host.params.controlledCapture === true;
+const captureComponent = useControlledCapture ? controlledCapture : undefined;
+const dialogComponent = host.params.delayedLibraryDialog === true ? delayedLibraryDialog : undefined;
+
 let actualSettings: DesktopSettings = {
   inputScheme: "quanpin",
+  inputModeSwitchKey: "shift",
+  chinesePunctuationMode: "fullwidth",
+  englishPunctuationMode: "halfwidth",
+  smartPunctuationEnabled: true,
   jianpinEnabled: true,
   fuzzyMask: 0,
   pageSize: 8,
+  selectionThreshold: 1,
   learningPaused: true,
+  englishCandidatesEnabled: sourceState.english.enabled,
+  emojiCandidatesEnabled: sourceState.emoji.enabled,
   candidateOrientation: host.params.vertical === true ? "vertical" : "horizontal",
   candidateHorizontalWidth: typeof host.params.width === "number" ? host.params.width : 398,
   showPinyinInCandidates: true,
@@ -152,7 +542,15 @@ const ready = signal(false);
 mount(() => (
   <View>
     <CandidateTextMeasurement />
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} /></If>
+    <If when={host.params.observeDictionaryOperations === true}>
+      <Text>dictionary import calls: {dictionaryImportCount()}</Text>
+      <Text>dictionary export calls: {dictionaryExportCount()}</Text>
+    </If>
+    <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
+    <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
+    <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
+    <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} preserveInitialWindowBounds capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

@@ -1,14 +1,33 @@
 #![forbid(unsafe_code)]
 
-use crate::config::ConfigStore;
-use crate::ffi_host::{FfiHost, HostEvent};
+use crate::ai::{
+    AdmissionIdentity, AdmissionPermit, AdmissionRequest, AiPreferences, AiPreferencesView,
+    AiRequestCancellation, AiSettingsUpdate, DenialReason, L3AutomaticAdmissionRequest,
+    L3AutomaticDenialReason, PrivacyFact, CLOUD_L3_AUTO_SCOPE,
+};
+use crate::config::{ConfigError, ConfigStore};
+use crate::dictionary_library::{
+    DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
+    DictionaryLibrarySnapshot, DictionaryRole,
+};
+use crate::ffi_host::{FfiHost, HostEvent, DELETE_INPUT_KIND, KEY_INPUT_KIND};
+use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
+use crate::output::{OutputDocument, OutputProof};
 use crate::resources::ResourcePaths;
 use crate::types::{
-    DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot, SettingsResult,
+    DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
+    DictionaryOperationResult, LearningOperationResult, OutputSnapshot, OutputSource,
+    SettingsResult, SupplementalSources,
 };
+use ai::l3_contract::{CorrectionKind, L3ProviderRequest, L3ProviderScope};
+use ffi::{LX_SELECTION_INTENT_EXPLICIT, LX_SELECTION_INTENT_PASSIVE};
+use format::ai_contract::digest as contract_digest;
+use format::constants::AI_CONTRACT_SCHEMA;
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct HostPaths {
@@ -30,80 +49,638 @@ impl fmt::Display for HostError {
 
 impl Error for HostError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L3AutomaticAdmissionPermit {
+    proof: OutputProof,
+    config_revision: u64,
+    host_epoch: u64,
+    output_epoch: u64,
+    deadline: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L3ProviderRequestError {
+    AdmissionClosed,
+    Expired,
+    StaleIdentity,
+    NoEligibleProof,
+    ReadbackMismatch,
+    InvalidProofSource,
+    InvalidContract,
+}
+
+impl L3AutomaticAdmissionPermit {
+    pub fn proof(&self) -> &OutputProof {
+        &self.proof
+    }
+
+    pub fn identity(&self) -> (u64, u64, u64) {
+        (self.config_revision, self.host_epoch, self.output_epoch)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PendingSources {
+    english: bool,
+    emoji: bool,
+    save: bool,
+}
+
+struct ModifierPress {
+    combined: bool,
+    repeated: bool,
+}
+
+fn store_ai_preferences(store: &ConfigStore) -> (AiPreferences, Option<String>) {
+    match store.load_ai() {
+        Ok(preferences) => (preferences, None),
+        Err(ConfigError::Json(_)) => (
+            AiPreferences::default(),
+            Some("AI configuration is invalid".to_owned()),
+        ),
+        Err(_) => (
+            AiPreferences::default(),
+            Some("AI configuration could not be loaded".to_owned()),
+        ),
+    }
+}
+
 pub struct WindowsHost {
+    paths: Option<HostPaths>,
+    sources: SupplementalSources,
+    pending_sources: Option<PendingSources>,
+    dictionary_library: Option<DictionaryLibrary>,
+    active_base_id: String,
+    active_extension_ids: Vec<String>,
+    pending_catalog: Option<(String, Vec<String>)>,
+    pending_adoption_failed: bool,
+    engine_epoch: u64,
+    library_write_disabled: bool,
+    library_save_pending: bool,
     engine: Option<FfiHost>,
     config_store: Option<ConfigStore>,
     config: DesktopConfig,
+    ai_preferences: AiPreferences,
+    ai_config_revision: u64,
+    ai_output_epoch: u64,
+    ai_admission_open: bool,
+    // Transient input and engine changes cannot recover a failed cloud settings save.
+    ai_cloud_save_failed: bool,
+    ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>)>,
+    next_ai_request_id: u64,
+    #[cfg(windows)]
+    local_provider: crate::provider::LocalProviderState,
+    #[cfg(windows)]
+    voice: Option<crate::voice::VoiceOwner>,
     learning_enabled: bool,
     learning_write_disabled: bool,
     frame: DesktopSnapshot,
     pending_commit: String,
+    output: OutputDocument,
+    partial_output_trusted: bool,
+    partial_expression_admitted: bool,
+    selection_navigated: bool,
     error: Option<String>,
     error_status: &'static str,
+    input_mode: InputMode,
+    modifier_presses: BTreeMap<String, ModifierPress>,
+    punctuation: PunctuationState,
+    last_candidate_repeat: Option<String>,
 }
 
 impl WindowsHost {
-    pub fn create(config: DesktopConfig, paths: HostPaths) -> Self {
+    pub fn create(mut config: DesktopConfig, paths: HostPaths) -> Self {
+        config
+            .extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
+        let sources = FfiHost::supplemental_sources(&config, &paths.resources);
+        config.english_candidates_enabled = sources.english.enabled;
+        config.emoji_candidates_enabled = sources.emoji.enabled;
         let learning_enabled = !config.learning_paused;
-        match FfiHost::create(&config, &paths.resources, &paths.learning_dir) {
-            Ok((engine, frame)) => Self {
-                engine: Some(engine),
-                config_store: Some(paths.config),
-                config,
-                learning_enabled,
-                learning_write_disabled: false,
-                frame,
-                pending_commit: String::new(),
-                error: None,
-                error_status: "engineError",
-            },
+        let opened_library = DictionaryLibrary::open(&paths.config, paths.resources.clone());
+        let (library, catalog, active_base_id, active_extension_ids, startup_error) =
+            match opened_library {
+                Ok(library) => {
+                    let state = library.snapshot();
+                    let prepared = library
+                        .prepare_selection(&state.effective_base_id, &state.enabled_extension_ids)
+                        .map_err(|error| error.to_string());
+                    match prepared {
+                        Ok(catalog) => (
+                            Some(library),
+                            catalog,
+                            state.effective_base_id,
+                            state.enabled_extension_ids,
+                            state.library_error,
+                        ),
+                        Err(error) => (
+                            Some(library),
+                            DictionaryCatalog {
+                                base: paths.resources.base.clone(),
+                                extensions: vec![paths.resources.domain.clone()],
+                            },
+                            "bundled-base".to_owned(),
+                            vec!["bundled-domain".to_owned()],
+                            Some(error),
+                        ),
+                    }
+                }
+                Err(error) => (
+                    None,
+                    DictionaryCatalog {
+                        base: paths.resources.base.clone(),
+                        extensions: vec![paths.resources.domain.clone()],
+                    },
+                    "bundled-base".to_owned(),
+                    vec!["bundled-domain".to_owned()],
+                    Some(error.to_string()),
+                ),
+            };
+        let opened =
+            FfiHost::create_with_catalog(&config, &paths.resources, &paths.learning_dir, &catalog);
+        let (ai_preferences, ai_error) = store_ai_preferences(&paths.config);
+        let library_startup_error = startup_error;
+        let startup_error = ai_error.clone().or(library_startup_error.clone());
+        let startup_error_status = if ai_error.is_some() {
+            "aiConfigError"
+        } else {
+            "libraryError"
+        };
+        let mut host = match opened {
+            Ok((mut engine, frame)) => {
+                let library_write_disabled = library_startup_error.is_some();
+                engine.set_learning_write_disabled(library_write_disabled);
+                Self {
+                    paths: Some(paths.clone()),
+                    sources,
+                    pending_sources: None,
+                    dictionary_library: library,
+                    active_base_id,
+                    active_extension_ids,
+                    pending_catalog: None,
+                    pending_adoption_failed: false,
+                    engine_epoch: 0,
+                    library_write_disabled,
+                    library_save_pending: false,
+                    engine: Some(engine),
+                    config_store: Some(paths.config.clone()),
+                    ai_preferences,
+                    ai_config_revision: 0,
+                    ai_output_epoch: 0,
+                    ai_admission_open: false,
+                    ai_cloud_save_failed: false,
+                    ai_cancellations: Vec::new(),
+                    next_ai_request_id: 0,
+                    #[cfg(windows)]
+                    local_provider: crate::provider::LocalProviderState::default(),
+                    #[cfg(windows)]
+                    voice: None,
+                    config,
+                    learning_enabled,
+                    learning_write_disabled: false,
+                    frame,
+                    pending_commit: String::new(),
+                    output: OutputDocument::default(),
+                    partial_output_trusted: true,
+                    partial_expression_admitted: true,
+                    selection_navigated: false,
+                    error: startup_error,
+                    error_status: startup_error_status,
+                    input_mode: InputMode::Chinese,
+                    modifier_presses: BTreeMap::new(),
+                    punctuation: PunctuationState::default(),
+                    last_candidate_repeat: None,
+                }
+            }
             Err(error) => Self {
+                paths: Some(paths.clone()),
+                sources,
+                pending_sources: None,
+                dictionary_library: library,
+                active_base_id,
+                active_extension_ids,
+                pending_catalog: None,
+                pending_adoption_failed: false,
+                engine_epoch: 0,
+                library_write_disabled: library_startup_error.is_some(),
+                library_save_pending: false,
                 engine: None,
-                config_store: Some(paths.config),
+                config_store: Some(paths.config.clone()),
+                ai_preferences,
+                ai_config_revision: 0,
+                ai_output_epoch: 0,
+                ai_admission_open: false,
+                ai_cloud_save_failed: false,
+                ai_cancellations: Vec::new(),
+                next_ai_request_id: 0,
+                #[cfg(windows)]
+                local_provider: crate::provider::LocalProviderState::default(),
+                #[cfg(windows)]
+                voice: None,
                 config,
                 learning_enabled,
                 learning_write_disabled: false,
                 frame: DesktopSnapshot::default(),
                 pending_commit: String::new(),
-                error: Some(error.message),
-                error_status: error.status,
+                output: OutputDocument::default(),
+                partial_output_trusted: true,
+                partial_expression_admitted: true,
+                selection_navigated: false,
+                error: startup_error.clone().or(Some(error.message)),
+                error_status: if ai_error.is_some() {
+                    startup_error_status
+                } else {
+                    error.status
+                },
+                input_mode: InputMode::Chinese,
+                modifier_presses: BTreeMap::new(),
+                punctuation: PunctuationState::default(),
+                last_candidate_repeat: None,
             },
+        };
+        host.ai_config_revision = 1;
+        host.ai_admission_open =
+            host.ai_preferences.master_enabled && host.ai_preferences.l2_enabled;
+        if let Some(engine) = host.engine.as_mut() {
+            let enabled = host.ai_preferences.master_enabled && host.ai_preferences.l2_enabled;
+            if let Err(error) =
+                engine.configure_l2(host.ai_config_revision, enabled, &host.ai_preferences)
+            {
+                host.ai_admission_open = false;
+                host.error = Some(error);
+                host.error_status = "aiError";
+            }
         }
+        host
     }
 
     pub fn failed(
-        config: DesktopConfig,
+        mut config: DesktopConfig,
         config_store: Option<ConfigStore>,
         status: &'static str,
         message: String,
     ) -> Self {
+        config
+            .extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
+        let (ai_preferences, ai_error) = config_store
+            .as_ref()
+            .map(store_ai_preferences)
+            .unwrap_or_else(|| (AiPreferences::default(), None));
+        let error_status = if ai_error.is_some() {
+            "aiConfigError"
+        } else {
+            status
+        };
+        let error = ai_error.or(Some(message));
         Self {
+            paths: None,
+            sources: SupplementalSources::default(),
+            pending_sources: None,
+            dictionary_library: None,
+            active_base_id: "bundled-base".to_owned(),
+            active_extension_ids: vec!["bundled-domain".to_owned()],
+            pending_catalog: None,
+            pending_adoption_failed: false,
+            engine_epoch: 0,
+            library_write_disabled: true,
+            library_save_pending: false,
             engine: None,
-            config_store,
+            config_store: config_store.clone(),
+            ai_preferences,
+            ai_config_revision: 0,
+            ai_output_epoch: 0,
+            ai_admission_open: false,
+            ai_cloud_save_failed: false,
+            ai_cancellations: Vec::new(),
+            next_ai_request_id: 0,
+            #[cfg(windows)]
+            local_provider: crate::provider::LocalProviderState::default(),
+            #[cfg(windows)]
+            voice: None,
             learning_enabled: !config.learning_paused,
             learning_write_disabled: true,
             config,
             frame: DesktopSnapshot::default(),
             pending_commit: String::new(),
-            error: Some(message),
-            error_status: status,
+            output: OutputDocument::default(),
+            partial_output_trusted: true,
+            partial_expression_admitted: true,
+            selection_navigated: false,
+            error,
+            error_status,
+            input_mode: InputMode::Chinese,
+            modifier_presses: BTreeMap::new(),
+            punctuation: PunctuationState::default(),
+            last_candidate_repeat: None,
         }
     }
 
     pub fn process_key(&mut self, key: DesktopKey) -> DesktopSnapshot {
-        if key.ctrl || key.alt {
+        self.process_input(WindowInput {
+            phase: InputPhase::KeyDown,
+            logical_key: key.key,
+            decoded_text: key.text,
+            shift: key.shift,
+            ctrl: key.ctrl,
+            alt: key.alt,
+            meta: false,
+            caps_lock: false,
+            alt_gr: false,
+            repeat: false,
+        })
+    }
+
+    pub fn process_input(&mut self, input: WindowInput) -> DesktopSnapshot {
+        match input.phase {
+            InputPhase::FocusLost => {
+                self.invalidate_output_context();
+                #[cfg(windows)]
+                self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+                if let Some(engine) = self.engine.as_mut() {
+                    if let Err(error) = engine.deactivate_l2_input_scope() {
+                        self.error = Some(error);
+                        self.error_status = "aiError";
+                    }
+                }
+                self.modifier_presses.clear();
+                self.punctuation.reset_session();
+                self.last_candidate_repeat = None;
+                self.snapshot()
+            }
+            InputPhase::KeyDown => {
+                self.invalidate_ai_input_context();
+                if !input.repeat || input.logical_key != "Unidentified" {
+                    self.last_candidate_repeat = None;
+                }
+                self.process_key_down(input)
+            }
+            InputPhase::KeyUp => {
+                self.last_candidate_repeat = None;
+                self.process_key_up(input)
+            }
+            InputPhase::Text => {
+                self.invalidate_ai_input_context();
+                if input.repeat
+                    && self.last_candidate_repeat.as_deref() == Some(input.decoded_text.as_str())
+                {
+                    return self.snapshot();
+                }
+                if !input.repeat {
+                    self.last_candidate_repeat = None;
+                }
+                self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
+                if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
+                    self.snapshot()
+                } else if self.input_mode == InputMode::Chinese
+                    && !input.alt_gr
+                    && input.decoded_text.chars().count() == 1
+                    && !self.frame.candidates.is_empty()
+                {
+                    match input.decoded_text.as_str() {
+                        value
+                            if value
+                                .as_bytes()
+                                .first()
+                                .is_some_and(|digit| (b'1'..=b'9').contains(digit)) =>
+                        {
+                            if let Some(event) = digit_event(
+                                &input.decoded_text,
+                                self.frame.window_start,
+                                self.frame.candidates.len(),
+                            ) {
+                                self.last_candidate_repeat = Some(input.decoded_text.clone());
+                                self.process_event(event)
+                            } else {
+                                self.process_decoded_text(&input.decoded_text, input.shift)
+                            }
+                        }
+                        "-" => {
+                            let delta = -1;
+                            self.process_event(HostEvent::MovePage(delta))
+                        }
+                        "[" => self.process_event(HostEvent::MovePage(-1)),
+                        "=" | "]" => self.process_event(HostEvent::MovePage(1)),
+                        " " => {
+                            self.last_candidate_repeat = Some(input.decoded_text.clone());
+                            self.process_event(HostEvent::Space)
+                        }
+                        _ => self.process_decoded_text(&input.decoded_text, input.shift),
+                    }
+                } else {
+                    self.process_decoded_text(&input.decoded_text, input.shift)
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn voice_owner(&mut self) -> &mut crate::voice::VoiceOwner {
+        self.voice
+            .get_or_insert_with(crate::voice::VoiceOwner::default)
+    }
+
+    #[cfg(windows)]
+    pub fn start_synthetic_voice(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        pcm: crate::voice::SyntheticPcm,
+        deadline: Instant,
+        now_ms: u64,
+    ) -> Result<crate::voice::VoiceSession, crate::voice::VoiceError> {
+        if self.engine.is_none() {
+            return Err(crate::voice::VoiceError::Native);
+        }
+        self.voice_owner()
+            .start_synthetic(session_id, privacy, pcm, deadline, now_ms)
+    }
+
+    #[cfg(windows)]
+    pub fn finish_synthetic_voice(&mut self, session: crate::voice::VoiceSession, now_ms: u64) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.finish(session, now_ms);
+        }
+    }
+    #[cfg(windows)]
+    pub fn start_voice_microphone(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        deadline: Instant,
+        now_ms: u64,
+    ) -> Result<crate::voice::VoiceSession, crate::voice::VoiceError> {
+        if self.engine.is_none() {
+            return Err(crate::voice::VoiceError::Native);
+        }
+        self.voice_owner()
+            .start_microphone(session_id, privacy, deadline, now_ms)
+    }
+
+    #[cfg(windows)]
+    pub fn voice_preview(
+        &self,
+        session: crate::voice::VoiceSession,
+    ) -> Option<crate::voice::VoicePreview> {
+        self.voice.as_ref()?.preview(session)
+    }
+
+    #[cfg(windows)]
+    pub fn voice_update(
+        &mut self,
+        session: crate::voice::VoiceSession,
+        now_ms: u64,
+    ) -> Option<crate::voice::VoiceUpdate> {
+        self.voice.as_mut()?.event_update(session, now_ms)
+    }
+
+    #[cfg(windows)]
+    pub fn wait_for_voice_event(
+        &self,
+        session: crate::voice::VoiceSession,
+        generation: u64,
+    ) -> Result<crate::voice::VoiceEventWait, crate::voice::VoiceError> {
+        self.voice
+            .as_ref()
+            .ok_or(crate::voice::VoiceError::InvalidSession)?
+            .wait_for_event(session, generation)
+    }
+
+    #[cfg(windows)]
+    pub fn confirm_voice(&mut self, ticket: crate::voice::VoiceTicket) -> bool {
+        if self.engine.is_none() {
+            return false;
+        }
+        let Some(final_text) = self
+            .voice
+            .as_mut()
+            .and_then(|owner| owner.take_final_for_ticket(ticket))
+        else {
+            return false;
+        };
+        self.append_host_output(&final_text.text, OutputSource::Voice, false)
+    }
+
+    #[cfg(windows)]
+    pub fn poll_synthetic_voice(&mut self, now_ms: u64) -> ::ai::VoiceState {
+        self.voice
+            .as_mut()
+            .map(|owner| owner.poll(now_ms))
+            .unwrap_or(::ai::VoiceState::Idle)
+    }
+
+    #[cfg(windows)]
+    pub fn cancel_synthetic_voice(&mut self, session: crate::voice::VoiceSession, now_ms: u64) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.cancel(session, now_ms);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn take_synthetic_voice_final(
+        &mut self,
+        session: crate::voice::VoiceSession,
+        privacy: PrivacyFact,
+    ) -> Option<crate::voice::RecognizedFinal> {
+        self.voice
+            .as_mut()
+            .and_then(|owner| owner.take_final_if_non_sensitive(session, privacy))
+    }
+
+    #[cfg(windows)]
+    fn invalidate_voice(&mut self, now_ms: u64) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.invalidate(now_ms);
+        }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn admit_synthetic_voice_for_test(
+        &mut self,
+        session_id: u64,
+        privacy: PrivacyFact,
+        now_ms: u64,
+    ) -> Result<crate::voice::VoiceSession, crate::voice::VoiceError> {
+        if self.engine.is_none() {
+            return Err(crate::voice::VoiceError::Native);
+        }
+        self.voice_owner()
+            .admit_for_test(session_id, privacy, now_ms)
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn inject_synthetic_voice_final_for_test(
+        &mut self,
+        session: crate::voice::VoiceSession,
+        text: &str,
+    ) {
+        if let Some(owner) = self.voice.as_mut() {
+            owner.inject_recognized_final_for_test(session, text);
+        }
+    }
+
+    pub fn input_state(&self) -> InputState {
+        InputState {
+            mode: self.input_mode,
+            punctuation_mode: self.punctuation_mode().to_owned(),
+        }
+    }
+
+    pub fn set_input_mode(&mut self, mode: InputMode) -> DesktopSnapshot {
+        if self.input_mode == mode {
             return self.snapshot();
         }
-        let event = match key.key.as_str() {
+        let committed = if !self.frame.raw_input.is_empty() {
+            let committed = self.process_event(HostEvent::Enter);
+            if committed.status == "engineError" {
+                return committed;
+            }
+            Some(committed)
+        } else {
+            None
+        };
+        self.invalidate_output_context();
+        self.input_mode = mode;
+        committed.unwrap_or_else(|| self.snapshot())
+    }
+
+    fn process_key_down(&mut self, input: WindowInput) -> DesktopSnapshot {
+        if is_modifier_key(&input.logical_key) {
+            if !self.modifier_presses.is_empty() {
+                for press in self.modifier_presses.values_mut() {
+                    press.combined = true;
+                }
+            }
+            let entry = self
+                .modifier_presses
+                .entry(input.logical_key.clone())
+                .or_insert(ModifierPress {
+                    combined: false,
+                    repeated: false,
+                });
+            entry.repeated |= input.repeat;
+            if input.repeat {
+                entry.combined = true;
+            }
+            return self.snapshot();
+        }
+        self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
+        if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
+            return self.snapshot();
+        }
+        if input.alt_gr && !input.decoded_text.is_empty() {
+            return self.process_decoded_text(&input.decoded_text, input.shift);
+        }
+        let event = match input.logical_key.as_str() {
             "Backspace" => Some(HostEvent::Backspace),
-            " " => Some(HostEvent::Space),
+            " " | "Space" => Some(HostEvent::Space),
             "Enter" => Some(HostEvent::Enter),
             "Escape" => Some(HostEvent::Escape),
             "ArrowLeft" => Some(HostEvent::MoveSelection(-1)),
             "ArrowRight" => Some(HostEvent::MoveSelection(1)),
             "ArrowUp" | "PageUp" => Some(HostEvent::MovePage(-1)),
             "ArrowDown" | "PageDown" => Some(HostEvent::MovePage(1)),
-            "Tab" if key.shift => Some(HostEvent::MoveSelection(-1)),
+            "Tab" if input.shift => Some(HostEvent::MoveSelection(-1)),
             "Tab" => Some(HostEvent::MoveSelection(1)),
             "-" | "[" => Some(HostEvent::MovePage(-1)),
             "=" | "]" => Some(HostEvent::MovePage(1)),
@@ -114,34 +691,427 @@ impl WindowsHost {
             {
                 digit_event(value, self.frame.window_start, self.frame.candidates.len())
             }
-            value if value.len() == 1 && value.as_bytes()[0].is_ascii_digit() => {
-                if self.frame.candidates.is_empty() {
-                    Some(HostEvent::Char(value.as_bytes()[0]))
-                } else {
-                    None
-                }
-            }
-            _ if key.text.len() == 1 && key.text.as_bytes()[0].is_ascii_graphic() => {
-                Some(HostEvent::Char(key.text.as_bytes()[0]))
-            }
             _ => None,
         };
-        match event {
-            Some(event) => self.process_event(event),
-            None => self.snapshot(),
+        if let Some(event) = event {
+            self.process_event(event)
+        } else if !input.decoded_text.is_empty() {
+            self.process_decoded_text(&input.decoded_text, input.shift)
+        } else {
+            self.snapshot()
+        }
+    }
+
+    fn process_key_up(&mut self, input: WindowInput) -> DesktopSnapshot {
+        if !is_modifier_key(&input.logical_key) {
+            return self.snapshot();
+        }
+        let press = self.modifier_presses.remove(&input.logical_key);
+        let isolated = press
+            .is_some_and(|press| !press.combined && !press.repeated && !input.repeat)
+            && self.modifier_presses.is_empty();
+        if isolated && self.config.input_mode_switch_key == modifier_config_name(&input.logical_key)
+        {
+            self.invalidate_ai_input_context();
+            let mode = if self.input_mode == InputMode::Chinese {
+                InputMode::English
+            } else {
+                InputMode::Chinese
+            };
+            return self.set_input_mode(mode);
+        }
+        self.snapshot()
+    }
+
+    fn mark_combined(&mut self, logical_key: &str, has_text: bool) {
+        if !has_text && is_modifier_key(logical_key) {
+            return;
+        }
+        if !self.modifier_presses.is_empty() {
+            for press in self.modifier_presses.values_mut() {
+                press.combined = true;
+            }
+        }
+    }
+
+    fn process_decoded_text(&mut self, text: &str, temporary_shift: bool) -> DesktopSnapshot {
+        for character in text.chars() {
+            if self.input_mode == InputMode::English || temporary_shift || !character.is_ascii() {
+                if temporary_shift
+                    && self.input_mode == InputMode::Chinese
+                    && !self.frame.raw_input.is_empty()
+                {
+                    let committed = self.process_event(HostEvent::Enter);
+                    if committed.status == "engineError" {
+                        return committed;
+                    }
+                    self.punctuation.did_commit(&committed.commit);
+                }
+                if self.is_punctuation(character) {
+                    if !self.process_punctuation(&character.to_string()) {
+                        return self.current_snapshot();
+                    }
+                } else if !self.append_direct(&character.to_string()) {
+                    return self.current_snapshot();
+                }
+            } else if (character.is_ascii_alphanumeric() || character == '\'')
+                && self
+                    .punctuation
+                    .is_structured_ascii_continuation(self.config.smart_punctuation_enabled)
+            {
+                if !self.append_direct(&character.to_string()) {
+                    return self.current_snapshot();
+                }
+            } else if character.is_ascii_digit() && self.frame.raw_input.is_empty() {
+                if !self.append_direct(&character.to_string()) {
+                    return self.current_snapshot();
+                }
+            } else if character.is_ascii_alphanumeric() || character == '\'' {
+                let event = if character.is_ascii() {
+                    HostEvent::Char(character as u8)
+                } else {
+                    continue;
+                };
+                if self.process_event(event).status == "engineError" {
+                    return self.current_snapshot();
+                }
+            } else if self.is_punctuation(character) {
+                if !self.process_punctuation(&character.to_string()) {
+                    return self.current_snapshot();
+                }
+            } else if !self.append_direct(&character.to_string()) {
+                return self.current_snapshot();
+            }
+        }
+        self.current_snapshot()
+    }
+
+    fn process_punctuation(&mut self, text: &str) -> bool {
+        if self.engine.is_none() {
+            return false;
+        }
+        let mut raw_structure_start = false;
+        if !self.frame.raw_input.is_empty() {
+            raw_structure_start = self.punctuation.is_structure_start(
+                text,
+                &self.frame.raw_input,
+                self.config.smart_punctuation_enabled,
+            );
+            let committed = self.process_event(if raw_structure_start {
+                HostEvent::Enter
+            } else {
+                HostEvent::Space
+            });
+            if committed.status == "engineError" || committed.commit.is_empty() {
+                return false;
+            }
+            self.punctuation.did_commit(&committed.commit);
+        }
+        let (converted, next) = if raw_structure_start {
+            let mut next = self.punctuation.clone();
+            next.did_commit(text);
+            (text.to_owned(), next)
+        } else {
+            self.punctuation.punctuation(
+                text,
+                self.punctuation_mode(),
+                self.config.smart_punctuation_enabled,
+            )
+        };
+        let trusted = !raw_structure_start
+            && self.input_mode == InputMode::Chinese
+            && self.output.can_extend_l1(self.engine_epoch)
+            && converted
+                .chars()
+                .all(|ch| "，。！？；：（）【】「」“”‘’、".contains(ch));
+        if !self.append_host_output(&converted, OutputSource::Punctuation, trusted) {
+            return false;
+        }
+        self.punctuation = next;
+        true
+    }
+
+    fn append_direct(&mut self, text: &str) -> bool {
+        self.append_host_output(text, OutputSource::Direct, false)
+    }
+
+    fn append_host_output(&mut self, text: &str, source: OutputSource, trusted: bool) -> bool {
+        if self.engine.is_none() {
+            return false;
+        }
+        if text.is_empty() {
+            return true;
+        }
+        if self.frame.commit.is_empty() && !self.pending_commit.is_empty() {
+            self.frame.commit = self.pending_commit.clone();
+        }
+        if !trusted {
+            self.invalidate_output_context();
+        }
+        if self
+            .output
+            .append(
+                text,
+                source,
+                trusted,
+                self.engine_epoch,
+                None,
+                self.ai_output_epoch,
+            )
+            .is_none()
+        {
+            self.error = Some("native output capacity exhausted".to_owned());
+            self.error_status = "engineError";
+            return false;
+        }
+        #[cfg(windows)]
+        if trusted {
+            self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        }
+        self.frame.commit.push_str(text);
+        self.pending_commit.push_str(text);
+        self.punctuation.did_commit(text);
+        self.error = None;
+        true
+    }
+
+    fn is_punctuation(&self, character: char) -> bool {
+        ",.!?;:()[]{}@#$%^&*_+|~<>\\-=/'\"`，。！？；：（）【】「」＠＃％＆＊＿＋｜～《》－＝／"
+            .contains(character)
+    }
+
+    fn punctuation_mode(&self) -> &str {
+        match self.input_mode {
+            InputMode::Chinese => &self.config.chinese_punctuation_mode,
+            InputMode::English => &self.config.english_punctuation_mode,
         }
     }
 
     pub fn select(&mut self, index: u32) -> DesktopSnapshot {
+        self.last_candidate_repeat = None;
         self.process_event(HostEvent::Select(index))
     }
 
     pub fn move_selection(&mut self, delta: i16) -> DesktopSnapshot {
+        self.last_candidate_repeat = None;
         self.process_event(HostEvent::MoveSelection(delta))
     }
 
     pub fn move_page(&mut self, delta: i16) -> DesktopSnapshot {
+        self.last_candidate_repeat = None;
         self.process_event(HostEvent::MovePage(delta))
+    }
+
+    pub fn output_proof(&self) -> Option<OutputProof> {
+        self.output.proof(self.engine_epoch, self.ai_output_epoch)
+    }
+
+    pub fn read_output_proof(&self, proof: &OutputProof) -> Option<String> {
+        self.output
+            .read_proof(proof, self.engine_epoch, self.ai_output_epoch)
+            .map(str::to_owned)
+    }
+
+    /// Checks the native prerequisites for a future CloudAuto L3 request without
+    /// sending, consuming, learning, or changing the owned output document.
+    pub fn admit_l3_auto(
+        &self,
+        request: &L3AutomaticAdmissionRequest,
+    ) -> Result<L3AutomaticAdmissionPermit, L3AutomaticDenialReason> {
+        if !self.ai_preferences.master_enabled {
+            return Err(L3AutomaticDenialReason::MasterDisabled);
+        }
+        if !self.ai_preferences.l3_auto_consent {
+            return Err(L3AutomaticDenialReason::ConsentRequired);
+        }
+        if request.provider_scope != CLOUD_L3_AUTO_SCOPE {
+            return Err(L3AutomaticDenialReason::WrongProviderScope);
+        }
+        if !self.ai_admission_open {
+            return Err(L3AutomaticDenialReason::AdmissionClosed);
+        }
+        if Instant::now() >= request.deadline {
+            return Err(L3AutomaticDenialReason::Expired);
+        }
+        let identity = self.ai_admission_identity();
+        if request.config_revision != identity.config_revision
+            || request.host_epoch != identity.host_epoch
+            || request.output_epoch != identity.output_epoch
+        {
+            return Err(L3AutomaticDenialReason::StaleIdentity);
+        }
+        if self.ai_preferences.provider != crate::ai::ProviderPreference::Cloud
+            || !self.ai_preferences.has_cloud_key()
+        {
+            return Err(L3AutomaticDenialReason::ProviderUnavailable);
+        }
+        if crate::ai::validate_cloud_endpoint(&self.ai_preferences.cloud_endpoint).is_err() {
+            return Err(L3AutomaticDenialReason::InvalidEndpoint);
+        }
+        if self.ai_preferences.cloud_l3_grant_revision().is_none() {
+            return Err(L3AutomaticDenialReason::CloudGrantRequired);
+        }
+        let proof = self
+            .output
+            .proof(self.engine_epoch, self.ai_output_epoch)
+            .ok_or(L3AutomaticDenialReason::NoEligibleProof)?;
+        if proof.host_epoch() != identity.host_epoch
+            || proof.output_epoch() != identity.output_epoch
+        {
+            return Err(L3AutomaticDenialReason::StaleIdentity);
+        }
+        if self.read_output_proof(&proof).is_none() {
+            return Err(L3AutomaticDenialReason::ReadbackMismatch);
+        }
+        Ok(L3AutomaticAdmissionPermit {
+            proof,
+            config_revision: identity.config_revision,
+            host_epoch: identity.host_epoch,
+            output_epoch: identity.output_epoch,
+            deadline: request.deadline,
+        })
+    }
+
+    /// Converts a current admitted native proof into the shared CloudAuto request carrier.
+    ///
+    /// This boundary rechecks the permit identity and exact same-owner readback. It only
+    /// constructs data for a later provider stage; it does not send, consume, or mutate state.
+    pub fn prepare_l3_provider_request(
+        &self,
+        permit: &L3AutomaticAdmissionPermit,
+    ) -> Result<L3ProviderRequest, L3ProviderRequestError> {
+        if Instant::now() >= permit.deadline {
+            return Err(L3ProviderRequestError::Expired);
+        }
+        let identity = self.ai_admission_identity();
+        if permit.identity()
+            != (
+                identity.config_revision,
+                identity.host_epoch,
+                identity.output_epoch,
+            )
+        {
+            return Err(L3ProviderRequestError::StaleIdentity);
+        }
+        if !self.ai_admission_open {
+            return Err(L3ProviderRequestError::AdmissionClosed);
+        }
+        let current_proof = self
+            .output
+            .proof(self.engine_epoch, self.ai_output_epoch)
+            .ok_or(L3ProviderRequestError::NoEligibleProof)?;
+        if current_proof != *permit.proof() {
+            return Err(L3ProviderRequestError::ReadbackMismatch);
+        }
+        let expected_text = self
+            .read_output_proof(permit.proof())
+            .ok_or(L3ProviderRequestError::ReadbackMismatch)?;
+        if !matches!(
+            permit.proof().source(),
+            crate::output::OutputProofSource::L1Candidate
+                | crate::output::OutputProofSource::L1WithPunctuation
+        ) {
+            return Err(L3ProviderRequestError::InvalidProofSource);
+        }
+        let expected_utf8_digest = contract_digest(expected_text.as_bytes());
+        let sentence_length_scalars = u32::try_from(expected_text.chars().count())
+            .map_err(|_| L3ProviderRequestError::InvalidContract)?;
+        let request = L3ProviderRequest {
+            schema_version: AI_CONTRACT_SCHEMA,
+            correction_kind: CorrectionKind::TypoOnly,
+            expected_text,
+            expected_utf8_digest,
+            sentence_length_scalars,
+            provider_scope: L3ProviderScope::CloudAuto,
+        };
+        request
+            .validate()
+            .map_err(|_| L3ProviderRequestError::InvalidContract)?;
+        Ok(request)
+    }
+
+    pub fn output_snapshot(&self) -> OutputSnapshot {
+        self.output.snapshot()
+    }
+
+    pub fn prepare_l3_correction(
+        &self,
+        response: &ai::l3_contract::L3ProviderResponse,
+    ) -> Result<crate::output::OutputCorrectionPreview, crate::output::OutputCorrectionError> {
+        self.output
+            .prepare_correction(response, self.engine_epoch, self.ai_output_epoch)
+    }
+
+    pub fn apply_l3_correction(
+        &mut self,
+        preview: &crate::output::OutputCorrectionPreview,
+    ) -> Result<OutputSnapshot, crate::output::OutputCorrectionError> {
+        self.output
+            .apply_correction(preview, self.engine_epoch, self.ai_output_epoch)?;
+        self.invalidate_output_context();
+        self.snapshot();
+        Ok(self.output.snapshot())
+    }
+
+    pub fn correction_is_suppressed(&self, response: &ai::l3_contract::L3ProviderResponse) -> bool {
+        self.output.correction_is_suppressed(response)
+    }
+
+    pub fn clear_output(&mut self) -> OutputSnapshot {
+        self.invalidate_output_context();
+        self.output.clear();
+        self.snapshot();
+        self.output.snapshot()
+    }
+
+    pub fn undo_output(&mut self, expected_revision: u64) -> bool {
+        if !self.output.undo(expected_revision) {
+            return false;
+        }
+        self.invalidate_output_context();
+        self.snapshot();
+        true
+    }
+
+    fn invalidate_ai_input_context(&mut self) {
+        let identity_advanced = self.close_ai_admission();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.invalidate_l2();
+        }
+        let requests_signalled = match self.signal_ai_requests() {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error);
+                self.error_status = "aiCancellationError";
+                false
+            }
+        };
+        self.ai_admission_open =
+            identity_advanced && requests_signalled && !self.ai_cloud_save_failed;
+    }
+
+    fn invalidate_output_context(&mut self) {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.ai_admission_open = false;
+        let identity_advanced = self.close_ai_admission();
+        if let Err(error) = self.signal_ai_requests() {
+            self.error = Some(error);
+            self.error_status = "aiCancellationError";
+        }
+        if !identity_advanced {
+            self.error = Some("AI output revision exhausted".to_owned());
+            self.error_status = "aiRevisionError";
+        }
+        self.output.invalidate();
+        self.partial_output_trusted = self.frame.raw_input.is_empty();
+        self.partial_expression_admitted = self.frame.raw_input.is_empty();
+        if let Some(engine) = self.engine.as_mut() {
+            if let Err(message) = engine.clear_expression_memory() {
+                self.error = Some(message);
+                self.error_status = "engineError";
+            }
+        }
     }
 
     pub fn consume_commit(&mut self) -> String {
@@ -151,11 +1121,823 @@ impl WindowsHost {
 
     pub fn persist(&mut self) -> Result<(), HostError> {
         match self.engine.as_mut() {
-            Some(engine) if self.learning_enabled && !self.learning_write_disabled => {
+            Some(engine)
+                if self.learning_enabled
+                    && !self.learning_write_disabled
+                    && !self.library_write_disabled =>
+            {
                 engine.persist().map_err(host_error)
             }
             _ => Ok(()),
         }
+    }
+
+    pub fn ai_preferences(&self) -> AiPreferencesView {
+        self.ai_preferences.view()
+    }
+
+    pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let previous_admission_open = self.ai_admission_open;
+        let mut next = self.ai_preferences.clone();
+        update
+            .apply(&mut next)
+            .map_err(|_| "AI settings are invalid".to_owned())?;
+        let next_config_revision = self
+            .ai_config_revision
+            .checked_add(1)
+            .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
+        let store = self
+            .config_store
+            .clone()
+            .ok_or_else(|| "configuration path is unavailable".to_owned())?;
+        self.output.revoke_proof();
+        let identity_advanced = self.close_ai_admission();
+        if let Err(error) = self.cancel_ai_requests_and_wait() {
+            self.ai_admission_open = previous_admission_open;
+            return Err(error);
+        }
+        if !identity_advanced {
+            self.ai_admission_open = previous_admission_open;
+            return Err("AI output revision exhausted".to_owned());
+        }
+        if let Err(error) = store.save_ai(&next) {
+            self.ai_cloud_save_failed |= self.ai_preferences.provider
+                == crate::ai::ProviderPreference::Cloud
+                || next.provider == crate::ai::ProviderPreference::Cloud;
+            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
+            return Err(format!("AI settings were not saved: {error}"));
+        }
+        self.ai_preferences = next;
+        self.ai_config_revision = next_config_revision;
+        if let Some(engine) = self.engine.as_mut() {
+            if let Err(error) = engine.configure_l2(
+                next_config_revision,
+                self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
+                &self.ai_preferences,
+            ) {
+                self.error = Some(error.clone());
+                self.error_status = "aiError";
+                return Err(error);
+            }
+        }
+        self.ai_cloud_save_failed = false;
+        self.ai_admission_open = true;
+        Ok(self.ai_preferences.view())
+    }
+
+    /// The canonical engine clock, used only to schedule its already-issued wake.
+    pub fn ai_now_ms(&self) -> u64 {
+        self.engine.as_ref().map_or(0, FfiHost::now_ms)
+    }
+
+    /// Workbench automatic trigger: native proof/readback and sentence boundary,
+    /// not a JavaScript inference from displayed text. All send gates still apply.
+    #[cfg(windows)]
+    pub fn start_sentence_l3_request(
+        &mut self,
+    ) -> Result<Option<crate::provider::CloudL3Job>, crate::provider::CloudL3Error> {
+        if !self.frame.raw_input.is_empty() {
+            return Ok(None);
+        }
+        let Some(text) = self.output_proof().and_then(|proof| self.read_output_proof(&proof)) else {
+            return Ok(None);
+        };
+        if !text.ends_with(['。', '！', '？']) {
+            return Ok(None);
+        }
+        let identity = self.ai_admission_identity();
+        let admission = AdmissionRequest {
+            origin: crate::ai::cloud_origin(&self.ai_preferences.cloud_endpoint).unwrap_or_default(),
+            field_scope: CLOUD_L3_AUTO_SCOPE.to_owned(),
+            // This API targets only this process's noneditable Workbench model.
+            // It never accepts external field privacy or a client-supplied proof.
+            privacy: PrivacyFact::KnownNonSensitive,
+            config_revision: identity.config_revision,
+            host_epoch: identity.host_epoch,
+            output_epoch: identity.output_epoch,
+            deadline: Instant::now() + std::time::Duration::from_millis(8300),
+        };
+        self.start_cloud_l3_request(admission).map(Some)
+    }
+
+    pub fn pending_l2_wake(&self) -> Option<(u64, u64, u64)> {
+        self.engine
+            .as_ref()
+            .and_then(FfiHost::pending_l2_wake)
+            .map(|wake| (wake.generation, wake.deadline_ms, wake.timer_token))
+    }
+
+    pub fn pending_l2_request(&self) -> Option<ffi::ai_wire::L2RequestEnvelope> {
+        self.engine.as_ref().and_then(FfiHost::pending_l2_request)
+    }
+
+    pub fn fire_l2_wake(&mut self, now_ms: u64) -> Result<DesktopSnapshot, String> {
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?;
+        engine.fire_l2_wake(now_ms)?;
+        Ok(self.snapshot())
+    }
+
+    pub fn deliver_l2_result(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<DesktopSnapshot, String> {
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?;
+        engine.deliver_l2_result(payload, now_ms)?;
+        self.frame = engine.current_frame()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_l2_first_row_count(&mut self, generation: u64, count: u32) -> Result<(), String> {
+        self.engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?
+            .set_l2_first_row_count(generation, count)
+    }
+
+    /// Presentation-only marker from the actual installed native projection.
+    pub fn l2_promotion_installed(&self) -> bool {
+        self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
+    }
+
+    pub fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
+        self.engine.as_ref().and_then(FfiHost::l2_overlay)
+    }
+
+    pub fn select_l2_candidate(
+        &mut self,
+        token_id: u64,
+        generation: u64,
+    ) -> Result<DesktopSnapshot, String> {
+        let frame = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?
+            .select_l2(token_id, generation)?;
+        let commit = frame.commit.clone();
+        let mut frame = frame;
+        frame.commit.clear();
+        self.frame = frame;
+        if !commit.is_empty()
+            && !self.append_host_output(&commit, OutputSource::UnverifiedCandidate, false)
+        {
+            return Err("L2 candidate output was rejected".to_owned());
+        }
+        Ok(self.snapshot())
+    }
+
+    pub fn ai_admission_identity(&self) -> AdmissionIdentity {
+        AdmissionIdentity {
+            config_revision: self.ai_config_revision,
+            host_epoch: self.engine_epoch,
+            output_epoch: self.ai_output_epoch,
+            local_transport_available: {
+                #[cfg(windows)]
+                {
+                    crate::provider::available(&self.ai_preferences)
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            },
+        }
+    }
+
+    pub fn admit_ai_request(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<AdmissionPermit, DenialReason> {
+        if !self.ai_admission_open {
+            return Err(DenialReason::AdmissionClosed);
+        }
+        let identity = self.ai_admission_identity();
+        self.ai_preferences.admit(request, &identity)
+    }
+
+    /// Copies the actual scheduled L2 request into transport work without moving the host.
+    /// The returned job must be waited outside this serial owner.
+    #[cfg(windows)]
+    pub fn start_local_l2_request(
+        &mut self,
+        admission: AdmissionRequest,
+        now_ms: u64,
+    ) -> Result<crate::provider::LocalL2Job, crate::provider::LocalL2Error> {
+        self.start_provider_l2_request(admission, now_ms, crate::ai::ProviderPreference::Local)
+    }
+
+    /// Uses the same pending request, transport owner and completion authority as local L2.
+    #[cfg(windows)]
+    pub fn start_cloud_l2_request(
+        &mut self,
+        admission: AdmissionRequest,
+        now_ms: u64,
+    ) -> Result<crate::provider::CloudL2Job, crate::provider::CloudL2Error> {
+        self.start_provider_l2_request(admission, now_ms, crate::ai::ProviderPreference::Cloud)
+    }
+
+    /// Protocol availability is not consent, reachability, or model-quality acceptance.
+    #[cfg(windows)]
+    pub fn cloud_l2_protocol_available(&self) -> bool {
+        crate::provider::cloud_available(&self.ai_preferences)
+    }
+
+    #[cfg(windows)]
+    fn start_provider_l2_request(
+        &mut self,
+        mut admission: AdmissionRequest,
+        now_ms: u64,
+        provider: crate::ai::ProviderPreference,
+    ) -> Result<crate::provider::LocalL2Job, crate::provider::LocalL2Error> {
+        use crate::provider::{LocalL2Error, LocalL2Job, LocalRequestContext};
+        if self.ai_preferences.provider != provider {
+            return Err(LocalL2Error::Unavailable);
+        }
+        let now_ms = now_ms.max(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let request = self
+            .pending_l2_request()
+            .ok_or(LocalL2Error::NoCurrentRequest)?;
+        if now_ms >= request.deadline_ms {
+            return Err(LocalL2Error::Expired);
+        }
+        let expected_privacy = match provider {
+            crate::ai::ProviderPreference::Local => ffi::ai_wire::l2_codec::PRIVACY_LOCAL,
+            crate::ai::ProviderPreference::Cloud => ffi::ai_wire::l2_codec::PRIVACY_CLOUD,
+        };
+        if request.privacy != expected_privacy {
+            return Err(LocalL2Error::Unavailable);
+        }
+        admission.deadline = admission.deadline.min(
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(request.deadline_ms - now_ms),
+        );
+        let permit = self
+            .admit_ai_request(&admission)
+            .map_err(LocalL2Error::Admission)?;
+        if self.local_provider.started.as_ref() == Some(&request) {
+            return Err(LocalL2Error::AlreadyStarted);
+        }
+        if self.next_ai_request_id == u64::MAX {
+            return Err(LocalL2Error::Unavailable);
+        }
+        let body = crate::provider::encode_request(&self.ai_preferences, &request)?;
+        let transport = match provider {
+            crate::ai::ProviderPreference::Local => {
+                crate::transport::start_post(&self.ai_preferences.local_endpoint, &body)
+            }
+            crate::ai::ProviderPreference::Cloud => crate::transport::start_cloud_post(
+                &self.ai_preferences.cloud_endpoint,
+                &body,
+                self.ai_preferences
+                    .cloud_key()
+                    .ok_or(LocalL2Error::Unavailable)?,
+            ),
+        }
+        .map_err(|_| LocalL2Error::Transport)?;
+        let id = self
+            .register_ai_cancellation(Box::new(transport.cancellation_handle()))
+            .map_err(|_| LocalL2Error::Unavailable)?;
+        self.local_provider.started = Some(request.clone());
+        Ok(LocalL2Job {
+            transport,
+            context: LocalRequestContext {
+                owner: self.local_provider.owner.clone(),
+                id,
+                request,
+                admission,
+                permit,
+            },
+        })
+    }
+
+    /// Consumes a same-host completion once, rechecking native admission and exact shared identity.
+    #[cfg(windows)]
+    pub fn complete_local_l2_request(
+        &mut self,
+        completion: crate::provider::LocalL2Completion,
+        now_ms: u64,
+    ) -> Result<DesktopSnapshot, crate::provider::LocalL2Error> {
+        use crate::provider::LocalL2Error;
+        let now_ms = now_ms.max(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let context = completion.context;
+        if !std::sync::Arc::ptr_eq(&context.owner, &self.local_provider.owner) {
+            return Err(LocalL2Error::Stale);
+        }
+        if !self.finish_ai_request(context.id) {
+            return Err(LocalL2Error::AlreadyConsumed);
+        }
+        if self.pending_l2_request().as_ref() != Some(&context.request) {
+            return Err(LocalL2Error::Stale);
+        }
+        if now_ms >= context.request.deadline_ms {
+            return Err(LocalL2Error::Expired);
+        }
+        let permit = self
+            .admit_ai_request(&context.admission)
+            .map_err(LocalL2Error::Admission)?;
+        if permit != context.permit {
+            return Err(LocalL2Error::Stale);
+        }
+        let payload = completion.payload?;
+        self.deliver_l2_result(&payload, now_ms)
+            .map_err(|_| LocalL2Error::InvalidCandidate)
+    }
+
+    /// Cloud and local completions carry the same opaque same-host authority.
+    #[cfg(windows)]
+    pub fn complete_cloud_l2_request(
+        &mut self,
+        completion: crate::provider::CloudL2Completion,
+        now_ms: u64,
+    ) -> Result<DesktopSnapshot, crate::provider::CloudL2Error> {
+        self.complete_local_l2_request(completion, now_ms)
+    }
+
+    /// Starts CloudAuto work from the current native proof. The caller must wait on
+    /// the returned owned job outside this serial owner, then deliver it back here.
+    #[cfg(windows)]
+    pub fn start_cloud_l3_request(
+        &mut self,
+        mut admission: AdmissionRequest,
+    ) -> Result<crate::provider::CloudL3Job, crate::provider::CloudL3Error> {
+        use crate::provider::{CloudL3Error, CloudL3Job};
+        admission.deadline = admission
+            .deadline
+            .min(Instant::now() + std::time::Duration::from_millis(8300));
+        let (permit, grant_revision) = self.admit_cloud_l3(&admission)?;
+        let request = self
+            .prepare_l3_provider_request(&permit)
+            .map_err(CloudL3Error::Request)?;
+        if self.local_provider.l3_started.as_ref() == Some(permit.proof()) {
+            return Err(CloudL3Error::AlreadyStarted);
+        }
+        if self.next_ai_request_id == u64::MAX {
+            return Err(CloudL3Error::Unavailable);
+        }
+        let body = crate::provider::encode_l3_request(&self.ai_preferences, &request)?;
+        let transport = crate::transport::start_cloud_post(
+            &self.ai_preferences.cloud_endpoint,
+            &body,
+            self.ai_preferences
+                .cloud_key()
+                .ok_or(CloudL3Error::Unavailable)?,
+        )
+        .map_err(|_| CloudL3Error::Transport)?;
+        let cancellation = CloudL3Job::cancellation(&transport);
+        let id = self
+            .register_ai_cancellation(Box::new(cancellation.clone()))
+            .map_err(|_| CloudL3Error::Unavailable)?;
+        self.local_provider.l3_started = Some(permit.proof().clone());
+        Ok(CloudL3Job::new(
+            transport,
+            self.local_provider.owner.clone(),
+            id,
+            admission,
+            permit,
+            grant_revision,
+            request,
+            cancellation,
+        ))
+    }
+
+    #[cfg(windows)]
+    fn admit_cloud_l3(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<(L3AutomaticAdmissionPermit, u64), crate::provider::CloudL3Error> {
+        use crate::provider::CloudL3Error;
+        let permit = self
+            .admit_l3_auto(&L3AutomaticAdmissionRequest {
+                provider_scope: request.field_scope.clone(),
+                config_revision: request.config_revision,
+                host_epoch: request.host_epoch,
+                output_epoch: request.output_epoch,
+                deadline: request.deadline,
+            })
+            .map_err(CloudL3Error::Admission)?;
+        if request.privacy != crate::ai::PrivacyFact::KnownNonSensitive {
+            return Err(CloudL3Error::PrivacyUnknownOrSensitive);
+        }
+        if crate::ai::cloud_origin(&self.ai_preferences.cloud_endpoint).as_deref()
+            != Some(request.origin.as_str())
+        {
+            return Err(CloudL3Error::WrongOrigin);
+        }
+        let revision = self
+            .ai_preferences
+            .cloud_l3_grant_revision()
+            .ok_or(CloudL3Error::Unavailable)?;
+        if !crate::provider::cloud_available(&self.ai_preferences) {
+            return Err(CloudL3Error::Unavailable);
+        }
+        Ok((permit, revision))
+    }
+
+    /// Deliver only on the original serial host owner with a fresh privacy fact.
+    /// Consumes delivery authority even when validation fails. No legacy commit or
+    /// learning event is produced by this atomic native output correction.
+    #[cfg(windows)]
+    pub fn complete_cloud_l3_request(
+        &mut self,
+        completion: crate::provider::CloudL3Completion,
+        privacy: crate::ai::PrivacyFact,
+    ) -> Result<crate::provider::CloudL3Outcome, crate::provider::CloudL3Error> {
+        use crate::provider::{CloudL3Error, CloudL3Outcome};
+        let context = completion.context;
+        if !std::sync::Arc::ptr_eq(&context.owner, &self.local_provider.owner) {
+            return Err(CloudL3Error::Stale);
+        }
+        if !self.finish_ai_request(context.id) {
+            return Err(CloudL3Error::AlreadyConsumed);
+        }
+        if context.is_cancelled() {
+            return Err(CloudL3Error::Cancelled);
+        }
+        if Instant::now() >= context.admission.deadline {
+            return Err(CloudL3Error::Expired);
+        }
+        let mut admission = context.admission.clone();
+        admission.privacy = privacy;
+        let (permit, grant_revision) = self.admit_cloud_l3(&admission)?;
+        if permit != context.permit || grant_revision != context.grant_revision {
+            return Err(CloudL3Error::Stale);
+        }
+        let request = self
+            .prepare_l3_provider_request(&permit)
+            .map_err(CloudL3Error::Request)?;
+        if request != context.request {
+            return Err(CloudL3Error::Stale);
+        }
+        let response = completion.payload?;
+        let preview = response
+            .as_ref()
+            .map(|response| self.prepare_l3_correction(response))
+            .transpose()
+            .map_err(CloudL3Error::Correction)?;
+        if Instant::now() >= context.admission.deadline {
+            return Err(CloudL3Error::Expired);
+        }
+        context.claim()?;
+        match preview {
+            None => Ok(CloudL3Outcome::Abstained),
+            Some(preview) => self
+                .apply_l3_correction(&preview)
+                .map(CloudL3Outcome::Applied)
+                .map_err(CloudL3Error::Correction),
+        }
+    }
+
+    /// Starts only an explicit user intent, never an automatic-L3 operation.
+    /// Wait outside this serial owner and return the copied completion here.
+    #[cfg(windows)]
+    pub fn start_rewrite_request(
+        &mut self,
+        intent: crate::rewrite::RewriteIntent,
+        mut admission: AdmissionRequest,
+    ) -> Result<crate::rewrite::RewriteJob, crate::rewrite::RewriteError> {
+        use crate::rewrite::{RewriteCancellation, RewriteContext, RewriteError, RewriteJob};
+        admission.deadline = admission
+            .deadline
+            .min(Instant::now() + std::time::Duration::from_millis(8300));
+        let (proof, grant_revision, request) = self.admit_rewrite(intent, &admission)?;
+        if self
+            .local_provider
+            .rewrite
+            .active
+            .as_ref()
+            .is_some_and(|(_, cancel)| cancel.is_waiting())
+            || self.local_provider.rewrite.preview.is_some()
+        {
+            return Err(RewriteError::AlreadyStarted);
+        }
+        if let Some((id, _)) = self.local_provider.rewrite.active.take() {
+            self.finish_ai_request(id);
+        }
+        if self.next_ai_request_id == u64::MAX {
+            return Err(RewriteError::Unavailable);
+        }
+        let body = crate::rewrite::encode_request(&self.ai_preferences, &request)?;
+        let transport = crate::transport::start_cloud_post(
+            &self.ai_preferences.cloud_endpoint,
+            &body,
+            self.ai_preferences
+                .cloud_key()
+                .ok_or(RewriteError::Unavailable)?,
+        )
+        .map_err(|_| RewriteError::Transport)?;
+        let cancellation = RewriteCancellation::new(&transport);
+        let id = self
+            .register_ai_cancellation(Box::new(cancellation.clone()))
+            .map_err(|_| RewriteError::Unavailable)?;
+        self.local_provider.rewrite.active = Some((id, cancellation.clone()));
+        Ok(RewriteJob {
+            transport: Some(transport),
+            context: RewriteContext {
+                owner: self.local_provider.owner.clone(),
+                id,
+                admission,
+                proof,
+                grant_revision,
+                request,
+                cancellation,
+            },
+        })
+    }
+
+    #[cfg(windows)]
+    fn admit_rewrite(
+        &self,
+        intent: crate::rewrite::RewriteIntent,
+        admission: &AdmissionRequest,
+    ) -> Result<
+        (
+            crate::output::RewriteOutputProof,
+            u64,
+            crate::rewrite::RewriteRequest,
+        ),
+        crate::rewrite::RewriteError,
+    > {
+        use crate::ai::{ProviderPreference, CLOUD_REWRITE_SCOPE};
+        use crate::rewrite::{RewriteError, RewriteRequest};
+        if !self.ai_preferences.master_enabled {
+            return Err(RewriteError::MasterDisabled);
+        }
+        if !self.ai_admission_open {
+            return Err(RewriteError::AdmissionClosed);
+        }
+        if admission.field_scope != CLOUD_REWRITE_SCOPE {
+            return Err(RewriteError::WrongScope);
+        }
+        if admission.privacy != PrivacyFact::KnownNonSensitive {
+            return Err(RewriteError::PrivacyUnknownOrSensitive);
+        }
+        if Instant::now() >= admission.deadline {
+            return Err(RewriteError::Expired);
+        }
+        let identity = self.ai_admission_identity();
+        if (
+            admission.config_revision,
+            admission.host_epoch,
+            admission.output_epoch,
+        ) != (
+            identity.config_revision,
+            identity.host_epoch,
+            identity.output_epoch,
+        ) {
+            return Err(RewriteError::Stale);
+        }
+        if self.ai_preferences.provider != ProviderPreference::Cloud
+            || self.ai_preferences.cloud_key().is_none()
+            || !crate::provider::cloud_available(&self.ai_preferences)
+        {
+            return Err(RewriteError::Unavailable);
+        }
+        if crate::ai::cloud_origin(&self.ai_preferences.cloud_endpoint).as_deref()
+            != Some(admission.origin.as_str())
+        {
+            return Err(RewriteError::WrongOrigin);
+        }
+        let grant_revision = self
+            .ai_preferences
+            .cloud_consent
+            .as_ref()
+            .filter(|grant| {
+                grant.granted
+                    && grant.policy_revision != 0
+                    && grant.origin == admission.origin
+                    && grant.field_scope == CLOUD_REWRITE_SCOPE
+            })
+            .map(|grant| grant.policy_revision)
+            .ok_or(RewriteError::CloudGrantRequired)?;
+        let proof = self
+            .output
+            .rewrite_proof(self.engine_epoch, self.ai_output_epoch)
+            .ok_or(RewriteError::NoEligibleProof)?;
+        let text = self
+            .output
+            .read_rewrite_proof(&proof, self.engine_epoch, self.ai_output_epoch)
+            .ok_or(RewriteError::Stale)?;
+        let request = RewriteRequest::new(intent, text.to_owned())?;
+        Ok((proof, grant_revision, request))
+    }
+
+    #[cfg(windows)]
+    fn revalidate_rewrite(
+        &self,
+        context: &crate::rewrite::RewriteContext,
+        privacy: PrivacyFact,
+    ) -> Result<(), crate::rewrite::RewriteError> {
+        let mut admission = context.admission.clone();
+        admission.privacy = privacy;
+        let (proof, revision, request) = self.admit_rewrite(context.request.intent, &admission)?;
+        if proof != context.proof
+            || revision != context.grant_revision
+            || request != context.request
+        {
+            return Err(crate::rewrite::RewriteError::Stale);
+        }
+        Ok(())
+    }
+
+    /// Produces a native preview only; even valid complete proposals cannot edit output.
+    /// Duplicate/cross-host deliveries cannot consume another request or preview.
+    #[cfg(windows)]
+    pub fn complete_rewrite_request(
+        &mut self,
+        completion: crate::rewrite::RewriteCompletion,
+        privacy: PrivacyFact,
+    ) -> Result<crate::rewrite::RewriteOutcome, crate::rewrite::RewriteError> {
+        use crate::rewrite::{
+            PendingRewrite, RewriteError, RewriteOutcome, RewritePreview, RewritePreviewToken,
+        };
+        let context = completion.context;
+        if !std::sync::Arc::ptr_eq(&context.owner, &self.local_provider.owner) {
+            return Err(RewriteError::Stale);
+        }
+        if !self.finish_ai_request(context.id) {
+            return Err(RewriteError::AlreadyConsumed);
+        }
+        if self
+            .local_provider
+            .rewrite
+            .active
+            .as_ref()
+            .map(|(id, _)| *id)
+            != Some(context.id)
+        {
+            return Err(RewriteError::Stale);
+        }
+        self.local_provider.rewrite.active = None;
+        if !context.cancellation.is_waiting() {
+            return Err(RewriteError::Cancelled);
+        }
+        self.revalidate_rewrite(&context, privacy)?;
+        let Some(replacement_text) = completion.payload? else {
+            context.cancellation.cancel()?;
+            return Ok(RewriteOutcome::Abstained);
+        };
+        if replacement_text == context.request.expected_text {
+            context.cancellation.cancel()?;
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        if Instant::now() >= context.admission.deadline {
+            return Err(RewriteError::Expired);
+        }
+        context.cancellation.preview()?;
+        let view = RewritePreview {
+            token: RewritePreviewToken {
+                field_scope: context.proof.field_scope(),
+                request_id: context.id,
+            },
+            intent: context.request.intent,
+            expected_text: context.request.expected_text.clone(),
+            replacement_text,
+            output_revision: context.proof.revision(),
+            start_utf16: context.proof.start_utf16(),
+            end_utf16: context.proof.end_utf16(),
+        };
+        self.local_provider.rewrite.preview = Some(PendingRewrite {
+            context,
+            view: view.clone(),
+        });
+        Ok(RewriteOutcome::Preview(view))
+    }
+
+    /// Only this separate explicit-confirmation operation can replace native output.
+    /// The token locates a native proposal; client-supplied preview text is never used.
+    #[cfg(windows)]
+    pub fn confirm_rewrite(
+        &mut self,
+        token: crate::rewrite::RewritePreviewToken,
+        privacy: PrivacyFact,
+    ) -> Result<OutputSnapshot, crate::rewrite::RewriteError> {
+        use crate::rewrite::RewriteError;
+        if self
+            .local_provider
+            .rewrite
+            .preview
+            .as_ref()
+            .map(|pending| pending.view.token)
+            != Some(token)
+        {
+            return Err(RewriteError::Stale);
+        }
+        let pending = self
+            .local_provider
+            .rewrite
+            .preview
+            .take()
+            .ok_or(RewriteError::AlreadyConsumed)?;
+        if !pending.context.cancellation.is_preview() {
+            return Err(RewriteError::Cancelled);
+        }
+        self.revalidate_rewrite(&pending.context, privacy)?;
+        if Instant::now() >= pending.context.admission.deadline {
+            return Err(RewriteError::Expired);
+        }
+        pending.context.cancellation.claim()?;
+        self.output
+            .apply_rewrite(
+                &pending.context.proof,
+                &pending.context.request.expected_text,
+                &pending.view.replacement_text,
+                self.engine_epoch,
+                self.ai_output_epoch,
+            )
+            .map_err(RewriteError::Output)?;
+        self.invalidate_output_context();
+        self.snapshot();
+        Ok(self.output.snapshot())
+    }
+
+    #[cfg(windows)]
+    pub fn cancel_rewrite(
+        &mut self,
+        token: crate::rewrite::RewritePreviewToken,
+    ) -> Result<(), crate::rewrite::RewriteError> {
+        if self
+            .local_provider
+            .rewrite
+            .preview
+            .as_ref()
+            .map(|pending| pending.view.token)
+            != Some(token)
+        {
+            return Err(crate::rewrite::RewriteError::Stale);
+        }
+        let pending = self
+            .local_provider
+            .rewrite
+            .preview
+            .take()
+            .ok_or(crate::rewrite::RewriteError::AlreadyConsumed)?;
+        pending.context.cancellation.cancel()
+    }
+
+    pub fn register_ai_cancellation(
+        &mut self,
+        cancellation: Box<dyn AiRequestCancellation>,
+    ) -> Result<u64, String> {
+        let id = self.next_ai_request_id;
+        self.next_ai_request_id = id
+            .checked_add(1)
+            .ok_or_else(|| "AI request identity exhausted".to_owned())?;
+        self.ai_cancellations.push((id, cancellation));
+        Ok(id)
+    }
+
+    pub fn finish_ai_request(&mut self, id: u64) -> bool {
+        let previous_len = self.ai_cancellations.len();
+        self.ai_cancellations
+            .retain(|(request_id, _)| *request_id != id);
+        previous_len != self.ai_cancellations.len()
+    }
+
+    fn close_ai_admission(&mut self) -> bool {
+        self.ai_admission_open = false;
+        #[cfg(windows)]
+        if let Some(pending) = self.local_provider.rewrite.preview.take() {
+            let _ = pending.context.cancellation.cancel();
+        }
+        let Some(next_epoch) = self.ai_output_epoch.checked_add(1) else {
+            self.output.revoke_proof();
+            return false;
+        };
+        self.ai_output_epoch = next_epoch;
+        true
+    }
+
+    fn signal_ai_requests(&self) -> Result<(), String> {
+        let mut first_error = None;
+        for (_, cancellation) in &self.ai_cancellations {
+            if let Err(error) = cancellation.cancel() {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn cancel_ai_requests_and_wait(&mut self) -> Result<(), String> {
+        self.signal_ai_requests()?;
+        let mut first_error = None;
+        for (_, cancellation) in &self.ai_cancellations {
+            if let Err(error) = cancellation.wait_for_completion() {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        self.ai_cancellations.clear();
+        Ok(())
     }
 
     pub fn apply_settings(&mut self, mut next: DesktopSettings) -> SettingsResult {
@@ -182,12 +1964,88 @@ impl WindowsHost {
     }
 
     pub fn reload_config(&mut self) -> SettingsResult {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.output.revoke_proof();
+        let identity_advanced = self.close_ai_admission();
+        if let Err(error) = self.cancel_ai_requests_and_wait() {
+            return SettingsResult {
+                settings: self.settings(),
+                snapshot: self.current_snapshot(),
+                persistence_error: format!("AI request cancellation failed: {error}"),
+            };
+        }
+        if !identity_advanced {
+            return SettingsResult {
+                settings: self.settings(),
+                snapshot: self.current_snapshot(),
+                persistence_error: "AI output revision exhausted".to_owned(),
+            };
+        }
         let result = match self.config_store.as_ref() {
             Some(store) => store.reload().map_err(|error| error.to_string()),
             None => Err("configuration path is unavailable".to_owned()),
         };
         match result {
-            Ok(config) => self.apply_settings_inner(config, false),
+            Ok(config) => {
+                let ai = self
+                    .config_store
+                    .as_ref()
+                    .ok_or_else(|| "configuration path is unavailable".to_owned())
+                    .and_then(|store| {
+                        store
+                            .load_ai()
+                            .map_err(|_| "AI configuration is invalid".to_owned())
+                    });
+                match ai {
+                    Ok(ai) => {
+                        if let Err(error) = FfiHost::validate_settings(&config) {
+                            return SettingsResult {
+                                settings: self.settings(),
+                                snapshot: self.current_snapshot(),
+                                persistence_error: error.message,
+                            };
+                        }
+                        let Some(next_revision) = self.ai_config_revision.checked_add(1) else {
+                            return SettingsResult {
+                                settings: self.settings(),
+                                snapshot: self.current_snapshot(),
+                                persistence_error: "AI configuration revision exhausted".to_owned(),
+                            };
+                        };
+                        let mut applied = self.apply_settings_inner(config, false);
+                        if applied.persistence_error.is_empty() {
+                            self.ai_preferences = ai;
+                            self.ai_config_revision = next_revision;
+                            let enabled = self.ai_preferences.master_enabled
+                                && self.ai_preferences.l2_enabled;
+                            if let Some(engine) = self.engine.as_mut() {
+                                if let Err(error) = engine.configure_l2(
+                                    next_revision,
+                                    enabled,
+                                    &self.ai_preferences,
+                                ) {
+                                    self.ai_admission_open = false;
+                                    applied.persistence_error = error.clone();
+                                    self.error = Some(error);
+                                    self.error_status = "aiError";
+                                }
+                            }
+                        }
+                        if applied.persistence_error.is_empty() {
+                            self.ai_cloud_save_failed = false;
+                            self.ai_admission_open = true;
+                            applied.settings = self.config.clone();
+                        }
+                        applied
+                    }
+                    Err(error) => SettingsResult {
+                        settings: self.settings(),
+                        snapshot: self.current_snapshot(),
+                        persistence_error: error,
+                    },
+                }
+            }
             Err(error) => SettingsResult {
                 settings: self.settings(),
                 snapshot: self.current_snapshot(),
@@ -207,17 +2065,390 @@ impl WindowsHost {
         }
     }
 
-    fn apply_settings_inner(&mut self, next: DesktopSettings, save: bool) -> SettingsResult {
+    pub fn dictionary_library(&self) -> DictionaryLibrarySnapshot {
+        self.library_snapshot()
+    }
+
+    pub fn import_dictionary(
+        &mut self,
+        role: DictionaryRole,
+        source: &std::path::Path,
+    ) -> DictionaryOperationResult {
+        if self.library_write_disabled {
+            return self.dictionary_result(
+                None,
+                false,
+                false,
+                false,
+                Some("dictionary state is write-protected".to_owned()),
+            );
+        }
+        let entry = self
+            .dictionary_library
+            .as_mut()
+            .ok_or_else(|| "dictionary library is unavailable".to_owned())
+            .and_then(|library| {
+                library
+                    .import_dictionary(role, source)
+                    .map_err(|e| e.to_string())
+            });
+        match entry {
+            Ok(entry) => self.dictionary_result(Some(entry), true, true, false, None),
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn select_base_dictionary(&mut self, id: &str) -> DictionaryOperationResult {
+        let (_, mut extensions) = self.pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        let result = self.select_dictionary_catalog(id, &mut extensions);
+        match result {
+            Ok((applied, saved, error)) => {
+                self.dictionary_result(None, applied, saved, false, error)
+            }
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn set_extension_enabled(&mut self, id: &str, enabled: bool) -> DictionaryOperationResult {
+        let (base, mut extensions) = self.pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        if enabled {
+            if !extensions.iter().any(|value| value == id) {
+                extensions.push(id.to_owned());
+            }
+        } else {
+            extensions.retain(|value| value != id);
+        }
+        let result = self.select_dictionary_catalog(&base, &mut extensions);
+        match result {
+            Ok((applied, saved, error)) => {
+                self.dictionary_result(None, applied, saved, false, error)
+            }
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn export_dictionary(
+        &mut self,
+        id: &str,
+        destination: &std::path::Path,
+        overwrite_confirmed: bool,
+    ) -> DictionaryOperationResult {
+        let result = match self.dictionary_library.as_ref() {
+            Some(library) => library.export_dictionary(id, destination, overwrite_confirmed),
+            None => Err(DictionaryLibraryError::InvalidInput(
+                "dictionary library is unavailable".to_owned(),
+            )),
+        };
+        match result {
+            Ok(()) => self.dictionary_result(None, true, true, false, None),
+            Err(error) => {
+                let cancelled = matches!(error, DictionaryLibraryError::OverwriteRequired(_));
+                self.dictionary_result(None, false, false, cancelled, Some(error.to_string()))
+            }
+        }
+    }
+
+    pub fn learning_statistics(&mut self) -> LearningOperationResult {
+        match self.engine.as_mut() {
+            Some(engine) => match engine.learning_statistics() {
+                Ok(statistics) => LearningOperationResult {
+                    statistics,
+                    snapshot: self.current_snapshot(),
+                    applied: true,
+                    error: None,
+                },
+                Err(error) => self.learning_result(false, Some(error)),
+            },
+            None => self.learning_result(false, Some("engine is unavailable".to_owned())),
+        }
+    }
+
+    pub fn clear_learning_statistics(&mut self) -> LearningOperationResult {
+        self.clear_learning(false)
+    }
+
+    pub fn clear_personal_expressions(&mut self) -> LearningOperationResult {
+        self.clear_learning(true)
+    }
+
+    fn clear_learning(&mut self, expressions: bool) -> LearningOperationResult {
+        if !self.frame.raw_input.is_empty() {
+            return self.learning_result(
+                false,
+                Some("cannot clear learning during composition".to_owned()),
+            );
+        }
+        if self.learning_write_disabled || self.library_write_disabled {
+            return self.learning_result(false, Some("learning writes are disabled".to_owned()));
+        }
+        let blocked = self
+            .engine
+            .as_mut()
+            .and_then(|engine| engine.learning_statistics().ok())
+            .is_some_and(|statistics| statistics.blocked_files > 0);
+        if blocked {
+            return self
+                .learning_result(false, Some("learning storage is load-blocked".to_owned()));
+        }
+        let result = match self.engine.as_mut() {
+            Some(engine) if expressions => engine.clear_personal_expressions(),
+            Some(engine) => engine.clear_learning_statistics(),
+            None => Err("engine is unavailable".to_owned()),
+        };
+        match result {
+            Ok((statistics, snapshot)) => {
+                self.frame = snapshot.clone();
+                LearningOperationResult {
+                    statistics,
+                    snapshot,
+                    applied: true,
+                    error: None,
+                }
+            }
+            Err(error) => {
+                let statistics = self
+                    .engine
+                    .as_mut()
+                    .and_then(|engine| engine.learning_statistics().ok())
+                    .unwrap_or_default();
+                LearningOperationResult {
+                    statistics,
+                    snapshot: self.current_snapshot(),
+                    applied: false,
+                    error: Some(error),
+                }
+            }
+        }
+    }
+
+    fn learning_result(&mut self, applied: bool, error: Option<String>) -> LearningOperationResult {
+        let statistics = self
+            .engine
+            .as_mut()
+            .and_then(|engine| engine.learning_statistics().ok())
+            .unwrap_or_default();
+        LearningOperationResult {
+            statistics,
+            snapshot: self.current_snapshot(),
+            applied,
+            error,
+        }
+    }
+
+    fn library_snapshot(&self) -> DictionaryLibrarySnapshot {
+        let mut snapshot = self
+            .dictionary_library
+            .as_ref()
+            .map(DictionaryLibrary::snapshot)
+            .unwrap_or_else(|| DictionaryLibrarySnapshot {
+                entries: Vec::new(),
+                effective_base_id: self.active_base_id.clone(),
+                enabled_extension_ids: self.active_extension_ids.clone(),
+                pending_desired_base_id: None,
+                pending_enabled_extension_ids: Vec::new(),
+                pending_message: None,
+                library_error: Some("dictionary library is unavailable".to_owned()),
+            });
+        snapshot.effective_base_id = self.active_base_id.clone();
+        snapshot.enabled_extension_ids = self.active_extension_ids.clone();
+        if self.library_save_pending {
+            snapshot.library_error =
+                Some("dictionary selection is applied but not saved".to_owned());
+        }
+        if let Some((base, extensions)) = self.pending_catalog.clone() {
+            snapshot.pending_desired_base_id = Some(base);
+            snapshot.pending_enabled_extension_ids = extensions;
+            snapshot.pending_message =
+                Some("dictionary selection is deferred until composition ends".to_owned());
+        }
+        if self.pending_adoption_failed && !self.sources.pending_message.is_empty() {
+            snapshot.pending_message = Some(self.sources.pending_message.clone());
+        }
+        snapshot
+    }
+
+    fn dictionary_result(
+        &self,
+        entry: Option<DictionaryEntry>,
+        applied: bool,
+        saved: bool,
+        cancelled: bool,
+        error: Option<String>,
+    ) -> DictionaryOperationResult {
+        DictionaryOperationResult {
+            library: self.library_snapshot(),
+            snapshot: self.current_snapshot(),
+            entry,
+            applied,
+            saved,
+            cancelled,
+            error,
+        }
+    }
+
+    fn select_dictionary_catalog(
+        &mut self,
+        base_id: &str,
+        extensions: &mut Vec<String>,
+    ) -> Result<(bool, bool, Option<String>), String> {
+        if self.library_save_pending
+            && base_id == self.active_base_id
+            && extensions.as_slice() == self.active_extension_ids.as_slice()
+        {
+            let result = self
+                .dictionary_library
+                .as_mut()
+                .ok_or_else(|| "dictionary library unavailable".to_owned())?
+                .save_accepted_selection(base_id, extensions)
+                .map_err(|error| error.to_string());
+            return match result {
+                Ok(()) => {
+                    self.library_save_pending = false;
+                    self.library_write_disabled = false;
+                    self.set_learning_write_gate();
+                    Ok((false, true, None))
+                }
+                Err(error) => Err(error),
+            };
+        }
+        if self.library_write_disabled
+            && (base_id != self.active_base_id
+                || extensions.as_slice() != self.active_extension_ids.as_slice())
+        {
+            return Err("dictionary state is write-protected".to_owned());
+        }
+        let library = self
+            .dictionary_library
+            .as_ref()
+            .ok_or("dictionary library unavailable")?;
+        extensions.sort_by(|left, right| {
+            let left_bundled = left == "bundled-domain";
+            let right_bundled = right == "bundled-domain";
+            right_bundled
+                .cmp(&left_bundled)
+                .then_with(|| left.cmp(right))
+        });
+        let catalog = library
+            .prepare_selection(base_id, extensions)
+            .map_err(|error| error.to_string())?;
+        if !self.frame.raw_input.is_empty() {
+            self.pending_catalog = Some((base_id.to_owned(), extensions.clone()));
+            return Ok((false, false, None));
+        }
+        self.adopt_catalog(base_id, extensions, &catalog)?;
+        let saved = self
+            .dictionary_library
+            .as_mut()
+            .expect("library checked above")
+            .save_accepted_selection(base_id, extensions)
+            .map_err(|error| {
+                self.library_write_disabled = true;
+                self.library_save_pending = true;
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.set_learning_write_disabled(true);
+                }
+                error.to_string()
+            });
+        match saved {
+            Ok(()) => {
+                self.library_write_disabled = false;
+                self.library_save_pending = false;
+                self.set_learning_write_gate();
+                Ok((true, true, None))
+            }
+            Err(error) => Ok((true, false, Some(format!("已生效但未保存：{error}")))),
+        }
+    }
+
+    fn adopt_catalog(
+        &mut self,
+        base_id: &str,
+        extensions: &[String],
+        catalog: &DictionaryCatalog,
+    ) -> Result<(), String> {
+        let next_epoch = self
+            .engine_epoch
+            .checked_add(1)
+            .ok_or("engine epoch exhausted")?;
+        if self.learning_write_disabled || self.library_write_disabled {
+            return Err("learning writes are disabled until outstanding state is saved".to_owned());
+        }
+        let paths = self.paths.as_ref().ok_or("host paths unavailable")?;
+        let next = self.config.clone();
+        self.engine
+            .as_mut()
+            .ok_or("engine unavailable")?
+            .persist()?;
+        let (mut replacement, mut frame) =
+            FfiHost::create_with_catalog(&next, &paths.resources, &paths.learning_dir, catalog)
+                .map_err(|error| error.message)?;
+        replacement.set_learning_write_disabled(true);
+        let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
+        replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
+        let mut old = self
+            .engine
+            .replace(replacement)
+            .ok_or("engine unavailable")?;
+        old.set_learning_write_disabled(true);
+        drop(old);
+        frame.commit = self.frame.commit.clone();
+        self.frame = frame;
+        self.active_base_id = base_id.to_owned();
+        self.active_extension_ids = extensions.to_vec();
+        self.engine_epoch = next_epoch;
+        self.invalidate_output_context();
+        self.selection_navigated = false;
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_learning_write_disabled(
+                self.learning_write_disabled || self.library_write_disabled,
+            );
+        }
+        Ok(())
+    }
+
+    fn set_learning_write_gate(&mut self) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_learning_write_disabled(
+                self.learning_write_disabled || self.library_write_disabled,
+            );
+        }
+    }
+
+    pub fn supplemental_sources(&self) -> SupplementalSources {
+        let mut sources = self.sources.clone();
+        sources.pending = self.pending_sources.is_some();
+        sources
+    }
+
+    pub fn engine_epoch(&self) -> u64 {
+        self.engine_epoch
+    }
+
+    fn apply_settings_inner(&mut self, mut next: DesktopSettings, save: bool) -> SettingsResult {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.output.revoke_proof();
+        next.extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
         let previous = self.config.clone();
         if self.engine.is_none() {
-            let persistence_error = self
-                .error
-                .clone()
-                .unwrap_or_else(|| "engine is unavailable".to_owned());
             return SettingsResult {
                 settings: previous,
                 snapshot: self.current_snapshot(),
-                persistence_error,
+                persistence_error: self
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "engine is unavailable".to_owned()),
             };
         }
         if let Err(error) = FfiHost::validate_settings(&next) {
@@ -229,58 +2460,265 @@ impl WindowsHost {
                 persistence_error: String::new(),
             };
         }
-
-        let mut applied_frame = None;
-        if let Some(engine) = self.engine.as_mut() {
-            match engine.apply_settings(&next) {
-                Ok(frame) => applied_frame = frame,
-                Err(error) => {
-                    self.learning_enabled = !previous.learning_paused;
-                    self.error = Some(error.message);
-                    self.error_status = error.status;
-                    return SettingsResult {
-                        settings: previous,
-                        snapshot: self.current_snapshot(),
-                        persistence_error: String::new(),
-                    };
-                }
-            }
+        let source_change = next.english_candidates_enabled != previous.english_candidates_enabled
+            || next.emoji_candidates_enabled != previous.emoji_candidates_enabled;
+        let deferred = source_change && !self.frame.raw_input.is_empty();
+        if self.pending_adoption_failed && source_change && !deferred {
+            self.pending_sources = Some(PendingSources {
+                english: next.english_candidates_enabled,
+                emoji: next.emoji_candidates_enabled,
+                save,
+            });
+            self.error = None;
+            self.drain_pending_sources_with_settings(Some(next));
+            let persistence_error = if self.pending_adoption_failed {
+                self.sources.pending_message.clone()
+            } else {
+                self.error.clone().unwrap_or_default()
+            };
+            return SettingsResult {
+                settings: self.config.clone(),
+                snapshot: self.current_snapshot(),
+                persistence_error,
+            };
         }
-
+        let pending_failure = (!source_change && self.pending_adoption_failed)
+            .then(|| self.sources.pending_message.clone());
+        if deferred {
+            self.pending_sources = Some(PendingSources {
+                english: next.english_candidates_enabled,
+                emoji: next.emoji_candidates_enabled,
+                save,
+            });
+            self.pending_adoption_failed = false;
+            self.sources.pending_message = "补充来源将在当前组合结束后生效".to_owned();
+            next.english_candidates_enabled = previous.english_candidates_enabled;
+            next.emoji_candidates_enabled = previous.emoji_candidates_enabled;
+        } else if source_change
+            || (self.pending_sources.is_none() && self.pending_catalog.is_none())
+        {
+            self.pending_sources = None;
+            self.sources.pending_message.clear();
+        }
+        let applied = if source_change && !deferred {
+            self.replace_sources(&mut next)
+        } else {
+            self.engine
+                .as_mut()
+                .expect("checked live engine")
+                .apply_settings(&next)
+                .map(|frame| {
+                    if let Some(frame) = frame {
+                        self.frame = frame;
+                        self.selection_navigated = false;
+                    }
+                })
+                .map_err(|error| error.message)
+        };
+        if let Err(error) = applied {
+            self.sources.pending_message = format!("未生效且未保存：{error}");
+            return SettingsResult {
+                settings: previous,
+                snapshot: self.current_snapshot(),
+                persistence_error: self.sources.pending_message.clone(),
+            };
+        }
         self.config = next;
         self.learning_enabled = !self.config.learning_paused;
-        if let Some(frame) = applied_frame {
-            self.frame = frame;
+        self.error = None;
+        if let Some(message) = pending_failure {
+            self.error = Some(message);
+            self.error_status = "engineError";
         }
-        if self.engine.is_some() {
-            self.error = None;
-        }
-        let mut persistence_error = String::new();
-        if save {
-            let result = match self.config_store.as_ref() {
-                Some(store) => store.save(&self.config).map_err(|error| error.to_string()),
-                None => Err("configuration path is unavailable".to_owned()),
-            };
-            match result {
-                Ok(()) => {
-                    self.learning_write_disabled = false;
-                    if let Some(engine) = self.engine.as_mut() {
-                        engine.set_learning_write_disabled(false);
-                    }
-                }
-                Err(error) => {
-                    self.learning_write_disabled = true;
-                    if let Some(engine) = self.engine.as_mut() {
-                        engine.set_learning_write_disabled(true);
-                    }
-                    persistence_error = format!("已生效但未保存：{error}");
-                }
-            }
+        // A source-only deferred request has applied nothing yet. Saving now could
+        // disable learning writes and prevent the eventual safe replacement.
+        let persistence_error = if save && (!deferred || self.config != previous) {
+            self.save_settings()
+        } else {
+            String::new()
+        };
+        if !persistence_error.is_empty() {
+            self.sources.pending_message = persistence_error.clone();
         }
         SettingsResult {
             settings: self.config.clone(),
             snapshot: self.current_snapshot(),
             persistence_error,
+        }
+    }
+
+    fn replace_sources(&mut self, next: &mut DesktopConfig) -> Result<(), String> {
+        // Keep established learner state durable even if replacement catalog validation fails.
+        self.engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?
+            .persist()?;
+        let (base_id, extension_ids) = self.pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        let catalog = self
+            .dictionary_library
+            .as_ref()
+            .ok_or_else(|| "dictionary library is unavailable".to_owned())?
+            .prepare_selection(&base_id, &extension_ids)
+            .map_err(|error| error.to_string())?;
+        self.replace_runtime(next, &catalog, &base_id, &extension_ids)
+    }
+
+    fn replace_runtime(
+        &mut self,
+        next: &mut DesktopConfig,
+        catalog: &DictionaryCatalog,
+        base_id: &str,
+        extension_ids: &[String],
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let next_epoch = self
+            .engine_epoch
+            .checked_add(1)
+            .ok_or("engine epoch exhausted")?;
+        let paths = self
+            .paths
+            .as_ref()
+            .ok_or_else(|| "host construction paths are unavailable".to_owned())?;
+        let sources = FfiHost::supplemental_sources(next, &paths.resources);
+        next.english_candidates_enabled = sources.english.enabled;
+        next.emoji_candidates_enabled = sources.emoji.enabled;
+        if self.learning_write_disabled || self.library_write_disabled {
+            return Err("learning writes are disabled until outstanding state is saved".to_owned());
+        }
+        let (mut replacement, mut frame) =
+            FfiHost::create_with_catalog(next, &paths.resources, &paths.learning_dir, catalog)
+                .map_err(|error| error.message)?;
+        replacement.set_learning_write_disabled(true);
+        let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
+        replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        let mut old = self
+            .engine
+            .replace(replacement)
+            .expect("checked live engine");
+        old.set_learning_write_disabled(true);
+        drop(old);
+        frame.commit = self.frame.commit.clone();
+        self.frame = frame;
+        self.selection_navigated = false;
+        self.sources = sources;
+        self.active_base_id = base_id.to_owned();
+        self.active_extension_ids = extension_ids.to_vec();
+        self.engine_epoch = next_epoch;
+        self.invalidate_output_context();
+        self.set_learning_write_gate();
+        Ok(())
+    }
+
+    fn save_settings(&mut self) -> String {
+        let result = match self.config_store.as_ref() {
+            Some(store) => store.save(&self.config).map_err(|error| error.to_string()),
+            None => Err("configuration path is unavailable".to_owned()),
+        };
+        self.learning_write_disabled = result.is_err();
+        self.set_learning_write_gate();
+        match result {
+            Ok(()) => String::new(),
+            Err(error) => format!("已生效但未保存：{error}"),
+        }
+    }
+
+    fn drain_pending_sources(&mut self) {
+        self.drain_pending_sources_with_settings(None);
+    }
+
+    fn drain_pending_sources_with_settings(&mut self, requested: Option<DesktopConfig>) {
+        if !self.frame.raw_input.is_empty()
+            || (self.pending_sources.is_none() && self.pending_catalog.is_none())
+            || (self.pending_adoption_failed && requested.is_none())
+        {
+            return;
+        }
+        let pending_sources = self.pending_sources;
+        let pending_catalog = self.pending_catalog.clone();
+        let mut next = requested.unwrap_or_else(|| self.config.clone());
+        if let Some(pending) = pending_sources {
+            next.english_candidates_enabled = pending.english;
+            next.emoji_candidates_enabled = pending.emoji;
+        }
+        let (base_id, extension_ids) = pending_catalog.clone().unwrap_or_else(|| {
+            (
+                self.active_base_id.clone(),
+                self.active_extension_ids.clone(),
+            )
+        });
+        let prepared = self
+            .dictionary_library
+            .as_ref()
+            .ok_or_else(|| "dictionary library unavailable".to_owned())
+            .and_then(|library| {
+                library
+                    .prepare_selection(&base_id, &extension_ids)
+                    .map_err(|error| error.to_string())
+            });
+        let result = prepared.and_then(|catalog| {
+            if pending_sources.is_some() || pending_catalog.is_some() {
+                self.engine
+                    .as_mut()
+                    .ok_or_else(|| "engine is unavailable".to_owned())?
+                    .persist()?;
+                self.replace_runtime(&mut next, &catalog, &base_id, &extension_ids)?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.config = next;
+                self.pending_catalog = None;
+                self.pending_sources = None;
+                self.pending_adoption_failed = false;
+                self.sources.pending_message.clear();
+                self.error = None;
+                if pending_catalog.is_some() {
+                    match self
+                        .dictionary_library
+                        .as_mut()
+                        .unwrap()
+                        .save_accepted_selection(&base_id, &extension_ids)
+                    {
+                        Ok(()) => {
+                            self.library_write_disabled = false;
+                            self.library_save_pending = false;
+                            self.set_learning_write_gate();
+                        }
+                        Err(error) => {
+                            self.library_write_disabled = true;
+                            self.library_save_pending = true;
+                            self.set_learning_write_gate();
+                            self.error = Some(format!("已生效但未保存：{error}"));
+                            self.error_status = "libraryError";
+                        }
+                    }
+                }
+                if pending_sources.is_some_and(|pending| pending.save) {
+                    let error = self.save_settings();
+                    if !error.is_empty() {
+                        self.sources.pending_message = error.clone();
+                    }
+                }
+            }
+            Err(error) => {
+                if pending_catalog.is_some() {
+                    self.pending_adoption_failed = true;
+                } else {
+                    self.pending_sources = None;
+                }
+                self.sources.pending_message = format!("未生效且未保存：{error}");
+                self.error = Some(self.sources.pending_message.clone());
+                self.error_status = "engineError";
+            }
         }
     }
 
@@ -301,24 +2739,186 @@ impl WindowsHost {
     }
 
     fn process_event(&mut self, event: HostEvent) -> DesktopSnapshot {
+        if matches!(event, HostEvent::Space | HostEvent::Select(_)) {
+            if let Some(engine) = self.engine.as_mut() {
+                match engine.current_frame() {
+                    Ok(frame) => self.frame = frame,
+                    Err(message) => {
+                        self.invalidate_output_context();
+                        self.error = Some(message);
+                        self.error_status = "engineError";
+                        return self.current_snapshot();
+                    }
+                }
+            }
+        }
         self.frame.commit.clear();
+        let selected_index = match event {
+            HostEvent::Space => Some(self.frame.highlight),
+            HostEvent::Select(index) => Some(index),
+            _ => None,
+        };
+        let candidate = selected_index
+            .and_then(|index| index.checked_sub(self.frame.window_start))
+            .and_then(|index| self.frame.candidates.get(index as usize))
+            .cloned();
+        let candidate_admitted = candidate.as_ref().is_some_and(|candidate| {
+            candidate.flags == 0
+                && matches!(
+                    (candidate.source, candidate.kind),
+                    (
+                        ffi::abi::LX_CAND_SOURCE_STATIC,
+                        ffi::abi::LX_CAND_KIND_SENTENCE
+                            | ffi::abi::LX_CAND_KIND_WORD
+                            | ffi::abi::LX_CAND_KIND_CHAR
+                            | ffi::abi::LX_CAND_KIND_COMPLETION
+                    ) | (
+                        ffi::abi::LX_CAND_SOURCE_OWNED,
+                        ffi::abi::LX_CAND_KIND_SENTENCE
+                            | ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION
+                    )
+                )
+        });
+        let candidate_trusted = candidate_admitted
+            && candidate.as_ref().is_some_and(|candidate| {
+                candidate.source == ffi::abi::LX_CAND_SOURCE_STATIC
+                    && candidate.kind != ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION
+            });
+        let selection_intent = match &event {
+            HostEvent::Select(_) => LX_SELECTION_INTENT_EXPLICIT,
+            HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
+            _ => LX_SELECTION_INTENT_PASSIVE,
+        };
+        let is_navigation = matches!(event, HostEvent::MoveSelection(_) | HostEvent::MovePage(_));
+        let clears_navigation = matches!(
+            event,
+            HostEvent::Char(_)
+                | HostEvent::Backspace
+                | HostEvent::Escape
+                | HostEvent::Enter
+                | HostEvent::Select(_)
+                | HostEvent::Space
+        );
+        let had_candidates = !self.frame.candidates.is_empty();
+        if clears_navigation || (is_navigation && !had_candidates) {
+            self.selection_navigated = false;
+        }
+        if is_navigation {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.invalidate_l2();
+            }
+        }
         let result = match self.engine.as_mut() {
-            Some(engine) => engine.process(event),
+            Some(engine) => engine.process(event, selection_intent),
             None => return self.current_snapshot(),
+        };
+        let schedule_l2 = matches!(
+            event,
+            HostEvent::Char(_) | HostEvent::Backspace | HostEvent::Space
+        );
+        let l2_input = match event {
+            HostEvent::Char(_) => Some((KEY_INPUT_KIND, 1)),
+            HostEvent::Backspace => Some((DELETE_INPUT_KIND, 1)),
+            HostEvent::Space => Some((KEY_INPUT_KIND, 2)),
+            _ => None,
         };
         match result {
             Ok(frame) => {
+                if !self.pending_adoption_failed {
+                    self.error = None;
+                }
+                if is_navigation {
+                    self.selection_navigated = had_candidates && !frame.candidates.is_empty();
+                }
                 if !frame.commit.is_empty() {
                     self.pending_commit = frame.commit.clone();
+                    let trusted = candidate_trusted && self.partial_output_trusted;
+                    let source = if trusted {
+                        OutputSource::L1Candidate
+                    } else if selected_index.is_some() {
+                        OutputSource::UnverifiedCandidate
+                    } else {
+                        OutputSource::Raw
+                    };
+                    let receipt = self.output.append(
+                        &frame.commit,
+                        source,
+                        trusted,
+                        self.engine_epoch,
+                        Some(frame.generation),
+                        self.ai_output_epoch,
+                    );
+                    let recorded = receipt.is_some();
+                    #[cfg(windows)]
+                    if recorded && trusted {
+                        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+                    }
+                    let verified = receipt.as_ref().is_some_and(|receipt| {
+                        receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
+                    });
+                    if candidate_admitted && self.partial_expression_admitted && verified {
+                        if let (Some(engine), Some(receipt)) = (self.engine.as_mut(), receipt) {
+                            if let Err(message) = engine.observe_expression_output(
+                                receipt.id,
+                                frame.generation,
+                                receipt.field_scope,
+                            ) {
+                                self.output.invalidate();
+                                self.error = Some(message);
+                                self.error_status = "engineError";
+                            }
+                        }
+                    } else {
+                        self.invalidate_output_context();
+                    }
+                    if !recorded {
+                        self.error = Some("native output capacity exhausted".to_owned());
+                        self.error_status = "engineError";
+                    }
+                } else if selected_index.is_some() && !frame.raw_input.is_empty() {
+                    self.partial_output_trusted &= candidate_trusted;
+                    self.partial_expression_admitted &= candidate_admitted;
+                } else if matches!(event, HostEvent::Backspace)
+                    && self
+                        .frame
+                        .preedit
+                        .iter()
+                        .any(|item| item.kind == ffi::abi::LX_PREEDIT_KIND_COMMITTED)
+                {
+                    self.partial_output_trusted = false;
+                    self.partial_expression_admitted = false;
+                }
+                if frame.raw_input.is_empty() {
+                    self.partial_output_trusted = true;
+                    self.partial_expression_admitted = true;
                 }
                 self.frame = frame;
-                self.error = None;
+                if schedule_l2 {
+                    if let Some((kind, arg0)) = l2_input {
+                        if let Some(engine) = self.engine.as_mut() {
+                            if let Err(message) = engine.refresh_l2_input_scope() {
+                                self.error = Some(message);
+                                self.error_status = "aiError";
+                            } else if let Err(message) =
+                                engine.process_l2_input(kind, arg0, self.frame.generation)
+                            {
+                                self.error = Some(message);
+                                self.error_status = "aiError";
+                            }
+                        }
+                    }
+                }
             }
             Err(message) => {
+                self.invalidate_output_context();
+                if is_navigation {
+                    self.selection_navigated = false;
+                }
                 self.error = Some(message);
                 self.error_status = "engineError";
             }
         }
+        self.drain_pending_sources();
         self.current_snapshot()
     }
 
@@ -332,9 +2932,31 @@ impl WindowsHost {
     }
 }
 
+fn is_modifier_key(key: &str) -> bool {
+    matches!(
+        key,
+        "Shift"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "Control"
+            | "ControlLeft"
+            | "ControlRight"
+            | "CapsLock"
+    )
+}
+
+fn modifier_config_name(key: &str) -> &'static str {
+    match key {
+        "Control" | "ControlLeft" | "ControlRight" => "control",
+        "CapsLock" => "capsLock",
+        _ => "shift",
+    }
+}
+
 fn digit_event(value: &str, window_start: u32, candidate_count: usize) -> Option<HostEvent> {
-    let index = window_start + u32::from(value.as_bytes()[0] - b'1');
-    (usize::try_from(index).ok()? < candidate_count).then_some(HostEvent::Select(index))
+    let offset = u32::from(value.as_bytes()[0] - b'1');
+    let index = window_start.checked_add(offset)?;
+    ((offset as usize) < candidate_count).then_some(HostEvent::Select(index))
 }
 
 #[cfg(test)]
@@ -342,13 +2964,583 @@ mod tests {
     use super::digit_event;
 
     #[test]
+    fn numeric_selection_uses_page_local_candidate_count_with_absolute_indices() {
+        assert!(matches!(
+            digit_event("1", 8, 2),
+            Some(super::HostEvent::Select(8))
+        ));
+        assert!(matches!(
+            digit_event("2", 8, 2),
+            Some(super::HostEvent::Select(9))
+        ));
+        assert!(digit_event("3", 8, 2).is_none());
+    }
+
+    #[test]
     fn unavailable_digit_is_not_an_engine_event() {
         assert!(digit_event("9", 0, 2).is_none());
         assert!(digit_event("2", 0, 2).is_some());
-        assert!(digit_event("2", 8, 9).is_none());
+        assert!(digit_event("2", 8, 1).is_none());
     }
 }
 
 fn host_error(message: String) -> HostError {
     HostError { message }
+}
+
+#[cfg(all(windows, test))]
+mod windows_voice_tests {
+    use super::{HostPaths, WindowsHost};
+    use crate::ai::{AiSettingsUpdate, PrivacyFact, ProviderPreference, SecretUpdate};
+    use crate::config::ConfigStore;
+    use crate::input::{InputPhase, WindowInput};
+    use crate::resources::{OptionalResourcePath, ResourcePaths};
+    use crate::types::{DesktopConfig, DesktopKey, OutputSource};
+    use crate::voice::{SyntheticPcm, VoiceError, VoiceSession, VoiceTicket};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    static REAL_ENGINE: Mutex<()> = Mutex::new(());
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn host(root: &Path) -> WindowsHost {
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        WindowsHost::create(
+            DesktopConfig::default(),
+            HostPaths {
+                resources,
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        )
+    }
+
+    fn fixture() -> (MutexGuard<'static, ()>, PathBuf, WindowsHost) {
+        let guard = REAL_ENGINE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let host = host(&root);
+        (guard, root, host)
+    }
+
+    fn pcm() -> SyntheticPcm {
+        SyntheticPcm::mono_22050_pcm16(vec![0, 0]).unwrap()
+    }
+
+    fn focus_lost() -> WindowInput {
+        WindowInput {
+            phase: InputPhase::FocusLost,
+            logical_key: String::new(),
+            decoded_text: String::new(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            caps_lock: false,
+            alt_gr: false,
+            repeat: false,
+        }
+    }
+
+    fn press(host: &mut WindowsHost, key: &str) -> crate::types::DesktopSnapshot {
+        host.process_key(DesktopKey {
+            key: key.to_owned(),
+            text: key.to_owned(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        })
+    }
+
+    fn compose_li(host: &mut WindowsHost) -> u32 {
+        press(host, "l");
+        let mut frame = press(host, "i");
+        loop {
+            if let Some(local) = frame
+                .candidates
+                .iter()
+                .position(|candidate| candidate.text == "理")
+            {
+                return frame.window_start + local as u32;
+            }
+            assert!(frame.has_more, "missing candidate 理 for li");
+            frame = host.move_page(1);
+        }
+    }
+
+    fn final_ticket(host: &mut WindowsHost, session: VoiceSession) -> VoiceTicket {
+        host.inject_synthetic_voice_final_for_test(session, "stale");
+        host.finish_synthetic_voice(session, 2);
+        host.voice_preview(session).unwrap().ticket().unwrap()
+    }
+
+    #[test]
+    fn voice_event_wait_releases_for_host_identity_changes_and_drop() {
+        let (_guard, _root, mut host) = fixture();
+        for id in 30..34 {
+            let session = host
+                .admit_synthetic_voice_for_test(id, PrivacyFact::KnownNonSensitive, 0)
+                .unwrap();
+            let before = host.output_snapshot();
+            let update = host.voice_update(session, 0).unwrap();
+            let wait = host
+                .wait_for_voice_event(session, update.generation)
+                .unwrap();
+            let thread = std::thread::spawn(move || wait.wait());
+            match id {
+                30 => {
+                    host.process_input(focus_lost());
+                }
+                31 => {
+                    host.clear_output();
+                }
+                32 => {
+                    let mut settings = host.settings();
+                    settings.page_size = 5;
+                    host.apply_settings(settings);
+                }
+                _ => {
+                    host.append_host_output("direct", OutputSource::Direct, false);
+                }
+            }
+            assert_eq!(thread.join().unwrap(), Err(VoiceError::Cancelled));
+            assert!(host.voice_update(session, 0).is_none());
+            host.inject_synthetic_voice_final_for_test(session, "late");
+            assert!(host.voice_preview(session).is_none());
+            if id < 33 {
+                assert_eq!(host.output_snapshot().text, before.text);
+            }
+        }
+        let session = host
+            .admit_synthetic_voice_for_test(34, PrivacyFact::KnownNonSensitive, 0)
+            .unwrap();
+        let update = host.voice_update(session, 0).unwrap();
+        let wait = host
+            .wait_for_voice_event(session, update.generation)
+            .unwrap();
+        let thread = std::thread::spawn(move || wait.wait());
+        drop(host);
+        assert_eq!(thread.join().unwrap(), Err(VoiceError::Cancelled));
+    }
+
+    #[test]
+    fn unchanged_or_unavailable_output_preserves_voice_ticket() {
+        let (_guard, _root, mut host) = fixture();
+        let session = host
+            .admit_synthetic_voice_for_test(24, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let ticket = final_ticket(&mut host, session);
+        let before = host.output_snapshot();
+        assert!(host.append_host_output("", OutputSource::Punctuation, true));
+        assert_eq!(host.output_snapshot(), before);
+        assert_eq!(host.voice_preview(session).unwrap().ticket(), Some(ticket));
+
+        let engine = host.engine.take();
+        assert!(!host.append_host_output("，", OutputSource::Punctuation, true));
+        assert_eq!(host.output_snapshot(), before);
+        assert_eq!(host.voice_preview(session).unwrap().ticket(), Some(ticket));
+        host.engine = engine;
+
+        assert!(host.confirm_voice(ticket));
+        assert_eq!(host.output_snapshot().text, "stale");
+        assert!(!host.confirm_voice(ticket));
+    }
+
+    #[test]
+    fn host_voice_final_is_single_and_does_not_change_l1_state() {
+        let (_guard, _root, mut host) = fixture();
+        let before = host.snapshot();
+        let before_output = host.output_snapshot();
+        let session = host
+            .admit_synthetic_voice_for_test(17, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "今天天气很好");
+        host.finish_synthetic_voice(session, 2);
+        let _ = host.poll_synthetic_voice(3);
+        let final_text = host
+            .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+            .unwrap();
+        assert_eq!(final_text.text, "今天天气很好");
+        assert!(host
+            .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+            .is_none());
+        assert_eq!(host.snapshot(), before);
+        assert_eq!(host.output_snapshot(), before_output);
+    }
+
+    #[test]
+    fn voice_confirmation_consumes_native_ticket_once_as_untrusted_output() {
+        let (_guard, _root, mut host) = fixture();
+        let before = host.snapshot();
+        let session = host
+            .admit_synthetic_voice_for_test(18, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "语音内容");
+        host.finish_synthetic_voice(session, 2);
+        let preview = host.voice_preview(session).unwrap();
+        assert_eq!(preview.final_text(), Some("语音内容"));
+        let ticket = preview.ticket().unwrap();
+        assert!(host.confirm_voice(ticket));
+        let output = host.output_snapshot();
+        assert_eq!(output.text, "语音内容");
+        assert_eq!(output.spans.len(), 1);
+        assert_eq!(output.spans[0].source, crate::types::OutputSource::Voice);
+        assert!(!output.spans[0].trusted);
+        assert!(host.output_proof().is_none());
+        assert!(!host.confirm_voice(ticket));
+        let after = host.snapshot();
+        assert_eq!(after.generation, before.generation);
+        assert_eq!(after.raw_input, before.raw_input);
+        assert_eq!(after.candidates, before.candidates);
+    }
+
+    #[test]
+    fn voice_ticket_is_rejected_after_focus_invalidation() {
+        let (_guard, _root, mut host) = fixture();
+        let session = host
+            .admit_synthetic_voice_for_test(19, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "stale");
+        host.finish_synthetic_voice(session, 2);
+        let ticket = host.voice_preview(session).unwrap().ticket().unwrap();
+        host.process_input(focus_lost());
+        assert!(!host.confirm_voice(ticket));
+        assert!(host.output_snapshot().text.is_empty());
+    }
+
+    #[test]
+    fn voice_ticket_is_rejected_after_trusted_l1_commit() {
+        let (_guard, _root, mut host) = fixture();
+        let index = compose_li(&mut host);
+        let session = host
+            .admit_synthetic_voice_for_test(20, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let ticket = final_ticket(&mut host, session);
+
+        assert_eq!(host.select(index).commit, "理");
+        let output = host.output_snapshot();
+        assert_eq!(output.text, "理");
+        assert_eq!(output.spans[0].source, OutputSource::L1Candidate);
+        assert!(output.spans[0].trusted);
+        let proof = host.output_proof().unwrap();
+        assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理"));
+        assert!(!host.confirm_voice(ticket));
+        assert!(host.voice_preview(session).is_none());
+        assert_eq!(host.output_snapshot(), output);
+        assert_eq!(host.consume_commit(), "理");
+        assert!(host.consume_commit().is_empty());
+    }
+
+    #[test]
+    fn voice_ticket_is_rejected_after_trusted_punctuation_commit() {
+        let (_guard, _root, mut host) = fixture();
+        let index = compose_li(&mut host);
+        assert_eq!(host.select(index).commit, "理");
+        assert_eq!(host.consume_commit(), "理");
+        let session = host
+            .admit_synthetic_voice_for_test(21, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let ticket = final_ticket(&mut host, session);
+
+        assert_eq!(press(&mut host, ",").commit, "，");
+        let output = host.output_snapshot();
+        assert_eq!(output.text, "理，");
+        assert_eq!(output.spans[1].source, OutputSource::Punctuation);
+        assert!(output.spans[1].trusted);
+        let proof = host.output_proof().unwrap();
+        assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理，"));
+        assert!(!host.confirm_voice(ticket));
+        assert!(host.voice_preview(session).is_none());
+        assert_eq!(host.output_snapshot(), output);
+        assert_eq!(host.consume_commit(), "，");
+        assert!(host.consume_commit().is_empty());
+    }
+
+    #[test]
+    fn trusted_output_cancels_active_voice_but_composition_does_not() {
+        let (_guard, _root, mut host) = fixture();
+        let first = host
+            .admit_synthetic_voice_for_test(22, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let initial = host.output_snapshot();
+        let index = compose_li(&mut host);
+        assert_eq!(host.output_snapshot(), initial);
+        assert!(host.voice_preview(first).unwrap().ticket().is_none());
+
+        assert_eq!(host.select(index).commit, "理");
+        assert!(host.voice_preview(first).is_none());
+        host.inject_synthetic_voice_final_for_test(first, "late l1");
+        assert!(host.voice_preview(first).is_none());
+
+        let second = host
+            .admit_synthetic_voice_for_test(23, PrivacyFact::KnownNonSensitive, 2)
+            .unwrap();
+        assert!(host.voice_preview(second).unwrap().ticket().is_none());
+        assert_eq!(host.consume_commit(), "理");
+        assert_eq!(press(&mut host, ",").commit, "，");
+        assert!(host.voice_preview(second).is_none());
+        host.inject_synthetic_voice_final_for_test(second, "late punctuation");
+        assert!(host.voice_preview(second).is_none());
+        assert_eq!(host.output_snapshot().text, "理，");
+    }
+
+    #[test]
+    fn host_voice_rejects_privacy_and_preserves_pending_until_fresh_fact() {
+        let (_guard, _root, mut host) = fixture();
+        assert_eq!(
+            host.start_synthetic_voice(
+                1,
+                PrivacyFact::Unknown,
+                pcm(),
+                Instant::now() + Duration::from_secs(1),
+                1,
+            ),
+            Err(VoiceError::Privacy)
+        );
+        let session = host
+            .admit_synthetic_voice_for_test(2, PrivacyFact::KnownNonSensitive, 2)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "pending");
+        assert!(host
+            .take_synthetic_voice_final(session, PrivacyFact::Unknown)
+            .is_none());
+        assert_eq!(
+            host.take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "pending"
+        );
+    }
+
+    #[test]
+    fn host_voice_focus_config_and_cancel_invalidate_pending_text() {
+        {
+            let (_guard, _root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(3, PrivacyFact::KnownNonSensitive, 1)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "focus");
+            host.process_input(focus_lost());
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+
+        {
+            let (_guard, _root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(4, PrivacyFact::KnownNonSensitive, 2)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "config");
+            let ticket = host.voice_preview(session).unwrap().ticket().unwrap();
+            let view = host.ai_preferences();
+            host.configure_ai(AiSettingsUpdate {
+                master_enabled: view.master_enabled,
+                l2_enabled: view.l2_enabled,
+                l3_auto_consent: view.l3_auto_consent,
+                provider: ProviderPreference::Local,
+                replacement_slots: view.replacement_slots,
+                local_endpoint: view.local_endpoint,
+                local_model: view.local_model,
+                cloud_endpoint: view.cloud_endpoint,
+                cloud_model: view.cloud_model,
+                cloud_consent: None,
+                cloud_key: SecretUpdate::Keep,
+            })
+            .unwrap();
+            assert!(!host.confirm_voice(ticket));
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+
+        {
+            let (_guard, _root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(5, PrivacyFact::KnownNonSensitive, 3)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "reload");
+            let _ = host.reload_config();
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+
+        {
+            let (_guard, root, mut host) = fixture();
+            let session = host
+                .admit_synthetic_voice_for_test(7, PrivacyFact::KnownNonSensitive, 5)
+                .unwrap();
+            host.inject_synthetic_voice_final_for_test(session, "reload-failed");
+            fs::write(root.join("config.json"), b"{").unwrap();
+            let result = host.reload_config();
+            assert!(!result.persistence_error.is_empty());
+            assert!(host
+                .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+                .is_none());
+        }
+
+        let (_guard, _root, mut host) = fixture();
+        let session = host
+            .admit_synthetic_voice_for_test(6, PrivacyFact::KnownNonSensitive, 4)
+            .unwrap();
+        host.inject_synthetic_voice_final_for_test(session, "cancel");
+        host.cancel_synthetic_voice(session, 5);
+        assert!(host
+            .take_synthetic_voice_final(session, PrivacyFact::KnownNonSensitive)
+            .is_none());
+    }
+
+    #[test]
+    fn host_voice_rejects_stale_and_cross_host_cancel_and_finish() {
+        let (_guard, _root, mut current_host) = fixture();
+        let stale = current_host
+            .admit_synthetic_voice_for_test(70, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        current_host.cancel_synthetic_voice(stale, 2);
+        let current = current_host
+            .admit_synthetic_voice_for_test(71, PrivacyFact::KnownNonSensitive, 3)
+            .unwrap();
+        current_host.inject_synthetic_voice_final_for_test(current, "current");
+        current_host.cancel_synthetic_voice(stale, 4);
+        current_host.finish_synthetic_voice(stale, 5);
+        assert_eq!(
+            current_host
+                .take_synthetic_voice_final(current, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "current"
+        );
+        drop(_guard);
+
+        let guard = REAL_ENGINE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let first_root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-cancel-first-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let second_root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-cancel-second-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&first_root).unwrap();
+        fs::create_dir_all(&second_root).unwrap();
+        let mut first = host(&first_root);
+        let mut second = host(&second_root);
+        let first_session = first
+            .admit_synthetic_voice_for_test(72, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let second_session = second
+            .admit_synthetic_voice_for_test(72, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        second.inject_synthetic_voice_final_for_test(second_session, "cross-host");
+        second.cancel_synthetic_voice(first_session, 2);
+        second.finish_synthetic_voice(first_session, 3);
+        assert_eq!(
+            second
+                .take_synthetic_voice_final(second_session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "cross-host"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn host_voice_rejects_cross_host_same_requested_id_and_keeps_current_session() {
+        let guard = REAL_ENGINE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let first_root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-first-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let second_root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-second-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&first_root).unwrap();
+        fs::create_dir_all(&second_root).unwrap();
+        let mut first = host(&first_root);
+        let mut second = host(&second_root);
+        let first_session = first
+            .admit_synthetic_voice_for_test(99, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        let second_session = second
+            .admit_synthetic_voice_for_test(99, PrivacyFact::KnownNonSensitive, 1)
+            .unwrap();
+        assert_ne!(first_session, second_session);
+        first.inject_synthetic_voice_final_for_test(first_session, "first");
+        second.inject_synthetic_voice_final_for_test(second_session, "second");
+        assert!(second
+            .take_synthetic_voice_final(first_session, PrivacyFact::KnownNonSensitive)
+            .is_none());
+        assert_eq!(
+            second
+                .take_synthetic_voice_final(second_session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "second"
+        );
+        assert_eq!(
+            first
+                .take_synthetic_voice_final(first_session, PrivacyFact::KnownNonSensitive)
+                .unwrap()
+                .text,
+            "first"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn uninitialized_host_rejects_speech_admission() {
+        let root = std::env::temp_dir().join(format!(
+            "lingxi-host-voice-invalid-{}",
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let missing = root.join("missing");
+        let mut host = WindowsHost::create(
+            DesktopConfig::default(),
+            HostPaths {
+                resources: ResourcePaths {
+                    base: missing.join("base.lx"),
+                    domain: missing.join("domain.lx"),
+                    english: OptionalResourcePath {
+                        path: None,
+                        error: String::new(),
+                    },
+                    emoji: OptionalResourcePath {
+                        path: None,
+                        error: String::new(),
+                    },
+                },
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        );
+        assert_eq!(
+            host.start_synthetic_voice(
+                1,
+                PrivacyFact::KnownNonSensitive,
+                pcm(),
+                Instant::now() + Duration::from_secs(1),
+                1,
+            ),
+            Err(VoiceError::Native)
+        );
+    }
 }

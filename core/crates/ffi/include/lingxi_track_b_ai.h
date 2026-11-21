@@ -7,8 +7,36 @@
 
 #include "lingxi_track_a.h"
 
+#define LX_AI_INPUT_VERSION 1
+
+#define LX_AI_INPUT_KEY_INPUT 1
+
+#define LX_AI_INPUT_DELETE 2
+
 /**
- * 本地身份戳，size 120 / align 8；不是 LE payload。
+ * Version 1 public L2 input boundary. The host supplies the copied L1 frame context;
+ * Core derives the TrackBC input identity from accepted state and stamps candidate revision.
+ * Empty effects can mean accepted disabled/secure input. Only successful publication
+ * spends the observed frame; refusal leaves it retryable. L1/Engine/TrackBC counters
+ * are independent. This entry does not synthesize legacy-v1 request-only revisions;
+ * a v1-configured wake alone does not guarantee a dispatchable RankRequest. Windows
+ * dispatch uses the existing versioned config (event 21) and Engine registration path.
+ */
+typedef struct LxAiInput {
+    uint32_t size;
+    uint32_t version;
+    uint32_t kind;
+    uint32_t arg0;
+    uint64_t session_id;
+    uint64_t client_token;
+    uint64_t activation_token;
+    uint64_t input_epoch;
+    uint64_t observed_frame_generation;
+    uint64_t now_ms;
+} LxAiInput;
+
+/**
+ * Local identity stamp, size 120 / align 8; not an LE payload.
  */
 typedef struct LxAiIdentity {
     uint64_t session_id;
@@ -29,6 +57,18 @@ typedef struct LxAiIdentity {
 } LxAiIdentity;
 
 /**
+ * 借用批次，size 152 / align 8；effects 为 native LxAiEffect 数组。
+ */
+typedef struct LxAiBatch {
+    uint32_t size;
+    uint32_t version;
+    struct LxAiIdentity identity;
+    uint32_t effect_count;
+    uint32_t reserved0;
+    LxBytes effects;
+} LxAiBatch;
+
+/**
  * 宿主事件，size 176 / align 8。
  */
 typedef struct LxAiEvent {
@@ -42,18 +82,6 @@ typedef struct LxAiEvent {
     uint64_t reserved0;
     uint64_t reserved1;
 } LxAiEvent;
-
-/**
- * 借用批次，size 152 / align 8；effects 为 native LxAiEffect 数组。
- */
-typedef struct LxAiBatch {
-    uint32_t size;
-    uint32_t version;
-    struct LxAiIdentity identity;
-    uint32_t effect_count;
-    uint32_t reserved0;
-    LxBytes effects;
-} LxAiBatch;
 
 /**
  * 物理 Provider 返回，size 192 / align 8；proof 必须为空。
@@ -106,6 +134,17 @@ LxStatus lx_host_observe_expression_output(lx_host *host,
  * `host` follows the same lifetime and serialization contract as process.
  */
 LxStatus lx_host_clear_expression_memory(lx_host *host);
+
+/**
+ * `lx_host_ai_process_input`: admit one copied L1 KeyInput/Delete mutation.
+ * Core derives the TrackBC generation and candidate revision, then publishes the
+ * same borrowed batch as `lx_host_ai_process`.
+ * # Safety
+ * `host` is a live handle; `input` is readable for this call; `out_batch` is writable.
+ */
+LxStatus lx_host_ai_process_input(lx_host *host,
+                                  const struct LxAiInput *input,
+                                  const struct LxAiBatch **out_batch);
 
 /**
  * `lx_host_ai_process`：处理一条 Track B/C 事件，发布一个 borrowed batch。
@@ -400,6 +439,60 @@ LxStatus lx_host_record_english_exposure(lx_host *host, uint64_t generation, LxB
  * describe a valid UTF-8 byte slice for the duration of this call.
  */
 LxStatus lx_host_record_text_commit(lx_host *host, LxBytes text, uint32_t kind);
+
+/**
+ * Apply validated runtime auxiliary settings and publish the resulting frame.
+ *
+ * # Safety
+ * host is a live, exclusively used handle; config points to at least its size/version prefix,
+ * and to the complete structure when size matches LxAuxiliaryConfig.
+ */
+LxStatus lx_host_set_auxiliary_config(lx_host *host, const LxAuxiliaryConfig *config);
+
+/**
+ * Preview a complete auxiliary table without changing any host state.
+ *
+ * # Safety
+ * path bytes are readable for this call; out_stats points to writable LxAuxiliaryImportStats.
+ */
+LxStatus lx_auxiliary_inspect_table(LxBytes path, uint32_t rule, LxAuxiliaryImportStats *out_stats);
+
+/**
+ * Install a previously previewed table; a zero-length path unloads the optional table.
+ * Parsing failure leaves the previously installed table and published frame unchanged.
+ *
+ * # Safety
+ * host is live/exclusive; path is readable; out_stats points to writable stats.
+ */
+LxStatus lx_host_load_auxiliary_table(lx_host *host,
+                                      LxBytes path,
+                                      uint32_t rule,
+                                      LxAuxiliaryImportStats *out_stats);
+
+/**
+ * Read only the metadata frozen with the expected published frame/window.
+ * No candidate enumeration or buffer mutation occurs here.
+ *
+ * # Safety
+ * host is live/exclusive; out_view points to writable LxAuxiliaryView. All returned bytes
+ * are borrowed until the next mutable call on host and must be copied by the caller.
+ */
+LxStatus lx_host_auxiliary_view(lx_host *host,
+                                uint64_t expected_generation,
+                                LxAuxiliaryView *out_view);
+
+/**
+ * Read annotations for an owned candidate slice from the same frozen projection.
+ *
+ * # Safety
+ * `host` must be live and exclusively accessed; `out_view` must be writable.
+ * Copy all returned bytes before any mutable host call.
+ */
+LxStatus lx_host_auxiliary_slice(lx_host *host,
+                                 uint64_t expected_generation,
+                                 uint32_t start,
+                                 uint32_t count,
+                                 LxAuxiliaryView *out_view);
 
 #ifdef __cplusplus
 }  // extern "C"

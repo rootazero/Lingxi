@@ -1,4 +1,7 @@
+use crate::ai::AiPreferences;
 use crate::types::DesktopConfig;
+use serde::de::Error as _;
+use serde_json::{Map, Value};
 use std::env;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -72,6 +75,10 @@ impl ConfigStore {
         self.path.with_file_name("learning")
     }
 
+    pub fn library_dir(&self) -> PathBuf {
+        self.path.with_file_name("dictionaries")
+    }
+
     pub fn load(&self) -> Result<DesktopConfig, ConfigError> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
@@ -81,18 +88,79 @@ impl ConfigStore {
             Err(error) => return Err(error.into()),
         };
         let mut config = serde_json::from_slice::<DesktopConfig>(&bytes)?;
+        config
+            .extra
+            .retain(|key, _| !AiPreferences::is_owned_key(key));
         config.clamp_limits();
         Ok(config)
     }
 
     pub fn save(&self, next: &DesktopConfig) -> Result<(), ConfigError> {
-        let existing = self.load()?;
+        let existing = self.read_value()?;
         let mut next = next.clone();
-        for (key, value) in existing.extra {
-            next.extra.entry(key).or_insert(value);
+        let existing_config = existing
+            .as_ref()
+            .map(|value| serde_json::from_value::<DesktopConfig>(value.clone()))
+            .transpose()?;
+        if let Some(existing) = existing_config {
+            for (key, value) in existing.extra {
+                if !AiPreferences::is_owned_key(&key) {
+                    next.extra.entry(key).or_insert(value);
+                }
+            }
         }
         next.clamp_limits();
-        let mut bytes = serde_json::to_vec_pretty(&next)?;
+        let mut value = serde_json::to_value(next)?;
+        let object = value.as_object_mut().ok_or_else(|| {
+            ConfigError::Json(serde_json::Error::custom(
+                "configuration root must be an object",
+            ))
+        })?;
+        if let Some(existing) = existing.as_ref().and_then(Value::as_object) {
+            for (key, value) in existing {
+                if AiPreferences::is_owned_key(key) {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        self.write_value(value)
+    }
+
+    pub fn load_ai(&self) -> Result<AiPreferences, ConfigError> {
+        let value = self
+            .read_value()?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        AiPreferences::from_json(&value).map_err(|_| {
+            ConfigError::Json(serde_json::Error::custom("AI configuration is invalid"))
+        })
+    }
+
+    pub fn save_ai(&self, preferences: &AiPreferences) -> Result<(), ConfigError> {
+        preferences.validate().map_err(|_| {
+            ConfigError::Json(serde_json::Error::custom("AI configuration is invalid"))
+        })?;
+        let mut value = self
+            .read_value()?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let object = value.as_object_mut().ok_or_else(|| {
+            ConfigError::Json(serde_json::Error::custom(
+                "configuration root must be an object",
+            ))
+        })?;
+        preferences.merge_into_json(object);
+        self.write_value(value)
+    }
+
+    fn read_value(&self) -> Result<Option<Value>, ConfigError> {
+        match fs::read(&self.path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn write_value(&self, value: Value) -> Result<(), ConfigError> {
+        let mut bytes = serde_json::to_vec_pretty(&value)?;
         bytes.push(b'\n');
 
         let parent = self
@@ -128,6 +196,9 @@ impl ConfigStore {
 impl DesktopConfig {
     pub(crate) fn clamp_limits(&mut self) {
         self.page_size = self.page_size.clamp(5, 8);
+        if !(1..=4).contains(&self.selection_threshold) {
+            self.selection_threshold = 1;
+        }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
     }
 }
@@ -153,7 +224,7 @@ fn create_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 #[cfg(windows)]
-fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
     use std::iter;
     use std::os::windows::ffi::OsStrExt;
 
@@ -190,6 +261,6 @@ fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temp_path: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(temp_path, destination)
 }

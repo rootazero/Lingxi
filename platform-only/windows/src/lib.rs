@@ -1,14 +1,39 @@
+pub mod ai;
 pub mod config;
 pub mod desktop;
+pub mod dictionary_library;
 mod ffi_host;
 pub mod host;
+pub mod input;
+mod l2;
+mod output;
+#[cfg(windows)]
+pub mod provider;
 pub mod resources;
+#[cfg(windows)]
+pub mod rewrite;
+#[cfg(windows)]
+pub mod transport;
 pub mod types;
+#[cfg(windows)]
+pub mod voice;
 
 pub use config::{ConfigError, ConfigStore};
-pub use host::{HostError, HostPaths, WindowsHost};
-pub use resources::{ResourceError, ResourceFileManifest, ResourceManifest, ResourcePaths};
+pub use dictionary_library::{
+    DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
+    DictionaryLibrarySnapshot, DictionaryRole,
+};
+pub use host::{
+    HostError, HostPaths, L3AutomaticAdmissionPermit, L3ProviderRequestError, WindowsHost,
+};
+pub use input::{InputMode, InputPhase, InputState, WindowInput};
+pub use output::{OutputCorrectionError, OutputCorrectionPreview, OutputProof, OutputProofSource};
+pub use resources::{
+    OptionalResourcePath, ResourceError, ResourceFileManifest, ResourceManifest, ResourcePaths,
+};
 pub use types::{
     CandidateItem, DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
-    FuzzyConfig, PreeditItem, SettingsResult,
+    DictionaryOperationResult, FuzzyConfig, LearningOperationResult, LearningStatistics,
+    OutputSnapshot, OutputSource, OutputSpan, PreeditItem, SettingsResult,
+    SupplementalSourceStatus, SupplementalSources,
 };

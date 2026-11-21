@@ -1,4 +1,15 @@
 import type { DesktopStatus } from "lingxi-desktop/native";
+import {
+  CandidateTextMeasurement,
+  contractVersion,
+  createUserHost,
+  DesktopHost,
+  developmentDictionaryPaths,
+  LibraryDialog,
+  measureCandidateText,
+  OwnedWindowInput,
+} from "lingxi-desktop/native";
+import type { LibraryDialogOperation } from "lingxi-desktop/native";
 
 export {
   CandidateTextMeasurement,
@@ -6,10 +17,12 @@ export {
   createUserHost,
   DesktopHost,
   developmentDictionaryPaths,
+  LibraryDialog,
   measureCandidateText,
-} from "lingxi-desktop/native";
+  OwnedWindowInput,
+};
+export type { LibraryDialogOperation };
 
-export type { DesktopStatus } from "lingxi-desktop/native";
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {
   key: string;
@@ -39,20 +52,114 @@ export type DesktopSnapshot = {
   commit: string;
   error: string;
 };
+export type InputMode = "chinese" | "english";
+export type InputPhase = "key_down" | "key_up" | "text" | "focus_lost";
+export type WindowInput = {
+  phase: InputPhase;
+  logicalKey: string;
+  decodedText: string;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
+  capsLock: boolean;
+  altGr: boolean;
+  repeat: boolean;
+};
+export type InputState = {
+  mode: InputMode;
+  punctuationMode: string;
+};
+
+export type OutputSpan = {
+  startUtf16: number;
+  endUtf16: number;
+  source: string;
+  trusted: boolean;
+  engineEpoch: number;
+  generation?: number | null;
+};
+export type OutputSnapshot = {
+  text: string;
+  revision: number;
+  digest: Uint8Array;
+  utf16Len: number;
+  canUndo: boolean;
+  spans: OutputSpan[];
+};
+export type OutputProofStatus = {
+  eligible: boolean;
+  readback: string;
+  revision: number;
+  startUtf16: number;
+  endUtf16: number;
+  source: string;
+};
 export type DesktopSettings = {
+  inputModeSwitchKey: string;
+  chinesePunctuationMode: string;
+  englishPunctuationMode: string;
+  smartPunctuationEnabled: boolean;
   inputScheme: string;
   jianpinEnabled: boolean;
   fuzzyMask: number;
   pageSize: number;
+  selectionThreshold: number;
   learningPaused: boolean;
+  englishCandidatesEnabled: boolean;
+  emojiCandidatesEnabled: boolean;
   candidateOrientation: string;
   candidateHorizontalWidth: number;
   showPinyinInCandidates: boolean;
 };
+export type AiProvider = "local" | "cloud";
+export type AiCloudConsent = {
+  origin: string;
+  policyRevision: number;
+  fieldScope: string;
+  granted: boolean;
+};
+export type AiPreferences = {
+  masterEnabled: boolean;
+  l2Enabled: boolean;
+  l3AutoConsent: boolean;
+  provider: string;
+  replacementSlots: number;
+  localEndpoint: string;
+  localModel: string;
+  cloudEndpoint: string;
+  cloudModel: string;
+  hasCloudKey: boolean;
+  cloudConsent?: AiCloudConsent | null;
+};
+export type AiSettingsDraft = Omit<AiPreferences, "provider"> & {
+  provider: AiProvider;
+  cloudKeyAction: "keep" | "replace" | "clear";
+  cloudKey: string;
+};
+export type AiSettingsUpdate = Omit<AiSettingsDraft, "hasCloudKey" | "cloudConsent">;
+export type AiSettingsResult = {
+  preferences: AiPreferences;
+  saved: boolean;
+  error: string;
+};
+
 export type SettingsResult = {
   settings: DesktopSettings;
   snapshot: DesktopSnapshot;
   persistenceError: string;
+};
+export type SupplementalSourceStatus = {
+  available: boolean;
+  enabled: boolean;
+  path: string;
+  error: string;
+};
+export type SupplementalSources = {
+  english: SupplementalSourceStatus;
+  emoji: SupplementalSourceStatus;
+  pending: boolean;
+  pendingMessage: string;
 };
 export type DesktopInfo = {
   dictionaryPath: string;
@@ -65,5 +172,94 @@ export type DesktopInfo = {
 };
 export type InfoResult = {
   info: DesktopInfo;
+  error: string;
+};
+
+export type DictionaryRole = "base" | "extension";
+export type DictionaryEntry = {
+  id: string;
+  role: DictionaryRole;
+  displayName: string;
+  path: string;
+  byteLength: number;
+  sha256: string;
+  entryCount: number;
+  keyCount: number;
+  bundled: boolean;
+  available: boolean;
+  error?: string | null;
+};
+export type DictionaryLibrarySnapshot = {
+  entries: DictionaryEntry[];
+  effectiveBaseId: string;
+  enabledExtensionIds: string[];
+  pendingDesiredBaseId?: string | null;
+  pendingEnabledExtensionIds: string[];
+  pendingMessage?: string | null;
+  libraryError?: string | null;
+};
+export type DictionaryOperationStatus = {
+  applied: boolean;
+  saved: boolean;
+  cancelled: boolean;
+  error?: string | null;
+};
+export type DictionaryOperationResult = DictionaryOperationStatus & {
+  library: DictionaryLibrarySnapshot;
+  snapshot: DesktopSnapshot;
+  entry?: DictionaryEntry | null;
+};
+export type LearningStatistics = {
+  learningEnabled: boolean;
+  statisticsClearPending: boolean;
+  userWords: number;
+  counts: number;
+  ngrams: number;
+  tick: number;
+  droppedEntries: number;
+  skippedLines: number;
+  blockedFiles: number;
+  corruptFiles: number;
+};
+export type LearningOperationStatus = {
+  applied: boolean;
+  error?: string | null;
+};
+export type LearningOperationResult = LearningOperationStatus & {
+  statistics: LearningStatistics;
+  snapshot: DesktopSnapshot;
+};
+export type LibraryDialogResult = {
+  token: number;
+  operation: "import" | "export";
+  path: string;
+  cancelled: boolean;
+  error: string;
+};
+
+export type AiWord = { text: string; token: string; generation: number };
+export type RewritePreview = { original: string; replacement: string; field: string; request: string };
+export type AiState = {
+  availability: string; cloudOrigin: string; l2Status: string; l3Status: string; rewriteStatus: string;
+  promoted: boolean; words: AiWord[]; preview?: RewritePreview | null;
+};
+export const cloudScopes = {
+  l2: "cloud-l2-v1:composition.keys,composition.candidates,context",
+  l3: "cloud-l3-auto-v1:produced-sentence",
+  rewrite: "cloud-rewrite-v1:produced-text",
+} as const;
+
+
+/** Native owns the final text; only the opaque ticket is accepted at confirmation. */
+export type VoiceState = {
+  session: string;
+  generation: string;
+  stage: string;
+  language: string;
+  availability: string;
+  recording: boolean;
+  partial: string;
+  finalText: string;
+  ticket: string;
   error: string;
 };

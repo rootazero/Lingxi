@@ -75,6 +75,66 @@ fn update_app_data(value: Option<&OsStr>) {
 }
 
 #[test]
+fn ordinary_save_preserves_new_ai_values_without_exposing_secret_in_config() {
+    let dir = TestDir::new("ai-save-merge");
+    let (store, path) = store_with_json(
+        &dir,
+        r#"{"ai_master_enabled":true,"cloudApiKey":"fixture-marker-secret","foreignField":{"kept":true}}"#,
+    );
+    let desktop = store.load().unwrap();
+    assert!(!format!("{desktop:?}").contains("fixture-marker-secret"));
+    assert!(!desktop.extra.contains_key("cloudApiKey"));
+
+    fs::write(
+        &path,
+        r#"{"ai_master_enabled":true,"cloudApiKey":"new-secret-marker","foreignField":{"kept":true}}"#,
+    ).unwrap();
+    store.save(&DesktopConfig::default()).unwrap();
+
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(document["cloudApiKey"], "new-secret-marker");
+    assert_eq!(document["foreignField"]["kept"], true);
+    assert!(!format!("{:?}", store.load().unwrap()).contains("new-secret-marker"));
+}
+
+#[test]
+fn invalid_ai_update_does_not_write_partial_configuration() {
+    let dir = TestDir::new("ai-invalid-write");
+    let (store, path) = store_with_json(&dir, r#"{"untouched":7,"l2_replacement_slots":2}"#);
+    let before = fs::read(&path).unwrap();
+    let mut ai = store.load_ai().unwrap();
+    ai.replacement_slots = 3;
+    assert!(store.save_ai(&ai).is_err());
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn unknown_platform_fields_survive_ai_write() {
+    let dir = TestDir::new("ai-unknown-preserved");
+    let (store, path) = store_with_json(
+        &dir,
+        r#"{"l3_auto_sentence_correction":true,"l3_auto_future":{"granted":true},"platformOnly":{"value":9}}"#,
+    );
+    store.save_ai(&store.load_ai().unwrap()).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(document["l3_auto_sentence_correction"], true);
+    assert_eq!(document["l3_auto_future"]["granted"], true);
+    assert_eq!(document["platformOnly"]["value"], 9);
+}
+
+#[test]
+fn missing_fields_default_ai_off_and_key_only_never_grants_consent() {
+    let dir = TestDir::new("ai-defaults");
+    let (store, _) = store_with_json(&dir, r#"{"cloudApiKey":"fixture-only"}"#);
+    let ai = store.load_ai().unwrap();
+    assert!(!ai.master_enabled);
+    assert!(!ai.l2_enabled);
+    assert!(!ai.l3_auto_consent);
+    assert_eq!(ai.replacement_slots, 2);
+    assert!(ai.cloud_consent.is_none());
+}
+
+#[test]
 fn user_default_uses_app_data_and_reports_missing_app_data() {
     let dir = TestDir::new("user-default");
     let app_data = AppDataGuard::new();
@@ -112,6 +172,7 @@ fn missing_file_and_fields_use_documented_defaults_without_creating_a_file() {
     assert_eq!(config.input_scheme, "quanpin");
     assert!(config.jianpin_enabled);
     assert_eq!(config.page_size, 8);
+    assert_eq!(config.selection_threshold, 1);
     assert!(!config.learning_paused);
     assert!(!config.show_pinyin_in_candidates);
     assert_eq!(config.candidate_orientation, "horizontal");
@@ -124,12 +185,57 @@ fn missing_file_and_fields_use_documented_defaults_without_creating_a_file() {
     assert_eq!(config.version, 1);
     assert_eq!(config.input_scheme, "quanpin");
     assert_eq!(config.page_size, 6);
+    assert_eq!(config.selection_threshold, 1);
     assert!(config.jianpin_enabled);
     assert!(!config.learning_paused);
 }
 
 #[test]
-fn every_fuzzy_option_defaults_to_false_and_roundtrips_in_explicit_json_order() {
+fn selection_threshold_defaults_and_round_trips() {
+    let dir = TestDir::new("selection-threshold");
+    let store = ConfigStore::at(dir.config_path());
+
+    assert_eq!(store.load().unwrap().selection_threshold, 1);
+    for threshold in 1..=4 {
+        let config = DesktopConfig {
+            selection_threshold: threshold,
+            ..DesktopConfig::default()
+        };
+        store.save(&config).unwrap();
+        assert_eq!(store.reload().unwrap().selection_threshold, threshold);
+    }
+}
+
+#[test]
+fn invalid_selection_threshold_preserves_config_policy() {
+    let dir = TestDir::new("invalid-selection-threshold");
+    for threshold in ["0", "5", "4294967295"] {
+        let contents = format!(r#"{{"selection_threshold":{threshold}}}"#);
+        let (store, path) = store_with_json(&dir, &contents);
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        assert_eq!(store.load().unwrap().selection_threshold, 1);
+        store.save(&DesktopConfig::default()).unwrap();
+        assert_eq!(store.reload().unwrap().selection_threshold, 1);
+        assert!(fs::read_to_string(path)
+            .unwrap()
+            .contains("selection_threshold"));
+    }
+
+    for contents in [
+        r#"{"selection_threshold":-1}"#,
+        r#"{"selection_threshold":"1"}"#,
+        r#"{"selection_threshold":null}"#,
+    ] {
+        let (store, path) = store_with_json(&dir, contents);
+        assert!(store.load().is_err(), "contents should fail: {contents}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        assert!(store.save(&DesktopConfig::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+    }
+}
+
+#[test]
+fn every_fuzzy_option_defaults_to_false_and_roundtrips_all_named_keys() {
     const FUZZY_KEYS: [&str; 11] = [
         "fuzzy_z_zh",
         "fuzzy_c_ch",
@@ -193,14 +299,23 @@ fn every_fuzzy_option_defaults_to_false_and_roundtrips_in_explicit_json_order() 
     };
     store.save(&config).unwrap();
     let saved = fs::read_to_string(dir.config_path()).unwrap();
-    let serialized_fuzzy_keys: Vec<_> = saved
-        .lines()
-        .filter_map(|line| {
-            let key = line.trim().strip_prefix('"')?.split_once('"')?.0;
-            FUZZY_KEYS.contains(&key).then_some(key)
-        })
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let object = saved.as_object().unwrap();
+    let mut serialized_fuzzy_keys: Vec<_> = object
+        .keys()
+        .filter(|key| FUZZY_KEYS.contains(&key.as_str()))
+        .map(String::as_str)
         .collect();
-    assert_eq!(serialized_fuzzy_keys, FUZZY_KEYS);
+    let mut expected_fuzzy_keys = FUZZY_KEYS.to_vec();
+    serialized_fuzzy_keys.sort_unstable();
+    expected_fuzzy_keys.sort_unstable();
+    assert_eq!(serialized_fuzzy_keys, expected_fuzzy_keys);
+    for key in FUZZY_KEYS {
+        assert_eq!(
+            object.get(key).and_then(|value| value.as_bool()),
+            Some(true)
+        );
+    }
 }
 
 #[test]
@@ -246,6 +361,7 @@ fn save_and_reload_preserve_unknown_fields_unicode_and_lf() {
         "  \"inputScheme\": \"quanpin\",\n",
         "  \"futureField\": {\n",
         "    \"message\": \"你好，灵犀\",\n",
+        "    \"nested\": {\"preserve\": true},\n",
         "    \"multiline\": \"first\\nsecond\"\n",
         "  }\n",
         "}\n"
@@ -253,6 +369,10 @@ fn save_and_reload_preserve_unknown_fields_unicode_and_lf() {
     let (store, path) = store_with_json(&dir, original);
     let mut config = store.load().unwrap();
     assert_eq!(config.extra["futureField"]["message"], json!("你好，灵犀"));
+    assert_eq!(
+        config.extra["futureField"]["nested"]["preserve"],
+        json!(true)
+    );
     assert_eq!(
         config.extra["futureField"]["multiline"],
         json!("first\nsecond")
@@ -301,6 +421,43 @@ fn paused_learning_survives_save_and_reload() {
 
     assert!(store.load().unwrap().learning_paused);
     assert!(store.reload().unwrap().learning_paused);
+}
+
+#[test]
+fn mode_and_punctuation_settings_use_mac_defaults_and_normalize_unknown_enums() {
+    let dir = TestDir::new("mode-punctuation-defaults");
+    let (store, _) = store_with_json(
+        &dir,
+        r#"{"inputModeSwitchKey":"future","chinesePunctuationMode":"future","englishPunctuationMode":"future","smartPunctuationEnabled":false,"futureField":{"keep":true}}"#,
+    );
+    let config = store.load().unwrap();
+    assert_eq!(config.input_mode_switch_key, "shift");
+    assert_eq!(config.chinese_punctuation_mode, "fullwidth");
+    assert_eq!(config.english_punctuation_mode, "halfwidth");
+    assert!(!config.smart_punctuation_enabled);
+    assert_eq!(config.extra["futureField"]["keep"], json!(true));
+
+    let defaults = DesktopConfig::default();
+    assert_eq!(defaults.input_mode_switch_key, "shift");
+    assert_eq!(defaults.chinese_punctuation_mode, "fullwidth");
+    assert_eq!(defaults.english_punctuation_mode, "halfwidth");
+    assert!(defaults.smart_punctuation_enabled);
+}
+
+#[test]
+fn mode_and_punctuation_wrong_types_remain_configuration_errors() {
+    for (field, value) in [
+        ("inputModeSwitchKey", "null"),
+        ("chinesePunctuationMode", "1"),
+        ("englishPunctuationMode", "false"),
+        ("smartPunctuationEnabled", "\"true\""),
+    ] {
+        let dir = TestDir::new("mode-punctuation-malformed");
+        let original = format!("{{\"{field}\":{value}}}");
+        let (store, path) = store_with_json(&dir, &original);
+        assert!(store.load().is_err(), "{field} accepted {value}");
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
 }
 
 #[cfg(windows)]
@@ -370,4 +527,42 @@ fn atomic_replace_failure_preserves_old_content_and_removes_temp_file() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(leftovers, vec![path.file_name().unwrap()]);
+}
+
+#[test]
+fn supplemental_defaults_and_snake_case_round_trip_preserve_foreign_data() {
+    let dir = TestDir::new("supplemental-defaults");
+    let (store, path) = store_with_json(&dir, r#"{"foreign":{"macOS":[true,{"nested":7}]}}"#);
+    let defaults = serde_json::to_value(store.load().unwrap()).unwrap();
+    assert_eq!(defaults["english_candidates_enabled"], true);
+    assert_eq!(defaults["emoji_candidates_enabled"], true);
+    let mut changed = defaults.clone();
+    changed["english_candidates_enabled"] = json!(false);
+    store
+        .save(&serde_json::from_value(changed).unwrap())
+        .unwrap();
+    let disk: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(disk["english_candidates_enabled"], false);
+    assert_eq!(disk["emoji_candidates_enabled"], true);
+    assert_eq!(disk["foreign"], defaults["foreign"]);
+    assert_eq!(
+        serde_json::to_value(store.reload().unwrap()).unwrap()["english_candidates_enabled"],
+        false
+    );
+}
+
+#[test]
+fn malformed_supplemental_bools_are_rejected_without_rewriting() {
+    for (field, value) in [
+        ("english_candidates_enabled", "null"),
+        ("emoji_candidates_enabled", "1"),
+        ("english_candidates_enabled", "\"true\""),
+    ] {
+        let dir = TestDir::new("supplemental-malformed");
+        let original = format!("{{\"{field}\":{value},\"foreign\":{{\"retained\":true}}}}");
+        let (store, path) = store_with_json(&dir, &original);
+        assert!(store.load().is_err(), "{field} accepted {value}");
+        assert!(store.save(&DesktopConfig::default()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
 }

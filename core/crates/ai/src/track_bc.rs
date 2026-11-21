@@ -141,6 +141,14 @@ impl TrackBCEventPayload {
     }
 }
 
+/// Refusals at the Core-owned input admission boundary. Empty effects are not a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackBCInputError {
+    Invalid,
+    Stale,
+    Exhausted,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackBCEvent {
     pub identity: TrackBCIdentity,

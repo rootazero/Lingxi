@@ -1,13 +1,48 @@
-import { keymap, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { currentWindow } from "nsh/desktop";
+import { cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
+import { Button, Input } from "nsh/base";
+import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
-import { CandidateTextMeasurement } from "./native";
+import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
-import type { DesktopSettings, DesktopSnapshot } from "./native";
+import type {
+  VoiceState,
+  DesktopSettings,
+  DesktopSnapshot,
+  AiPreferences,
+  AiProvider,
+  AiSettingsDraft,
+  AiSettingsUpdate,
+  DictionaryRole,
+  LibraryDialogResult,
+  InputMode,
+  SupplementalSources,
+  WindowInput,
+} from "./native";
+
+function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
+  const provider: AiProvider = preferences.provider === "cloud" ? "cloud" : "local";
+  return {
+    ...preferences,
+    provider,
+    cloudKey: "",
+    cloudKeyAction: "keep",
+  };
+}
+
+function voiceStatus(state: VoiceState): string {
+  if (state.recording) return "正在录音";
+  switch (state.stage) {
+    case "preparing": return "正在验证设备与语言模型";
+    case "finalizing": return "正在停止录音并完成识别";
+    case "completed": return state.ticket ? "识别完成，等待确认" : "未识别到文本";
+    case "confirmed": return "已确认插入";
+    case "failed": return "失败";
+    default: return "未录音";
+  }
+}
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -28,14 +63,32 @@ export function Workbench(props: {
   host: WorkbenchHost;
   settings: DesktopSettings;
   initialPersistenceError?: string;
+  initialPreviewOpen?: boolean;
+  preserveInitialWindowBounds?: boolean;
+  /** Test-controlled capture seam; production defaults to the native owned component. */
+  capture?: typeof OwnedWindowInput;
+  /** Test-controlled dialog seam; production defaults to the native owned component. */
+  libraryDialog?: typeof LibraryDialog;
 }) {
   const host = props.host;
   const settings = signal(props.settings);
+  const aiPreferences = signal<AiPreferences>(host.aiPreferences());
+  const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
+  const aiSaveStatus = signal({ saved: false, message: "" });
+  const aiState = signal(host.aiState());
+  const aiBridgeError = signal("");
+  const rewriteBusy = signal(false);
+  let alive = true;
   const snapshot = signal(host.snapshot());
   const committedText = signal("");
   const persistenceError = signal("");
   const settingsError = signal(props.initialPersistenceError ?? "");
-  const preferencesOpen = signal(false);
+  const inputPreviewOpen = signal(props.initialPreviewOpen ?? false);
+  const inputPreviewFocused = signal(false);
+  const captureEnabled = signal(false);
+  const captureRequested = signal(false);
+  let captureGeneration = 0;
+  const captureError = signal("");
   const controller = new WorkbenchController(host, (callback, delayMs) => {
     const timer = setTimeout(() => {
       callback();
@@ -43,49 +96,339 @@ export function Workbench(props: {
     }, delayMs);
     return () => clearTimeout(timer);
   });
-  const windowRef = currentWindow();
-  let focusInput: (() => void) | null = null;
+  const voice = signal(controller.state.voice);
+  committedText.set(controller.state.committedText);
+  function requestNativeCapture() {
+    if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
+    releaseKeymap();
+    captureError.set("");
+    captureEnabled.set(false);
+    captureGeneration += 1;
+    captureRequested.set(true);
+  }
 
-  function synchronize() {
+  function releaseNativeCapture() {
+    captureGeneration += 1;
+    releaseKeymap();
+    captureEnabled.set(false);
+    captureRequested.set(false);
+    controller.focusLost();
+  }
+
+  function setPreviewFocused(focused: boolean) {
+    if (inputPreviewFocused() === focused) return false;
+    inputPreviewFocused.set(focused);
+    if (focused) requestNativeCapture();
+    else releaseNativeCapture();
+    return true;
+  }
+
+  let releaseKeymap = () => {};
+  cleanup(() => {
+    alive = false;
+    setPreviewFocused(false);
+    releaseKeymap();
+    host.cancelRewrite();
+    controller.dispose();
+  });
+  function bindFallbackKeymap() {
+    releaseKeymap();
+    if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
+    const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
+      controller.key(event.keystroke);
+      synchronize();
+    }, { when: "always" }));
+    releaseKeymap = () => {
+      unbind.forEach((remove) => remove());
+      releaseKeymap = () => {};
+    };
+  }
+
+  effect(() => {
+    const open = inputPreviewOpen();
+    const focused = inputPreviewFocused();
+    const requested = captureRequested();
+    const enabled = captureEnabled();
+    releaseKeymap();
+    if (open && focused && !requested && !enabled) bindFallbackKeymap();
+    return () => releaseKeymap();
+  });
+
+  function handleCaptureStatus(status: { session: number; available: boolean; error: string }) {
+    if (status.session !== captureGeneration || !captureRequested()) return;
+    if (status.available) {
+      captureError.set("");
+      captureEnabled.set(true);
+      return;
+    }
+    captureError.set(status.error);
+    releaseNativeCapture();
+  }
+
+  const inputState = signal(controller.inputState());
+  const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
+  let focusCompositionInput = () => {};
+  const windowRef = currentWindow();
+  windowRef.set({ title: "灵犀偏好设置", minSize: { width: 640, height: 540 } });
+  if (!props.preserveInitialWindowBounds) {
+    windowRef.setBounds({ size: { width: 820, height: 600 } });
+    windowRef.center();
+  }
+  const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
+  const dictionaryOperation = signal(controller.state.dictionaryOperation);
+  const learning = signal(controller.state.learning);
+  const learningOperation = signal(controller.state.learningOperation);
+  const maintenanceError = signal(controller.state.maintenanceError);
+  const picker = signal<{ token: number; operation: "import" | "export"; role?: DictionaryRole; id?: string } | null>(null);
+  const pendingExport = signal<{ token: number; id: string; destination: string } | null>(null);
+  let nextPickerToken = 0;
+
+  function updateAiDraft(patch: Partial<AiSettingsDraft>) {
+    aiDraft.set({ ...aiDraft(), ...patch });
+  }
+
+  function saveAiSettings() {
+    const draft = aiDraft();
+    const update: AiSettingsUpdate = {
+      masterEnabled: draft.masterEnabled,
+      l2Enabled: draft.l2Enabled,
+      l3AutoConsent: draft.l3AutoConsent,
+      provider: draft.provider,
+      replacementSlots: draft.replacementSlots,
+      localEndpoint: draft.localEndpoint,
+      localModel: draft.localModel,
+      cloudEndpoint: draft.cloudEndpoint,
+      cloudModel: draft.cloudModel,
+      cloudKeyAction: draft.cloudKeyAction,
+      cloudKey: draft.cloudKey,
+    };
+    const result = host.configureAi(update);
+    controller.adoptSnapshot(host.snapshot());
+    synchronize();
+    aiPreferences.set(result.preferences);
+    if (!result.saved) {
+      aiDraft.set({ ...draft, cloudKey: "", cloudKeyAction: "keep", hasCloudKey: result.preferences.hasCloudKey });
+      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}；发送门保持关闭，替换密钥请重新输入` });
+      return;
+    }
+    aiDraft.set(aiSettingsDraft(result.preferences));
+    aiSaveStatus.set({ saved: true, message: "AI 设置已保存。" });
+  }
+
+  function synchronize(runAi = true) {
+    voice.set(controller.state.voice);
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
+    supplementalSources.set(controller.state.supplementalSources);
+    dictionaryLibrary.set(controller.state.dictionaryLibrary);
+    dictionaryOperation.set(controller.state.dictionaryOperation);
+    learning.set(controller.state.learning);
+    learningOperation.set(controller.state.learningOperation);
+    maintenanceError.set(controller.state.maintenanceError);
+    inputState.set(controller.inputState());
+    aiState.set(host.aiState());
+    if (runAi && alive) {
+      void host.advanceAi().then(() => refreshNativeAi()).catch(() => {
+        if (alive) aiBridgeError.set("原生 AI 任务未完成；L1 仍可使用");
+      });
+    }
   }
 
+  function refreshNativeAi() {
+    if (!alive) return;
+    controller.adoptSnapshot(host.snapshot());
+    synchronize(false);
+  }
+
+  function setCloudConsent(scope: string, granted: boolean) {
+    const result = host.setCloudConsent(scope, granted);
+    aiPreferences.set(result.preferences);
+    aiDraft.set(aiSettingsDraft(result.preferences));
+    aiSaveStatus.set({ saved: result.saved, message: result.saved ? "云端授权已保存。" : `保存失败：${result.error}；云端发送门保持关闭` });
+    refreshNativeAi();
+  }
+
+  function startRewrite() {
+    rewriteBusy.set(true);
+    void host.startRewrite().then(() => refreshNativeAi()).catch(() => {
+      if (alive) aiBridgeError.set("原生改写任务未完成；输出未变");
+    }).finally(() => { if (alive) rewriteBusy.set(false); });
+  }
+
+  function handleInput(input: { phase: string; logicalKey: string; decodedText: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean; capsLock: boolean; altGr: boolean; repeat: boolean }) {
+    controller.input({ ...input, phase: input.phase as WindowInput["phase"] });
+    synchronize();
+  }
+
+  function refreshMaintenance() {
+    controller.refreshMaintenance();
+    synchronize();
+  }
+
+  function setMode(mode: InputMode) {
+    controller.setInputMode(mode);
+    synchronize();
+  }
+
+
+  function invalidatePickerContext() {
+    nextPickerToken += 1;
+    picker.set(null);
+    pendingExport.set(null);
+  }
+
+  function startPicker(operation: "import" | "export", details: { role?: DictionaryRole; id?: string } = {}) {
+    nextPickerToken += 1;
+    pendingExport.set(null);
+    picker.set({ token: nextPickerToken, operation, ...details });
+  }
+
+  function handleLibraryDialog(result: LibraryDialogResult) {
+    const request = picker();
+    if (!request || request.token !== result.token || request.operation !== result.operation) return;
+    picker.set(null);
+    if (result.cancelled) return;
+    if (result.error) {
+      maintenanceError.set(result.error);
+      return;
+    }
+    if (request.operation === "import" && request.role) {
+      controller.applyDictionaryResult(host.importDictionary(request.role, result.path));
+      synchronize();
+      return;
+    }
+    if (request.operation === "export" && request.id) {
+      const preview = host.exportDictionary(request.id, result.path, false);
+      controller.applyDictionaryResult(preview);
+      synchronize();
+      if (preview.cancelled) {
+        pendingExport.set({ token: request.token, id: request.id, destination: result.path });
+      } else {
+        pendingExport.set(null);
+      }
+      return;
+    }
+  }
+
+  function confirmExport() {
+    const pending = pendingExport();
+    if (!pending) return;
+    const result = host.exportDictionary(pending.id, pending.destination, true);
+    pendingExport.set(null);
+    controller.applyDictionaryResult(result);
+    synchronize();
+  }
+
+  function cancelExport() {
+    pendingExport.set(null);
+  }
+
+  function selectBase(id: string) {
+    invalidatePickerContext();
+    controller.applyDictionaryResult(host.selectBaseDictionary(id));
+    synchronize();
+  }
+
+  function toggleExtension(id: string, enabled: boolean) {
+    invalidatePickerContext();
+    controller.applyDictionaryResult(host.setExtensionEnabled(id, enabled));
+    synchronize();
+  }
+
+  function clearStatistics() {
+    controller.applyLearningResult(host.clearLearningStatistics());
+    synchronize();
+  }
+
+  function clearExpressions() {
+    controller.applyLearningResult(host.clearPersonalExpressions());
+    synchronize();
+  }
+
+
   function applySettings(next: DesktopSettings) {
+    invalidatePickerContext();
     const result = host.applySettings(next);
     settings.set(result.settings);
     controller.adoptSnapshot(result.snapshot);
     synchronize();
     settingsError.set(result.persistenceError);
+    refreshMaintenance();
   }
 
   function reloadConfig() {
+    invalidatePickerContext();
     const result = host.reloadConfig();
     settings.set(result.settings);
     controller.adoptSnapshot(result.snapshot);
+    const ai = host.aiPreferences();
+    aiPreferences.set(ai);
+    aiDraft.set(aiSettingsDraft(ai));
+    aiSaveStatus.set({ saved: false, message: "" });
     synchronize();
     settingsError.set(result.persistenceError);
+    refreshMaintenance();
   }
 
-  for (const keystroke of keys) {
-    keymap.bind(keystroke, (event) => {
-      if (preferencesOpen()) return;
-      controller.key(event.keystroke);
-      synchronize();
-    }, { when: "always" });
-  }
+  effect(() => {
+    const open = inputPreviewOpen();
+    // NSH 0.6.0 reports the first state without emitting onFocusChange.
+    const focused = open && Window.get("input-preview")?.state()?.focused === true;
+    untracked(() => {
+      if (setPreviewFocused(focused) && !focused) synchronize(open);
+    });
+  });
 
   windowRef.on("focusChange", (event) => {
-    if (!event.focused) {
+    // The open preview owns its focus boundary, including transfers from Settings.
+    if (!event.focused && !inputPreviewOpen()) {
+      controller.focusLost();
       controller.blur();
       synchronize();
     }
   });
-  windowRef.on("close", () => {
+  windowRef.on("closePress", () => {
     controller.flushPersistence();
+  });
+  windowRef.on("close", () => {
+    setPreviewFocused(false);
+    inputPreviewOpen.set(false);
+    controller.flushPersistence();
+    alive = false;
+    host.cancelRewrite();
     controller.dispose();
   });
+
+  function openInputPreview() {
+    if (inputPreviewOpen()) {
+      const preview = Window.get("input-preview");
+      preview?.show();
+      preview?.focus();
+      return;
+    }
+    inputPreviewOpen.set(true);
+  }
+
+  function focusSettingsWindow() {
+    windowRef.show();
+    windowRef.focus();
+  }
+
+  Menu.setApplicationMenu([
+    {
+      label: "灵犀",
+      submenu: [
+        { label: "设置", shortcut: "ctrl+,", onSelect: focusSettingsWindow },
+        { label: "重新读取配置", shortcut: "ctrl+r", onSelect: reloadConfig },
+      ],
+    },
+    {
+      label: "窗口",
+      submenu: [{ label: "输入预览", shortcut: "ctrl+shift+p", onSelect: openInputPreview }],
+    },
+  ]);
+  Menu.setMenuBar("autoHide");
 
   function dictionaryInfo() {
     if (!controller.state.dictionary) return null;
@@ -97,46 +440,125 @@ export function Workbench(props: {
   }
 
   const theme = activeTheme();
+  const Capture = props.capture ?? OwnedWindowInput;
+  const Dialog = props.libraryDialog ?? LibraryDialog;
   return (
-    <View
-      focusable
-      ref={(node) => {
-        focusInput = () => node?.focus();
-        setTimeout(() => node?.focus(), 250);
-      }}
-      style={{ flex: 1, flexDirection: "column", padding: 12, backgroundColor: theme.panelBackground }}
-    >
+    <View style={{ flex: 1, backgroundColor: theme.panelBackground }}>
       <CandidateTextMeasurement />
-      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError()}>
-        <Text style={{ color: theme.errorText }}>
-          {[snapshot().error, controller.state.startupError, persistenceError(), settingsError()].filter((error) => error).join(" · ")}
-        </Text>
+      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError()}>
+        <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
+          <Text style={{ fontSize: 12, color: theme.errorText }}>
+            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError()].filter((error) => error).join(" · ")}
+          </Text>
+        </View>
       </If>
-      <If when={preferencesOpen()}>
-        <Preferences
-          settings={settings()}
-          dictionary={dictionaryInfo()}
-          onApply={applySettings}
-          onReload={reloadConfig}
-          onClose={() => preferencesOpen.set(false)}
+      <Preferences
+        settings={settings()}
+        aiPreferences={aiPreferences()}
+        aiState={aiState()}
+        aiDraft={aiDraft()}
+        aiSaveStatus={aiSaveStatus()}
+        dictionary={dictionaryInfo()}
+        supplementalSources={supplementalSources()}
+        dictionaryLibrary={dictionaryLibrary()}
+        learning={learning()}
+        dictionaryOperation={dictionaryOperation()}
+        learningOperation={learningOperation()}
+        maintenanceError={maintenanceError()}
+        pendingExport={pendingExport()}
+        onImport={(role) => startPicker("import", { role })}
+        onSelectBase={selectBase}
+        onToggleExtension={toggleExtension}
+        onExport={(id) => startPicker("export", { id })}
+        onConfirmExport={confirmExport}
+        onCancelExport={cancelExport}
+        onClearStatistics={clearStatistics}
+        onClearPersonalExpressions={clearExpressions}
+        onApply={applySettings}
+        onAiDraftChange={updateAiDraft}
+        onSaveAi={saveAiSettings}
+        onCloudConsent={setCloudConsent}
+      />
+      <If when={picker() !== null}>
+        <Dialog
+          token={picker()?.token ?? 0}
+          operation={picker()?.operation === "export" ? "export" : "import"}
+          onResult={({ result }) => handleLibraryDialog(result as LibraryDialogResult)}
         />
       </If>
-      <If when={!preferencesOpen()}>
-        <View style={{ flexDirection: "column", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ minHeight: 32, fontSize: 18, color: theme.candidateText }}>灵犀 Windows L1 工作台</Text>
-            <Button onPress={() => preferencesOpen.set(true)}><Text>设置</Text></Button>
+      <Window
+        id="input-preview"
+        parent={windowRef}
+        title="灵犀输入预览"
+        defaultSize={{ width: 680, height: 700 }}
+        minSize={{ width: 560, height: 420 }}
+        defaultPosition="center"
+        open={inputPreviewOpen()}
+        onOpenChange={(event) => {
+          if (!event.open) {
+            setPreviewFocused(false);
+            synchronize(false);
+          }
+          inputPreviewOpen.set(event.open);
+        }}
+      >
+        <Scroll accessibilityLabel="输入预览内容" style={{ flex: 1, backgroundColor: theme.panelBackground }} contentStyle={{ flexDirection: "column", gap: 16, padding: 20 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <Text style={{ fontSize: 15, fontWeight: "bold", color: theme.candidateText }}>输入预览</Text>
+            <Button onPress={focusSettingsWindow}><Text style={{ fontSize: 13, color: theme.candidateText }}>设置</Text></Button>
           </View>
-          <Button onPress={() => focusInput?.()}><Text>点击此处输入</Text></Button>
-          <View style={{ height: 28 }}>
-            <Text style={{ color: theme.candidateText }}>编码：{editingText(snapshot()) || "—"}</Text>
+          <If when={captureError()}>
+            <Text style={{ fontSize: 12, color: theme.errorText }}>原生输入捕获不可用：{captureError()}；已回退到基础 L1 输入</Text>
+          </If>
+          <If when={captureRequested()}>
+            <Capture
+              windowId="input-preview"
+              active={captureRequested() && inputPreviewOpen() && inputPreviewFocused()}
+              session={captureGeneration}
+              onInput={({ input }) => {
+                if (input.session !== captureGeneration || !captureRequested()) return;
+                handleInput(input.input);
+              }}
+              onStatus={({ status }) => handleCaptureStatus(status)}
+            />
+          </If>
+          <View
+            onPress={() => focusCompositionInput()}
+            focusWithinStyle={{ borderColor: theme.selectionBackground }}
+            style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme.divider, paddingHorizontal: 10 }}
+          >
+            <Input
+              ref={(input) => { focusCompositionInput = () => input.focus(); }}
+              accessibilityLabel="拼音输入框"
+              onPress={() => focusCompositionInput()}
+              value={editingText(snapshot())}
+              placeholder="在这里输入拼音"
+              readonly
+              caret={false}
+              autoFocus
+              style={{ fontSize: 18, color: theme.candidateText, placeholderColor: theme.candidateSecondaryText }}
+            />
+          </View>
+          <View style={{ minHeight: 24, justifyContent: "center" }}>
+            <Text style={{ fontSize: 13, color: theme.candidateSecondaryText }}>编码：{editingText(snapshot()) || "—"}</Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text style={{ fontSize: 13, color: theme.candidateSecondaryText }}>
+              {inputState().mode === "chinese" ? "中文" : "英文"} · {inputState().punctuationMode}
+            </Text>
+            <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme.selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme.selectionText : theme.candidateText }}>中文</Text></Button>
+            <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme.selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme.selectionText : theme.candidateText }}>英文</Text></Button>
           </View>
           <If when={settings().showPinyinInCandidates && (snapshot().displayPinyin || editingText(snapshot()))}>
-            <Text style={{ color: theme.candidateSecondaryText }}>
+            <Text style={{ fontSize: 13, color: theme.candidateSecondaryText }}>
               拼音：{snapshot().displayPinyin || editingText(snapshot())}
             </Text>
           </If>
           <CandidateView
+            aiWords={aiState().words}
+            aiPromoted={aiState().promoted}
+            onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}
+            onSelectAi={(token, generation) => { controller.adoptSnapshot(host.selectAi(token, generation)); synchronize(); }}
             snapshot={snapshot()}
             settings={settings()}
             onSelect={(index) => {
@@ -148,20 +570,58 @@ export function Workbench(props: {
               synchronize();
             }}
           />
-          <View style={{ minHeight: 32, flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ color: theme.candidateText }}>已提交：{committedText() || "—"}</Text>
+          <View style={{ minHeight: 32, flexDirection: "column", gap: 8 }}>
+            <View accessibilityLabel="本地语音预览" style={{ flexDirection: "column", gap: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: "bold", color: theme.candidateText }}>本地语音输入</Text>
+              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>识别语言：{voice().language}</Text>
+              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{voice().availability}</Text>
+              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
+              <Text style={{ fontSize: 12, color: theme.errorText }}>{voice().error}</Text>
+              <Button accessibilityLabel="开始本地语音" disabled={["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>开始本地语音</Text>
+              </Button>
+              <Button accessibilityLabel="结束录音" disabled={!["preparing", "capturing"].includes(voice().stage)} onPress={() => { controller.finishVoice(); synchronize(false); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>结束录音</Text>
+              </Button>
+              <Text style={{ fontSize: 13, color: theme.candidateText }}>语音临时预览：{voice().partial || "—"}</Text>
+              <Text style={{ fontSize: 13, color: theme.candidateText }}>语音最终预览：{voice().finalText || "—"}</Text>
+              <Button accessibilityLabel="确认插入语音" disabled={!voice().ticket} onPress={() => { controller.confirmVoice(); synchronize(false); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>确认插入语音</Text>
+              </Button>
+              <Button accessibilityLabel="取消语音" disabled={!["preparing", "capturing", "finalizing", "completed"].includes(voice().stage)} onPress={() => { controller.cancelVoice(); synchronize(false); }}>
+                <Text style={{ fontSize: 13, color: theme.candidateText }}>取消语音</Text>
+              </Button>
+            </View>
+            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().availability}</Text>
+            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().l2Status} {aiState().l3Status}</Text>
+            <Text style={{ fontSize: 12, color: theme.errorText }}>{aiBridgeError()}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+            <Text style={{ fontSize: 13, color: theme.candidateText }}>已提交：{committedText() || "—"}</Text>
             <Button onPress={() => {
               controller.clearCommitted();
               synchronize();
-            }}><Text>清空输出</Text></Button>
+            }}><Text style={{ fontSize: 13, color: theme.candidateText }}>清空输出</Text></Button>
+            <Button onPress={() => {
+              controller.undoCommitted();
+              synchronize();
+            }}><Text style={{ fontSize: 13, color: theme.candidateText }}>撤销输出</Text></Button>
+            </View>
+            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>自动纠错与显式改写仅支持云端已证明的 L1 输出；本地服务不自动回退云端。</Text>
+            <Button accessibilityLabel="请求显式改写预览" disabled={rewriteBusy()} onPress={startRewrite}><Text style={{ fontSize: 13, color: theme.candidateText }}>显式改写（仅预览）</Text></Button>
+            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().rewriteStatus}</Text>
+            <If when={aiState().preview}>
+              <Text style={{ fontSize: 13, color: theme.candidateText }}>改写原文：{aiState().preview?.original}</Text>
+              <Text style={{ fontSize: 13, color: theme.candidateText }}>完整替换文本：{aiState().preview?.replacement}</Text>
+              <Button accessibilityLabel="确认应用改写" onPress={() => {
+                const preview = aiState().preview;
+                if (preview) host.confirmRewrite(preview.field, preview.request);
+                refreshNativeAi();
+              }}><Text style={{ fontSize: 13, color: theme.candidateText }}>确认应用改写</Text></Button>
+            </If>
+            <Button accessibilityLabel="取消改写" onPress={() => { host.cancelRewrite(); refreshNativeAi(); }}><Text style={{ fontSize: 13, color: theme.candidateText }}>取消改写</Text></Button>
           </View>
-          <Text style={{ minHeight: 24, color: theme.candidateSecondaryText }}>
-            {dictionaryInfo()
-              ? `${dictionaryInfo()?.scheme} · ${dictionaryInfo()?.entryCount} 词条`
-              : "词库信息不可用"}
-          </Text>
-        </View>
-      </If>
+        </Scroll>
+      </Window>
     </View>
   );
 }

@@ -12,12 +12,61 @@ fn default_input_scheme() -> String {
     "quanpin".to_owned()
 }
 
+fn default_input_mode_switch_key() -> String {
+    "shift".to_owned()
+}
+
+fn default_chinese_punctuation_mode() -> String {
+    "fullwidth".to_owned()
+}
+
+fn default_english_punctuation_mode() -> String {
+    "halfwidth".to_owned()
+}
+
+fn normalize_input_mode_switch_key<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        "shift" | "control" | "capsLock" | "disabled" => value,
+        _ => default_input_mode_switch_key(),
+    })
+}
+
+fn normalize_punctuation_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        "fullwidth" | "halfwidth" => value,
+        _ => default_chinese_punctuation_mode(),
+    })
+}
+
+fn normalize_english_punctuation_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        "fullwidth" | "halfwidth" => value,
+        _ => default_english_punctuation_mode(),
+    })
+}
+
 fn default_true() -> bool {
     true
 }
 
 fn default_page_size() -> u8 {
     8
+}
+
+fn default_selection_threshold() -> u32 {
+    1
 }
 
 fn default_candidate_orientation() -> String {
@@ -35,11 +84,37 @@ pub struct DesktopConfig {
     pub version: u32,
     #[serde(rename = "inputScheme", default = "default_input_scheme")]
     pub input_scheme: String,
+    #[serde(
+        rename = "inputModeSwitchKey",
+        default = "default_input_mode_switch_key",
+        deserialize_with = "normalize_input_mode_switch_key"
+    )]
+    pub input_mode_switch_key: String,
+    #[serde(
+        rename = "chinesePunctuationMode",
+        default = "default_chinese_punctuation_mode",
+        deserialize_with = "normalize_punctuation_mode"
+    )]
+    pub chinese_punctuation_mode: String,
+    #[serde(
+        rename = "englishPunctuationMode",
+        default = "default_english_punctuation_mode",
+        deserialize_with = "normalize_english_punctuation_mode"
+    )]
+    pub english_punctuation_mode: String,
     #[serde(rename = "jianpinEnabled", default = "default_true")]
     pub jianpin_enabled: bool,
+    #[serde(rename = "smartPunctuationEnabled", default = "default_true")]
+    pub smart_punctuation_enabled: bool,
     #[serde(default = "default_page_size")]
     pub page_size: u8,
+    #[serde(default = "default_selection_threshold")]
+    pub selection_threshold: u32,
     pub learning_paused: bool,
+    #[serde(default = "default_true")]
+    pub english_candidates_enabled: bool,
+    #[serde(default = "default_true")]
+    pub emoji_candidates_enabled: bool,
     #[serde(rename = "showPinyinInCandidates")]
     pub show_pinyin_in_candidates: bool,
     #[serde(
@@ -63,9 +138,16 @@ impl Default for DesktopConfig {
         Self {
             version: default_version(),
             input_scheme: default_input_scheme(),
+            input_mode_switch_key: default_input_mode_switch_key(),
+            chinese_punctuation_mode: default_chinese_punctuation_mode(),
+            english_punctuation_mode: default_english_punctuation_mode(),
+            smart_punctuation_enabled: true,
             jianpin_enabled: true,
             page_size: default_page_size(),
+            selection_threshold: default_selection_threshold(),
             learning_paused: false,
+            english_candidates_enabled: true,
+            emoji_candidates_enabled: true,
             show_pinyin_in_candidates: false,
             candidate_orientation: default_candidate_orientation(),
             candidate_horizontal_width: default_candidate_horizontal_width(),
@@ -75,6 +157,22 @@ impl Default for DesktopConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupplementalSourceStatus {
+    pub available: bool,
+    pub enabled: bool,
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupplementalSources {
+    pub english: SupplementalSourceStatus,
+    pub emoji: SupplementalSourceStatus,
+    pub pending: bool,
+    pub pending_message: String,
+}
+
 pub type DesktopSettings = DesktopConfig;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +180,39 @@ pub struct SettingsResult {
     pub settings: DesktopSettings,
     pub snapshot: DesktopSnapshot,
     pub persistence_error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LearningStatistics {
+    pub learning_enabled: bool,
+    pub statistics_clear_pending: bool,
+    pub user_words: u32,
+    pub counts: u32,
+    pub ngrams: u32,
+    pub tick: u32,
+    pub dropped_entries: u32,
+    pub skipped_lines: u32,
+    pub blocked_files: u32,
+    pub corrupt_files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DictionaryOperationResult {
+    pub library: crate::dictionary_library::DictionaryLibrarySnapshot,
+    pub snapshot: DesktopSnapshot,
+    pub entry: Option<crate::dictionary_library::DictionaryEntry>,
+    pub applied: bool,
+    pub saved: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LearningOperationResult {
+    pub statistics: LearningStatistics,
+    pub snapshot: DesktopSnapshot,
+    pub applied: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +255,37 @@ pub struct DesktopKey {
 pub struct PreeditItem {
     pub text: String,
     pub kind: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputSource {
+    L1Candidate,
+    UnverifiedCandidate,
+    Raw,
+    Direct,
+    Punctuation,
+    Correction,
+    Voice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSpan {
+    pub start_utf16: u32,
+    pub end_utf16: u32,
+    pub source: OutputSource,
+    pub trusted: bool,
+    pub engine_epoch: u64,
+    pub generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSnapshot {
+    pub text: String,
+    pub revision: u64,
+    pub digest: [u8; 32],
+    pub utf16_len: u32,
+    pub can_undo: bool,
+    pub spans: Vec<OutputSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

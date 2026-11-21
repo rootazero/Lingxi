@@ -1,35 +1,96 @@
 import type {
+  VoiceState,
   DesktopInfo,
   DesktopKey,
   DesktopSettings,
   DesktopSnapshot,
+  AiPreferences,
+  AiState,
+  AiSettingsResult,
+  AiSettingsUpdate,
+  InputMode,
+  InputState,
+  WindowInput,
+  LearningOperationResult,
+  LearningOperationStatus,
+  LearningStatistics,
+  DictionaryLibrarySnapshot,
+  DictionaryOperationResult,
+  DictionaryOperationStatus,
+  DictionaryRole,
   InfoResult,
   SettingsResult,
+  SupplementalSources,
+  OutputProofStatus,
+  OutputSnapshot,
 } from "./native";
 
 export type WorkbenchHost = {
+  voiceState(): VoiceState;
+  startVoice(): VoiceState;
+  finishVoice(session: string): VoiceState;
+  cancelVoice(session: string): VoiceState;
+  closeVoice(): VoiceState;
+  nextVoiceEvent(session: string, generation: string): Promise<VoiceState>;
+  confirmVoice(ticket: string): VoiceState;
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
+  outputSnapshot(): OutputSnapshot;
+  outputProof(): OutputProofStatus;
+  aiPreferences(): AiPreferences;
+  aiState(): AiState;
+  setAiFirstRow(generation: number, count: number): void;
+  advanceAi(): Promise<AiState>;
+  setCloudConsent(scope: string, granted: boolean): AiSettingsResult;
+  selectAi(token: string, generation: number): DesktopSnapshot;
+  startRewrite(): Promise<AiState>;
+  confirmRewrite(field: string, request: string): AiState;
+  cancelRewrite(): AiState;
+  configureAi(update: AiSettingsUpdate): AiSettingsResult;
+  clearOutput(): OutputSnapshot;
+  undoOutput(expectedRevision: number): boolean;
+  consumeCommit(): string;
   info(): InfoResult;
+  processInput(input: WindowInput): DesktopSnapshot;
+  inputState(): InputState;
+  setInputMode(mode: InputMode): DesktopSnapshot;
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
+  supplementalSources(): SupplementalSources;
+  dictionaryLibrary(): DictionaryLibrarySnapshot;
+  importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;
+  selectBaseDictionary(id: string): DictionaryOperationResult;
+  setExtensionEnabled(id: string, enabled: boolean): DictionaryOperationResult;
+  exportDictionary(id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult;
+  learningStatistics(): LearningOperationResult;
+  clearLearningStatistics(): LearningOperationResult;
+  clearPersonalExpressions(): LearningOperationResult;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
 
 export class WorkbenchController {
   readonly state: {
+    voice: VoiceState;
     snapshot: DesktopSnapshot;
+    output: OutputSnapshot;
+    proof: OutputProofStatus;
     committedText: string;
     dictionary: DesktopInfo | null;
     startupError: string;
     persistenceError: string;
+    supplementalSources: SupplementalSources;
+    dictionaryLibrary: DictionaryLibrarySnapshot;
+    dictionaryOperation: DictionaryOperationStatus | null;
+    learning: LearningStatistics;
+    learningOperation: LearningOperationStatus | null;
+    maintenanceError: string;
   };
-  private committedGeneration = -1;
   private cancelPersist: (() => void) | null = null;
   private disposed = false;
+  private voiceEpoch = 0;
 
   constructor(
     private readonly host: WorkbenchHost,
@@ -40,15 +101,99 @@ export class WorkbenchController {
   ) {
     const info = host.info();
     this.state = {
+      voice: host.voiceState(),
       snapshot: host.snapshot(),
-      committedText: "",
+      output: host.outputSnapshot(),
+      proof: host.outputProof(),
+      committedText: host.outputSnapshot().text,
       dictionary: info.error ? null : info.info,
       startupError: info.error,
       persistenceError: "",
+      supplementalSources: host.supplementalSources(),
+      dictionaryLibrary: host.dictionaryLibrary(),
+      dictionaryOperation: null,
+      learning: host.learningStatistics().statistics,
+      learningOperation: null,
+      maintenanceError: "",
     };
   }
 
+  async startVoice(onChange: () => void = () => {}): Promise<void> {
+    if (this.disposed || voiceActive(this.state.voice) || this.state.voice.ticket) return;
+    const epoch = ++this.voiceEpoch;
+    this.state.voice = this.host.startVoice();
+    onChange();
+    const session = this.state.voice.session;
+    while (!this.disposed && epoch === this.voiceEpoch && voiceActive(this.state.voice)) {
+      const generation = this.state.voice.generation;
+      try {
+        // One native event wait; no render/timer polling or transcript delivery from JS.
+        const next = await this.host.nextVoiceEvent(session, generation);
+        if (this.disposed || epoch !== this.voiceEpoch) return;
+        if (next.session !== session || (voiceActive(next) && BigInt(next.generation) <= BigInt(generation))) {
+          this.host.closeVoice();
+          this.state.voice = { ...this.state.voice, stage: "failed", recording: false, ticket: "", partial: "", finalText: "", error: "原生语音事件身份或代次无效，请重新开始" };
+          onChange();
+          return;
+        }
+        this.state.voice = next;
+        onChange();
+      } catch {
+        if (this.disposed || epoch !== this.voiceEpoch) return;
+        this.host.closeVoice();
+        this.state.voice = { ...this.state.voice, stage: "failed", recording: false, ticket: "", partial: "", finalText: "", error: "原生语音事件等待失败，请重新开始" };
+        onChange();
+        return;
+      }
+    }
+  }
+
+  finishVoice(): void {
+    if (this.disposed || !voiceActive(this.state.voice)) return;
+    this.state.voice = this.host.finishVoice(this.state.voice.session);
+  }
+
+  cancelVoice(): void {
+    if (this.disposed) return;
+    ++this.voiceEpoch;
+    this.state.voice = this.host.cancelVoice(this.state.voice.session);
+  }
+
+  confirmVoice(): void {
+    if (this.disposed || !this.state.voice.ticket) return;
+    ++this.voiceEpoch;
+    this.state.voice = this.host.confirmVoice(this.state.voice.ticket);
+    this.apply(this.host.snapshot());
+  }
+
+  refreshMaintenance(): void {
+    if (this.disposed) return;
+    const library = this.host.dictionaryLibrary();
+    const learning = this.host.learningStatistics();
+    this.updateDictionaryLibrary(library);
+    this.state.learning = learning.statistics;
+    this.state.maintenanceError = [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
+    this.apply(learning.snapshot);
+  }
+
+  applyDictionaryResult(result: DictionaryOperationResult): void {
+    if (this.disposed) return;
+    this.updateDictionaryLibrary(result.library);
+    this.state.dictionaryOperation = { applied: result.applied, saved: result.saved, cancelled: result.cancelled, error: result.error };
+    this.state.maintenanceError = result.error ?? result.library.libraryError ?? "";
+    this.apply(result.snapshot);
+  }
+
+  applyLearningResult(result: LearningOperationResult): void {
+    if (this.disposed) return;
+    this.state.learning = result.statistics;
+    this.state.learningOperation = { applied: result.applied, error: result.error };
+    this.state.maintenanceError = result.error ?? "";
+    this.apply(result.snapshot);
+  }
+
   key(keystroke: string): boolean {
+
     const mapped = mapKeystroke(keystroke, this.state.snapshot.candidates.length > 0);
     if (!mapped || this.disposed || this.state.snapshot.status === "resourceError") return false;
     this.apply(this.host.processKey(mapped));
@@ -60,8 +205,8 @@ export class WorkbenchController {
       this.disposed ||
       this.state.snapshot.status === "resourceError" ||
       !Number.isInteger(index) ||
-      index < 0 ||
-      index >= this.state.snapshot.candidates.length
+      index < this.state.snapshot.windowStart ||
+      index - this.state.snapshot.windowStart >= this.state.snapshot.candidates.length
     ) {
       return false;
     }
@@ -69,12 +214,51 @@ export class WorkbenchController {
     return true;
   }
 
+  input(input: WindowInput): boolean {
+    if (this.disposed || this.state.snapshot.status === "resourceError") return false;
+    this.apply(this.host.processInput(input));
+    return true;
+  }
+
+  setInputMode(mode: InputMode): boolean {
+    if (this.disposed || this.state.snapshot.status === "resourceError") return false;
+    this.apply(this.host.setInputMode(mode));
+    return true;
+  }
+
+  inputState(): InputState {
+    return this.host.inputState();
+  }
+
   clearCommitted(): void {
-    this.state.committedText = "";
+    this.host.clearOutput();
+    this.refreshOutput();
+  }
+
+  undoCommitted(): boolean {
+    const applied = this.host.undoOutput(this.state.output.revision);
+    this.refreshOutput();
+    return applied;
   }
 
   adoptSnapshot(snapshot: DesktopSnapshot): void {
     this.apply(snapshot);
+  }
+
+  focusLost(): void {
+    if (this.disposed) return;
+    this.apply(this.host.processInput({
+      phase: "focus_lost",
+      logicalKey: "",
+      decodedText: "",
+      shift: false,
+      ctrl: false,
+      alt: false,
+      meta: false,
+      capsLock: false,
+      altGr: false,
+      repeat: false,
+    }));
   }
 
   blur(): void {
@@ -90,20 +274,42 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    ++this.voiceEpoch;
+    this.host.closeVoice();
     this.cancelScheduledPersist();
     this.disposed = true;
   }
 
-  private apply(snapshot: DesktopSnapshot): void {
-    this.state.snapshot = snapshot;
-    if (
-      snapshot.commit &&
-      snapshot.generation !== this.committedGeneration
-    ) {
-      this.state.committedText += snapshot.commit;
-      this.committedGeneration = snapshot.generation;
-      this.schedulePersist();
+  private refreshOutput(): void {
+    this.state.voice = this.host.voiceState();
+    this.state.output = this.host.outputSnapshot();
+    this.state.proof = this.host.outputProof();
+    this.state.committedText = this.state.output.text;
+  }
+
+  private updateDictionaryLibrary(library: DictionaryLibrarySnapshot): void {
+    const previous = this.state.dictionaryLibrary;
+    this.state.dictionaryLibrary = library;
+    const extensions = library.enabledExtensionIds;
+    if (library.effectiveBaseId !== previous.effectiveBaseId ||
+      extensions.length !== previous.enabledExtensionIds.length ||
+      extensions.some((id, index) => id !== previous.enabledExtensionIds[index])) {
+      const info = this.host.info();
+      this.state.dictionary = info.error ? null : info.info;
     }
+  }
+
+  private apply(snapshot: DesktopSnapshot): void {
+    const becameIdle = this.state.snapshot.rawInput.length > 0 && snapshot.rawInput.length === 0;
+    this.state.snapshot = snapshot;
+    this.refreshOutput();
+    this.state.supplementalSources = this.host.supplementalSources();
+    if (becameIdle) {
+      this.updateDictionaryLibrary(this.host.dictionaryLibrary());
+      this.state.learning = this.host.learningStatistics().statistics;
+    }
+    const commit = this.host.consumeCommit();
+    if (commit) this.schedulePersist();
   }
 
   private schedulePersist(): void {
@@ -162,4 +368,8 @@ export function mapKeystroke(
 
 function namedKey(key: string): DesktopKey {
   return { key, text: key === " " ? " " : "", shift: false, ctrl: false, alt: false };
+}
+
+function voiceActive(state: VoiceState): boolean {
+  return state.stage === "preparing" || state.stage === "capturing" || state.stage === "finalizing";
 }

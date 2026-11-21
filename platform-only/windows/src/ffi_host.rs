@@ -1,24 +1,41 @@
-use crate::resources::ResourcePaths;
-use crate::types::{CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, PreeditItem};
-use ffi::abi::LX_CANDIDATE_ABI_VERSION;
-use ffi::ai_abi::lx_host_display_pinyin;
+use crate::ai::{AiPreferences, ProviderPreference, CLOUD_L2_FIELD_SCOPE};
+use crate::dictionary_library::DictionaryCatalog;
+use crate::l2::{self, L2Adapter, OwnedL2Wake};
+pub(crate) use crate::l2::{DELETE_INPUT_KIND, KEY_INPUT_KIND};
+use crate::resources::{OptionalResourcePath, ResourcePaths};
+use crate::types::{
+    CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, LearningStatistics, PreeditItem,
+    SupplementalSourceStatus, SupplementalSources,
+};
+use ai::L2ProviderMode;
+use engine::{EmojiIndex, EnglishIndex, MAX_EMOJI_FILE_BYTES, MAX_ENGLISH_FILE_BYTES};
+use ffi::abi::{LX_CANDIDATE_ABI_VERSION, LX_LEARNING_STATISTICS_VERSION};
+use ffi::ai_abi::lx_host_set_first_row_count;
+use ffi::ai_abi::{
+    lx_host_clear_expression_memory, lx_host_display_pinyin, lx_host_observe_expression_output,
+};
+use ffi::host::{lx_host_clear_learning_statistics, lx_host_clear_personal_expressions};
 use ffi::{
     lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
-    lx_host_persist, lx_host_process, lx_host_scheme_info, lx_host_set_fuzzy_mask,
-    lx_host_set_jianpin, lx_host_set_learning_enabled, lx_host_set_page_size, lx_host_set_scheme,
-    lx_host_settings, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig,
-    LxHostSettings, LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION,
+    lx_host_learning_statistics, lx_host_persist, lx_host_process_with_selection_intent,
+    lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
+    lx_host_set_page_size, lx_host_set_scheme, lx_host_set_selection_threshold, lx_host_settings,
+    LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig, LxHostSettings,
+    LxLearningStatistics, LxSchemeInfo, LxStatus, LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION,
     LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION,
     LX_EV_SELECT, LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH, LX_FUZZY_EN_ENG, LX_FUZZY_F_H,
     LX_FUZZY_IAN_IANG, LX_FUZZY_IN_ING, LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH,
     LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT,
     LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION, LX_SETTINGS_VERSION,
 };
+use std::fs::File;
+use std::io::Read;
 use std::mem::size_of;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Instant;
 
+#[derive(Clone, Copy)]
 pub(crate) enum HostEvent {
     Char(u8),
     Backspace,
@@ -35,6 +52,8 @@ pub(crate) struct FfiHost {
     started: Instant,
     learning_enabled: bool,
     learning_write_disabled: bool,
+    selection_threshold: u32,
+    l2: L2Adapter,
 }
 
 pub(crate) struct FfiHostError {
@@ -49,10 +68,28 @@ impl FfiHostError {
 }
 
 impl FfiHost {
+    #[cfg(test)]
     pub(crate) fn create(
         config: &DesktopConfig,
         resources: &ResourcePaths,
         learning_dir: &Path,
+    ) -> Result<(Self, DesktopSnapshot), FfiHostError> {
+        Self::create_with_catalog(
+            config,
+            resources,
+            learning_dir,
+            &DictionaryCatalog {
+                base: resources.base.clone(),
+                extensions: vec![resources.domain.clone()],
+            },
+        )
+    }
+
+    pub(crate) fn create_with_catalog(
+        config: &DesktopConfig,
+        resources: &ResourcePaths,
+        learning_dir: &Path,
+        catalog: &DictionaryCatalog,
     ) -> Result<(Self, DesktopSnapshot), FfiHostError> {
         if !(1..=64).contains(&config.page_size) {
             return Err(FfiHostError::new(
@@ -60,9 +97,27 @@ impl FfiHost {
                 format!("page_size must be in 1..=64, got {}", config.page_size),
             ));
         }
+        if !(1..=4).contains(&config.selection_threshold) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!(
+                    "selection_threshold must be in 1..=4, got {}",
+                    config.selection_threshold
+                ),
+            ));
+        }
         let scheme = scheme_code(&config.input_scheme)
             .map_err(|message| FfiHostError::new("configError", message))?;
-        for path in [&resources.base, &resources.domain] {
+        if !catalog.base.is_file() {
+            return Err(FfiHostError::new(
+                "resourceError",
+                format!(
+                    "dictionary resource is not a file: {}",
+                    catalog.base.display()
+                ),
+            ));
+        }
+        for path in &catalog.extensions {
             if !path.is_file() {
                 return Err(FfiHostError::new(
                     "resourceError",
@@ -73,8 +128,36 @@ impl FfiHost {
         let resource_path = |path: &Path| {
             path_text(path).map_err(|message| FfiHostError::new("resourceError", message))
         };
-        let base = resource_path(&resources.base)?;
-        let domain = resource_path(&resources.domain)?;
+        let base = resource_path(&catalog.base)?;
+        // The FFI domain contract uses newline-separated owned paths; bundled domain identity stays separate.
+        let domain = catalog
+            .extensions
+            .iter()
+            .map(|path| resource_path(path))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n");
+        // Own the path strings until lx_host_create_with_domain has consumed the config.
+        let english = resources
+            .english
+            .path
+            .as_deref()
+            .filter(|_| config.english_candidates_enabled)
+            .map(resource_path)
+            .transpose()?;
+        let emoji = resources
+            .emoji
+            .path
+            .as_deref()
+            .filter(|_| config.emoji_candidates_enabled)
+            .map(resource_path)
+            .transpose()?;
+        let optional_bytes = |path: &Option<String>| {
+            path.as_deref()
+                .map(borrowed_bytes)
+                .transpose()
+                .map(|bytes| bytes.unwrap_or_else(empty_bytes))
+                .map_err(|message| FfiHostError::new("resourceError", message))
+        };
         let learning_enabled = !config.learning_paused;
         let learning =
             path_text(learning_dir).map_err(|message| FfiHostError::new("engineError", message))?;
@@ -92,10 +175,10 @@ impl FfiHost {
             fuzzy_mask: fuzzy_mask(config),
             reserved0: 0,
             reserved1: 0,
-            english_path: empty_bytes(),
-            emoji_path: empty_bytes(),
-            english_candidates_enabled: 0,
-            emoji_candidates_enabled: 0,
+            english_path: optional_bytes(&english)?,
+            emoji_path: optional_bytes(&emoji)?,
+            english_candidates_enabled: u32::from(config.english_candidates_enabled),
+            emoji_candidates_enabled: u32::from(config.emoji_candidates_enabled),
         };
         let domain_bytes = borrowed_bytes(&domain)
             .map_err(|message| FfiHostError::new("resourceError", message))?;
@@ -129,19 +212,243 @@ impl FfiHost {
                 format!("lx_host_set_learning_enabled returned {learning_status:?}"),
             ));
         }
-        let host = Self {
+        let mut host = Self {
             handle,
             started: Instant::now(),
             learning_enabled,
-            learning_write_disabled: false,
+            // Rejected temporary handles must never publish learning on Drop.
+            learning_write_disabled: true,
+            selection_threshold: config.selection_threshold,
+            l2: L2Adapter::new(),
         };
+        host.set_selection_threshold(config.selection_threshold)?;
         let snapshot = host
             .current_frame()
             .map_err(|message| FfiHostError::new("engineError", message))?;
+        // The caller grants write ownership only after accepting this handle.
         Ok((host, snapshot))
     }
 
-    pub(crate) fn process(&mut self, event: HostEvent) -> Result<DesktopSnapshot, String> {
+    pub(crate) fn supplemental_sources(
+        config: &DesktopConfig,
+        resources: &ResourcePaths,
+    ) -> SupplementalSources {
+        SupplementalSources {
+            english: source_status(
+                &resources.english,
+                config.english_candidates_enabled,
+                MAX_ENGLISH_FILE_BYTES,
+                |bytes| {
+                    EnglishIndex::from_bytes(bytes)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                },
+            ),
+            emoji: source_status(
+                &resources.emoji,
+                config.emoji_candidates_enabled,
+                MAX_EMOJI_FILE_BYTES,
+                |bytes| {
+                    EmojiIndex::parse_bytes(bytes)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                },
+            ),
+            ..SupplementalSources::default()
+        }
+    }
+
+    pub(crate) fn configure_l2(
+        &mut self,
+        config_revision: u64,
+        enabled: bool,
+        preferences: &AiPreferences,
+    ) -> Result<(), String> {
+        self.l2.configure(config_revision, enabled);
+        self.refresh_l2_input_scope()?;
+        let identity = self.l2.identity();
+        let mode = match preferences.provider {
+            ProviderPreference::Local => L2ProviderMode::Local,
+            ProviderPreference::Cloud => L2ProviderMode::Cloud,
+        };
+        let cloud_policy = match preferences.provider {
+            ProviderPreference::Local => 1,
+            ProviderPreference::Cloud => preferences
+                .cloud_consent
+                .as_ref()
+                .filter(|consent| consent.granted && consent.field_scope == CLOUD_L2_FIELD_SCOPE)
+                .map_or(0, |_| 2),
+        };
+        let consent_revision = match preferences.provider {
+            ProviderPreference::Local => 1,
+            ProviderPreference::Cloud => preferences
+                .cloud_consent
+                .as_ref()
+                .map_or(0, |consent| consent.policy_revision.max(1)),
+        };
+        let config = ai::L2ConfigV2 {
+            config_revision: config_revision.max(1),
+            capability_revision: 1,
+            ai_enabled: enabled,
+            mode,
+            continuation_enabled: false,
+            tail_slots: u32::from(preferences.replacement_slots.clamp(1, 2)),
+            cloud_policy,
+            consent_revision,
+            cloud_ready: preferences.cloud_send_ready(),
+            local_model_identity: None,
+        };
+        let payload =
+            ffi::ai_wire::encode_track_b_event_v2(&ai::TrackBEventV2::ConfigChanged(config))
+                .map_err(|error| format!("L2 config encoding failed: {error:?}"))?;
+        let effects =
+            l2::process_event(self.handle.as_ptr(), identity, 21, self.now_ms(), &payload)?;
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn invalidate_l2(&mut self) {
+        self.l2.invalidate();
+    }
+
+    pub(crate) fn deactivate_l2_input_scope(&mut self) -> Result<(), String> {
+        let identity = self.l2.identity();
+        let mut payload = Vec::with_capacity(16);
+        payload.extend_from_slice(&1_u32.to_le_bytes());
+        payload.extend_from_slice(&identity.activation_token.to_le_bytes());
+        payload.extend_from_slice(&4_u32.to_le_bytes()); // Reason::Deactivate
+        let result = l2::process_event(self.handle.as_ptr(), identity, 10, self.now_ms(), &payload);
+        self.l2.advance_scope();
+        result.map(|_| ())
+    }
+
+    pub(crate) fn refresh_l2_input_scope(&mut self) -> Result<(), String> {
+        if self.l2.scope_active() {
+            return Ok(());
+        }
+        let identity = self.l2.identity();
+        let activate = l2::encode_activate(identity);
+        let effects = l2::process_event(
+            self.handle.as_ptr(),
+            identity,
+            l2::ACTIVATE_KIND,
+            self.now_ms(),
+            &activate,
+        )?;
+        self.l2.remember_effects(&effects);
+        self.l2.mark_scope_active();
+        Ok(())
+    }
+
+    pub(crate) fn process_l2_input(
+        &mut self,
+        kind: u32,
+        arg0: u32,
+        observed_frame_generation: u64,
+    ) -> Result<(), String> {
+        if !self.l2.enabled() {
+            return Ok(());
+        }
+        let (session_id, client_token, activation_token, input_epoch) = self.l2.input_scope();
+        let effects = l2::process_input(
+            self.handle.as_ptr(),
+            session_id,
+            client_token,
+            activation_token,
+            input_epoch,
+            kind,
+            arg0,
+            observed_frame_generation,
+            self.now_ms(),
+        )?;
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn pending_l2_wake(&self) -> Option<OwnedL2Wake> {
+        self.l2.pending_wake()
+    }
+
+    pub(crate) fn fire_l2_wake(&mut self, now_ms: u64) -> Result<(), String> {
+        let wake = self
+            .l2
+            .pending_wake()
+            .ok_or_else(|| "no L2 wake is pending".to_owned())?;
+        if now_ms < wake.deadline_ms {
+            return Err("L2 wake is early".to_owned());
+        }
+        let payload = l2::encode_timer(wake.deadline_ms, wake.timer_token);
+        let effects = l2::process_event(
+            self.handle.as_ptr(),
+            wake.identity,
+            l2::TIMER_KIND,
+            now_ms,
+            &payload,
+        )?;
+        self.l2.clear_wake();
+        self.l2.remember_effects(&effects);
+        Ok(())
+    }
+
+    pub(crate) fn pending_l2_request(&self) -> Option<ffi::ai_wire::L2RequestEnvelope> {
+        self.l2.request()
+    }
+
+    pub(crate) fn deliver_l2_result(&mut self, payload: &[u8], now_ms: u64) -> Result<(), String> {
+        let identity = self
+            .l2
+            .current_request_identity()
+            .ok_or_else(|| "no L2 request is pending".to_owned())?;
+        let effects = l2::deliver_result(self.handle.as_ptr(), identity, now_ms, payload)?;
+        self.l2.clear_request();
+        self.l2.remember_effects(&effects);
+        let generation = self.current_frame()?.generation;
+        l2::apply_local_promotion(self.handle.as_ptr(), generation)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_l2_first_row_count(
+        &mut self,
+        generation: u64,
+        count: u32,
+    ) -> Result<(), String> {
+        let status =
+            unsafe { lx_host_set_first_row_count(self.handle.as_ptr(), generation, count) };
+        if status == LxStatus::Ok {
+            Ok(())
+        } else {
+            Err(format!("lx_host_set_first_row_count returned {status:?}"))
+        }
+    }
+
+    pub(crate) fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
+        self.l2.overlay()
+    }
+
+    pub(crate) fn select_l2(
+        &mut self,
+        token_id: u64,
+        generation: u64,
+    ) -> Result<DesktopSnapshot, String> {
+        let frame = l2::select_l2(self.handle.as_ptr(), token_id, generation)?;
+        self.l2.clear_overlay();
+        copy_frame(self.handle, frame)
+    }
+
+    pub(crate) fn l2_promotion_installed(&self) -> bool {
+        self.current_frame()
+            .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn process(
+        &mut self,
+        event: HostEvent,
+        selection_intent: u32,
+    ) -> Result<DesktopSnapshot, String> {
         let (kind, arg0, arg1) = match event {
             HostEvent::Char(character) => (LX_EV_CHAR, u64::from(character), 0),
             HostEvent::Backspace => (LX_EV_BACKSPACE, 0, 0),
@@ -164,9 +471,18 @@ impl FfiHost {
         };
         let mut frame = ptr::null();
         // SAFETY: the handle is live, event is readable, and frame is writable.
-        let status = unsafe { lx_host_process(self.handle.as_ptr(), &event, &mut frame) };
+        let status = unsafe {
+            lx_host_process_with_selection_intent(
+                self.handle.as_ptr(),
+                &event,
+                selection_intent,
+                &mut frame,
+            )
+        };
         if status != LxStatus::Ok {
-            return Err(format!("lx_host_process returned {status:?}"));
+            return Err(format!(
+                "lx_host_process_with_selection_intent returned {status:?}"
+            ));
         }
         copy_frame(self.handle, frame)
     }
@@ -181,6 +497,43 @@ impl FfiHost {
         copy_frame(self.handle, frame)
     }
 
+    pub(crate) fn observe_expression_output(
+        &mut self,
+        receipt_id: u64,
+        generation: u64,
+        field_scope: u64,
+    ) -> Result<(), String> {
+        let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let status = unsafe {
+            lx_host_observe_expression_output(
+                self.handle.as_ptr(),
+                receipt_id,
+                generation,
+                field_scope,
+                now_ms,
+                1,
+            )
+        };
+        if status == LxStatus::Ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "lx_host_observe_expression_output returned {status:?}"
+            ))
+        }
+    }
+
+    pub(crate) fn clear_expression_memory(&mut self) -> Result<(), String> {
+        let status = unsafe { lx_host_clear_expression_memory(self.handle.as_ptr()) };
+        if status == LxStatus::Ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "lx_host_clear_expression_memory returned {status:?}"
+            ))
+        }
+    }
+
     pub(crate) fn persist(&mut self) -> Result<(), String> {
         // SAFETY: the handle is live and serially accessed through &mut self.
         let status = unsafe { lx_host_persist(self.handle.as_ptr()) };
@@ -191,11 +544,76 @@ impl FfiHost {
         }
     }
 
+    pub(crate) fn learning_statistics(&mut self) -> Result<LearningStatistics, String> {
+        let mut raw = LxLearningStatistics {
+            size: size_of::<LxLearningStatistics>() as u32,
+            version: LX_LEARNING_STATISTICS_VERSION,
+            learning_enabled: 0,
+            statistics_clear_pending: 0,
+            user_words: 0,
+            counts: 0,
+            ngrams: 0,
+            tick: 0,
+            dropped_entries: 0,
+            skipped_lines: 0,
+            blocked_files: 0,
+            corrupt_files: 0,
+        };
+        // SAFETY: the handle is live and raw has the required initialized versioned header.
+        let status = unsafe { lx_host_learning_statistics(self.handle.as_ptr(), &mut raw) };
+        if status != LxStatus::Ok {
+            return Err(format!("lx_host_learning_statistics returned {status:?}"));
+        }
+        Ok(learning_statistics(raw))
+    }
+
+    pub(crate) fn clear_learning_statistics(
+        &mut self,
+    ) -> Result<(LearningStatistics, DesktopSnapshot), String> {
+        let mut frame = ptr::null();
+        // SAFETY: the handle is live and frame is writable.
+        let status = unsafe { lx_host_clear_learning_statistics(self.handle.as_ptr(), &mut frame) };
+        if status != LxStatus::Ok {
+            return Err(format!(
+                "lx_host_clear_learning_statistics returned {status:?}"
+            ));
+        }
+        let snapshot = copy_frame(self.handle, frame)?;
+        let statistics = self.learning_statistics()?;
+        Ok((statistics, snapshot))
+    }
+
+    pub(crate) fn clear_personal_expressions(
+        &mut self,
+    ) -> Result<(LearningStatistics, DesktopSnapshot), String> {
+        let mut frame = ptr::null();
+        // SAFETY: the handle is live and frame is writable.
+        let status =
+            unsafe { lx_host_clear_personal_expressions(self.handle.as_ptr(), &mut frame) };
+        if status != LxStatus::Ok {
+            return Err(format!(
+                "lx_host_clear_personal_expressions returned {status:?}"
+            ));
+        }
+        let snapshot = copy_frame(self.handle, frame)?;
+        let statistics = self.learning_statistics()?;
+        Ok((statistics, snapshot))
+    }
+
     pub(crate) fn validate_settings(config: &DesktopConfig) -> Result<u32, FfiHostError> {
         if !(1..=64).contains(&config.page_size) {
             return Err(FfiHostError::new(
                 "configError",
                 format!("page_size must be in 1..=64, got {}", config.page_size),
+            ));
+        }
+        if !(1..=4).contains(&config.selection_threshold) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!(
+                    "selection_threshold must be in 1..=4, got {}",
+                    config.selection_threshold
+                ),
             ));
         }
         scheme_code(&config.input_scheme)
@@ -208,6 +626,7 @@ impl FfiHost {
     ) -> Result<Option<DesktopSnapshot>, FfiHostError> {
         let scheme = Self::validate_settings(next)?;
         let old = self.raw_settings().map_err(engine_error)?;
+        let old_threshold = self.selection_threshold;
         let fuzzy_mask = fuzzy_mask(next);
         let learning_enabled = !next.learning_paused;
         let result = self.apply_changed_settings(
@@ -217,6 +636,7 @@ impl FfiHost {
             u32::from(next.page_size),
             fuzzy_mask,
             learning_enabled,
+            next.selection_threshold,
         );
         match result {
             Ok(frame) => {
@@ -224,7 +644,7 @@ impl FfiHost {
                 Ok(frame)
             }
             Err(error) => {
-                self.restore_settings(&old);
+                self.restore_settings(&old, old_threshold);
                 self.learning_enabled = old.learning_enabled != 0;
                 Err(error)
             }
@@ -239,6 +659,7 @@ impl FfiHost {
         page_size: u32,
         fuzzy: u32,
         learning: bool,
+        selection_threshold: u32,
     ) -> Result<Option<DesktopSnapshot>, FfiHostError> {
         let mut frame = None;
         if old.scheme != scheme {
@@ -256,15 +677,39 @@ impl FfiHost {
         if (old.learning_enabled != 0) != learning {
             self.set_learning(learning)?;
         }
+        if self.selection_threshold != selection_threshold {
+            self.set_selection_threshold(selection_threshold)?;
+        }
         Ok(frame)
     }
 
-    fn restore_settings(&mut self, old: &LxHostSettings) {
+    fn restore_settings(&mut self, old: &LxHostSettings, old_threshold: u32) {
         let _ = self.set_scheme(old.scheme);
         let _ = self.set_jianpin(old.jianpin_enabled != 0);
         let _ = self.set_page_size(old.page_size);
         let _ = self.set_fuzzy_mask(old.fuzzy_mask);
         let _ = self.set_learning(old.learning_enabled != 0);
+        let _ = self.set_selection_threshold(old_threshold);
+    }
+
+    fn set_selection_threshold(&mut self, threshold: u32) -> Result<(), FfiHostError> {
+        if !(1..=4).contains(&threshold) {
+            return Err(FfiHostError::new(
+                "configError",
+                format!("selection_threshold must be in 1..=4, got {threshold}"),
+            ));
+        }
+        // SAFETY: the handle is live and exclusively accessed through this adapter.
+        let status = unsafe { lx_host_set_selection_threshold(self.handle.as_ptr(), threshold) };
+        if status == LxStatus::Ok {
+            self.selection_threshold = threshold;
+            Ok(())
+        } else {
+            Err(FfiHostError::new(
+                "engineError",
+                format!("lx_host_set_selection_threshold returned {status:?}"),
+            ))
+        }
     }
 
     fn set_scheme(&mut self, scheme: u32) -> Result<DesktopSnapshot, FfiHostError> {
@@ -357,6 +802,7 @@ impl FfiHost {
             .map_err(|_| "lx_host_settings returned an invalid page size".to_owned())?;
         reconciled.fuzzy = config_fuzzy(settings.fuzzy_mask);
         reconciled.learning_paused = settings.learning_enabled == 0;
+        reconciled.selection_threshold = self.selection_threshold;
         Ok(reconciled)
     }
 
@@ -419,6 +865,77 @@ impl Drop for FfiHost {
         }
         // SAFETY: this is the unique owning adapter and Drop runs exactly once.
         unsafe { lx_host_destroy(self.handle.as_ptr()) };
+    }
+}
+
+fn source_status(
+    resource: &OptionalResourcePath,
+    requested: bool,
+    limit: usize,
+    validate: fn(&[u8]) -> Result<(), String>,
+) -> SupplementalSourceStatus {
+    let mut status = SupplementalSourceStatus {
+        path: resource
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        error: resource.error.clone(),
+        ..SupplementalSourceStatus::default()
+    };
+    let result = (|| {
+        let path = resource.path.as_ref().ok_or_else(|| {
+            if resource.error.is_empty() {
+                "resource is unavailable".to_owned()
+            } else {
+                resource.error.clone()
+            }
+        })?;
+        let text = path_text(path)?;
+        if !path.is_absolute() || text.contains('\0') {
+            return Err("resource path must be absolute UTF-8 without NUL".to_owned());
+        }
+        let file = File::open(path).map_err(|_| "resource could not be read".to_owned())?;
+        if file
+            .metadata()
+            .map_err(|_| "resource metadata is unavailable".to_owned())?
+            .len()
+            > limit as u64
+        {
+            return Err(format!("resource exceeds {limit}-byte limit"));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "resource could not be read".to_owned())?;
+        if bytes.len() > limit {
+            return Err(format!("resource exceeds {limit}-byte limit"));
+        }
+        validate(&bytes)
+    })();
+    match result {
+        Ok(()) => {
+            status.available = true;
+            status.enabled = requested;
+            status.error.clear();
+        }
+        Err(error) => status.error = error,
+    }
+    status
+}
+
+fn learning_statistics(raw: LxLearningStatistics) -> LearningStatistics {
+    LearningStatistics {
+        learning_enabled: raw.learning_enabled != 0,
+        statistics_clear_pending: raw.statistics_clear_pending != 0,
+        user_words: raw.user_words,
+        counts: raw.counts,
+        ngrams: raw.ngrams,
+        tick: raw.tick,
+        dropped_entries: raw.dropped_entries,
+        skipped_lines: raw.skipped_lines,
+        blocked_files: raw.blocked_files,
+        corrupt_files: raw.corrupt_files,
     }
 }
 
@@ -532,9 +1049,16 @@ fn copy_bytes(bytes: LxBytes) -> Result<String, String> {
 }
 
 fn path_text(path: &Path) -> Result<String, String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("path is not UTF-8: {}", path.display()))
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("path is not UTF-8: {}", path.display()))?;
+    if text.contains('\0') || text.contains('\n') {
+        return Err(format!(
+            "path contains unsupported NUL or newline: {}",
+            path.display()
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 fn borrowed_bytes(text: &str) -> Result<LxBytes, String> {
@@ -629,4 +1153,65 @@ fn fuzzy_mask(config: &DesktopConfig) -> u32 {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod source_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn path_text_rejects_newline_delimiter() {
+        assert!(path_text(Path::new("dictionary\nextension.lx")).is_err());
+    }
+
+    #[test]
+    fn path_text_rejects_nul_delimiter() {
+        assert!(path_text(Path::new("dictionary\0extension.lx")).is_err());
+    }
+
+    #[test]
+    fn rejected_provisional_handle_drop_cannot_publish_shared_learning() {
+        let directory = std::env::temp_dir().join(format!(
+            "lingxi-rejected-provisional-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let resources = ResourcePaths::resolve_development(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .unwrap();
+        let config = DesktopConfig {
+            english_candidates_enabled: false,
+            emoji_candidates_enabled: false,
+            ..DesktopConfig::default()
+        };
+        let (mut active, _) = FfiHost::create(&config, &resources, &directory)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        active.set_learning_write_disabled(false);
+        for byte in b"nihao" {
+            active
+                .process(HostEvent::Char(*byte), ffi::LX_SELECTION_INTENT_PASSIVE)
+                .unwrap();
+        }
+        active
+            .process(HostEvent::Select(1), ffi::LX_SELECTION_INTENT_EXPLICIT)
+            .unwrap();
+        active.persist().unwrap();
+        let before = std::fs::read(directory.join("learning-current")).unwrap();
+        let (rejected, _) = FfiHost::create(&config, &resources, &directory)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        // A second real learner has read the shared state but has not acquired write ownership.
+        drop(rejected);
+        assert_eq!(
+            std::fs::read(directory.join("learning-current")).unwrap(),
+            before
+        );
+        active.set_learning_write_disabled(true);
+        drop(active);
+        assert_eq!(
+            std::fs::read(directory.join("learning-current")).unwrap(),
+            before
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

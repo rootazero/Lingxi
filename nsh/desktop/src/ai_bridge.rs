@@ -1,0 +1,400 @@
+//! Only copied jobs cross workers; completion borrows the same NSH Instance.
+use super::{AiSettingsResultObject, DesktopHost, NativeHost};
+use lingxi_windows::ai::{
+    cloud_origin, AdmissionRequest, AiPreferencesView, AiSettingsUpdate, CloudConsentRecord,
+    PrivacyFact, ProviderPreference, SecretUpdate, CLOUD_L2_FIELD_SCOPE, CLOUD_L3_AUTO_SCOPE,
+    CLOUD_REWRITE_SCOPE,
+};
+use lingxi_windows::provider::{CloudL3Error, CloudL3Outcome};
+use lingxi_windows::rewrite::{RewriteCancellation, RewriteIntent, RewriteOutcome, RewritePreview};
+use nsh_core::prelude::*;
+use std::time::{Duration, Instant};
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AiWordObject {
+    pub text: String,
+    pub token: String,
+    pub generation: u64,
+}
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct RewritePreviewObject {
+    pub original: String,
+    pub replacement: String,
+    pub field: String,
+    pub request: String,
+}
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AiStateObject {
+    pub availability: String,
+    pub cloud_origin: String,
+    pub l2_status: String,
+    pub l3_status: String,
+    pub rewrite_status: String,
+    pub promoted: bool,
+    pub words: Vec<AiWordObject>,
+    pub preview: Option<RewritePreviewObject>,
+}
+#[derive(Default)]
+pub struct AiBridge {
+    l2_status: String,
+    l3_status: String,
+    rewrite_status: String,
+    l2_identity: Option<(u64, u64, u64)>,
+    l3_identity: Option<(u64, u64, u64)>,
+    last_wake: Option<((u64, u64, u64), (u64, u64, u64))>,
+    rewrite_cancel: Option<RewriteCancellation>,
+    preview: Option<RewritePreview>,
+    preview_identity: Option<(u64, u64, u64)>,
+    ticket: u64,
+}
+fn identity(host: &NativeHost) -> (u64, u64, u64) {
+    let id = host.ai_admission_identity();
+    (id.config_revision, id.host_epoch, id.output_epoch)
+}
+impl AiBridge {
+    pub fn snapshot(&mut self, host: &NativeHost) -> AiStateObject {
+        if self.preview_identity.is_some_and(|id| id != identity(host))
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.output_revision != host.output_snapshot().revision)
+        {
+            self.preview = None;
+            self.preview_identity = None;
+            self.rewrite_status = "预览已失效；请重新请求".into();
+        }
+        if self.l2_identity.is_some_and(|id| id != identity(host)) {
+            self.l2_identity = None;
+            self.l2_status = "L2：输入或配置已变化，旧请求已取消".into();
+        }
+        if self.l3_identity.is_some_and(|id| id != identity(host)) {
+            self.l3_identity = None;
+            self.l3_status = "L3：证明已失效，旧请求已取消".into();
+        }
+        let p = host.ai_preferences();
+        let availability =
+            if !p.master_enabled {
+                "AI 已关闭；L1 输入不受影响"
+            } else if p.provider == ProviderPreference::Local {
+                if p.local_endpoint.is_empty() || p.local_model.is_empty() {
+                    "本地服务未配置；不会自动上云"
+                } else {
+                    "本地协议已配置；服务可达性与模型质量尚未验证"
+                }
+            } else if !p.has_cloud_key {
+                "云端 API key 未配置；不会发送"
+            } else if !p.cloud_consent.as_ref().is_some_and(|g| {
+                g.granted && Some(g.origin.clone()) == cloud_origin(&p.cloud_endpoint)
+            }) {
+                "云端目的主机与字段范围尚未授权；不会发送"
+            } else {
+                "云端协议已配置；仅当前精确授权用途可发送，连通性与模型质量尚未验证"
+            };
+        let words = host
+            .l2_overlay()
+            .map(|o| {
+                o.result
+                    .replacement_candidates
+                    .into_iter()
+                    .zip(o.token_ids)
+                    .map(|(c, t)| AiWordObject {
+                        text: c.text.clone(),
+                        token: t.to_string(),
+                        generation: o.frame_generation,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        AiStateObject {
+            availability: availability.into(),
+            cloud_origin: cloud_origin(&p.cloud_endpoint).unwrap_or_default(),
+            l2_status: self.l2_status.clone(),
+            l3_status: self.l3_status.clone(),
+            rewrite_status: self.rewrite_status.clone(),
+            promoted: host.l2_promotion_installed(),
+            words,
+            preview: self.preview.as_ref().map(|p| RewritePreviewObject {
+                original: p.expected_text.clone(),
+                replacement: p.replacement_text.clone(),
+                field: p.token.field_scope.to_string(),
+                request: p.token.request_id.to_string(),
+            }),
+        }
+    }
+}
+fn update_from(v: AiPreferencesView) -> AiSettingsUpdate {
+    AiSettingsUpdate {
+        master_enabled: v.master_enabled,
+        l2_enabled: v.l2_enabled,
+        l3_auto_consent: v.l3_auto_consent,
+        provider: v.provider,
+        replacement_slots: v.replacement_slots,
+        local_endpoint: v.local_endpoint,
+        local_model: v.local_model,
+        cloud_endpoint: v.cloud_endpoint,
+        cloud_model: v.cloud_model,
+        cloud_consent: v.cloud_consent,
+        cloud_key: SecretUpdate::Keep,
+    }
+}
+pub fn consent(host: &mut NativeHost, scope: &str, granted: bool) -> AiSettingsResultObject {
+    if ![
+        CLOUD_L2_FIELD_SCOPE,
+        CLOUD_L3_AUTO_SCOPE,
+        CLOUD_REWRITE_SCOPE,
+    ]
+    .contains(&scope)
+    {
+        return super::ai_settings_failure(host, "不支持的云端字段范围");
+    }
+    let v = host.ai_preferences();
+    let Some(origin) = cloud_origin(&v.cloud_endpoint) else {
+        return super::ai_settings_failure(host, "请先保存有效的 HTTPS 目的主机");
+    };
+    let Some(revision) = v
+        .cloud_consent
+        .as_ref()
+        .map_or(Some(1), |g| g.policy_revision.checked_add(1))
+    else {
+        return super::ai_settings_failure(host, "授权修订已耗尽");
+    };
+    let mut update = update_from(v);
+    update.cloud_consent = Some(CloudConsentRecord {
+        origin,
+        field_scope: scope.into(),
+        policy_revision: revision,
+        granted,
+    });
+    match host.configure_ai(update) {
+        Ok(p) => AiSettingsResultObject {
+            preferences: p.into(),
+            saved: true,
+            error: String::new(),
+        },
+        Err(e) => super::ai_settings_failure(host, &e),
+    }
+}
+fn admission(host: &NativeHost, scope: &str) -> AdmissionRequest {
+    let v = host.ai_preferences();
+    let id = host.ai_admission_identity();
+    AdmissionRequest {
+        origin: if v.provider == ProviderPreference::Local {
+            // Preferences already own endpoint validation; preserve its exact
+            // scheme and authority for the native Local admission comparison.
+            v.local_endpoint
+                .split('/')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("/")
+        } else {
+            cloud_origin(&v.cloud_endpoint).unwrap_or_default()
+        },
+        field_scope: scope.into(),
+        privacy: PrivacyFact::KnownNonSensitive,
+        config_revision: id.config_revision,
+        host_epoch: id.host_epoch,
+        output_epoch: id.output_epoch,
+        deadline: Instant::now() + Duration::from_millis(8300),
+    }
+}
+fn disposed() -> AiStateObject {
+    AiStateObject {
+        availability: "已关闭".into(),
+        cloud_origin: String::new(),
+        l2_status: String::new(),
+        l3_status: String::new(),
+        rewrite_status: String::new(),
+        promoted: false,
+        words: Vec::new(),
+        preview: None,
+    }
+}
+
+/// Follow one canonical Scheduler wake, never a second debounce/polling loop.
+pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
+    let wake = this.with_mut(|s| {
+        let wake = s
+            .host
+            .pending_l2_wake()
+            .map(|wake| (identity(&s.host), wake));
+        if wake.is_none() || wake == s.ai.last_wake {
+            return None;
+        }
+        s.ai.last_wake = wake;
+        s.ai.l2_identity = Some(identity(&s.host));
+        s.ai.l2_status = "L2：等待原生 Scheduler".into();
+        wake.map(|(id, w)| (id, w, w.1.saturating_sub(s.host.ai_now_ms())))
+    });
+    if let Some((id, wake, delay)) = wake {
+        timer(Duration::from_millis(delay)).await;
+        if this.is_disposed() {
+            return disposed();
+        }
+        let job = this.with_mut(|s| {
+            if identity(&s.host) != id || s.host.pending_l2_wake() != Some(wake) {
+                return None;
+            }
+            let now = s.host.ai_now_ms();
+            if s.host.fire_l2_wake(now).is_err() {
+                return None;
+            }
+            let request = admission(&s.host, CLOUD_L2_FIELD_SCOPE);
+            let id = identity(&s.host);
+            let result = if s.host.ai_preferences().provider == ProviderPreference::Local {
+                s.host.start_local_l2_request(request, now)
+            } else {
+                s.host.start_cloud_l2_request(request, now)
+            };
+            match result {
+                Ok(job) => {
+                    s.ai.l2_status = "L2：请求中".into();
+                    Some((job, id))
+                }
+                Err(e) => {
+                    s.ai.l2_status = format!("L2：未发送（{e:?}）");
+                    None
+                }
+            }
+        });
+        if let Some((job, id)) = job {
+            let completion = blocking(move || job.wait()).await;
+            if this.is_disposed() {
+                return disposed();
+            }
+            this.with_mut(|s| {
+                let Ok(c) = completion else {
+                    s.ai.l2_status = "L2：服务任务失败".into();
+                    return;
+                };
+                let now = s.host.ai_now_ms();
+                let result = s.host.complete_local_l2_request(c, now);
+                if identity(&s.host) != id {
+                    return;
+                }
+                s.ai.l2_identity = None;
+                s.ai.l2_status = match result {
+                    Ok(_) => "L2：原生结果已校验".into(),
+                    Err(e) => format!("L2：结果未应用（{e:?}）"),
+                };
+            });
+        }
+    }
+    if this.is_disposed() {
+        return disposed();
+    }
+    let job = this.with_mut(|s| match s.host.start_sentence_l3_request() {
+        Ok(Some(job)) => {
+            s.ai.l3_identity = Some(identity(&s.host));
+            s.ai.l3_status = "L3：已证明句界，请求中".into();
+            Some((job, identity(&s.host)))
+        }
+        Ok(None) | Err(CloudL3Error::AlreadyStarted) => None,
+        Err(e) => {
+            s.ai.l3_status = format!("L3：未发送（{e:?}）");
+            None
+        }
+    });
+    if let Some((job, id)) = job {
+        let completion = blocking(move || job.wait()).await;
+        if this.is_disposed() {
+            return disposed();
+        }
+        this.with_mut(|s| {
+            let Ok(c) = completion else {
+                s.ai.l3_status = "L3：服务任务失败".into();
+                return;
+            };
+            let result = s
+                .host
+                .complete_cloud_l3_request(c, PrivacyFact::KnownNonSensitive);
+            if identity(&s.host) != id && !matches!(result, Ok(CloudL3Outcome::Applied(_))) {
+                return;
+            }
+            s.ai.l3_identity = None;
+            s.ai.l3_status = match result {
+                Ok(CloudL3Outcome::Applied(_)) => "L3：已纠错；可撤销原生输出".into(),
+                Ok(_) => "L3：无需纠错".into(),
+                Err(e) => format!("L3：结果未应用（{e:?}）"),
+            };
+        });
+    }
+    this.with_mut(|s| s.ai.snapshot(&s.host))
+}
+pub async fn rewrite(this: Instance<DesktopHost>) -> AiStateObject {
+    let pending = this.with_mut(|s| {
+        cancel(s);
+        let request = admission(&s.host, CLOUD_REWRITE_SCOPE);
+        match s.host.start_rewrite_request(RewriteIntent::Polish, request) {
+            Ok(job) => {
+                s.ai.rewrite_status = "改写：请求中；不会自动替换".into();
+                s.ai.rewrite_cancel = Some(job.cancellation_handle());
+                s.ai.preview_identity = Some(identity(&s.host));
+                Some((job, s.ai.ticket, identity(&s.host)))
+            }
+            Err(e) => {
+                s.ai.rewrite_status = format!("改写：未发送（{e:?}）");
+                None
+            }
+        }
+    });
+    if let Some((job, ticket, id)) = pending {
+        let completion = blocking(move || job.wait()).await;
+        if this.is_disposed() {
+            return disposed();
+        }
+        this.with_mut(|s| {
+            let Ok(c) = completion else {
+                s.ai.rewrite_status = "改写：服务任务失败".into();
+                return;
+            };
+            let result = s
+                .host
+                .complete_rewrite_request(c, PrivacyFact::KnownNonSensitive);
+            if ticket != s.ai.ticket || id != identity(&s.host) {
+                return;
+            }
+            s.ai.rewrite_cancel = None;
+            match result {
+                Ok(RewriteOutcome::Preview(p)) => {
+                    s.ai.preview = Some(p);
+                    s.ai.preview_identity = Some(id);
+                    s.ai.rewrite_status = "改写预览：请核对完整替换文本后明确确认".into();
+                }
+                Ok(_) => s.ai.rewrite_status = "改写：无更改".into(),
+                Err(e) => s.ai.rewrite_status = format!("改写：结果未应用（{e:?}）"),
+            }
+        });
+    }
+    this.with_mut(|s| s.ai.snapshot(&s.host))
+}
+pub fn cancel(s: &mut DesktopHost) {
+    s.ai.ticket = s.ai.ticket.saturating_add(1);
+    if let Some(c) = s.ai.rewrite_cancel.take() {
+        let _ = c.cancel();
+    }
+    if let Some(p) = s.ai.preview.take() {
+        let _ = s.host.cancel_rewrite(p.token);
+    }
+    s.ai.preview_identity = None;
+    s.ai.rewrite_status = "改写已取消；输出未变".into();
+}
+pub fn confirm(s: &mut DesktopHost, field: &str, request: &str) {
+    let _ = s.ai.snapshot(&s.host);
+    let Some(p) = s.ai.preview.as_ref() else {
+        s.ai.rewrite_status = "改写预览已失效".into();
+        return;
+    };
+    if p.token.field_scope.to_string() != field || p.token.request_id.to_string() != request {
+        s.ai.rewrite_status = "改写预览已失效".into();
+        return;
+    }
+    let token = p.token;
+    s.ai.preview = None;
+    s.ai.preview_identity = None;
+    s.ai.rewrite_status = match s
+        .host
+        .confirm_rewrite(token, PrivacyFact::KnownNonSensitive)
+    {
+        Ok(_) => "改写已确认；可撤销原生输出".into(),
+        Err(e) => format!("改写未应用（{e:?}）"),
+    };
+}

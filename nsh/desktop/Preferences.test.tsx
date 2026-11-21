@@ -1,16 +1,23 @@
 import { expect, open, test } from "nsh/test";
 
 async function openPreferences(params: Record<string, unknown> = {}) {
+  const { width = 1000, height = 800, ...hostParams } = params;
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows",
-    width: 1000,
-    height: 1200,
+    width: Number(width),
+    height: Number(height),
     host: {
-      params,
-      handlers: { applySettings: null, reloadConfig: null },
+      params: hostParams,
+      handlers: {
+        applySettings: null,
+        reloadConfig: null,
+        clearLearningStatistics: null,
+        clearPersonalExpressions: null,
+        configureAi: null,
+      },
     },
   });
-  await app.press("设置");
+  await app.keyboard.press("ctrl+,");
   return app;
 }
 
@@ -18,13 +25,69 @@ function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
 
-test("preferences renders eight schemes, grouped fuzzy switches, options and read-only native info", async () => {
+test("dictionary maintenance controls use actual library values and separate learning confirmations", async () => {
+  const app = await openPreferences({ width: 640, height: 800, dictionaryOperationUnsaved: true });
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  expect(app.texts()).toContain("Bundled base · base · bundled-base");
+  expect(app.texts()).toContain("大小：1024 bytes · SHA-256：fixture-base-sha");
+  expect(app.texts()).toContain("Bundled domain · extension · bundled-domain");
+  await app.press("选择基础词库 bundled-base");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  expect(app.texts()).toContain("词库操作：已生效但未保存");
+  await app.press("启用扩展词库 bundled-domain");
+  expect(app.texts()).toContain("当前扩展词库：无");
+  expect(app.texts()).toContain("导出");
+
+  await app.press("设置分类：通用");
+  expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
+  await app.press("清除学习统计");
+  expect(app.texts().join("\n")).toContain("确认清除学习统计？");
+  await app.press("取消清除学习统计");
+  await app.press("清除个人表达");
+  expect(app.texts().join("\n")).toContain("确认清除个人表达？");
+  await app.press("确认清除个人表达");
+  expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
+  await app.press("清除学习统计");
+  await app.press("确认清除学习统计");
+  expect(app.texts()).toContain("用户词：3 · 计数：0 · n-gram：0 · tick：0");
+});
+test("dictionary save retry reports success without reapplying the active base", async () => {
+  const app = await openPreferences({ dictionarySelectionSaveRetry: true });
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+
+  await app.press("选择基础词库 bundled-base");
+
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  expect(app.texts()).toContain("词库操作：已保存");
+});
+
+test("destructive confirmations expire after navigation or unrelated settings", async () => {
   const app = await openPreferences();
+  await app.press("清除学习统计");
+  expect(app.texts().join("\n")).toContain("确认清除学习统计？");
+  await app.press("每页候选 6 个");
+  expect(app.texts().join("\n")).not.toContain("确认清除学习统计？");
+
+  await app.press("清除个人表达");
+  await app.press("设置分类：词库");
+  await app.press("设置分类：通用");
+  expect(app.texts().join("\n")).not.toContain("确认清除个人表达？");
+  expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
+});
+test("preferences categories are navigable", async () => {
+  const app = await openPreferences();
+  for (const category of [
+    "设置分类：通用", "设置分类：候选窗口", "设置分类：中文输入", "设置分类：模糊音", "设置分类：词库",
+  ]) expect(app.shows(category)).toBe(true);
+  await app.press("设置分类：中文输入");
   for (const label of [
     "全拼 · quanpin", "小鹤双拼 · xiaohe", "自然码 · ziranma", "微软双拼 · microsoft",
     "搜狗双拼 · sogou", "智能 ABC · abc", "拼音加加 · jiajia", "紫光双拼 · ziguang",
   ]) expect(app.texts()).toContain(label);
 
+  await app.press("设置分类：模糊音");
   expect(app.texts()).toContain("声母模糊");
   expect(app.texts()).toContain("韵母模糊");
   for (const label of [
@@ -32,35 +95,290 @@ test("preferences renders eight schemes, grouped fuzzy switches, options and rea
     "an ↔ ang", "en ↔ eng", "in ↔ ing", "ian ↔ iang", "uan ↔ uang",
   ]) expect(app.texts()).toContain(label);
 
+  await app.press("设置分类：通用");
   for (const size of [5, 6, 7, 8]) expect(app.shows(`每页候选 ${size} 个`)).toBe(true);
-  expect(app.texts()).toContain("启用简拼");
   expect(app.texts()).toContain("暂停学习");
+  expect(app.texts()).toContain("主动选词调频次数：1 次");
+  expect(app.texts()).toContain("修改后从下一次组合开始生效");
+  for (const threshold of [1, 2, 3, 4]) expect(app.shows(`主动选词调频次数 ${threshold} 次`)).toBe(true);
+  await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("候选中显示拼音");
+  await app.press("设置分类：词库");
+  await app.press("设置分类：词库");
   expect(app.texts()).toContain("词库路径：fixture.lx");
   expect(app.texts()).toContain("方案信息：quanpin (0)");
   expect(app.texts()).toContain("词条：10 · 键数：2");
   expect(app.texts()).toContain("语言模型：有 · 学习器：有");
 
   const text = app.texts().join("\n");
-  expect(text).not.toContain("AI");
+  expect(text).not.toContain("API key");
   expect(text).not.toContain("TSF");
-  expect(text).not.toContain("语音");
   expect(text).not.toContain("剪贴板");
+});
+
+test("Chinese input exposes the macOS-style AI form and persists only write-only key actions", async () => {
+  const app = await openPreferences({
+    aiPreferences: {
+      hasCloudKey: true,
+      cloudConsent: { origin: "https://api.example.com", policyRevision: 3, fieldScope: "cloud-l2-v1:composition.keys,composition.candidates,context", granted: true },
+    },
+  });
+  await app.press("设置分类：中文输入");
+  for (const label of ["启用 AI", "启用 AI 候选增强", "AI 模式：本地", "AI 模式：云端", "启用自动句界纠错", "本地 Endpoint"]) {
+    expect(app.shows(label)).toBe(true);
+  }
+  expect(app.texts().join("\n")).not.toContain("api-key-secret");
+
+  await app.press("AI 模式：云端");
+  expect(app.shows("Cloud Endpoint")).toBe(true);
+  expect(app.texts().join("\n")).toContain("密钥：已配置（不回显）");
+  await app.type("API key", "fixture-secret-value");
+  await app.press("AI 替换槽位 1");
+  await app.press("启用自动句界纠错");
+  await app.press("保存 AI 设置");
+
+  const saved = calls(app, "configureAi").at(-1);
+  expect(saved?.data).toMatchObject({ provider: "cloud", replacementSlots: 1, l3AutoConsent: true, cloudKeyAction: "replace", cloudKeyProvided: true });
+  expect(JSON.stringify(saved?.data)).not.toContain("fixture-secret-value");
+  expect(app.texts().join("\n")).not.toContain("fixture-secret-value");
+  expect(app.texts()).toContain("AI 设置已保存。");
+  expect(app.texts()).toContain("密钥：已配置（不回显）");
+});
+
+test("AI settings report native save failures and explicit key clearing", async () => {
+  const app = await openPreferences({ aiPreferences: { hasCloudKey: true }, aiSaveError: "磁盘只读" });
+  await app.press("设置分类：中文输入");
+  await app.press("AI 模式：云端");
+  await app.press("清除已保存的 API key");
+  expect(app.texts()).toContain("保存后清除密钥");
+  await app.press("保存 AI 设置");
+  expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({ cloudKeyAction: "clear", cloudKeyProvided: false });
+  expect(app.texts().join("\n")).toContain("保存失败：磁盘只读");
+  expect(app.texts().join("\n")).not.toContain("fixture-secret-value");
+});
+
+test("Chinese input exposes host-returned English and Emoji availability and source toggles", async () => {
+  const app = await openPreferences({
+    supplementalSources: {
+      english: { available: false, enabled: false, path: "", error: "English resource is missing" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    },
+  });
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("英文候选");
+  expect(app.texts()).toContain("英文候选：不可用 · 已停用");
+  expect(app.texts()).toContain("English resource is missing");
+  expect(app.texts()).toContain("Emoji 候选：可用 · 已启用");
+  await app.press("Emoji 候选");
+  const applied = calls(app, "applySettings");
+  expect(applied.length).toBe(1);
+  expect(applied[0].data).toMatchObject({ settings: { emojiCandidatesEnabled: false } });
+});
+test("Chinese input exposes all mode switch choices and returned settings", async () => {
+  const app = await openPreferences({
+    returnedSettings: { inputModeSwitchKey: "capsLock" },
+    reloadError: "配置暂不可用",
+    saveError: "磁盘只读",
+  });
+  await app.press("设置分类：中文输入");
+  for (const label of ["Shift", "Control", "Caps Lock", "已禁用"]) expect(app.texts()).toContain(label);
+  expect(app.texts().join("\n")).toContain("Caps Lock 选择会同时切换中英文模式");
+  for (const [label, value] of [["Shift", "shift"], ["Control", "control"], ["Caps Lock", "capsLock"], ["已禁用", "disabled"]] as const) {
+    await app.press(`中英文切换键 ${label}`);
+    expect(calls(app, "applySettings").at(-1)?.data).toMatchObject({ settings: { inputModeSwitchKey: value } });
+    expect(app.texts()).toContain("中英文切换键：Caps Lock");
+    expect(app.texts().join("\n")).toContain("已生效但未保存：磁盘只读");
+  }
+  await app.keyboard.press("ctrl+r");
+  expect(app.texts().join("\n")).toContain("配置加载失败：配置暂不可用");
+  expect(app.texts()).toContain("中英文切换键：Caps Lock");
+});
+
+test("supplemental pending status refreshes after an idle action without changing snapshot errors", async () => {
+  const app = await openPreferences({
+    supplementalSources: {
+      english: { available: false, enabled: false, path: "", error: "等待空闲加载" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: true,
+      pendingMessage: "输入完成后加载英文词库",
+    },
+    sourceAfterKey: {
+      english: { available: true, enabled: true, path: "english-words.tsv", error: "" },
+      emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+      pending: false,
+      pendingMessage: "",
+    },
+  });
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("输入完成后加载英文词库");
+  await app.keyboard.press("ctrl+shift+p");
+  await app.press("下一页");
+  await app.keyboard.press("ctrl+,");
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("英文候选：可用 · 已启用");
+  expect(app.texts()).not.toContain("输入完成后加载英文词库");
+  expect(app.texts()).not.toContain("fixture resources unavailable");
+});
+test("only the active category is mounted and navigation has no host side effects", async () => {
+  const app = await openPreferences();
+  expect(app.shows("每页候选 5 个")).toBe(true);
+  expect(app.shows("全拼 · quanpin")).toBe(false);
+  expect(app.shows("z ↔ zh")).toBe(false);
+  expect(app.shows("词库路径：fixture.lx")).toBe(false);
+
+  await app.press("设置分类：候选窗口");
+  expect(app.shows("横排 · horizontal")).toBe(true);
+  expect(app.shows("横向候选宽度")).toBe(true);
+  expect(app.shows("每页候选 5 个")).toBe(false);
+  await app.press("设置分类：中文输入");
+  expect(app.shows("全拼 · quanpin")).toBe(true);
+  expect(app.shows("横排 · horizontal")).toBe(false);
+  await app.press("设置分类：模糊音");
+  expect(app.shows("z ↔ zh")).toBe(true);
+  expect(app.shows("全拼 · quanpin")).toBe(false);
+  await app.press("设置分类：词库");
+  expect(app.shows("词库路径：fixture.lx")).toBe(true);
+  expect(app.shows("z ↔ zh")).toBe(false);
+  expect(calls(app, "applySettings").length).toBe(0);
+  expect(calls(app, "reloadConfig").length).toBe(0);
+});
+
+test("category selection survives settings operations and resets after reentry", async () => {
+  const app = await openPreferences({ saveError: "disk full", reloadSettings: { pageSize: 7 } });
+  await app.press("设置分类：通用");
+  await app.press("每页候选 6 个");
+  await app.press("设置分类：模糊音");
+  expect(calls(app, "applySettings").length).toBe(1);
+  expect(app.shows("z ↔ zh")).toBe(true);
+  expect(app.texts()).toContain("已生效但未保存：disk full");
+  await app.keyboard.press("ctrl+r");
+  expect(calls(app, "reloadConfig").length).toBe(1);
+  expect(app.shows("z ↔ zh")).toBe(true);
+  await app.press("设置分类：通用");
+  expect(app.texts()).toContain("每页候选：7");
+
+  await app.keyboard.press("ctrl+shift+p");
+  await app.keyboard.press("ctrl+,");
+  expect(app.shows("每页候选 5 个")).toBe(true);
+  expect(app.shows("z ↔ zh")).toBe(false);
+});
+
+test("category navigation leaves composition and commit unchanged", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：候选窗口");
+  await app.press("设置分类：模糊音");
+  await app.press("设置分类：词库");
+  expect(calls(app, "applySettings").length).toBe(0);
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.shows("拼音输入框")).toBe(true);
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("已提交：—");
+});
+
+test("preferences use a measured sidebar at wide width and a top navigation at narrow width", async () => {
+  const wide = await openPreferences({ width: 1000, height: 800 });
+  expect(wide.shows("设置导航布局：左侧栏")).toBe(true);
+  expect(wide.shows("设置导航布局：顶部导航")).toBe(false);
+  await wide.press("设置分类：词库");
+  expect(wide.shows("词库路径：fixture.lx")).toBe(true);
+
+  const narrow = await openPreferences({ width: 640, height: 800 });
+  await narrow.setViewport(640, 800);
+  expect(narrow.shows("设置导航布局：顶部导航")).toBe(true);
+  expect(narrow.shows("设置导航布局：左侧栏")).toBe(false);
+  await narrow.press("设置分类：词库");
+  expect(narrow.shows("词库路径：fixture.lx")).toBe(true);
+});
+
+test("dictionary list keeps long identities and many entries in the production page", async () => {
+  const entries = [
+    { id: "base-long-identity", role: "base" as const, displayName: "Base long identity", path: "C:/dictionaries/base-long-identity.lx", byteLength: 12, sha256: "base-sha", entryCount: 1, keyCount: 1, bundled: false, available: true, error: null },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      id: `extension-${index}-with-a-long-stable-identity`, role: "extension" as const,
+      displayName: `Extension ${index} with a long display name`,
+      path: `C:/Users/lingxi/Application Data/dictionaries/private/extension-${index}-with-a-long-path.lx`,
+      byteLength: 100 + index, sha256: `sha-${index}`, entryCount: index + 1, keyCount: 1,
+      bundled: false, available: true, error: null,
+    })),
+  ];
+  const app = await openPreferences({ width: 640, height: 800, dictionaryLibrary: {
+    entries, effectiveBaseId: entries[0].id, enabledExtensionIds: entries.slice(1, 4).map((entry) => entry.id),
+    pendingDesiredBaseId: null, pendingEnabledExtensionIds: [], pendingMessage: "等待空闲应用", libraryError: "词库校验失败：状态文件不可用\n请稍后重试",
+  }});
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("Base long identity · base · base-long-identity");
+  expect(app.texts()).toContain("Extension 11 with a long display name · extension · extension-11-with-a-long-stable-identity");
+  expect(app.texts().join("\n")).toContain("C:/Users/lingxi/Application Data/dictionaries/private/extension-11-with-a-long-path.lx");
+  expect(app.texts().join("\n")).toContain("词库校验失败：状态文件不可用\n请稍后重试");
+  await app.press("设置分类：通用");
+  await app.press("设置分类：词库");
+  expect(app.texts().join("\n")).toContain("词库校验失败：状态文件不可用\n请稍后重试");
+});
+test("long dictionary paths and multiline info errors remain readable at both layouts", async () => {
+  const dictionaryPath = "C:/Users/lingxi/Application Data/dictionaries/production/zh-Hans/domain-super-long-name.lx";
+  const infoError = "词库校验失败：签名不匹配\n请重新安装词库后重试";
+  const sourceReason = "英文词库加载失败：路径过长且资源校验信息需要完整显示\n请检查安装目录后重试";
+  for (const width of [1000, 640]) {
+    const pathApp = await openPreferences({ width, height: 800, dictionaryPath });
+    await pathApp.press("设置分类：词库");
+    expect(pathApp.texts()).toContain(`词库路径：${dictionaryPath}`);
+
+    const sourceApp = await openPreferences({
+      width,
+      height: 800,
+      supplementalSources: {
+        english: { available: false, enabled: false, path: "", error: sourceReason },
+        emoji: { available: true, enabled: true, path: "emoji-annotations.tsv", error: "" },
+        pending: false,
+        pendingMessage: "",
+      },
+    });
+    await sourceApp.press("设置分类：中文输入");
+    expect(sourceApp.texts()).toContain(sourceReason);
+
+    const errorApp = await openPreferences({ width, height: 800, infoError });
+    await errorApp.press("设置分类：词库");
+    expect(errorApp.texts()).toContain(infoError);
+  }
+});
+
+test("narrow category navigation keeps adaptive candidate controls usable", async () => {
+  const app = await openPreferences({ width: 640, height: 800 });
+  await app.press("设置分类：候选窗口");
+  expect(app.shows("横向候选宽度")).toBe(true);
+  await app.drag("横向候选宽度", { x: 40 });
+  expect(calls(app, "applySettings").length).toBe(1);
+});
+
+test("selection threshold submits once and renders the host-returned value", async () => {
+  const app = await openPreferences({ returnedSettings: { selectionThreshold: 2 } });
+  await app.press("主动选词调频次数 3 次");
+  expect(calls(app, "applySettings").length).toBe(1);
+  expect(calls(app, "applySettings")[0].data).toMatchObject({
+    count: 1, settings: { selectionThreshold: 3 },
+  });
+  expect(app.texts()).toContain("主动选词调频次数：2 次");
+  expect(app.texts()).not.toContain("主动选词调频次数：3 次");
 });
 
 test("scheme and page size submit once and render returned settings instead of requested values", async () => {
   const app = await openPreferences({
     returnedSettings: { inputScheme: "ziranma", pageSize: 5 },
   });
+  await app.press("设置分类：中文输入");
   await app.press("小鹤双拼 · xiaohe");
   expect(app.texts()).toContain("输入方案：ziranma");
   expect(app.texts()).not.toContain("输入方案：xiaohe");
+  await app.press("设置分类：词库");
   expect(app.texts()).toContain("方案信息：ziranma (2)");
   expect(calls(app, "applySettings").length).toBe(1);
   expect(calls(app, "applySettings")[0].data).toMatchObject({
     count: 1, settings: { inputScheme: "xiaohe" },
   });
 
+  await app.press("设置分类：通用");
   await app.press("每页候选 6 个");
   expect(app.texts()).toContain("每页候选：5");
   expect(app.texts()).not.toContain("每页候选：6");
@@ -68,16 +386,20 @@ test("scheme and page size submit once and render returned settings instead of r
   expect(calls(app, "applySettings")[1].data).toMatchObject({
     count: 2, settings: { pageSize: 6 },
   });
-  await app.press("返回工作台");
-  expect(app.texts()).toContain("ziranma · 10 词条");
+  await app.keyboard.press("ctrl+,");
+  await app.press("设置分类：中文输入");
+  expect(app.texts()).toContain("输入方案：ziranma");
 });
 
 test("boolean and orientation controls each make one typed host call", async () => {
   const app = await openPreferences();
+  await app.press("设置分类：中文输入");
   await app.press("启用简拼");
   expect(app.texts()).toContain("简拼：已停用");
+  await app.press("设置分类：通用");
   await app.press("暂停学习");
   expect(app.texts()).toContain("暂停学习：否");
+  await app.press("设置分类：候选窗口");
   await app.press("竖排 · vertical");
   expect(app.texts()).toContain("候选方向：vertical");
   await app.press("候选中显示拼音");
@@ -93,6 +415,7 @@ test("boolean and orientation controls each make one typed host call", async () 
 
 test("all eleven fuzzy switches preserve the native bit mapping", async () => {
   const app = await openPreferences();
+  await app.press("设置分类：模糊音");
   for (const label of [
     "z ↔ zh", "c ↔ ch", "s ↔ sh", "n ↔ l", "f ↔ h", "r ↔ l",
     "an ↔ ang", "en ↔ eng", "in ↔ ing", "ian ↔ iang", "uan ↔ uang",
@@ -110,6 +433,7 @@ test("all eleven fuzzy switches preserve the native bit mapping", async () => {
 
 test("horizontal width slider commits its actual value once on change end", async () => {
   const app = await openPreferences();
+  await app.press("设置分类：候选窗口");
   await app.drag("横向候选宽度", { x: 40 });
 
   const applied = calls(app, "applySettings");
@@ -133,7 +457,7 @@ test("save failure is explicit and the returned snapshot replaces controller sta
   });
   await app.press("每页候选 6 个");
   expect(app.texts()).toContain("已生效但未保存：disk full");
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("编码：host-frame");
   await app.keyboard.press("n");
   expect(app.texts()).toContain("编码：host-framen");
@@ -150,29 +474,37 @@ test("engine-unavailable apply keeps prior settings and never claims success", a
 test("explicit reload adopts returned settings and snapshot with one reload call", async () => {
   const app = await openPreferences({
     reloadSettings: {
-      inputScheme: "sogou", pageSize: 7, candidateOrientation: "vertical",
+      inputScheme: "sogou", pageSize: 7, selectionThreshold: 4, candidateOrientation: "vertical",
       candidateHorizontalWidth: 640, showPinyinInCandidates: false,
     },
     reloadSnapshot: { rawInput: "reloaded", preedit: [{ text: "reloaded", kind: 1 }] },
   });
-  await app.press("重新读取配置");
+  await app.keyboard.press("ctrl+r");
+  expect(calls(app, "reloadConfig").length).toBe(1);
+  await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：sogou");
+  await app.press("设置分类：词库");
   expect(app.texts()).toContain("方案信息：sogou (4)");
+  await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：7");
+  expect(app.texts()).toContain("主动选词调频次数：4 次");
+  await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("候选方向：vertical");
   expect(app.texts()).toContain("横向宽度：640");
-  expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
-  await app.press("返回工作台");
+  await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("编码：reloaded");
 });
 
 test("reload errors keep the last returned settings visible", async () => {
   const app = await openPreferences({ reloadError: "bad JSON" });
-  await app.press("重新读取配置");
+  await app.keyboard.press("ctrl+r");
   expect(app.texts()).toContain("配置加载失败：bad JSON");
+  await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：quanpin");
+  await app.press("设置分类：通用");
   expect(app.texts()).toContain("每页候选：8");
+  expect(app.texts()).toContain("主动选词调频次数：1 次");
   expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
 });
@@ -180,15 +512,76 @@ test("reload errors keep the last returned settings visible", async () => {
 test("resource, config and startup errors remain visible while settings stay accessible", async () => {
   const resource = await openPreferences({ resourceError: true });
   expect(resource.texts()).toContain("fixture resources unavailable");
+  await resource.press("设置分类：词库");
   expect(resource.texts()).toContain("词库路径：fixture.lx");
+  await resource.press("设置分类：通用");
   expect(resource.shows("每页候选 6 个")).toBe(true);
 
   const config = await openPreferences({ configError: true });
   expect(config.texts()).toContain("fixture config invalid");
+  await config.press("设置分类：中文输入");
   expect(config.texts()).toContain("输入方案：quanpin");
 
   const startup = await openPreferences({ infoError: "dictionary SHA mismatch" });
   expect(startup.texts()).toContain("dictionary SHA mismatch");
+  await startup.press("设置分类：词库");
   expect(startup.texts()).toContain("词库信息不可用");
+  await startup.press("设置分类：通用");
   expect(startup.shows("每页候选 6 个")).toBe(true);
+});
+
+// Catches losing a failed AI save when navigating away from its form.
+test("AI save errors survive category navigation without echoing replacement keys", async () => {
+  const app = await openPreferences({ aiSaveError: "磁盘只读" });
+  await app.press("设置分类：中文输入");
+  await app.press("AI 模式：云端");
+  await app.type("API key", "replacement-canary");
+  await app.press("保存 AI 设置");
+  await app.press("设置分类：词库");
+  expect(app.texts().join(" · ")).toContain("保存失败：磁盘只读");
+  expect(app.texts().join(" · ")).not.toContain("replacement-canary");
+});
+// Catches conflating saving a key with a purpose-specific cloud grant.
+test("cloud consent is a separate origin and exact-purpose action", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：中文输入");
+  await app.press("AI 模式：云端");
+  expect(app.shows("授权云端候选增强")).toBe(true);
+  expect(app.shows("授权云端自动纠错")).toBe(true);
+  expect(app.shows("授权云端显式改写")).toBe(true);
+  expect(app.texts().join(" · ")).toContain("cloud-rewrite-v1:produced-text");
+});
+
+test("production AI Preferences save and grant use the real generated native host", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 640, height: 800 });
+  await app.press("加载真实原生宿主");
+  await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+  await app.press("设置分类：中文输入");
+  await app.press("AI 模式：云端");
+  await app.type("API key", "synthetic-ui-only-key");
+  await app.press("保存 AI 设置");
+  expect(app.texts()).toContain("AI 设置已保存。");
+  expect(app.texts().join(" · ")).toContain("密钥：已配置（不回显）");
+  expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
+  await app.press("授权云端显式改写");
+  await app.press("确认授权当前主机和字段范围");
+  expect(app.texts()).toContain("云端授权已保存。");
+  expect(app.texts().join(" · ")).toContain("cloud-rewrite-v1:produced-text");
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("云端授权已保存。");
+});
+
+test("real native AI persistence failures stay visible across all five categories", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", host: { params: { saveFailure: true } } });
+  await app.press("加载真实原生宿主");
+  await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+  await app.press("设置分类：中文输入");
+  await app.press("AI 模式：云端");
+  await app.type("API key", "synthetic-failed-key");
+  await app.press("保存 AI 设置");
+  for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "词库"]) {
+    await app.press(`设置分类：${category}`);
+    expect(app.texts().join(" · ")).toContain("保存失败：");
+    expect(app.texts().join(" · ")).not.toContain("synthetic-failed-key");
+  }
 });

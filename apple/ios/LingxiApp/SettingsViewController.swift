@@ -210,6 +210,7 @@ enum SettingsNavigationFactory {
         primary.navigationBar.prefersLargeTitles = true
         guard idiom == .pad else { return primary }
         let split = UISplitViewController(style: .doubleColumn)
+        split.preferredSplitBehavior = .tile
         split.preferredDisplayMode = .oneBesideSecondary
         split.preferredPrimaryColumnWidth = 280
         split.setViewController(primary, for: .primary)

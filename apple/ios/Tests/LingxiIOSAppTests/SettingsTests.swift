@@ -1351,6 +1351,8 @@ struct SettingsTests {
         let model = SettingsModel(store: store)
         let root = SettingsNavigationFactory.makeRoot(model: model, idiom: .pad)
         let split = try #require(root as? UISplitViewController)
+        #expect(split.preferredSplitBehavior == .tile)
+        #expect(split.preferredDisplayMode == .oneBesideSecondary)
         let primary = try #require(split.viewController(for: .primary) as? UINavigationController)
         let categories = try #require(primary.topViewController as? UITableViewController)
         categories.loadViewIfNeeded()
@@ -1369,6 +1371,33 @@ struct SettingsTests {
         let reloaded = try #require(allSubviews(of: page.view).compactMap { $0 as? UISwitch }
             .first { $0.accessibilityIdentifier == "showPinyinInCandidates" })
         #expect(!reloaded.isOn)
+    }
+
+    @Test func categoryScrollContentTracksAdjustedSafeAreaWidth() throws {
+        let controller = SettingsCategoryViewController(
+            category: .general, model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 744, height: 1133))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.additionalSafeAreaInsets.left = 280
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+
+        let scroll = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIScrollView }.first)
+        let safeArea = controller.view.safeAreaLayoutGuide.layoutFrame
+        #expect(safeArea.minX == 280)
+        #expect(scroll.frame.minX == safeArea.minX)
+        #expect(scroll.frame.maxX == safeArea.maxX)
+
+        controller.additionalSafeAreaInsets.left = 0
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+        let fullWidthSafeArea = controller.view.safeAreaLayoutGuide.layoutFrame
+        #expect(fullWidthSafeArea.minX == 0)
+        #expect(scroll.frame.minX == fullWidthSafeArea.minX)
+        #expect(scroll.frame.maxX == fullWidthSafeArea.maxX)
     }
 
     @Test func nativeMenuRetainsMainAppVoiceEntryWithoutRequestingPermissions() throws {

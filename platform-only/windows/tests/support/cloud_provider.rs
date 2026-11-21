@@ -9,6 +9,7 @@ use crate::{
 };
 use std::fs;
 use std::net::TcpListener;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -336,6 +337,128 @@ fn cloud_parser_boundary_rejects_cross_host_expired_revoked_and_changed_input() 
             .is_none_or(|overlay| overlay.token_ids.is_empty()));
         assert!(host.output_snapshot().text.is_empty());
     }
+}
+
+#[test]
+fn failed_cloud_consent_save_stays_closed_through_input_and_source_replacement() {
+    use crate::ai::DenialReason::AdmissionClosed;
+
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut host = fixture.host(&fixture.preferences());
+    let revision = host.ai_admission_identity().config_revision;
+    assert!(host
+        .admit_ai_request(&admission(&host, &fixture.origin))
+        .is_ok());
+
+    let mut revoke = update(&host);
+    revoke.cloud_consent.as_mut().unwrap().granted = false;
+    // Permit reads but deny replacing the saved file while this handle is open.
+    const FILE_SHARE_READ: u32 = 1;
+    let saved_file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(fixture.dir.join("config.json"))
+        .unwrap();
+    assert!(host
+        .configure_ai(revoke)
+        .unwrap_err()
+        .starts_with("AI settings were not saved:"));
+    assert_eq!(host.ai_admission_identity().config_revision, revision);
+    assert!(fixture.store().load_ai().unwrap().cloud_send_ready());
+    assert_eq!(
+        host.admit_ai_request(&admission(&host, &fixture.origin)),
+        Err(AdmissionClosed)
+    );
+
+    let assert_closed_after_input = |host: &mut WindowsHost| {
+        let output_epoch = host.ai_admission_identity().output_epoch;
+        let now = schedule(host);
+        assert!(host.ai_admission_identity().output_epoch > output_epoch);
+        let request = admission(host, &fixture.origin);
+        assert_eq!(host.admit_ai_request(&request), Err(AdmissionClosed));
+        assert!(matches!(
+            host.start_cloud_l2_request(request, now),
+            Err(LocalL2Error::Admission(AdmissionClosed))
+        ));
+        fixture.no_connection();
+    };
+    assert_closed_after_input(&mut host);
+    drop(saved_file);
+
+    let mut invalid = update(&host);
+    invalid.cloud_endpoint = "not a valid endpoint".into();
+    assert_eq!(
+        host.configure_ai(invalid).unwrap_err(),
+        "AI settings are invalid"
+    );
+    host.process_key(key("Escape"));
+    let old_epoch = host.engine_epoch();
+    let mut desktop = host.settings();
+    desktop.english_candidates_enabled = !desktop.english_candidates_enabled;
+    let applied = host.apply_settings(desktop);
+    assert!(applied.persistence_error.is_empty(), "{applied:?}");
+    assert_eq!(host.engine_epoch(), old_epoch + 1);
+    assert_closed_after_input(&mut host);
+
+    let mut recovered = update(&host);
+    recovered.cloud_model = "synthetic-cloud-model-recovered".into();
+    host.configure_ai(recovered).unwrap();
+    assert_eq!(host.ai_admission_identity().config_revision, revision + 1);
+    let saved = fixture.store().load_ai().unwrap();
+    assert_eq!(saved.cloud_model, "synthetic-cloud-model-recovered");
+    assert!(saved.cloud_send_ready());
+    assert!(host
+        .admit_ai_request(&admission(&host, &fixture.origin))
+        .is_ok());
+    host.process_key(key("Escape"));
+    assert!(!host.process_key(key("ni")).candidates.is_empty());
+    assert!(host
+        .admit_ai_request(&admission(&host, &fixture.origin))
+        .is_ok());
+    fixture.no_connection();
+}
+
+#[test]
+fn failed_switch_to_cloud_requires_validated_save_or_reload_to_reopen_admission() {
+    use crate::ai::DenialReason::AdmissionClosed;
+
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut preferences = fixture.preferences();
+    preferences.provider = ProviderPreference::Local;
+    let mut host = fixture.host(&preferences);
+    let origin = preferences.local_endpoint.split("/v1/").next().unwrap();
+    assert!(host.admit_ai_request(&admission(&host, origin)).is_ok());
+    let mut switch = update(&host);
+    switch.provider = ProviderPreference::Cloud;
+    let path = fixture.dir.join("config.json");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(host
+        .configure_ai(switch)
+        .unwrap_err()
+        .starts_with("AI settings were not saved:"));
+    assert_eq!(host.ai_preferences().provider, ProviderPreference::Local);
+    let mut local = update(&host);
+    local.local_model = "unsaved-local-model".into();
+    assert!(host
+        .configure_ai(local)
+        .unwrap_err()
+        .starts_with("AI settings were not saved:"));
+    assert!(!host.reload_config().persistence_error.is_empty());
+    schedule(&mut host);
+    assert_eq!(
+        host.admit_ai_request(&admission(&host, origin)),
+        Err(AdmissionClosed)
+    );
+
+    fs::remove_dir(&path).unwrap();
+    fixture.store().save_ai(&preferences).unwrap();
+    let reloaded = host.reload_config();
+    assert!(reloaded.persistence_error.is_empty(), "{reloaded:?}");
+    assert!(host.admit_ai_request(&admission(&host, origin)).is_ok());
+    fixture.no_connection();
 }
 
 #[test]

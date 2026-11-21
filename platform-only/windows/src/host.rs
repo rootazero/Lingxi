@@ -124,6 +124,8 @@ pub struct WindowsHost {
     ai_config_revision: u64,
     ai_output_epoch: u64,
     ai_admission_open: bool,
+    // Transient input and engine changes cannot recover a failed cloud settings save.
+    ai_cloud_save_failed: bool,
     ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>)>,
     next_ai_request_id: u64,
     #[cfg(windows)]
@@ -226,6 +228,7 @@ impl WindowsHost {
                     ai_config_revision: 0,
                     ai_output_epoch: 0,
                     ai_admission_open: false,
+                    ai_cloud_save_failed: false,
                     ai_cancellations: Vec::new(),
                     next_ai_request_id: 0,
                     #[cfg(windows)]
@@ -267,6 +270,7 @@ impl WindowsHost {
                 ai_config_revision: 0,
                 ai_output_epoch: 0,
                 ai_admission_open: false,
+                ai_cloud_save_failed: false,
                 ai_cancellations: Vec::new(),
                 next_ai_request_id: 0,
                 #[cfg(windows)]
@@ -347,6 +351,7 @@ impl WindowsHost {
             ai_config_revision: 0,
             ai_output_epoch: 0,
             ai_admission_open: false,
+            ai_cloud_save_failed: false,
             ai_cancellations: Vec::new(),
             next_ai_request_id: 0,
             #[cfg(windows)]
@@ -1081,7 +1086,8 @@ impl WindowsHost {
                 false
             }
         };
-        self.ai_admission_open = identity_advanced && requests_signalled;
+        self.ai_admission_open =
+            identity_advanced && requests_signalled && !self.ai_cloud_save_failed;
     }
 
     fn invalidate_output_context(&mut self) {
@@ -1157,27 +1163,27 @@ impl WindowsHost {
             return Err("AI output revision exhausted".to_owned());
         }
         if let Err(error) = store.save_ai(&next) {
-            // A failed Cloud save must leave sending closed; Local retains its previous gate.
-            self.ai_admission_open = previous_admission_open
-                && self.ai_preferences.provider == crate::ai::ProviderPreference::Local
-                && next.provider == crate::ai::ProviderPreference::Local;
+            self.ai_cloud_save_failed |= self.ai_preferences.provider
+                == crate::ai::ProviderPreference::Cloud
+                || next.provider == crate::ai::ProviderPreference::Cloud;
+            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
             return Err(format!("AI settings were not saved: {error}"));
         }
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
-        self.ai_admission_open = true;
         if let Some(engine) = self.engine.as_mut() {
             if let Err(error) = engine.configure_l2(
                 next_config_revision,
                 self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
                 &self.ai_preferences,
             ) {
-                self.ai_admission_open = false;
                 self.error = Some(error.clone());
                 self.error_status = "aiError";
                 return Err(error);
             }
         }
+        self.ai_cloud_save_failed = false;
+        self.ai_admission_open = true;
         Ok(self.ai_preferences.view())
     }
 
@@ -2018,6 +2024,7 @@ impl WindowsHost {
                             }
                         }
                         if applied.persistence_error.is_empty() {
+                            self.ai_cloud_save_failed = false;
                             self.ai_admission_open = true;
                             applied.settings = self.config.clone();
                         }

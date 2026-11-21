@@ -645,41 +645,26 @@ fn correction_transaction_uses_current_proof_and_one_revision_checked_undo() {
 
     assert_eq!(select_text(host, "li", "理").commit, "理");
     assert!(!host.correction_is_suppressed(&response));
+    host.clear_output();
+    assert_eq!(select_text(host, "li", "理").commit, "理");
     assert!(host.prepare_l3_correction(&response).is_ok());
 }
 
 #[test]
-fn correction_transaction_preserves_supplementary_prefix_suffix_and_utf16_range() {
+fn correction_transaction_rejects_supplementary_mixed_prefix() {
     let mut fixture = Fixture::new();
     let host = &mut fixture.host;
     assert_eq!(type_keys(host, "😀").commit, "😀");
     assert_eq!(select_text(host, "li", "理").commit, "理");
     assert!(host.process_key(key(",")).commit.ends_with('，'));
-    let before = host.output_snapshot();
-    let proof = host.output_proof().unwrap();
-    assert_eq!(before.text, "😀理，");
-    assert_eq!((proof.start_utf16(), proof.end_utf16()), (2, 4));
-    assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理，"));
-    assert_ne!(before.text.len(), before.utf16_len as usize);
-
-    let response = correction_with_edits("理，", "里，", &[(0, "理", "里")]);
-    assert_ne!(
-        response.replacement_text.len(),
-        response.replacement_text.encode_utf16().count()
-    );
-    let preview = host.prepare_l3_correction(&response).unwrap();
-    assert_eq!(preview.range_utf16(), (2, 4));
-    let replaced = host.apply_l3_correction(&preview).unwrap();
-    assert_eq!(replaced.text, "😀里，");
-    assert_eq!(replaced.utf16_len, 4);
-    assert_eq!(replaced.text.len(), before.text.len());
-    assert_eq!(replaced.spans.len(), 2);
-    assert_eq!(replaced.spans[0].start_utf16, 0);
-    assert_eq!(replaced.spans[0].end_utf16, 2);
-    assert_eq!(replaced.spans[1].start_utf16, 2);
-    assert_eq!(replaced.spans[1].end_utf16, 4);
-    assert_eq!(replaced.spans[1].source, OutputSource::Correction);
-    assert!(!replaced.spans[1].trusted);
+    let output = host.output_snapshot();
+    assert_eq!(output.text, "😀理，");
+    assert_eq!(output.utf16_len, 4);
+    assert_ne!(output.text.len(), output.utf16_len as usize);
+    assert!(host.output_proof().is_none());
+    assert!(host
+        .prepare_l3_correction(&correction_with_edits("理，", "里，", &[(0, "理", "里")]))
+        .is_err());
 }
 
 #[test]
@@ -688,27 +673,37 @@ fn correction_does_not_append_or_consume_pending_legacy_commit_and_rebuilds_span
     let host = &mut fixture.host;
     assert_eq!(select_text(host, "nihao", "你好").commit, "你好");
     assert_eq!(host.consume_commit(), "你好");
+    assert_eq!(host.process_key(key("!")).commit, "！");
+    assert_eq!(host.consume_commit(), "！");
     assert_eq!(select_text(host, "li", "理").commit, "理");
     let before = host.output_snapshot();
-    assert_eq!(before.text, "你好理");
-    assert_eq!(before.spans.len(), 2);
+    assert_eq!(before.text, "你好！理");
+    assert_eq!(before.spans.len(), 3);
+    let proof = host
+        .output_proof()
+        .expect("new sentence starts after trusted punctuation");
+    assert_eq!((proof.start_utf16(), proof.end_utf16()), (3, 4));
+    assert_eq!(host.read_output_proof(&proof).as_deref(), Some("理"));
     let response = correction("理", "里", 0, "理", "里");
     let preview = host.prepare_l3_correction(&response).unwrap();
     let replaced = host.apply_l3_correction(&preview).unwrap();
-    assert_eq!(replaced.text, "你好里");
-    assert_eq!(replaced.spans.len(), 2);
-    assert_eq!(replaced.spans[0].start_utf16, before.spans[0].start_utf16);
-    assert_eq!(replaced.spans[0].end_utf16, before.spans[0].end_utf16);
-    assert_eq!(replaced.spans[0].source, before.spans[0].source);
-    assert_eq!(replaced.spans[0].generation, before.spans[0].generation);
-    assert!(!replaced.spans[0].trusted);
-    assert_eq!(replaced.spans[1].start_utf16, 2);
-    assert_eq!(replaced.spans[1].end_utf16, 3);
-    assert_eq!(replaced.spans[1].source, OutputSource::Correction);
-    assert!(!replaced.spans[1].trusted);
+    assert_eq!(replaced.text, "你好！里");
+    assert_eq!(replaced.spans.len(), 3);
+    for (actual, previous) in replaced.spans[..2].iter().zip(&before.spans[..2]) {
+        assert_eq!(actual.start_utf16, previous.start_utf16);
+        assert_eq!(actual.end_utf16, previous.end_utf16);
+        assert_eq!(actual.source, previous.source);
+        assert_eq!(actual.engine_epoch, previous.engine_epoch);
+        assert_eq!(actual.generation, previous.generation);
+        assert!(!actual.trusted);
+    }
+    assert_eq!(replaced.spans[2].start_utf16, 3);
+    assert_eq!(replaced.spans[2].end_utf16, 4);
+    assert_eq!(replaced.spans[2].source, OutputSource::Correction);
+    assert!(!replaced.spans[2].trusted);
     assert_eq!(host.consume_commit(), "理");
     assert!(host.consume_commit().is_empty());
-    assert_eq!(host.output_snapshot().text, "你好里");
+    assert_eq!(host.output_snapshot().text, "你好！里");
 }
 
 #[test]
@@ -1057,6 +1052,35 @@ fn partial_selection_appends_only_on_final_commit_and_raw_finish_invalidates() {
 }
 
 #[test]
+fn l3_proof_covers_all_contiguous_l1_commits_in_the_bounded_sentence() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    configure_cloud_l3(host, true);
+    assert_eq!(select_text(host, "ni", "你").commit, "你");
+    assert_eq!(select_text(host, "hao", "好").commit, "好");
+    assert_eq!(host.output_snapshot().text, "你好");
+    let proof = host.output_proof().expect("contiguous L1 sentence proof");
+    assert_eq!((proof.start_utf16(), proof.end_utf16()), (0, 2));
+    assert_eq!(host.read_output_proof(&proof).as_deref(), Some("你好"));
+    assert!(host.process_key(key("!")).commit.ends_with('！'));
+    let permit = host
+        .admit_l3_auto(&l3_request(host, CLOUD_L3_AUTO_SCOPE))
+        .unwrap();
+    let request = host.prepare_l3_provider_request(&permit).unwrap();
+    assert_eq!(request.expected_text, "你好！");
+}
+
+#[test]
+fn l3_proof_rejects_mixed_prefix_instead_of_trusting_the_l1_suffix() {
+    let mut fixture = Fixture::new();
+    let host = &mut fixture.host;
+    type_keys(host, "😀");
+    assert_eq!(select_text(host, "ni", "你").commit, "你");
+    assert_eq!(host.output_snapshot().text, "😀你");
+    assert!(host.output_proof().is_none());
+}
+
+#[test]
 fn chinese_punctuation_extends_l1_once_but_structured_ascii_invalidates_it() {
     let mut fixture = Fixture::new();
     let host = &mut fixture.host;
@@ -1379,28 +1403,33 @@ fn proof_epochs_focus_append_clear_undo_and_fresh_evidence() {
     type_keys(host, "😀");
     assert!(host.output_proof().is_none());
     select_text(host, "nihao", "你好");
-    let after_supplementary = host.output_proof().unwrap();
+    assert!(host.output_proof().is_none());
+    host.clear_output();
+    select_text(host, "nihao", "你好");
+    host.process_key(key("!"));
+    select_text(host, "nihao", "你好");
+    let before_undo = host.output_proof().unwrap();
+    assert_eq!((before_undo.start_utf16(), before_undo.end_utf16()), (3, 5));
     assert_eq!(
-        (
-            after_supplementary.start_utf16(),
-            after_supplementary.end_utf16()
-        ),
-        (2, 4)
-    );
-    assert_eq!(
-        host.read_output_proof(&after_supplementary).as_deref(),
+        host.read_output_proof(&before_undo).as_deref(),
         Some("你好")
     );
-    assert!(!host.undo_output(after_supplementary.revision() - 1));
-    assert_eq!(host.output_proof(), Some(after_supplementary.clone()));
-    assert!(host.undo_output(after_supplementary.revision()));
-    assert_eq!(host.output_snapshot().text, "😀");
-    assert!(host.read_output_proof(&after_supplementary).is_none());
+    assert!(!host.undo_output(before_undo.revision() - 1));
+    assert_eq!(host.output_proof(), Some(before_undo.clone()));
+    assert!(host.undo_output(before_undo.revision()));
+    assert_eq!(host.output_snapshot().text, "你好！");
+    assert!(host.read_output_proof(&before_undo).is_none());
     assert!(host.output_proof().is_none());
     assert!(!host.undo_output(host.output_snapshot().revision));
     select_text(host, "nihao", "你好");
+    assert!(
+        host.output_proof().is_none(),
+        "undo invalidates the old boundary"
+    );
+    host.clear_output();
+    select_text(host, "nihao", "你好");
     let fresh = host.output_proof().unwrap();
-    assert!(fresh.revision() > after_supplementary.revision());
+    assert!(fresh.revision() > before_undo.revision());
     host.clear_output();
     assert!(host.read_output_proof(&fresh).is_none());
     assert!(host.output_proof().is_none());
@@ -1416,14 +1445,8 @@ fn proof_epochs_focus_append_clear_undo_and_fresh_evidence() {
     select_text(host, "nihao", "你好");
     let before_input = host.output_proof().unwrap();
     type_keys(host, "n");
-    assert!(
-        host.read_output_proof(&before_input).is_none(),
-        "input advances output admission epoch"
-    );
-    assert!(
-        host.output_proof().is_none(),
-        "getter must not rearm an old epoch"
-    );
+    assert!(host.read_output_proof(&before_input).is_none());
+    assert!(host.output_proof().is_none());
 }
 
 #[test]
@@ -1446,6 +1469,7 @@ fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
         host.output_proof().is_none(),
         "config cannot rearm old evidence through punctuation"
     );
+    host.clear_output();
     select_text(host, "nihao", "你好");
     let before_provider = host.output_proof().unwrap();
     let view = host.ai_preferences();
@@ -1465,6 +1489,7 @@ fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
     .unwrap();
     assert!(host.read_output_proof(&before_provider).is_none());
     assert!(host.output_proof().is_none());
+    host.clear_output();
     select_text(host, "nihao", "你好");
     let before_reload = host.output_proof().unwrap();
     assert!(host.reload_config().persistence_error.is_empty());
@@ -1473,6 +1498,7 @@ fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
         .import_dictionary(DictionaryRole::Base, &import)
         .entry
         .unwrap();
+    host.clear_output();
     select_text(host, "nihao", "你好");
     let before_adoption = host.output_proof().unwrap();
     let epoch = host.engine_epoch();
@@ -1491,6 +1517,7 @@ fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
         host.output_proof().is_none(),
         "origin append cannot survive host replacement"
     );
+    host.clear_output();
     select_text(host, "nihao", "你好");
     let fresh = host.output_proof().unwrap();
     assert_eq!(fresh.host_epoch(), epoch + 1);

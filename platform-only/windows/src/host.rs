@@ -1657,8 +1657,14 @@ impl WindowsHost {
         &self,
         intent: crate::rewrite::RewriteIntent,
         admission: &AdmissionRequest,
-    ) -> Result<(OutputProof, u64, crate::rewrite::RewriteRequest), crate::rewrite::RewriteError>
-    {
+    ) -> Result<
+        (
+            crate::output::RewriteOutputProof,
+            u64,
+            crate::rewrite::RewriteRequest,
+        ),
+        crate::rewrite::RewriteError,
+    > {
         use crate::ai::{ProviderPreference, CLOUD_REWRITE_SCOPE};
         use crate::rewrite::{RewriteError, RewriteRequest};
         if !self.ai_preferences.master_enabled {
@@ -1713,10 +1719,13 @@ impl WindowsHost {
             .ok_or(RewriteError::CloudGrantRequired)?;
         let proof = self
             .output
-            .proof(self.engine_epoch, self.ai_output_epoch)
+            .rewrite_proof(self.engine_epoch, self.ai_output_epoch)
             .ok_or(RewriteError::NoEligibleProof)?;
-        let text = self.read_output_proof(&proof).ok_or(RewriteError::Stale)?;
-        let request = RewriteRequest::new(intent, text)?;
+        let text = self
+            .output
+            .read_rewrite_proof(&proof, self.engine_epoch, self.ai_output_epoch)
+            .ok_or(RewriteError::Stale)?;
+        let request = RewriteRequest::new(intent, text.to_owned())?;
         Ok((proof, grant_revision, request))
     }
 

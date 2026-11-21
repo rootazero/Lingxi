@@ -1,7 +1,7 @@
 //! Explicit Cloud rewrite protocol. This module has no automatic-L3 authority.
 #![forbid(unsafe_code)]
 use crate::ai::{AdmissionRequest, AiPreferences, AiRequestCancellation, CLOUD_REWRITE_SCOPE};
-use crate::output::OutputProof;
+use crate::output::RewriteOutputProof;
 use crate::provider::{ChatResponse, REQUEST_LIMIT, RESPONSE_LIMIT};
 use crate::transport::{AsyncCancellation, AsyncRequest};
 use serde::Deserialize;
@@ -149,7 +149,7 @@ pub(crate) struct RewriteContext {
     pub(crate) owner: Arc<()>,
     pub(crate) id: u64,
     pub(crate) admission: AdmissionRequest,
-    pub(crate) proof: OutputProof,
+    pub(crate) proof: RewriteOutputProof,
     pub(crate) grant_revision: u64,
     pub(crate) request: RewriteRequest,
     pub(crate) cancellation: RewriteCancellation,

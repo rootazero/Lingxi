@@ -535,11 +535,15 @@ fn input_change_invalidates_pending_l2_without_touching_l1() {
     assert!(host.pending_l2_request().is_none());
 }
 
-fn native_input(phase: lingxi_windows::InputPhase, text: &str) -> lingxi_windows::WindowInput {
+fn native_input(phase: lingxi_windows::InputPhase, logical_key: &str) -> lingxi_windows::WindowInput {
     lingxi_windows::WindowInput {
         phase,
-        logical_key: text.to_owned(),
-        decoded_text: text.to_owned(),
+        logical_key: logical_key.to_owned(),
+        decoded_text: if phase == lingxi_windows::InputPhase::Text {
+            logical_key.to_owned()
+        } else {
+            String::new()
+        },
         shift: false,
         ctrl: false,
         alt: false,
@@ -548,6 +552,58 @@ fn native_input(phase: lingxi_windows::InputPhase, text: &str) -> lingxi_windows
         alt_gr: false,
         repeat: false,
     }
+}
+
+fn assert_printable_key_up_preserves_l2(start_before_release: bool) {
+    use lingxi_windows::InputPhase::{KeyDown, KeyUp, Text};
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    host.process_input(native_input(KeyDown, "Unidentified"));
+    host.process_input(native_input(Text, "n"));
+    host.process_input(native_input(KeyUp, "Unidentified"));
+    host.process_input(native_input(KeyDown, "Unidentified"));
+    let frame = host.process_input(native_input(Text, "i"));
+    assert_eq!(frame.raw_input, "ni");
+    assert!(!frame.candidates.is_empty(), "L1 is ready on Text");
+    let wake = host.pending_l2_wake().expect("Text schedules an L2 wake");
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    if start_before_release {
+        host.fire_l2_wake(wake.1).unwrap();
+    }
+    let pending = host.pending_l2_request();
+    assert_eq!(pending.is_some(), start_before_release);
+    let released = host.process_input(native_input(KeyUp, "Unidentified"));
+    assert_eq!(released, frame, "KeyUp must leave L1 unchanged");
+    if start_before_release {
+        assert_eq!(
+            host.pending_l2_request(),
+            pending,
+            "KeyUp canceled active L2"
+        );
+    } else {
+        assert_eq!(
+            host.pending_l2_wake(),
+            Some(wake),
+            "KeyUp canceled scheduled L2"
+        );
+        host.fire_l2_wake(wake.1).unwrap();
+    }
+    let result = valid_result(&host, "你妮", "ni");
+    let deadline = host.pending_l2_request().unwrap().deadline_ms;
+    host.deliver_l2_result(&result, deadline - 1).unwrap();
+    assert!(host.l2_overlay().is_some());
+}
+
+#[test]
+fn process_input_printable_key_up_preserves_scheduled_l2() {
+    assert_printable_key_up_preserves_l2(false);
+}
+
+#[test]
+fn process_input_printable_key_up_preserves_active_l2() {
+    assert_printable_key_up_preserves_l2(true);
 }
 
 #[test]

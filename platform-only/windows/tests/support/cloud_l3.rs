@@ -745,6 +745,9 @@ fn cloud_l3_workbench_boundary_never_admits_a_word_or_raw_enter() {
 
 #[test]
 fn cloud_l3_workbench_boundary_applies_only_proven_sentence_and_native_undo() {
+    use crate::InputPhase::{KeyDown, KeyUp, Text};
+    use crate::WindowInput;
+
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut reply = correction();
@@ -753,7 +756,25 @@ fn cloud_l3_workbench_boundary_applies_only_proven_sentence_and_native_undo() {
     let server = Server::new(reply);
     let mut host = fixture.host(&server.endpoint, true);
     produce(&mut host);
-    host.process_key(key("."));
+    let physical_key = WindowInput {
+        phase: KeyDown,
+        logical_key: "Unidentified".into(),
+        decoded_text: String::new(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        caps_lock: false,
+        alt_gr: false,
+        repeat: false,
+    };
+    host.process_input(physical_key.clone());
+    host.process_input(WindowInput {
+        phase: Text,
+        logical_key: ".".into(),
+        decoded_text: ".".into(),
+        ..physical_key.clone()
+    });
     assert_eq!(host.output_snapshot().text, "理。");
     let stats = host.learning_statistics().statistics;
     let commit = host.consume_commit();
@@ -766,12 +787,17 @@ fn cloud_l3_workbench_boundary_applies_only_proven_sentence_and_native_undo() {
     let request: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(request["expected_text"], "理。");
+    host.process_input(WindowInput {
+        phase: KeyUp,
+        ..physical_key
+    });
     server.release();
     let completion = thread::spawn(move || job.wait()).join().unwrap();
-    assert!(matches!(
-        host.complete_cloud_l3_request(completion, PrivacyFact::KnownNonSensitive),
-        Ok(CloudL3Outcome::Applied(_))
-    ));
+    let outcome = host.complete_cloud_l3_request(completion, PrivacyFact::KnownNonSensitive);
+    assert!(
+        matches!(outcome, Ok(CloudL3Outcome::Applied(_))),
+        "KeyUp prevented the pending sentence correction: {outcome:?}"
+    );
     assert_eq!(host.output_snapshot().text, "里。");
     assert_eq!(host.consume_commit(), "");
     assert_eq!(commit, "理。");

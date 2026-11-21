@@ -416,7 +416,6 @@ impl WindowsHost {
                 self.process_key_down(input)
             }
             InputPhase::KeyUp => {
-                self.invalidate_ai_input_context();
                 self.last_candidate_repeat = None;
                 self.process_key_up(input)
             }
@@ -713,6 +712,7 @@ impl WindowsHost {
             && self.modifier_presses.is_empty();
         if isolated && self.config.input_mode_switch_key == modifier_config_name(&input.logical_key)
         {
+            self.invalidate_ai_input_context();
             let mode = if self.input_mode == InputMode::Chinese {
                 InputMode::English
             } else {

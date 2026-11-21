@@ -2597,6 +2597,8 @@ impl WindowsHost {
         replacement.set_learning_write_disabled(true);
         let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
         replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         let mut old = self
             .engine
             .replace(replacement)

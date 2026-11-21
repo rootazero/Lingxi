@@ -15,6 +15,7 @@ use ffi::ai_abi::{
     lx_host_clear_expression_memory, lx_host_display_pinyin, lx_host_observe_expression_output,
 };
 use ffi::host::{lx_host_clear_learning_statistics, lx_host_clear_personal_expressions};
+use crate::distribution::InstalledRelease;
 use ffi::{
     lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
     lx_host_learning_statistics, lx_host_persist, lx_host_process_with_selection_intent,
@@ -34,6 +35,83 @@ use std::mem::size_of;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Instant;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuxiliaryManifest {
+    schema_version: u32,
+    id: String,
+    #[serde(rename = "tableSHA256")]
+    table_sha256: String,
+    source_kind: String,
+    redistribution: String,
+    license_evidence: String,
+    word_rule: u32,
+    format: String,
+}
+
+pub(crate) fn validate_dictionary_release(installed: &InstalledRelease) -> Result<(), String> {
+    for resource in &installed.manifest.resources {
+        let kind = match resource.kind.as_str() {
+            "base" | "extension" => Some(ffi::LX_RESOURCE_KIND_LX),
+            "english" => Some(ffi::LX_RESOURCE_KIND_ENGLISH),
+            "emoji" => Some(ffi::LX_RESOURCE_KIND_EMOJI),
+            "emoji_search" => Some(ffi::LX_RESOURCE_KIND_EMOJI_SEARCH),
+            "levels" => Some(ffi::LX_RESOURCE_KIND_LEVELS),
+            _ => None,
+        };
+        let path = path_text(&installed.path(resource))?;
+        let bytes = borrowed_bytes(&path)?;
+        if let Some(kind) = kind {
+            // SAFETY: bytes borrows this UTF-8 path for the duration of the parser call.
+            if unsafe { ffi::lx_resource_validate_file(kind, bytes) } != LxStatus::Ok {
+                return Err(format!("Invalid native dictionary format: {}", resource.id));
+            }
+        }
+        if resource.kind != "auxiliary" {
+            continue;
+        }
+        let metadata = resource
+            .dependencies
+            .iter()
+            .filter_map(|id| {
+                installed
+                    .manifest
+                    .resources
+                    .iter()
+                    .find(|r| &r.id == id && r.kind == "metadata")
+            })
+            .filter_map(|r| std::fs::read(installed.path(r)).ok())
+            .filter_map(|bytes| serde_json::from_slice::<AuxiliaryManifest>(&bytes).ok())
+            .find(|m| m.id == resource.id)
+            .ok_or("Missing audited auxiliary metadata")?;
+        if metadata.schema_version != 1
+            || metadata.table_sha256 != resource.sha256
+            || metadata.source_kind != "bundled"
+            || metadata.redistribution != "bundled_audited"
+            || metadata.license_evidence.trim().is_empty()
+            || metadata.format != "lingxi-aux-tsv-v1"
+            || !matches!(metadata.word_rule, 1 | 2)
+        {
+            return Err("Invalid auxiliary redistribution or format metadata".into());
+        }
+        let mut stats = ffi::LxAuxiliaryImportStats {
+            size: size_of::<ffi::LxAuxiliaryImportStats>() as u32,
+            version: 1,
+            read: 0,
+            usable: 0,
+            skipped: 0,
+            reserved: 0,
+        };
+        // SAFETY: bytes remains live and stats is an initialized writable result.
+        let status =
+            unsafe { ffi::lx_auxiliary_inspect_table(bytes, metadata.word_rule, &mut stats) };
+        if status != LxStatus::Ok || stats.usable == 0 || stats.skipped != 0 {
+            return Err("Invalid auxiliary table content".into());
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum HostEvent {
@@ -1076,7 +1154,6 @@ fn empty_bytes() -> LxBytes {
         _pad: 0,
     }
 }
-
 fn engine_error(message: String) -> FfiHostError {
     FfiHostError::new("engineError", message)
 }

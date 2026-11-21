@@ -1,0 +1,18 @@
+{
+  "releases": [
+    {
+      "capabilities": {
+        "auxiliary": 1,
+        "emoji": 1,
+        "english": 1,
+        "lx": 1
+      },
+      "manifest_sha256": "439da018cd86cb47be86f693f92e112fc0358810e21bf95be980ea1c7309f611",
+      "manifest_url": "https://example.org/releases/download/2026.11.13.1/manifest.json",
+      "release_id": "2026.11.13.1",
+      "series": "lx1"
+    }
+  ],
+  "schema_version": 1,
+  "withdrawn_release_ids": []
+}

@@ -36,8 +36,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
         case .candidateWindow:
             ["showPinyinInCandidates", "candidateWindowTheme", "candidateWindowLayout"]
         case .chineseInput:
-            ["inputScheme.quanpin", "inputScheme.xiaohe", "inputScheme.ziranma", "inputScheme.microsoft",
-             "inputScheme.sogou", "inputScheme.abc", "inputScheme.jiajia", "inputScheme.ziguang",
+            ["inputMethod", "keyboardLayout", "iPadKeyboardForm", "shuangpinScheme",
              "inputModeSwitchKey", "chinesePunctuationMode", "englishPunctuationMode", "jianpinEnabled",
              "smartPunctuationEnabled", "englishCandidatesEnabled", "emojiCandidatesEnabled", "auxiliarySettings",
              "inputSettingsApply", "pageKeyMapping"]
@@ -54,7 +53,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
              "voiceRefinement", "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions",
              "voiceSystemSettings"]
         case .dictionary:
-            ["dictionaryCurrentPath", "dictionarySourceStatus", "auxiliaryDictionary", "dictionaryManagementUnavailable"]
+            ["dictionaryUpdates", "dictionaryCurrentPath", "dictionarySourceStatus", "auxiliaryDictionary", "dictionaryManagementUnavailable"]
         case .statistics:
             ["StatisticsPage", "StatisticsPage.scrollView", "StatisticsPage.usageTable",
              "StatisticsPage.vocabularyTable", "StatisticsPage.cefrTable"]
@@ -112,14 +111,10 @@ enum SettingsItemDispositionRegistry {
         "showPinyinInCandidates": runtime("IOSConfiguration.showPinyinInCandidates / CandidateStripView"),
         "candidateWindowTheme": equivalent("UIKit traitCollection 的动态浅色/深色画布"),
         "candidateWindowLayout": equivalent("iPhone/iPad 自适应候选画布与触控分页"),
-        "inputScheme.quanpin": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.xiaohe": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.ziranma": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.microsoft": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.sogou": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.abc": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.jiajia": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
-        "inputScheme.ziguang": runtime("IOSConfiguration.inputScheme / RustFFIEngine"),
+        "inputMethod": runtime("IOSConfiguration.inputMethod / IOSConfiguration.inputScheme"),
+        "keyboardLayout": runtime("IOSConfiguration.keyboardLayout / IOSConfiguration.inputScheme"),
+        "iPadKeyboardForm": runtime("IOSConfiguration.iPadKeyboardForm / KeyboardTraits"),
+        "shuangpinScheme": runtime("IOSConfiguration.shuangpinScheme / IOSConfiguration.inputScheme"),
         "inputModeSwitchKey": equivalent("键盘“中/英”键切换灵犀的中文/英文输入，先结清当前原始输入；地球键仅切换系统键盘。macOS 硬件切换键设置会保留，iOS 尚未应用，硬件事件交付尚未验证。"),
         "chinesePunctuationMode": runtime("IOSConfiguration.chinesePunctuationMode / KeyboardInputState"),
         "englishPunctuationMode": runtime("IOSConfiguration.englishPunctuationMode / KeyboardInputState"),
@@ -168,10 +163,11 @@ enum SettingsItemDispositionRegistry {
         "voiceCloudSettings": runtime("MainAppVoiceCoordinator.setVoiceCloudConsent"),
         "voicePermissions": runtime("IOSVoicePermissions / IOSMainAppVoiceHost"),
         "voiceSystemSettings": equivalent("MainAppSettingsRecovery / UIApplication.openSettingsURLString 主 App 权限恢复"),
+        "dictionaryUpdates": equivalent("宿主 App 词库初始化与前台更新"),
         "dictionaryCurrentPath": equivalent("IOSResourcePaths.forSettingsApp"),
         "dictionarySourceStatus": equivalent("IOSResourceDiagnostics / IOSRustStatisticsHost.dictionaryInfo"),
         "auxiliaryDictionary": runtime("SettingsModel auxiliary table catalog / App Group"),
-        "dictionaryManagementUnavailable": unavailable("签名键盘扩展不允许导入、替换或管理词库资源"),
+        "dictionaryManagementUnavailable": unavailable("基础与扩展词库使用官方独立更新；辅助码词库支持用户导入。"),
         "StatisticsPage": runtime("IOSRustStatisticsHost.statistics / learningStatistics"),
         "StatisticsPage.scrollView": equivalent("UIKit 动态尺寸滚动容器"),
         "StatisticsPage.usageTable": equivalent("IOSStatisticsSnapshot.usage"),
@@ -198,8 +194,9 @@ enum SettingsItemDispositionRegistry {
             "pageSize": "每页候选数", "privacyMode": "隐私模式", "learningPaused": "暂停学习",
             "aiDisabledBundleIDs": "禁用 AI 的宿主列表", "learningDisabledBundleIDs": "禁用学习的宿主列表",
             "historyDisabledBundleIDs": "禁用历史的宿主列表", "learningStatisticsClear": "清除学习统计",
-            "showPinyinInCandidates": "候选显示拼音", "candidateWindowTheme": "候选画布主题",
-            "candidateWindowLayout": "候选画布布局", "inputModeSwitchKey": "中/英切换",
+            "showPinyinInCandidates": "候选栏显示输入字母", "candidateWindowTheme": "候选画布主题",
+            "candidateWindowLayout": "候选画布布局", "inputMethod": "输入法类型", "keyboardLayout": "键盘布局",
+            "shuangpinScheme": "双拼方案", "iPadKeyboardForm": "iPad 键盘形态", "inputModeSwitchKey": "中/英切换",
             "chinesePunctuationMode": "中文标点", "englishPunctuationMode": "英文标点",
             "jianpinEnabled": "简拼", "smartPunctuationEnabled": "智能标点",
             "englishCandidatesEnabled": "英文候选", "emojiCandidatesEnabled": "Emoji 候选",
@@ -217,7 +214,7 @@ enum SettingsItemDispositionRegistry {
             "voiceRefinement": "语音终稿精炼", "voiceRoute": "语音路由",
             "voicePrivacy": "语音隐私", "voiceCloudSettings": "语音云端设置",
             "voicePermissions": "麦克风与语音权限", "voiceSystemSettings": "系统设置",
-            "dictionaryCurrentPath": "当前词库路径", "dictionarySourceStatus": "词库来源状态",
+            "dictionaryUpdates": "词库初始化与更新", "dictionaryCurrentPath": "当前词库路径", "dictionarySourceStatus": "词库来源状态",
             "auxiliaryDictionary": "辅助词库", "dictionaryManagementUnavailable": "词库管理", "StatisticsPage": "统计页面",
             "StatisticsPage.scrollView": "统计滚动容器", "StatisticsPage.usageTable": "使用统计表",
             "StatisticsPage.vocabularyTable": "词汇统计表", "StatisticsPage.cefrTable": "CEFR 统计表",

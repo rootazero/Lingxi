@@ -1,0 +1,5 @@
+# Distribution fixtures are byte-addressed by size and SHA-256 in their manifests.
+/distribution/fixtures/** -text
+
+# Shared wire-format golden fixtures compare canonical cross-language bytes.
+/core/crates/ffi/tests/fixtures/*.golden.hex -text

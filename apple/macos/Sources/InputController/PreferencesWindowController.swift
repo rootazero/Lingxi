@@ -180,8 +180,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pageViews: [PreferencesCategory: NSView] = [:]
     /// 侧栏选中状态（纯值模型，测试可独立驱动）。
     private var sidebarSelection = PreferencesSidebarSelection()
-    /// 输入方案 / 简拼控件（Task 8）；八套方案全部可选（含自然码与其余双拼）。
+    /// 输入法类型与双拼方案控件。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let shuangpinSchemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var shuangpinSchemeRow: NSView?
     private var pendingInputScheme: String?
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
     private let englishCandidatesCheckbox = NSButton(checkboxWithTitle: "英文候选", target: nil, action: nil)
@@ -366,27 +368,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private var dictionarySeedURL: URL? {
-        HostConfig.defaultBase()
+        HostConfig.defaultBase(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private var dictionaryDomainURL: URL? {
-        HostConfig.defaultDomain()
+        HostConfig.defaultDomain(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private var auxiliaryTableLibrary: AuxiliaryTableLibrary {
-        let bundle = Bundle.main
-        return AuxiliaryTableLibrary(
-            root: configStore.configurationDirectoryURL.appendingPathComponent("auxiliary-tables", isDirectory: true),
-            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
-                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
-            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
-                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries")
-        )
+        AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private var bundledAuxiliaryPath: String? {
-        Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
-            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
+        (try? auxiliaryTableLibrary.snapshot())?.items.first(where: { $0.id == "builtin-strokes" })?.tableURL.path
+    }
+
+    @objc private func dictionaryResourcesActivated() {
+        refreshDictionaryControls()
     }
 
     private func refreshDictionaryControls() {
@@ -404,18 +402,35 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             refreshAuxiliaryDictionaryControls()
             return
         }
-        baseDictionaryPopup.removeAllItems()
-        for item in snapshot.base {
-            baseDictionaryPopup.addItem(withTitle: item.name)
-            baseDictionaryPopup.lastItem?.representedObject = item.id
-        }
-        if let index = snapshot.base.firstIndex(where: { $0.id == snapshot.activeBaseID }) {
-            baseDictionaryPopup.selectItem(at: index)
-        }
+        Self.populateBaseDictionaryPopup(baseDictionaryPopup, from: snapshot)
         extensionDictionaryTable.reloadData()
         dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
-        dictionaryManagementStatusLabel.stringValue = "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
+        dictionaryManagementStatusLabel.stringValue = snapshot.base.isEmpty
+            ? "尚未初始化基础词库；请下载官方词库或导入本地词库。"
+            : "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
         refreshAuxiliaryDictionaryControls()
+    }
+
+    static func populateBaseDictionaryPopup(_ popup: NSPopUpButton, from snapshot: DictionaryLibrarySnapshot) {
+        popup.removeAllItems()
+        let titleCounts = Dictionary(grouping: snapshot.base, by: \.name).mapValues(\.count)
+        var usedTitles = Set(titleCounts.keys)
+        var seenIDs: Set<String> = []
+        for item in snapshot.base where seenIDs.insert(item.id).inserted {
+            var title = item.name
+            if titleCounts[item.name, default: 0] > 1 {
+                var number = 1
+                repeat {
+                    title = "\(item.name)（\(number)）"
+                    number += 1
+                } while !usedTitles.insert(title).inserted
+            }
+            let menuItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            menuItem.representedObject = item.id
+            popup.menu?.addItem(menuItem)
+        }
+        let activeItem = popup.itemArray.first { $0.representedObject as? String == snapshot.activeBaseID }
+        if let activeItem { popup.select(activeItem) }
     }
 
     private func refreshAuxiliaryDictionaryControls() {
@@ -432,7 +447,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 auxiliaryDictionaryPopup.selectItem(at: index)
             }
             let selected = snapshot.items.first { $0.id == snapshot.activeTableID }
-            removeAuxiliaryDictionaryButton.isEnabled = selected?.isBundled == false
+            removeAuxiliaryDictionaryButton.isEnabled = selected?.isOfficial == false
             auxiliaryDictionaryStatusLabel.textColor = .secondaryLabelColor
             auxiliaryDictionaryStatusLabel.stringValue = selected.map {
                 "当前：\($0.manifest.displayName)（\($0.manifest.sourceKind == .bundled ? "内置" : "用户导入")，\($0.manifest.wordRule.displayName)）。"
@@ -480,7 +495,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let imported = try DictionaryLibrary.shared.importBase(
                 from: url,
                 bundledSeed: dictionarySeedURL,
-                bundledDomain: dictionaryDomainURL
+                bundledDomain: dictionaryDomainURL,
+                validate: RustFFIBackend.validateImportedDictionary
             )
             if previous?.activeBaseID != imported.activeBaseID {
                 try InputController.active?.reloadDictionaries()
@@ -531,7 +547,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 _ = try DictionaryLibrary.shared.importExtension(
                     from: url,
                     bundledSeed: dictionarySeedURL,
-                    bundledDomain: dictionaryDomainURL
+                    bundledDomain: dictionaryDomainURL,
+                    validate: RustFFIBackend.validateImportedDictionary
                 )
             }
             refreshDictionaryControls()
@@ -596,7 +613,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     ) -> (path: String, source: String, note: String) {
         let config = HostConfig.installedBundle(
             bundle: bundle,
-            applicationSupportDirectory: configStore.configurationDirectoryURL.deletingLastPathComponent()
+            applicationSupportDirectory: configStore.configurationDirectoryURL.deletingLastPathComponent(),
+            configurationDirectory: configStore.configurationDirectoryURL
         )
         guard !config.dictPath.isEmpty else {
             return ("未找到", "无可用词库", "词库路径缺失时引擎会返回结构化的「词库不可用」错误。")
@@ -605,7 +623,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let isBundled = bundle.resourceURL.map { baseURL.path.hasPrefix($0.path + "/") } == true
         let source = isBundled
             ? "应用内置基础词库 \(baseURL.lastPathComponent)"
-            : "用户基础词库 \(baseURL.lastPathComponent)"
+            : baseURL.path.hasPrefix(configStore.configurationDirectoryURL.appendingPathComponent("dict/base/official").path + "/")
+                ? "官方下载基础词库 \(baseURL.lastPathComponent)"
+                : "用户基础词库 \(baseURL.lastPathComponent)"
         let extensionNames = config.domainPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
         let note = extensionNames.isEmpty
             ? "当前未启用扩展词库；可在上方勾选官方或用户导入的扩展词库。"
@@ -761,6 +781,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window?.title = "灵犀偏好设置"
         window?.isReleasedWhenClosed = false
         super.init(window: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(dictionaryResourcesActivated),
+            name: DictionaryUpdateCoordinator.activated, object: nil)
         window?.delegate = self
         window?.contentView = content
 
@@ -860,13 +882,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         privacyStatusLabel.lineBreakMode = .byWordWrapping
         privacyStatusLabel.maximumNumberOfLines = 3
 
-        // 输入方案 / 简拼：七套双拼 + 全拼全部进入列表并可选择。
-        // 未核实的旧方案（国标 / 首道 / 小浪）不出现，避免伪装支持。
+        // 输入法类型 / 双拼方案：五笔只展示为禁用项，不进入运行时配置。
         schemePopup.removeAllItems()
-        for item in Self.schemePopupItems() {
-            schemePopup.addItem(withTitle: item.displayName)
-            schemePopup.lastItem?.representedObject = item.id
-            schemePopup.lastItem?.isEnabled = item.isSelectable
+        for inputMethod in InputMethodFamily.allCases {
+            schemePopup.addItem(withTitle: inputMethod.displayName)
+            schemePopup.lastItem?.representedObject = inputMethod.rawValue
+            schemePopup.lastItem?.isEnabled = inputMethod.isSelectable
+        }
+        shuangpinSchemePopup.removeAllItems()
+        for scheme in InputShuangpinScheme.allCases {
+            shuangpinSchemePopup.addItem(withTitle: scheme.displayName)
+            shuangpinSchemePopup.lastItem?.representedObject = scheme.rawValue
         }
         englishCandidatesCheckbox.target = self
         englishCandidatesCheckbox.action = #selector(candidateToggleChanged(_:))
@@ -899,7 +925,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         schemePopup.target = self
         schemePopup.action = #selector(inputSchemeSelected(_:))
-        schemePopup.setAccessibilityIdentifier("Preferences.scheme")
+        schemePopup.setAccessibilityIdentifier("Preferences.inputMethod")
+        shuangpinSchemePopup.target = self
+        shuangpinSchemePopup.action = #selector(shuangpinSchemeSelected(_:))
+        shuangpinSchemePopup.setAccessibilityIdentifier("Preferences.shuangpinScheme")
         jianpinCheckbox.setAccessibilityIdentifier("Preferences.scheme.jianpin")
         applyInputSettingsButton.setAccessibilityIdentifier("Preferences.scheme.apply")
         applyInputSettingsButton.target = self
@@ -1173,6 +1202,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             NSStackView(views: [importAuxiliaryDictionaryButton, removeAuxiliaryDictionaryButton]),
             auxiliaryDictionaryStatusLabel,
             PreferencesRowFactory.hint("辅助词库只允许一个生效；Natural/Xiaohe 等无明确再分发授权的数据只能由用户自行导入。"),
+            DictionaryUpdatePreferencesView(),
             dictionaryManagementStatusLabel,
             Self.formRow(label: "当前基础路径", field: dictionaryPathLabel),
             Self.formRow(label: "来源", field: dictionarySourceLabel),
@@ -1619,9 +1649,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Input scheme / jianpin
 
-    /// 输入方案与简拼（Task 8）：真实可编辑控件；八套方案均可选。
+    /// 输入法类型 / 双拼方案 / 简拼控件：五笔只展示为禁用项。
     private func makeInputSettingsStack() -> NSStackView {
-        let schemeRow = Self.formRow(label: "方案", field: schemePopup)
+        let schemeRow = Self.formRow(label: "输入法类型", field: schemePopup)
+        shuangpinSchemeRow = Self.formRow(label: "双拼方案", field: shuangpinSchemePopup)
         let hint = PreferencesRowFactory.hint(
             "双拼方案中，分号只在引擎确认的合法第二键位置进入编码，其余情况仍输入中文标点；Enter 直接上屏原始拼音。")
 
@@ -1632,6 +1663,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let schemeSection = PreferencesRowFactory.section(title: "输入方案", rows: [
             schemeRow,
+            shuangpinSchemeRow!,
             jianpinCheckbox,
             hint
         ])
@@ -1706,7 +1738,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 $0.auxiliary.showAnnotations = auxiliaryAnnotationsCheckbox.state == .on
                 $0.auxiliary.keepEmpty = auxiliaryKeepEmptyCheckbox.state == .on
             }
-            try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
+            _ = try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
             auxiliaryStatusLabel.stringValue = "辅助码设置已应用。"
             refreshInputSettingsControls()
         } catch {
@@ -1719,7 +1751,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let trigger = sender.selectedItem?.representedObject as? String else { return }
         do {
             let config = try updateConfiguration { $0.auxiliary.trigger = AuxiliaryCodeSettings.normalizedTrigger(trigger) }
-            try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
+            _ = try InputController.active?.bridge?.setAuxiliaryConfig(AuxiliaryConfig(settings: config.auxiliary))
             auxiliaryStatusLabel.stringValue = "辅助码触发键已应用。"
         } catch {
             refreshInputSettingsControls()
@@ -1740,7 +1772,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         do {
             let library = auxiliaryTableLibrary
             try library.select(id)
-            var config = try updateConfiguration {
+            let config = try updateConfiguration {
                 $0.auxiliary.activeTableID = id
                 $0.auxiliary.tablePath = nil
             }
@@ -1755,7 +1787,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             refreshAuxiliaryDictionaryControls()
             auxiliaryDictionaryStatusLabel.stringValue = "已选择 \(selected.manifest.displayName)，\(activeController()?.bridge == nil ? "下次激活输入法时" : "")生效。"
         } catch {
-            try? auxiliaryTableLibrary.select(previous.activeTableID ?? "builtin-strokes")
+            _ = try? auxiliaryTableLibrary.select(previous.activeTableID ?? "builtin-strokes")
             do {
                 _ = try updateConfiguration {
                     $0.auxiliary.activeTableID = previous.activeTableID
@@ -1818,8 +1850,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     builtinPath: bundledAuxiliaryPath
                 )
             } catch {
-                try? library.select(snapshot.activeTableID ?? "builtin-strokes")
-                try? updateConfiguration {
+                _ = try? library.select(snapshot.activeTableID ?? "builtin-strokes")
+                _ = try? updateConfiguration {
                     $0.auxiliary.activeTableID = snapshot.activeTableID
                     $0.auxiliary.tablePath = nil
                 }
@@ -1840,10 +1872,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let snapshot = auxiliaryDictionarySnapshot,
               let selectedID = auxiliaryDictionaryPopup.selectedItem?.representedObject as? String,
               let selected = snapshot.items.first(where: { $0.id == selectedID }),
-              !selected.isBundled else { return }
+              !selected.isOfficial else { return }
         do {
             let library = auxiliaryTableLibrary
-            let fallbackID = snapshot.items.first(where: { $0.isBundled })?.id
+            let fallbackID = snapshot.items.first(where: { $0.isOfficial })?.id
             try library.remove(selectedID)
             if let fallbackID {
                 try library.select(fallbackID)
@@ -1886,10 +1918,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         for (identifier, _, keyPath) in utilityToggleDefinitions {
             utilityToggleControls[identifier]?.state = stored[keyPath: keyPath] ? .on : .off
         }
-        let items = Self.schemePopupItems()
-        // 全部项都可选；未知历史值回落到全拼显示。
-        let index = items.firstIndex { $0.isSelectable && $0.id == fieldValues.inputScheme.id } ?? 0
-        schemePopup.selectItem(at: index)
+        let inputMethod = fieldValues.inputMethod ?? .quanpin
+        if let index = InputMethodFamily.allCases.firstIndex(of: inputMethod) {
+            schemePopup.selectItem(at: index)
+        }
+        if let index = InputShuangpinScheme.allCases.firstIndex(of: fieldValues.shuangpinScheme) {
+            shuangpinSchemePopup.selectItem(at: index)
+        }
+        shuangpinSchemeRow?.isHidden = inputMethod != .shuangpin
         pendingInputScheme = nil
         jianpinCheckbox.state = fieldValues.jianpinEnabled ? .on : .off
         englishCandidatesCheckbox.state = fieldValues.englishCandidatesEnabled ? .on : .off
@@ -2010,12 +2046,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return items[index]
     }
 
+    private func selectedInputMethod() -> InputMethodFamily {
+        guard let rawValue = schemePopup.selectedItem?.representedObject as? String,
+              let inputMethod = InputMethodFamily(rawValue: rawValue) else { return .quanpin }
+        return inputMethod
+    }
+
+    private func selectedShuangpinScheme() -> InputShuangpinScheme {
+        guard let rawValue = shuangpinSchemePopup.selectedItem?.representedObject as? String,
+              let scheme = InputShuangpinScheme(rawValue: rawValue) else { return .xiaohe }
+        return scheme
+    }
+
     private func selectedInputScheme() -> String {
-        schemePopup.selectedItem?.representedObject as? String
-            ?? SchemeCatalogItem.quanpin.id
+        switch selectedInputMethod() {
+        case .quanpin: return "quanpin"
+        case .shuangpin: return selectedShuangpinScheme().rawValue
+        case .wubi: return "wubi"
+        }
     }
 
     @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
+        let inputMethod = selectedInputMethod()
+        guard inputMethod.isSelectable else {
+            refreshInputSettingsControls()
+            return
+        }
+        pendingInputScheme = selectedInputScheme()
+    }
+
+    @objc private func shuangpinSchemeSelected(_ sender: NSPopUpButton) {
         pendingInputScheme = selectedInputScheme()
     }
 

@@ -94,6 +94,7 @@ fn sample_frame() -> Frame {
                 kind: CandidateKind::Char,
             },
         ],
+        pinyin_choices: vec![],
         commit: Some("上屏".into()),
         confirmed_expression: None,
         usage: None,

@@ -1,7 +1,7 @@
 //! CLI 对规范读音协议的消费；与 lx-build 用共同数据文件验证契约。
 use super::set::Case;
 use pinyin::shuangpin::xiaohe::XIAOHE;
-use pinyin::{syllable, syllable_id};
+use pinyin::{BuiltinDoublePinyin, InputScheme, syllable, syllable_id};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -44,6 +44,22 @@ pub(super) fn encode(ids: &[u16]) -> Option<(String, String)> {
     Some((q, x))
 }
 
+pub(super) fn encode_for_layout(ids: &[u16], scheme: &InputScheme) -> Option<String> {
+    if matches!(scheme, InputScheme::QuanPin) {
+        return ids.iter().map(|&id| syllable(id)).collect();
+    }
+    let table = BuiltinDoublePinyin::from_name(scheme.canonical_name()?)?.table();
+    let mut keys = String::with_capacity(ids.len() * 2);
+    for &id in ids {
+        let pair = table.encode(id)?;
+        if table.decode_pair(pair[0], pair[1]) != Some(id) {
+            return None;
+        }
+        keys.extend(pair.map(char::from));
+    }
+    Some(keys)
+}
+
 pub(super) fn attach(path: &Path, cases: &mut [Case]) -> Result<(), Box<dyn std::error::Error>> {
     let file: File = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     if file.schema_version != 1 || file.rows.len() != cases.len() {
@@ -83,4 +99,20 @@ pub(super) fn attach(path: &Path, cases: &mut [Case]) -> Result<(), Box<dyn std:
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unrepresentable_canonical_syllable() {
+        let id = syllable_id("lo").unwrap();
+        let scheme = InputScheme::by_name("xiaohe").unwrap();
+        assert_eq!(encode_for_layout(&[id], &scheme), None);
+        assert_eq!(
+            encode_for_layout(&[id], &InputScheme::QuanPin).as_deref(),
+            Some("lo")
+        );
+    }
 }

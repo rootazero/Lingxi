@@ -39,12 +39,14 @@ final class KeyboardInteractionRouter {
     var onChange: () -> Void = {}
     var onSchemeChoices: (CGRect) -> Void = { _ in }
     var onSelectScheme: (IOSInputScheme) -> Bool = { _ in false }
+    var onDictation: () -> Void = {}
 
     func showSchemeChoices(in rect: CGRect) { if acceptsText { onSchemeChoices(rect) } }
     func selectScheme(_ scheme: IOSInputScheme) -> Bool { acceptsText && onSelectScheme(scheme) }
     private(set) var inputState = KeyboardInputState()
     private(set) var candidatesExpanded = false
     private(set) var candidateScrollOffset = 0.0
+    private(set) var pinyinScrollOffset = 0.0
     private(set) var revealHighlight = false
     private(set) var lastError: KeyboardSessionError?
     private var lastShiftTap: UInt64?
@@ -70,7 +72,8 @@ final class KeyboardInteractionRouter {
         }
         do throws(KeyboardSessionError) {
             try session.validateContact(epoch: epoch, nowMs: nowMs())
-            guard state.language == inputState.language, state.layer == inputState.layer else { throw KeyboardSessionError.staleContact }
+            guard state.language == inputState.language, state.layer == inputState.layer,
+                  state.panelPage == inputState.panelPage, state.emojiCategory == inputState.emojiCategory else { throw KeyboardSessionError.staleContact }
         } catch let error {
             lastError = error; onChange(); return false
         }
@@ -90,6 +93,14 @@ final class KeyboardInteractionRouter {
     }
 
     func rejectStaleCandidate() { lastError = .staleCandidate; onChange() }
+
+    func setEmojiSearchText(_ text: String) {
+        guard inputState.layer == .emoji || inputState.layer == .emoticons else { return }
+        inputState = inputState.replacing(panelPage: 0, emojiSearchText: text)
+        candidateScrollOffset = 0
+        revealHighlight = false
+        onChange()
+    }
 
     var diagnostic: String? { Self.diagnostic(for: lastError) }
 
@@ -142,23 +153,84 @@ final class KeyboardInteractionRouter {
         switch action {
         case .globe: inputModeActions.advance(); return
         case .hideKeyboard: hide(); return
+        case .dictation: onDictation(); return
         default: guard session.isActive else { throw .inactive }
         }
         switch action {
         case .shift: tapShift()
-        case .numbers: inputState = inputState.replacing(layer: .numbers)
-        case .symbols: inputState = inputState.replacing(layer: .symbols)
-        case .alphabet: inputState = inputState.replacing(layer: .alphabet)
+        case .numbers:
+            // The numeric panel's 123 key returns to letters; elsewhere it enters the panel.
+            try transition(to: inputState.layer == .numbers ? .alphabet : .numbers)
+        case .numbersMore: try transition(to: .numbersMore)
+        case .symbols: try transition(to: .symbols)
+        case .punctuation: try transition(to: .punctuation)
+        case .emoji:
+            try transition(to: .emoji, settlingCandidate: true)
+        case .emoticons:
+            try transition(to: .emoticons, settlingCandidate: true)
+        case .panelPage(let delta):
+            let emojiPanel = inputState.layer == .emoji || inputState.layer == .emoticons
+            let pageSize = inputState.layer == .emoticons ? 30 : (emojiPanel ? 45 : 9)
+            let pageCount = KeyboardPanelCatalog.pageCount(for: inputState.layer,
+                                                            category: inputState.emojiCategory, pageSize: pageSize)
+            let page = min(max(0, inputState.panelPage + Int(delta)), max(0, pageCount - 1))
+            inputState = inputState.replacing(panelPage: page)
+            candidateScrollOffset = 0
+            revealHighlight = false
+        case .emojiCategory(let rawValue):
+            guard (inputState.layer == .emoji || inputState.layer == .emoticons),
+                  let category = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue)) else { return }
+            inputState = inputState.replacing(layer: inputState.layer, panelPage: 0, emojiCategory: category,
+                                              emojiSearchText: "")
+            candidateScrollOffset = 0
+            revealHighlight = false
+        case .panelSearch:
+            guard inputState.layer == .emoji || inputState.layer == .emoticons else { return }
+            inputState = inputState.replacing(panelSearchPresented: !inputState.panelSearchPresented)
+        case .choosePinyin:
+            guard let choice = session.frame?.pinyinChoices.first else { return }
+            try session.selectPinyin(choice, nowMs: nowMs())
+            pinyinScrollOffset = 0
+        case .alphabet: try transition(to: .alphabet)
         case .width(let width):
             let next: KeyboardInputState.Width = switch width { case .auto: .half; case .half: .full; case .full: .auto }
             inputState = inputState.replacing(width: next)
         case .switchToLatin:
+            let heldShiftWasUsed = heldShiftUsed
             try session.perform(.settleRaw, nowMs: nowMs())
             inputState = inputState.replacing(language: inputState.language == .chinese ? .latin : .chinese,
-                                             layer: .alphabet, letterCase: .lower, shiftHeld: false)
-            lastShiftTap = nil
+                                             layer: .alphabet, letterCase: .lower, shiftHeld: false,
+                                             panelPage: 0, emojiCategory: .frequentlyUsed, emojiSearchText: "",
+                                             panelSearchPresented: false)
+            resetTransientPresentation()
+            heldShiftUsed = heldShiftWasUsed
         default: try textAction(action)
         }
+    }
+
+    private func transition(to layer: KeyboardInputState.Layer, settlingCandidate: Bool = false) throws(KeyboardSessionError) {
+        if settlingCandidate { try session.perform(.settleCandidate, nowMs: nowMs()) }
+        let heldShiftWasUsed = heldShiftUsed
+        inputState = inputState.replacing(layer: layer, letterCase: inputState.letterCase == .caps ? .caps : .lower,
+                                          shiftHeld: false, panelPage: 0, emojiCategory: .frequentlyUsed,
+                                          emojiSearchText: "", panelSearchPresented: false)
+        resetTransientPresentation()
+        heldShiftUsed = heldShiftWasUsed
+    }
+
+    private func resetTransientPresentation() {
+        candidatesExpanded = false
+        candidateScrollOffset = 0
+        pinyinScrollOffset = 0
+        revealHighlight = false
+        lastShiftTap = nil
+        heldShiftUsed = false
+    }
+
+    func resetForSchemeChange() {
+        inputState = KeyboardInputState()
+        resetTransientPresentation()
+        onChange()
     }
 
     private func textAction(_ action: KeyboardKeyAction) throws(KeyboardSessionError) {
@@ -166,15 +238,29 @@ final class KeyboardInteractionRouter {
         if inputState.shiftHeld { heldShiftUsed = true }
         let time = nowMs()
         switch action {
+        case .digit(let digit):
+            pinyinScrollOffset = 0
+            try session.handle(.digit(digit, nowMs: time))
+        case .pinyinChoice(let choice):
+            try session.selectPinyin(choice, nowMs: time)
+            pinyinScrollOffset = 0
         case .input(let text):
             // Pure layout emits only a single accepted lowercase byte or composition separator.
             if let byte = text.utf8.first { try session.handle(.char(byte, nowMs: time)) }
             consumeUppercase()
         case .literal(let text, let raw):
-            try session.perform(.literal(text, settlement: raw ? .raw : .candidate), nowMs: time)
+            if inputState.language == .chinese,
+               inputState.layer == .numbers || inputState.layer == .numbersMore,
+               !session.literalPolicy.asciiActive,
+               session.hasComposition, session.frame?.auxiliary.active != true,
+               text.utf8.count == 1, let byte = text.utf8.first, (48...57).contains(byte) {
+                try session.handle(.char(byte, nowMs: time))
+            } else {
+                try session.perform(.literal(text, settlement: raw ? .raw : .candidate), nowMs: time)
+            }
             consumeUppercase()
         case .delete: try session.handle(.backspace(nowMs: time))
-        case .space: try session.handle(.space(nowMs: time))
+        case .space, .confirmCandidate: try session.handle(.space(nowMs: time))
         case .returnAction: try session.handle(.enter(nowMs: time))
         case .tab:
             try session.perform(.tab(reverse: inputState.shiftHeld || inputState.letterCase == .upper), nowMs: time)
@@ -222,6 +308,12 @@ final class KeyboardInteractionRouter {
         guard isActive else { return }
         inputState = inputState.replacing(shiftHeld: false)
         if !heldShiftUsed && !cancelled { tapShift() }
+        onChange()
+    }
+
+    func scrollPinyin(by delta: Double, width: Double) {
+        let contentWidth = session.frame?.pinyinChoices.reduce(0.0) { $0 + max(41, Double($1.text.count) * 9 + 20) } ?? 0
+        pinyinScrollOffset = min(max(0, pinyinScrollOffset + delta), max(0, contentWidth - width))
         onChange()
     }
 

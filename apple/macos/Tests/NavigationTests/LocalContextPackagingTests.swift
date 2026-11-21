@@ -217,10 +217,10 @@ struct LocalContextPackagingTests {
                                             "--repo-root", bundle.repo.path, "--archive", bundle.archive.path]
     }
     private func emit(_ bundle: BundleCompatibilityTests.Bundle, scripts: URL) throws {
-        let result = try harness.bash(scripts == harness.scriptsDir ? harness.fixtureVerifier(repo: bundle.repo) : scripts.appendingPathComponent("verify-navigation-bundle.sh"), arguments(bundle, emit: true))
+        let result = try harness.bash(scripts.appendingPathComponent("verify-navigation-bundle.sh"), arguments(bundle, emit: true))
         try #require(result.status == 0, "\(result.output)")
     }
     private func verify(_ bundle: BundleCompatibilityTests.Bundle, scripts: URL) throws -> BundleCompatibilityTests.Run {
-        try harness.bash(scripts == harness.scriptsDir ? harness.fixtureVerifier(repo: bundle.repo) : scripts.appendingPathComponent("verify-navigation-bundle.sh"), arguments(bundle))
+        try harness.bash(scripts.appendingPathComponent("verify-navigation-bundle.sh"), arguments(bundle))
     }
 }

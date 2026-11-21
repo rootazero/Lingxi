@@ -5,6 +5,7 @@
 pub mod correction;
 pub mod fuzzy;
 pub mod keyboard;
+pub mod nine_key;
 pub mod quanpin;
 pub mod registry;
 pub mod scheme;

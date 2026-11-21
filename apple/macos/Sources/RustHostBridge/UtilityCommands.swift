@@ -138,6 +138,15 @@ public enum UtilityCommand: Equatable, Sendable {
         var request: TranslationRequest?
     }
 
+    /// Refreshes the existing handle. The engine clears its index when parsing an empty resource.
+    public static func refreshEmojiSearch(from url: URL?) -> Self {
+        guard let url, let data = try? Data(contentsOf: url), data.count <= 8 * 1024 * 1024,
+              let resource = String(data: data, encoding: .utf8) else {
+            return .loadEmojiSearch("")
+        }
+        return .loadEmojiSearch(resource)
+    }
+
     private var wire: (String, Payload) {
         switch self {
         case .translationEnter: return ("translation_enter", Payload())

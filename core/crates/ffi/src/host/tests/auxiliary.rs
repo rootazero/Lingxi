@@ -62,7 +62,7 @@ fn auxiliary_layout_is_additive_and_config_prefix_is_bounded() {
     assert_eq!(size_of::<LxAuxiliaryImportStats>(), 24);
     assert_eq!(size_of::<LxAuxiliaryView>(), 56);
     assert_eq!(size_of::<LxCandidate>(), 32);
-    assert_eq!(size_of::<LxFrame>(), 120);
+    assert_eq!(size_of::<LxFrame>(), 136);
     assert_eq!(size_of::<LxHostConfig>(), 112);
     let (_dir, dict) = sample_dict();
     let host = unsafe { create_host(&config(&dict, None)) };

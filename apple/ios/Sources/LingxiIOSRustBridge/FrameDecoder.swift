@@ -23,10 +23,11 @@ enum FrameDecoder {
         else { throw .invalidFrame("frame metadata") }
         let preedit = try decodePreedit(raw.preedit_ptr, count: raw.preedit_count)
         let candidates = try decodeCandidates(raw)
+        let pinyinChoices = try decodePinyinChoices(raw)
         let commit = try string(raw.commit)
         return IOSFrame(
             generation: raw.generation, sessionID: raw.session_id,
-            preedit: preedit, candidates: candidates,
+            preedit: preedit, candidates: candidates, pinyinChoices: pinyinChoices,
             windowStart: raw.window_start, highlight: raw.highlight,
             commit: commit.isEmpty ? nil : commit,
             hasMore: raw.has_more == 1, truncated: raw.truncated == 1,
@@ -67,6 +68,34 @@ enum FrameDecoder {
                     sessionID: raw.session_id, generation: raw.generation,
                     absoluteIndex: raw.window_start + UInt32(row)
                 )
+            ))
+        }
+        return result
+    }
+
+    private static func decodePinyinChoices(_ raw: LxFrame) throws(IOSHostError) -> [IOSPinyinChoice] {
+        guard raw.pinyin_choices_count <= UInt32(LX_MAX_CANDIDATES_LIMIT) else {
+            throw .invalidFrame("pinyin choice count")
+        }
+        guard raw.pinyin_choices_count > 0 else {
+            guard raw.pinyin_choices_ptr == nil else { throw .invalidFrame("empty pinyin choices") }
+            return []
+        }
+        guard raw.pinyin_choices_stride == UInt32(MemoryLayout<LxPinyinChoice>.stride),
+              let pointer = raw.pinyin_choices_ptr else {
+            throw .invalidFrame("pinyin choice storage")
+        }
+        var result: [IOSPinyinChoice] = []
+        result.reserveCapacity(Int(raw.pinyin_choices_count))
+        for index in 0..<Int(raw.pinyin_choices_count) {
+            let item = pointer[index]
+            guard item._pad == 0, item.key_span > 0 else {
+                throw .invalidFrame("pinyin choice metadata")
+            }
+            result.append(IOSPinyinChoice(
+                text: try string(item.text), keySpan: item.key_span,
+                generation: raw.generation, sessionID: raw.session_id,
+                stableID: UInt64(index)
             ))
         }
         return result

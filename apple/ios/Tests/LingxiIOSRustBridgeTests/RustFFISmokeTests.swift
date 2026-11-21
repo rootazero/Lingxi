@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import LingxiDictionaryStorage
 import LingxiIOSShared
 import Testing
 @testable import LingxiIOSRustBridge
@@ -20,7 +22,7 @@ func hostConfigurationBoundary() throws {
     #expect(available.learningDirectoryPath == root.path)
     #expect(!available.learningDirectoryUnavailable)
     #expect(available.scheme == .xiaohe)
-    #expect(!available.englishCandidatesEnabled && !available.emojiCandidatesEnabled)
+    #expect(available.englishCandidatesEnabled && available.emojiCandidatesEnabled)
     for path in [root.appendingPathComponent("missing").path, dictionary.path] {
         let fallback = try IOSRustHostConfiguration(dictionaryPath: dictionary.path, learningDirectoryPath: path)
         #expect(fallback.learningDirectoryPath == nil)
@@ -71,8 +73,9 @@ func hostConfigurationCarriesL1Settings() throws {
     #expect(!configuration.jianpinEnabled)
     #expect(configuration.fuzzyMask == IOSFuzzyRule.zZH.maskBit)
     #expect(!configuration.learningEnabled)
-    #expect(!configuration.englishCandidatesEnabled)
-    #expect(!configuration.emojiCandidatesEnabled)
+    #expect(configuration.englishCandidatesEnabled)
+    #expect(configuration.emojiCandidatesEnabled)
+    #expect(configuration.englishPath == nil && configuration.emojiPath == nil)
     #expect(configuration.chinesePunctuationMode == .halfwidth)
     #expect(configuration.englishPunctuationMode == .fullwidth)
     #expect(!configuration.smartPunctuationEnabled)
@@ -119,6 +122,183 @@ struct RustFFISmokeTests {
         ), "Run Scripts/prepare-ios-ffi-tests.sh before the live FFI suite")
     }
 
+    @Test
+    func legacyValidationAcceptsNativeFixtures() throws {
+        let sample = try dictionaryURL()
+        let fixtures = sample.deletingLastPathComponent()
+        for (file, kind, entryCount) in [(sample, "base", UInt64(54)),
+            (fixtures.appendingPathComponent("zun.lx"), "extension", 1),
+            (fixtures.appendingPathComponent("zang.lx"), "extension", 1)] {
+            let validation = try IOSDictionaryReleaseValidation.validateLegacyDictionary(file, kind: kind)
+            #expect(validation.formatVersion == 1)
+            #expect(validation.entryCount == entryCount)
+        }
+        let distributionFixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/validation/mismatched-lm.lx").standardizedFileURL
+        let extensionValidation = try IOSDictionaryReleaseValidation.validateLegacyDictionary(distributionFixtures, kind: "extension")
+        #expect(extensionValidation.entryCount == 54)
+        #expect(throws: (any Error).self) {
+            try IOSDictionaryReleaseValidation.validateLegacyDictionary(distributionFixtures, kind: "base")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let imported = try DictionaryInstallation(root: root).importLegacyWithDiagnostics(
+            sources: [(distributionFixtures, "extension")], validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
+        #expect(imported.records.first?.kind == "extension")
+        #expect(throws: (any Error).self) {
+            try DictionaryInstallation(root: root).importLegacy(sources: [(distributionFixtures, "base")],
+                validate: IOSDictionaryReleaseValidation.validateLegacyDictionary)
+        }
+    }
+
+    private func withLXReleases(_ body: (DictionaryInstallation, InstalledDictionaryRelease, InstalledDictionaryRelease) throws -> Void) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures").standardizedFileURL
+        let source = fixtures.appendingPathComponent("synthetic-v1/release")
+        let mismatched = try Data(contentsOf: fixtures.appendingPathComponent("validation/mismatched-lm.lx"))
+        func prepare(_ id: String, base: Data) throws -> InstalledDictionaryRelease {
+            let stage = installation.root.appendingPathComponent("staging/\(id)")
+            try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: source, to: stage)
+            var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+            release.releaseID = id
+            release.resources.removeAll { !["base", "extension", "license"].contains($0.kind) }
+            let kept = Set(release.resources.map(\.id))
+            release.defaultResourceIDs = release.defaultResourceIDs.filter(kept.contains)
+            for i in release.resources.indices {
+                release.resources[i].version = id
+                release.resources[i].dependencies = release.resources[i].dependencies.filter(kept.contains)
+                guard release.resources[i].kind != "license" else { continue }
+                let bytes = release.resources[i].kind == "base" ? base : mismatched
+                try bytes.write(to: stage.appendingPathComponent(release.resources[i].filename))
+                release.resources[i].byteLength = Int64(bytes.count)
+                release.resources[i].sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            }
+            return try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        }
+        let good = try prepare("2026.11.13.1", base: Data(contentsOf: dictionaryURL()))
+        let bad = try prepare("2026.11.14.1", base: mismatched)
+        try body(installation, good, bad)
+    }
+
+    private func adopt(_ release: InstalledDictionaryRelease, in installation: DictionaryInstallation) throws {
+        try installation.finalize(release, validateResource: IOSDictionaryReleaseValidation.validate,
+                                  validateRelease: IOSDictionaryReleaseValidation.validate)
+        try installation.activate(release)
+    }
+
+    @Test func mismatchedLanguageModelCannotReplaceActiveBase() throws {
+        // The same LX is usable as an extension: only the base consumes the embedded LM.
+        try withLXReleases { installation, good, bad in
+            try adopt(good, in: installation)
+            #expect(throws: (any Error).self) { try adopt(bad, in: installation) }
+            #expect(try installation.active()?.release.releaseID == good.release.releaseID)
+            #expect(try installation.receipts(forReleaseID: bad.release.releaseID).isEmpty)
+        }
+    }
+
+    @Test @MainActor func negativeExtensionTimestampDoesNotPreventColdKeyboardStartup() throws {
+        try withLXReleases { installation, good, _ in
+            try adopt(good, in: installation)
+            let domain = try #require(good.url(kind: "extension"))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: -10)], ofItemAtPath: domain.path)
+            let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: installation.root.deletingLastPathComponent())
+            #expect(paths.distribution?.extensions.isEmpty == true)
+            let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: paths, configuration: IOSConfiguration()))
+            defer { engine.destroy() }
+            #expect(try engine.dictionaryInfo().path == good.url(kind: "base")?.path)
+            let diagnostics = try installation.backfillReceipts { _, _ in }
+            #expect(diagnostics.count == 1 && diagnostics[0].contains("official-domain"))
+        }
+    }
+
+    @Test @MainActor func coldKeyboardEnforcesManifestCapabilitiesAndReleaseSize() throws {
+        try withLXReleases { installation, good, candidate in
+            try adopt(good, in: installation)
+            let manifest = good.directory.appendingPathComponent("manifest.json")
+            var bytes = try Data(contentsOf: manifest)
+            let active = installation.root.appendingPathComponent("active.json")
+            let pointer = try Data(contentsOf: active)
+            func paths() throws -> IOSResourcePaths {
+                try IOSResourcePaths.forKeyboard(sharedDirectoryURL: installation.root.deletingLastPathComponent())
+            }
+            bytes.append(Data(repeating: 32, count: 256 * 1024 - bytes.count))
+            try bytes.write(to: manifest)
+            let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: paths(), configuration: IOSConfiguration()))
+            defer { engine.destroy() }
+            #expect(try engine.dictionaryInfo().path == good.url(for: "official-base")?.path)
+            bytes.append(32)
+            let candidateManifest = candidate.directory.appendingPathComponent("manifest.json")
+            var candidateBytes = try Data(contentsOf: candidateManifest)
+            candidateBytes.append(Data(repeating: 32, count: 256 * 1024 + 1 - candidateBytes.count))
+            try candidateBytes.write(to: candidateManifest)
+            #expect(throws: (any Error).self) { try installation.activate(candidate) }
+            try bytes.write(to: manifest)
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+
+            var incompatible = good.release
+            incompatible.capabilities["lx"] = 99
+            let incompatibleBytes = try JSONEncoder().encode(incompatible)
+            try incompatibleBytes.write(to: manifest)
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            try FileManager.default.removeItem(at: installation.root.appendingPathComponent("receipts.json"))
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            #expect(try Data(contentsOf: active) == pointer)
+            #expect(try Data(contentsOf: manifest) == incompatibleBytes)
+        }
+    }
+
+    @Test @MainActor func foregroundRenewsTouchedBaseButNotAlteredBytes() throws {
+        try withLXReleases { installation, good, _ in
+            try adopt(good, in: installation)
+            let root = installation.root
+            let receipts = root.appendingPathComponent("receipts.json")
+            let baseKey = "\(good.release.releaseID)/official-base"
+            var index = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: receipts)) as? [String: [String: Any]])
+            index[baseKey]?["future_field"] = "preserved"
+            try JSONSerialization.data(withJSONObject: index).write(to: receipts)
+            let original = try Data(contentsOf: receipts)
+            let base = try #require(good.url(for: "official-base"))
+            func paths() throws -> IOSResourcePaths { try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root.deletingLastPathComponent()) }
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: base.path)
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            #expect(try Data(contentsOf: receipts) == original)
+            try IOSDictionaryReleaseValidation.backfillReceipts(in: root)
+            let renewed = try Data(contentsOf: receipts)
+            #expect(renewed != original)
+            let renewedIndex = try #require(JSONSerialization.jsonObject(with: renewed) as? [String: [String: Any]])
+            #expect(renewedIndex[baseKey]?["future_field"] as? String == "preserved")
+            let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: paths(), configuration: IOSConfiguration()))
+            defer { engine.destroy() }
+            #expect(try engine.dictionaryInfo().path == base.path)
+            var altered = try Data(contentsOf: base)
+            altered[0] ^= 1
+            try altered.write(to: base, options: .atomic)
+            #expect(throws: (any Error).self) { try IOSDictionaryReleaseValidation.backfillReceipts(in: root) }
+            #expect((try? paths().distribution?.activeReleaseID) == nil)
+            #expect(try Data(contentsOf: receipts) == renewed)
+        }
+    }
+
+    @Test func foregroundRejectsHashMatchingBaseWithInvalidNativeFormat() throws {
+        try withLXReleases { installation, _, release in
+            // Simulate receipts issued by an older validator that did not open the embedded LM.
+            try installation.finalize(release) { _, _ in }
+            try installation.activate(release)
+            let receipts = installation.root.appendingPathComponent("receipts.json")
+            let original = try Data(contentsOf: receipts)
+            let base = try #require(release.url(for: "official-base"))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 20)], ofItemAtPath: base.path)
+            #expect(throws: (any Error).self) { try IOSDictionaryReleaseValidation.backfillReceipts(in: installation.root) }
+            #expect(try Data(contentsOf: receipts) == original)
+            #expect(try installation.hostResources() == nil)
+        }
+    }
+
     private func learningRows(_ directory: URL, _ name: String) throws -> String {
         let manifest = directory.appendingPathComponent("learning-current")
         guard FileManager.default.fileExists(atPath: manifest.path) else { return "" }
@@ -128,6 +308,309 @@ struct RustFFISmokeTests {
         return try String(contentsOf: directory.appendingPathComponent("learning-generation-\(generation)/\(name)"), encoding: .utf8)
     }
 
+    @Test
+    @MainActor
+    func selectedImportsMarshalByKindAndProvenance() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let sample = try dictionaryURL()
+        let fixtureDirectory = sample.deletingLastPathComponent()
+        let basePath = "base/imported/sample.lx"
+        let userPath = "extensions/imported/zang.lx"
+        for (source, path) in [(sample, basePath), (fixtureDirectory.appendingPathComponent("zang.lx"), userPath)] {
+            let destination = installation.root.appendingPathComponent(path)
+            try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: source, to: destination)
+        }
+        // Install the synthetic fixture records; the engine below opens all three LX files.
+        try installation.backfillUserImport(id: "user-base", kind: "base", relativePath: basePath) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
+        try installation.backfillUserImport(id: "user-extension", kind: "extension", relativePath: userPath) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+        }
+        let migratedRecords = try installation.importLegacy(
+            sources: [(fixtureDirectory.appendingPathComponent("zun.lx"), "extension")]
+        ) { _, _ in DictionaryImportValidation(formatVersion: 1, entryCount: 1) }
+        let migrated = try #require(migratedRecords.first { $0.provenance == .migratedLegacy })
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: "user-base",
+            enabledExtensionIDs: [migrated.id, "user-extension"]))
+        let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        let distribution = try #require(paths.distribution)
+        #expect(distribution.imported.map(\.id) == ["user-base", migrated.id, "user-extension"])
+        withDictionaryDistribution(distribution) { raw in
+            #expect(raw.imported_count == 3)
+            #expect(UnsafeBufferPointer(start: raw.imported, count: Int(raw.imported_count)).map(\.kind) == [0, 1, 2])
+        }
+        let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(
+            resources: paths, configuration: IOSConfiguration().withScheme(.quanpin)))
+        defer { engine.destroy() }
+        #expect(try engine.dictionaryInfo().path == installation.root.appendingPathComponent(basePath).path)
+        for (keys, word) in [("zun", "尊"), ("zang", "赃")] {
+            var frame = try engine.process(.reset(nowMs: 1))
+            for (index, byte) in keys.utf8.enumerated() {
+                frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
+            }
+            #expect(frame.candidates.contains { $0.text == word })
+        }
+    }
+
+    @Test
+    @MainActor
+    func preReceiptOfficialHostRequiresLXAndIsolatesMalformedExtension() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let stage = installation.root.appendingPathComponent("staging/test")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        let sample = try dictionaryURL()
+        let originalDomain = try #require(release.resources.first { $0.kind == "extension" })
+        var sibling = originalDomain
+        sibling.id = "healthy-sibling"
+        release.resources.append(sibling)
+        release.defaultResourceIDs.append(sibling.id)
+        for index in release.resources.indices {
+            var resource = release.resources[index]
+            let source: URL, filename: String
+            switch resource.id {
+            case "official-base": (source, filename) = (sample, "base.tsv")
+            case originalDomain.id: (source, filename) = (sample.deletingLastPathComponent().appendingPathComponent("zun.lx"), "first.bin")
+            case sibling.id: (source, filename) = (sample.deletingLastPathComponent().appendingPathComponent("zang.lx"), "second.bin")
+            default: continue
+            }
+            let bytes = try Data(contentsOf: source)
+            resource.filename = filename
+            resource.url = resource.url.deletingLastPathComponent().appendingPathComponent(filename)
+            resource.byteLength = Int64(bytes.count)
+            resource.sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            try bytes.write(to: stage.appendingPathComponent(filename))
+            release.resources[index] = resource
+        }
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.activate(installed)
+        let base = try #require(installed.url(for: "official-base"))
+        let broken = try #require(installed.url(for: originalDomain.id))
+        try Data([0, 1, 2]).write(to: broken, options: .atomic)
+        let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        #expect(paths.distribution?.supportsVersionedABI == false)
+        let config = try IOSRustHostConfiguration(resources: paths, configuration: IOSConfiguration().withScheme(.quanpin))
+        let engine = try RustFFIEngine(configuration: config)
+        #expect(try engine.dictionaryInfo().entryCount == 54)
+        var frame = try engine.process(.reset(nowMs: 1))
+        for (index, byte) in "zang".utf8.enumerated() {
+            frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
+        }
+        #expect(frame.candidates.contains { $0.text == "赃" })
+        engine.destroy()
+
+        // Same path and bytes: official kind requires LX; a genuine path caller still reads TSV.
+        try Data("你\tni\t100\n".utf8).write(to: base, options: .atomic)
+        #expect(throws: IOSHostError.self) { try RustFFIEngine(configuration: config) }
+        let legacy = try RustFFIEngine(configuration: IOSRustHostConfiguration(dictionaryPath: base.path))
+        defer { legacy.destroy() }
+        #expect(try legacy.dictionaryInfo().entryCount == 1)
+    }
+
+    @Test
+    @MainActor
+    func legacyBootstrapImportOnlyAndOfficialReactivation() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        let flat = installation.root.appendingPathComponent("base.lx")
+        let importedPath = "base/imported/old-flat.lx"
+        let imported = installation.root.appendingPathComponent(importedPath)
+        try files.createDirectory(at: imported.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: dictionaryURL(), to: flat)
+        try files.copyItem(at: flat, to: imported)
+        func start() throws -> IOSDictionaryInfoSnapshot {
+            let resources = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+            let config = try IOSRustHostConfiguration(resources: resources, configuration: IOSConfiguration())
+            let engine = try RustFFIEngine(configuration: config)
+            defer { engine.destroy() }
+            return try engine.dictionaryInfo()
+        }
+        let old = try start()
+        #expect(old.path == flat.path)
+        try installation.backfillUserImport(id: "user-base", kind: "base", relativePath: importedPath) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: old.entryCount)
+        }
+        try installation.setSelection(DictionarySelectionState(selectedBaseID: "user-base"))
+        let migrated = try #require(try installation.importLegacy(sources: [(flat, "base")]) { _, _ in
+            DictionaryImportValidation(formatVersion: 1, entryCount: old.entryCount)
+        }.first { $0.provenance == .migratedLegacy })
+        let migratedURL = installation.root.appendingPathComponent(migrated.path)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: migratedURL.path)
+        try files.removeItem(at: flat)
+        let versioned = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
+        #expect(versioned.distribution?.supportsVersionedABI == true)
+        #expect(versioned.distribution?.base.id == "user-base")
+        #expect(try start().path == imported.path)
+        let stage = installation.root.appendingPathComponent("staging/test")
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.resources.removeAll { !["base", "extension", "english", "emoji", "auxiliary", "license"].contains($0.kind) }
+        func replace(_ resource: DictionaryResource, with data: Data, in directory: URL) throws -> DictionaryResource {
+            var resource = resource
+            resource.byteLength = Int64(data.count)
+            resource.sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            try data.write(to: directory.appendingPathComponent(resource.filename))
+            return resource
+        }
+        let fixtureDirectory = try dictionaryURL().deletingLastPathComponent()
+        var secondExtension = try #require(release.resources.first { $0.kind == "extension" })
+        secondExtension.id = "official-second-domain"
+        secondExtension.filename = "domain-second.lx"
+        release.resources.append(secondExtension)
+        release.resources = try release.resources.map { resource in
+            switch resource.id {
+            case "official-base": return try replace(resource, with: Data(contentsOf: imported), in: stage)
+            case "official-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zun.lx")), in: stage)
+            case "official-second-domain": return try replace(resource, with: Data(contentsOf: fixtureDirectory.appendingPathComponent("zang.lx")), in: stage)
+            case "english": return try replace(resource, with: Data("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\nhao\tHao\t1\tmeasured\ttest\ttest\n".utf8), in: stage)
+            case "emoji": return try replace(resource, with: Data("# lingxi-emoji-resource-v1 word emoji\n好\t👌\n".utf8), in: stage)
+            case "builtin-strokes": return try replace(resource, with: Data("好\tab\n".utf8), in: stage)
+            default: return resource
+            }
+        }
+        let keptIDs = Set(release.resources.map(\.id))
+        release.defaultResourceIDs = release.defaultResourceIDs.filter(keptIDs.contains) + [secondExtension.id]
+        for index in release.resources.indices {
+            release.resources[index].dependencies = release.resources[index].dependencies.filter(keptIDs.contains)
+        }
+        let auxiliaryIndex = try #require(release.resources.firstIndex { $0.id == "builtin-strokes" })
+        var metadata = try #require(release.resources.first { $0.kind == "license" })
+        metadata.dependencies = [metadata.id]
+        metadata.id = "strokes-metadata"
+        metadata.kind = "metadata"
+        metadata.filename = "aux-strokes-manifest.json"
+        release.resources[auxiliaryIndex].dependencies.append(metadata.id)
+        func auxiliaryMetadata() throws -> Data {
+            try JSONEncoder().encode(IOSAuxiliaryTableManifest(
+                schemaVersion: 1, id: "builtin-strokes", displayName: "Test Strokes", compatibility: .none,
+                format: "lingxi-aux-tsv-v1", wordRule: .stroke, sourceKind: .bundled, sourceName: "fixture",
+                redistribution: .bundledAudited, licenseEvidence: "test-only",
+                recordCounts: .init(read: 1, usable: 1, skipped: 0),
+                tableSHA256: release.resources[auxiliaryIndex].sha256, provenance: "test"
+            ))
+        }
+        let initialMetadata = try auxiliaryMetadata()
+        release.resources.append(try replace(metadata, with: initialMetadata, in: stage))
+        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try IOSDictionaryReleaseValidation.validate(installed)
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
+        #expect(try start().path == installed.url(for: "official-base")?.path)
+
+        let settings = IOSConfiguration().withScheme(.quanpin)
+            .withAuxiliaryCode(.init(enabled: true, showAnnotations: true))
+        func configuration(_ settings: IOSConfiguration) throws -> IOSRustHostConfiguration {
+            try IOSRustHostConfiguration(resources: IOSResourcePaths.forKeyboard(sharedDirectoryURL: root),
+                                         configuration: settings)
+        }
+        let english = try #require(installed.url(for: "english"))
+        let decoy = english.deletingLastPathComponent().appendingPathComponent("levels-en.tsv")
+        try Data("A1\thao\n".utf8).write(to: decoy)
+        // Old-format official installs use the legacy ABI, but must still ignore a sibling levels decoy.
+        let receipts = installation.root.appendingPathComponent("receipts.json")
+        let heldReceipts = root.appendingPathComponent("held-receipts.json")
+        try files.moveItem(at: receipts, to: heldReceipts)
+        let oldConfig = try configuration(settings)
+        #expect(oldConfig.distribution?.supportsVersionedABI == false)
+        #expect(oldConfig.levelsPath == nil)
+        let oldEngine = try RustFFIEngine(configuration: oldConfig)
+        try oldEngine.setStatisticsDay(20270128)
+        #expect(try !oldEngine.statistics().levelsAvailable)
+        oldEngine.destroy()
+        let legacy = try RustFFIEngine(configuration: IOSRustHostConfiguration(
+            dictionaryPath: oldConfig.dictionaryPath, learningDirectoryPath: oldConfig.learningDirectoryPath,
+            englishPath: english.path))
+        try legacy.setStatisticsDay(20270128)
+        #expect(try legacy.statistics().levelsAvailable)
+        legacy.destroy()
+        try files.moveItem(at: heldReceipts, to: receipts)
+
+        // Hide two sidecars and one verified extension at creation, then restore on the same handle.
+        let hidden = try [secondExtension.id, "english", "emoji"].map { id in
+            (try #require(installed.url(for: id)), root.appendingPathComponent("held-\(id)"))
+        }
+        for (path, held) in hidden { try files.moveItem(at: path, to: held) }
+        let config = try configuration(settings)
+        #expect(config.englishCandidatesEnabled && config.emojiCandidatesEnabled)
+        #expect(config.englishPath == nil && config.emojiPath == nil)
+        let engine = try RustFFIEngine(configuration: config)
+        defer { engine.destroy() }
+        func type(_ keys: String) throws -> IOSFrame {
+            var frame = try engine.process(.reset(nowMs: 1))
+            for (index, byte) in keys.utf8.enumerated() {
+                frame = try engine.process(.char(byte, nowMs: UInt64(index + 2)))
+            }
+            return frame
+        }
+        func candidates(_ keys: String) throws -> [String] { try type(keys).candidates.map(\.text) }
+        func annotation() throws -> String? {
+            try type("hao").candidates.first { $0.text == "好" }?.auxiliaryCode
+        }
+        #expect(try candidates("zun").contains("尊"))
+        #expect(try !candidates("zang").contains("赃"))
+        let before = try candidates("hao")
+        #expect(!before.contains("Hao") && !before.contains("👌"))
+        #expect(try annotation() == "ab")
+        for (path, held) in hidden { try files.moveItem(at: held, to: path) }
+        try engine.reloadDistribution(configuration(settings))
+        #expect(try candidates("zun").contains("尊"))
+        #expect(try candidates("zang").contains("赃"))
+        let selected = try candidates("hao")
+        #expect(selected.contains("Hao"))
+        #expect(selected.contains("👌"))
+
+        let nextStage = installation.root.appendingPathComponent("staging/next")
+        try files.createDirectory(at: nextStage, withIntermediateDirectories: true)
+        release.releaseID = "2026.11.13.2"
+        release.resources[auxiliaryIndex] = try replace(release.resources[auxiliaryIndex], with: Data("好\tcd\n".utf8), in: nextStage)
+        let nextMetadata = try auxiliaryMetadata()
+        release.resources = try release.resources.map { original in
+            var resource = original
+            resource.version = release.releaseID
+            switch resource.id {
+            case "builtin-strokes": return resource
+            case metadata.id: return try replace(resource, with: nextMetadata, in: nextStage)
+            default: return try replace(resource, with: Data(contentsOf: #require(installed.url(for: resource.id))), in: nextStage)
+            }
+        }
+        let next = try installation.prepare(stage: nextStage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        try IOSDictionaryReleaseValidation.validate(next)
+        try installation.finalize(next) { _, _ in }
+        try installation.activate(next)
+        try engine.reloadDistribution(configuration(settings))
+        #expect(try annotation() == "cd")
+        try files.removeItem(at: #require(next.url(for: "builtin-strokes")))
+        try engine.reloadDistribution(configuration(settings))
+        let withoutAuxiliary = try type("hao")
+        #expect(!withoutAuxiliary.auxiliary.available)
+        #expect(withoutAuxiliary.candidates.contains { $0.text == "好" && $0.auxiliaryCode == nil })
+        #expect(engine.auxiliaryDiagnostic != nil)
+
+        let customDirectory = root.appendingPathComponent("auxiliary")
+        try files.createDirectory(at: customDirectory, withIntermediateDirectories: true)
+        try Data("好\tef\n".utf8).write(to: customDirectory.appendingPathComponent("custom.tsv"))
+        let custom = settings.withAuxiliaryCode(.init(enabled: true, showAnnotations: true, customFileName: "custom.tsv"))
+        try engine.reloadDistribution(configuration(custom))
+        #expect(try annotation() == "ef")
+        #expect(engine.auxiliaryDiagnostic == nil)
+    }
+
     @Test(arguments: [true, false])
     @MainActor
     func levelsOnlyLocatorIsNotAnEnglishDictionary(_ hasLearning: Bool) throws {
@@ -135,17 +618,20 @@ struct RustFFISmokeTests {
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: directory) }
-        let levels = directory.appendingPathComponent("levels-en.tsv")
+        let levels = directory.appendingPathComponent("selected-levels.tsv")
         try Data("A1\tapp\nB2\talgorithm\n".utf8).write(to: levels)
+        try Data("app\t1\t0\t0\t20270128\nalgorithm\t3\t1\t0\t20270128\n".utf8)
+            .write(to: directory.appendingPathComponent("english-vocabulary-v1.tsv"))
         let configuration = try IOSRustHostConfiguration(
             dictionaryPath: dictionaryURL().path, learningDirectoryPath: hasLearning ? directory.path : nil,
-            englishPath: levels.path)
-        #expect(!configuration.englishCandidatesEnabled)
+            levelsPath: levels.path)
+        #expect(configuration.englishPath == nil)
         let engine = try RustFFIEngine(configuration: configuration)
         defer { engine.destroy() }
         let statistics = try engine.statistics()
         #expect(statistics.levelsAvailable == hasLearning)
         #expect(statistics.vocabulary.levels.map(\.level) == (hasLearning ? ["A1", "A2", "B1", "B2", "C1", "C2"] : []))
+        #expect(statistics.vocabulary.levels.map(\.total) == (hasLearning ? [1, 0, 0, 1, 0, 0] : []))
         _ = try engine.process(.char(104, nowMs: 1))
         _ = try engine.process(.char(97, nowMs: 2))
         let frame = try engine.process(.char(111, nowMs: 3))

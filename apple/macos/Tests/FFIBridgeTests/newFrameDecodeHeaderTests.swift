@@ -59,7 +59,10 @@ final class newFrameDecodeHeaderTests: XCTestCase {
             error_flags: 0,
             error_detail: LxBytes(ptr: nil, len: 0, _pad: 0),
             candidate_abi_version: candidateVersion,
-            candidate_stride: candidateStride
+            candidate_stride: candidateStride,
+            pinyin_choices_ptr: nil,
+            pinyin_choices_count: 0,
+            pinyin_choices_stride: UInt32(MemoryLayout<LxPinyinChoice>.stride)
         )
     }
 
@@ -177,7 +180,10 @@ final class newFrameDecodeHeaderTests: XCTestCase {
                 error_flags: 0,
                 error_detail: LxBytes(ptr: nil, len: 0, _pad: 0),
                 candidate_abi_version: candidateVersion,
-                candidate_stride: stride
+                candidate_stride: stride,
+                pinyin_choices_ptr: nil,
+                pinyin_choices_count: 0,
+                pinyin_choices_stride: UInt32(MemoryLayout<LxPinyinChoice>.stride)
             )
             return try withUnsafePointer(to: frame) { try RustFFIBackend.decode($0) }
         }

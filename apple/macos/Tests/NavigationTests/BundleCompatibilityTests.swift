@@ -16,6 +16,7 @@ import XCTest
 ///    再驱动 `verify-navigation-bundle.sh` 与 `build-input-method.sh`，断言退出码与原因。
 ///    夹具不触及真实 `libffi.a`、seed 词库或任何已安装的输入法。
 final class BundleCompatibilityTests: XCTestCase {
+    private static let dictionaryChannelURL = "https://example.invalid/dictionaries/channels/stable.json"
     // MARK: - 路径与进程辅助
 
     /// 仓库根：`apple/macos/Tests/NavigationTests/<file>` 向上五层。
@@ -52,7 +53,8 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     func bash(_ script: URL, _ args: [String], cwd: URL? = nil, env: [String: String] = [:]) throws -> Run {
-        try run("/bin/bash", [script.path] + args, cwd: cwd, env: env)
+        try run("/bin/bash", [script.path] + args, cwd: cwd,
+                env: ["LINGXI_DICTIONARY_CHANNEL_URL": Self.dictionaryChannelURL].merging(env) { _, value in value })
     }
 
     private func sha256(_ url: URL) throws -> String {
@@ -130,9 +132,6 @@ final class BundleCompatibilityTests: XCTestCase {
         let headerDir = repo.appendingPathComponent("core/crates/ffi/include")
         try FileManager.default.createDirectory(at: headerDir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: headerURL, to: headerDir.appendingPathComponent("lingxi_track_a.h"))
-        let official = repo.appendingPathComponent("core/crates/engine/src/emoji/official.rs")
-        try FileManager.default.createDirectory(at: official.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("core/crates/engine/src/emoji/official.rs"), to: official)
         let macos = repo.appendingPathComponent("apple/macos")
         try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
         try "// fixture package\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -144,14 +143,6 @@ final class BundleCompatibilityTests: XCTestCase {
         return repo
     }
 
-    /// 伪英文词表（真实两列 TSV：`word<TAB>category,category`，无表头）。
-    static let englishWordsFixture = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napple\tapple\t-\trank-fallback\tesdb\tesdb-50\napplication\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\napp\tapp\t-\trank-fallback\tesdb\tesdb-60\n"
-    static let emojiAnnotationsFixture = "# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n"
-    static let emojiSearchFixture = "# lingxi-emoji-search-resource-v1 id category zh en aliases text\n0001\temoji\t笑\tlaugh\txiao\t😂\n"
-    static let emojiNoticeFixture = "UNICODE LICENSE V3\nUnicode CLDR release-47\n"
-    static let levelsFixture = "A1\tapple\nA2\tanswer\nB1\tbenefit\nB2\tstatistics\nC1\tabstract\nC2\tphilosophy\n"
-    static let levelsNoticeFixture = "CEFR-J Wordlist 1.5 attribution\nOctanove C1/C2 1.0, CC BY-SA 4.0\n"
-
     struct Bundle {
         let app: URL
         let manifest: URL
@@ -160,72 +151,6 @@ final class BundleCompatibilityTests: XCTestCase {
         let executable: URL
     }
 
-    // MARK: - 合成辅助码资源（仅门禁夹具）
-
-    /// 8105 个 CJK 统一汉字（U+4E00 起连续码位），笔画码统一为合成值 `h`。
-    /// 这是构建/验证门禁的合成夹具，不是产品数据：不含 GF 0023-2020 或 CNS11643 的
-    /// 真实笔画序列，不得复制进仓库的 `core/data/out`。
-    static let syntheticAuxiliaryCharacterCount = 8105
-    static let syntheticAuxiliaryFirstScalar: UInt32 = 0x4E00
-    static let syntheticAuxiliaryCode = "h"
-
-    /// 在目录内生成自洽的合成辅助码资源：表、带校验和/来源/计数的 manifest 与真实许可文本。
-    private func writeSyntheticAuxiliaryResources(into directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var table = ""
-        var provenance: [String: String] = [:]
-        for offset in 0..<Self.syntheticAuxiliaryCharacterCount {
-            let scalar = try XCTUnwrap(Unicode.Scalar(Self.syntheticAuxiliaryFirstScalar + UInt32(offset)),
-                                       "合成辅助码夹具字符越界")
-            let character = String(Character(scalar))
-            table += "\(character)\t\(Self.syntheticAuxiliaryCode)\n"
-            provenance[character] = "synthetic-packaging-only"
-        }
-        let tableURL = directory.appendingPathComponent("aux-strokes.tsv")
-        try Data(table.utf8).write(to: tableURL)
-        let manifest: [String: Any] = [
-            "format": 1,
-            "word_rule": "stroke",
-            "synthetic_fixture": "仅用于构建/验证门禁测试；8105 个合成汉字码位与合成笔画码，不是产品数据",
-            "counts": [
-                "coded": provenance.count,
-                "mainland": provenance.count,
-                "required_mainland": Self.syntheticAuxiliaryCharacterCount,
-                "missing_mainland": 0,
-                "cns_supplement": 0,
-                "ambiguous_cns_omitted": 0,
-                "regional_overlap": 0,
-                "regional_sequence_differences": 0,
-                "regional_code_differences": 0,
-            ],
-            "regional_differences": [String: Any](),
-            "characters": provenance,
-            "table_sha256": try sha256(tableURL),
-        ]
-        let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
-        try manifestData.write(to: directory.appendingPathComponent("aux-strokes-manifest.json"))
-        for name in ["NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt"] {
-            try Data("Original synthetic packaging fixture; not official stroke data.\n".utf8)
-                .write(to: directory.appendingPathComponent(name))
-        }
-    }
-
-    /// Test-local verifier dependency injection; production scripts have no synthetic bypass.
-    func fixtureVerifier(repo: URL) throws -> URL {
-        let directory = repo.deletingLastPathComponent().appendingPathComponent("auxiliary-orchestration")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let target = directory.appendingPathComponent("verify-navigation-bundle.sh")
-        let double = repoRoot.appendingPathComponent("apple/macos/Tests/Fixtures/verify-synthetic-auxiliary.py")
-        var script = try String(contentsOf: verifier, encoding: .utf8)
-        script = script.replacingOccurrences(of: "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"",
-                                              with: "SCRIPT_DIR=\"\(scriptsDir.path)\"")
-        script = script.replacingOccurrences(of: "AUXILIARY_VALIDATOR=\"${DEFAULT_REPO_ROOT}/core/tools/auxiliary/verify_strokes.py\"",
-                                              with: "AUXILIARY_VALIDATOR=\"\(double.path)\"")
-        try script.write(to: target, atomically: true, encoding: .utf8)
-        return target
-    }
-
-    /// 生成一个自洽 bundle：真实 Mach-O 可执行文件 + 完整符号归档 + `--emit-manifest` 产出的 manifest。
     func makeMatchedBundle(_ fixture: Fixture) throws -> Bundle {
         let symbols = try headerSymbols()
         XCTAssertFalse(symbols.isEmpty, "头文件没有解析出任何 lx_* 符号")
@@ -236,22 +161,12 @@ final class BundleCompatibilityTests: XCTestCase {
         let resources = contents.appendingPathComponent("Resources")
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         let exe = try makeExecutable(names: symbols, into: fixture, at: "dist/Lingxi.app/Contents/MacOS/LingxiHost")
-        try Data("fixture-seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
-        try Data("fixture-notice\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
-        try Data(Self.emojiSearchFixture.utf8).write(to: resources.appendingPathComponent("emoji-search.tsv"))
-        try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
-        try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
-        try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
-        try copyLevelResources(to: resources)
-        try writeSyntheticAuxiliaryResources(into: resources)
         try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
-        try FileManager.default.copyItem(
-            at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
-            to: contents.appendingPathComponent("Info.plist"))
+        try writeBundleInfo(to: contents)
         try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
-        let emit = try bash(try fixtureVerifier(repo: repo), ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
+        let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
                                        "--repo-root", repo.path, "--archive", archive.path,
                                        "--header", repo.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h").path,
                                        "--configuration", "fixture"])
@@ -259,10 +174,12 @@ final class BundleCompatibilityTests: XCTestCase {
         return Bundle(app: app, manifest: manifest, repo: repo, archive: archive, executable: exe)
     }
 
-    /// 两类 bundle 夹具均使用构建脚本的真实资源，manifest hash 校验保持开启。
-    private func copyLevelResources(to resources: URL) throws {
-        try Data(Self.levelsFixture.utf8).write(to: resources.appendingPathComponent("levels-en.tsv"))
-        try Data(Self.levelsNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-levels-en.txt"))
+    private func writeBundleInfo(to contents: URL) throws {
+        let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist")
+        var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: source), format: nil) as? [String: Any])
+        plist["LingxiDictionaryChannelURL"] = Self.dictionaryChannelURL
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
     }
 
     private func copyRuntimeNotices(to resources: URL) throws {
@@ -280,7 +197,7 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     func verify(_ bundle: Bundle, extra: [String] = []) throws -> Run {
-        try bash(try fixtureVerifier(repo: bundle.repo), ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
+        try bash(verifier, ["--bundle", bundle.app.path, "--manifest", bundle.manifest.path,
                             "--repo-root", bundle.repo.path, "--archive", bundle.archive.path] + extra)
     }
 
@@ -379,20 +296,10 @@ final class BundleCompatibilityTests: XCTestCase {
         // 可执行文件 hash 取去签名后的字节（codesign 会改写 Mach-O，manifest 在签名前写入）。
         XCTAssertEqual(generated["executableUnsignedSha256"] as? String, try unsignedSha256(bundle.executable))
         XCTAssertEqual(generated["ffiArchiveSha256"] as? String, try sha256(bundle.archive))
-        XCTAssertEqual(generated["seedSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/seed.lx")))
-        XCTAssertEqual(generated["noticeSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-seed.txt")))
-        XCTAssertEqual(generated["englishWordsSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/english-words.tsv")))
-        XCTAssertEqual(generated["emojiAnnotationsSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/emoji-annotations.tsv")))
-        XCTAssertEqual(generated["emojiNoticeSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-emoji.txt")))
-        XCTAssertEqual(generated["levelsSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/levels-en.tsv")))
-        XCTAssertEqual(generated["levelsNoticeSha256"] as? String,
-                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-levels-en.txt")))
+        for key in ["seedSha256", "noticeSha256", "englishWordsSha256", "emojiAnnotationsSha256",
+                    "emojiNoticeSha256", "emojiSearchSha256", "levelsSha256", "levelsNoticeSha256"] {
+            XCTAssertNil(generated[key], "独立分发的词库不得写入 App 构建 receipt")
+        }
         for (icon, key) in [("AppIcon.icns", "appIconSha256"), ("MenuBarIcon.tiff", "menuBarIconSha256")] {
             let resource = bundle.app.appendingPathComponent("Contents/Resources/\(icon)")
             let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Resources/\(icon)")
@@ -414,22 +321,32 @@ final class BundleCompatibilityTests: XCTestCase {
         XCTAssertFalse(text.contains(NSHomeDirectory()), "manifest 含 HOME 路径")
     }
 
-    func testVerifierRejectsMissingEmptyOrTamperedEmojiResources() throws {
-        for (name, label) in [("emoji-annotations.tsv", "emoji-annotations.tsv"), ("emoji-search.tsv", "emoji-search.tsv"), ("NOTICE-emoji.txt", "NOTICE-emoji.txt")] {
-            for mutation in ["missing", "empty", "tampered"] {
-                let fixture = try Fixture()
-                let bundle = try makeMatchedBundle(fixture)
-                let resource = bundle.app.appendingPathComponent("Contents/Resources/\(name)")
-                let original = try Data(contentsOf: resource)
-                switch mutation {
-                case "missing": try FileManager.default.removeItem(at: resource)
-                case "empty": try Data().write(to: resource)
-                default: try Data(original + Data("changed\n".utf8)).write(to: resource)
-                }
-                let result = try verify(bundle)
-                XCTAssertNotEqual(result.status, 0, "\(name) \(mutation) 必须拒绝")
-                XCTAssertTrue(result.output.contains(label) || result.output.contains(label.split(separator: ".", maxSplits: 1).first.map(String.init) ?? label), result.output)
-            }
+    func testVerifierRejectsBundledDictionaryResources() throws {
+        let fixture = try Fixture()
+        let bundle = try makeMatchedBundle(fixture)
+        for name in ["base.lx", "domain.lx", "seed.lx", "english-words.tsv", "emoji-annotations.tsv",
+                     "emoji-search.tsv", "levels-en.tsv", "aux-strokes.tsv", "aux-strokes-manifest.json"] {
+            let resource = bundle.app.appendingPathComponent("Contents/Resources/\(name)")
+            try Data("fixture\n".utf8).write(to: resource)
+            let result = try verify(bundle)
+            XCTAssertNotEqual(result.status, 0, "\(name) 必须独立分发")
+            XCTAssertTrue(result.output.contains(name), result.output)
+            try FileManager.default.removeItem(at: resource)
+        }
+    }
+
+    func testVerifierRejectsMissingOrInsecureDictionaryChannel() throws {
+        let fixture = try Fixture()
+        let bundle = try makeMatchedBundle(fixture)
+        let info = bundle.app.appendingPathComponent("Contents/Info.plist")
+        let channels: [String?] = [nil, "http://example.invalid/stable.json"]
+        for channel in channels {
+            var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any])
+            plist["LingxiDictionaryChannelURL"] = channel
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: info)
+            let result = try verify(bundle)
+            XCTAssertNotEqual(result.status, 0)
+            XCTAssertTrue(result.output.contains("HTTPS"), result.output)
         }
     }
 
@@ -518,15 +435,7 @@ final class BundleCompatibilityTests: XCTestCase {
         XCTAssertEqual(allowed.status, 0, "显式 --allow-dirty 时应只给出警告: \(allowed.output)")
     }
 
-    func testVerifierRejectsSeedTamperingAndPerfArtifactsInsideBundle() throws {
-        do {
-            let fixture = try Fixture()
-            let bundle = try makeMatchedBundle(fixture)
-            try Data("tampered\n".utf8).write(to: bundle.app.appendingPathComponent("Contents/Resources/seed.lx"))
-            let result = try verify(bundle)
-            XCTAssertNotEqual(result.status, 0)
-            XCTAssertTrue(result.output.contains("seed"), result.output)
-        }
+    func testVerifierRejectsPerfArtifactsInsideBundle() throws {
         for stray in ["baseline.json", "after.json", "rust.json", "capture.png"] {
             let fixture = try Fixture()
             let bundle = try makeMatchedBundle(fixture)
@@ -590,7 +499,7 @@ final class BundleCompatibilityTests: XCTestCase {
         }
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py", "make-app-icon.sh", "prepare-local-context-model.py"] {
+        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "verify-voice-metadata.py", "make-app-icon.sh", "prepare-local-context-model.py"] {
             try FileManager.default.copyItem(at: scriptsDir.appendingPathComponent(name), to: scripts.appendingPathComponent(name))
         }
         try "// fixture\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -619,27 +528,6 @@ final class BundleCompatibilityTests: XCTestCase {
         let headerDir = tree.appendingPathComponent("core/crates/ffi/include")
         try FileManager.default.createDirectory(at: headerDir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: headerURL, to: headerDir.appendingPathComponent("lingxi_track_a.h"))
-        let out = tree.appendingPathComponent("core/data/out")
-        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        try Data("fixture-seed\n".utf8).write(to: out.appendingPathComponent("seed.lx"))
-        try Data("fixture-notice\n".utf8).write(to: out.appendingPathComponent("NOTICE-seed.txt"))
-        try Data(Self.englishWordsFixture.utf8).write(to: out.appendingPathComponent("english-words.tsv"))
-        try Data(Self.emojiAnnotationsFixture.utf8).write(to: out.appendingPathComponent("emoji-annotations.tsv"))
-        try Data(Self.emojiSearchFixture.utf8).write(to: out.appendingPathComponent("emoji-search.tsv"))
-        try Data(Self.emojiNoticeFixture.utf8).write(to: out.appendingPathComponent("NOTICE-emoji.txt"))
-        // build-input-method.sh 现在要求 core/data/out 内的辅助码资源通过 verify_strokes.py。
-        try writeSyntheticAuxiliaryResources(into: out)
-        let auxiliaryTools = tree.appendingPathComponent("core/tools/auxiliary")
-        try FileManager.default.createDirectory(at: auxiliaryTools, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(
-            at: repoRoot.appendingPathComponent("apple/macos/Tests/Fixtures/verify-synthetic-auxiliary.py"),
-            to: auxiliaryTools.appendingPathComponent("verify_strokes.py"))
-        let levels = tree.appendingPathComponent("core/data/levels")
-        try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
-        try copyLevelResources(to: levels)
-        let official = tree.appendingPathComponent("core/crates/engine/src/emoji/official.rs")
-        try FileManager.default.createDirectory(at: official.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("core/crates/engine/src/emoji/official.rs"), to: official)
         let archive = try makeArchive(names: archiveNames, into: fixture, at: "tree/core/target/release/libffi.a")
         let installRoot = fixture.path("install-root")
         let installed = installRoot.appendingPathComponent("Lingxi.app/Contents")
@@ -831,16 +719,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
         try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
-        let plist = try Data(contentsOf: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"))
-        try plist.write(to: contents.appendingPathComponent("Info.plist"))
-        try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
-        try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
-        try Data(Self.emojiSearchFixture.utf8).write(to: resources.appendingPathComponent("emoji-search.tsv"))
-        try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
-        try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
-        try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
-        try copyLevelResources(to: resources)
-        try writeSyntheticAuxiliaryResources(into: resources)
+        try writeBundleInfo(to: contents)
         try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))

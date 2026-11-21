@@ -134,6 +134,19 @@ impl std::error::Error for ResourceError {
 }
 
 impl ResourcePaths {
+    pub fn from_installed(release: &crate::distribution::InstalledRelease) -> Result<Self, String> {
+        release.verify()?;
+        let optional = |kind, max, validate| match release.kind(kind) {
+            Some(path) => resolve_optional_file(&path, max, validate),
+            None => OptionalResourcePath::unavailable(format!("Installed release has no {kind} resource")),
+        };
+        Ok(Self {
+            base: release.kind("base").ok_or("Missing base dictionary")?,
+            domain: release.kind("extension").ok_or("Missing extension dictionary")?,
+            english: optional("english", MAX_ENGLISH_FILE_BYTES, validate_english_resource),
+            emoji: optional("emoji", MAX_EMOJI_FILE_BYTES, validate_emoji_resource),
+        })
+    }
     pub fn resolve_runtime(
         executable_path: &Path,
         development_root: &Path,

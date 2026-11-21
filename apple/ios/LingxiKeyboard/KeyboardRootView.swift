@@ -17,7 +17,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func languageKey(at point: CGPoint) -> KeyboardKeyLayout? {
         guard let layout = keyboardLayout else { return nil }
-        let schemeAction: KeyboardKeyAction = layout.mode == .iPhonePortrait ? .space : .switchToLatin
+        let schemeAction: KeyboardKeyAction = layout.mode == .iPhonePortrait || layout.mode == .iPhoneNineKeyPortrait ? .space : .switchToLatin
         return layout.keys.first { $0.action == schemeAction && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
     }
 
@@ -33,7 +33,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     @objc private func languageLongPress(_ press: UILongPressGestureRecognizer) {
         if press.state == .began { showSchemeChoices(at: press.location(in: self)) }
     }
-    private enum Target { case shift, inputModeList, key(KeyboardActivation), candidate(KeyboardActivation, KeyboardRect) }
+    private enum Target { case shift, inputModeList, emojiGrid, key(KeyboardActivation), candidate(KeyboardActivation, KeyboardRect) }
     private struct Contact {
         let start: CGPoint
         var last: CGPoint
@@ -48,11 +48,16 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     }
     let router: KeyboardInteractionRouter
     private(set) var keyboardLayout: KeyboardLayout?
+    var schemeMenu: KeyboardSchemeMenu? {
+        didSet { updateAccessibilityElements() }
+    }
     private var renderedFrame: IOSFrame?
     private var tokens: [KeyboardCandidateToken] = []
     private var contacts: [Int: Contact] = [:]
     private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     private let surface = KeyboardDrawingSurface()
+    private let emojiSearchInput = UITextField()
+    private var emojiSearchFrame = CGRect.zero
     private let bubbles: [CAShapeLayer] = (0..<2).map { _ in
         let layer = CAShapeLayer()
         let text = CATextLayer()
@@ -97,6 +102,24 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         surface.isAccessibilityElement = false
         surface.render = { [weak self] in self?.drawCanvas() }
         addSubview(surface)
+        emojiSearchInput.font = .systemFont(ofSize: 17)
+        emojiSearchInput.textColor = .label
+        emojiSearchInput.tintColor = .systemBlue
+        emojiSearchInput.placeholder = "Search Emoji"
+        emojiSearchInput.clearButtonMode = .whileEditing
+        emojiSearchInput.backgroundColor = .systemBackground
+        emojiSearchInput.layer.cornerRadius = 19
+        emojiSearchInput.clipsToBounds = true
+        let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+        searchIcon.tintColor = .secondaryLabel
+        searchIcon.contentMode = .center
+        searchIcon.frame = CGRect(x: 0, y: 0, width: 30, height: 28)
+        emojiSearchInput.leftView = searchIcon
+        emojiSearchInput.leftViewMode = .always
+        emojiSearchInput.addTarget(self, action: #selector(emojiSearchChanged(_:)), for: .editingChanged)
+        emojiSearchInput.accessibilityLabel = "Search Emoji"
+        emojiSearchInput.isHidden = true
+        addSubview(emojiSearchInput)
         for bubble in bubbles { layer.addSublayer(bubble) }
         updateMaterial()
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
@@ -110,15 +133,28 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { nil }
 
-    override func layoutSubviews() { super.layoutSubviews(); material.frame = bounds; surface.frame = bounds }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        material.frame = bounds
+        surface.frame = bounds
+        guard let layout = keyboardLayout,
+              router.inputState.layer == .emoji || router.inputState.layer == .emoticons else {
+            emojiSearchFrame = .zero
+            emojiSearchInput.isHidden = true
+            return
+        }
+        emojiSearchFrame = emojiSearchRect(in: layout)
+        emojiSearchInput.frame = emojiSearchFrame
+        emojiSearchInput.isHidden = !router.inputState.panelSearchPresented
+    }
 
     override func setNeedsDisplay() { super.setNeedsDisplay(); surface.setNeedsDisplay() }
 
     private func updateMaterial() {
-        material.isHidden = UIAccessibility.isReduceTransparencyEnabled
-        // Let the host's keyboard material show through. Reduce Transparency needs an opaque,
-        // system-provided fallback because the blur layer is intentionally hidden in that mode.
-        backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .systemBackground : .secondarySystemBackground
+        // Keep keyboard fully transparent; system backdrop shows through.
+        material.isHidden = true
+        backgroundColor = .clear
+        surface.backgroundColor = .clear
         setNeedsDisplay()
     }
 
@@ -135,27 +171,176 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         renderedFrame = frame
         self.tokens = tokens
         router.acceptScrollOffset(layout.candidateStrip.scrollOffset)
+        updateAccessibilityElements()
+        accessibilityHint = statusMessage
+        setNeedsLayout()
+        setNeedsDisplay()
+    }
+
+    private func updateAccessibilityElements() {
+        if let schemeMenu {
+            accessibilityElements = [schemeMenu]
+            return
+        }
+        guard let layout = keyboardLayout, let frame = renderedFrame else { return }
         accessibilityElements = KeyboardAccessibility.makeElements(from: layout, in: self, router: router, tokens: tokens,
             statusMessage: statusMessage,
             panelEchoText: layout.candidateStrip.panelEchoFrame == nil ? "" : frame.panelEchoText)
-        accessibilityHint = statusMessage
-        setNeedsDisplay()
     }
 
     private func drawCanvas() {
         guard let layout = keyboardLayout else { return }
+        // Draw keys and candidates directly without filling background.
+        // System backdrop is visible through transparent keyboard.
+        if layout.mode == .iPhoneNineKeyPortrait {
+            UIColor.separator.setFill()
+            UIBezierPath(rect: CGRect(x: layout.usableBounds.x, y: layout.candidateStripFrame.y,
+                width: layout.usableBounds.width, height: 1 / max(1, contentScaleFactor))).fill()
+        }
+        let emojiPanel = router.inputState.layer == .emoji || router.inputState.layer == .emoticons
+        if emojiPanel {
+            if !emojiSearchInput.isHidden {
+                drawEmojiHeader(in: layout.candidateStrip.frame.cgRect)
+            } else {
+                drawEmojiTitle(in: layout)
+            }
+        }
         for key in layout.keys {
             let pressed = contacts.values.contains { $0.key?.accessibilityIdentifier == key.accessibilityIdentifier }
-            KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+            if emojiPanel {
+                switch key.action {
+                case .literal(let value, _): drawEmojiItem(value, in: key.visualFrame.cgRect, pressed: pressed)
+                case .emoji, .emojiCategory, .alphabet, .emoticons, .panelSearch, .delete: drawEmojiFooterKey(key, pressed: pressed)
+                default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+                }
+            } else {
+                KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+            }
         }
         let panelEchoText = layout.candidateStrip.panelEchoFrame == nil ? "" : renderedFrame?.panelEchoText ?? ""
-        CandidateStripView.draw(layout.candidateStrip, traits: traitCollection, statusMessage: visibleStatusText,
-            panelEchoText: panelEchoText)
+        if emojiPanel {
+            return
+        }
+        CandidateStripView.draw(layout.candidateStrip, traits: traitCollection,
+            statusMessage: visibleStatusText, panelEchoText: panelEchoText)
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
             let message = visibleStatusText ?? ""
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),
                 font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel)
         }
+    }
+
+    private func emojiSearchRect(in layout: KeyboardLayout) -> CGRect {
+        let search = layout.candidateStrip.frame.cgRect.insetBy(dx: 8, dy: 2)
+        return CGRect(x: search.minX, y: search.minY + 7, width: search.width, height: search.height + 2)
+    }
+
+    @objc private func emojiSearchChanged(_ field: UITextField) {
+        router.setEmojiSearchText(field.text ?? "")
+    }
+
+    private func drawEmojiHeader(in frame: CGRect) {
+        let search = frame.insetBy(dx: 8, dy: 2)
+        let searchFrame = CGRect(x: search.minX, y: search.minY + 7, width: search.width, height: search.height + 2)
+        UIColor.systemBackground.setFill()
+        UIBezierPath(roundedRect: searchFrame, cornerRadius: min(10, searchFrame.height / 2)).fill()
+        KeyboardKeyView.drawSymbol("magnifyingglass", in: CGRect(x: searchFrame.minX + 8, y: searchFrame.minY,
+            width: 30, height: searchFrame.height), pointSize: 20, color: .secondaryLabel)
+        KeyboardKeyView.drawText("Search Emoji", in: CGRect(x: searchFrame.minX + 38, y: searchFrame.minY,
+            width: searchFrame.width - 46, height: searchFrame.height), font: .systemFont(ofSize: 17), color: .secondaryLabel)
+    }
+
+    private func drawEmojiTitle(in layout: KeyboardLayout) {
+        let emojiKeys = layout.keys.filter { if case .literal = $0.action { true } else { false } }
+        guard let first = emojiKeys.min(by: { $0.visualFrame.y < $1.visualFrame.y }) else { return }
+        let frame = CGRect(x: layout.usableBounds.x + 12, y: first.visualFrame.y - 18,
+                           width: layout.usableBounds.width - 24, height: 18)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: UIColor.secondaryLabel,
+            .paragraphStyle: paragraph
+        ]
+        if router.inputState.emojiCategory == .frequentlyUsed && router.inputState.layer == .emoji {
+            ("FREQUENTLY USED" as NSString).draw(in: frame, withAttributes: attributes)
+            let second = CGRect(x: layout.usableBounds.x + layout.usableBounds.width * 0.55,
+                                y: frame.minY, width: layout.usableBounds.width * 0.45 - 12, height: frame.height)
+            ("SMILEYS & PEOPLE" as NSString).draw(in: second, withAttributes: attributes)
+            return
+        }
+        (router.inputState.emojiCategory.title.uppercased() as NSString).draw(in: frame, withAttributes: attributes)
+    }
+
+    private func drawEmojiFooterKey(_ key: KeyboardKeyLayout, pressed: Bool) {
+        let frame = key.visualFrame.cgRect
+        if pressed {
+            UIColor.tertiarySystemFill.setFill()
+            UIBezierPath(roundedRect: frame.insetBy(dx: 2, dy: 3), cornerRadius: 8).fill()
+        }
+        switch key.action {
+        case .emojiCategory(let rawValue):
+            guard let category = KeyboardPanelCatalog.EmojiCategory(rawValue: Int(rawValue)) else { return }
+            let selected = category == router.inputState.emojiCategory
+            if selected {
+                UIColor.tertiarySystemFill.setFill()
+                let diameter = min(frame.width, frame.height) - 4
+                UIBezierPath(ovalIn: CGRect(x: frame.midX - diameter / 2, y: frame.midY - diameter / 2,
+                                            width: diameter, height: diameter)).fill()
+            }
+            if category == .symbols {
+                drawSymbolsCategoryGlyph(in: frame, color: selected ? .label : .secondaryLabel)
+            } else {
+                KeyboardKeyView.drawSymbol(category.symbolName, in: frame, pointSize: 19,
+                                           color: selected ? .label : .secondaryLabel)
+            }
+        case .alphabet:
+            KeyboardKeyView.drawText(key.label, in: frame, font: .systemFont(ofSize: 15), color: .label)
+        case .emoticons:
+            KeyboardKeyView.drawText("^_^", in: frame, font: .systemFont(ofSize: 14), color: .label)
+        case .panelSearch:
+            KeyboardKeyView.drawSymbol("magnifyingglass", in: frame, pointSize: 20, color: .label)
+        case .emoji:
+            KeyboardKeyView.drawSymbol("face.smiling", in: frame, pointSize: 19, color: .label)
+        case .delete:
+            KeyboardKeyView.drawSymbol("delete.left", in: frame, pointSize: 22, color: .label)
+        case .hideKeyboard:
+            KeyboardKeyView.drawSymbol("keyboard.chevron.compact.down", in: frame, pointSize: 20, color: .label)
+        default:
+            break
+        }
+    }
+
+    private func drawSymbolsCategoryGlyph(in frame: CGRect, color: UIColor) {
+        let glyphFrame = CGRect(x: frame.midX - min(10, frame.width / 2 - 2),
+                                y: frame.midY - min(11, frame.height / 2 - 2),
+                                width: min(20, frame.width - 4), height: min(22, frame.height - 4))
+        let font = UIFont.systemFont(ofSize: 9, weight: .semibold)
+        let cellWidth = glyphFrame.width / 2
+        let cellHeight = glyphFrame.height / 2
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        for (index, glyph) in ["T", "$", "&", "%"].enumerated() {
+            let cell = CGRect(x: glyphFrame.minX + CGFloat(index % 2) * cellWidth,
+                              y: glyphFrame.minY + CGFloat(index / 2) * cellHeight,
+                              width: cellWidth, height: cellHeight)
+            let size = (glyph as NSString).size(withAttributes: attributes)
+            (glyph as NSString).draw(at: CGPoint(x: cell.midX - size.width / 2,
+                                                   y: cell.midY - size.height / 2),
+                                     withAttributes: attributes)
+        }
+    }
+
+    private func drawEmojiItem(_ value: String, in frame: CGRect, pressed: Bool) {
+        if pressed {
+            UIColor.tertiarySystemFill.setFill()
+            UIBezierPath(roundedRect: frame.insetBy(dx: 3, dy: 3), cornerRadius: 10).fill()
+        }
+        let fontSize = router.inputState.layer == .emoticons
+            ? min(17, max(9, 100 / CGFloat(max(1, value.count))))
+            : CGFloat(34)
+        let emojiFrame = router.inputState.layer == .emoji ? frame.insetBy(dx: 2, dy: -1).offsetBy(dx: 0, dy: -1) : frame.insetBy(dx: 2, dy: 0)
+        KeyboardKeyView.drawText(value, in: emojiFrame,
+            font: .systemFont(ofSize: fontSize), color: .label)
     }
 
     /// Shared value-touch path used by UIKit callbacks; no synthesized UIKit events or controls.
@@ -214,7 +399,50 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             }
             contact.last = point; contacts[id] = contact; setNeedsDisplay(); return
         }
-        if case .candidate = contact.target {
+        if case .emojiGrid = contact.target {
+            let dx = point.x - contact.start.x
+            let dy = point.y - contact.start.y
+            if abs(dx) > 8 && abs(dx) > abs(dy), !contact.scrolling {
+                contact.scrolling = true
+                let categories = KeyboardPanelCatalog.EmojiCategory.allCases
+                if let current = categories.firstIndex(of: router.inputState.emojiCategory) {
+                    let next = min(max(0, current + (dx < 0 ? 1 : -1)), categories.count - 1)
+                    _ = router.activate(.key(.emojiCategory(Int16(categories[next].rawValue))))
+                }
+            } else if abs(dy) > 8 && abs(dy) > abs(dx), !contact.scrolling {
+                contact.scrolling = true
+                if let layout = keyboardLayout,
+                   layout.mode == .iPadCompactPortrait || layout.mode == .iPadFullPortrait {
+                    let categories = KeyboardPanelCatalog.EmojiCategory.allCases
+                    if let current = categories.firstIndex(of: router.inputState.emojiCategory) {
+                        let next = min(max(0, current + (dy < 0 ? 1 : -1)), categories.count - 1)
+                        _ = router.activate(.key(.emojiCategory(Int16(categories[next].rawValue))))
+                    }
+                } else {
+                    router.activate(.key(.panelPage(dy < 0 ? 1 : -1)))
+                }
+            }
+            contact.last = point
+            contacts[id] = contact
+            setNeedsDisplay()
+            return
+        }
+        if case .key(.key(.pinyinChoice)) = contact.target, let layout = keyboardLayout {
+            let distance = point.x - contact.start.x
+            let insideHeader = point.y >= layout.usableBounds.y && point.y < layout.candidateStripFrame.y
+                && point.x >= layout.usableBounds.x && point.x < layout.usableBounds.maxX
+            if abs(point.y - contact.start.y) > 8 && !insideHeader {
+                contact.candidateEscaped = true
+            }
+            if !contact.candidateEscaped && (abs(distance) > 8 || contact.scrolling) {
+                contact.scrolling = true
+                let delta = contact.last.x - point.x
+                contact.last = point
+                contacts[id] = contact
+                router.scrollPinyin(by: delta, width: layout.usableBounds.width)
+                return
+            }
+        } else if case .candidate = contact.target {
             let vertical = router.candidatesExpanded
             let distance = vertical ? point.y - contact.start.y : point.x - contact.start.x
             let offAxis = vertical ? point.x - contact.start.x : point.y - contact.start.y
@@ -262,7 +490,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             switch contact.target {
             case .shift:
                 if !contacts.values.contains(where: { $0.key?.action == .shift }) { router.endShift() }
-            case .key(let activation): _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
+            case .key(let activation):
+                if case .key(.pinyinChoice) = activation, contact.candidateEscaped { break }
+                _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
             case .candidate(let activation, let frame):
                 guard !contact.candidateEscaped, frame.cgRect.contains(point),
                       let current = keyboardLayout?.candidateStrip.cells.first(where: {
@@ -271,6 +501,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                       current.hitFrame.width > 0, current.hitFrame.height > 0,
                       current.hitFrame.cgRect.contains(point) else { router.rejectStaleCandidate(); break }
                 router.activate(activation) // Retain the original token; current geometry only revokes eligibility.
+            case .emojiGrid:
+                guard !contact.scrolling, let key = contact.key,
+                      let binding = KeyboardActivation.bind(key.action, tokens: tokens,
+                          items: keyboardLayout?.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch) else { break }
+                _ = router.activate(binding)
             case .inputModeList, nil: break
             }
         }
@@ -307,6 +542,19 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func target(at point: CGPoint) -> (Target?, KeyboardKeyLayout?) {
         guard let layout = keyboardLayout else { return (nil, nil) }
+        if router.inputState.layer == .emoji || router.inputState.layer == .emoticons {
+            let literals = layout.keys.filter { if case .literal = $0.action { true } else { false } }
+            if let first = literals.first {
+                let grid = literals.dropFirst().reduce(first.visualFrame.cgRect) { $0.union($1.visualFrame.cgRect) }
+                let footerHit = layout.keys.contains { key in
+                    if case .literal = key.action { return false }
+                    return key.hitFrame.cgRect.contains(point)
+                }
+                if !footerHit && grid.insetBy(dx: -8, dy: -8).contains(point) {
+                    return (.emojiGrid, literals.first { $0.hitFrame.cgRect.contains(point) })
+                }
+            }
+        }
         for control in (layout.candidateStrip.toggle.map { [$0] } ?? []) + layout.candidateStrip.pageControls {
             if control.hitFrame.cgRect.contains(point) && router.acceptsText {
                 return (.key(CandidateStripView.activation(control.action)), nil)
@@ -381,4 +629,90 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 private final class KeyboardDrawingSurface: UIView {
     var render: () -> Void = {}
     override func draw(_ rect: CGRect) { render() }
+}
+
+/// Keyboard extensions cannot present UIAlertController. Keep the chooser in the keyboard canvas.
+@MainActor
+final class KeyboardSchemeMenu: UIView {
+    private let onChoose: (IOSInputScheme?) -> Bool
+    private var pressedIndex: Int?
+    var labels: [String] { IOSInputScheme.allCases.map(\.displayName) + ["取消"] }
+
+    init(frame: CGRect, onChoose: @escaping (IOSInputScheme?) -> Bool) {
+        self.onChoose = onChoose
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        accessibilityViewIsModal = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @discardableResult
+    func choose(_ scheme: IOSInputScheme?) -> Bool { onChoose(scheme) }
+
+    private var optionFrames: [CGRect] {
+        let width = max(1, (bounds.width - 48) / 3)
+        let height = min(44, max(1, (bounds.height - 56) / 4))
+        let top = max(8, (bounds.height - (height * 4 + 40)) / 2) + 32
+        return labels.indices.map { index in
+            CGRect(x: index == 9 ? 16 : 16 + CGFloat(index % 3) * (width + 8),
+                   y: top + CGFloat(index / 3) * (height + 4),
+                   width: index == 9 ? bounds.width - 32 : width, height: height)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        accessibilityElements = optionFrames.enumerated().map { index, frame in
+            let element = KeyboardSchemeMenuElement(accessibilityContainer: self)
+            element.menu = self
+            element.scheme = IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil
+            element.accessibilityLabel = labels[index]
+            element.accessibilityIdentifier = "keyboard.scheme.\(element.scheme?.protocolKey ?? "cancel")"
+            element.accessibilityTraits = .button
+            element.accessibilityFrameInContainerSpace = frame
+            return element
+        }
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        UIColor.systemBackground.withAlphaComponent(0.98).setFill()
+        UIBezierPath(rect: bounds).fill()
+        let titleRect = CGRect(x: 16, y: (optionFrames.first?.minY ?? 40) - 30, width: bounds.width - 32, height: 26)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        ("拼音方案" as NSString).draw(in: titleRect, withAttributes: [
+            .font: UIFont.boldSystemFont(ofSize: 17), .foregroundColor: UIColor.label, .paragraphStyle: paragraph
+        ])
+        for (index, frame) in optionFrames.enumerated() {
+            UIColor.secondarySystemBackground.setFill()
+            UIBezierPath(roundedRect: frame, cornerRadius: 8).fill()
+            let font = UIFont.systemFont(ofSize: 15)
+            (labels[index] as NSString).draw(in: frame.insetBy(dx: 2, dy: max(0, (frame.height - font.lineHeight) / 2)),
+                withAttributes: [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph])
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        pressedIndex = optionFrames.firstIndex { $0.contains(touch.location(in: self)) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        defer { pressedIndex = nil }
+        guard let index = pressedIndex, let touch = touches.first,
+              optionFrames[index].contains(touch.location(in: self)) else { return }
+        choose(IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { pressedIndex = nil }
+}
+
+@MainActor
+private final class KeyboardSchemeMenuElement: UIAccessibilityElement {
+    weak var menu: KeyboardSchemeMenu?
+    var scheme: IOSInputScheme?
+    override func accessibilityActivate() -> Bool { menu?.choose(scheme) ?? false }
 }

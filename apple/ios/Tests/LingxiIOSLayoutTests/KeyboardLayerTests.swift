@@ -10,21 +10,125 @@ private func layerFrame(count: Int) -> IOSFrame {
 }
 
 struct KeyboardLayerTests {
-    @Test(arguments: [KeyboardInputState.Language.chinese, .latin],
-          [KeyboardInputState.Layer.numbers, .symbols])
-    func symbolPagesHaveRealGlyphsWidthControlAndSharedGeometry(_ language: KeyboardInputState.Language,
-                                                               _ layer: KeyboardInputState.Layer) {
-        let state = KeyboardInputState(language: language, layer: layer, width: .half)
-        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(), inputState: state)
-        let keys = layout.rows.flatMap { $0 }
-        let text = keys.compactMap { key -> String? in
-            if case .literal(let value, _) = key.action { return value }; return nil
+    @Test(arguments: IOSInputScheme.allCases, [KeyboardInputState.Language.chinese, .latin])
+    func fullPhoneAlphabetPlacesEmojiBetweenNumbersAndSpace(_ scheme: IOSInputScheme,
+                                                            _ language: KeyboardInputState.Language) {
+        if scheme == .nineKey && language == .chinese { return }
+        for width in [402.0, 440.0] {
+            let layout = KeyboardLayout.make(traits: layoutTraits(width: width), frame: layoutFrame(),
+                inputState: .init(language: language), scheme: scheme)
+            let bottom = layout.rows.last ?? []
+            let expected: [KeyboardKeyAction] = scheme == .nineKey
+                ? [.numbers, .emoji, .switchToLatin, .space, .returnAction(.return)]
+                : [.numbers, .emoji, .space, .returnAction(.return)]
+            #expect(bottom.map(\.action) == expected)
+            for key in bottom {
+                #expect(key.visualFrame.width >= 43)
+                #expect(key.accessibilityFrame == key.hitFrame)
+            }
+            #expect(bottom.contains { $0.action == .emoji && $0.accessibilityLabel == "表情" })
         }
-        let expected = layer == .numbers ? "1234567890-/:;()¥&@\".,?!'" : "[]{}#%^*+=_\\|~<>$€£•.,?!'"
-        #expect(text.joined() == expected)
-        #expect(keys.contains { $0.action == .width(.half) && $0.label.contains("半角") })
-        #expect(keys.contains { $0.action == .alphabet })
-        #expect(keys.contains { $0.action == (layer == .numbers ? .symbols : .numbers) })
+    }
+
+    @Test(arguments: [KeyboardInputState.Layer.numbers, .numbersMore, .symbols, .emoji, .emoticons])
+    func phonePanelsExposeEmojiCategoryAndEmoticonNavigation(_ layer: KeyboardInputState.Layer) {
+        let state = KeyboardInputState(layer: layer)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        if layer == .emoji || layer == .emoticons {
+            for category in KeyboardPanelCatalog.EmojiCategory.allCases {
+                #expect(layout.keys.contains { $0.action == .emojiCategory(Int16(category.rawValue)) })
+            }
+            let footer = layout.rows.last?.map(\.action) ?? []
+            #expect(footer.first == .alphabet)
+            #expect(footer.dropFirst().first == (layer == .emoji ? .emoticons : .emoji))
+            #expect(footer.dropLast().contains { action in
+                if case .emojiCategory = action { return true }
+                return false
+            })
+            #expect(footer.last == .delete)
+            #expect(layout.keys.contains { key in
+                if case .literal(let value, _) = key.action { return value.unicodeScalars.count > 1 }
+                return false
+            })
+        } else {
+            #expect(layout.keys.contains { $0.action == .emoji })
+        }
+    }
+
+
+    @Test func emojiPanelUsesNativeHeightAndFooterEntry() {
+        let state = KeyboardInputState(layer: .emoji)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        #expect(KeyboardLayout.phoneContentHeight(canvasWidth: 402, inputState: state) == 314)
+        #expect(layout.rows.count == 6)
+        #expect(layout.rows.dropLast().dropLast().allSatisfy { $0.count == 9 })
+        #expect(layout.rows.dropLast().last?.count == 9)
+        #expect(layout.rows.last?.last?.action == .delete)
+        #expect(layout.rows.last?.first?.action == .alphabet)
+        #expect(layout.rows.last?.dropFirst().first?.action == .emoticons)
+        #expect(layout.rows.last?.dropFirst(2).first?.action == .emojiCategory(Int16(KeyboardPanelCatalog.EmojiCategory.frequentlyUsed.rawValue)))
+    }
+
+    @Test func emoticonPanelUsesUnifiedFooterAndDenseGrid() {
+        let state = KeyboardInputState(layer: .emoticons)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        #expect(layout.rows.dropLast().allSatisfy { $0.count == 6 })
+        #expect(layout.rows.last?.map(\.action).dropFirst().first == .emoji)
+        #expect(KeyboardPanelCatalog.search("T_T", layer: .emoticons).contains { $0.value == "T_T" })
+    }
+
+    @Test func emoticonCategoriesStayKaomojiAndExposeNetworkGroups() {
+        let counts = KeyboardPanelCatalog.EmojiCategory.allCases.map { category in
+            KeyboardPanelCatalog.items(for: .emoticons, category: category, pageSize: 400).count
+        }
+        #expect(counts == [31, 50, 44, 21, 42, 42, 36, 47, 32])
+        #expect(KeyboardPanelCatalog.items(for: .emoticons, category: .animalsAndNature, pageSize: 400)
+            .contains { $0.value == "(=^･ω･^=)" })
+        #expect(KeyboardPanelCatalog.items(for: .emoticons, category: .foodAndDrink, pageSize: 400)
+            .contains { $0.value == "(っ˘ڡ˘ς)" })
+        #expect(KeyboardPanelCatalog.items(for: .emoticons, category: .flags, pageSize: 400)
+            .contains { $0.value == "ヾ(・ω・)メ(・ω・)ノ" })
+        #expect(KeyboardPanelCatalog.pageCount(for: .emoticons, category: .smileysAndPeople, pageSize: 30) == 2)
+        #expect(KeyboardPanelCatalog.pageCount(for: .emoticons, category: .foodAndDrink, pageSize: 30) == 1)
+    }
+    @Test(arguments: [KeyboardInputState.Layer.numbersMore, .emoji, .emoticons])
+    func everyPanelExposesNavigationAndRealContent(_ layer: KeyboardInputState.Layer) {
+        let state = KeyboardInputState(layer: layer)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layerFrame(count: 2), inputState: state)
+        #expect(!layout.rows.isEmpty)
+        #expect(layout.keys.contains { $0.action == .alphabet })
+        #expect(layout.keys.contains { if case .literal = $0.action { true } else { false } })
+        if layer == .emoji || layer == .emoticons {
+            if layer == .emoticons {
+                #expect(layout.keys.contains { key in
+                    if case .literal(let value, _) = key.action { return value == "^_^" }
+                    return false
+                })
+            }
+        }
+    }
+
+    @Test(arguments: [KeyboardInputState.Layer.numbers, .symbols])
+    func phoneSymbolPagesUseNativeRowsAndFooter(_ layer: KeyboardInputState.Layer) {
+        let state = KeyboardInputState(layer: layer)
+        let layout = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(), inputState: state)
+        let rows = layout.rows
+        let keys = rows.flatMap { $0 }
+        #expect(rows.map(\.count) == [10, 10, 8, 4])
+        #expect(rows[3].map(\.action) == [.alphabet, .emoji, .space, .returnAction(.return)])
+        #expect(rows[0].allSatisfy { if case .literal = $0.action { true } else { false } })
+        #expect(rows[1].allSatisfy { if case .literal = $0.action { true } else { false } })
+        #expect(rows[2].last?.action == .delete)
+        #expect(rows[2].dropLast().contains { key in
+            if case .literal = key.action { return true }
+            return false
+        })
+        let pageAction: KeyboardKeyAction = layer == .numbers ? .symbols : .numbers
+        #expect(rows[2].contains { $0.action == pageAction })
+        #expect(!keys.contains { key in
+            if case .width = key.action { return true }
+            return false
+        })
         for key in keys {
             #expect(layout.usableBounds.contains(key.hitFrame))
             #expect(key.hitFrame.contains(key.visualFrame))
@@ -104,8 +208,8 @@ struct KeyboardLayerTests {
             viewport: .init(width: profile.0, height: 1400), safeArea: .init(bottom: profile.2 == .phone ? 34 : 20)),
             frame: layerFrame(count: 3), inputState: .init(layer: layer))
         let keys = layout.rows.flatMap { $0 } + layout.bottomActions
-        let languageAction: KeyboardKeyAction = profile.2 == .phone ? .space : .switchToLatin
-        #expect(keys.contains { $0.action == languageAction || (layer != .alphabet && $0.action == .alphabet) })
+        let languageActions: [KeyboardKeyAction] = profile.2 == .phone ? [.space] : [.emoji, .alphabet, .switchToLatin]
+        #expect(keys.contains { languageActions.contains($0.action) || (layer != .alphabet && $0.action == .alphabet) })
         for (index, key) in keys.enumerated() {
             #expect(layout.usableBounds.contains(key.hitFrame))
             #expect(key.hitFrame.contains(key.visualFrame))

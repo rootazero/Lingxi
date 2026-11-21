@@ -16,6 +16,130 @@ private final class FlowKeyboardController: LingxiKeyboardViewController {
 /// Cross-boundary tests, not installed-keyboard E2E. Text is synthetic original sample data.
 @MainActor
 struct KeyboardFlowIntegrationTests {
+    @Test func nineKeyCanvasRoutesDigitsChoicesAndRejectsStaleChoiceBindings() throws {
+        let flow = try CanvasFlowFixture(scheme: .nineKey)
+        defer { flow.close() }
+        for digit in [5, 2, 4, 3, 2] { try flow.tap(.digit(UInt8(digit))) }
+        #expect(flow.session.frame?.displayPinyin == "52432")
+        #expect(flow.session.frame?.candidates.isEmpty == false)
+        #expect(flow.session.frame?.pinyinChoices.isEmpty == false)
+        #expect(flow.engine.processed.contains { if case .digit = $0 { true } else { false } })
+
+        try flow.session.handle(.reset(nowMs: 100))
+        flow.render()
+        for digit in [6, 4, 4, 2, 2, 6] { try flow.tap(.digit(UInt8(digit))) }
+        #expect(flow.session.frame?.candidates.isEmpty == false)
+        let choice = try #require(flow.session.frame?.pinyinChoices.first)
+        try flow.tap(.pinyinChoice(choice))
+        #expect(flow.engine.processed.contains {
+            if case .selectPinyin(let index, let generation, let sessionID, _) = $0 {
+                return index == UInt32(choice.stableID) && generation == choice.generation && sessionID == choice.sessionID
+            }
+            return false
+        })
+
+        let stale = choice
+        try flow.tap(.digit(2))
+        #expect(!flow.router.activate(.key(.pinyinChoice(stale))))
+        #expect(flow.router.lastError == .staleCandidate)
+    }
+
+    @Test func nineKeyPinsMiKeepsMarkedInputAndClearsTheSelectedChoices() throws {
+        let flow = try CanvasFlowFixture(scheme: .nineKey)
+        defer { flow.close() }
+        try flow.tap(.digit(6))
+        try flow.tap(.digit(4))
+        let before = try #require(flow.session.frame)
+        let choice = try #require(before.pinyinChoices.first { $0.text == "mi" })
+        #expect(!before.markedText.isEmpty)
+        #expect(flow.host.textView.markedTextRange != nil)
+        #expect(!flow.host.writes.contains("insert"))
+        try flow.tap(.pinyinChoice(choice))
+        let after = try #require(flow.session.frame)
+        #expect(after.markedText == "mi'")
+        #expect(after.displayPinyin == "mi'")
+        #expect(after.pinyinChoices.isEmpty)
+        #expect(flow.host.textView.markedTextRange != nil)
+        #expect(!flow.host.writes.contains("insert"))
+    }
+
+
+    @Test(arguments: IOSInputScheme.allCases)
+    func numericPanelDigitExtendsMarkedCompositionAndEmojiCommitsIt(_ scheme: IOSInputScheme) throws {
+        let flow = try CanvasFlowFixture(scheme: scheme)
+        defer { flow.close() }
+        if scheme == .nineKey {
+            try flow.tap(.digit(6))
+            try flow.tap(.digit(4))
+            let ni = try #require(flow.session.frame?.pinyinChoices.first { $0.text == "ni" })
+            try flow.tap(.pinyinChoice(ni))
+        } else {
+            try flow.type("ni")
+        }
+        let candidate = try #require(flow.session.frame?.candidates.first?.text)
+        try flow.tap(.numbers)
+        try flow.tap(.literal("1", raw: true))
+        let frame = try #require(flow.session.frame)
+        #expect(frame.markedText.hasSuffix("1"))
+        #expect(flow.host.textView.markedTextRange != nil)
+        #expect(!flow.host.writes.contains("insert"))
+        #expect(frame.candidates.contains { $0.text == candidate + "1" })
+        try flow.tap(.emoji)
+        #expect(!flow.session.hasComposition)
+        #expect(flow.host.textView.text == candidate + "1")
+    }
+
+    @Test(arguments: [false, true])
+    func idleNumericPanelStillInsertsDirectly(_ latin: Bool) throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        if latin {
+            #expect(flow.router.activate(.key(.switchToLatin)))
+            flow.render()
+        }
+        try flow.tap(.numbers)
+        try flow.tap(.literal("1", raw: true))
+        #expect(flow.host.textView.text == "1")
+        #expect(flow.host.textView.markedTextRange == nil)
+        #expect(!flow.session.hasComposition)
+        #expect(flow.host.writes.contains("insert"))
+    }
+
+    @Test(arguments: [IOSInputScheme.quanpin, .xiaohe, .ziranma, .microsoft, .sogou, .abc, .jiajia, .ziguang, .nineKey])
+    func panelNavigationKeepsVoiceOverElementsBoundToVisibleProductionKeys(_ scheme: IOSInputScheme) throws {
+        let flow = try CanvasFlowFixture(scheme: scheme)
+        defer { flow.close() }
+        try flow.tap(.numbers)
+        try flow.tap(.emoji)
+        for _ in 0..<10 where flow.root.keyboardLayout?.keys.contains(where: { $0.action == .panelPage(1) }) == true {
+            try flow.tap(.panelPage(1))
+        }
+        try flow.tap(.emojiCategory(Int16(KeyboardPanelCatalog.EmojiCategory.smileysAndPeople.rawValue)))
+        let elements = try #require(flow.root.accessibilityElements as? [UIAccessibilityElement])
+        let identifiers = elements.compactMap { $0.accessibilityIdentifier }
+        #expect(!elements.isEmpty)
+        #expect(Set(identifiers).count == identifiers.count)
+        #expect(elements.allSatisfy { !($0.accessibilityLabel ?? "").isEmpty })
+        let bounds = flow.root.bounds.insetBy(dx: -1, dy: -1)
+        #expect(elements.allSatisfy { bounds.contains($0.accessibilityFrameInContainerSpace) })
+    }
+
+
+    @Test(arguments: IOSInputScheme.allCases)
+    func emojiFooterEntersEmoticons(_ scheme: IOSInputScheme) throws {
+        let flow = try CanvasFlowFixture(scheme: scheme)
+        defer { flow.close() }
+        try flow.tap(.emoji)
+        #expect(flow.root.keyboardLayout?.keys.contains { $0.action == .emoticons } == true)
+        try flow.tap(.emoticons)
+        #expect(flow.router.inputState.layer == .emoticons)
+        #expect(flow.root.keyboardLayout?.keys.contains { key in
+            if case .literal = key.action { return true }
+            return false
+        } == true)
+    }
+
+
     @Test(arguments: ["iphone", "ipadmini", "ipad11", "ipad13"], [false, true])
     func realCanvasCommitsDeletesAndResetsAcrossProfiles(_ profile: String, _ dark: Bool) throws {
         let flow = try CanvasFlowFixture(profile: profile, dark: dark)
@@ -93,19 +217,20 @@ struct KeyboardFlowIntegrationTests {
         #expect(flow.root.keyboardLayout?.candidateStrip.diagnosticFrame != nil)
         #expect(flow.engine.processed.count == before + 1)
         #expect(flow.session.hasComposition && !flow.host.textView.text.contains("，"))
-        try flow.tap(.alphabet)
+        try flow.tap(.numbers)
         try flow.tap(.returnAction(.return))
         #expect(flow.host.textView.text == "你hao")
     }
 
     @Test func layerCaseWidthAndLanguageChangesUseCurrentSessionWithoutReset() throws {
-        let flow = try CanvasFlowFixture(profile: "ipad13")
+        let flow = try CanvasFlowFixture(profile: "ipad11")
         defer { flow.close() }
         try flow.type("ni")
         let epoch = flow.session.engineEpoch, generation = flow.session.frame!.generation
         try flow.tap(.numbers)
         try flow.tap(.symbols)
-        try flow.tap(.alphabet)
+        try flow.tap(.numbers)
+        try flow.tap(.numbers)
         try flow.tap(.shift)
         #expect(flow.session.frame?.generation == generation && flow.session.engineEpoch == epoch)
         try flow.tapLabel("A")
@@ -116,13 +241,31 @@ struct KeyboardFlowIntegrationTests {
         try flow.tap(.switchToLatin)
         try flow.tap(.numbers)
         try flow.tapLabel("1")
+        try flow.tap(.symbols)
         try flow.tapLabel(".") // Own numeric evidence selects intelligent halfwidth.
         #expect(flow.host.textView.text == "niAb1.")
-        try flow.tap(.width(.auto))
-        try flow.tap(.width(.half))
+        // Native iPad panels do not render width controls; exercise the shared state action.
+        #expect(flow.router.activate(.key(.width(.auto))))
+        #expect(flow.router.activate(.key(.width(.half))))
         try flow.tapLabel("。") // Explicit fullwidth overrides own ASCII evidence.
         #expect(flow.host.textView.text == "niAb1.。")
         #expect(flow.session.engineEpoch == epoch)
+    }
+
+    @Test func numericFooterReturnsToAlphabetAndSymbolFooterReturnsToNumbers() throws {
+        let flow = try CanvasFlowFixture(profile: "ipad11")
+        defer { flow.close() }
+        try flow.tap(.numbers)
+        #expect(flow.router.inputState.layer == .numbers)
+        try flow.tapBottomAction(.numbers)
+        #expect(flow.router.inputState.layer == .alphabet)
+        try flow.tap(.numbers)
+        try flow.tap(.symbols)
+        #expect(flow.router.inputState.layer == .symbols)
+        try flow.tapBottomAction(.numbers)
+        #expect(flow.router.inputState.layer == .numbers)
+        try flow.tapBottomAction(.numbers)
+        #expect(flow.router.inputState.layer == .alphabet)
     }
 
     @Test func expandedRealCandidatesKeepOrderAndOriginalTokensAfterRecreationAreRejected() throws {

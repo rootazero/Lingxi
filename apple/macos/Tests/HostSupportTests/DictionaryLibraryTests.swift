@@ -1,7 +1,110 @@
 import XCTest
+import LingxiDictionaryStorage
 @testable import HostSupport
 
 final class DictionaryLibraryTests: XCTestCase {
+    private static let validateFixture: @Sendable (URL, String) throws -> DictionaryImportValidation = { _, _ in
+        DictionaryImportValidation(formatVersion: 1, entryCount: 1)
+    }
+    func testRejectsLinkedImportParentBeforePreparingDirectories() throws {
+        let files = FileManager.default
+        let sandbox = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let outside = sandbox.appendingPathComponent("outside")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        try files.createDirectory(at: outside, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: root.appendingPathComponent("extensions"), withDestinationURL: outside)
+        let registry = root.appendingPathComponent("imports.json")
+        let original = Data("[]\n".utf8)
+        try original.write(to: registry)
+        let source = sandbox.appendingPathComponent("custom.lx")
+        try Data([1]).write(to: source)
+        let library = DictionaryLibrary(root: root)
+        XCTAssertThrowsError(try library.importExtension(from: source, validate: Self.validateFixture))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: outside.path), [])
+        XCTAssertEqual(try Data(contentsOf: registry), original)
+        XCTAssertFalse(files.fileExists(atPath: root.appendingPathComponent("base").path))
+    }
+
+    func testBackfillRejectsLinkedImportParentWhenLegacyMigrationIsMarkedComplete() throws {
+        let files = FileManager.default
+        let sandbox = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let outside = sandbox.appendingPathComponent("outside")
+        try files.createDirectory(at: root.appendingPathComponent("base/imported"), withIntermediateDirectories: true)
+        try files.createDirectory(at: outside, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: root.appendingPathComponent("extensions"), withDestinationURL: outside)
+        // A previous host finished the copy, so the migration marker short-circuits its own link check.
+        try Data().write(to: root.appendingPathComponent("legacy-library-migrated"))
+        try Data([1]).write(to: root.appendingPathComponent("base/imported/legacy.lx"))
+        let registry = root.appendingPathComponent("imports.json")
+        let original = Data("[]\n".utf8)
+        try original.write(to: registry)
+        XCTAssertThrowsError(try DictionaryLibrary(root: root).backfillLegacyImports(validate: Self.validateFixture))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: outside.path), [])
+        XCTAssertEqual(try Data(contentsOf: registry), original)
+    }
+
+    func testBackfillRejectsUnsafeIdentifierBeforeLinking() throws {
+        let files = FileManager.default
+        let sandbox = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let imported = root.appendingPathComponent("extensions/imported")
+        try files.createDirectory(at: imported, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: imported.appendingPathComponent("词库.lx"))
+        let installation = DictionaryInstallation(root: root)
+        _ = try installation.backfillUserImport(
+            id: "import-legacy", kind: "extension", relativePath: "extensions/imported/词库.lx",
+            validate: Self.validateFixture)
+        let registry = root.appendingPathComponent("imports.json")
+        let records = try JSONDecoder().decode([DictionaryImportedResource].self, from: Data(contentsOf: registry))
+        // A registry written by an older host may carry an identifier that is not a filename component.
+        let tampered = records.map { record in
+            DictionaryImportedResource(
+                id: "../escaped", kind: record.kind, path: record.path, byteLength: record.byteLength,
+                entryCount: record.entryCount, provenance: record.provenance,
+                receipt: DictionaryVerificationReceipt(
+                    resourceID: "../escaped", releaseID: record.receipt.releaseID,
+                    relativePath: record.receipt.relativePath, byteLength: record.receipt.byteLength,
+                    sha256: record.receipt.sha256, fileIdentity: record.receipt.fileIdentity),
+                sourceFilename: record.sourceFilename, sourceRelativePath: record.sourceRelativePath,
+                license: record.license, attribution: record.attribution)
+        }
+        try JSONEncoder().encode(tampered).write(to: registry)
+        let before = try Data(contentsOf: registry)
+        // The identity must be rejected before any hard link is attempted outside the checked directory.
+        XCTAssertThrowsError(try DictionaryLibrary(root: root).backfillLegacyImports(validate: Self.validateFixture)) { error in
+            XCTAssertTrue(error is DictionaryLibraryError, "unexpected error \(error)")
+        }
+        XCTAssertFalse(files.fileExists(atPath: root.appendingPathComponent("escaped.lx").path))
+        XCTAssertFalse(files.fileExists(atPath: root.appendingPathComponent("extensions/escaped.lx").path))
+        XCTAssertEqual(try Data(contentsOf: registry), before)
+    }
+
+    func testBackfillRenamesLegacyPayloadWithValidIdentifier() throws {
+        let files = FileManager.default
+        let sandbox = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let imported = root.appendingPathComponent("extensions/imported")
+        try files.createDirectory(at: imported, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: imported.appendingPathComponent("词库.lx"))
+        let installation = DictionaryInstallation(root: root)
+        _ = try installation.backfillUserImport(
+            id: "import-legacy", kind: "extension", relativePath: "extensions/imported/词库.lx",
+            validate: Self.validateFixture)
+        let library = DictionaryLibrary(root: root)
+        try library.backfillLegacyImports(validate: Self.validateFixture)
+        let native = root.appendingPathComponent("extensions/imported/import-legacy.lx")
+        XCTAssertTrue(files.fileExists(atPath: native.path))
+        let records = try JSONDecoder().decode(
+            [DictionaryImportedResource].self, from: Data(contentsOf: root.appendingPathComponent("imports.json")))
+        XCTAssertEqual(records.map(\.path), ["extensions/imported/import-legacy.lx"])
+    }
+
     func testKeepsOneSelectedBaseAndAllowsMultipleEnabledExtensions() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("DictionaryLibraryTests-\(UUID().uuidString)", isDirectory: true)
@@ -17,12 +120,12 @@ final class DictionaryLibraryTests: XCTestCase {
         try Data([7, 8, 9]).write(to: extensionTwo)
 
         let library = DictionaryLibrary(root: root.appendingPathComponent("library", isDirectory: true))
-        let baseSnapshot = try library.importBase(from: base)
+        let baseSnapshot = try library.importBase(from: base, validate: Self.validateFixture)
         XCTAssertEqual(baseSnapshot.base.count, 1)
         XCTAssertEqual(baseSnapshot.activeBaseID, baseSnapshot.base[0].id)
 
-        _ = try library.importExtension(from: extensionOne)
-        _ = try library.importExtension(from: extensionTwo)
+        _ = try library.importExtension(from: extensionOne, validate: Self.validateFixture)
+        _ = try library.importExtension(from: extensionTwo, validate: Self.validateFixture)
         let extensions = try library.snapshot()
         XCTAssertEqual(extensions.extensions.count, 2)
         for item in extensions.extensions {
@@ -54,7 +157,7 @@ final class DictionaryLibraryTests: XCTestCase {
         XCTAssertEqual(fallback.activeBaseID, "bundled-seed")
         XCTAssertTrue(try library.paths(bundledSeed: seed).baseIsBundled)
 
-        let selected = try library.importBase(from: imported, bundledSeed: seed)
+        let selected = try library.importBase(from: imported, bundledSeed: seed, validate: Self.validateFixture)
         XCTAssertEqual(selected.base.count, 2)
         XCTAssertEqual(selected.activeBaseID, "bundled-seed")
         XCTAssertTrue(try library.paths(bundledSeed: seed).baseIsBundled)
@@ -68,7 +171,7 @@ final class DictionaryLibraryTests: XCTestCase {
 
         let replacement = source.appendingPathComponent("replacement.lx")
         try Data([3]).write(to: replacement)
-        let replaced = try library.importBase(from: replacement, bundledSeed: seed)
+        let replaced = try library.importBase(from: replacement, bundledSeed: seed, validate: Self.validateFixture)
         XCTAssertEqual(replaced.base.count, 3)
         XCTAssertEqual(replaced.activeBaseID, switched.activeBaseID)
     }

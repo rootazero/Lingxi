@@ -7,7 +7,6 @@ IOS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 REPO_ROOT=$(cd "$IOS_ROOT/../.." && pwd)
 PROJECT="$IOS_ROOT/LingxiIOS.xcodeproj"
 SCHEME="LingxiIOS"
-DEFAULT_DICTIONARIES="$REPO_ROOT/core/data/out"
 DEFAULT_SIMULATOR="C43F405F-6C9F-4CFA-BEC9-5E479DC987CD"
 
 fail() { printf 'build-ios.sh: error: %s\n' "$1" >&2; exit 1; }
@@ -36,7 +35,7 @@ USAGE
 LANE=""
 SIGNED_SIMULATOR=0
 DESTINATION="$DEFAULT_SIMULATOR"
-DICTIONARIES="$DEFAULT_DICTIONARIES"
+DICTIONARY_CHANNEL="${LINGXI_DICTIONARY_CHANNEL_URL:-}"
 SIGNING_IDENTITY=""
 TEAM_ID=""
 ARCHIVE_PATH="$IOS_ROOT/.build/archive/Lingxi.xcarchive"
@@ -49,7 +48,7 @@ while [[ $# -gt 0 ]]; do
         --archive) LANE=archive; shift ;;
         --current-receipt) [[ $# -ge 2 && -n $2 ]] || fail "--current-receipt requires a path"; CURRENT_RECEIPT=$2; shift 2 ;;
         --destination) [[ $# -ge 2 ]] || fail "--destination requires a simulator UDID"; DESTINATION=$2; shift 2 ;;
-        --full-dictionaries) [[ $# -ge 2 ]] || fail "--full-dictionaries requires a directory"; DICTIONARIES=$2; shift 2 ;;
+        --full-dictionaries) fail "dictionary bundling is obsolete; use independent distribution" ;;
         --signing-identity) [[ $# -ge 2 ]] || fail "--signing-identity requires an identity"; SIGNING_IDENTITY=$2; shift 2 ;;
         --team-id) [[ $# -ge 2 ]] || fail "--team-id requires a team"; TEAM_ID=$2; shift 2 ;;
         --archive-path) [[ $# -ge 2 ]] || fail "--archive-path requires a path"; ARCHIVE_PATH=$2; shift 2 ;;
@@ -64,8 +63,23 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$LANE" ]] || { usage >&2; exit 2; }
-[[ "$DICTIONARIES" == /* ]] || fail "dictionary directory must be absolute: $DICTIONARIES"
-[[ -d "$DICTIONARIES" ]] || fail "dictionary directory is unavailable: $DICTIONARIES"
+if [[ "$LANE" == archive ]]; then
+    python3 - "$DICTIONARY_CHANNEL" <<'PYCHANNEL' || fail "set a valid HTTPS LINGXI_DICTIONARY_CHANNEL_URL before packaging"
+import sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+assert u.scheme == "https" and u.hostname and not u.username and not u.password and not u.fragment
+PYCHANNEL
+elif [[ -n "$DICTIONARY_CHANNEL" ]]; then
+    python3 - "$DICTIONARY_CHANNEL" <<'PYCHANNEL' || fail "LINGXI_DICTIONARY_CHANNEL_URL must be a valid URL"
+import sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+assert u.scheme in ("https", "http") and u.hostname and not u.username and not u.password and not u.fragment
+if u.scheme == "http" and u.hostname not in ("127.0.0.1", "localhost", "::1"):
+    raise ValueError("HTTP channel URLs are only allowed for localhost development")
+PYCHANNEL
+fi
 if [[ "$LANE" == archive && ( -z "$SIGNING_IDENTITY" || -z "$TEAM_ID" ) ]]; then
     fail "archive lane requires --signing-identity and --team-id; unsigned archive is not supported"
 fi
@@ -91,16 +105,13 @@ check_current_receipt() {
 }
 if [[ -n "$CURRENT_RECEIPT" ]]; then
     check_current_receipt
-else
-    "$SCRIPT_DIR/cargo-guarded.sh" cargo build --release --locked --offline \
-        --manifest-path "$REPO_ROOT/Cargo.toml" --target-dir "$REPO_ROOT/core/target" -p cli
 fi
-"$SCRIPT_DIR/prepare-ios-resources.sh" --full-dictionaries "$DICTIONARIES"
+"$SCRIPT_DIR/prepare-ios-resources.sh"
 if [[ -z "$CURRENT_RECEIPT" ]]; then "$SCRIPT_DIR/build-rust-ios.sh"; fi
 
 if [[ "$LANE" == simulator ]]; then
     DERIVED="$IOS_ROOT/.build/ios-simulator-derived"
-    XCODE_SETTINGS=(ARCHS=arm64 ONLY_ACTIVE_ARCH=YES)
+    XCODE_SETTINGS=(ARCHS=arm64 ONLY_ACTIVE_ARCH=YES "LINGXI_DICTIONARY_CHANNEL_URL=$DICTIONARY_CHANNEL")
     if [[ "$SIGNED_SIMULATOR" -eq 0 ]]; then
         XCODE_SETTINGS+=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
     fi
@@ -127,7 +138,7 @@ xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release 
     -destination 'generic/platform=iOS' -archivePath "$ARCHIVE_PATH" \
     -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
-    DEVELOPMENT_TEAM="$TEAM_ID" "${EXTRA_XCODEBUILD[@]}"
+    DEVELOPMENT_TEAM="$TEAM_ID" "LINGXI_DICTIONARY_CHANNEL_URL=$DICTIONARY_CHANNEL" "${EXTRA_XCODEBUILD[@]}"
 python3 -I "$SCRIPT_DIR/check-ios-inputs.py" signed \
     "$ARCHIVE_PATH/Products/Applications/Lingxi.app"
 if [[ -n "$CURRENT_RECEIPT" ]]; then check_current_receipt; fi

@@ -1,4 +1,6 @@
 //! 一次合成的纯数据：已上屏段与剩余键。不查词、不打分；引擎据此决定词图是追加还是重放。
+use std::borrow::Cow;
+
 use dict::WordId;
 use pinyin::quanpin::SEPARATOR_KEY;
 
@@ -22,6 +24,11 @@ pub struct Composition {
     pub segments: Vec<Segment>,
     /// 剩余（未上屏）键。
     pub keys: Vec<u8>,
+    /// Literal positions in the full composition, including selected segments. Only
+    /// the decoder sees a zero-byte boundary; raw keys and host text stay unchanged.
+    pub(crate) literal_keys: Vec<usize>,
+    /// Previous spellings for undoing the most recently pinned syllable.
+    pub pinyin_pins: Vec<(usize, Vec<u8>, usize)>,
     /// 达到键数上限后有字符被丢弃。
     pub truncated: bool,
     /// Captured on the first accepted key; settings changes only affect a new composition.
@@ -98,9 +105,56 @@ impl Composition {
         Push::Pushed
     }
 
+    pub(crate) fn push_literal_key(&mut self, key: u8, max_keys: usize) -> Push {
+        let at = self.total_keys();
+        let result = self.push_validated_key(key, max_keys);
+        if result == Push::Pushed {
+            self.literal_keys.push(at);
+        }
+        result
+    }
+
+    pub(crate) fn is_literal(&self, at: usize) -> bool {
+        self.literal_keys
+            .binary_search(&(self.total_keys() - self.keys.len() + at))
+            .is_ok()
+    }
+
+    pub(crate) fn decoding_keys(&self) -> Cow<'_, [u8]> {
+        if self.literal_keys.is_empty() {
+            return Cow::Borrowed(&self.keys);
+        }
+        let offset = self.total_keys() - self.keys.len();
+        let mut keys = self.keys.clone();
+        for &at in &self.literal_keys {
+            if let Some(key) = at.checked_sub(offset).and_then(|at| keys.get_mut(at)) {
+                *key = 0;
+            }
+        }
+        Cow::Owned(keys)
+    }
+
+    pub(crate) fn replace_keys(&mut self, start: usize, len: usize, keys: Vec<u8>) {
+        let offset = self.total_keys() - self.keys.len();
+        let end = offset + start + len;
+        self.literal_keys
+            .retain(|&at| at < offset + start || at >= end);
+        for at in &mut self.literal_keys {
+            if *at >= end {
+                *at = *at - len + keys.len();
+            }
+        }
+        self.keys.splice(start..start + len, keys);
+    }
+
     /// 删一个剩余键；总是清掉 `truncated`。没有剩余键返回 false。
     pub fn pop_key(&mut self) -> bool {
         self.truncated = false;
+        if self.keys.is_empty() {
+            return false;
+        }
+        let at = self.total_keys() - 1;
+        self.literal_keys.retain(|&position| position != at);
         self.keys.pop().is_some()
     }
 
@@ -140,6 +194,8 @@ impl Composition {
     }
 
     pub fn clear(&mut self) {
+        self.literal_keys.clear();
+        self.pinyin_pins.clear();
         self.segments.clear();
         self.keys.clear();
         self.truncated = false;

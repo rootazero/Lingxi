@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 import LingxiIOSAI
 import LingxiIOSRustBridge
 import LingxiIOSShared
@@ -225,8 +226,12 @@ struct SettingsTests {
         let controller = SettingsViewController(model: model)
         controller.loadViewIfNeeded()
         #expect(controller.exportButton.accessibilityIdentifier == "settings.exportConfig")
-        #expect(controller.statusLabel.text?.contains("/bundle/Dictionaries/base.lx") == true)
-        #expect(controller.statusLabel.text?.contains("学习存储=不可用") == true)
+        #expect(controller.statusLabel.text?.contains("内置") == true)
+        #expect(controller.statusLabel.text?.contains("基础词库") == true)
+        #expect(controller.statusLabel.text?.contains("领域词库未提供") == true)
+        #expect(controller.statusLabel.text?.contains("学习存储不可用") == true)
+        #expect(controller.statusLabel.text?.contains("CEFR 数据未提供") == true)
+        #expect(controller.statusLabel.text?.contains("/bundle/Dictionaries") == false)
     }
 
     @Test func actualSchemeControlPersistsNewValueAndPreservesUnrelatedJSON() throws {
@@ -246,12 +251,13 @@ struct SettingsTests {
         #expect(original.scheme == .quanpin)
         #expect(model.configuration.scheme == .xiaohe)
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["inputScheme"] as? String == "xiaohe")
+        #expect(json["inputMethod"] as? String == "shuangpin")
+        #expect(json["keyboardLayout"] as? String == "qwerty26")
         #expect(json["schemaVersion"] as? Int == IOSConfiguration.currentSchemaVersion)
         #expect(json["scheme"] == nil)
         #expect((json["futureSetting"] as? [String: Bool])?["keep"] == true)
         #expect(controller.statusLabel.text == model.diagnostic)
-        #expect(model.diagnostic.contains("已保存"))
+        #expect(model.diagnostic.hasPrefix("已保存\n"))
         #expect(try files.contentsOfDirectory(atPath: directory.path).sorted() == [".lingxi-config.lock", "config.json"])
         // A fresh controller must observe disk, not the first model's mutable state.
         let reopened = SettingsViewController(model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: directory)))
@@ -278,8 +284,8 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil),
                                    statisticsHostFactory: { _ in host })
         model.clearLearning()
-        #expect(model.learningDiagnostic.contains("清除学习统计与上下文"))
-        #expect(model.learningDiagnostic.contains("用户词条已保留"))
+        #expect(model.learningDiagnostic == "已清除学习统计；用户词条已保留")
+
 
         host.clearError = .ffi(IOSFrameError(stage: 4, code: 9, recoverable: false,
                                              userVisible: true, detail: "learner"))
@@ -356,8 +362,8 @@ struct SettingsTests {
             "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
             "dictionary", "statistics", "advanced", "about"
         ])
-        #expect(SettingsCategoryRegistry.allItemIDs.count == 81)
-        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 81)
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 78)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 78)
         #expect(SettingsCategory.dictionary.itemIDs.contains("auxiliaryDictionary"))
         #expect(SettingsItemDispositionRegistry.descriptor(for: "auxiliaryDictionary") != nil)
         #expect(SettingsCategory.chineseInput.itemIDs.contains("auxiliarySettings"))
@@ -370,11 +376,81 @@ struct SettingsTests {
         })
     }
 
+    @Test func chineseInputLayoutSelectorIsRegisteredAndPersistsAcrossReload() throws {
+        let items = SettingsCategory.chineseInput.itemIDs
+        let inputMethodIndex = try #require(items.firstIndex(of: "inputMethod"))
+        let layoutIndex = try #require(items.firstIndex(of: "keyboardLayout"))
+        let shuangpinIndex = try #require(items.firstIndex(of: "shuangpinScheme"))
+        #expect(inputMethodIndex < layoutIndex)
+        #expect(layoutIndex < shuangpinIndex)
+        #expect(SettingsItemDispositionRegistry.descriptor(for: "keyboardLayout")?.title == "键盘布局")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let model = SettingsModel(store: store)
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let layout = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" })
+        #expect(layout.accessibilityLabel == "键盘布局")
+        #expect(layout.numberOfSegments == 2)
+        #expect(layout.titleForSegment(at: 0) == "26 键")
+        #expect(layout.titleForSegment(at: 1) == "九宫格")
+        #expect(layout.selectedSegmentIndex == 0)
+
+        layout.selectedSegmentIndex = 1
+        layout.sendActions(for: .valueChanged)
+        #expect(model.configuration.keyboardLayout == .nineKey)
+        #expect(model.configuration.inputScheme == .nineKey)
+        #expect(try store.load().keyboardLayout == .nineKey)
+
+        let inputMethod = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" })
+        inputMethod.selectedSegmentIndex = 1
+        inputMethod.sendActions(for: .valueChanged)
+        let row = allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "settings.item.keyboardLayout" }
+        #expect(row?.isHidden == true)
+        #expect(model.configuration.inputScheme == .xiaohe)
+        inputMethod.selectedSegmentIndex = 0
+        inputMethod.sendActions(for: .valueChanged)
+        let restored = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" })
+        let restoredRow = allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "settings.item.keyboardLayout" }
+        #expect(restoredRow?.isHidden == false)
+        #expect(restored.selectedSegmentIndex == 1)
+    }
+
+    @Test func failedLayoutSaveRestoresTheStoredSegment() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = IOSConfiguration().withKeyboardLayout(.nineKey)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(configuration)
+        let owner = SettingsRuntimeOwner(configuration: configuration)
+        owner.shouldSave = false
+        let model = SettingsModel(store: store, runtimeOwner: owner)
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: model)
+        controller.loadViewIfNeeded()
+        let layout = allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" }
+        #expect(layout?.selectedSegmentIndex == 1)
+        layout?.selectedSegmentIndex = 0
+        layout?.sendActions(for: .valueChanged)
+        let restored = allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "keyboardLayout" }
+        #expect(restored?.selectedSegmentIndex == 1)
+        #expect(model.configuration.keyboardLayout == .nineKey)
+        #expect(!model.diagnostic.contains("已保存"))
+    }
+
     @Test func task7RootKeepsHooksVisibleAndNavigatesAllCategories() {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
         let controller = SettingsViewController(model: model)
         controller.loadViewIfNeeded()
-        #expect(controller.schemeControl.numberOfSegments == IOSInputScheme.allCases.count)
+        #expect(controller.schemeControl.numberOfSegments == IOSInputMethodFamily.allCases.count)
         #expect(controller.schemeControl.superview != nil)
         #expect(controller.statusLabel.superview != nil)
         #expect(controller.exportButton.superview != nil)
@@ -508,7 +584,8 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), runtimeOwner: owner)
         #expect(model.updateCloudSettings(endpoint: "https://api.deepseek.com/v1/chat/completions",
                                           model: "deepseek-chat", apiKey: "not-saved"))
-        #expect(model.diagnostic.contains("下次启用"))
+        #expect(model.diagnostic.hasPrefix("云端设置已保存\n"))
+        #expect(!model.diagnostic.contains("下次启用"))
         #expect(!model.diagnostic.contains("已有准入已关闭"))
     }
 
@@ -668,12 +745,13 @@ struct SettingsTests {
 
         let chinese = SettingsCategoryViewController(category: .chineseInput, model: model)
         chinese.loadViewIfNeeded()
-        let xiaohe = allSubviews(of: chinese.view).compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" }
-        xiaohe?.sendActions(for: .touchUpInside)
-        let refreshedXiaohe = allSubviews(of: chinese.view).compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" }
-        #expect(refreshedXiaohe?.title(for: .normal) == "选择")
+        let inputMethod = allSubviews(of: chinese.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" }
+        inputMethod?.selectedSegmentIndex = 1
+        inputMethod?.sendActions(for: .valueChanged)
+        let refreshedInputMethod = allSubviews(of: chinese.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" }
+        #expect(refreshedInputMethod?.selectedSegmentIndex == 0)
 
         let cloud = SettingsCategoryViewController(category: .cloud, model: model)
         cloud.loadViewIfNeeded()
@@ -736,17 +814,19 @@ struct SettingsTests {
         #expect(!model.learningDiagnostic.contains("已清除"))
     }
 
-    @Test func task7DictionaryPageDisplaysTypedRustOwnerProjection() {
+    @Test func dictionaryPageShowsResourceAvailabilityWithoutRuntimeInternals() {
+
         let host = SettingsStatisticsHost()
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
         let controller = SettingsCategoryViewController(category: .dictionary, model: model)
         controller.loadViewIfNeeded()
         let labels = allSubviews(of: controller.view).compactMap { ($0 as? UILabel)?.text }
-        #expect(labels.contains { $0.contains("entries=9") })
-        #expect(labels.contains { $0.contains("LM=有") })
-        #expect(labels.contains { $0.contains("Rust path=/rust/base.lx") })
+        #expect(labels.contains { $0.contains("基础词库") })
+        #expect(labels.contains { $0.contains("Rust path=") } == false)
+        #expect(labels.contains { $0.contains("entries=") } == false)
+        #expect(labels.contains { $0.contains("/rust/") } == false)
         #expect(host.dictionaryInfoCalls > 0)
-        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+        #expect(model.dictionaryDiagnostic == "词库状态已更新")
     }
 
     @Test func task7AboutNoticeActionReflectsPackagedResourceAvailability() {
@@ -785,6 +865,97 @@ struct SettingsTests {
         #expect(model.exportedConfigurationData() == nil)
         #expect(!model.exportRequiresConfirmation)
         #expect(model.advancedDiagnostic.contains("格式无效"))
+    }
+
+    @MainActor @Test(arguments: ["base", "lingxi_dictionary"], ["duplicate", "distinct", "selectionFailure"])
+    func dictionaryUpdateOwnerMigratesLegacyBundle(_ baseName: String, _ scenario: String) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let shared = root.appendingPathComponent("shared")
+        let app = root.appendingPathComponent("Fixture.app")
+        let keyboard = app.appendingPathComponent("PlugIns/LingxiKeyboard.appex")
+        let dictionaries = keyboard.appendingPathComponent("Dictionaries")
+        try files.createDirectory(at: dictionaries, withIntermediateDirectories: true)
+        for (bundle, type) in [(app, "APPL"), (keyboard, "XPC!")] {
+            let plist = try PropertyListSerialization.data(fromPropertyList: [
+                "CFBundleIdentifier": "test.migration.\(bundle.pathExtension)", "CFBundlePackageType": type
+            ], format: .xml, options: 0)
+            try plist.write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        let fixtures = Bundle(for: SettingsStatisticsHost.self)
+        let sample = try #require(fixtures.url(forResource: "sample", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let domainFixture = try #require(fixtures.url(forResource: "zun", withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let base = dictionaries.appendingPathComponent("\(baseName).lx")
+        let domain = dictionaries.appendingPathComponent("domain.lx")
+        try files.copyItem(at: sample, to: base)
+        try files.copyItem(at: domainFixture, to: domain)
+        let appBundle = try #require(Bundle(url: app))
+        _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: appBundle)
+        for url in [base, domain] {
+            #expect(files.fileExists(atPath: url.path))
+            try files.removeItem(at: url)
+        }
+        let resources = try IOSResourcePaths.forSettingsApp(appBundle: appBundle, sharedDirectoryURL: shared)
+        let distribution = try #require(resources.distribution)
+        #expect(distribution.supportsVersionedABI)
+        #expect(distribution.base.url.lastPathComponent.hasPrefix("legacy-base-"))
+        #expect(distribution.extensions.count == 1)
+        #expect(distribution.extensions.first?.url.lastPathComponent.hasPrefix("legacy-extension-") == true)
+        let engine = try RustFFIEngine(configuration: IOSRustHostConfiguration(resources: resources, configuration: IOSConfiguration()))
+        defer { engine.destroy() }
+        #expect(try engine.dictionaryInfo().entryCount > 0)
+        var frame = try engine.process(.reset(nowMs: 1))
+        for byte in "zun".utf8 { frame = try engine.process(.char(byte, nowMs: 2)) }
+        #expect(frame.candidates.contains { $0.text == "尊" })
+
+        let installation = DictionaryInstallation(root: shared.appendingPathComponent("dict"))
+        let firstDomain = try #require(try installation.importedResources().first { $0.kind == "extension" })
+        var selection = try installation.selection()
+        #expect(selection.enabledExtensionIDs == [firstDomain.id])
+        selection.enabledExtensionIDs.remove(firstDomain.id)
+        try installation.setSelection(selection)
+
+        // A later app bundle may repeat the disabled domain or supply a new one.
+        let secondApp = root.appendingPathComponent("UpdatedFixture.app")
+        let secondDictionaries = secondApp.appendingPathComponent("Dictionaries")
+        try files.createDirectory(at: secondDictionaries, withIntermediateDirectories: true)
+        try files.copyItem(at: app.appendingPathComponent("Info.plist"), to: secondApp.appendingPathComponent("Info.plist"))
+        let secondFixture = try #require(fixtures.url(forResource: scenario == "duplicate" ? "zun" : "zang",
+            withExtension: "lx", subdirectory: "ffi-fixtures"))
+        let secondSource = secondDictionaries.appendingPathComponent("domain.lx")
+        try files.copyItem(at: secondFixture, to: secondSource)
+        let secondBundle = try #require(Bundle(url: secondApp))
+        let marker = shared.appendingPathComponent("dict/legacy-ios-app-Dictionaries-domain-migrated")
+        var pendingID: String?
+        if scenario == "selectionFailure" {
+            let selectionFile = shared.appendingPathComponent("dict/selection.json")
+            try files.setAttributes([.immutable: true], ofItemAtPath: selectionFile.path)
+            defer { try? files.setAttributes([.immutable: false], ofItemAtPath: selectionFile.path) }
+            _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: secondBundle)
+            let registered = try installation.importedResources().filter { $0.kind == "extension" }
+            #expect(registered.count == 2)
+            pendingID = try #require(registered.first { $0.id != firstDomain.id }).id
+            #expect(!files.fileExists(atPath: marker.path))
+            #expect(files.fileExists(atPath: secondSource.path))
+            try files.setAttributes([.immutable: false], ofItemAtPath: selectionFile.path)
+            #expect(try installation.selection().enabledExtensionIDs.isEmpty)
+        }
+        _ = IOSDictionaryUpdateCoordinator(configurationDirectory: shared, appBundle: secondBundle)
+
+        let domains = try installation.importedResources().filter { $0.kind == "extension" }
+        let enabledIDs = try installation.selection().enabledExtensionIDs
+        #expect(domains.contains { $0.id == firstDomain.id })
+        #expect(files.fileExists(atPath: marker.path))
+        if scenario == "duplicate" {
+            #expect(domains.count == 1)
+            #expect(enabledIDs.isEmpty)
+        } else {
+            #expect(domains.count == 2)
+            let secondDomain = try #require(domains.first { $0.id != firstDomain.id })
+            if let pendingID { #expect(secondDomain.id == pendingID) }
+            #expect(enabledIDs == [secondDomain.id])
+        }
     }
 
     @Test(arguments: [true, false])
@@ -827,7 +998,7 @@ struct SettingsTests {
         }
     }
 
-    @Test func task7PartialNoticeReportsMissingPackagedName() throws {
+    @Test func task7PartialNoticeReportsShortSummaryWithoutMissingName() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let dictionaries = root.appendingPathComponent("Dictionaries")
@@ -845,7 +1016,25 @@ struct SettingsTests {
         for text in ["base notice", "emoji attribution", "level attribution", "English license"] {
             #expect(model.noticeContent?.contains(text) == true)
         }
-        #expect(model.noticeDiagnostic.contains("NOTICE-domain.txt"))
+        #expect(model.noticeDiagnostic == "部分许可证信息已就绪")
+        #expect(!model.noticeDiagnostic.contains("NOTICE-domain.txt"))
+    }
+
+    @Test func unavailableNoticeUsesShortSummaryWithoutMissingFileNames() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let info = try PropertyListSerialization.data(fromPropertyList: [
+            "CFBundleIdentifier": "test.notice.empty", "CFBundlePackageType": "BNDL"
+        ], format: .xml, options: 0)
+        try info.write(to: root.appendingPathComponent("Info.plist"))
+        let bundle = try #require(Bundle(url: root))
+        let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), noticeBundle: bundle)
+        #expect(model.noticeContent == nil)
+        #expect(model.noticeDiagnostic == "许可证信息暂不可用")
+        #expect(!model.noticeDiagnostic.contains("NOTICE-"))
+        #expect(!model.noticeDiagnostic.contains(root.path))
     }
 
     @Test func task7DictionaryDiagnosticRefreshesWithStatisticsOwner() {
@@ -853,10 +1042,11 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
         host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
         model.refreshDictionary()
-        #expect(model.dictionaryDiagnostic.contains("读取失败"))
+        #expect(model.dictionaryDiagnostic == "词库状态暂不可用")
+        #expect(!model.dictionaryDiagnostic.contains("read"))
         host.readError = nil
         model.refreshStatistics()
-        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
+        #expect(model.dictionaryDiagnostic == "词库状态已更新")
     }
 
     @Test func task7SuccessfulClearReplacesStaleDictionaryFailureDiagnostic() {
@@ -864,11 +1054,11 @@ struct SettingsTests {
         let model = SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil), statisticsHostFactory: { _ in host })
         host.readError = .ffi(IOSFrameError(stage: 8, code: 2, recoverable: false, userVisible: true, detail: "read"))
         model.refreshDictionary()
-        #expect(model.dictionaryDiagnostic.contains("读取失败"))
+        #expect(model.dictionaryDiagnostic == "词库状态暂不可用")
+        #expect(!model.dictionaryDiagnostic.contains("读取失败"))
         host.readError = nil
         model.clearLearning()
-        #expect(model.dictionaryDiagnostic.contains("dictionaryInfo owner"))
-        #expect(!model.dictionaryDiagnostic.contains("读取失败"))
+        #expect(model.dictionaryDiagnostic == "词库状态已更新")
     }
 
     @Test func task7CloudKeyExportWarningResetsAfterClearingKey() throws {
@@ -1052,11 +1242,16 @@ struct SettingsTests {
             .first { $0.accessibilityIdentifier == "jianpinEnabled" })
         jianpin.isOn = !jianpin.isOn
         jianpin.sendActions(for: .valueChanged)
-        let xiaohe = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "inputScheme.xiaohe" })
-        xiaohe.sendActions(for: .touchUpInside)
+        let inputMethod = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "inputMethod" })
+        inputMethod.selectedSegmentIndex = 1
+        inputMethod.sendActions(for: .valueChanged)
+        let shuangpinScheme = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISegmentedControl }
+            .first { $0.accessibilityIdentifier == "shuangpinScheme" })
+        shuangpinScheme.selectedSegmentIndex = 6
+        shuangpinScheme.sendActions(for: .valueChanged)
         let reopened = try store.load()
-        #expect(reopened.scheme == .xiaohe)
+        #expect(reopened.scheme == .ziguang)
         #expect(reopened.jianpinEnabled == jianpin.isOn)
         #expect(reopened.inputModeSwitchKey == "control")
         let json = try #require(JSONSerialization.jsonObject(
@@ -1105,14 +1300,14 @@ struct SettingsTests {
         controller.loadViewIfNeeded()
         let row = try #require(allSubviews(of: controller.view)
             .first { $0.accessibilityIdentifier == "settings.item.inputSettingsApply" })
-        #expect(allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }.prefix(2) == [
-            "重新读取设置",
-            "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。"
-        ])
+        let labels = allSubviews(of: row).compactMap { ($0 as? UILabel)?.text }
+        #expect(labels == ["重新读取设置", "重新读取设置"])
         let apply = try #require(allSubviews(of: row).compactMap { $0 as? UIButton }
             .first { $0.accessibilityIdentifier == "inputSettingsApply" })
         #expect(apply.title(for: .normal) == "重新读取设置")
         #expect(apply.accessibilityLabel == "重新读取设置")
+
+
         #expect(SettingsItemDispositionRegistry.disposition(for: "inputSettingsApply")
             == .runtimeControl(owner: "SettingsModel.reload / 只读 config.json"))
         apply.sendActions(for: .touchUpInside)
@@ -1120,7 +1315,8 @@ struct SettingsTests {
         #expect(model.configuration.behaviorRevision == changed.behaviorRevision)
         #expect(try store.load().behaviorRevision == changed.behaviorRevision)
         #expect(try Data(contentsOf: url) == beforeReload)
-        #expect(model.diagnostic.contains("无需重复写入"))
+        #expect(model.diagnostic.hasPrefix("设置已读取\n"))
+
     }
 
     @Test func nativePhoneMenuNavigatesToEveryFunctionalCategory() throws {
@@ -1155,6 +1351,8 @@ struct SettingsTests {
         let model = SettingsModel(store: store)
         let root = SettingsNavigationFactory.makeRoot(model: model, idiom: .pad)
         let split = try #require(root as? UISplitViewController)
+        #expect(split.preferredSplitBehavior == .tile)
+        #expect(split.preferredDisplayMode == .oneBesideSecondary)
         let primary = try #require(split.viewController(for: .primary) as? UINavigationController)
         let categories = try #require(primary.topViewController as? UITableViewController)
         categories.loadViewIfNeeded()
@@ -1173,6 +1371,33 @@ struct SettingsTests {
         let reloaded = try #require(allSubviews(of: page.view).compactMap { $0 as? UISwitch }
             .first { $0.accessibilityIdentifier == "showPinyinInCandidates" })
         #expect(!reloaded.isOn)
+    }
+
+    @Test func categoryScrollContentTracksAdjustedSafeAreaWidth() throws {
+        let controller = SettingsCategoryViewController(
+            category: .general, model: SettingsModel(store: AppGroupStore(sharedDirectoryURL: nil))
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 744, height: 1133))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.additionalSafeAreaInsets.left = 280
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+
+        let scroll = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIScrollView }.first)
+        let safeArea = controller.view.safeAreaLayoutGuide.layoutFrame
+        #expect(safeArea.minX == 280)
+        #expect(scroll.frame.minX == safeArea.minX)
+        #expect(scroll.frame.maxX == safeArea.maxX)
+
+        controller.additionalSafeAreaInsets.left = 0
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+        let fullWidthSafeArea = controller.view.safeAreaLayoutGuide.layoutFrame
+        #expect(fullWidthSafeArea.minX == 0)
+        #expect(scroll.frame.minX == fullWidthSafeArea.minX)
+        #expect(scroll.frame.maxX == fullWidthSafeArea.maxX)
     }
 
     @Test func nativeMenuRetainsMainAppVoiceEntryWithoutRequestingPermissions() throws {

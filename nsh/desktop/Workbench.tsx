@@ -43,6 +43,7 @@ function voiceStatus(state: VoiceState): string {
     default: return "未录音";
   }
 }
+import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -106,6 +107,8 @@ export function Workbench(props: {
     captureGeneration += 1;
     captureRequested.set(true);
   }
+  const dictionary = signal(controller.state.dictionary);
+  const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
   function releaseNativeCapture() {
     captureGeneration += 1;
@@ -126,6 +129,7 @@ export function Workbench(props: {
   let releaseKeymap = () => {};
   cleanup(() => {
     alive = false;
+    clearTimeout(dictionaryTimer);
     setPreviewFocused(false);
     releaseKeymap();
     host.cancelRewrite();
@@ -233,6 +237,21 @@ export function Workbench(props: {
         if (alive) aiBridgeError.set("原生 AI 任务未完成；L1 仍可使用");
       });
     }
+    dictionary.set(controller.state.dictionary);
+    dictionaryUpdates.set(controller.state.dictionaryUpdates);
+  }
+
+  function pollDictionaryUpdates() {
+    if (!alive) return;
+    controller.pollDictionaryUpdates();
+    synchronize(false);
+    dictionaryTimer = setTimeout(pollDictionaryUpdates, 2000);
+  }
+  let dictionaryTimer = setTimeout(pollDictionaryUpdates, 0);
+
+  function dictionaryCommand(action: DictionaryUpdateAction, checks?: boolean, install?: boolean) {
+    controller.dictionaryUpdate(action, checks, install);
+    synchronize(false);
   }
 
   function refreshNativeAi() {
@@ -396,6 +415,7 @@ export function Workbench(props: {
     inputPreviewOpen.set(false);
     controller.flushPersistence();
     alive = false;
+    clearTimeout(dictionaryTimer);
     host.cancelRewrite();
     controller.dispose();
   });
@@ -431,9 +451,10 @@ export function Workbench(props: {
   Menu.setMenuBar("autoHide");
 
   function dictionaryInfo() {
-    if (!controller.state.dictionary) return null;
+    const info = dictionary();
+    if (!info) return null;
     return {
-      ...controller.state.dictionary,
+      ...info,
       scheme: settings().inputScheme,
       schemeCode: ["quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"].indexOf(settings().inputScheme),
     };
@@ -459,6 +480,8 @@ export function Workbench(props: {
         aiDraft={aiDraft()}
         aiSaveStatus={aiSaveStatus()}
         dictionary={dictionaryInfo()}
+        dictionaryUpdates={dictionaryUpdates()}
+        onDictionaryCommand={dictionaryCommand}
         supplementalSources={supplementalSources()}
         dictionaryLibrary={dictionaryLibrary()}
         learning={learning()}

@@ -1,3 +1,4 @@
+import LingxiDictionaryStorage
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -70,6 +71,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
     public static let groupIdentifier = "group.com.lingxi.shared"
     public let storage: IOSConfigurationStorage
     private let directoryURL: URL?
+    public var configurationDirectoryURL: URL? { directoryURL }
     private let localDirectoryURL: URL?
     private let readConfigurationData: @Sendable (FileHandle) throws -> Data
 
@@ -232,6 +234,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             object["cloudApiKey"] = configuration.cloudApiKey
             object["l2Consent"] = owned["l2Consent"]
             object["voiceCloudConsent"] = owned["voiceCloudConsent"]
+            object.removeValue(forKey: "inputScheme") // Legacy runtime projection is no longer persisted.
             object.removeValue(forKey: "scheme") // schema-1 alias is decode-only.
             let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
             try writePrivately(data, to: url, directory: directory)
@@ -295,14 +298,15 @@ public enum IOSResourceError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .dictionaryUnavailable: "内置基础词库不可用。"
-        case .domainDictionaryUnavailable: "内置领域词库不可用。"
+        case .dictionaryUnavailable: "基础词库尚未就绪，请打开灵犀 App 完成词库初始化。"
+        case .domainDictionaryUnavailable: "扩展词库不可用，请在灵犀 App 中检查词库。"
         }
     }
 }
 
 public enum IOSDictionarySource: Equatable, Sendable {
     case bundled
+    case downloaded
 }
 
 public struct IOSResourceDiagnostics: Equatable, Sendable {
@@ -334,33 +338,42 @@ public struct IOSResourceDiagnostics: Equatable, Sendable {
 /// Extension-owned resources only. Settings must never invoke the learning-directory factory.
 public struct IOSResourcePaths: Sendable {
     public let dictionaryPath: String
-    public let domainPath: String?
+    public let domainPaths: [String]
+    public var domainPath: String? { domainPaths.isEmpty ? nil : domainPaths.joined(separator: "\n") }
+    public let distribution: DictionaryHostResources?
+    public let auxiliaryPath: String?
+    public let sharedDirectoryURL: URL?
     public let learningDirectoryPath: String?
     public let learningStorageUnavailable: Bool
     public let englishPath: String?
     public let emojiPath: String?
     public let levelsPath: String?
+    public let dictionarySource: IOSDictionarySource
     public static let learningDirectoryName = "KeyboardLearning"
     public static let levelsFileName = "levels-en.tsv"
 
     public init(
-        dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil
+        dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
+        dictionarySource: IOSDictionarySource = .bundled,
+        englishPath: String? = nil, emojiPath: String? = nil, levelsPath: String? = nil,
+        auxiliaryPath: String? = nil, distribution: DictionaryHostResources? = nil,
+        sharedDirectoryURL: URL? = nil
     ) throws(IOSResourceError) {
         let files = FileManager.default
         guard Self.isReadableRegularFile(dictionaryPath, files: files) else { throw .dictionaryUnavailable }
-        if let domainPath, !Self.isReadableRegularFile(domainPath, files: files) {
+        let domains = distribution?.extensions.map(\.url.path) ?? domainPath.map { [$0] } ?? []
+        guard domains.allSatisfy({ Self.isReadableRegularFile($0, files: files) }) else {
             throw .domainDictionaryUnavailable
         }
         self.dictionaryPath = dictionaryPath
-        self.domainPath = domainPath
-        let resources = URL(fileURLWithPath: dictionaryPath).deletingLastPathComponent()
-        func readableSibling(_ name: String) -> String? {
-            let path = resources.appendingPathComponent(name).path
-            return Self.isReadableRegularFile(path, files: files) ? path : nil
-        }
-        englishPath = readableSibling("english-words.tsv")
-        emojiPath = readableSibling("emoji-annotations.tsv")
-        levelsPath = readableSibling(Self.levelsFileName)
+        self.domainPaths = domains
+        self.distribution = distribution
+        self.sharedDirectoryURL = sharedDirectoryURL
+        self.dictionarySource = dictionarySource
+        self.englishPath = englishPath
+        self.emojiPath = emojiPath
+        self.levelsPath = levelsPath
+        self.auxiliaryPath = auxiliaryPath
         var isDirectory: ObjCBool = false
         let available: Bool
         if let learningDirectoryPath, Self.isAbsolutePath(learningDirectoryPath) {
@@ -376,7 +389,7 @@ public struct IOSResourcePaths: Sendable {
         IOSResourceDiagnostics(
             dictionaryPath: dictionaryPath, domainPath: domainPath,
             learningDirectoryPath: learningDirectoryPath,
-            learningStorageAvailable: !learningStorageUnavailable, dictionarySource: .bundled,
+            learningStorageAvailable: !learningStorageUnavailable, dictionarySource: dictionarySource,
             englishPath: englishPath, emojiPath: emojiPath, levelsPath: levelsPath
         )
     }
@@ -385,29 +398,56 @@ public struct IOSResourcePaths: Sendable {
     public static func forSettingsApp(
         appBundle: Bundle = .main, sharedDirectoryURL: URL? = AppGroupStore.sharedContainerURL()
     ) throws(IOSResourceError) -> Self {
-        guard let extensionBundle = embeddedKeyboardBundle(in: appBundle) else { throw .dictionaryUnavailable }
-        let (dictionary, domain) = try bundledDictionaries(in: extensionBundle)
         let learning = sharedDirectoryURL?.appendingPathComponent(learningDirectoryName, isDirectory: true)
-        return try Self(
-            dictionaryPath: dictionary.path, domainPath: domain?.path, learningDirectoryPath: learning?.path
-        )
+        return try resolved(bundle: embeddedKeyboardBundle(in: appBundle), sharedDirectoryURL: sharedDirectoryURL, learning: learning)
     }
 
     public static func forKeyboard(
         extensionBundle: Bundle = .main, sharedDirectoryURL: URL?
     ) throws(IOSResourceError) -> Self {
-        let (dictionary, domain) = try bundledDictionaries(in: extensionBundle)
         let learning = sharedDirectoryURL?.appendingPathComponent(learningDirectoryName, isDirectory: true)
         if let learning {
             do {
                 try FileManager.default.createDirectory(at: learning, withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
             } catch {
-                return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path)
+                return try resolved(bundle: extensionBundle, sharedDirectoryURL: sharedDirectoryURL, learning: nil)
             }
         }
-        return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path,
-                        learningDirectoryPath: learning?.path)
+        return try resolved(bundle: extensionBundle, sharedDirectoryURL: sharedDirectoryURL, learning: learning)
+    }
+
+    private static func resolved(bundle: Bundle?, sharedDirectoryURL: URL?, learning: URL?) throws(IOSResourceError) -> Self {
+        if let sharedDirectoryURL {
+            let installation = DictionaryInstallation(root: sharedDirectoryURL.appendingPathComponent("dict"))
+            if let selection = try? installation.hostResources() {
+                return try Self(dictionaryPath: selection.base.url.path,
+                                learningDirectoryPath: learning?.path, dictionarySource: .downloaded,
+                                englishPath: selection.english?.url.path, emojiPath: selection.emoji?.url.path,
+                                levelsPath: selection.levels?.url.path,
+                                auxiliaryPath: selection.auxiliary.first { $0.id == "builtin-strokes" }?.url.path,
+                                distribution: selection, sharedDirectoryURL: sharedDirectoryURL)
+            }
+            let flatBase = installation.root.appendingPathComponent("base.lx")
+            let flatDomain = installation.root.appendingPathComponent("domain.lx")
+            if isReadableRegularFile(flatBase.path, files: .default) {
+                return try Self(dictionaryPath: flatBase.path,
+                                domainPath: isReadableRegularFile(flatDomain.path, files: .default) ? flatDomain.path : nil,
+                                learningDirectoryPath: learning?.path, dictionarySource: .downloaded,
+                                sharedDirectoryURL: sharedDirectoryURL)
+            }
+        }
+        guard let bundle else { throw .dictionaryUnavailable }
+        let (dictionary, domain) = try bundledDictionaries(in: bundle)
+        func bundledTable(_ name: String) -> String? {
+            let url = bundle.url(forResource: name, withExtension: "tsv", subdirectory: "Dictionaries")
+                ?? bundle.url(forResource: name, withExtension: "tsv")
+            return url.flatMap { isReadableRegularFile($0.path, files: .default) ? $0.path : nil }
+        }
+        return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path, learningDirectoryPath: learning?.path,
+                        englishPath: bundledTable("english-words"), emojiPath: bundledTable("emoji-annotations"),
+                        levelsPath: bundledTable("levels-en"), auxiliaryPath: bundledTable("aux-strokes"),
+                        sharedDirectoryURL: sharedDirectoryURL)
     }
 
     public static func embeddedKeyboardBundle(in appBundle: Bundle = .main) -> Bundle? {

@@ -902,7 +902,8 @@ fn create_rejects_bad_config_without_writing_handle() {
 
     // 合法绝对路径当前只做 ABI 语法校验：英语层尚未接入引擎，不检查文件是否存在。
     let mut cfg = config(&dict, None, 9, 0);
-    cfg.english_path = lx_bytes("/nonexistent/lingxi-english-words.tsv");
+    let english = std::env::temp_dir().join("nonexistent-lingxi-english-words.tsv");
+    cfg.english_path = lx_bytes(english.to_str().unwrap());
     let mut out: *mut LxHost = ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut out) }, LxStatus::Ok);
     unsafe { lx_host_destroy(out) };
@@ -1430,6 +1431,7 @@ fn scheme_info_covers_every_frozen_code() {
         "abc",
         "jiajia",
         "ziguang",
+        "ninekey",
     ];
     for (code, name) in expected.iter().enumerate() {
         let (status, info) = read_scheme_info(host, code as u32);
@@ -1440,13 +1442,11 @@ fn scheme_info_covers_every_frozen_code() {
         assert_eq!(&key, name);
     }
 
-    for code in [8u32, 99] {
-        assert_eq!(
-            read_scheme_info(host, code).0,
-            LxStatus::InvalidArgument,
-            "越界 code {code} 必须拒绝"
-        );
-    }
+    assert_eq!(
+        read_scheme_info(host, 99u32).0,
+        LxStatus::InvalidArgument,
+        "越界 code 99 必须拒绝"
+    );
     assert_eq!(
         read_scheme_info(ptr::null_mut(), 0).0,
         LxStatus::InvalidArgument
@@ -1518,7 +1518,7 @@ fn create_accepts_legacy_v1_and_v2_configs() {
 fn legacy_track_a_layouts_are_frozen() {
     assert_eq!(size_of::<LxEvent>(), 40);
     assert_eq!(align_of::<LxEvent>(), 8);
-    assert_eq!(size_of::<LxFrame>(), 120);
+    assert_eq!(size_of::<LxFrame>(), 136);
     assert_eq!(align_of::<LxFrame>(), 8);
     assert_eq!(size_of::<LxHostConfig>(), 112);
     assert_eq!(align_of::<LxHostConfig>(), 8);

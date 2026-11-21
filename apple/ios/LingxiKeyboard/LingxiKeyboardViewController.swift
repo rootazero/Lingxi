@@ -2,6 +2,7 @@ import LingxiIOSAI
 import LingxiIOSLayout
 import LingxiIOSRustBridge
 import LingxiIOSShared
+import LingxiIOSVoice
 import UIKit
 import os.log
 
@@ -31,9 +32,10 @@ class LingxiKeyboardViewController: UIInputViewController {
     private(set) var sessionError: KeyboardSessionError?
     private(set) var interactionRouter: KeyboardInteractionRouter?
     private(set) var rootView: KeyboardRootView?
+    private var speechCoordinator: KeyboardSpeechCoordinator?
     private(set) var effectiveConfiguration = IOSConfiguration()
     private(set) var configurationSaveDiagnostic: String?
-    private(set) var schemeChoiceMenu: UIAlertController?
+    private(set) var schemeChoiceMenu: KeyboardSchemeMenu?
     private var effectiveStore: AppGroupStore?
     private var configurationSignal: IOSConfigurationLiveSignal?
     private var processScheme: IOSInputScheme?
@@ -43,16 +45,26 @@ class LingxiKeyboardViewController: UIInputViewController {
     private var maintenanceDiagnostic: String?
     private var idleTask: Task<Void, Never>?
     private var idleTaskEpoch: UInt64?
-    private var heightConstraint: NSLayoutConstraint?
-
     var inputModeActions: KeyboardInputModeActions {
         KeyboardInputModeActions(advance: { [weak self] in self?.advanceToNextInputMode() },
             showList: { [weak self] view, event in self?.handleInputModeList(from: view, with: event) })
     }
 
+    override func loadView() {
+        // The default style adds a top backdrop extension on iOS 27.2.
+        inputView = UIInputView(frame: .zero, inputViewStyle: .keyboard)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        inputView?.allowsSelfSizing = true
+        // The custom iPad footer owns its microphone action; UIKit must not add another dictation key.
+        hasDictationKey = true
+        // UIKit owns the backdrop and footer; constrain only the extension's content.
+        inputView?.allowsSelfSizing = false
+        let viewHeight = view.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
+        viewHeight.priority = .required
+        viewHeight.isActive = true
+        viewHeightConstraint = viewHeight
         activateSession()
     }
 
@@ -63,17 +75,25 @@ class LingxiKeyboardViewController: UIInputViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if heightConstraint?.constant != preferredKeyboardHeight { heightConstraint?.constant = preferredKeyboardHeight }
+        let target = preferredKeyboardHeight
+        if viewHeightConstraint?.constant != target { viewHeightConstraint?.constant = target }
         refreshKeyboard()
     }
 
+    private var viewHeightConstraint: NSLayoutConstraint?
     private var preferredKeyboardHeight: CGFloat {
-        // Measured portrait budgets. Unsupported shapes are not promoted to supported layouts.
-        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 340) : 348
+        traitCollection.userInterfaceIdiom == .pad ? (view.bounds.width >= 950 ? 403 : 265) :
+            KeyboardLayout.phoneContentHeight(canvasWidth: view.bounds.width, scheme: effectiveConfiguration.scheme,
+                inputState: interactionRouter?.inputState ?? .init())
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        schemeChoiceMenu?.removeFromSuperview()
+        schemeChoiceMenu = nil
+        rootView?.schemeMenu = nil
         deactivateSession()
+        speechCoordinator?.cancel()
+        speechCoordinator = nil
         super.viewWillDisappear(animated)
     }
 
@@ -112,7 +132,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         auxiliaryDiagnostic = nil
         fallbackDiagnostic = loaded.issue?.localizedDescription
         let scheme = effectiveConfiguration.scheme.displayName
-        activationDiagnostic = "本地离线 L1：\(scheme)。键盘扩展不录音；语音请使用系统听写或主 App。"
+        activationDiagnostic = "本地离线 L1：\(scheme)。语音输入由灵犀键盘话筒启动，识别结果在本地上屏。"
         if let issue = loaded.issue { activationDiagnostic += issue.localizedDescription }
         do {
             let paths = try resourcePaths()
@@ -153,6 +173,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         do { try session.setScheme(scheme, nowMs: monotonicMilliseconds()) }
         catch { sessionError = error; refreshKeyboard(); return false }
         effectiveConfiguration = effectiveConfiguration.withScheme(scheme)
+        interactionRouter?.resetForSchemeChange()
         do {
             guard let effectiveStore else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
             _ = try effectiveStore.mutate { $0.withScheme(scheme) }
@@ -170,27 +191,44 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     private func showSchemeChoices(in rect: CGRect) {
-        let menu = UIAlertController(title: "拼音方案", message: nil, preferredStyle: .actionSheet)
-        for scheme in IOSInputScheme.allCases {
-            menu.addAction(UIAlertAction(title: scheme.displayName, style: .default) { [weak self] _ in
-                self?.selectScheme(scheme)
-            })
+        guard let root = rootView else { return }
+        root.cancelTouches()
+        schemeChoiceMenu?.removeFromSuperview()
+        let menu = KeyboardSchemeMenu(frame: root.bounds) { [weak self] scheme in
+            guard let self else { return false }
+            if let scheme, !self.selectScheme(scheme) { return false }
+            self.schemeChoiceMenu?.removeFromSuperview()
+            self.schemeChoiceMenu = nil
+            self.rootView?.schemeMenu = nil
+            UIAccessibility.post(notification: .layoutChanged, argument: self.rootView)
+            return true
         }
-        menu.addAction(UIAlertAction(title: "取消", style: .cancel))
-        menu.popoverPresentationController?.sourceView = rootView
-        menu.popoverPresentationController?.sourceRect = rect
+        menu.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         schemeChoiceMenu = menu
-        present(menu, animated: true)
+        root.addSubview(menu)
+        root.schemeMenu = menu
+        UIAccessibility.post(notification: .screenChanged, argument: menu)
     }
 
     private func installCanvas() {
         guard let session else { return }
         interactionRouter?.deactivate()
         rootView?.cancelTouches()
-        heightConstraint?.isActive = false
         rootView?.removeFromSuperview()
+        let speech = KeyboardSpeechCoordinator(
+            locale: { [weak self] in Locale(identifier: self?.effectiveConfiguration.voiceLocaleIdentifier ?? Locale.current.identifier) },
+            insertText: { [weak self] text in self?.textDocumentProxy.insertText(text) })
+        speech.onChange = { [weak self, weak speech] in
+            guard self != nil, let speech else { return }
+            if case let .failed(message) = speech.status {
+                UIAccessibility.post(notification: .announcement, argument: message)
+            }
+        }
+        speechCoordinator?.cancel()
+        speechCoordinator = speech
         let router = KeyboardInteractionRouter(session: session, inputModeActions: inputModeActions,
             hide: { [weak self] in self?.dismissKeyboard() }, nowMs: { [weak self] in self?.monotonicMilliseconds() ?? 0 })
+        router.onDictation = { [weak speech] in speech?.toggle() }
         router.onSchemeChoices = { [weak self] in self?.showSchemeChoices(in: $0) }
         router.onSelectScheme = { [weak self] in self?.selectScheme($0) ?? false }
         let root = KeyboardRootView(router: router)
@@ -198,18 +236,13 @@ class LingxiKeyboardViewController: UIInputViewController {
         rootView = root
         interactionRouter = router
         view.addSubview(root)
-        // Size the hosted canvas, not the system-owned input view. A complete content
-        // constraint chain lets UIKit observe fitting-size changes and resize the remote host.
-        let height = root.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
-        height.priority = .init(999)
+        // The controller requests content height once; the canvas follows the host's bounds.
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             root.topAnchor.constraint(equalTo: view.topAnchor),
-            root.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            height
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        heightConstraint = height
         router.onChange = { [weak self, weak router] in
             guard let self, let router, self.interactionRouter === router else { return }
             self.sessionError = router.lastError
@@ -225,29 +258,37 @@ class LingxiKeyboardViewController: UIInputViewController {
     }
 
     private func refreshKeyboard() {
+        if viewHeightConstraint?.constant != preferredKeyboardHeight {
+            viewHeightConstraint?.constant = preferredKeyboardHeight
+            view.setNeedsLayout()
+        }
         guard let root = rootView else { return }
         // An extension's hosted window need not belong to UIApplication.connectedScenes.
         // Use this view's screen, never a process-global screen or an invented viewport.
         let size = view.window?.windowScene?.effectiveGeometry.coordinateSpace.bounds.size
             ?? view.window?.screen.bounds.size ?? .zero
+        let insets = view.safeAreaInsets
         os_log(.info, log: OSLog(subsystem: "com.lingxi.app.keyboard", category: "layout"),
                "refreshKeyboard viewport=(%g,%g), canvas=(%g,%g), view=(%g,%g)",
                size.width, size.height, root.bounds.width, root.bounds.height, view.bounds.width, view.bounds.height)
-        let insets = view.safeAreaInsets
         let idiom: KeyboardTraits.Idiom = switch traitCollection.userInterfaceIdiom {
         case .phone: .phone; case .pad: .pad; default: .other
         }
         let category = traitCollection.preferredContentSizeCategory
         let contentSize: KeyboardTraits.ContentSize = category.isAccessibilityCategory ? .accessibility :
             ([UIContentSizeCategory.extraSmall, .small, .medium].contains(category) ? .small : .large)
+        // Fall back to preferredKeyboardHeight on the first render before AutoLayout resolves root.bounds.
+        let availableHeight = root.bounds.height > 0 ? root.bounds.height : preferredKeyboardHeight
+        let canvasWidth = root.bounds.width > 0 ? root.bounds.width : view.bounds.width
         let traits = KeyboardTraits(idiom: idiom,
             hostViewport: .init(width: size.width, height: size.height),
-            canvasWidth: root.bounds.width, availableHeight: root.bounds.height,
+            canvasWidth: canvasWidth, availableHeight: availableHeight,
             safeArea: .init(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right),
             appearance: traitCollection.userInterfaceStyle == .dark ? .dark : .light,
             contrast: traitCollection.accessibilityContrast == .high ? .high : .normal,
             contentSize: contentSize, inputContext: inputContext,
-            returnAction: session?.returnAction ?? .unsupported)
+            returnAction: session?.returnAction ?? .unsupported,
+            iPadKeyboardForm: effectiveConfiguration.iPadKeyboardForm)
         renderKeyboard(traits: traits)
     }
 
@@ -296,7 +337,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         let baseline = KeyboardLayout.make(traits: traits, frame: baselineFrame,
             candidateTextWidths: CandidateStripView.measuredWidths(frame: baselineFrame, traits: root.traitCollection),
             showsDiagnostic: root.statusMessage != nil, showsPanelEcho: !baselineFrame.panelEchoText.isEmpty,
-            wideDiagnostic: status?.wide == true)
+            wideDiagnostic: status?.wide == true, scheme: effectiveConfiguration.scheme)
         if baseline.mode != .unsupported {
             session.ai?.measure(UInt32(baseline.candidateStrip.cells.filter { $0.hitFrame.width > 0 && $0.hitFrame.height > 0 }.count))
         }
@@ -308,7 +349,8 @@ class LingxiKeyboardViewController: UIInputViewController {
             revealHighlight: router.revealHighlight, showsDiagnostic: root.statusMessage != nil,
             showsPanelEcho: !presentationFrame.panelEchoText.isEmpty, wideDiagnostic: status?.wide == true,
             candidateItems: items, candidateItemWidths: CandidateStripView.measuredWidths(items: items, traits: root.traitCollection),
-            spaceLabel: effectiveConfiguration.scheme == .quanpin ? "拼" : "双")
+            spaceLabel: effectiveConfiguration.scheme.inputMethod == .quanpin ? "拼" : "双", scheme: effectiveConfiguration.scheme,
+            pinyinScrollOffset: router.pinyinScrollOffset)
         if layout.mode == .unsupported && session.isActive {
             root.statusMessage = "当前键盘形态暂不支持，请切换或收起键盘。"
             root.statusSummary = "请切换键盘"

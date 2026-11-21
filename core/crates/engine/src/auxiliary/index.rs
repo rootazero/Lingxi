@@ -83,8 +83,8 @@ impl AuxiliaryIndex {
         if let Some(codes) = self.explicit_codes(text) {
             return codes.iter().any(|code| code.as_bytes().starts_with(prefix));
         }
-        self.derive_impl(text)
-            .is_some_and(|code| code.as_bytes().starts_with(prefix))
+        self.derive_code(text)
+            .is_some_and(|(code, len)| code[..len].starts_with(prefix))
     }
 
     /// 匹配 `prefix` 的第一个码（注释展示）；显式多码按规范序取首个匹配。
@@ -95,51 +95,54 @@ impl AuxiliaryIndex {
                 .find(|code| code.as_bytes().starts_with(prefix))
                 .map(|code| code.to_string());
         }
-        self.derive_impl(text)
-            .filter(|code| code.as_bytes().starts_with(prefix))
-            .map(|code| code.to_string())
+        let (code, len) = self.derive_code(text)?;
+        let code = &code[..len];
+        if !code.starts_with(prefix) {
+            return None;
+        }
+        std::str::from_utf8(code).ok().map(str::to_owned)
     }
 
     /// 首个规范码（非辅助态注释用）。
     pub fn first_code(&self, text: &str) -> Option<String> {
-        if let Some(codes) = self.explicit_codes(text) {
-            return codes.first().map(|code| code.to_string());
-        }
-        self.derive_impl(text).map(|code| code.to_string())
+        self.matching_code(text, b"")
     }
 
     /// 按规则派生单码；任一字缺码或非汉字 → 整体不派生。
-    fn derive_impl(&self, text: &str) -> Option<Box<str>> {
+    fn derive_code(&self, text: &str) -> Option<([u8; 4], usize)> {
         if self.rule == AuxiliaryWordRule::None {
             return None;
         }
-        // Validate all characters, including those the word rule does not sample.
-        let heads = text
-            .chars()
-            .map(|c| self.first_code_char(c))
-            .collect::<Option<Vec<_>>>()?;
-        if heads.len() < 2 {
+        // Keep the first three heads and the last one. Still validate every
+        // scalar, including the ones not sampled by the rule.
+        let mut code = [0; 4];
+        let mut len = 0;
+        for c in text.chars() {
+            len = (len + 1).min(code.len());
+            code[len - 1] = self.first_code_byte(c)?;
+        }
+        if len < 2 {
             return None;
         }
-        let code: String = match self.rule {
-            AuxiliaryWordRule::None => return None,
-            AuxiliaryWordRule::FirstLast => [heads[0], *heads.last()?].iter().collect(),
-            AuxiliaryWordRule::Stroke if heads.len() < 4 => heads.iter().collect(),
-            AuxiliaryWordRule::Stroke => [heads[0], heads[1], heads[2], *heads.last()?]
-                .iter()
-                .collect(),
-        };
-        Some(code.into_boxed_str())
+        match self.rule {
+            AuxiliaryWordRule::None => None,
+            AuxiliaryWordRule::FirstLast => {
+                code[1] = code[len - 1];
+                Some((code, 2))
+            }
+            AuxiliaryWordRule::Stroke => Some((code, len)),
+        }
     }
 
     /// 单字的「首码 / 首笔」= 其显式首个码的首字母；非汉字或缺码返回 `None`。
-    fn first_code_char(&self, c: char) -> Option<char> {
+    fn first_code_byte(&self, c: char) -> Option<u8> {
         if !is_hanzi(c) {
             return None;
         }
         let mut buf = [0u8; 4];
         let text = c.encode_utf8(&mut buf);
-        self.explicit_codes(text)?.first()?.chars().next()
+        // parse_record only admits lowercase ASCII codes.
+        self.explicit_codes(text)?.first()?.bytes().next()
     }
 }
 

@@ -18,11 +18,14 @@ pub(super) struct CaseResult {
     pub matched: Option<usize>,
     pub ref_chars: usize,
     pub exact: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<super::diagnostics::CandidateObservation>,
 }
 
 impl CaseResult {
-    pub fn new(case: &Case, hypothesis: Option<String>) -> Self {
-        let skipped = hypothesis.is_none();
+    pub fn new(case: &Case, result: Result<String, &'static str>) -> Self {
+        let reason = result.as_ref().err().copied();
+        let hypothesis = result.ok();
         let matched = hypothesis
             .as_deref()
             .map(|h| metrics::char_matches(&case.sentence, h).0);
@@ -30,8 +33,12 @@ impl CaseResult {
         Self {
             data_row: case.data_row,
             physical_line: case.line,
-            status: if skipped { "skipped" } else { "evaluated" },
-            reason: skipped.then_some("max_keys"),
+            status: if reason.is_some() {
+                "skipped"
+            } else {
+                "evaluated"
+            },
+            reason,
             reference: case.sentence.clone(),
             hypothesis,
             typed_keys: case.keys.clone(),
@@ -42,6 +49,7 @@ impl CaseResult {
             matched,
             ref_chars: case.sentence.chars().count(),
             exact,
+            diagnostics: None,
         }
     }
 }
@@ -57,6 +65,8 @@ struct CaseReport<'a> {
 struct PassReport<'a> {
     kind: &'a str,
     totals: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate_diagnostics: Option<Value>,
     cases: Vec<CaseReport<'a>>,
 }
 
@@ -65,9 +75,12 @@ struct EvaluationReport<'a> {
     schema_version: u32,
     scheme: &'a str,
     set: &'a Path,
+    set_sha256: &'a str,
     dict: &'a Path,
     domain: Option<&'a Path>,
     domain_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aux_table: Option<&'a Path>,
     engine_config: Value,
     learner_config: Value,
     learning_mode: &'a str,
@@ -135,9 +148,11 @@ pub(super) fn write(
         schema_version: 1,
         scheme: &options.scheme,
         set: &options.set,
+        set_sha256: &setup.set_sha256,
         dict: &options.dict,
         domain: options.domain.as_deref(),
         domain_bytes: setup.domain_bytes,
+        aux_table: options.aux_table.as_deref(),
         engine_config: engine_config(setup),
         learner_config: learner_config(setup),
         learning_mode: if options.learn.is_some() {
@@ -154,6 +169,9 @@ pub(super) fn write(
             .map(|(kind, pass)| PassReport {
                 kind,
                 totals: totals(pass),
+                candidate_diagnostics: options
+                    .candidate_diagnostics
+                    .then(|| super::diagnostics::totals(pass)),
                 cases: pass
                     .cases
                     .iter()

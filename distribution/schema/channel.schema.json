@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lingxi dictionary channel v1",
+  "type": "object",
+  "required": ["schema_version", "releases", "withdrawn_release_ids"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "withdrawn_release_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "releases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["series", "release_id", "manifest_url", "manifest_sha256", "capabilities"],
+        "properties": {
+          "series": {"$ref": "manifest.schema.json#/$defs/name"},
+          "release_id": {"type": "string"},
+          "manifest_url": {"$ref": "manifest.schema.json#/$defs/url"},
+          "manifest_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "capabilities": {"$ref": "manifest.schema.json#/$defs/capabilities"}
+        }
+      }
+    }
+  }
+}

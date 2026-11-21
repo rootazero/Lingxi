@@ -17,6 +17,7 @@
 // `LingxiConfigurationStore`。
 
 import AppKit
+import os
 
 @testable import CandidatePanelController
 import Foundation
@@ -844,6 +845,26 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertFalse(h.backend.learningFlags.contains(false), "本次会话不应出现 setLearning(false)")
     }
 
+    func testSecureInputTransitionsControlLearningAndPanelWithoutStoppingL1() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertEqual(h.backend.learningFlags.last, true)
+        XCTAssertNotNil(h.panel.visibleSnapshot)
+
+        secure.withLock { $0 = true }
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.learningFlags.last, false)
+        XCTAssertNil(h.panel.visibleSnapshot)
+        XCTAssertEqual(h.backend.raw, "ni", "安全输入仍须保持 L1 可用")
+
+        secure.withLock { $0 = false }
+        XCTAssertTrue(h.controller.handle(keyEvent("h", keyCode: 4), client: h.client))
+        XCTAssertEqual(h.backend.learningFlags.last, true)
+        XCTAssertNotNil(h.panel.visibleSnapshot)
+    }
+
     /// 会话边界（activate / deactivate / reset）必须丢弃自产上下文。
     func testSessionBoundaryClearsOwnCommittedPrivacyContext() throws {
         let h = try makeHarness()
@@ -1236,7 +1257,8 @@ final class ControllerInputV2Tests: XCTestCase {
                              backendEnglishFlags: [Bool]? = nil,
                              backendEmitsSlices: Bool = false,
                              backendDisplayPinyin: String? = nil,
-                             storeIsUnreadable: Bool = false) throws -> Harness {
+                             storeIsUnreadable: Bool = false,
+                             secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws -> Harness {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-controller-v2-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
@@ -1266,7 +1288,8 @@ final class ControllerInputV2Tests: XCTestCase {
             bridge: bridge,
             panel: panel,
             client: client,
-            configStore: store
+            configStore: store,
+            secureInputProvider: secureInputProvider
         )
         controller.replaceL2SettingsStore(L2SettingsStore(configStore: store))
         // 契约显式化：中文全角 + 智能结构标点开启（默认值同样如此）。

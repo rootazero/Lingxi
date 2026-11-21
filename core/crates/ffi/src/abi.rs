@@ -193,6 +193,8 @@ pub const LX_EV_MOVE_PAGE: u32 = 7;
 pub const LX_EV_ESCAPE: u32 = 8;
 /// 复位：清合成并清 `last_commit`（在 FFI 层路由到 `engine.reset()`）。
 pub const LX_EV_RESET: u32 = 9;
+pub const LX_EV_DIGIT: u32 = 10;
+pub const LX_EV_SELECT_PINYIN: u32 = 11;
 
 // === preedit kind（`lx_preedit.kind`）===
 /// 已上屏。
@@ -289,6 +291,8 @@ pub enum LxStatus {
     TransactionRejected = 7,
     /// 内部错误（含 panic containment）。
     Internal = 8,
+    /// Unsupported by this FFI boundary.
+    Unsupported = 9,
 }
 
 /// 不拥有内存、只在调用期间有效的字节切片。
@@ -308,7 +312,75 @@ pub struct LxBytes {
     pub _pad: u32,
 }
 
-/// 单次输入事件。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostByteArrayV1 {
+    pub ptr: *const LxBytes,
+    pub count: u32,
+    pub _pad: u32,
+}
+
+/// Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
+/// at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
+/// auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
+/// sidecars from this array. A selected file that cannot be parsed is also rejected.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostSidecarV1 {
+    pub resource_id: LxBytes,
+    pub path: LxBytes,
+    pub role: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostVerificationReceiptV1 {
+    pub resource_id: LxBytes,
+    pub release_id: LxBytes,
+    pub relative_path: LxBytes,
+    pub sha256: LxBytes,
+    pub byte_length: u64,
+    pub modified_seconds: u64,
+    pub modified_nanoseconds: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostImportedResourceV1 {
+    pub id: LxBytes,
+    pub path: LxBytes,
+    pub kind: u32,
+    pub _pad: u32,
+    pub byte_length: u64,
+    pub entry_count: u32,
+    pub _pad2: u32,
+    pub receipt: LxHostVerificationReceiptV1,
+}
+
+/// Borrowed distribution metadata. All pointed-to data is consumed during the call only.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxHostDistributionV1 {
+    pub size: u32,
+    pub version: u32,
+    pub distribution_root: LxBytes,
+    pub manifest_bytes: LxBytes,
+    pub active_release_id: LxBytes,
+    pub previous_release_id: LxBytes,
+    pub imported_selection_ids: LxHostByteArrayV1,
+    pub imported: *const LxHostImportedResourceV1,
+    pub imported_count: u32,
+    pub imported_pad: u32,
+    pub receipts: *const LxHostVerificationReceiptV1,
+    pub receipts_count: u32,
+    pub receipts_pad: u32,
+    pub sidecars: *const LxHostSidecarV1,
+    pub sidecars_count: u32,
+    pub sidecars_pad: u32,
+}
+
 ///
 /// `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
 /// `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
@@ -387,12 +459,20 @@ pub struct LxCandidate {
     pub flags: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxPinyinChoice {
+    pub text: LxBytes,
+    pub key_span: u32,
+    pub _pad: u32,
+}
+
 /// 调用期间有效的语义快照。
 ///
 /// `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
 /// 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
 ///
-/// size = 120，align = 8。
+/// size = 136，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxFrame {
@@ -434,8 +514,13 @@ pub struct LxFrame {
     pub error_detail: LxBytes,
     /// 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
     pub candidate_abi_version: u32,
-    /// 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
     pub candidate_stride: u32,
+    /// 偏移 120：九宫格拼音选择数组指针。
+    pub pinyin_choices_ptr: *const LxPinyinChoice,
+    /// 偏移 128：九宫格拼音选择数量。
+    pub pinyin_choices_count: u32,
+    /// 偏移 132：九宫格拼音选择记录步长。
+    pub pinyin_choices_stride: u32,
 }
 
 /// 旧版 frame 头（v1，112 字节）：保留用于有界兼容解码。
@@ -499,7 +584,7 @@ pub struct LxHostConfig {
     /// 偏移 40：分页大小，默认 9，有效范围 1..=64。
     pub page_size: u32,
     /// 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-    /// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值非法。
+    /// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值非法。
     pub scheme: u32,
     /// 偏移 48：简拼开关，`0 = 关`、`1 = 开`（v2 起）。v1 不读取该字段，按 1 处理。
     pub jianpin_enabled: u32,
@@ -640,7 +725,7 @@ pub struct LxHostSettings {
     pub size: u32,
     /// 偏移 4：[`LX_SETTINGS_VERSION`]。
     pub version: u32,
-    /// 偏移 8：当前输入方案编码（0..=7）。
+    /// 偏移 8：当前输入方案编码（0..=8）。
     pub scheme: u32,
     /// 偏移 12：简拼开关，0 / 1。
     pub jianpin_enabled: u32,
@@ -700,12 +785,14 @@ pub struct LxLearningStatistics {
 
 /// 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
 ///
-/// `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
-/// adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
-/// 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
-/// `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
+/// `dict_path` is the **borrowed active source path**: legacy mode returns the base
+/// dictionary file path, and versioned distribution mode returns the selected base payload
+/// file. It never returns the distribution root. It is valid until the next call on the same
+/// handle; the host must copy it during that interval.
+/// Callers must set `size` to `sizeof(LxDictionaryInfo)` (40) and `version` to
+/// [`LX_DICTIONARY_INFO_VERSION`].
 ///
-/// size = 40，align = 8。
+/// size = 40, align = 8.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxDictionaryInfo {
@@ -740,7 +827,7 @@ pub struct LxSchemeInfo {
     pub size: u32,
     /// 偏移 4：[`LX_SCHEME_INFO_VERSION`]。
     pub version: u32,
-    /// 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=7）。
+    /// 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=8）。
     pub code: u32,
     /// 偏移 12：保留字段，恒为 0。
     pub reserved0: u32,

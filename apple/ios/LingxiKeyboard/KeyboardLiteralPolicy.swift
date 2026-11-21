@@ -38,5 +38,6 @@ enum KeyboardHostCommand: Equatable, Sendable {
     enum Settlement: Equatable, Sendable { case raw, candidate }
     case literal(String, settlement: Settlement)
     case settleRaw
+    case settleCandidate
     case tab(reverse: Bool)
 }

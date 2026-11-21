@@ -22,10 +22,11 @@ codesign --verify --deep --strict "${APP_DIR}"
 mkdir -p "${WORK}/root/许可与来源"
 # ditto 保留资源叉和 FinderInfo，自定义 pkg 图标随磁盘映像一起分发。
 ditto --rsrc --extattr "${PACKAGE}" "${WORK}/root/$(basename "${PACKAGE}")"
-for notice in "${APP_DIR}"/Contents/Resources/NOTICE-*.txt; do
-  [[ -f "${notice}" ]] || { echo "error: bundle 中缺少 NOTICE" >&2; exit 1; }
-  cp "${notice}" "${WORK}/root/许可与来源/"
-done
+while IFS= read -r notice; do
+  relative="${notice#"${APP_DIR}/Contents/Resources/"}"
+  mkdir -p "$(dirname "${WORK}/root/许可与来源/${relative}")"
+  cp "${notice}" "${WORK}/root/许可与来源/${relative}"
+done < <(find "${APP_DIR}/Contents/Resources" -type f \( -name 'NOTICE*' -o -name 'LICENSE*' -o -name 'ORT-ThirdPartyNotices.txt' \))
 python3 - "${APP_DIR}" "${PACKAGE}" "${WORK}/root/README-安装说明.txt" <<'PY'
 import json, plistlib, subprocess, sys
 from pathlib import Path
@@ -35,13 +36,10 @@ with (app / 'Contents/Info.plist').open('rb') as source:
 resources = app / 'Contents/Resources'
 manifest = json.loads((resources / 'navigation-build.json').read_text())
 archs = subprocess.check_output(['lipo', '-archs', str(app / 'Contents/MacOS/LingxiHost')], text=True).strip()
-full = (resources / 'base.lx').is_file() and (resources / 'domain.lx').is_file()
-dictionaries = (
-    '- 内含完整基础词库（base.lx）和领域扩展词库（domain.lx）。\n'
-    '- 基础词库有且只能启用一个；领域扩展词库可在偏好设置的“词库”页启用或禁用。'
-    if full else '- 内含轻量种子词库（seed.lx）；可在偏好设置中管理词库。'
-)
-output.write_text(f'''灵犀输入法 {info['CFBundleShortVersionString']}（{archs}，{'完整词库版' if full else '轻量词库版'}）
+dictionaries = ('- App 不内置词库；首次启动自动初始化，离线首次启动可在偏好设置中重试。\n'
+                '- 基础、扩展与辅助码词库分别存放于配置目录 dict/base、dict/extensions、dict/auxiliary。\n'
+                '- 词库的许可与来源随独立资源包下载；后续更新可提醒或按设置自动安装。')
+output.write_text(f'''灵犀输入法 {info['CFBundleShortVersionString']}（{archs}，独立词库版）
 =========================================
 
 系统要求

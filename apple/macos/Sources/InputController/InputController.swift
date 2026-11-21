@@ -9,6 +9,7 @@ import HostSupport
 import InputMethodKit
 import os.log
 import KeyEventNormalizer
+import LingxiDictionaryStorage
 import RustHostBridge
 import RustHostBridgeFFI
 import TranslationContracts
@@ -106,7 +107,9 @@ public final class InputController: IMKInputController {
 
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
-    let bridge: RustHostBridge?
+    let secureInputProvider: @Sendable () -> Bool
+    var bridge: RustHostBridge?
+    @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
     var appliedUtilitySettings: (Bool, Bool)?
     @MainActor var utilityPanelController: UtilityPanelController?
@@ -121,7 +124,7 @@ public final class InputController: IMKInputController {
     @MainActor var translationProviderRevision: UInt64 = 0
     @MainActor var translationLastEffects: [TranslationEffect] = []
     @MainActor var translationNormalFrame: FrameSnapshot?
-    private let bridgeError: BridgeError?
+    private var bridgeError: BridgeError?
     internal var statisticsExposureTracker = StatisticsExposureTracker()
     internal var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
     internal var learningDayCache: (day: UInt32, nextRefresh: Date)?
@@ -316,10 +319,20 @@ public final class InputController: IMKInputController {
     ///
     /// 读 `config.json`（失败用默认，不阻断宿主启动）；只有已实现方案才映射到 FFI 编码，
     /// 未知历史值回落到全拼——写路径（`applySettings`）仍对未知方案抛错，不回退。
-    /// 本函数只读配置，不读 凭据存储。
-    static func initialHostConfig(store: LingxiConfigurationStore) -> HostConfig {
+    /// 本函数不读凭据存储。
+    static func initialHostConfig(store: LingxiConfigurationStore, bundle: Bundle = .main) -> HostConfig {
+        try? RustFFIBackend.backfillDictionaryReceipts(configurationDirectory: store.directoryURL)
+        migrateLegacyDictionaries(configurationDirectory: store.directoryURL, bundle: bundle)
+        let library = DictionaryLibrary(root: store.directoryURL.appendingPathComponent("dict"))
+        do {
+            try library.backfillLegacyImports(validate: RustFFIBackend.validateImportedDictionary)
+        } catch {
+            NSLog("Could not backfill legacy dictionary library: %@", error.localizedDescription)
+        }
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
+            bundle: bundle,
+            configurationDirectory: store.directoryURL,
             scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
             jianpinEnabled: stored.jianpinEnabled,
             // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
@@ -332,11 +345,76 @@ public final class InputController: IMKInputController {
         )
     }
 
-    /// 重新加载当前词库；只替换 Rust 句柄，不重启输入法进程。
+    private static func migrateLegacyDictionaries(configurationDirectory: URL, bundle: Bundle) {
+        let root = configurationDirectory.appendingPathComponent("dict")
+        let files = FileManager.default
+        let installation = DictionaryInstallation(root: root)
+        let flatBase = root.appendingPathComponent("base.lx")
+        let flatDomain = root.appendingPathComponent("domain.lx")
+        let bundled = HostConfig.bundledBase(bundle: bundle)
+        // The old complete bundle took priority over a download; a seed did not.
+        let bases = bundled?.lastPathComponent == "base.lx" ? [bundled, flatBase] : [flatBase, bundled]
+        let bundledDomain = HostConfig.bundledDomain(bundle: bundle)
+        let legacyFlatMarker = root.appendingPathComponent("legacy-macos-flat-domain-migrated")
+        let sources = bases.compactMap { $0 }.map { ($0, "base", $0 == flatBase ? "flat-base-migrated" : "bundled-base-migrated") }
+            + [(flatDomain, "extension", "flat-domain-registered")]
+            + (bundledDomain.map { [($0, "extension", "bundled-domain-registered")] } ?? [])
+        for (url, kind, source) in sources where files.fileExists(atPath: url.path) {
+            let marker = root.appendingPathComponent("legacy-macos-\(source)")
+            guard !files.fileExists(atPath: marker.path) else { continue }
+            do {
+                let result = try installation.importLegacyWithDiagnostics(sources: [(url, kind)],
+                    validate: RustFFIBackend.validateImportedDictionary)
+                for diagnostic in result.diagnostics {
+                    NSLog("Skipping legacy dictionary %@: %@", diagnostic.source, diagnostic.message)
+                }
+                guard result.diagnostics.isEmpty else { continue }
+                var markerData = Data()
+                if kind == "extension" {
+                    let digest = try dictionarySHA256(file: url)
+                    guard let domain = result.records.first(where: {
+                        $0.kind == "extension" && $0.provenance == .migratedLegacy && $0.receipt.sha256 == digest
+                    }) else { continue }
+                    if url == (bundledDomain ?? flatDomain) {
+                        let previous = files.fileExists(atPath: legacyFlatMarker.path)
+                            ? try? String(contentsOf: root.appendingPathComponent("legacy-macos-flat-domain-registered"), encoding: .utf8)
+                            : nil
+                        try DictionaryLibrary(root: root).adoptMigratedDomain(domain.id, replacing: previous)
+                    }
+                    markerData = Data(domain.id.utf8)
+                }
+                try markerData.write(to: marker, options: .atomic)
+            } catch {
+                NSLog("Could not migrate legacy dictionary %@: %@", url.path, error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor
+    var dictionaryCompositionIsIdle: Bool {
+        panel.currentFrame?.rawComposition.isEmpty != false
+            && shiftASCIIComposition == nil && mixedASCIIComposition == nil
+    }
+
+    /// Reload only at an idle boundary, including recovery from an initially missing dictionary.
     @MainActor
     public func reloadDictionaries() throws {
-        guard let bridge else { return }
-        _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+        guard dictionaryCompositionIsIdle else {
+            throw NSError(domain: "Lingxi.Dictionary", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "请完成当前输入，词库将在空闲时生效。"])
+        }
+        try bridge?.persist()
+        trackB?.deactivate()
+        if let bridge {
+            _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+        } else {
+            bridge = try RustHostBridge(config: Self.initialHostConfig(store: configStore))
+        }
+        bridgeError = nil
+        navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
+        if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
+        syncPersistedInputSettingsToBridge()
+        appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
     }
 
     /// 无活动控制器时的持久化入口（偏好窗口 inactive branch 专用）。
@@ -430,21 +508,14 @@ public final class InputController: IMKInputController {
     private var auxiliaryActive = false
 
     private func auxiliaryTableLibrary() -> AuxiliaryTableLibrary {
-        let bundle = Bundle.main
-        return AuxiliaryTableLibrary(
-            root: configStore.configurationDirectoryURL.appendingPathComponent("auxiliary-tables", isDirectory: true),
-            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
-                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
-            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
-                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries")
-        )
+        AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
     }
 
     private func applyAuxiliarySettings(_ settings: AuxiliaryCodeSettings) {
         guard let bridge else { return }
-        let builtinPath = Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv")?.path
-            ?? Bundle.main.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries")?.path
         do {
+            let snapshot = try auxiliaryTableLibrary().snapshot()
+            let builtinPath = snapshot.items.first(where: { $0.id == "builtin-strokes" })?.tableURL.path
             if settings.activeTableID == nil, let legacyPath = settings.tablePath {
                 try bridge.applyAuxiliaryRuntime(
                     config: AuxiliaryConfig(settings: settings),
@@ -454,7 +525,6 @@ public final class InputController: IMKInputController {
                 )
                 return
             }
-            let snapshot = try auxiliaryTableLibrary().snapshot()
             let selectedTable = snapshot.items.first { $0.id == settings.activeTableID }
                 ?? snapshot.items.first { $0.id == snapshot.activeTableID }
             try bridge.applyAuxiliaryRuntime(
@@ -550,7 +620,7 @@ public final class InputController: IMKInputController {
     }
 
     /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
-    let navigation: CandidateNavigationCoordinator?
+    var navigation: CandidateNavigationCoordinator?
     /// Composition-local action fact; all access is serialized on hostContext.
     var selectionIntentTracker = SelectionIntentTracker()
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
@@ -664,6 +734,7 @@ public final class InputController: IMKInputController {
         // Task 6：L2 用户偏好持久化器。`l2SettingsStore` 公开属性供 UI / 测试覆盖。
         self.l2SettingsStoreInternal = L2SettingsStore()
         self.configStore = .shared
+        self.secureInputProvider = { SecureInputState.isSecure() }
 
         // 创建失败**不得**吞掉：保留结构化错误，稍后向用户显示「词库不可用」。
         var bridge: RustHostBridge?
@@ -705,9 +776,10 @@ public final class InputController: IMKInputController {
         }
     }
 
-    /// 内部注入入口：测试保留真实控制器、面板与门禁，仅替换平台引擎/提供方。
+    /// 测试入口使用合成客户端与独立安全状态；生产入口始终实时查询系统。
     init(bridge: RustHostBridge, panel: CandidatePanelController, client: any IMKTextInput,
-         configStore: LingxiConfigurationStore = .shared) {
+         configStore: LingxiConfigurationStore = .shared,
+         secureInputProvider: @escaping @Sendable () -> Bool = { false }) {
         self.panel = panel
         self.bridge = bridge
         self.bridgeError = nil
@@ -715,6 +787,7 @@ public final class InputController: IMKInputController {
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
         self.l2SettingsStoreInternal = L2SettingsStore()
         self.configStore = configStore
+        self.secureInputProvider = secureInputProvider
         super.init(server: nil, delegate: nil, client: nil)
         preloadEnglishLexicon()
         // 与前一个初始化器一致：构造即装入配置镜像（测试注入的 store 同样走这条边界）。
@@ -929,7 +1002,7 @@ public final class InputController: IMKInputController {
         let atomicClient = hostContext.sync { session?.client }
         guard IMKL3AtomicCapabilityProbe.probe(client: atomicClient) != .unavailable else { return }
         guard let trackC, let trackB else { return }
-        guard !SecureInputState.isSecure() else {
+        guard !secureInputProvider() else {
             showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
             return
         }
@@ -1044,7 +1117,7 @@ public final class InputController: IMKInputController {
             : client?.attributedSubstring(from: $0)?.string }
         let trackB = self.trackB
         let configRevision = MainActor.assumeIsolated { trackB?.configRevision ?? 0 }
-        return TrackCGateState(secure: SecureInputState.isSecure(), activation: max(activation, 1),
+        return TrackCGateState(secure: secureInputProvider(), activation: max(activation, 1),
                                client: client == nil ? 0 : currentClientToken, selection: selection,
                                selectedText: text, configRevision: configRevision, policy: policy)
     }
@@ -1134,7 +1207,7 @@ public final class InputController: IMKInputController {
         }
         guard let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client else { return }
         displayCandidates(frame: frame, client: client,
-            showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+            showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
     }
 
     /// 候选面板点击（payload，经通知桥）→ 与按键路径共用的消费管线。
@@ -1425,7 +1498,7 @@ public final class InputController: IMKInputController {
     }
 
     func l2FeedbackContext(client: any IMKTextInput) -> L2FeedbackContext? {
-        guard !SecureInputState.isSecure(), !lastSecureForTrackB else { return nil }
+        guard !secureInputProvider(), !lastSecureForTrackB else { return nil }
         return hostContext.sync {
             guard let session, session.client === client else { return nil }
             return L2FeedbackContext(activation: session.activationToken, clientToken: currentClientToken,
@@ -1725,12 +1798,23 @@ public final class InputController: IMKInputController {
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
         Self.active = self
-        guard let client = sender as? any IMKTextInput else { return }
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            if controller.appliedDictionaryGeneration != DictionaryUpdateCoordinator.shared.generation {
+                do { try controller.reloadDictionaries() }
+                catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
+            }
+        }
+        let senderClient = sender as? any IMKTextInput
+        if Self.inputRouteProbeEnabled {
+            Self.inputRouteProbeLog.notice("activate clientAvailable=\(senderClient != nil, privacy: .public) bridgeAvailable=\(self.bridge != nil, privacy: .public)")
+        }
+        guard let client = senderClient else { return }
         dictionaryUnavailableNotified = false
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
         let historyEnabled = config.clipboardHistoryEnabled
-        let secureInput = SecureInputState.isSecure()
+        let secureInput = secureInputProvider()
         nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
             utilityController.adjacentTextTracker?.invalidate()
@@ -1775,7 +1859,7 @@ public final class InputController: IMKInputController {
         guard trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         #if DEBUG
         NSLog("[Lingxi DEBUG] activatePrediction: secure=%d", secure)
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
@@ -1851,6 +1935,7 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        if Self.inputRouteProbeEnabled { Self.inputRouteProbeLog.notice("deactivate") }
         nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
             InputUtilityServices.clipboardHistory.privacyChanged(secure: nil)
@@ -2004,8 +2089,38 @@ public final class InputController: IMKInputController {
         }
     }
 
+    // Temporary opt-in diagnostic: only route metadata, never event characters or frame text.
+    static let inputRouteProbeEnabled = UserDefaults.standard.bool(forKey: "LingxiInputRouteProbe")
+        || ProcessInfo.processInfo.environment["LINGXI_INPUT_ROUTE_PROBE"] == "1"
+    static let inputRouteProbeLog = Logger(subsystem: "com.lingxi.inputmethod", category: "InputRouteProbe")
+    private var inputRouteProbeWasSecure = false
+
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
+        let probe = Self.inputRouteProbeEnabled && event.type == .keyDown
+        let secure = probe && secureInputProvider()
+        if probe, secure != inputRouteProbeWasSecure {
+            inputRouteProbeWasSecure = secure
+            Self.inputRouteProbeLog.notice("secure-input=\(secure, privacy: .public)")
+        }
+        let probeLetter = probe && !secure && event.modifierFlags.isDisjoint(with: Self.handedBackModifiers)
+            && event.characters?.utf8.count == 1
+            && event.characters?.utf8.first.map({ (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) }) == true
+        if !probeLetter { return routeInputEvent(event, client: sender, probeRoute: nil) }
+
+        let client = sender as? any IMKTextInput
+        let (activation, clientMatches, composing) = hostContext.sync {
+            (currentActivation, client != nil && session?.client === client, session?.hasComposition ?? false)
+        }
+        let mode = String(describing: inputMode)
+        let controller = ObjectIdentifier(self).hashValue
+        var route = "other"
+        let consumed = routeInputEvent(event, client: sender, probeRoute: { route = $0 })
+        Self.inputRouteProbeLog.notice("letter route=\(route, privacy: .public) consumed=\(consumed, privacy: .public) mode=\(mode, privacy: .public) controller=\(controller, privacy: .public) activation=\(activation, privacy: .public) clientMatches=\(clientMatches, privacy: .public) composing=\(composing, privacy: .public)")
+        return consumed
+    }
+
+    private func routeInputEvent(_ event: NSEvent, client sender: Any?, probeRoute: ((String) -> Void)?) -> Bool {
         // Finish a forwarded native deletion at the first callback, before any new event
         // can mutate the document. A replacement still waits for its verified commit.
         finishL2FeedbackEdit(receipt: nil, client: sender as? any IMKTextInput)
@@ -2045,11 +2160,15 @@ public final class InputController: IMKInputController {
             let nowMs = Self.monotonicMilliseconds()
             _ = process(.escape(nowMs: nowMs), nowMs: nowMs, client: senderClient)
         }
+        // InputMethodKit delivers this callback on the main thread; none of these values escape it.
         nonisolated(unsafe) let utilityController = self
-        if let handled = MainActor.assumeIsolated({ utilityController.handleTranslationKey(event, client: senderClient) }) {
-            return handled
-        }
-        if let handled = MainActor.assumeIsolated({ utilityController.handleUtilityKey(event, client: senderClient) }) {
+        nonisolated(unsafe) let utilityEvent = event
+        nonisolated(unsafe) let utilityClient = senderClient
+        if let handled = MainActor.assumeIsolated({
+            utilityController.handleTranslationKey(utilityEvent, client: utilityClient)
+                ?? utilityController.handleUtilityKey(utilityEvent, client: utilityClient)
+        }) {
+            probeRoute?("translation-or-utility")
             return handled
         }
         // Voice is independent of L1, so Esc reaches it before the dictionary guard. An active take
@@ -2069,6 +2188,7 @@ public final class InputController: IMKInputController {
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
         guard bridge != nil else {
+            probeRoute?("dictionary-unavailable")
             notifyDictionaryUnavailable(client: sender as? any IMKTextInput)
             return false
         }
@@ -2091,7 +2211,7 @@ public final class InputController: IMKInputController {
            senderClient == nil || hostContext.sync({ session?.client !== senderClient }) || senderClient?.selectedRange() != NSRange(location: end, length: 0) {
             clearExpressionChain()
         }
-        if SecureInputState.isSecure() {
+        if secureInputProvider() {
             clearExpressionChain()
             l2Feedback.reset()
             l2PendingEdit = nil
@@ -2137,12 +2257,14 @@ public final class InputController: IMKInputController {
            let characters = event.characters,
            event.keyCode != 33 && event.keyCode != 30,
            !characters.isEmpty {
+            probeRoute?("mixed-ascii")
             return handleMixedASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
         // 空组合 Shift 英文状态优先于普通语义路由：退格、确认和继续输入都
         // 必须保持 marked text 与候选面板同步。
         if shiftASCIIComposition != nil {
+            probeRoute?("shift-ascii")
             return handleShiftASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
@@ -2178,6 +2300,7 @@ public final class InputController: IMKInputController {
             // Native mixed input keeps a Shift/CapsLock letter in the active marked
             // composition. Do not flush the pinyin candidate or write the letter
             // directly; the following Space confirms the whole ASCII composition.
+            probeRoute?("mixed-ascii-uppercase")
             beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
                                        separator: "",
                                        client: senderClient)
@@ -2203,6 +2326,7 @@ public final class InputController: IMKInputController {
         // Cmd/Ctrl/Option/Fn（含组合）一律交还应用，与 ``KeyEventNormalizer`` 的
         // handedBackModifiers 对齐；否则英文模式会吞掉 Cmd+C / Cmd+V 等系统快捷键。
         if inputMode == .english {
+            probeRoute?("english")
             if let characters = event.characters, !characters.isEmpty,
                characters.unicodeScalars.allSatisfy({ scalar in
                    // AppKit 功能键使用私用区，不是可插入文本；保留 ZWJ 等格式字符，
@@ -2290,7 +2414,8 @@ public final class InputController: IMKInputController {
                 accepts: { [bridge] in bridge?.canAcceptInputKey($0) == true }) {
             // 与普通可打印字符同一条引擎路径（normalizer 对 `;` 也产出 `.char(0x3B)`），
             // 不另建 applyFrame、不直写 marked text。
-            return process(.char(key, nowMs: nowMs), nowMs: nowMs, client: senderClient)
+            probeRoute?("engine-special-key")
+            return process(.char(key, nowMs: nowMs), nowMs: nowMs, client: senderClient, probeRoute: probeRoute)
         }
 
         if let characters = event.characters, !characters.isEmpty,
@@ -2373,6 +2498,7 @@ public final class InputController: IMKInputController {
            let scalar = characters.unicodeScalars.first,
            CharacterSet.uppercaseLetters.contains(scalar),
            (event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.capsLock)) {
+            probeRoute?("shift-ascii-start")
             beginShiftASCIIComposition(characters, client: senderClient)
             return true
         }
@@ -2405,6 +2531,7 @@ public final class InputController: IMKInputController {
         // `RustHostBridge.process`，只有 `.engine` 允许跨 FFI。
         switch semantic.dispatch {
         case .passToClient:
+            probeRoute?("normalizer-passthrough")
             // 应用处理后的光标/文本无法再证明；本地 ledger 保守失效。
             invalidateL3ProducedSpans(reason: 2)
             // 不发引擎事件、不消费。
@@ -2414,7 +2541,8 @@ public final class InputController: IMKInputController {
         case .candidateAction(let action):
             return handleCandidateAction(action, nowMs: nowMs, client: sender as? any IMKTextInput)
         case .engine(let engineEvent):
-            return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
+            probeRoute?("engine")
+            return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput, probeRoute: probeRoute)
         }
     }
 
@@ -2486,7 +2614,7 @@ public final class InputController: IMKInputController {
             }
             CandidatePanelDebugTrace.write("[directive.recovery] v2Rebind=failed fallback=displayCandidates")
             displayCandidates(frame: frame, client: client,
-                showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+                showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
             return true
         }
 
@@ -2571,7 +2699,7 @@ public final class InputController: IMKInputController {
             // 布局失效后只刷新候选，不重放本次选择 / 导航键。
             if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
                 displayCandidates(frame: frame, client: client,
-                    showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+                    showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
             }
             return true
         }
@@ -2615,7 +2743,7 @@ public final class InputController: IMKInputController {
         if current != measurement {
             if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
                 displayCandidates(frame: frame, client: client,
-                    showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+                    showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
             }
             return true
         }
@@ -2660,7 +2788,7 @@ public final class InputController: IMKInputController {
         guard accepted else { return false }
         let retainedL2 = retainedL2Supplements(for: frame)
         defer { restoreL2Supplements(retainedL2, for: frame) }
-        let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
+        let policy = SecureInputPolicy(isSecureEventInput: secureInputProvider())
         guard let client else { return false }
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
@@ -2799,7 +2927,8 @@ public final class InputController: IMKInputController {
     private func process(
         _ semantic: SemanticEvent,
         nowMs: UInt64,
-        client: (any IMKTextInput)?
+        client: (any IMKTextInput)?,
+        probeRoute: ((String) -> Void)? = nil
     ) -> Bool {
         let selectionIntent: SelectionIntent = hostContext.sync {
             let intent: SelectionIntent
@@ -2917,8 +3046,12 @@ public final class InputController: IMKInputController {
         updateStatisticsDayIfNeeded()
         updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else { return nil }
+            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else {
+                probeRoute?("engine-no-frame")
+                return nil
+            }
             if frame.error != nil {
+                probeRoute?("engine-frame-error")
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
                 resetEngineOnHostQueue(nowMs: nowMs)
                 return nil
@@ -2946,7 +3079,17 @@ public final class InputController: IMKInputController {
                String(describing: semantic), frame.generation, changed ? 1 : 0)
         NSLog("[Lingxi DEBUG]   shouldConsume: %@", changed ? "true (will apply)" : "false (rejected)")
         #endif
-        guard changed else { return false }
+        guard changed else {
+            probeRoute?("engine-generation-rejected")
+            return false
+        }
+        if probeRoute != nil {
+            if frame.commit?.isEmpty == false {
+                probeRoute?("engine-commit")
+            } else {
+                probeRoute?(frame.markedText.isEmpty ? "engine-empty" : "engine-marked")
+            }
+        }
 
         hostContext.sync {
             switch semantic {
@@ -2986,7 +3129,7 @@ public final class InputController: IMKInputController {
             return
         }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let secureChanged = secure != lastSecureForTrackB
         lastSecureForTrackB = secure
         if secureChanged { l2Feedback.reset() }
@@ -3067,7 +3210,7 @@ public final class InputController: IMKInputController {
         }
         let text = accepted.publication.anchor.expected_commit + accepted.publication.suffix
         client.insertText(text, replacementRange: marked)
-        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: SecureInputState.isSecure())
+        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secureInputProvider())
         hostContext.sync {
             session?.updateMarkedRange(NSRange(location: 0, length: 0))
             _ = frameGate.shouldConsume(accepted.frame)
@@ -3147,7 +3290,7 @@ public final class InputController: IMKInputController {
     /// install 前几何预检（契约 §11.3：几何失败须在 install 前退出）：有客户端、仍在组成、
     /// 非安全输入；横排还须已有与当前面板一致的测量（全表条数不变，换序不改变测量输入）。
     fileprivate func trackBCanPublish() -> Bool {
-        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+        guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false) }) else {
             return false
         }
@@ -3169,7 +3312,7 @@ public final class InputController: IMKInputController {
     /// 已进入主投影的 token / 同字不得双显。
     fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
         guard currentLocalAIAllowed, !auxiliaryActive else { return false }
-        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+        guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
                   && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
         let applied = applyPendingL2Promotion(generation: overlay.frameGeneration)
@@ -3307,7 +3450,7 @@ public final class InputController: IMKInputController {
     /// 展示 install 后同 tuple 帧：只刷新候选显示，不调用 setMarkedText/insertText。
     fileprivate func trackBPublish(_ frame: FrameSnapshot) -> TrackBPublication? {
         // Provider 返回期间安全输入可独立变化；恢复路径也必须重新读策略，不能绕过预检。
-        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+        guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               let client = hostContext.sync({ session?.client }) else { return nil }
         let accepted = hostContext.sync { () -> Bool in
             guard frameGate.acceptDisplay(frame) else { return false }
@@ -3419,7 +3562,7 @@ public final class InputController: IMKInputController {
     ///    禁用列表），并取消在途请求、清当前 L2 投影；L1 输入不受影响；
     /// 3. 记住判定结果，供 `currentCloudPolicy()` 直接投影到 facts。
     func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let effectiveContext = context ?? privacyLocalContext()
         // 热路径（key / selection / apply）只读内存镜像，**不**读盘：
         // 逐键 `configStore.load()` 会把全量 Data + JSON 解码同步塞进输入延迟。
@@ -3640,7 +3783,7 @@ public final class InputController: IMKInputController {
     internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
         clearExpressionChain(closeSemanticSegment: false)
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
         guard let inserted = insertCommittedText(text, client: client, secure: secure, origin: "l1") else { return }
         // 标点状态只从实际上屏结果推进（成对引号 / 数字后小数点）。
@@ -3671,7 +3814,7 @@ public final class InputController: IMKInputController {
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
         if auxiliaryActive { trackBClearL2() }
-        let secure = SecureInputState.isSecure()
+        let secure = secureInputProvider()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         // 候选上下文先收紧后续输入的隐私闩门；实际提交文本在插入后只登记一次。
         updatePrivacyCandidateContext(from: frame)
@@ -3771,7 +3914,7 @@ public final class InputController: IMKInputController {
         }
     }
     internal func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
-        guard !SecureInputState.isSecure(),
+        guard !secureInputProvider(),
               lastPrivacyDecision?.learningAllowed == true,
               let bridge else { return }
         for index in indices {

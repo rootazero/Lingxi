@@ -25,6 +25,17 @@ struct KeyboardSessionTests {
         #expect(session.frame?.auxiliary.code == "h")
         #expect(host.textView.text == "nihao")
     }
+    @Test func candidateOnlySettlementCommitsCandidateWithoutLiteralWrite() throws {
+        let host = UIKitProxyHost(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni", indices: [0]), testFrame(2, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        try session.handle(.char(110, nowMs: 1))
+        try session.perform(.settleCandidate, nowMs: 2)
+        #expect(host.textView.text == "你")
+        #expect(host.textView.markedTextRange == nil)
+        #expect(engine.events.last == .space(nowMs: 2))
+        try session.deactivate()
+    }
     @Test func commitReplacesOwnedMarkedTextExactlyOnceThenMarksOnlyRemainingPreedit() throws {
         let host = UIKitProxyHost()
         host.replaceDocument("前🙂后")

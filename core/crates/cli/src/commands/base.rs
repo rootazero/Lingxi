@@ -1,7 +1,7 @@
 //! Shared dictionary loading for querying, evaluation, and teaching.
 use std::path::Path;
 
-use engine::{Base, Dictionary, EmojiIndex, EnglishIndex};
+use engine::{Base, Dictionary, EmojiIndex, EmojiSearchIndex, EnglishIndex};
 
 use super::CommandResult;
 
@@ -18,6 +18,8 @@ pub(crate) fn validate_resources(
     domain: &Path,
     english: &Path,
     emoji: &Path,
+    emoji_search: Option<&Path>,
+    levels: Option<&Path>,
 ) -> CommandResult {
     let dictionaries = Base::open_with_domain(base, Some(domain)).map_err(|error| {
         format!(
@@ -63,6 +65,24 @@ pub(crate) fn validate_resources(
         })
     {
         return Err(format!("{}: empty Emoji index", emoji.display()).into());
+    }
+    if let Some(path) = emoji_search {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        EmojiSearchIndex::parse_bytes(&bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if !std::str::from_utf8(&bytes)?
+            .lines()
+            .skip(1)
+            .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        {
+            return Err(format!("{}: empty Emoji search index", path.display()).into());
+        }
+    }
+    if let Some(path) = levels {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        statistics::LevelTable::parse(&text)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
 }

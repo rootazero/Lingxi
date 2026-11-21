@@ -1,0 +1,100 @@
+{
+  "capabilities": {
+    "auxiliary": 1,
+    "emoji": 1,
+    "english": 1,
+    "lexical_tables": 1,
+    "lx": 1
+  },
+  "default_resource_ids": [
+    "official-base",
+    "official-domain",
+    "builtin-strokes"
+  ],
+  "resources": [
+    {
+      "dependencies": [
+        "english",
+        "emoji",
+        "notice",
+        "emoji-search",
+        "levels"
+      ],
+      "filename": "base.lx",
+      "format_version": 1,
+      "id": "official-base",
+      "kind": "base",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "domain.lx",
+      "format_version": 1,
+      "id": "official-domain",
+      "kind": "extension",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "english-words.tsv",
+      "format_version": 1,
+      "id": "english",
+      "kind": "english",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "emoji-annotations.tsv",
+      "format_version": 1,
+      "id": "emoji",
+      "kind": "emoji",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "aux-strokes.tsv",
+      "format_version": 1,
+      "id": "builtin-strokes",
+      "kind": "auxiliary",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [],
+      "filename": "NOTICE.txt",
+      "format_version": 1,
+      "id": "notice",
+      "kind": "license",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "emoji-search.tsv",
+      "format_version": 1,
+      "id": "emoji-search",
+      "kind": "emoji_search",
+      "license": "test-only"
+    },
+    {
+      "dependencies": [
+        "notice"
+      ],
+      "filename": "levels-en.tsv",
+      "format_version": 1,
+      "id": "levels",
+      "kind": "levels",
+      "license": "test-only"
+    }
+  ],
+  "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "tool_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

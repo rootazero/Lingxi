@@ -120,6 +120,14 @@ pub struct StatisticsStore {
     pub(crate) dirty_words: BTreeSet<String>,
 }
 impl StatisticsStore {
+    /// Replaces only the CEFR lookup, keeping accumulated statistics intact.
+    pub fn set_levels_path(&mut self, path: Option<&std::path::Path>) {
+        self.levels = path
+            .filter(|_| self.persistence_available())
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| LevelTable::parse(&text).ok());
+    }
+
     pub fn in_memory(levels: Option<LevelTable>) -> Self {
         Self {
             levels,

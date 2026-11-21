@@ -150,6 +150,9 @@ pub fn is_tail_half(scheme: &InputScheme, keys: &[u8], path: &SpanPath, start: u
     }
     match scheme {
         InputScheme::DoublePinyin(_) => true,
+        InputScheme::NineKey => !pinyin::INITIALS.iter().any(|initial| {
+            pinyin::prefix_range(initial).is_some_and(|(lo, hi)| lo == last.lo && hi == last.hi)
+        }),
         InputScheme::QuanPin => {
             let n = path.bounds.len();
             let start = if n >= 2 { path.bounds[n - 2] } else { start };

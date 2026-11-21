@@ -121,7 +121,7 @@ extension InputController {
     /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
     var currentLocalAIAllowed: Bool {
         !cloudSettingsFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
-            && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !SecureInputState.isSecure()
+            && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !secureInputProvider()
     }
 
     /// 构造 Track B 栈：CloudProvider 注入既有 router 的 cloud slot；gate 初始关闭，

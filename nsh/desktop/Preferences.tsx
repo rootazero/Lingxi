@@ -17,6 +17,8 @@ import type {
   LearningStatistics,
   SupplementalSources,
 } from "./native";
+import { DictionaryUpdatesView } from "./DictionaryUpdatesView";
+import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
 const schemes = [
   { code: "quanpin", label: "全拼" },
@@ -86,6 +88,8 @@ export function Preferences(props: {
   onCancelExport: () => void;
   onClearStatistics: () => void;
   onClearPersonalExpressions: () => void;
+  dictionaryUpdates?: DictionaryUpdateState | null;
+  onDictionaryCommand?: (action: DictionaryUpdateAction, checks?: boolean, install?: boolean) => void;
   onApply: (settings: DesktopSettings) => void;
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
   onSaveAi: () => void;
@@ -599,6 +603,7 @@ export function Preferences(props: {
     }
     return (
       <View style={{ flexDirection: "column", gap: 6 }}>
+        <DictionaryUpdatesView state={props.dictionaryUpdates ?? null} onCommand={props.onDictionaryCommand ?? (() => {})} />
         <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>词库与方案</Text>
         <If when={props.dictionary !== null}>
           <Text style={secondaryStyle}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>

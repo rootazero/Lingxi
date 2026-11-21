@@ -1,3 +1,5 @@
+import { decodeDictionaryUpdate } from "./dictionaryUpdates";
+import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 import type {
   VoiceState,
   DesktopInfo,
@@ -67,6 +69,8 @@ export type WorkbenchHost = {
   learningStatistics(): LearningOperationResult;
   clearLearningStatistics(): LearningOperationResult;
   clearPersonalExpressions(): LearningOperationResult;
+  dictionaryUpdates?(): string;
+  dictionaryUpdateCommand?(action: string, checks: boolean, install: boolean): string;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
@@ -87,6 +91,7 @@ export class WorkbenchController {
     learning: LearningStatistics;
     learningOperation: LearningOperationStatus | null;
     maintenanceError: string;
+    dictionaryUpdates: DictionaryUpdateState | null;
   };
   private cancelPersist: (() => void) | null = null;
   private disposed = false;
@@ -115,6 +120,7 @@ export class WorkbenchController {
       learning: host.learningStatistics().statistics,
       learningOperation: null,
       maintenanceError: "",
+      dictionaryUpdates: null,
     };
   }
 
@@ -190,6 +196,29 @@ export class WorkbenchController {
     this.state.learningOperation = { applied: result.applied, error: result.error };
     this.state.maintenanceError = result.error ?? "";
     this.apply(result.snapshot);
+  }
+
+  pollDictionaryUpdates(): void {
+    if (this.disposed || !this.host.dictionaryUpdates) return;
+    this.readDictionaryUpdates(this.host.dictionaryUpdates());
+  }
+
+  dictionaryUpdate(action: DictionaryUpdateAction, checks?: boolean, install?: boolean): void {
+    if (this.disposed || !this.host.dictionaryUpdateCommand) return;
+    const policy = this.state.dictionaryUpdates?.policy;
+    this.readDictionaryUpdates(this.host.dictionaryUpdateCommand(action, checks ?? policy?.automaticChecks ?? true, install ?? policy?.automaticInstall ?? false));
+  }
+
+  private readDictionaryUpdates(text: string): void {
+    const previous = this.state.dictionaryUpdates?.activeReleaseId;
+    const update = decodeDictionaryUpdate(text);
+    this.state.dictionaryUpdates = update;
+    if (update.activeReleaseId && update.activeReleaseId !== previous) {
+      const info = this.host.info();
+      this.state.dictionary = info.error ? null : info.info;
+      this.state.startupError = info.error;
+      this.refreshMaintenance();
+    }
   }
 
   key(keystroke: string): boolean {

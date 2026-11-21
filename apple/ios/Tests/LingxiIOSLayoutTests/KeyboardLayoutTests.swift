@@ -10,20 +10,21 @@ func layoutTraits(
     contrast: KeyboardTraits.Contrast = .normal,
     contentSize: KeyboardTraits.ContentSize = .large,
     context: KeyboardTraits.InputContext = .text,
-    returnAction: KeyboardReturnAction = .return
+    returnAction: KeyboardReturnAction = .return,
+    iPadKeyboardForm: IOSKeyboardForm = .full
 ) -> KeyboardTraits {
     KeyboardTraits(
         idiom: idiom, hostViewport: viewport, canvasWidth: width, availableHeight: height,
         safeArea: safeArea, appearance: appearance, contrast: contrast,
-        contentSize: contentSize, inputContext: context, returnAction: returnAction
-    )
+        contentSize: contentSize, inputContext: context, returnAction: returnAction,
+        iPadKeyboardForm: iPadKeyboardForm)
 }
 
 @Test("Measured portrait row structures include both compact arrangements", arguments: [
-    (440.0, 348.0, KeyboardTraits.Idiom.phone, KeyboardLayoutMode.iPhonePortrait, [10, 9, 9, 3]),
-    (756.0, 340.0, .pad, .iPadCompactPortrait, [11, 10, 11, 5]),
-    (834.0, 340.0, .pad, .iPadCompactPortrait, [12, 11, 11, 5]),
-    (1032.0, 403.0, .pad, .iPadFullPortrait, [14, 14, 13, 12, 5])
+    (440.0, 348.0, KeyboardTraits.Idiom.phone, KeyboardLayoutMode.iPhonePortrait, [10, 9, 9, 4]),
+    (756.0, 340.0, .pad, .iPadCompactPortrait, [11, 10, 11, 6]),
+    (834.0, 340.0, .pad, .iPadCompactPortrait, [12, 11, 11, 6]),
+    (1032.0, 403.0, .pad, .iPadFullPortrait, [14, 14, 13, 12, 6])
 ])
 func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, KeyboardLayoutMode, [Int])) {
     let (width, height, idiom, mode, counts) = sample
@@ -41,7 +42,7 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     #expect(layout.rows.flatMap { $0 }.filter { $0.action == .returnAction(.return) }.count == 1)
     #expect(layout.bottomActions.map(\.action) == [])
     if idiom == .phone {
-        #expect(layout.rows[3].map(\.action) == [.numbers, .space, .returnAction(.return)])
+        #expect(layout.rows[3].map(\.action) == [.numbers, .emoji, .space, .returnAction(.return)])
         #expect(layout.rows[3].first { $0.action == .space }?.label == "拼")
     }
     if mode == .iPadFullPortrait {
@@ -49,6 +50,132 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
         #expect(layout.rows[0].dropLast().map(\.action) == [.literal("·", raw: false)] + digits +
             [.literal("－", raw: false), .literal("＝", raw: false)])
     }
+}
+
+@Test("Phone canvas budget ends at the visible bottom row")
+func phoneCanvasBudget() {
+    // preferredKeyboardHeight=328, safeArea.bottom=34 → usable=294.
+    // Key rows end at y=266 (geometry constant); hit frames extend to usable bottom (294).
+    let layout = KeyboardLayout.make(traits: layoutTraits(height: 328, safeArea: KeyboardInsets(bottom: 34)), frame: layoutFrame())
+    #expect(layout.mode == .iPhonePortrait)
+    #expect(layout.usableBounds.height == 294)
+    #expect(layout.rows.last?.last?.visualFrame.maxY == 266)
+    #expect(layout.rows.last?.allSatisfy { $0.hitFrame.maxY <= 294 } == true)
+}
+
+@Test("Phone content excludes the system footer and keeps every key drawable and tappable", arguments: [
+    (402.0, 254.0, 49.0, 43.0, 54.0),
+    (440.0, 266.0, 53.0, 45.0, 56.0)
+])
+func phoneHostedContent(_ sample: (Double, Double, Double, Double, Double)) throws {
+    for scheme in [IOSInputScheme.quanpin] {
+        let layout = KeyboardLayout.make(traits: layoutTraits(
+            width: sample.0, height: sample.1,
+            viewport: .init(width: sample.0, height: 956), safeArea: .init()
+        ), frame: layoutFrame(), scheme: scheme)
+        #expect(layout.mode == (scheme == .nineKey ? .iPhoneNineKeyPortrait : .iPhonePortrait))
+        let first = try #require(layout.rows.first?.first)
+        #expect(first.visualFrame.y == sample.2)
+        #expect(first.visualFrame.height == sample.3)
+        for (index, row) in layout.rows.enumerated() {
+            #expect(row.first?.visualFrame.y == sample.2 + Double(index) * sample.4)
+            #expect(row.allSatisfy {
+                $0.visualFrame.maxY <= layout.usableBounds.maxY &&
+                $0.hitFrame.maxY <= layout.usableBounds.maxY &&
+                $0.hitFrame.y <= $0.visualFrame.y && $0.hitFrame.maxY >= $0.visualFrame.maxY &&
+                $0.accessibilityFrame == $0.hitFrame
+            })
+        }
+        #expect(layout.rows.last?.last?.visualFrame.maxY == sample.1)
+        #expect(layout.bottomActions.isEmpty, "UIKit renders the globe and microphone outside this canvas")
+    }
+}
+
+@Test("Nine-key profile keeps digit composition in Rust and exposes verified choice identities")
+func nineKeyProfile() {
+    let choices = [
+        IOSPinyinChoice(text: "ni", keySpan: 2, generation: 4, sessionID: 9, stableID: 0),
+        IOSPinyinChoice(text: "ning", keySpan: 4, generation: 4, sessionID: 9, stableID: 1)
+    ]
+    let frame = IOSFrame(
+        generation: 4, sessionID: 9, preedit: [], candidates: [], pinyinChoices: choices,
+        windowStart: 0, highlight: 0, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil
+    )
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
+    #expect(layout.mode == .iPhoneNineKeyPortrait)
+    #expect(layout.rows.map(\.count) == [5, 5, 5, 3])
+    #expect(layout.rows.flatMap { $0 }.compactMap { key -> UInt8? in
+        if case .digit(let value) = key.action { return value }
+        return nil
+    } == [2, 3, 4, 5, 6, 7, 8, 9])
+    #expect(layout.rows[0].filter { if case .digit = $0.action { return true }; return false }.map(\.label) == ["A B C", "D E F"])
+    #expect(layout.keys.allSatisfy { $0.secondaryLegend == nil })
+    #expect(layout.pinyinChoiceKeys.map(\.action) == choices.map(KeyboardKeyAction.pinyinChoice))
+    #expect(layout.pinyinChoiceKeys.allSatisfy { layout.keys.contains($0) })
+    #expect(layout.pinyinChoiceKeys.allSatisfy { $0.visualFrame.maxY <= layout.candidateStripFrame.y })
+    #expect(KeyboardLayout.make(traits: layoutTraits(), frame: frame).mode == .iPhonePortrait)
+}
+
+@Test("Nine-key return occupies one target across two rows and confirms candidates", arguments: [402.0, 440.0])
+func nineKeyConfirmationGeometry(_ width: Double) throws {
+    let frame = layoutFrame(preedit: [IOSPreeditSegment(text: "ni", kind: .pending)])
+    let traits = layoutTraits(width: width,
+        height: KeyboardLayout.phoneContentHeight(canvasWidth: width, scheme: .nineKey),
+        safeArea: .init(), returnAction: .search(enabled: true))
+    let layout = KeyboardLayout.make(traits: traits, frame: frame, scheme: .nineKey)
+    let confirmation = try #require(layout.keys.first { $0.action == .confirmCandidate })
+    #expect(layout.keys.filter { $0.action == .confirmCandidate }.count == 1)
+    #expect(!layout.keys.contains { if case .returnAction = $0.action { return true }; return false })
+    #expect(confirmation.visualFrame.height == layout.rows[0][0].visualFrame.height * 2 + 7)
+    #expect(confirmation.visualFrame.maxY == layout.rows[3][0].visualFrame.maxY)
+    #expect(confirmation.accessibilityFrame == confirmation.hitFrame)
+    #expect(confirmation.label == "确 认" && confirmation.symbolName == nil && confirmation.isEnabled)
+    #expect(confirmation.hitFrame.y < layout.rows[3][0].hitFrame.y)
+    #expect(confirmation.hitFrame.maxY == layout.rows[3][0].hitFrame.maxY)
+    let expanded = KeyboardLayout.make(traits: traits, frame: frame, candidatesExpanded: true, scheme: .nineKey)
+    #expect(expanded.keys.filter { $0.action == .confirmCandidate }.count == 1)
+    #expect(expanded.rows[0].allSatisfy { $0.hitFrame.y >= expanded.candidateStripFrame.maxY })
+}
+
+@Test("Nine-key layers retain zero, a Chinese return path and literal emoji actions")
+func nineKeyLayers() {
+    let numbers = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(),
+        inputState: .init(layer: .numbers), scheme: .nineKey)
+    #expect(numbers.keys.contains { $0.action == .literal("0", raw: true) })
+    #expect(numbers.keys.contains { $0.action == .alphabet })
+    let latin = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(),
+        inputState: .init(language: .latin), scheme: .nineKey)
+    #expect(latin.keys.contains { $0.action == .switchToLatin })
+    #expect(latin.keys.contains { $0.action == .literal("q", raw: true) })
+    let emoji = KeyboardLayout.make(traits: layoutTraits(), frame: layoutFrame(),
+        inputState: .init(layer: .emoji), scheme: .nineKey)
+    #expect(emoji.keys.contains { $0.action == .literal("😀", raw: false) })
+    #expect(!emoji.keys.contains { if case .digit = $0.action { return true }; return false })
+}
+
+@Test("Nine-key pinyin scroll reveals later choices without occupying the candidate row")
+func nineKeyPinyinScrolling() {
+    let choices = (0..<20).map { IOSPinyinChoice(text: "pin\($0)", keySpan: 3, generation: 7, sessionID: 11, stableID: UInt64($0)) }
+    let frame = IOSFrame(generation: 7, sessionID: 11, preedit: [], candidates: [], pinyinChoices: choices,
+        commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+    let first = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
+    let last = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey, pinyinScrollOffset: 10_000)
+    #expect(first.pinyinChoiceKeys.first?.action == .pinyinChoice(choices[0]))
+    #expect(last.pinyinChoiceKeys.last?.action == .pinyinChoice(choices[19]))
+    #expect(last.pinyinChoiceKeys.allSatisfy { $0.hitFrame.y >= 0 && $0.hitFrame.maxY <= last.candidateStripFrame.y })
+}
+
+@Test("Nine-key choice keys retain stable accessibility identities")
+func nineKeyChoiceAccessibility() {
+    let choices = (0..<3).map { index in
+        IOSPinyinChoice(text: ["ni", "ning", "nin"][index], keySpan: UInt32(index + 1), generation: 7, sessionID: 11, stableID: UInt64(index + 4))
+    }
+    let frame = IOSFrame(generation: 7, sessionID: 11, preedit: [], candidates: [], pinyinChoices: choices,
+        commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+    let layout = KeyboardLayout.make(traits: layoutTraits(), frame: frame, scheme: .nineKey)
+    #expect(layout.pinyinChoiceKeys.map(\.accessibilityIdentifier) == ["pinyin-choice-4", "pinyin-choice-5", "pinyin-choice-6"])
+    #expect(layout.pinyinChoiceKeys.map(\.accessibilityLabel) == ["ni", "ning", "nin"])
+    #expect(Set(layout.keys.map(\.accessibilityIdentifier)).count == layout.keys.count)
 }
 
 @Test("Canvas glyphs retain semantic labels and legends describe actual Shift output")
@@ -185,6 +312,23 @@ func traitStability(_ appearance: KeyboardTraits.Appearance, _ size: KeyboardTra
     }
 }
 
+@Test("iPad 123 key keeps its keycap and announces the destination")
+func iPadNumericNavigationAccessibility() throws {
+    let traits = layoutTraits(idiom: .pad, width: 834, height: 340,
+                              viewport: KeyboardSize(width: 834, height: 1400),
+                              safeArea: KeyboardInsets(bottom: 20))
+    for (layer, destination) in [
+        (KeyboardInputState.Layer.alphabet, "数字键盘"),
+        (.symbols, "数字键盘"),
+        (.numbers, "返回字母键盘")
+    ] {
+        let layout = KeyboardLayout.make(traits: traits, frame: layoutFrame(), inputState: .init(layer: layer))
+        let key = try #require(layout.rows.last?.first { $0.action == .numbers })
+        #expect(key.label == "123")
+        #expect(key.accessibilityLabel == destination)
+    }
+}
+
 @Test("Shared Return action controls labels and enabled state", arguments: [
     (KeyboardReturnAction.return, "换行", true),
     (.search(enabled: true), "搜索", true), (.search(enabled: false), "搜索", false),
@@ -203,7 +347,7 @@ func returnStates(_ sample: (KeyboardReturnAction, String, Bool)) {
 @Test("Unsupported host/canvas/context combinations expose no active geometry", arguments: [
     layoutTraits(width: 319), layoutTraits(width: 501, viewport: KeyboardSize(width: 600, height: 1000)),
     layoutTraits(height: 216, safeArea: KeyboardInsets()), layoutTraits(height: 226, safeArea: KeyboardInsets()),
-    layoutTraits(height: 280), layoutTraits(height: 347), layoutTraits(viewport: KeyboardSize(width: 956, height: 440)),
+    layoutTraits(height: 280), layoutTraits(height: 265), layoutTraits(viewport: KeyboardSize(width: 956, height: 440)),
     layoutTraits(viewport: KeyboardSize(width: 0, height: 0)),
     layoutTraits(viewport: KeyboardSize(width: 300, height: 1000)),
     layoutTraits(idiom: .pad, width: 440), layoutTraits(idiom: .other),

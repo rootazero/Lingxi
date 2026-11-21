@@ -50,7 +50,7 @@ final class AuxiliarySettingsViewController: UIViewController {
         toggle("显示候选辅助码", key: \.showAnnotations)
         toggle("删除最后一码后保留辅助段", key: \.keepEmpty)
         button("触发符：\(settings.trigger)") { [weak self] in self?.editTrigger() }
-        label(active.map { "当前码表：\($0.manifest.displayName)（\($0.isBundled ? "内置" : "用户导入")，\(ruleName($0.manifest.wordRule))）" } ?? "当前码表：内置笔画（资源可用时由键盘加载）")
+        label(active.map { "当前码表：\($0.manifest.displayName)（\($0.isDownloaded ? "官方下载" : ($0.isBundled ? "内置" : "用户导入"))，\(ruleName($0.manifest.wordRule))）" } ?? "当前码表：内置笔画（资源可用时由键盘加载）")
         button("使用内置笔画码表") { [weak self] in
             guard let self else { return }
             model.useBuiltinAuxiliaryTable()

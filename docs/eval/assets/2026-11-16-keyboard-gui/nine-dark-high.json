@@ -1,0 +1,57 @@
+{
+  "appearance": "dark",
+  "contrast": "high",
+  "heightConstraint": 298,
+  "keyY": [
+    0,
+    89,
+    143,
+    197,
+    251
+  ],
+  "layer": "alphabet",
+  "maxKeyBottom": 298,
+  "root": [
+    0,
+    0,
+    402,
+    298
+  ],
+  "rootScreen": [
+    0,
+    0,
+    402,
+    298
+  ],
+  "rootWindow": [
+    0,
+    0,
+    402,
+    298
+  ],
+  "safeArea": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "scheme": "ninekey",
+  "view": [
+    0,
+    0,
+    402,
+    298
+  ],
+  "viewBounds": [
+    0,
+    0,
+    402,
+    298
+  ],
+  "window": [
+    0,
+    0,
+    402,
+    298
+  ]
+}

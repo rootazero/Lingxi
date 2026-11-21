@@ -1,5 +1,6 @@
 //! `lingxi eval`：每句冷启动、逐键喂引擎并计时，末帧首选与参考比对，句末 Space 另计上屏键延迟，
 //! 输出 markdown 报告。`--learner` 挂载已有学习目录（从不落盘）；学习相关的接线在 learn.rs。
+mod diagnostics;
 mod json_report;
 mod learn;
 mod learner_config;
@@ -14,12 +15,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use engine::{Engine, EngineConfig, Frame, InputScheme, KeyEvent, Learner};
+use engine::{
+    AuxiliaryConfig, AuxiliaryIndex, AuxiliaryWordRule, Engine, EngineConfig, Frame, InputScheme,
+    KeyEvent, Learner,
+};
 
 use super::CommandResult;
 use crate::tune;
 use metrics::Stats;
 use report::RunInfo;
+use sha2::{Digest, Sha256};
 
 #[derive(Args)]
 pub struct Options {
@@ -32,9 +37,15 @@ pub struct Options {
     /// 可选扩展词库 .lx；查询、教学与学习后重评使用同一资源
     #[arg(long)]
     pub domain: Option<PathBuf>,
-    /// quanpin 或 xiaohe，决定取第 2 还是第 3 列
+    /// 全拼或内建双拼。旧版 TSV 仅支持 quanpin / xiaohe。
     #[arg(long, default_value = "quanpin")]
     pub scheme: String,
+    /// 用规范读音标注生成指定方案的按键。
+    #[arg(long, requires = "readings", conflicts_with_all = ["raw_keys", "learn", "learner"])]
+    pub canonical_keys: bool,
+    /// 读取两列或三列 TSV（参考文本、实际拼音按键、可选辅助码）。
+    #[arg(long, conflicts_with_all = ["readings", "learn", "learner"])]
+    pub raw_keys: bool,
     /// 覆盖引擎常数，如 --tune max_keys=96；可重复
     #[arg(long = "tune")]
     pub tunes: Vec<String>,
@@ -69,12 +80,22 @@ pub struct Options {
     /// 版本1逐句JSON结果；包含全部错例、配置、教学和每遍指标
     #[arg(long)]
     pub report_json: Option<PathBuf>,
+    /// 冷启动重放，报告最终候选池和显式辅助段结果。
+    #[arg(long, requires = "report_json", conflicts_with_all = ["learn", "learner"])]
+    pub candidate_diagnostics: bool,
+    /// 可选辅助码 TSV，用于真实按键试验。
+    #[arg(long, requires = "candidate_diagnostics")]
+    pub aux_table: Option<PathBuf>,
+    /// 辅助词条缺码时使用的派生规则。
+    #[arg(long, requires = "aux_table", value_parser = ["none", "first-last", "stroke"])]
+    pub aux_word_rule: Option<String>,
 }
 
 /// 与学习层无关、各遍评测共用的输入。
 struct Setup {
     config: EngineConfig,
     cases: Vec<set::Case>,
+    set_sha256: String,
     dict_bytes: u64,
     domain_bytes: Option<u64>,
     learner_config: learning::LearnerConfig,
@@ -107,17 +128,51 @@ pub fn run(options: &Options) -> CommandResult {
 fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
     paths::validate(options)?;
     let scheme = InputScheme::by_name(&options.scheme)
-        .ok_or_else(|| format!("unknown scheme `{}`; use quanpin or xiaohe", options.scheme))?;
-    let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
+        .filter(|scheme| !matches!(scheme, InputScheme::NineKey))
+        .ok_or_else(|| format!("unknown or unsupported eval scheme `{}`", options.scheme))?;
     let src = std::fs::read_to_string(&options.set)?;
-    let mut cases = set::parse_set(&src, &options.scheme)?;
+    let mut cases = if options.raw_keys {
+        set::parse_raw_set(&src, &scheme)?
+    } else {
+        let columns = if options.canonical_keys {
+            "quanpin"
+        } else {
+            &options.scheme
+        };
+        set::parse_set(&src, columns)?
+    };
+    if !options.candidate_diagnostics
+        && let Some(case) = cases.iter().find(|case| case.auxiliary_code.is_some())
+    {
+        return Err(format!(
+            "line {}: auxiliary trials require candidate diagnostics",
+            case.line
+        )
+        .into());
+    }
     if options.learner_config.is_some() && options.learn.is_none() && options.learner.is_none() {
         return Err("--learner-config requires --learn or --learner".into());
     }
     let learner_config = learner_config::load(options.learner_config.as_deref())?;
     if let Some(path) = &options.readings {
         readings::attach(path, &mut cases)?;
+        if options.canonical_keys {
+            for case in &mut cases {
+                match case
+                    .canonical
+                    .as_ref()
+                    .and_then(|reading| readings::encode_for_layout(&reading.syllables, &scheme))
+                {
+                    Some(keys) => case.keys = keys,
+                    None => {
+                        case.keys.clear();
+                        case.skip_reason = Some("unrepresentable_layout");
+                    }
+                }
+            }
+        }
     }
+    let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
     let dict_bytes = std::fs::metadata(&options.dict)?.len();
     let domain_bytes = options
         .domain
@@ -127,6 +182,7 @@ fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
     Ok(Setup {
         config,
         cases,
+        set_sha256: format!("{:x}", Sha256::digest(src.as_bytes())),
         dict_bytes,
         domain_bytes,
         learner_config,
@@ -155,6 +211,7 @@ fn evaluate(
     let base = super::base::open(&options.dict, options.domain.as_deref())?;
     let has_lm = base.lm.is_some();
     let mut engine = Engine::new(base, setup.config.clone());
+    configure_auxiliary(&mut engine, options)?;
     if let Some((learner, learning)) = learner {
         engine = engine.with_learner(learner);
         engine.set_learning(learning);
@@ -163,25 +220,62 @@ fn evaluate(
     let mut cases = Vec::new();
     let started = Instant::now();
     for case in limited(setup, options.limit) {
-        if case.keys.len() > setup.config.max_keys {
+        if let Some(reason) = case
+            .skip_reason
+            .or_else(|| (case.keys.len() > setup.config.max_keys).then_some("max_keys"))
+        {
             stats.skipped += 1;
             if options.report_json.is_some() {
-                cases.push(json_report::CaseResult::new(case, None));
+                cases.push(json_report::CaseResult::new(case, Err(reason)));
             }
             continue;
         }
-        let hypothesis = convert(&mut engine, &case.keys, &mut stats);
+        let hypothesis = convert(&mut engine, case, &mut stats);
         stats.record(case.line, &case.sentence, &hypothesis);
         if options.report_json.is_some() {
-            cases.push(json_report::CaseResult::new(case, Some(hypothesis)));
+            cases.push(json_report::CaseResult::new(case, Ok(hypothesis)));
+        }
+    }
+    let elapsed = started.elapsed();
+    if options.candidate_diagnostics {
+        let base = super::base::open(&options.dict, options.domain.as_deref())?;
+        let mut replay = Engine::new(base, setup.config.clone());
+        configure_auxiliary(&mut replay, options)?;
+        for (input, result) in limited(setup, options.limit).zip(&mut cases) {
+            if let Some(hypothesis) = &result.hypothesis {
+                result.diagnostics = Some(diagnostics::replay(&mut replay, input, hypothesis)?);
+            }
         }
     }
     Ok(Pass {
         stats,
         has_lm,
-        elapsed: started.elapsed(),
+        elapsed,
         cases,
     })
+}
+
+fn configure_auxiliary(
+    engine: &mut Engine,
+    options: &Options,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path) = &options.aux_table {
+        let rule = match options.aux_word_rule.as_deref() {
+            Some("first-last") => AuxiliaryWordRule::FirstLast,
+            Some("stroke") => AuxiliaryWordRule::Stroke,
+            _ => AuxiliaryWordRule::None,
+        };
+        let index = AuxiliaryIndex::parse(&std::fs::read_to_string(path)?, rule)
+            .map_err(|error| format!("{}: {error:?}", path.display()))?;
+        engine.set_auxiliary_index(Some(index));
+        engine
+            .configure_auxiliary(AuxiliaryConfig {
+                enabled: true,
+                ..AuxiliaryConfig::default()
+            })
+            .map_err(|error| format!("auxiliary configuration: {error:?}"))?;
+    }
+    Ok(())
 }
 
 /// 写报告（`section` 追加在末尾）并打印摘要。
@@ -226,8 +320,9 @@ fn finish(
 
 /// 冷启动后逐键喂入并记录每键延迟；末帧覆盖全部键的首选文本为假设，没有则空串。之后另发一个
 /// `Space` 并单独计时（上屏键，spec §11.2）：挂了学习层且学习开启时它照常回调 `on_commit`。
-fn convert(engine: &mut Engine, keys: &str, stats: &mut Stats) -> String {
+fn convert(engine: &mut Engine, case: &set::Case, stats: &mut Stats) -> String {
     engine.reset();
+    let keys = &case.keys;
     let mut frame = Frame::default();
     for &key in keys.as_bytes() {
         let t0 = Instant::now();
@@ -235,16 +330,31 @@ fn convert(engine: &mut Engine, keys: &str, stats: &mut Stats) -> String {
         stats.latencies_us.push(micros(t0));
     }
     stats.keys += keys.len();
-    let hypothesis = frame
-        .candidates
-        .first()
-        .filter(|c| usize::from(c.key_span) == keys.len())
-        .map(|c| engine.resolve(&c.text).to_string())
-        .unwrap_or_default();
+    let hypothesis = first_full_span(engine, &frame, keys.len()).to_owned();
+    if let Some(code) = &case.auxiliary_code {
+        let (_, filtered) = diagnostics::apply_auxiliary(engine, code, |engine, event, _| {
+            let t0 = Instant::now();
+            let frame = engine.handle(event);
+            stats.auxiliary_latencies_us.push(micros(t0));
+            frame
+        });
+        if filtered.is_none() {
+            return hypothesis;
+        }
+    }
     let t0 = Instant::now();
     engine.handle(KeyEvent::Space);
     stats.commit_latencies_us.push(micros(t0));
     hypothesis
+}
+
+fn first_full_span<'a>(engine: &'a Engine, frame: &'a Frame, keys: usize) -> &'a str {
+    frame
+        .candidates
+        .first()
+        .filter(|candidate| usize::from(candidate.key_span) == keys)
+        .map(|candidate| engine.resolve(&candidate.text))
+        .unwrap_or_default()
 }
 
 fn micros(t0: Instant) -> u32 {

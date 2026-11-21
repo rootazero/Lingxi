@@ -100,10 +100,26 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var fuzzyUanUang: Bool = false
     public var inputModeSwitchKey: String = "shift"
     private var persistedInputScheme: String = "quanpin"
+    private var persistedShuangpinScheme: String = "xiaohe"
     /// Runtime projection; preserve unsupported persisted values until an explicit selection.
     public var inputScheme: String {
         get { Self.normalizedInputScheme(persistedInputScheme) }
-        set { persistedInputScheme = newValue }
+        set {
+            persistedInputScheme = newValue
+            if let scheme = InputShuangpinScheme(rawValue: newValue) {
+                persistedShuangpinScheme = scheme.rawValue
+            }
+        }
+    }
+    public var inputMethod: InputMethodFamily? {
+        switch persistedInputScheme {
+        case "quanpin": .quanpin
+        case let raw where InputShuangpinScheme(rawValue: raw) != nil: .shuangpin
+        default: nil
+        }
+    }
+    public var shuangpinScheme: InputShuangpinScheme {
+        InputShuangpinScheme(rawValue: persistedShuangpinScheme) ?? .xiaohe
     }
     public var jianpinEnabled: Bool = true
     public var chinesePunctuationMode: String = "fullwidth"
@@ -173,7 +189,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var l2Consent: L2ConsentRecord?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
-        case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme
+        case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
         case schemaVersion, scheme // Read-only iOS migration aliases.
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled
@@ -211,6 +227,23 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         inputModeSwitchKey = try c.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
         persistedInputScheme = try c.decodeIfPresent(String.self, forKey: .inputScheme)
             ?? c.decodeIfPresent(String.self, forKey: .scheme) ?? "quanpin"
+        persistedShuangpinScheme = try c.decodeIfPresent(InputShuangpinScheme.self, forKey: .shuangpinScheme)?.rawValue
+            ?? InputShuangpinScheme(rawValue: persistedInputScheme)?.rawValue
+            ?? "xiaohe"
+        if let rawInputMethod = try c.decodeIfPresent(String.self, forKey: .inputMethod) {
+            guard let inputMethod = InputMethodFamily(rawValue: rawInputMethod), inputMethod.isSelectable else {
+                throw InputMethodSelectionError.unsupportedFamily
+            }
+            if inputMethod == .shuangpin {
+                guard let scheme = InputShuangpinScheme(rawValue: persistedShuangpinScheme) else {
+                    throw InputMethodSelectionError.unsupportedScheme
+                }
+                persistedInputScheme = scheme.rawValue
+            }
+            if inputMethod == .quanpin {
+                persistedInputScheme = "quanpin"
+            }
+        }
         jianpinEnabled = try c.decodeIfPresent(Bool.self, forKey: .jianpinEnabled) ?? true
         chinesePunctuationMode = Self.normalizedPunctuationMode(
             try c.decodeIfPresent(String.self, forKey: .chinesePunctuationMode), fallback: "fullwidth")
@@ -315,6 +348,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
         try c.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
         try c.encode(persistedInputScheme, forKey: .inputScheme)
+        try c.encode(inputMethod?.rawValue, forKey: .inputMethod)
+        try c.encode(persistedShuangpinScheme, forKey: .shuangpinScheme)
         try c.encode(jianpinEnabled, forKey: .jianpinEnabled)
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
@@ -368,7 +403,30 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
     public init() {}
 
-    /// 可持久化的输入方案白名单（与 Rust `InputScheme::protocol_key()` 一致）。
+    public func withInputMethod(_ inputMethod: InputMethodFamily) throws -> Self {
+        guard inputMethod.isSelectable else { throw InputMethodSelectionError.unsupportedFamily }
+        var copy = self
+        switch inputMethod {
+        case .quanpin:
+            copy.persistedInputScheme = "quanpin"
+        case .shuangpin:
+            copy.persistedInputScheme = copy.persistedShuangpinScheme
+        case .wubi:
+            throw InputMethodSelectionError.unsupportedFamily
+        }
+        return copy
+    }
+
+    public func withShuangpinScheme(_ scheme: InputShuangpinScheme) -> Self {
+        var copy = self
+        copy.persistedShuangpinScheme = scheme.rawValue
+        if copy.inputMethod == .shuangpin {
+            copy.persistedInputScheme = scheme.rawValue
+        }
+        return copy
+    }
+
+
     ///
     /// 冻结顺序（数值编码）：0 全拼 / 1 小鹤 / 2 自然码 / 3 微软 / 4 搜狗 /
     /// 5 智能 ABC / 6 加加 / 7 紫光。未知值仅在运行时回落全拼；保存时保留原字符串。

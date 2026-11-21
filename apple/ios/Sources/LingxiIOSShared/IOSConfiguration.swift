@@ -101,14 +101,25 @@ public struct IOSVoiceCloudConsent: Codable, Equatable, Sendable {
 }
 
 public struct IOSConfiguration: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
     public static let defaultPageSize = 8
     public static let pageSizeRange = 5...8
 
     public let schemaVersion: Int
-    public private(set) var inputScheme: IOSInputScheme
+    public private(set) var inputMethod: IOSInputMethodFamily
+    public private(set) var keyboardLayout: IOSKeyboardLayout
+    public private(set) var iPadKeyboardForm: IOSKeyboardForm
+    private var persistedShuangpinScheme: IOSShuangpinScheme
+    public var inputScheme: IOSInputScheme {
+        switch inputMethod {
+        case .quanpin: keyboardLayout == .nineKey ? .nineKey : .quanpin
+        case .shuangpin: persistedShuangpinScheme.runtimeScheme
+        case .wubi: .quanpin
+        }
+    }
     /// Source-compatible read access for existing iOS callers.
     public var scheme: IOSInputScheme { inputScheme }
+    public var shuangpinScheme: IOSShuangpinScheme { persistedShuangpinScheme }
     public private(set) var showPinyinInCandidates: Bool
     public private(set) var pageSize: Int
     public private(set) var jianpinEnabled: Bool
@@ -179,7 +190,10 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
 
     public init(scheme: IOSInputScheme = .quanpin, cloudApiKey: String? = nil) {
         schemaVersion = Self.currentSchemaVersion
-        inputScheme = scheme
+        inputMethod = scheme.inputMethod ?? .quanpin
+        keyboardLayout = scheme == .nineKey ? .nineKey : .qwerty26
+        iPadKeyboardForm = .full
+        persistedShuangpinScheme = scheme.shuangpinScheme ?? .xiaohe
         showPinyinInCandidates = false
         pageSize = Self.defaultPageSize
         jianpinEnabled = true
@@ -315,9 +329,46 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         return copy
     }
 
+    public func withInputMethod(_ inputMethod: IOSInputMethodFamily) throws(IOSConfigurationStoreError) -> Self {
+        guard inputMethod.isSelectable else { throw .unsupportedScheme }
+        var copy = self
+        copy.inputMethod = inputMethod
+        return copy
+    }
+
+    public func withKeyboardLayout(_ layout: IOSKeyboardLayout) -> Self {
+        var copy = self
+        copy.keyboardLayout = layout
+        return copy
+    }
+
+    public func withIPadKeyboardForm(_ form: IOSKeyboardForm) -> Self {
+        var copy = self
+        copy.iPadKeyboardForm = form
+        return copy
+    }
+
+    public func withShuangpinScheme(_ scheme: IOSShuangpinScheme) -> Self {
+        var copy = self
+        copy.persistedShuangpinScheme = scheme
+        return copy
+    }
+
     public func withScheme(_ scheme: IOSInputScheme) -> Self {
         var copy = self
-        copy.inputScheme = scheme
+        switch scheme {
+        case .quanpin:
+            copy.inputMethod = .quanpin
+            copy.keyboardLayout = .qwerty26
+        case .nineKey:
+            copy.inputMethod = .quanpin
+            copy.keyboardLayout = .nineKey
+        default:
+            if let shuangpinScheme = scheme.shuangpinScheme {
+                copy.inputMethod = .shuangpin
+                copy.persistedShuangpinScheme = shuangpinScheme
+            }
+        }
         return copy
     }
 
@@ -348,7 +399,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, version, inputScheme, scheme, cloudApiKey, cloudEndpoint, cloudModel
+        case schemaVersion, version, inputScheme, scheme, inputMethod, keyboardLayout, shuangpinScheme, ipad_keyboard_form, cloudApiKey, cloudEndpoint, cloudModel
         case showPinyinInCandidates, page_size, jianpinEnabled
         case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey, auxiliaryCode
         case chinesePunctuationMode, englishPunctuationMode, smartPunctuationEnabled
@@ -369,22 +420,52 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let schema = try values.decodeIfPresent(Int.self, forKey: .schemaVersion)
             ?? values.decodeIfPresent(Int.self, forKey: .version)
-        guard schema == 1 || schema == Self.currentSchemaVersion else {
+        guard schema == 1 || schema == 2 || schema == 3 else {
             throw IOSConfigurationStoreError.unsupportedSchema
         }
-        let schemeKey: String?
-        if schema == 1 {
-            schemeKey = try values.decodeIfPresent(String.self, forKey: .inputScheme)
-                ?? values.decodeIfPresent(String.self, forKey: .scheme)
+        let decodedInputMethod: IOSInputMethodFamily
+        let decodedKeyboardLayout: IOSKeyboardLayout
+        let decodedShuangpinScheme: IOSShuangpinScheme
+        if schema == 3 {
+            let inputMethod = try values.decode(IOSInputMethodFamily.self, forKey: .inputMethod)
+            guard inputMethod.isSelectable else { throw IOSConfigurationStoreError.unsupportedScheme }
+            decodedInputMethod = inputMethod
+            decodedKeyboardLayout = try values.decode(IOSKeyboardLayout.self, forKey: .keyboardLayout)
+            decodedShuangpinScheme = values.contains(.shuangpinScheme)
+                ? try values.decode(IOSShuangpinScheme.self, forKey: .shuangpinScheme)
+                : .xiaohe
         } else {
-            schemeKey = try values.decodeIfPresent(String.self, forKey: .inputScheme)
-        }
-        guard let schemeKey, let decodedScheme = IOSInputScheme(protocolKey: schemeKey) else {
-            throw IOSConfigurationStoreError.unsupportedScheme
+            let schemeKey: String?
+            if schema == 1 {
+                schemeKey = try values.decodeIfPresent(String.self, forKey: .inputScheme)
+                    ?? values.decodeIfPresent(String.self, forKey: .scheme)
+            } else {
+                schemeKey = try values.decodeIfPresent(String.self, forKey: .inputScheme)
+            }
+            if let rawInputMethod = try values.decodeIfPresent(String.self, forKey: .inputMethod) {
+                guard let inputMethod = IOSInputMethodFamily(rawValue: rawInputMethod), inputMethod.isSelectable else {
+                    throw IOSConfigurationStoreError.unsupportedScheme
+                }
+                decodedInputMethod = inputMethod
+                decodedKeyboardLayout = .qwerty26
+                decodedShuangpinScheme = try values.decodeIfPresent(IOSShuangpinScheme.self, forKey: .shuangpinScheme) ?? .xiaohe
+            } else {
+                guard let schemeKey, let legacyScheme = IOSInputScheme(protocolKey: schemeKey) else {
+                    throw IOSConfigurationStoreError.unsupportedScheme
+                }
+                decodedInputMethod = legacyScheme.inputMethod ?? .quanpin
+                decodedKeyboardLayout = legacyScheme == .nineKey ? .nineKey : .qwerty26
+                decodedShuangpinScheme = try values.decodeIfPresent(IOSShuangpinScheme.self, forKey: .shuangpinScheme)
+                    ?? legacyScheme.shuangpinScheme
+                    ?? .xiaohe
+            }
         }
 
         schemaVersion = Self.currentSchemaVersion
-        inputScheme = decodedScheme
+        inputMethod = decodedInputMethod
+        keyboardLayout = decodedKeyboardLayout
+        persistedShuangpinScheme = decodedShuangpinScheme
+        iPadKeyboardForm = try values.decodeIfPresent(IOSKeyboardForm.self, forKey: .ipad_keyboard_form) ?? .full
         showPinyinInCandidates = try values.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
         pageSize = Self.normalizedPageSize(try values.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize)
         jianpinEnabled = try values.decodeIfPresent(Bool.self, forKey: .jianpinEnabled) ?? true
@@ -432,7 +513,10 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
-        try values.encode(inputScheme.protocolKey, forKey: .inputScheme)
+        try values.encode(inputMethod.rawValue, forKey: .inputMethod)
+        try values.encode(keyboardLayout.rawValue, forKey: .keyboardLayout)
+        try values.encode(iPadKeyboardForm, forKey: .ipad_keyboard_form)
+        try values.encode(persistedShuangpinScheme, forKey: .shuangpinScheme)
         try values.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
         try values.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try values.encode(cloudModel, forKey: .cloudModel)
@@ -508,6 +592,18 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
 public protocol IOSConfigurationStore: Sendable {
     func load() throws -> IOSConfiguration
     func save(_ configuration: IOSConfiguration) throws
+}
+
+public enum IOSKeyboardForm: String, Codable, CaseIterable, Sendable {
+    case full
+    case split
+
+    public var displayName: String {
+        switch self {
+        case .full: "全宽"
+        case .split: "分离"
+        }
+    }
 }
 
 public enum IOSConfigurationStoreError: Error, Equatable, Sendable, LocalizedError {

@@ -4,6 +4,8 @@
 
 **状态：原生参考采集完成；纯布局模型有自动化证据；Lingxi 自定义键盘视觉与真机验收尚未完成。** 本文中的尺寸不是 Apple 发布的常量。iOS 27 是视觉/行为采集基线，最低部署与兼容目标仍为 iOS 26。
 
+2026-11-15 补充：[402 pt iPhone 扩展承载尺寸验证](2026-11-15-ios-keyboard-host-sizing.md)。本页的原生整体键盘 frame 不能直接当作扩展内容视图高度；系统背景与 footer 的归属须分开测量。
+
 ## 1. 方法与证据边界
 
 采用独立、scene-based 的公开 UIKit 测量 App，在空白合成 `UITextView` 中唤起系统简体拼音键盘；从 `keyboardDidShowNotification` 的 `keyboardFrameEndUserInfoKey` 记录屏幕坐标，按 `screen.scale` 裁切截图。公开 `textInputMode` override 从实际激活的输入模式中选择 `zh-Hans`，采集脚本断言输入语言、外观和 Return 类型。没有私有 API、偏好注入、触控注入或网络/调试桥。

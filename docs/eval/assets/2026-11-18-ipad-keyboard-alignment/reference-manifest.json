@@ -1,0 +1,261 @@
+{
+  "schemaVersion": 1,
+  "status": "baseline collection in progress; Unicode/action measurements pending",
+  "entries": [
+    {
+      "file": "reference/ipad11/native-emoji.png",
+      "sha256": "f8b7a0617e33e13155b94efbf099bc41f7606d5b974800794f1f92273c40502c",
+      "pixelSize": [
+        1668,
+        2420
+      ],
+      "scale": 2,
+      "profileWidthPoints": 834,
+      "runtime": "iOS 27.2",
+      "udid": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "emoji",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/ipad11/native-numbers.png",
+      "sha256": "95642cd6590086e72634a1f598a59675cb6cdb730a3f00e85e814aa3a1718631",
+      "pixelSize": [
+        1668,
+        2420
+      ],
+      "scale": 2,
+      "profileWidthPoints": 834,
+      "runtime": "iOS 27.2",
+      "udid": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "numbers",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/ipad11/native-picker.png",
+      "sha256": "4340f4f2343de9e54d1d1d25e855019572327034ce387a020438568468489b6e",
+      "pixelSize": [
+        1668,
+        2420
+      ],
+      "scale": 2,
+      "profileWidthPoints": 834,
+      "runtime": "iOS 27.2",
+      "udid": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "picker",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/ipad11/native-symbols.png",
+      "sha256": "46839946c7789f756ca58ebfd0b1f0e2c7013c79090051e545187b4eb4f72301",
+      "pixelSize": [
+        1668,
+        2420
+      ],
+      "scale": 2,
+      "profileWidthPoints": 834,
+      "runtime": "iOS 27.2",
+      "udid": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "symbols",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/ipad13/native-emoji.png",
+      "sha256": "2738de7d0a89aa469af0e97046fe6ad61632faecc1d4690c2cb6cae336dfce62",
+      "pixelSize": [
+        2064,
+        2752
+      ],
+      "scale": 2,
+      "profileWidthPoints": 1032,
+      "runtime": "iOS 27.2",
+      "udid": "7F373D9A-0D3A-4CAA-8B2A-FE638C34D60F",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "emoji",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/ipad13/native-numbers.png",
+      "sha256": "1c12d9cb135f58cd57fb64a23565b1e6dfa49cd5fe12c1590e45e7e9c9622482",
+      "pixelSize": [
+        2064,
+        2752
+      ],
+      "scale": 2,
+      "profileWidthPoints": 1032,
+      "runtime": "iOS 27.2",
+      "udid": "7F373D9A-0D3A-4CAA-8B2A-FE638C34D60F",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "numbers",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/ipad13/native-picker.png",
+      "sha256": "7fde19a4bf7c823e620b6fdf2ca439eed7bdbdb868db4fc5c99df27040b6ecef",
+      "pixelSize": [
+        2064,
+        2752
+      ],
+      "scale": 2,
+      "profileWidthPoints": 1032,
+      "runtime": "iOS 27.2",
+      "udid": "7F373D9A-0D3A-4CAA-8B2A-FE638C34D60F",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "picker",
+      "provenance": "simctl capture; Simplified Pinyin selected through input-mode picker"
+    },
+    {
+      "file": "reference/mini/lingxi-before-emoji.png",
+      "sha256": "3b30d410c57f54ae4a06e9f6078b399acd617c665948ed39b52a97811aa6f2bf",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "Lingxi-before",
+      "panel": "emoji",
+      "provenance": "user-supplied original"
+    },
+    {
+      "file": "reference/mini/lingxi-before-kaomoji.png",
+      "sha256": "d5c7b61b31344d67182a1b2d83f3b2da04328de47c5544efe949119493a12012",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "Lingxi-before",
+      "panel": "kaomoji",
+      "provenance": "user-supplied original"
+    },
+    {
+      "file": "reference/mini/lingxi-before-numbers.png",
+      "sha256": "4ba278faf7f99f909de4a79b3ae8b08f757f7f05d5c4a2f7a385fdc318931dbe",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "Lingxi-before",
+      "panel": "numbers",
+      "provenance": "user-supplied original"
+    },
+    {
+      "file": "reference/mini/lingxi-before-symbols.png",
+      "sha256": "7c0c668f3cd927782e816bf21e09eba9a99989b1d7e9f86bd856d0af5b0a8f3c",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "Lingxi-before",
+      "panel": "symbols",
+      "provenance": "user-supplied original"
+    },
+    {
+      "file": "reference/mini/native-emoji.png",
+      "sha256": "eb0a4c2741882003b2d7db72c1f3b018f9fdea54ab11ea6cfbb7665798aabebb",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "emoji",
+      "provenance": "user-supplied original"
+    },
+    {
+      "file": "reference/mini/native-numbers.png",
+      "sha256": "1a430791c8f27044bb539f0d40334705fb5112024cf260bb030ef50ad19a7a1b",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "numbers",
+      "provenance": "user-supplied original"
+    },
+    {
+      "file": "reference/mini/native-symbols.png",
+      "sha256": "bd116058c75cbdbc948042af966e4f627c9af34f647dec8a03f6d7b80486da54",
+      "pixelSize": [
+        1512,
+        2316
+      ],
+      "scale": 2,
+      "profileWidthPoints": 756,
+      "runtime": "iOS 27.2",
+      "udid": "F3ECEDBD-96D4-4089-BC81-BED6C649F564",
+      "hostBundle": "com.apple.DocumentsApp",
+      "hostField": "Search",
+      "identity": "native",
+      "panel": "symbols",
+      "provenance": "user-supplied original"
+    }
+  ],
+  "unavailablePanels": [
+    {
+      "profileWidthPoints": 1032,
+      "panel": "symbols",
+      "reason": "Native 13-inch numeric keyboard already includes combined symbols; no #+= navigation control on captured panel."
+    }
+  ],
+  "measurementFile": "key-body-measurements.json",
+  "measurementLimitations": [
+    "White key-body bboxes are thresholded raster bounds, not native hit regions.",
+    "Disabled gray keys, glyph baselines and exact Unicode/action values still require verification."
+  ],
+  "systemActionProbe": {
+    "startDictation": "UIInputViewController has no public startDictation member",
+    "hostUndoRedo": "UITextDocumentProxy has no undoManager member",
+    "hasDictationKey": "When YES, disables system dictation key if provided; not a start-dictation API"
+  }
+}

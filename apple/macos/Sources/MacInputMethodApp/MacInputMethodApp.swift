@@ -11,6 +11,7 @@ enum MacInputMethodApp {
     @MainActor
     static func main() {
         let server = InputMethodServer()
+        server.startDictionaryUpdates()
         // NotificationCenter 的 @Sendable 闭包在主队列调用；server 与 App 同生命周期。
         nonisolated(unsafe) let voiceServer = server
         let observer = NotificationCenter.default.addObserver(

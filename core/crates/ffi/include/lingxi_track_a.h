@@ -274,6 +274,10 @@
  */
 #define LX_EV_RESET 9
 
+#define LX_EV_DIGIT 10
+
+#define LX_EV_SELECT_PINYIN 11
+
 /**
  * 已上屏。
  */
@@ -518,6 +522,16 @@
 
 #define LX_AUXILIARY_RULE_STROKE 2
 
+#define LX_RESOURCE_KIND_LX 1
+
+#define LX_RESOURCE_KIND_ENGLISH 2
+
+#define LX_RESOURCE_KIND_EMOJI 3
+
+#define LX_RESOURCE_KIND_EMOJI_SEARCH 4
+
+#define LX_RESOURCE_KIND_LEVELS 5
+
 #define LX_SELECTION_INTENT_PASSIVE 0
 
 #define LX_SELECTION_INTENT_EXPLICIT 1
@@ -570,6 +584,10 @@ enum LxStatus
      * 内部错误（含 panic containment）。
      */
     Internal = 8,
+    /**
+     * Unsupported by this FFI boundary.
+     */
+    Unsupported = 9,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -657,13 +675,19 @@ typedef struct LxCandidate {
     uint32_t flags;
 } LxCandidate;
 
+typedef struct LxPinyinChoice {
+    struct LxBytes text;
+    uint32_t key_span;
+    uint32_t _pad;
+} LxPinyinChoice;
+
 /**
  * 调用期间有效的语义快照。
  *
  * `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
  * 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
  *
- * size = 120，align = 8。
+ * size = 136，align = 8。
  */
 typedef struct LxFrame {
     /**
@@ -742,10 +766,19 @@ typedef struct LxFrame {
      * 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
      */
     uint32_t candidate_abi_version;
-    /**
-     * 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
-     */
     uint32_t candidate_stride;
+    /**
+     * 偏移 120：九宫格拼音选择数组指针。
+     */
+    const struct LxPinyinChoice *pinyin_choices_ptr;
+    /**
+     * 偏移 128：九宫格拼音选择数量。
+     */
+    uint32_t pinyin_choices_count;
+    /**
+     * 偏移 132：九宫格拼音选择记录步长。
+     */
+    uint32_t pinyin_choices_stride;
 } LxFrame;
 
 /**
@@ -796,7 +829,7 @@ typedef struct LxHostConfig {
     uint32_t page_size;
     /**
      * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-     * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值非法。
+     * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值非法。
      */
     uint32_t scheme;
     /**
@@ -837,8 +870,70 @@ typedef struct LxHostConfig {
     uint32_t emoji_candidates_enabled;
 } LxHostConfig;
 
+typedef struct LxHostByteArrayV1 {
+    const struct LxBytes *ptr;
+    uint32_t count;
+    uint32_t _pad;
+} LxHostByteArrayV1;
+
+typedef struct LxHostVerificationReceiptV1 {
+    struct LxBytes resource_id;
+    struct LxBytes release_id;
+    struct LxBytes relative_path;
+    struct LxBytes sha256;
+    uint64_t byte_length;
+    uint64_t modified_seconds;
+    uint32_t modified_nanoseconds;
+    uint32_t _pad;
+} LxHostVerificationReceiptV1;
+
+typedef struct LxHostImportedResourceV1 {
+    struct LxBytes id;
+    struct LxBytes path;
+    uint32_t kind;
+    uint32_t _pad;
+    uint64_t byte_length;
+    uint32_t entry_count;
+    uint32_t _pad2;
+    struct LxHostVerificationReceiptV1 receipt;
+} LxHostImportedResourceV1;
+
 /**
- * 单次输入事件。
+ * Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
+ * at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
+ * auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
+ * sidecars from this array. A selected file that cannot be parsed is also rejected.
+ */
+typedef struct LxHostSidecarV1 {
+    struct LxBytes resource_id;
+    struct LxBytes path;
+    uint32_t role;
+    uint32_t _pad;
+} LxHostSidecarV1;
+
+/**
+ * Borrowed distribution metadata. All pointed-to data is consumed during the call only.
+ */
+typedef struct LxHostDistributionV1 {
+    uint32_t size;
+    uint32_t version;
+    struct LxBytes distribution_root;
+    struct LxBytes manifest_bytes;
+    struct LxBytes active_release_id;
+    struct LxBytes previous_release_id;
+    struct LxHostByteArrayV1 imported_selection_ids;
+    const struct LxHostImportedResourceV1 *imported;
+    uint32_t imported_count;
+    uint32_t imported_pad;
+    const struct LxHostVerificationReceiptV1 *receipts;
+    uint32_t receipts_count;
+    uint32_t receipts_pad;
+    const struct LxHostSidecarV1 *sidecars;
+    uint32_t sidecars_count;
+    uint32_t sidecars_pad;
+} LxHostDistributionV1;
+
+/**
  *
  * `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
  * `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
@@ -1043,7 +1138,7 @@ typedef struct LxHostSettings {
      */
     uint32_t version;
     /**
-     * 偏移 8：当前输入方案编码（0..=7）。
+     * 偏移 8：当前输入方案编码（0..=8）。
      */
     uint32_t scheme;
     /**
@@ -1147,12 +1242,14 @@ typedef struct LxLearningStatistics {
 /**
  * 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
  *
- * `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
- * adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
- * 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
- * `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
+ * `dict_path` is the **borrowed active source path**: legacy mode returns the base
+ * dictionary file path, and versioned distribution mode returns the selected base payload
+ * file. It never returns the distribution root. It is valid until the next call on the same
+ * handle; the host must copy it during that interval.
+ * Callers must set `size` to `sizeof(LxDictionaryInfo)` (40) and `version` to
+ * [`LX_DICTIONARY_INFO_VERSION`].
  *
- * size = 40，align = 8。
+ * size = 40, align = 8.
  */
 typedef struct LxDictionaryInfo {
     /**
@@ -1205,7 +1302,7 @@ typedef struct LxSchemeInfo {
      */
     uint32_t version;
     /**
-     * 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=7）。
+     * 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=8）。
      */
     uint32_t code;
     /**
@@ -1555,6 +1652,28 @@ LxStatus lx_host_create_with_domain(const struct LxHostConfig *config,
                                     struct lx_host **out_host);
 
 /**
+ * Versioned distribution-backed creation. Platform-owned metadata is borrowed for this call.
+ *
+ * # Safety
+ * `config` must satisfy the requirements of [`lx_host_create`]. When non-null,
+ * `distribution` must point to a readable [`LxHostDistributionV1`] with all
+ * nested pointers valid for the declared lengths/counts for this call, and
+ * `out_host` must point to writable handle storage.
+ */
+LxStatus lx_host_create_v1(const struct LxHostConfig *config,
+                           const struct LxHostDistributionV1 *distribution,
+                           struct lx_host **out_host);
+
+/**
+ * Versioned distribution-backed reload. Failed validation/open leaves the current host intact.
+ *
+ * # Safety
+ * `host` must be null or a live, exclusively accessed host handle. When non-null,
+ * `distribution` and its nested pointers must satisfy the requirements of [`lx_host_create_v1`].
+ */
+LxStatus lx_host_reload_v1(struct lx_host *host, const struct LxHostDistributionV1 *distribution);
+
+/**
  * Refresh the running host from an enabled lexicon catalog.
  *
  * This additive entry point leaves all legacy creation APIs and `LxHostConfig` versions
@@ -1616,7 +1735,7 @@ LxStatus lx_host_set_view(struct lx_host *host,
  * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
  *
  * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
- * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回
+ * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
  * [`LxStatus::InvalidArgument`]。
  * 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
  * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -1741,7 +1860,7 @@ LxStatus lx_host_dictionary_info(struct lx_host *host,
 /**
  * 读某个输入方案的静态元数据（settings UI Task 6 的多输入法支持）。只读、幂等。
  *
- * `code` 必须是 `0..=7`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
+ * `code` 必须是 `0..=8`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
  * [`LxStatus::InvalidArgument`]。`out_info.protocol_key` 指向静态字节，存活期与进程一致，
  * 宿主可长期保存；`size` / `version` 必须为 `sizeof(LxSchemeInfo)`（32）/
  * `LX_SCHEME_INFO_VERSION`。
@@ -1842,6 +1961,16 @@ LxStatus lx_host_current_frame(struct lx_host *host,
  * `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.
  */
 LxStatus lx_host_set_learning_day(struct lx_host *host, uint32_t day);
+
+/**
+ * Select an explicit statistics levels table without altering the dictionary ABI.
+ * An empty path clears the table; an unreadable/invalid table is unavailable.
+ *
+ * # Safety
+ * `host` must be null or a live, exclusively accessed handle. Nonempty `path`
+ * must point to readable bytes for the duration of the call.
+ */
+LxStatus lx_host_set_statistics_levels_path(struct lx_host *host, struct LxBytes path);
 
 /**
  * Set the local statistics day key used by subsequent recording operations.
@@ -1979,6 +2108,23 @@ LxStatus lx_host_auxiliary_slice(struct lx_host *host,
                                  uint32_t start,
                                  uint32_t count,
                                  struct LxAuxiliaryView *out_view);
+
+/**
+ * Read the nonempty LX dictionary's entry count without opening its embedded language model.
+ *
+ * # Safety
+ * `path.ptr` points to `path.len` readable bytes for this call.
+ */
+LxStatus lx_dictionary_entry_count(struct LxBytes path, uint32_t *out_count);
+
+/**
+ * Validate a nonempty dictionary/sidecar using the production parser.
+ * This performs file I/O and must only run during installation or import.
+ *
+ * # Safety
+ * `path.ptr` points to `path.len` readable bytes for this call.
+ */
+LxStatus lx_resource_validate_file(uint32_t kind, struct LxBytes path);
 
 /**
  * Process a selection with action intent. Explicit is valid only for Select/Space.

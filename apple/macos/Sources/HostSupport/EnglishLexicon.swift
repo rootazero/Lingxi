@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 
 /// 英文词表条目：一个词形 + 类别 + 由类别派生的稳定排序权重。
 public struct EnglishLexiconEntry: Equatable, Sendable {
@@ -352,13 +353,25 @@ public final class EnglishLexiconProvider: @unchecked Sendable {
     public static let shared = EnglishLexiconProvider(url: defaultURL())
 
     private let lock = NSLock()
-    private let url: URL?
+    private var url: URL?
     private var loaded: EnglishLexicon?
     private let injected: EnglishLexicon?
 
     /// bundle 内资源路径（缺资源时为 `nil`，不抛错）。
-    public static func defaultURL(bundle: Bundle = .main) -> URL? {
-        bundle.resourceURL?.appendingPathComponent(resourceFileName)
+    public static func defaultURL(bundle: Bundle = .main, configurationDirectory: URL = LingxiConfigurationStore.shared.directoryURL) -> URL? {
+        let root = configurationDirectory.appendingPathComponent("dict")
+        if let selection = try? DictionaryInstallation(root: root).hostResources(), selection.activeReleaseID != nil {
+            return selection.english?.url
+        }
+        return bundle.resourceURL?.appendingPathComponent(resourceFileName)
+    }
+    /// Read and parse off the input queue, then publish the ready index under a short lock.
+    public func replace(url: URL?) {
+        let value = Self.load(url: url)
+        lock.withLock {
+            self.url = url
+            self.loaded = value
+        }
     }
 
     /// 生产入口：懒加载，第一次查询才读文件。

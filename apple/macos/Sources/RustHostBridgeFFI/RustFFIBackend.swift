@@ -1,6 +1,7 @@
 import CLingxiTrackA
 import Foundation
 import HostSupport
+import LingxiDictionaryStorage
 import RustHostBridge
 
 /// 静态能力探测：不创建宿主也能判断当前链接的 Rust 库是否提供 v3 运行时调优符号。
@@ -45,37 +46,85 @@ public final class RustFFIBackend: HostBackend {
     private var handle: OpaquePointer?
     /// 安全输入下抑制写盘（ABI v1 无学习开关入口，只能在 `persist` 层收口）。
     private var learningEnabled = true
-    /// 创建时解析出的本地资源路径；词库热替换沿用同一份，避免 reload 丢资源。
-    private let englishPath: String?
-    private let emojiPath: String?
+    /// Explicit providers are kept only for non-distribution tools that opt into them.
+    private let explicitEnglishPath: String?
+    private let englishResourceBundle: Bundle
+    private let emojiResourceBundle: Bundle
+    private let explicitEmojiPath: String?
+    private var englishCandidatesEnabled: Bool
+    private var emojiCandidatesEnabled: Bool
 
     /// 随包分发的英文资源（`english-words.tsv`）；Rust 统一产出英文精确词与补全。
     public static let englishResourceName = "english-words"
     /// 随包分发的 emoji 资源（`emoji-annotations.tsv`）。
     public static let emojiResourceName = "emoji-annotations"
 
+    public static func backfillDictionaryReceipts(configurationDirectory: URL) throws {
+        let installation = DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict"))
+        guard let active = try installation.active(), try installation.needsReceiptBackfill(active) else { return }
+        try installation.backfillReceipts { file, resource in
+            try validateDictionaryResource(file, resource: resource, installed: active)
+        }
+    }
+
+    /// Read entry count with the native parser using a standalone, non-learning host.
+    public static func validateImportedDictionary(_ file: URL, kind: String) throws -> DictionaryImportValidation {
+        guard kind == "base" || kind == "extension" else {
+            throw DictionaryDistributionError.invalid("Unsupported imported dictionary kind: \(kind)")
+        }
+        let path = Array(file.path.utf8)
+        if kind == "extension" {
+            var count: UInt32 = 0
+            let status = path.withUnsafeBufferPointer {
+                lx_dictionary_entry_count(LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0), &count)
+            }
+            guard status == 0, count > 0 else {
+                throw DictionaryDistributionError.invalid("词库条目校验失败：\(file.lastPathComponent)")
+            }
+            return DictionaryImportValidation(formatVersion: 1, entryCount: count)
+        }
+        let backend = try RustFFIBackend(config: HostConfig(dictPath: file.path, learnDir: "", pageSize: 8,
+            scheme: HostConfig.schemeQuanpin, englishCandidatesEnabled: false, emojiCandidatesEnabled: false,
+            allowsBundledEnglishFallback: false), emojiResourceBundle: Bundle(for: RustFFIBackend.self))
+        var info = LxDictionaryInfo()
+        info.size = UInt32(MemoryLayout<LxDictionaryInfo>.size)
+        info.version = UInt32(LX_DICTIONARY_INFO_VERSION)
+        guard let handle = backend.handle, lx_host_dictionary_info(handle, &info) == 0, info.entry_count > 0 else {
+            throw DictionaryDistributionError.invalid("词库条目校验失败：\(file.lastPathComponent)")
+        }
+        return DictionaryImportValidation(formatVersion: 1, entryCount: info.entry_count)
+    }
+
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
-    public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil) throws {
-        let englishPath = englishPath ?? Bundle.main.url(
-            forResource: Self.englishResourceName, withExtension: "tsv"
-        )?.path
-        let emojiPath = emojiPath ?? Bundle.main.url(
-            forResource: Self.emojiResourceName, withExtension: "tsv"
-        )?.path
-        self.englishPath = englishPath
-        self.emojiPath = emojiPath
+    public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil,
+                englishResourceBundle: Bundle = .main, emojiResourceBundle: Bundle = .main) throws {
+        self.explicitEnglishPath = englishPath
+        self.explicitEmojiPath = emojiPath
+        self.englishResourceBundle = englishResourceBundle
+        self.emojiResourceBundle = emojiResourceBundle
+        self.englishCandidatesEnabled = config.englishCandidatesEnabled
+        self.emojiCandidatesEnabled = config.emojiCandidatesEnabled
+        let legacy = !config.hasAuthoritativeOfficialSelection
+        let bundledEnglishPath = legacy && config.allowsBundledEnglishFallback
+            ? englishResourceBundle.url(forResource: Self.englishResourceName, withExtension: "tsv")?.path : nil
+        let englishPath = (legacy ? englishPath : nil) ?? config.englishPath ?? bundledEnglishPath
+        let bundledEmojiPath = legacy
+            ? emojiResourceBundle.url(forResource: Self.emojiResourceName, withExtension: "tsv")?.path : nil
+        let emojiPath = (legacy ? emojiPath : nil) ?? config.emojiPath ?? bundledEmojiPath
         let dict = Array(config.dictPath.utf8)
-        let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
         let english = englishPath.map { Array($0.utf8) } ?? []
         let emoji = emojiPath.map { Array($0.utf8) } ?? []
 
+        let versioned = config.distribution.flatMap { $0.supportsVersionedABI ? $0 : nil }
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
-                domain.withUnsafeBufferPointer { domainBuffer in
+                withHostDomainPaths(basePath: config.dictPath, domainPath: config.domainPath,
+                                    official: versioned == nil ? config.distribution ?? config.pathOnlyOfficialResources : nil,
+                                    validateFile: lx_resource_validate_file) { domainBuffer in
                     english.withUnsafeBufferPointer { englishBuffer in
                         emoji.withUnsafeBufferPointer { emojiBuffer in
                             var raw = LxHostConfig(
@@ -117,8 +166,9 @@ public final class RustFFIBackend: HostBackend {
                                 english_candidates_enabled: config.englishCandidatesEnabled ? 1 : 0,
                                 emoji_candidates_enabled: config.emojiCandidatesEnabled ? 1 : 0
                             )
-                            // 空领域路径走旧 `lx_host_create`：ABI v1–v5 配置与既有行为逐字不变。
-                            // 非空才走 additive 入口（领域词典只贡献词条）。
+                            if let versioned {
+                                return withDictionaryDistribution(versioned) { UInt32(lx_host_create_v1(&raw, &$0, &handle)) }
+                            }
                             if domainBuffer.isEmpty {
                                 return UInt32(lx_host_create(&raw, &handle))
                             }
@@ -144,10 +194,22 @@ public final class RustFFIBackend: HostBackend {
         }
         self.handle = handle
         do {
+            if config.hasAuthoritativeOfficialSelection || config.distribution != nil || config.levelsPath != nil {
+                try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
+            }
             try setSelectionThreshold(config.selectionThreshold)
         } catch {
             destroy()
             throw error
+        }
+    }
+
+    private static func setStatisticsLevelsPath(_ path: String?, on handle: OpaquePointer) throws {
+        let status = Array((path ?? "").utf8).withUnsafeBufferPointer {
+            UInt32(lx_host_set_statistics_levels_path(handle, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0)))
+        }
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
         }
     }
 
@@ -161,15 +223,30 @@ public final class RustFFIBackend: HostBackend {
 
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
-        guard handle != nil else { throw Self.destroyed() }
-        let replacement = try RustFFIBackend(config: config, englishPath: englishPath, emojiPath: emojiPath)
+        guard let handle else { throw Self.destroyed() }
+        // V1 reload updates the tables, but candidate enable flags are creation-only.
+        if let distribution = config.distribution, distribution.supportsVersionedABI,
+           config.englishCandidatesEnabled == englishCandidatesEnabled,
+           config.emojiCandidatesEnabled == emojiCandidatesEnabled {
+            let status = withDictionaryDistribution(distribution) { UInt32(lx_host_reload_v1(handle, &$0)) }
+            guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: Self.stage(forCreateStatus: status)) }
+            try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
+            return try Self.currentFrame(handle)
+        }
+        let englishPath = config.englishPath ?? (config.allowsBundledEnglishFallback ? explicitEnglishPath : nil)
+        let replacement = try RustFFIBackend(config: config, englishPath: englishPath,
+                                             emojiPath: config.emojiPath ?? explicitEmojiPath,
+                                             englishResourceBundle: englishResourceBundle,
+                                             emojiResourceBundle: emojiResourceBundle)
         replacement.learningEnabled = learningEnabled
-        let oldHandle = handle
-        handle = replacement.handle
+        let oldHandle = self.handle
+        self.handle = replacement.handle
+        englishCandidatesEnabled = config.englishCandidatesEnabled
+        emojiCandidatesEnabled = config.emojiCandidatesEnabled
         replacement.handle = nil
         if let oldHandle { lx_host_destroy(oldHandle) }
-        guard let handle else { throw Self.destroyed() }
-        return try Self.currentFrame(handle)
+        guard let replacementHandle = self.handle else { throw Self.destroyed() }
+        return try Self.currentFrame(replacementHandle)
     }
 
     deinit {
@@ -1149,6 +1226,9 @@ extension RustFFIBackend {
     }
 
     public func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
+        try Self.inspectAuxiliaryResource(path: path, rule: rule)
+    }
+    public static func inspectAuxiliaryResource(path: String, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
         let bytes = Array(path.utf8)
         return try bytes.withUnsafeBufferPointer { buffer in
             var stats = LxAuxiliaryImportStats(size: UInt32(MemoryLayout<LxAuxiliaryImportStats>.size),

@@ -24,6 +24,8 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
 
     // MARK: 中文输入
 
+    public var inputMethod: InputMethodFamily?
+    public var shuangpinScheme: InputShuangpinScheme
     public var inputScheme: SchemeCatalogItem
     public var jianpinEnabled: Bool
     public var inputModeSwitchKey: InputModeSwitchKey
@@ -58,6 +60,8 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
         historyDisabledBundleIDs = configuration.historyDisabledBundleIDs
         pageSize = LingxiConfiguration.normalizedPageSize(configuration.pageSize)
 
+        inputMethod = configuration.inputMethod
+        shuangpinScheme = configuration.shuangpinScheme
         inputScheme = SchemeCatalogItem(rawValue: configuration.inputScheme) ?? .quanpin
         jianpinEnabled = configuration.jianpinEnabled
         inputModeSwitchKey = InputModeSwitchKey(rawValue: configuration.inputModeSwitchKey) ?? .default

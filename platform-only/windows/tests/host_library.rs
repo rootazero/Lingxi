@@ -335,15 +335,14 @@ fn corrupt_library_state_falls_back_and_preserves_bytes_with_writes_blocked() {
 #[test]
 fn failed_deferred_combined_adoption_retains_intent_until_explicit_source_retry() {
     let fixture = Fixture::new();
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let official = ResourcePaths::resolve_development(&repository).unwrap();
-    let english = official
-        .english
-        .path
-        .as_ref()
-        .expect("bundled English source");
-    let english_target = fixture.root.join("core/data/out/english-words.tsv");
-    fs::copy(english, &english_target).unwrap();
+    fs::write(
+        fixture.root.join("core/data/out/english-words.tsv"),
+        concat!(
+            "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\n",
+            "app\tApp\t-\trank-fallback\tesdb\tesdb-70\n",
+        ),
+    )
+    .unwrap();
     let resources = ResourcePaths::resolve_development(&fixture.root).unwrap();
     let paths = HostPaths {
         resources,

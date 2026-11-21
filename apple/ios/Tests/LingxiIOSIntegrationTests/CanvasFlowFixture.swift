@@ -42,6 +42,7 @@ final class CanvasFlowFixture {
     let controller = UIViewController()
     let profile: String
     let scale: Double
+    let scheme: IOSInputScheme
     var traits: KeyboardTraits
     private let ledger: EngineLedger
     var engine: ObservedRustEngine { ledger.engines[0] }
@@ -49,8 +50,10 @@ final class CanvasFlowFixture {
     var hides: Int { ledger.hides }
 
     init(profile: String = "iphone", dark: Bool = false, search: Bool = false,
+         contrast: KeyboardTraits.Contrast = .normal,
          scheme: IOSInputScheme = .quanpin, scripted: ScriptedEngine? = nil) throws {
         self.profile = profile
+        self.scheme = scheme
         let data = try Data(contentsOf: Self.repository.appendingPathComponent(
             "docs/eval/assets/2026-11-06-ios27-keyboard/measurements.json"))
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -62,7 +65,7 @@ final class CanvasFlowFixture {
         scale = try #require(native["scale"] as? Double)
         traits = KeyboardTraits(idiom: profile == "iphone" ? .phone : .pad,
             hostViewport: .init(width: screen[0], height: screen[1]), canvasWidth: size[0], availableHeight: size[1],
-            safeArea: .init(bottom: safeArea[1]), appearance: dark ? .dark : .light, contrast: .normal,
+            safeArea: .init(bottom: safeArea[1]), appearance: dark ? .dark : .light, contrast: contrast,
             contentSize: .large, inputContext: .text, returnAction: search ? .search(enabled: true) : .return)
         let host = self.host, ledger = EngineLedger()
         host.returnKeyType = search ? .search : .default
@@ -104,19 +107,25 @@ final class CanvasFlowFixture {
             candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
             literalPolicy: session.literalPolicy, textEnabled: router.acceptsText,
             revealHighlight: router.revealHighlight, showsDiagnostic: router.diagnostic != nil,
-            showsPanelEcho: !frame.panelEchoText.isEmpty)
+            showsPanelEcho: !frame.panelEchoText.isEmpty, scheme: scheme)
         root.render(layout: layout, frame: frame, tokens: session.candidateTokens)
         root.layoutIfNeeded()
     }
 
     func tap(_ action: KeyboardKeyAction) throws {
-        let keys = try #require(root.keyboardLayout).rows.flatMap { $0 } + root.keyboardLayout!.bottomActions
+        let keys = try #require(root.keyboardLayout).keys
+        let key = try #require(keys.first { $0.action == action })
+        tap(key.hitFrame)
+    }
+
+    func tapBottomAction(_ action: KeyboardKeyAction) throws {
+        let keys = try #require(root.keyboardLayout?.rows.last)
         let key = try #require(keys.first { $0.action == action })
         tap(key.hitFrame)
     }
 
     func tapLabel(_ label: String) throws {
-        let key = try #require(root.keyboardLayout?.rows.flatMap { $0 }.first { $0.label == label })
+        let key = try #require(root.keyboardLayout?.keys.first { $0.label == label })
         tap(key.hitFrame)
     }
 

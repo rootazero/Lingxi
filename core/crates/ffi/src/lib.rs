@@ -20,7 +20,17 @@ pub mod frame;
 pub mod host;
 pub mod slice;
 pub mod utilities_abi;
+pub use host::resources::lx_dictionary_entry_count;
+pub use host::resources::{
+    LX_RESOURCE_KIND_EMOJI, LX_RESOURCE_KIND_EMOJI_SEARCH, LX_RESOURCE_KIND_ENGLISH,
+    LX_RESOURCE_KIND_LEVELS, LX_RESOURCE_KIND_LX, lx_resource_validate_file,
+};
 pub mod voice_abi;
+
+pub use abi::{
+    LxHostDistributionV1, LxHostImportedResourceV1, LxHostSidecarV1, LxHostVerificationReceiptV1,
+};
+pub use host::{lx_host_create_v1, lx_host_reload_v1};
 
 pub use abi::{
     LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_EMOJI,
@@ -39,9 +49,9 @@ pub use abi::{
     LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT,
     LX_STAGE_EVENT, LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE,
     LX_STAGE_PERSIST, LX_STATISTICS_VERSION, LxBytes, LxCandidate, LxDictionaryInfo, LxEvent,
-    LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics, LxPreedit, LxSchemeInfo,
-    LxSliceRequest, LxSliceResult, LxStatisticsSummary, LxStatus, LxUsageCounts, LxUsageSummary,
-    LxViewRequest, LxVocabularyLevel, LxVocabularySummary,
+    LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics, LxPinyinChoice, LxPreedit,
+    LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatisticsSummary, LxStatus, LxUsageCounts,
+    LxUsageSummary, LxViewRequest, LxVocabularyLevel, LxVocabularySummary,
 };
 pub use ai_abi::{
     lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_process_input, lx_host_ai_snapshot,

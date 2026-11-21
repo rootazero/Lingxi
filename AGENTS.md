@@ -102,7 +102,7 @@ Windows 已批准的 L3 自动纠错仅限进程内 Workbench 自有只读输出
 ## 4. 跨平台共享与 `platform-only`（2026-11-07）
 
 - `core/` 的 Rust 引擎、词库与 C ABI 全平台共享；平台 UI、生命周期、资源装载、签名与特性适配必须留在各自 `platform-only` 边界，禁止混入共享 target。
-- 完整词库统一来自 `core/data/out/base.lx` + `domain.lx`；各平台只负责复制、校验和签名。执行细则见 [`docs/architecture/platform-boundary.md`](docs/architecture/platform-boundary.md)。
+- 词库独立构建分发，App 禁止内置基础 / 扩展 / 辅助码词库与配套词表；来源仍统一为 `core/data/out`。宿主首次启动下载到各平台配置根的 `dict/base`、`dict/extensions`、`dict/auxiliary`，键盘输入路径不得联网；整体配置目录可备份迁移。执行细则见 [`docs/architecture/platform-boundary.md`](docs/architecture/platform-boundary.md) 与 [独立分发设计](docs/superpowers/specs/2026-11-13-dictionary-distribution-design.md)。
 
 ---
 

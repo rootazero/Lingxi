@@ -16,7 +16,7 @@ The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-1
 
 - `nsh/desktop/App.tsx`, `Workbench.tsx`, `Preferences.tsx`, `CandidateView.tsx`, `candidate/candidate-layout.ts`, `theme.ts`, and their tests form the shared desktop UI. They depend on the value types and methods in `nsh/desktop/native.ts`, not on Win32, XDG, Android, or host-specific types.
 - The desktop contract retains `DesktopHost`, `DesktopSnapshot`, `DesktopSettings`, `SettingsResult`, `DesktopInfo`, `InfoResult`, `CandidateItem`, `DesktopKey`, and `DesktopStatus`, with `snapshot()`, `processKey(key)`, `select(index)`, `settings()`, `applySettings(settings)`, `reloadConfig()`, `info()`, `persist()`, and one-shot `consumeCommit()` semantics. Snapshots are owned values, candidate selection uses absolute indices, and `rawInput` remains distinct from `displayPinyin`.
-- `platform-only/windows` owns the Windows lifecycle, `%APPDATA%` configuration and learning paths, FFI host lifetime, and packaged/development resource resolution. Its complete dictionary input is `core/data/out/base.lx` plus `core/data/out/domain.lx`; staged dictionaries and manifests are generated build inputs and remain ignored.
+- `platform-only/windows` owns Windows lifecycle, `%APPDATA%/Lingxi` configuration, FFI lifetime and the process dictionary worker. Production resources come from a verified compatible release in `dict/`; `core/data/out` remains a development/test input and the independent data build source.
 - Future `platform-only/linux` owns XDG configuration/data paths, Linux resource resolution, lifecycle, and a host implementing the same logical desktop contract after a Linux runner and display backend are available.
 - Future Android code owns `LingxiInputMethodService`, mobile layout, and `AndroidInputConnectionAdapter`. It shares typed input/frame/settings values and core/FFI semantics only; it does not share desktop windows, resize events, workbench initialization, or fixed desktop candidate widths.
 - `core/` and `core/crates/ffi` remain platform-independent. Platform hosts may copy ABI results into owned frames, but platform UI types and borrowed C pointers do not cross into TypeScript or Kotlin.
@@ -33,15 +33,18 @@ Unsupported or unverified local toolchains stop at the corresponding gate. The c
 
 ## 资源契约
 
-- 完整 L1 词库的唯一输入是 `core/data/out/base.lx` + `core/data/out/domain.lx`，对应 NOTICE 文件随包分发。`seed.lx` 只允许作为显式轻量/测试 fallback，不得冒充完整词库。
-- macOS 与 iOS 的资源脚本可以复制文件到各自 bundle，但不得生成不同语义的词库或修改 `.lx` 内容；构建 gate 必须校验来源、SHA-256、文件大小和 bundle 嵌入结果。
+- 完整词库独立构建，规范输入仍为 `core/data/out/base.lx` + `domain.lx` 与配套词表、辅助码及许可；App 不内置词库，`seed.lx` 仅作显式开发 / 测试输入。该规则替代早期 bundle 资源契约。
+- 发布渠道与兼容协议见 [独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)。宿主下载、校验和原子安装，输入路径与 iOS 键盘不下载；Swift 的 `LingxiDictionaryStorage` 仅提供本地协议与安装读取，联网的 `LingxiDictionaryDistribution` 只进入宿主。
+- 安装目录与 `config.json` 同根：macOS Application Support/Lingxi、Windows `%APPDATA%/Lingxi`、Linux XDG config/lingxi、iOS App Group、Android 私有 filesDir；统一 `dict/base`、`dict/extensions`、`dict/auxiliary`，官方版本和用户导入分开，持久引用相对根目录。Linux / Android 当前只规定契约，尚无运行实现。
+- App 构建 gate 拒绝混入词库；独立资源发布 gate 校验版本、依赖、原生格式、SHA-256、大小与许可。生产打包必须显式提供 HTTPS `LINGXI_DICTIONARY_CHANNEL_URL`；本地测试不伪造生产渠道。
 - iOS 键盘扩展在资源不可用时必须明确失败并保留可诊断信息，不能静默切到空引擎；学习目录不可用只关闭学习，不关闭 L1。
 
 ## 构建与签名
 
+- 直接在 Xcode 构建 iOS 前，首次检出或更新 Rust/FFI 后，从仓库根运行 `bash apple/ios/Scripts/build-rust-ios.sh`。Xcode 使用生成的本地静态库，不会自动重建 Rust；Debug 与 Release 的模拟器构建都只支持 `arm64`。
 - simulator CI lane：复用共享 Rust simulator archive，使用 `CODE_SIGNING_ALLOWED=NO`；interactive simulator lane 使用 Xcode 本地签名，供键盘宿主连接验证。
 - device/archive lane：必须显式提供 Apple signing identity、team/profile 或 `xcodebuild` 等价签名参数；未提供时只能报告“未执行”，不得伪造已签名结果。
-- 资源 staging 在 Xcode 构建前由受审计脚本完成；不得未经审查加入 Xcode shell-script build phase 或外部网络依赖。
+- Xcode 构建前只清理已知旧词库 staging，不进行网络下载；不得未经审查加入 Xcode shell-script build phase。资源更新由宿主生命周期服务异步执行。
 
 ## 变更检查
 

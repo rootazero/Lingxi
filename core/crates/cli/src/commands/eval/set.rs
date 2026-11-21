@@ -1,5 +1,7 @@
 //! 评测集：三列或四列 TSV（句子、全拼键、小鹤键[、扰动位置]），`#` 与空行跳过；列数、键字符不对
 //! 报行号。第 4 列是 `lx-build keys --perturb` 写的扰动位置（spec §11.2），不参与评分。
+use pinyin::{BuiltinDoublePinyin, InputScheme};
+
 #[derive(Debug)]
 pub struct Case {
     pub line: usize,
@@ -7,6 +9,8 @@ pub struct Case {
     pub sentence: String,
     pub keys: String,
     pub canonical: Option<super::readings::CanonicalReading>,
+    pub auxiliary_code: Option<String>,
+    pub skip_reason: Option<&'static str>,
 }
 
 pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
@@ -15,13 +19,7 @@ pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
         "xiaohe" => 2,
         other => return Err(format!("unknown scheme `{other}`; use quanpin or xiaohe")),
     };
-    let mut cases = Vec::new();
-    for (index, line) in src.lines().enumerate() {
-        let number = index + 1;
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let cols: Vec<&str> = line.split('\t').collect();
+    parse(src, |cols, number| {
         if !(3..=4).contains(&cols.len()) {
             return Err(format!(
                 "line {number}: expected 3 or 4 tab-separated columns, got {}",
@@ -34,6 +32,60 @@ pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
                 "line {number}: keys `{keys}` must be non-empty and only [a-z']"
             ));
         }
+        Ok((keys, None))
+    })
+}
+
+pub(super) fn parse_raw_set(src: &str, scheme: &InputScheme) -> Result<Vec<Case>, String> {
+    let table = scheme
+        .canonical_name()
+        .and_then(BuiltinDoublePinyin::from_name)
+        .map(BuiltinDoublePinyin::table);
+    parse(src, |cols, number| {
+        let (keys, code) = match cols {
+            [_, keys] => (*keys, None),
+            [_, keys, code] => (*keys, Some(*code).filter(|code| !code.is_empty())),
+            _ => {
+                return Err(format!(
+                    "line {number}: expected 2 or 3 tab-separated columns"
+                ));
+            }
+        };
+        if keys.is_empty()
+            || !keys.bytes().all(|key| match table {
+                Some(table) => table.is_legal_key(key),
+                None => key.is_ascii_lowercase() || key == b'\'',
+            })
+        {
+            return Err(format!(
+                "line {number}: invalid keys `{keys}` for the selected layout"
+            ));
+        }
+        if code.is_some_and(|code| {
+            code.len() > engine::constants::AUX_CODE_MAX_LEN
+                || !code.bytes().all(|key| key.is_ascii_lowercase())
+        }) {
+            return Err(format!(
+                "line {number}: auxiliary code must contain 1–{} ASCII lowercase letters",
+                engine::constants::AUX_CODE_MAX_LEN
+            ));
+        }
+        Ok((keys, code))
+    })
+}
+
+fn parse(
+    src: &str,
+    columns: impl for<'a> Fn(&[&'a str], usize) -> Result<(&'a str, Option<&'a str>), String>,
+) -> Result<Vec<Case>, String> {
+    let mut cases = Vec::new();
+    for (index, line) in src.lines().enumerate() {
+        let number = index + 1;
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        let (keys, auxiliary_code) = columns(&cols, number)?;
         if cols[0].is_empty() {
             return Err(format!("line {number}: empty sentence"));
         }
@@ -43,6 +95,8 @@ pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
             sentence: cols[0].to_string(),
             keys: keys.to_string(),
             canonical: None,
+            auxiliary_code: auxiliary_code.map(str::to_owned),
+            skip_reason: None,
         });
     }
     Ok(cases)

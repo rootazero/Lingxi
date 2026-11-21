@@ -19,7 +19,7 @@ let package = Package(
         .package(path: "../shared")
     ],
     targets: [
-        .target(name: "LingxiIOSShared", dependencies: [.product(name: "LingxiAIShared", package: "shared")]),
+        .target(name: "LingxiIOSShared", dependencies: [.product(name: "LingxiAIShared", package: "shared"), .product(name: "LingxiDictionaryStorage", package: "shared")]),
         .target(
             name: "CLingxiTrackA",
             path: "Sources/CLingxiTrackA",
@@ -30,7 +30,8 @@ let package = Package(
             name: "LingxiIOSRustBridge",
             dependencies: ["LingxiIOSShared", "CLingxiTrackA", "CLingxiVoice",
                            .product(name: "LingxiAIShared", package: "shared"),
-                           .product(name: "LingxiVoiceContracts", package: "shared")]
+                           .product(name: "LingxiVoiceContracts", package: "shared"),
+                            .product(name: "LingxiDictionaryStorage", package: "shared")]
         ),
         .target(
             name: "LingxiIOSLayout",
@@ -52,7 +53,7 @@ let package = Package(
         ),
         .testTarget(
             name: "LingxiIOSSharedTests",
-            dependencies: ["LingxiIOSShared"]
+            dependencies: ["LingxiIOSShared", .product(name: "LingxiDictionaryStorage", package: "shared")]
         ),
         .testTarget(
             name: "LingxiIOSRustBridgeTests",

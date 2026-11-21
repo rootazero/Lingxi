@@ -1176,6 +1176,35 @@ fn actual_english_and_emoji_candidates_are_ineligible() {
         emoji_candidates_enabled: true,
         ..DesktopConfig::default()
     });
+    let data = fixture.root.join("core/data/out");
+    fs::create_dir_all(&data).unwrap();
+    let official = ResourcePaths::resolve_development(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    )
+    .unwrap();
+    fs::copy(official.base, data.join("base.lx")).unwrap();
+    fs::copy(official.domain, data.join("domain.lx")).unwrap();
+    fs::write(
+        data.join("english-words.tsv"),
+        concat!(
+            "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\n",
+            "app\tApp\t-\trank-fallback\tesdb\tesdb-70\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        data.join("emoji-annotations.tsv"),
+        "# lingxi-emoji-resource-v1 word emoji\n你好\t👋\n",
+    )
+    .unwrap();
+    fixture.host = WindowsHost::create(
+        DesktopConfig::default(),
+        HostPaths {
+            resources: ResourcePaths::resolve_development(&fixture.root).unwrap(),
+            learning_dir: fixture.root.join("learning"),
+            config: ConfigStore::at(fixture.root.join("config.json")),
+        },
+    );
     let host = &mut fixture.host;
     let english = type_keys(host, "app");
     let (local, candidate) = english

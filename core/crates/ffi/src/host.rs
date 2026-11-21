@@ -22,6 +22,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use dict::distribution::{FileIdentity, ImportedResource, VerificationReceipt};
+use dict::manifest::LexiconKind;
 #[cfg(test)]
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
@@ -34,8 +36,9 @@ use crate::abi::{
     LX_HOST_CONFIG_VERSION_V2, LX_HOST_CONFIG_VERSION_V3, LX_HOST_CONFIG_VERSION_V4,
     LX_LEARNING_STATISTICS_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PAGE_SIZE_LIMIT,
     LX_SCHEME_INFO_VERSION, LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE,
-    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings,
-    LxLearningStatistics, LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
+    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig,
+    LxHostDistributionV1, LxHostSettings, LxLearningStatistics, LxSchemeInfo, LxSliceRequest,
+    LxSliceResult, LxStatus, LxViewRequest,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -250,6 +253,7 @@ pub(crate) struct LxHostInner {
 pub mod auxiliary;
 mod l2;
 mod local_context_score;
+pub mod resources;
 pub(crate) mod selection_intent;
 pub use selection_intent::{
     lx_host_process_with_selection_intent, lx_host_set_selection_threshold,
@@ -734,7 +738,197 @@ unsafe fn read_optional_path(bytes: LxBytes) -> Result<Option<PathBuf>, LxStatus
     Ok(Some(path.to_path_buf()))
 }
 
-/// v1 `LxHostConfig` 视图（48 字节）：尾部没有 `jianpin_enabled`。
+unsafe fn read_text(bytes: LxBytes) -> Result<String, LxStatus> {
+    if bytes.len == 0 {
+        return Ok(String::new());
+    }
+    if bytes.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let raw = unsafe { slice::from_raw_parts(bytes.ptr, bytes.len as usize) };
+    let text = core::str::from_utf8(raw).map_err(|_| LxStatus::InvalidUtf8)?;
+    if text.as_bytes().contains(&0) {
+        return Err(LxStatus::InvalidArgument);
+    }
+    Ok(text.to_owned())
+}
+
+struct DistributionSnapshot {
+    snapshot: dict::catalog::LexiconSnapshot,
+    root: PathBuf,
+    base_path: PathBuf,
+    sidecars: Vec<(u32, PathBuf)>,
+}
+
+unsafe fn distribution_snapshot(
+    input: *const LxHostDistributionV1,
+) -> Result<DistributionSnapshot, LxStatus> {
+    if input.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let input = unsafe { &*input };
+    if input.version != 1
+        || input.size != std::mem::size_of::<LxHostDistributionV1>() as u32
+        || input.imported_selection_ids.count > 4096
+        || input.imported_count > 4096
+        || input.receipts_count > 8192
+        || input.sidecars_count > 64
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let root =
+        unsafe { read_optional_path(input.distribution_root) }?.ok_or(LxStatus::InvalidArgument)?;
+    let active = unsafe { read_text(input.active_release_id) }?;
+    let active_ref = (!active.is_empty()).then_some(active.as_str());
+    let manifest = match input.manifest_bytes.len {
+        0 if active_ref.is_none() => &[][..],
+        0 => return Err(LxStatus::InvalidArgument),
+        _ if input.manifest_bytes.ptr.is_null() => return Err(LxStatus::InvalidArgument),
+        // The caller keeps this non-null buffer readable for the call.
+        len => unsafe { slice::from_raw_parts(input.manifest_bytes.ptr, len as usize) },
+    };
+    let previous = unsafe { read_text(input.previous_release_id) }?;
+    let previous_ref = (!previous.is_empty()).then_some(previous.as_str());
+    let selection = if input.imported_selection_ids.count == 0 {
+        Vec::new()
+    } else if input.imported_selection_ids.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    } else {
+        unsafe {
+            slice::from_raw_parts(
+                input.imported_selection_ids.ptr,
+                input.imported_selection_ids.count as usize,
+            )
+        }
+        .iter()
+        .map(|value| unsafe { read_text(*value) })
+        .collect::<Result<_, _>>()?
+    };
+    let imported_raw = if input.imported_count == 0 {
+        &[][..]
+    } else {
+        if input.imported.is_null() {
+            return Err(LxStatus::InvalidArgument);
+        }
+        unsafe { slice::from_raw_parts(input.imported, input.imported_count as usize) }
+    };
+    let receipts_raw = if input.receipts_count == 0 {
+        &[][..]
+    } else {
+        if input.receipts.is_null() {
+            return Err(LxStatus::InvalidArgument);
+        }
+        unsafe { slice::from_raw_parts(input.receipts, input.receipts_count as usize) }
+    };
+    let mut receipts = Vec::with_capacity(receipts_raw.len());
+    for receipt in receipts_raw {
+        let release = unsafe { read_text(receipt.release_id) }?;
+        receipts.push(VerificationReceipt {
+            resource_id: unsafe { read_text(receipt.resource_id) }?,
+            release_id: (!release.is_empty()).then_some(release),
+            relative_path: unsafe { read_text(receipt.relative_path) }?,
+            byte_length: receipt.byte_length,
+            sha256: unsafe { read_text(receipt.sha256) }?,
+            file_identity: FileIdentity {
+                modified_seconds: receipt.modified_seconds,
+                modified_nanoseconds: receipt.modified_nanoseconds,
+            },
+        });
+    }
+    let mut imported = Vec::with_capacity(imported_raw.len());
+    for value in imported_raw {
+        let kind_name = match value.kind {
+            0 => "base",
+            1 => "domain",
+            2 => "user",
+            3 => "code_table",
+            _ => return Err(LxStatus::InvalidArgument),
+        };
+        let receipt = &value.receipt;
+        let release = unsafe { read_text(receipt.release_id) }?;
+        imported.push(ImportedResource {
+            id: unsafe { read_text(value.id) }?,
+            kind: LexiconKind::parse(kind_name).ok_or(LxStatus::InvalidArgument)?,
+            path: unsafe { read_optional_path(value.path) }?.ok_or(LxStatus::InvalidArgument)?,
+            byte_length: value.byte_length,
+            entry_count: value.entry_count,
+            receipt: VerificationReceipt {
+                resource_id: unsafe { read_text(receipt.resource_id) }?,
+                release_id: (!release.is_empty()).then_some(release),
+                relative_path: unsafe { read_text(receipt.relative_path) }?,
+                byte_length: receipt.byte_length,
+                sha256: unsafe { read_text(receipt.sha256) }?,
+                file_identity: FileIdentity {
+                    modified_seconds: receipt.modified_seconds,
+                    modified_nanoseconds: receipt.modified_nanoseconds,
+                },
+            },
+        });
+    }
+    let sidecars = if input.sidecars_count == 0 {
+        &[][..]
+    } else {
+        if input.sidecars.is_null() {
+            return Err(LxStatus::InvalidArgument);
+        }
+        unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
+    };
+    let mut selected_sidecars = Vec::new();
+    let mut singleton_roles = std::collections::BTreeSet::new();
+    for sidecar in sidecars {
+        if !matches!(sidecar.role, 2 | 3) {
+            return Err(LxStatus::InvalidArgument);
+        }
+        if !singleton_roles.insert(sidecar.role) {
+            return Err(LxStatus::InvalidArgument);
+        }
+        let _ = unsafe { read_text(sidecar.resource_id) }?;
+        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if !path.is_file() {
+            return Err(LxStatus::NotFound);
+        }
+        selected_sidecars.push((sidecar.role, path));
+    }
+    let selected_ids: std::collections::BTreeSet<_> =
+        selection.iter().map(String::as_str).collect();
+    let imported_ids: std::collections::BTreeSet<_> =
+        imported.iter().map(|item| item.id.as_str()).collect();
+    if selected_ids.len() != selection.len()
+        || selected_ids.iter().any(|id| !imported_ids.contains(id))
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_diagnostics(
+        &root,
+        manifest,
+        active_ref,
+        previous_ref,
+        &selection,
+        &imported,
+        &receipts,
+    )
+    .map_err(|_| LxStatus::Internal)?;
+    for diagnostic in diagnostics {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Skipping dictionary extension {diagnostic}"
+        );
+    }
+    let base_path = snapshot
+        .enabled()
+        .find(|manifest| manifest.kind == LexiconKind::Base)
+        .and_then(|manifest| snapshot.payload_path(&manifest.id))
+        .map(Path::to_path_buf)
+        .ok_or(LxStatus::InvalidArgument)?;
+    Ok(DistributionSnapshot {
+        snapshot,
+        root,
+        base_path,
+        sidecars: selected_sidecars,
+    })
+}
+
 ///
 /// 只在 `size == 48` 时使用；**不得**把 48 字节的指针直接当 v2/v3 读取尾部字段（会越界）。
 #[repr(C)]
@@ -991,11 +1185,11 @@ fn fuzzy_mask_bits(mask: FuzzyMask) -> u32 {
 
 /// `scheme` 编码（spec §3.4，与 settings UI 的固定顺序一致）：
 /// `0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、`4 = sogou`、
-/// `5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回 `InvalidArgument`。
+/// `5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回 `InvalidArgument`。
 ///
 /// 编码只是**展示顺序**的冻结下标，真正的方案解析仍由 pinyin 的协议名表决定
 /// （`InputScheme::by_name`），因此新增/改动方案不需要改这里的分支逻辑。
-const SCHEME_NAMES: [&str; 8] = [
+const SCHEME_NAMES: [&str; 9] = [
     "quanpin",
     "xiaohe",
     "ziranma",
@@ -1004,8 +1198,8 @@ const SCHEME_NAMES: [&str; 8] = [
     "abc",
     "jiajia",
     "ziguang",
+    "ninekey",
 ];
-
 fn scheme_from(code: u32) -> Result<InputScheme, LxStatus> {
     let name = usize::try_from(code)
         .ok()
@@ -1031,6 +1225,8 @@ fn scheme_code(scheme: InputScheme) -> u32 {
 fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
     match event {
         DecodedEvent::Char { ch, .. } => Some(KeyEvent::Char(ch)),
+        DecodedEvent::Digit { digit, .. } => Some(KeyEvent::Digit(digit)),
+        DecodedEvent::SelectPinyin { index, .. } => Some(KeyEvent::SelectPinyin(index)),
         DecodedEvent::Backspace { .. } => Some(KeyEvent::Backspace),
         DecodedEvent::Space { .. } => Some(KeyEvent::Space),
         DecodedEvent::Enter { .. } => Some(KeyEvent::Enter),
@@ -1046,6 +1242,8 @@ fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
 fn event_now_ms(event: &DecodedEvent) -> u64 {
     match event {
         DecodedEvent::Char { now_ms, .. }
+        | DecodedEvent::Digit { now_ms, .. }
+        | DecodedEvent::SelectPinyin { now_ms, .. }
         | DecodedEvent::Backspace { now_ms }
         | DecodedEvent::Space { now_ms }
         | DecodedEvent::Enter { now_ms }
@@ -1315,6 +1513,105 @@ pub unsafe extern "C" fn lx_host_create_with_domain(
 /// # Safety
 /// `host` must be a live handle returned by [`lx_host_create`] and not yet destroyed. When
 /// non-empty, `catalog_root.ptr` must point to `catalog_root.len` readable bytes for this call.
+unsafe fn reload_distribution_impl(
+    host: *mut LxHost,
+    input: *const LxHostDistributionV1,
+) -> Result<*const LxFrame, LxStatus> {
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let DistributionSnapshot {
+        snapshot,
+        root,
+        base_path,
+        sidecars,
+    } = unsafe { distribution_snapshot(input) }?;
+    let english_path = sidecars
+        .iter()
+        .find(|(role, _)| *role == 2)
+        .map(|(_, path)| path.as_path());
+    let emoji_path = sidecars
+        .iter()
+        .find(|(role, _)| *role == 3)
+        .map(|(_, path)| path.as_path());
+    let source_path = CString::new(base_path.to_string_lossy().as_bytes())
+        .map_err(|_| LxStatus::InvalidArgument)?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let engine_frame = inner
+        .engine
+        .reload_snapshot_with_sidecars(&root, &snapshot, english_path, emoji_path)
+        .map_err(|error| match error {
+            Error::InvalidSidecar(_) => LxStatus::InvalidArgument,
+            error if error.is_io() => LxStatus::NotFound,
+            _ => LxStatus::Internal,
+        })?;
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.source_path = source_path;
+    inner.publish_frame(&engine_frame, inner.window_limit())
+}
+
+/// Versioned distribution-backed creation. Platform-owned metadata is borrowed for this call.
+///
+/// # Safety
+/// `config` must satisfy the requirements of [`lx_host_create`]. When non-null,
+/// `distribution` must point to a readable [`LxHostDistributionV1`] with all
+/// nested pointers valid for the declared lengths/counts for this call, and
+/// `out_host` must point to writable handle storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_create_v1(
+    config: *const LxHostConfig,
+    distribution: *const LxHostDistributionV1,
+    out_host: *mut *mut LxHost,
+) -> LxStatus {
+    if out_host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { create_impl(config) } {
+            Ok(host) => match unsafe { reload_distribution_impl(host, distribution) } {
+                Ok(_) => {
+                    unsafe { *out_host = host };
+                    LxStatus::Ok
+                }
+                Err(status) => {
+                    unsafe { drop(Box::from_raw(host.cast::<LxHostInner>())) };
+                    status
+                }
+            },
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Versioned distribution-backed reload. Failed validation/open leaves the current host intact.
+///
+/// # Safety
+/// `host` must be null or a live, exclusively accessed host handle. When non-null,
+/// `distribution` and its nested pointers must satisfy the requirements of [`lx_host_create_v1`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_reload_v1(
+    host: *mut LxHost,
+    distribution: *const LxHostDistributionV1,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { reload_distribution_impl(host, distribution) } {
+            Ok(_) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Refresh the running host from an enabled lexicon catalog.
 unsafe fn reload_catalog_impl(
     host: *mut LxHost,
     catalog_root: LxBytes,
@@ -1407,7 +1704,9 @@ fn process_decoded(
     if intent == engine::SelectionIntent::Explicit
         && !matches!(
             decoded,
-            DecodedEvent::Select { .. } | DecodedEvent::Space { .. }
+            DecodedEvent::Select { .. }
+                | DecodedEvent::Space { .. }
+                | DecodedEvent::SelectPinyin { .. }
         )
     {
         return Err(LxStatus::InvalidArgument);
@@ -1502,6 +1801,13 @@ fn process_decoded(
                         return inner.commit_target_with_intent(target, intent);
                     }
                     KeyEvent::Select(inner.base_index(index))
+                }
+                DecodedEvent::SelectPinyin { index, .. } => {
+                    let choice_count = unsafe { (*inner.store.current()).pinyin_choices_count };
+                    if index >= choice_count {
+                        return Err(LxStatus::InvalidArgument);
+                    }
+                    KeyEvent::SelectPinyin(index)
                 }
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
@@ -1767,7 +2073,7 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
 /// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
 ///
 /// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回
+/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
 /// [`LxStatus::InvalidArgument`]。
 /// 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
 /// 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -2191,7 +2497,7 @@ pub unsafe extern "C" fn lx_host_dictionary_info(
 
 /// 读某个输入方案的静态元数据（settings UI Task 6 的多输入法支持）。只读、幂等。
 ///
-/// `code` 必须是 `0..=7`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
+/// `code` 必须是 `0..=8`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
 /// [`LxStatus::InvalidArgument`]。`out_info.protocol_key` 指向静态字节，存活期与进程一致，
 /// 宿主可长期保存；`size` / `version` 必须为 `sizeof(LxSchemeInfo)`（32）/
 /// `LX_SCHEME_INFO_VERSION`。
@@ -2507,6 +2813,36 @@ pub unsafe extern "C" fn lx_host_set_learning_day(host: *mut LxHost, day: u32) -
     )
 }
 
+/// Select an explicit statistics levels table without altering the dictionary ABI.
+/// An empty path clears the table; an unreadable/invalid table is unavailable.
+///
+/// # Safety
+/// `host` must be null or a live, exclusively accessed handle. Nonempty `path`
+/// must point to readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_statistics_levels_path(
+    host: *mut LxHost,
+    path: LxBytes,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let path = match unsafe { read_optional_path(path) } {
+                Ok(path) => path,
+                Err(status) => return status,
+            };
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            inner.statistics.set_levels_path(path.as_deref());
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// Set the local statistics day key used by subsequent recording operations.
 ///
 /// # Safety
@@ -2578,7 +2914,7 @@ fn statistics_windows(day: u32) -> (u32, u32) {
     (key(-6), key(-weekday_monday_zero))
 }
 
-unsafe fn read_text(bytes: LxBytes) -> Result<&'static str, LxStatus> {
+unsafe fn read_text_borrowed(bytes: LxBytes) -> Result<&'static str, LxStatus> {
     if bytes.len == 0 {
         return Ok("");
     }
@@ -2610,7 +2946,7 @@ pub unsafe extern "C" fn lx_host_record_english_exposure(
                 inner.exposure_generation = generation;
                 inner.exposed_words.clear();
             }
-            let text = match unsafe { read_text(word) } {
+            let text = match unsafe { read_text_borrowed(word) } {
                 Ok(x) => x,
                 Err(e) => return e,
             };
@@ -2699,7 +3035,7 @@ pub unsafe extern "C" fn lx_host_record_text_commit(
     ffi_guard(
         || {
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            let text = match unsafe { read_text(text) } {
+            let text = match unsafe { read_text_borrowed(text) } {
                 Ok(x) => x,
                 Err(e) => return e,
             };
@@ -3018,6 +3354,8 @@ unsafe fn utilities_process_impl(
                 KeyEvent::Space => DecodedEvent::Space { now_ms },
                 KeyEvent::Enter => DecodedEvent::Enter { now_ms },
                 KeyEvent::Select(index) => DecodedEvent::Select { index, now_ms },
+                KeyEvent::Digit(digit) => DecodedEvent::Digit { digit, now_ms },
+                KeyEvent::SelectPinyin(index) => DecodedEvent::SelectPinyin { index, now_ms },
                 KeyEvent::Escape => DecodedEvent::Escape { now_ms },
             };
             Some((event, *selection_intent))
@@ -3090,7 +3428,15 @@ unsafe fn utilities_process_impl(
                 )?
                 .0
         } else {
-            inner.store.current()
+            let current = inner.store.current();
+            // SAFETY: the pointer refers to the live frame owned by this store.
+            if unsafe { (*current).generation } == inner.generation {
+                current
+            } else {
+                // Persist can invalidate the published frame without replacing it.
+                // Refresh from current state without replaying the previous commit.
+                inner.publish()?
+            }
         };
         (update.utility, update.commit, frame)
     };
@@ -3143,6 +3489,7 @@ mod tests {
     mod auxiliary;
     mod candidate_materialization;
     mod navigation_regressions;
+    mod nine_key;
     mod statistics_tests;
 
     use super::*;
@@ -4240,14 +4587,11 @@ mod tests {
             "切换小鹤后 `hc` 应命中「好」：{texts:?}"
         );
 
-        assert_eq!(
-            unsafe { lx_host_set_scheme(host, 8) },
-            LxStatus::InvalidArgument
-        );
+        assert_eq!(unsafe { lx_host_set_scheme(host, 8) }, LxStatus::Ok);
         assert_eq!(
             unsafe { lx_host_set_scheme(host, u32::MAX) },
             LxStatus::InvalidArgument,
-            "编码表只有 0–7，其余一律拒绝（2 现在是 ziranma，不再是非法值）"
+            "编码表只有 0–8，其余一律拒绝（2 现在是 ziranma，不再是非法值）"
         );
         assert_eq!(
             unsafe { lx_host_set_scheme(ptr::null_mut(), 1) },
@@ -4255,7 +4599,7 @@ mod tests {
         );
         assert_eq!(
             unsafe { engine_config(host) }.scheme.canonical_name(),
-            Some("xiaohe"),
+            Some("ninekey"),
             "失败调用不得改变已安装方案"
         );
         unsafe { lx_host_destroy(host) };
@@ -4297,9 +4641,10 @@ mod tests {
             core::str::from_utf8(bytes).unwrap().to_owned()
         }
 
-        // 编码表：0..=7 全部解析到真实 `InputScheme`，8 起一律非法。
+        // 编码表：0..=8 全部解析到真实 `InputScheme`，9 起一律非法。
         let mut expected = vec![(0u32, "quanpin")];
         expected.extend(SCHEMES);
+        expected.push((8, "ninekey"));
         for (code, name) in &expected {
             assert_eq!(
                 scheme_from(*code)
@@ -4308,7 +4653,7 @@ mod tests {
                 Some(*name)
             );
         }
-        for code in [8u32, 9, u32::MAX] {
+        for code in [9u32, u32::MAX] {
             assert_eq!(
                 scheme_from(code).err(),
                 Some(LxStatus::InvalidArgument),

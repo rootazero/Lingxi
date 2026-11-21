@@ -50,6 +50,7 @@ fn sentence(text: &str, parts: Vec<Part>, key_span: usize, all_exact: bool) -> S
             _ => None,
         },
         all_raw: word_count == 0,
+        literal_raw: false,
         last_word: None,
         word_count,
         bounds: vec![Bound {

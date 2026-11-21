@@ -30,6 +30,7 @@
 
 # iOS SwiftPM/Xcode outputs and generated live-ABI fixtures
 /apple/ios/.build/
+/apple/ios/build/
 
 # Optional payloads and legal text copied by iOS resource staging
 /apple/ios/LingxiKeyboard/Dictionaries/english-words.tsv

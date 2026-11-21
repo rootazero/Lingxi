@@ -1,0 +1,249 @@
+{
+  "device": "iPhone 18 Pro iOS 27.2 402×874pt 3x; iPhone 18 Pro Max iOS 27.2 440×956pt 3x; iPad Pro 11-inch (M5) iPadOS 27.2 834×1210pt 2x",
+  "iphoneUDID": "CE492DAC-44A0-4953-A567-795F4AA405FF",
+  "iphone440UDID": "4D924399-F95F-434B-8817-65040B0B721B",
+  "ipadUDID": "23B05FD5-411F-4AAD-908C-4012AE859B5A",
+  "build": "GUI evidence includes the 440pt final diagnostic-free Debug build; the later mixed-literal Rust archive was rebuilt and fully Xcode-tested, installed, but its manual numeric-key replay did not complete. Current full Debug test summary is after diagnostics removal.",
+  "limitations": [
+    "VoiceOver focus observed, activation not confirmed",
+    "Latest mixed-literal archive is covered by Rust and Xcode integration tests; numeric GUI replay after installation remains unconfirmed",
+    "Remote rootScreen coordinates remain local to extension; host origin inferred only from screenshot key edges"
+  ],
+  "items": [
+    {
+      "file": "direct-emoji-idle.png",
+      "sha256": "d28ed014c705130395dc911c4ca5b1520e269e18125cc432345e3b88e0268500",
+      "description": "Files, 全拼，123 与空格之间的直接 emoji 按键"
+    },
+    {
+      "file": "menu26.png",
+      "sha256": "9b8db7bdb3dc1b4872dd1a399e3bce28d53439ee5cad2eb59e2c2889c4a7fd73",
+      "description": "Files，画布内九方案菜单，不再呈现 UIAlertController"
+    },
+    {
+      "file": "panel-readable.png",
+      "sha256": "50acb84037efbc3ff0fe80729e64c1dc929d9793535393c8c8fac387dbbd2c2a",
+      "description": "402pt 数字面板导航标签完整显示"
+    },
+    {
+      "file": "quanpin-numbers-composition.png",
+      "sha256": "80e1abb6180943e44f71e64cbf9d972b3caccf15dbd03a1573ba56b7548c861e",
+      "description": "全拼切数字面板保留组合"
+    },
+    {
+      "file": "26-emoji-settled.png",
+      "sha256": "e8409c44c47410187393e2b227717d756d4186da46a3444d13e13e101192c301",
+      "description": "全拼进入 emoji 后候选上屏"
+    },
+    {
+      "file": "native-nine.png",
+      "sha256": "1f4286023da507482b3a728b783391d818d872b5bdb87ada31d11ae548f71cef",
+      "description": "同宿主原生九宫格对照"
+    },
+    {
+      "file": "reopened.png",
+      "sha256": "9deb4d268eb69e6cd42ce9d875dd620f75178219b06fc3d67b4dfcfa71252797",
+      "description": "Lingxi 九宫格几何对照"
+    },
+    {
+      "file": "nine-dark-high-marked.png",
+      "sha256": "40d54472f2fdb53226fce615831f57614f14aa1c010af05ff4abd1de16d7b64f",
+      "description": "真实深色、高对比九宫格和候选"
+    },
+    {
+      "file": "nine-dark-high-emoticon.png",
+      "sha256": "e78a2d4c7f115724e801920a0efa7e8d304f96c6aa6f5955317e1b547d146137",
+      "description": "深色、高对比下 emoji 和颜文字插入"
+    },
+    {
+      "file": "ipad-supported.png",
+      "sha256": "c05683098f10b8b7b370e98ecb154b7bb189249d402d9fd20805364747458ece",
+      "description": "真实 iPad Files 宿主中的已激活 Lingxi"
+    },
+    {
+      "file": "ipad-numbers-marked.png",
+      "sha256": "67ddf7140b525d60bcc9b7626e217c614e5cdeaa8294cf069c9b3d1c228e6a51",
+      "description": "iPad 数字面板保留组合"
+    },
+    {
+      "file": "ipad-emoji.png",
+      "sha256": "aac68b62fbb8b9e2e1bef66cba943c4447201aaa3732bf07d87b21df0d24755e",
+      "description": "iPad 进入 emoji 后结算候选"
+    },
+    {
+      "file": "ipad-emoticon-insert.png",
+      "sha256": "da1b979e63e95b4eedef9e95b6dadc360a08eea00c4b65c504f7278aa27b3d9b",
+      "description": "iPad emoji、颜文字插入"
+    },
+    {
+      "file": "vo-debug-after.png",
+      "sha256": "6dd81aaaf3802b603322f5639fba9501ad7afcab1c4233b433a9dac11ca5f2a3",
+      "description": "实际 VoiceOver 焦点；未确认按键激活"
+    },
+    {
+      "file": "direct-emoji-idle.json",
+      "sha256": "b77930b39cababa3d706b92fe57ecb5fd4178d41507e0584d46904c960269224",
+      "description": "实际 402pt 全拼 view/root/window/safe-area 测量"
+    },
+    {
+      "file": "nine-dark-high.json",
+      "sha256": "7aa24d3d122bc927a0c29e79fdd5af6e676d4269d63b35b1a3aadcc99a0ec963",
+      "description": "实际九宫格 view/root/window/safe-area 测量"
+    },
+    {
+      "file": "ipad-emoji.json",
+      "sha256": "6eff7288fb786128a015ed1708348d482dc1461ffd55ef8ee9879975dbfefffa",
+      "description": "实际 iPad view/root/window/safe-area 测量"
+    },
+    {
+      "file": "final-tests-summary.json",
+      "sha256": "7f1132b69390b3c575d1bf49e4ac5e41ca85a2e611aa8baab33521960456341d",
+      "description": "移除临时诊断后的最终 Debug Xcode 测试汇总"
+    },
+    {
+      "file": "xiaohe-verified-numbers-marked.png",
+      "sha256": "0ba4a3154c5137f82309cb59e86e609e93666559610bfd334d0db5bbfdb9f71c",
+      "description": "xiaohe: 数字面板保留组合"
+    },
+    {
+      "file": "xiaohe-verified-emoticon-insert.png",
+      "sha256": "4cc9651deb477a1a29fe2e99096c8dd21e93e3834aefa931f75fa53550f66995",
+      "description": "xiaohe: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "xiaohe-verified-alphabet.json",
+      "sha256": "ea60676be47c18a2f895a111e9f36ec25c0eb1c07d2f7a4ae570dafcf4194931",
+      "description": "xiaohe: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "ziranma-verified-numbers-marked.png",
+      "sha256": "048c01cf6753abcb8616e203c11a08036d642781fc1985115bf51461e0ed495b",
+      "description": "ziranma: 数字面板保留组合"
+    },
+    {
+      "file": "ziranma-verified-emoticon-insert.png",
+      "sha256": "4bcdc5a48e047bf86249d025b7e129e3e18e68bee8813fe99897f0dc91b061ae",
+      "description": "ziranma: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "ziranma-verified-alphabet.json",
+      "sha256": "d5ac279f853efc6db76841edb782f04e1880d9620eb00937371f5283b68609c8",
+      "description": "ziranma: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "microsoft-verified-numbers-marked.png",
+      "sha256": "fda31e14f5bd289947986db5219268ef402055bd136d701c5982a63e9db46e0b",
+      "description": "microsoft: 数字面板保留组合"
+    },
+    {
+      "file": "microsoft-verified-emoticon-insert.png",
+      "sha256": "28ea7e9248cc630d92bbe295dcba83a03c76b79592a826706ea75c00db7c8219",
+      "description": "microsoft: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "microsoft-verified-alphabet.json",
+      "sha256": "1829eb54da407b4aa4d17c6462c95e494627ef4ca7023499d60b308ac8e5d239",
+      "description": "microsoft: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "sogou-verified-numbers-marked.png",
+      "sha256": "fda31e14f5bd289947986db5219268ef402055bd136d701c5982a63e9db46e0b",
+      "description": "sogou: 数字面板保留组合"
+    },
+    {
+      "file": "sogou-verified-emoticon-insert.png",
+      "sha256": "ab72cd0beb83bce85f29d9a73c4de5778e42b5e09ee0efd4a2108d316f5fe74e",
+      "description": "sogou: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "sogou-verified-alphabet.json",
+      "sha256": "d70d3483b8955de784fedc951ac2c55994ee888e524cac95cda1b26cd7a7aa76",
+      "description": "sogou: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "abc-verified-numbers-marked.png",
+      "sha256": "bf4917e6bdddf27db0587e74da8a46fd8e1b863cfcd935aba19c960e519f6e66",
+      "description": "abc: 数字面板保留组合"
+    },
+    {
+      "file": "abc-verified-emoticon-insert.png",
+      "sha256": "ab72cd0beb83bce85f29d9a73c4de5778e42b5e09ee0efd4a2108d316f5fe74e",
+      "description": "abc: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "abc-verified-alphabet.json",
+      "sha256": "7961d1b5b47ebb02ac9155b5bd8fcf0ebc80815e5f3ab0dfbcb87462ba3d58f9",
+      "description": "abc: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "jiajia-verified-numbers-marked.png",
+      "sha256": "4d9c6caa72fbd249d677498d2815a866f7b756e12081aaf1fc1c77990773ee3a",
+      "description": "jiajia: 数字面板保留组合"
+    },
+    {
+      "file": "jiajia-verified-emoticon-insert.png",
+      "sha256": "3f877f4624100698776e5962e514e63e80d62edc83d550bb7ccee9d1e2b3536f",
+      "description": "jiajia: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "jiajia-verified-alphabet.json",
+      "sha256": "7d22c023989b79010953d086e4f99117c43c24e7491ea4338e2124dd4b016179",
+      "description": "jiajia: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "ziguang-verified-numbers-marked.png",
+      "sha256": "b8a77a01801dedb31452bb3fe7250fd39c05eff05be109dac7619b0e52d35e07",
+      "description": "ziguang: 数字面板保留组合"
+    },
+    {
+      "file": "ziguang-verified-emoticon-insert.png",
+      "sha256": "822bb53b579e54fc4aa7b5c89e30e259b46fcdfd17feeef97790f7287821e6ff",
+      "description": "ziguang: emoji 和颜文字插入后状态"
+    },
+    {
+      "file": "ziguang-verified-alphabet.json",
+      "sha256": "81e98bfd1ec381c1d85736a6378ed49e5afe1e40dcf831383d0f2630b1be30cb",
+      "description": "ziguang: 实际方案/字母层几何状态"
+    },
+    {
+      "file": "440-marked.png",
+      "sha256": "220e6a285258f25c97b045b60a431b0e7f169aa974edc29705bcc77a700c13e9",
+      "description": "440pt Files: 九宫格/拼音组合 nu 与候选处于 marked 状态"
+    },
+    {
+      "file": "440-numbers-marked.png",
+      "sha256": "965d7dc0d4b50ed114c013eed7a6995115126ef2ad97c09cdcc98ed4e98f8348",
+      "description": "440pt Files: 数字面板保留 marked 组合"
+    },
+    {
+      "file": "440-emoji-settled.png",
+      "sha256": "3a8a1dbaffe480f2dd73065b21339ba8eba11a50b575827413d92f494fdd1648",
+      "description": "440pt Files: 进入 emoji 后提交中文候选"
+    },
+    {
+      "file": "440-emoticon-page.png",
+      "sha256": "53ef73a7936ab2046a4e3487b9541c3685f7b49168083bb2a3a1f75408d440aa",
+      "description": "440pt Files: emoji/颜文字面板导航"
+    },
+    {
+      "file": "440-return-alphabet.png",
+      "sha256": "d460753a95d17d598c5feb25b48e52cdc8110c7018bbb2631e545c268275b04b",
+      "description": "440pt Files: 插入颜文字后返回 alphabet"
+    },
+    {
+      "file": "440-native.png",
+      "sha256": "6b43e26b2854ff5dfe550abea87116cbf61b9c493bb878169bdf8c152611ff7b",
+      "description": "440pt iPhone 18 Pro Max 同宿主原生 26 键几何对照"
+    },
+    {
+      "file": "440-lingxi-selected.png",
+      "sha256": "02eb0b81422d4712ed919987c6cf38845df334ba9c6a33786858bb4e58db536a",
+      "description": "440pt iPhone 18 Pro Max 同宿主 Lingxi 26 键几何对照"
+    },
+    {
+      "file": "simulator-key-path-percentiles.json",
+      "sha256": "2cb839976a6ad0560130fb21d9c1dc4c8637f79d6fd0b8cda44ea28825f43cf4",
+      "description": "Final full Debug Xcode run, 200 CPU-completion samples of production CanvasFlowFixture input n: P50 0.91675ms / P95 3.3037048ms / P99 6.357627ms; excludes OS dispatch/GPU/real-device latency"
+    }
+  ]
+}

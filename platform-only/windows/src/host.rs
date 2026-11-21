@@ -149,6 +149,73 @@ pub struct WindowsHost {
 }
 
 impl WindowsHost {
+    pub fn dictionary_is_idle(&self) -> bool {
+        self.frame.raw_input.is_empty() && self.pending_commit.is_empty()
+    }
+
+    pub fn replacement_for_dictionary(
+        &mut self,
+        release: &crate::distribution::InstalledRelease,
+    ) -> Result<Self, HostError> {
+        if !self.dictionary_is_idle() {
+            return Err(host_error(
+                "Dictionary activation waits for idle input".to_owned(),
+            ));
+        }
+        let store = self
+            .config_store
+            .clone()
+            .ok_or_else(|| host_error("Missing configuration store".to_owned()))?;
+        self.persist()?;
+        self.engine_epoch
+            .checked_add(1)
+            .ok_or_else(|| host_error("engine epoch exhausted".to_owned()))?;
+        crate::ffi_host::validate_dictionary_release(release).map_err(host_error)?;
+        let resources = ResourcePaths::from_installed(release).map_err(host_error)?;
+        let mut replacement = Self::create(
+            self.config.clone(),
+            HostPaths {
+                resources,
+                learning_dir: store.learning_dir(),
+                config: store,
+            },
+        );
+        // A prepared engine must not persist if activation fails or it is discarded.
+        if let Some(engine) = replacement.engine.as_mut() {
+            engine.set_learning_write_disabled(true);
+            engine
+                .configure_l2(
+                    self.ai_config_revision,
+                    self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
+                    &self.ai_preferences,
+                )
+                .map_err(host_error)?;
+        }
+        if let Some(message) = replacement.error.as_ref() {
+            return Err(host_error(message.clone()));
+        }
+        Ok(replacement)
+    }
+
+    pub(crate) fn adopt_dictionary_replacement(&mut self, mut replacement: Self) {
+        // Preparation checked idle state and epoch capacity while the caller held the host lock.
+        self.error = None;
+        self.error_status = "ready";
+        self.invalidate_output_context();
+        if let Some(mut old) = self.engine.take() {
+            old.set_learning_write_disabled(true);
+        }
+        self.engine = replacement.engine.take();
+        self.paths = replacement.paths.take();
+        self.dictionary_library = replacement.dictionary_library.take();
+        self.active_base_id = std::mem::take(&mut replacement.active_base_id);
+        self.active_extension_ids = std::mem::take(&mut replacement.active_extension_ids);
+        self.sources = replacement.sources.clone();
+        self.frame = replacement.frame.clone();
+        self.engine_epoch += 1;
+        self.set_learning_write_gate();
+    }
+
     pub fn create(mut config: DesktopConfig, paths: HostPaths) -> Self {
         config
             .extra
@@ -442,7 +509,7 @@ impl WindowsHost {
                             if value
                                 .as_bytes()
                                 .first()
-                                .is_some_and(|digit| (b'1'..=b'9').contains(digit)) =>
+                                .is_some_and(u8::is_ascii_digit) =>
                         {
                             if let Some(event) = digit_event(
                                 &input.decoded_text,
@@ -452,7 +519,7 @@ impl WindowsHost {
                                 self.last_candidate_repeat = Some(input.decoded_text.clone());
                                 self.process_event(event)
                             } else {
-                                self.process_decoded_text(&input.decoded_text, input.shift)
+                                self.snapshot()
                             }
                         }
                         "-" => {
@@ -686,10 +753,13 @@ impl WindowsHost {
             "=" | "]" => Some(HostEvent::MovePage(1)),
             value
                 if value.len() == 1
-                    && (b'1'..=b'9').contains(&value.as_bytes()[0])
+                    && value.as_bytes()[0].is_ascii_digit()
                     && !self.frame.candidates.is_empty() =>
             {
-                digit_event(value, self.frame.window_start, self.frame.candidates.len())
+                return match digit_event(value, self.frame.window_start, self.frame.candidates.len()) {
+                    Some(event) => self.process_event(event),
+                    None => self.snapshot(),
+                };
             }
             _ => None,
         };
@@ -2954,7 +3024,7 @@ fn modifier_config_name(key: &str) -> &'static str {
 }
 
 fn digit_event(value: &str, window_start: u32, candidate_count: usize) -> Option<HostEvent> {
-    let offset = u32::from(value.as_bytes()[0] - b'1');
+    let offset = u32::from(value.as_bytes()[0].checked_sub(b'1')?);
     let index = window_start.checked_add(offset)?;
     ((offset as usize) < candidate_count).then_some(HostEvent::Select(index))
 }
@@ -2978,6 +3048,7 @@ mod tests {
 
     #[test]
     fn unavailable_digit_is_not_an_engine_event() {
+        assert!(digit_event("0", 0, 2).is_none());
         assert!(digit_event("9", 0, 2).is_none());
         assert!(digit_event("2", 0, 2).is_some());
         assert!(digit_event("2", 8, 1).is_none());

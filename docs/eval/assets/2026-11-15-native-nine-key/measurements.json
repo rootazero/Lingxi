@@ -1,0 +1,68 @@
+{
+  "native": {
+    "key_y_runs_px": [
+      [
+        1779,
+        1920
+      ],
+      [
+        1941,
+        2082
+      ],
+      [
+        2103,
+        2244
+      ],
+      [
+        2265,
+        2406
+      ]
+    ],
+    "key_heights_pt": [
+      47.0,
+      47.0,
+      47.0,
+      47.0
+    ],
+    "key_pitch_pt": [
+      54.0,
+      54.0,
+      54.0
+    ]
+  },
+  "lingxi": {
+    "key_y_runs_px": [
+      [
+        1770,
+        1911
+      ],
+      [
+        1932,
+        2073
+      ],
+      [
+        2094,
+        2235
+      ],
+      [
+        2256,
+        2397
+      ]
+    ],
+    "key_heights_pt": [
+      47.0,
+      47.0,
+      47.0,
+      47.0
+    ],
+    "key_pitch_pt": [
+      54.0,
+      54.0,
+      54.0
+    ]
+  },
+  "key_y_offset_pt": -3.0,
+  "keyboard_debug_dylib_sha256": "d16a9079058bbf1da44e4bde5a3508f0d30e6dd6d8a669abe2b75e465ab0bb3f",
+  "native_screenshot": "native-ni.png",
+  "lingxi_screenshot": "final-render-composing.png"
+}

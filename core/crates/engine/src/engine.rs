@@ -187,14 +187,26 @@ impl Engine {
         root: &Path,
         snapshot: &LexiconSnapshot,
     ) -> Result<Frame, Error> {
+        let (frame, diagnostics) = self.reload_snapshot_with_diagnostics(root, snapshot)?;
+        for diagnostic in diagnostics {
+            eprintln!("Skipping dictionary extension {diagnostic}");
+        }
+        Ok(frame)
+    }
+
+    pub fn reload_snapshot_with_diagnostics(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+    ) -> Result<(Frame, Vec<String>), Error> {
         if self
             .adopted_snapshot
             .as_ref()
             .is_some_and(|current| current.same_content(snapshot))
         {
-            return Ok(self.frame());
+            return Ok((self.frame(), Vec::new()));
         }
-        let mut next = Base::open_snapshot(root, snapshot)?;
+        let (mut next, diagnostics) = Base::open_snapshot_with_diagnostics(root, snapshot)?;
         // English and emoji live outside catalog snapshots; keep the host-owned indexes while
         // replacing only dictionary/domain/LM data. Moving them happens after the fallible open.
         next.english = self.base.english.take();
@@ -202,9 +214,69 @@ impl Engine {
         next.emoji_error = self.base.emoji_error.take();
         let frame = self.reload_base(next);
         self.adopted_snapshot = Some(snapshot.clone());
+        Ok((frame, diagnostics))
+    }
+
+    pub fn reload_snapshot_with_sidecars(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+        english_path: Option<&Path>,
+        emoji_path: Option<&Path>,
+    ) -> Result<Frame, Error> {
+        let (frame, diagnostics) = self.reload_snapshot_with_sidecars_with_diagnostics(
+            root,
+            snapshot,
+            english_path,
+            emoji_path,
+        )?;
+        for diagnostic in diagnostics {
+            eprintln!("Skipping dictionary extension {diagnostic}");
+        }
         Ok(frame)
     }
 
+    pub fn reload_snapshot_with_sidecars_with_diagnostics(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+        english_path: Option<&Path>,
+        emoji_path: Option<&Path>,
+    ) -> Result<(Frame, Vec<String>), Error> {
+        if english_path.is_none()
+            && emoji_path.is_none()
+            && self.base.english.is_none()
+            && self.base.emoji.is_none()
+            && self.base.emoji_error().is_none()
+            && self
+                .adopted_snapshot
+                .as_ref()
+                .is_some_and(|current| current.same_content(snapshot))
+        {
+            return Ok((self.frame(), Vec::new()));
+        }
+        let (mut next, diagnostics) = Base::open_snapshot_with_diagnostics(root, snapshot)?;
+        if let Some(path) = english_path {
+            next = next.with_english_path(path);
+            if next
+                .english
+                .as_ref()
+                .and_then(|index| index.error())
+                .is_some()
+            {
+                return Err(Error::InvalidSidecar("English"));
+            }
+        }
+        if let Some(path) = emoji_path {
+            next = next.with_emoji_path(path);
+            if next.emoji_error().is_some() {
+                return Err(Error::InvalidSidecar("Emoji"));
+            }
+        }
+        let frame = self.reload_base(next);
+        self.adopted_snapshot = Some(snapshot.clone());
+        Ok((frame, diagnostics))
+    }
     pub fn reload_catalog(&mut self, root: &Path) -> Result<Frame, Error> {
         let catalog = LexiconCatalog::new(root)?;
         let snapshot = catalog.snapshot();
@@ -561,9 +633,31 @@ impl Engine {
         {
             self.clear_expression_memory();
         }
+        let nine = self.config.scheme == InputScheme::NineKey;
         let commit = match event {
+            KeyEvent::Digit(digit) => {
+                if nine && (pinyin::nine_key::is_key(digit) || digit == b'1') {
+                    self.push_key(if digit == b'1' { b'\'' } else { digit });
+                }
+                None
+            }
+            KeyEvent::SelectPinyin(index) => {
+                self.pin_pinyin(index);
+                None
+            }
             KeyEvent::Char(key) => {
-                self.push_key(key);
+                if key.is_ascii_digit()
+                    && !self.composition.is_empty()
+                    && !self.auxiliary.is_active()
+                {
+                    if self.composition.push_literal_key(key, self.config.max_keys) == Push::Pushed
+                    {
+                        self.advance_revision();
+                        self.relattice();
+                    }
+                } else if !nine {
+                    self.push_key(key);
+                }
                 None
             }
             KeyEvent::Backspace => {
@@ -580,8 +674,17 @@ impl Engine {
                 }
                 None
             }
+            KeyEvent::Space if nine && !self.nine_key_has_covering_candidate() => None,
             KeyEvent::Space => self.select(0, intent),
             KeyEvent::Select(index) => self.select(index, intent),
+            KeyEvent::Enter
+                if nine
+                    && self.composition.keys.iter().enumerate().any(|(at, k)| {
+                        pinyin::nine_key::is_key(*k) && !self.composition.is_literal(at)
+                    }) =>
+            {
+                None
+            }
             KeyEvent::Enter => self.enter(),
         };
         let mut frame = self.frame_with_candidate_limit(limit);
@@ -623,7 +726,118 @@ impl Engine {
     /// 全拼返回原始组合键；双拼按方案解码成标准拼音（如小鹤 `uurufa` → `shurufa`）。
     /// 上屏仍走 `enter` / 选词，始终使用原始按键，**不**读这里的结果。
     pub fn display_pinyin(&self) -> String {
-        self.config.scheme.display_pinyin(&self.composition.keys)
+        if self.config.scheme == InputScheme::NineKey && self.composition.pinyin_pins.is_empty() {
+            let (sentences, candidates) = self.candidate_list();
+            if let Some(sentence) = candidates.first().and_then(|candidate| {
+                sentences.iter().find(|s| {
+                    s.text == self.resolve(&candidate.text)
+                        && s.all_exact
+                        && !s.bounds.iter().any(|b| b.raw)
+                })
+            }) {
+                let lexicon = self.lexicon();
+                let mut syllables = Vec::new();
+                for part in &sentence.parts {
+                    if let crate::candidates::sentence::Part::Word(id) = part
+                        && let Some(ids) = lexicon.key_of(*id)
+                    {
+                        syllables.extend(ids.into_iter().filter_map(pinyin::syllable));
+                    }
+                }
+                if !syllables.is_empty() {
+                    return syllables.join("'");
+                }
+            }
+        }
+        let offset = self.composition.total_keys() - self.composition.keys.len();
+        let literal_positions = self
+            .composition
+            .literal_keys
+            .iter()
+            .filter_map(|&at| at.checked_sub(offset))
+            .filter(|&at| at < self.composition.keys.len())
+            .collect::<Vec<_>>();
+        if literal_positions.is_empty() {
+            return self.config.scheme.display_pinyin(&self.composition.keys);
+        }
+        let mut display = String::with_capacity(self.composition.keys.len() * 2);
+        let mut start = 0;
+        for at in literal_positions {
+            display.push_str(
+                &self
+                    .config
+                    .scheme
+                    .display_pinyin(&self.composition.keys[start..at]),
+            );
+            display.push(char::from(self.composition.keys[at]));
+            start = at + 1;
+        }
+        display.push_str(
+            &self
+                .config
+                .scheme
+                .display_pinyin(&self.composition.keys[start..]),
+        );
+        display
+    }
+
+    fn pinyin_choices(&self) -> Vec<crate::types::PinyinChoice> {
+        if self.config.scheme != InputScheme::NineKey {
+            return Vec::new();
+        }
+        let keys = self.composition.decoding_keys();
+        let start = keys
+            .iter()
+            .position(|k| pinyin::nine_key::is_key(*k))
+            .unwrap_or(keys.len());
+        pinyin::nine_key::choices(&keys[start..])
+            .into_iter()
+            .take(64)
+            .map(|(text, len)| crate::types::PinyinChoice {
+                text,
+                key_span: len as u16,
+            })
+            .collect()
+    }
+
+    fn pin_pinyin(&mut self, index: u32) {
+        let Some(choice) = self.pinyin_choices().get(index as usize).cloned() else {
+            return;
+        };
+        let Some(start) = self
+            .composition
+            .decoding_keys()
+            .iter()
+            .position(|k| pinyin::nine_key::is_key(*k))
+        else {
+            return;
+        };
+        self.composition.pinyin_pins.push((
+            start,
+            self.composition.keys[start..start + usize::from(choice.key_span)].to_vec(),
+            choice.text.len() + 1,
+        ));
+        self.composition.replace_keys(
+            start,
+            usize::from(choice.key_span),
+            choice.text.bytes().chain(std::iter::once(b'\'')).collect(),
+        );
+        self.advance_revision();
+        self.relattice();
+    }
+
+    fn nine_key_has_covering_candidate(&self) -> bool {
+        let (sentences, candidates) = self.candidate_list();
+        candidates.first().is_some_and(|c| {
+            usize::from(c.key_span) == self.composition.keys.len()
+                && !matches!(c.kind, CandidateKind::English)
+                && (!matches!(c.kind, CandidateKind::Raw)
+                    || (0..self.composition.keys.len()).all(|at| self.composition.is_literal(at)))
+                && sentences
+                    .iter()
+                    .find(|s| s.text == self.resolve(&c.text))
+                    .is_none_or(|s| !s.bounds.iter().any(|bound| bound.raw) || s.literal_raw)
+        })
     }
 
     pub fn frame(&self) -> Frame {
@@ -665,6 +879,7 @@ impl Engine {
         let has_more = candidates.len() > limit;
         Frame {
             preedit,
+            pinyin_choices: self.pinyin_choices(),
             candidates: candidates.into_iter().take(limit).collect(),
             commit: None,
             confirmed_expression: None,
@@ -785,10 +1000,21 @@ impl Engine {
         let scorer = self.scorer();
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
-        let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
+        let mut sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
+        for sentence in &mut sentences {
+            sentence.literal_raw = sentence.bounds.iter().enumerate().all(|(index, bound)| {
+                let start = index.checked_sub(1).map_or(0, |at| sentence.bounds[at].end);
+                !bound.raw || (start..bound.end).all(|at| self.composition.is_literal(at))
+            });
+        }
         // R2：前缀词与补全合池，按统一归并键一次排序
-        let mut pool =
-            rank_with_lattice(&scorer, &self.config, keys, self.context(), &self.lattice);
+        let mut pool = rank_with_lattice(
+            &scorer,
+            &self.config,
+            &self.composition.decoding_keys(),
+            self.context(),
+            &self.lattice,
+        );
         let additions = completions(&self.lattice, &scorer, &self.config);
         // rank already sorts and deduplicates its evidence. Only a nonempty union needs merging.
         if !additions.is_empty() {
@@ -901,8 +1127,12 @@ impl Engine {
         self.auxiliary_candidates = None;
         let ctx = self.context();
         let scorer = engine_scorer(&self.base, &self.learner, &self.config);
-        self.lattice
-            .rebuild(&scorer, &self.config, &self.composition.keys, ctx);
+        self.lattice.rebuild(
+            &scorer,
+            &self.config,
+            &self.composition.decoding_keys(),
+            ctx,
+        );
     }
 
     fn push_key(&mut self, key: u8) {
@@ -939,7 +1169,7 @@ impl Engine {
             self.advance_revision();
             let scorer = engine_scorer(&self.base, &self.learner, &self.config);
             self.lattice
-                .push_key(&scorer, &self.config, &self.composition.keys);
+                .push_key(&scorer, &self.config, &self.composition.decoding_keys());
         }
     }
 
@@ -951,6 +1181,9 @@ impl Engine {
     /// 键确实解得出音节时才可接受：起始位置、已成完整键对（`m;`）之后再按、`quanpin` 与不用
     /// `;` 的方案（小鹤 / 自然码 / 智能 ABC / 拼音加加）一律 false。
     pub fn can_accept_input_key(&self, key: u8) -> bool {
+        if self.config.scheme == InputScheme::NineKey {
+            return pinyin::nine_key::is_key(key) || key == b'\'';
+        }
         if self.auxiliary.is_active() {
             return key.is_ascii_lowercase() || key == self.aux_config.trigger;
         }
@@ -985,6 +1218,20 @@ impl Engine {
     }
 
     fn backspace(&mut self) {
+        if self.config.scheme == InputScheme::NineKey
+            && !self
+                .composition
+                .keys
+                .len()
+                .checked_sub(1)
+                .is_some_and(|at| self.composition.is_literal(at))
+            && let Some((start, digits, len)) = self.composition.pinyin_pins.pop()
+        {
+            self.composition.replace_keys(start, len, digits);
+            self.advance_revision();
+            self.relattice();
+            return;
+        }
         let was_active = self.auxiliary.is_active();
         if was_active {
             if self.auxiliary.backspace(self.aux_config.keep_empty) {
@@ -1013,6 +1260,7 @@ impl Engine {
         let (sentences, candidates) = self.candidate_list();
         let at = checked_index(index, candidates.len())?;
         let candidate = candidates.into_iter().nth(at)?;
+        self.composition.pinyin_pins.clear();
         let was_aux = self.auxiliary.is_active();
         let commit = self.select_candidate(candidate, &sentences, intent);
         if was_aux {
@@ -1472,12 +1720,12 @@ mod tests {
     }
 
     #[test]
-    fn ignores_keys_outside_the_alphabet() {
+    fn accepts_literal_digits_but_ignores_other_non_composition_keys() {
         let mut engine = engine();
         for key in *b"h1H " {
             engine.handle(KeyEvent::Char(key));
         }
-        assert_eq!(engine.keys(), b"h");
+        assert_eq!(engine.keys(), b"h1");
     }
 
     #[test]

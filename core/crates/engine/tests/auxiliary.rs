@@ -122,14 +122,47 @@ fn partial_selection_exits_auxiliary_before_the_remaining_pinyin_is_selected() {
 }
 
 #[test]
-fn semicolon_completes_microsoft_double_pinyin_before_it_can_open_auxiliary() {
-    let mut engine = engine(InputScheme::by_name("microsoft").unwrap());
-    type_keys(&mut engine, "x;");
-    assert_eq!(engine.keys(), b"x;");
-    assert!(!engine.auxiliary_snapshot().active);
-    type_keys(&mut engine, ";");
-    assert!(engine.auxiliary_snapshot().active);
-    assert_eq!(engine.keys(), b"x;");
+fn semicolon_completes_the_syllable_before_it_can_open_auxiliary() {
+    // Generalizes the original Microsoft-only case: every registered table that spells `ing` with
+    // `;` must consume it as a syllable key first and only treat the next `;` as the trigger.
+    let mut covered = 0;
+    for builtin in pinyin::BuiltinDoublePinyin::ALL {
+        let scheme = pinyin::DoublePinyinScheme::builtin(builtin).unwrap();
+        let keys = scheme.encode(engine::syllable_id("xing").unwrap()).unwrap();
+        if !keys.contains(&b';') {
+            continue;
+        }
+        covered += 1;
+
+        let mut engine = engine(InputScheme::DoublePinyin(scheme));
+        for key in keys {
+            engine.handle(KeyEvent::Char(key));
+        }
+        assert_eq!(engine.keys(), &keys, "{builtin:?}: raw bytes keep `;`");
+        assert_eq!(engine.display_pinyin(), "xing", "{builtin:?}");
+        assert!(!engine.auxiliary_snapshot().active, "{builtin:?}");
+
+        engine.handle(KeyEvent::Char(b';'));
+        assert!(engine.auxiliary_snapshot().active, "{builtin:?}");
+        assert_eq!(
+            engine.keys(),
+            &keys,
+            "{builtin:?}: the trigger is not part of the span"
+        );
+
+        let filtered = type_keys(&mut engine, "ns");
+        assert_eq!(texts(&engine, &filtered), ["星"], "{builtin:?}");
+        assert_eq!(filtered.candidates[0].key_span, 2, "{builtin:?}");
+        assert_eq!(
+            engine.keys(),
+            &keys,
+            "{builtin:?}: auxiliary codes stay out of the raw keys"
+        );
+    }
+    assert_eq!(
+        covered, 3,
+        "microsoft, sogou and ziguang spell `ing` with `;`"
+    );
 }
 
 #[test]
@@ -182,6 +215,22 @@ fn derivation_requires_every_scalar_to_be_a_covered_han_character() {
             assert_eq!(index.first_code(text), None, "{rule:?}: {text}");
         }
         assert_eq!(index.first_code("一𠀀").as_deref(), Some("hn"));
+        for (text, stroke) in [("一二三", "hsp"), ("一二三一𠀀", "hspn")] {
+            let expected = match (rule, text) {
+                (AuxiliaryWordRule::Stroke, _) => stroke,
+                (_, "一二三") => "hp",
+                _ => "hn",
+            };
+            assert_eq!(index.first_code(text).as_deref(), Some(expected));
+            assert!(index.any_code_starts_with(text, expected.as_bytes()));
+            assert_eq!(
+                index
+                    .matching_code(text, &expected.as_bytes()[..1])
+                    .as_deref(),
+                Some(expected)
+            );
+            assert!(!index.any_code_starts_with(text, b"z"));
+        }
     }
     let explicit = AuxiliaryIndex::parse("一A二\taa\n", AuxiliaryWordRule::Stroke).unwrap();
     assert_eq!(explicit.first_code("一A二").as_deref(), Some("aa"));
@@ -389,4 +438,120 @@ fn mixed_valid_and_oversized_records_reject_the_entire_table() {
         .unwrap()
         .stats();
     assert_eq!((stats.read, stats.usable, stats.skipped), (2, 1, 1));
+}
+
+// --- Auxiliary codes and the span budget (Task 3) ------------------------------------------
+//
+// Original fixture: six base homophones of one exact reading plus a seventh record that carries the
+// documented code. `span_candidates = 6` drops the seventh from `Lexicon::lookup`, yet the candidate
+// pool still contains it because the prefix path looks exact spans up without a budget. The tests
+// below pin that measured behaviour instead of the plan's assumed "pruned means invisible".
+
+const PRUNED_HOMOPHONES: &str = "\
+星\txing\t900
+行\txing\t800
+型\txing\t700
+醒\txing\t600
+幸\txing\t500
+杏\txing\t400
+猩\txing\t1
+";
+
+const PRUNED_TABLE: &str = "星\ths\n猩\ths\n";
+
+fn pruned_engine(span_candidates: usize) -> Engine {
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config
+        .set("span_candidates", &span_candidates.to_string())
+        .unwrap();
+    let mut engine = Engine::new(Base::from_tsv(PRUNED_HOMOPHONES).unwrap(), config);
+    engine.set_auxiliary_index(Some(
+        AuxiliaryIndex::parse(PRUNED_TABLE, AuxiliaryWordRule::None).unwrap(),
+    ));
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+    engine
+}
+
+#[test]
+fn explicit_aux_selects_a_record_the_span_budget_pruned_out_of_the_lattice() {
+    for span in [6, 7] {
+        let mut engine = pruned_engine(span);
+        let baseline = type_keys(&mut engine, "xing");
+        let before = texts(&engine, &baseline);
+        assert_eq!(before.last().map(String::as_str), Some("猩"));
+        assert_eq!(before.len(), 7);
+
+        let triggered = type_keys(&mut engine, ";");
+        assert_eq!(texts(&engine, &triggered), before);
+        let expected: Vec<_> = before
+            .iter()
+            .filter(|text| matches!(text.as_str(), "星" | "猩"))
+            .cloned()
+            .collect();
+        assert_eq!(expected, ["星", "猩"]);
+        let filtered = type_keys(&mut engine, "hs");
+        assert_eq!(texts(&engine, &filtered), expected);
+        assert_eq!(engine.keys(), b"xing");
+        assert!(filtered.candidates.iter().all(|item| item.key_span == 4));
+        assert_eq!(
+            engine.handle(KeyEvent::Select(1)).commit.as_deref(),
+            Some("猩")
+        );
+
+        let mut zero = pruned_engine(span);
+        let frame = type_keys(&mut zero, "xing;zz");
+        assert!(frame.candidates.is_empty());
+        assert!(zero.auxiliary_snapshot().active);
+    }
+}
+
+#[test]
+fn imported_multicode_and_derived_words_share_the_frozen_candidate_order() {
+    let base = Base::from_tsv(
+        "星河\txing he\t10000\n星和\txing he\t8000\n星\txing\t7000\n河\the\t6000\n和\the\t5000\n",
+    )
+    .unwrap();
+    let mut engine = Engine::new(base, EngineConfig::new(InputScheme::QuanPin));
+    // Deliberately unsorted: the canonical explicit code is `aa`, but `hd` must
+    // still match. The explicit codes also suppress the otherwise derived `hs`.
+    let table = AuxiliaryIndex::parse(
+        "星=hs\n河=ss\n和=ds\n星河\thd\n星河\taa\n",
+        AuxiliaryWordRule::FirstLast,
+    )
+    .unwrap();
+    assert_eq!(table.stats().usable, 5);
+    engine.set_auxiliary_index(Some(table));
+    engine
+        .configure_auxiliary(AuxiliaryConfig {
+            enabled: true,
+            show_annotations: true,
+            ..AuxiliaryConfig::default()
+        })
+        .unwrap();
+
+    let baseline = type_keys(&mut engine, "xinghe");
+    let original = texts(&engine, &baseline);
+    let expected: Vec<_> = original
+        .iter()
+        .filter(|text| matches!(text.as_str(), "星河" | "星和"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(engine.auxiliary_annotation("星河").as_deref(), Some("aa"));
+    assert_eq!(engine.auxiliary_annotation("星和").as_deref(), Some("hd"));
+    let filtered = type_keys(&mut engine, ";hd");
+    assert_eq!(texts(&engine, &filtered), expected);
+    assert_eq!(engine.auxiliary_annotation("星河").as_deref(), Some("hd"));
+    assert_eq!(engine.auxiliary_annotation("星和").as_deref(), Some("hd"));
+    assert_eq!(engine.keys(), b"xinghe");
+    let restored = engine.handle(KeyEvent::Escape);
+    assert_eq!(texts(&engine, &restored), original);
+    let no_match = type_keys(&mut engine, ";hs");
+    assert!(!texts(&engine, &no_match).iter().any(|text| text == "星河"));
+    assert_eq!(engine.auxiliary_annotation("星河"), None);
 }

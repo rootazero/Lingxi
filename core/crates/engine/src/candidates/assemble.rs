@@ -294,7 +294,7 @@ fn ensure_full_span_raw(out: &mut Vec<CandidateEvidence>, raw_keys: &[u8]) {
         && !raw_keys.is_empty()
         && raw_keys
             .iter()
-            .all(|b| b.is_ascii_lowercase() || matches!(*b, b'\'' | b';'))
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'\'' | b';'))
     {
         out.insert(
             0,

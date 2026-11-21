@@ -29,7 +29,7 @@ extension InputController {
         case .movePage(let delta, let time): command = .page(Int32(delta)); now = time
         default: return bridge.process(semantic, selectionIntent: selectionIntent)
         }
-        let context = UtilityContext(nowMs: now, targetToken: utilityTargetToken(client), secure: SecureInputState.isSecure())
+        let context = UtilityContext(nowMs: now, targetToken: utilityTargetToken(client), secure: secureInputProvider())
         do {
             if !context.secure {
                 let settings = (config.dateTimeCandidatesEnabled, config.vShortcutsEnabled)
@@ -49,6 +49,13 @@ extension InputController {
         } catch UtilityBridgeError.unsupportedBackend {
             return bridge.process(semantic, selectionIntent: selectionIntent)
         } catch {
+            if Self.inputRouteProbeEnabled && !context.secure {
+                if let bridgeError = error as? BridgeError {
+                    Self.inputRouteProbeLog.error("utilities failed status=\(bridgeError.status, privacy: .public) stage=\(bridgeError.stage, privacy: .public) code=\(bridgeError.code, privacy: .public)")
+                } else {
+                    Self.inputRouteProbeLog.error("utilities failed type=\(String(describing: type(of: error)), privacy: .public)")
+                }
+            }
             return nil
         }
     }
@@ -79,7 +86,7 @@ extension InputController {
         if let plan = snapshot.commitPlan {
             // Consume locally before physical insertion as well as acknowledging Rust.
             hostContext.sync { utilityFrameSnapshot = nil }
-            let secure = SecureInputState.isSecure()
+            let secure = secureInputProvider()
             let target = hostContext.sync { utilityTargetToken(client) }
             let inserted = !secure && plan.targetToken == target
                 ? insertCommittedText(plan.text, client: client, secure: secure, origin: plan.origin,

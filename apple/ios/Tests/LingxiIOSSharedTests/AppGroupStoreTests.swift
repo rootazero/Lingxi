@@ -22,7 +22,7 @@ struct AppGroupStoreTests {
     func liveSignalRejectsChangedFilesWithoutReadingTheirBodies(_ change: String) throws {
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("config.json")
-        let original = Data(#"{"schemaVersion":2,"inputScheme":"quanpin","behavior_revision":17,"future":"a"}"#.utf8)
+        let original = Data(#"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"qwerty26","behavior_revision":17,"future":"a"}"#.utf8)
         try original.write(to: url)
         let reads = ConfigurationBodyReads()
         let store = AppGroupStore(sharedDirectoryURL: directory, readConfigurationData: { try reads.read($0) })
@@ -54,7 +54,7 @@ struct AppGroupStoreTests {
     func activationNeverTagsAnOldOrInvalidSnapshotAsCurrent(_ failure: String) throws {
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("config.json")
-        let data = Data(#"{"schemaVersion":2,"inputScheme":"quanpin","behavior_revision":17}"#.utf8)
+        let data = Data(#"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"qwerty26","behavior_revision":17}"#.utf8)
         if failure != "missing" { try (failure == "corrupt" ? Data("bad json".utf8) : data).write(to: url) }
         if failure == "unreadable" {
             try files.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
@@ -145,8 +145,11 @@ struct AppGroupStoreTests {
         let store = AppGroupStore(sharedDirectoryURL: directory)
         try store.save(try store.load().withScheme(.xiaohe))
         let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["schemaVersion"] as? Int == 2)
-        #expect(object["inputScheme"] as? String == "xiaohe")
+        #expect(object["schemaVersion"] as? Int == 3)
+        #expect(object["inputMethod"] as? String == "shuangpin")
+        #expect(object["keyboardLayout"] as? String == "qwerty26")
+        #expect(object["shuangpinScheme"] as? String == "xiaohe")
+        #expect(object["inputScheme"] == nil)
         #expect(object["scheme"] == nil)
         #expect(object["cloudApiKey"] as? String == "reserved")
         let future = try #require(object["future"] as? [String: Any])
@@ -156,6 +159,28 @@ struct AppGroupStoreTests {
         let attributes = try files.attributesOfItem(atPath: url.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         #expect(try files.contentsOfDirectory(atPath: directory.path).sorted() == [".lingxi-config.lock", "config.json", "old-config-link"])
+    }
+
+    @Test func legacyNineKeyMigratesToCanonicalSchemaV3OnMutation() throws {
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let old = Data(#"{"schemaVersion":2,"inputScheme":"ninekey","behavior_revision":4,"future":{"enabled":true}}"#.utf8)
+        try old.write(to: url)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let updated = try store.mutate { $0.withPageSize(6) }
+        #expect(updated.inputMethod == .quanpin)
+        #expect(updated.keyboardLayout == .nineKey)
+        #expect(updated.inputScheme == .nineKey)
+
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(object["schemaVersion"] as? Int == 3)
+        #expect(object["inputMethod"] as? String == "quanpin")
+        #expect(object["keyboardLayout"] as? String == "nineKey")
+        #expect(object["inputScheme"] == nil)
+        #expect(object["scheme"] == nil)
+        #expect(object["page_size"] as? Int == 6)
+        #expect(object["behavior_revision"] as? Int == 5)
+        #expect((object["future"] as? [String: Any])?["enabled"] as? Bool == true)
     }
 
     @Test func pinyinSaveRetainsPortableSchemeUnknownValuesAndClearsAPIKey() throws {
@@ -172,7 +197,10 @@ struct AppGroupStoreTests {
         try store.save(changed)
         #expect(try store.load().showPinyinInCandidates)
         let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["inputScheme"] as? String == "ziranma")
+        #expect(object["inputMethod"] as? String == "shuangpin")
+        #expect(object["keyboardLayout"] as? String == "qwerty26")
+        #expect(object["shuangpinScheme"] as? String == "ziranma")
+        #expect(object["inputScheme"] == nil)
         #expect(object["page_size"] as? Int == 6)
         #expect(object["cloudApiKey"] == nil)
         #expect(object["futureNull"] is NSNull)
@@ -190,7 +218,7 @@ struct AppGroupStoreTests {
         #expect(try files.contentsOfDirectory(atPath: directory.appendingPathComponent("new").path).sorted() == [".lingxi-config.lock", "config.json"])
     }
 
-    @Test(arguments: ["not json", "{\"schemaVersion\":2,\"scheme\":\"quanpin\"}"])
+    @Test(arguments: ["not json", "{\"schemaVersion\":3,\"inputMethod\":\"quanpin\"}"])
     func failedSaveDoesNotOverwriteUnreadableSchema(_ json: String) throws {
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("config.json")

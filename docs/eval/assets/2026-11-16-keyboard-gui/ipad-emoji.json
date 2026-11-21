@@ -1,0 +1,56 @@
+{
+  "appearance": "light",
+  "contrast": "normal",
+  "heightConstraint": 340,
+  "keyY": [
+    63,
+    127.5,
+    192,
+    256.5
+  ],
+  "layer": "emoji",
+  "maxKeyBottom": 312,
+  "root": [
+    0,
+    0,
+    834,
+    340
+  ],
+  "rootScreen": [
+    0,
+    0,
+    834,
+    340
+  ],
+  "rootWindow": [
+    0,
+    0,
+    834,
+    340
+  ],
+  "safeArea": [
+    0,
+    0,
+    5,
+    0
+  ],
+  "scheme": "quanpin",
+  "view": [
+    0,
+    0,
+    834,
+    340
+  ],
+  "viewBounds": [
+    0,
+    0,
+    834,
+    340
+  ],
+  "window": [
+    0,
+    0,
+    834,
+    340
+  ]
+}

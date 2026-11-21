@@ -12,13 +12,17 @@ struct IOSConfigurationTests {
             (4, "sogou", "搜狗双拼"),
             (5, "abc", "智能 ABC 双拼"),
             (6, "jiajia", "加加双拼"),
-            (7, "ziguang", "紫光双拼")
+            (7, "ziguang", "紫光双拼"),
+            (8, "ninekey", "九宫格")
         ]
         let actual = IOSInputScheme.allCases.map { ($0.rawValue, $0.protocolKey, $0.displayName) }
         #expect(actual.map(\.0) == expected.map(\.0))
         #expect(actual.map(\.1) == expected.map(\.1))
         #expect(actual.map(\.2) == expected.map(\.2))
         #expect(IOSSettingsCatalog.inputSchemes == IOSInputScheme.allCases)
+        #expect(IOSKeyboardLayout.allCases.map(\.rawValue) == ["qwerty26", "nineKey"])
+        #expect(IOSKeyboardLayout.allCases.map(\.displayName) == ["26 键", "九宫格"])
+        #expect(IOSInputScheme.nineKey.inputMethod == .quanpin)
     }
 
     @Test func fuzzyCatalogFreezesOrderBitsAndPunctuationModes() {
@@ -58,10 +62,14 @@ struct IOSConfigurationTests {
         #expect(config.l2Consent?.granted != true)
     }
 
-    @Test func schemaV2EncodesCanonicalOwnedDefaults() throws {
-        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(IOSConfiguration())) as? [String: Any])
-        #expect(object["schemaVersion"] as? Int == 2)
-        #expect(object["inputScheme"] as? String == "quanpin")
+    @Test func schemaV3EncodesCanonicalOwnedDefaults() throws {
+        let configuration = IOSConfiguration()
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
+        #expect(object["schemaVersion"] as? Int == 3)
+        #expect(object["inputMethod"] as? String == "quanpin")
+        #expect(object["keyboardLayout"] as? String == "qwerty26")
+        #expect(object["shuangpinScheme"] as? String == "xiaohe")
+        #expect(object["inputScheme"] == nil)
         #expect(object["scheme"] == nil)
         #expect(object["page_size"] as? Int == 8)
         #expect(object["showPinyinInCandidates"] as? Bool == false)
@@ -79,6 +87,40 @@ struct IOSConfigurationTests {
         #expect(object["l2_replacement_slots"] as? Int == 2)
         #expect(object["l3_auto_sentence_correction"] as? Bool == false)
         #expect(object["ai_response_speed"] as? String == "fast")
+        let decoded = try JSONDecoder().decode(IOSConfiguration.self, from: JSONEncoder().encode(configuration))
+        #expect(decoded == configuration)
+    }
+
+    @Test func iPadKeyboardFormPersistsAndDefaultsForLegacyConfiguration() throws {
+        let configuration = IOSConfiguration().withIPadKeyboardForm(.split)
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
+        #expect(object["ipad_keyboard_form"] as? String == "split")
+        #expect(try JSONDecoder().decode(IOSConfiguration.self, from: JSONEncoder().encode(configuration)) == configuration)
+        let legacy = try JSONDecoder().decode(IOSConfiguration.self, from: Data(#"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"qwerty26"}"#.utf8))
+        #expect(legacy.iPadKeyboardForm == .full)
+    }
+
+    @Test func schemaV3RequiresFamilyAndLayoutAndDefaultsMissingShuangpinScheme() throws {
+        let data = Data(#"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"nineKey","inputScheme":"quanpin"}"#.utf8)
+        let configuration = try JSONDecoder().decode(IOSConfiguration.self, from: data)
+        #expect(configuration.inputMethod == .quanpin)
+        #expect(configuration.keyboardLayout == .nineKey)
+        #expect(configuration.inputScheme == .nineKey)
+        #expect(configuration.shuangpinScheme == .xiaohe)
+
+        let invalid = [
+            #"{"schemaVersion":3,"keyboardLayout":"qwerty26"}"#,
+            #"{"schemaVersion":3,"inputMethod":null,"keyboardLayout":"qwerty26"}"#,
+            #"{"schemaVersion":3,"inputMethod":"wubi","keyboardLayout":"qwerty26"}"#,
+            #"{"schemaVersion":3,"inputMethod":"quanpin"}"#,
+            #"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"unknown"}"#,
+            #"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"qwerty26","shuangpinScheme":"unknown"}"#,
+            #"{"schemaVersion":3,"inputMethod":"quanpin","keyboardLayout":"qwerty26","shuangpinScheme":null}"#,
+            #"{"schemaVersion":3,"inputScheme":"ninekey"}"#
+        ]
+        for json in invalid {
+            #expect((try? JSONDecoder().decode(IOSConfiguration.self, from: Data(json.utf8))) == nil)
+        }
     }
 
     @Test func schema1LegacySchemeDecodesWithBehaviorPreservingDefaults() throws {
@@ -86,6 +128,8 @@ struct IOSConfigurationTests {
         let configuration = try JSONDecoder().decode(IOSConfiguration.self, from: data)
         #expect(configuration.schemaVersion == IOSConfiguration.currentSchemaVersion)
         #expect(configuration.inputScheme == .ziranma)
+        #expect(configuration.inputMethod == .shuangpin)
+        #expect(configuration.keyboardLayout == .qwerty26)
         #expect(configuration.scheme == .ziranma)
         #expect(configuration.pageSize == 8)
         #expect(configuration.jianpinEnabled)

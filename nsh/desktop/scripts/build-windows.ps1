@@ -44,6 +44,10 @@ if (-not (Test-Path -LiteralPath $nshPath -PathType Leaf)) {
     throw "nsh was not found on PATH or at the standard install location: $nshPath"
 }
 
+$dictionaryChannel = $null
+if (-not [Uri]::TryCreate($env:LINGXI_DICTIONARY_CHANNEL_URL, [UriKind]::Absolute, [ref]$dictionaryChannel) -or $dictionaryChannel.Scheme -ne 'https') {
+    throw 'Set LINGXI_DICTIONARY_CHANNEL_URL to the published HTTPS dictionary channel before packaging.'
+}
 & $stageResourcesScript
 
 Invoke-ExternalCommand -FilePath $cargoCommand.Source -WorkingDirectory $repositoryRoot -ArgumentList @(
@@ -61,26 +65,9 @@ if (-not (Test-Path -LiteralPath $expectedExecutable -PathType Leaf)) {
     throw "Packaging completed but the expected executable is absent: $expectedExecutable"
 }
 
-$packagedDictionaryRoot = Join-Path $packageDirectory 'nsh\assets\resources\dictionaries'
-foreach ($dictionary in @('base.lx', 'domain.lx', 'english-words.tsv', 'emoji-annotations.tsv')) {
-    $packagedDictionary = Join-Path $packagedDictionaryRoot $dictionary
-    if (-not (Test-Path -LiteralPath $packagedDictionary -PathType Leaf)) {
-        throw "Packaging completed but the required dictionary is absent: $packagedDictionary"
-    }
-}
-
-foreach ($notice in @('NOTICE-english.txt', 'NOTICE-emoji.txt')) {
-    $packagedNotice = Join-Path $packageDirectory "nsh\assets\resources\$notice"
-    if (-not (Test-Path -LiteralPath $packagedNotice -PathType Leaf)) {
-        throw "Packaging completed but the supplemental resource notice is absent: $packagedNotice"
-    }
-}
-$packagedManifest = Join-Path $packageDirectory 'nsh\assets\resources\manifest.json'
-if (-not (Test-Path -LiteralPath $packagedManifest -PathType Leaf)) {
-    throw "Packaging completed but the resource manifest is absent: $packagedManifest"
-}
+& (Join-Path $desktopRoot 'scripts\validate-package-resources.ps1') -PackageDirectory $packageDirectory
 
 $packageExecutable = Get-Item -LiteralPath $expectedExecutable
 Write-Output "Package path: $($packageExecutable.DirectoryName)"
 Write-Output "Package executable: $($packageExecutable.FullName)"
-Write-Output "Package dictionaries: $packagedDictionaryRoot"
+Write-Output 'Package dictionaries: independently installed beside config.json'

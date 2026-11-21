@@ -43,7 +43,13 @@ def record(root: Path, relative: str) -> dict:
     path = path_in(root, relative)
     if not path.is_file() or not path.stat().st_size:
         raise ValueError(f"missing or non-regular current input/artifact: {relative}")
-    return RESOURCES.metadata(path)
+    return metadata(path)
+
+
+def metadata(path: Path) -> dict:
+    with path.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    return {"bytes": path.stat().st_size, "sha256": digest}
 
 
 def snapshot(root: Path) -> dict:
@@ -56,10 +62,9 @@ def snapshot(root: Path) -> dict:
         # Empty source/config files are legal; archives/resources must be nonempty.
         if not path.is_file():
             raise ValueError(f"missing or non-regular current input: {relative}")
-        inputs[relative] = {**RESOURCES.metadata(path), "mode": path.stat().st_mode & 0o777,
+        inputs[relative] = {**metadata(path), "mode": path.stat().st_mode & 0o777,
                             "tracked": relative in tracked}
-    resources = {name: {"path": str(path.relative_to(root)), **record(root, str(path.relative_to(root)))}
-                 for name, path in RESOURCES.complete_sources(root, root / "core/data/out").items()}
+    resources = {}  # Dictionaries are released independently, outside App builds.
     tools = {"rustc": output(root, "rustc", "-vV"),
              "installedTargets": output(root, "rustup", "target", "list", "--installed").splitlines(),
              "xcode": output(root, "xcodebuild", "-version"),
@@ -159,7 +164,7 @@ def verify(root: Path, receipt: Path) -> dict:
             equal(entry, {"path": backup, **record(root, backup)}, "previous archive backup")
         elif (root / backup).exists():
             raise ValueError("unrecorded previous archive backup")
-    RESOURCES.validate_native(root, RESOURCES.complete_sources(root, root / "core/data/out"))
+    RESOURCES.verify_no_bundled_dictionaries(root / "apple/ios/LingxiKeyboard/Dictionaries")
     return value
 
 
@@ -194,7 +199,7 @@ def build(root: Path, receipt: Path) -> None:
         before = snapshot(root)
         attempt["before"] = before
         selected = targets(before)
-        RESOURCES.validate_native(root, RESOURCES.complete_sources(root, root / "core/data/out"))
+        RESOURCES.verify_no_bundled_dictionaries(root / "apple/ios/LingxiKeyboard/Dictionaries")
         for index, command in enumerate(commands(root, run, selected)):
             with (run / f"cargo-{index}.log").open("w") as log:
                 status = subprocess.run(command["argv"], cwd=root, stdout=log, stderr=subprocess.STDOUT).returncode

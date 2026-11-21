@@ -32,6 +32,11 @@ public final class InputMethodServer {
     /// 已注册的连接名。
     public var name: String { connectionName }
 
+    @MainActor
+    public func startDictionaryUpdates() {
+        InputController.startDictionaryUpdates()
+    }
+
     /// Cancels an active voice take when the app loses focus or shuts down.
     public func cancelVoice() {
         InputController.active?.cancelVoice()

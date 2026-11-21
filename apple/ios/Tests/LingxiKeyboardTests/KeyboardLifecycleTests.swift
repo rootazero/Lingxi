@@ -38,7 +38,9 @@ struct KeyboardLifecycleTests {
         try store.save(IOSConfiguration().withInputPreferences(
             englishCandidates: mode != "off", emojiCandidates: mode != "off"))
         let controller = OfflineKeyboardController()
-        let paths = try IOSResourcePaths(dictionaryPath: dictionary.path)
+        let paths = try IOSResourcePaths(dictionaryPath: dictionary.path,
+            englishPath: mode == "missing" ? nil : root.appendingPathComponent("english-words.tsv").path,
+            emojiPath: mode == "missing" ? nil : root.appendingPathComponent("emoji-annotations.tsv").path)
         controller.resourcePaths = { paths }
         controller.configurationStore = store
         controller.loadViewIfNeeded()
@@ -104,7 +106,6 @@ struct KeyboardLifecycleTests {
         defer { controller.viewWillDisappear(false) }
 
         var previousRoot: KeyboardRootView?
-        var previousHeight: NSLayoutConstraint?
         for _ in 0..<2 {
             let root = try #require(controller.rootView)
             #expect(root.superview === controller.view)
@@ -117,32 +118,35 @@ struct KeyboardLifecycleTests {
                     $0.relation == .equal && $0.constant == 0
                 })
             }
-            let height = try #require(root.constraints.first {
+            #expect(controller.inputView?.inputViewStyle == .keyboard,
+                    "The keyboard style uses UIKit’s keyboard backdrop without the default-style top extension")
+            #expect(controller.inputView?.allowsSelfSizing == false,
+                    "UIKit owns the outer keyboard sizing; self-sizing adds a second host inset")
+            #expect(!root.constraints.contains {
                 $0.isActive && $0.firstItem === root && $0.firstAttribute == .height && $0.secondItem == nil
-            })
-            #expect(height.constant == 348)
-            #expect(height.priority == UILayoutPriority(999))
+            }, "The canvas must follow its input view without requesting a second height")
             let fitting = controller.view.systemLayoutSizeFitting(CGSize(width: 402, height: 0),
                 withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-            #expect(fitting.width == 402 && fitting.height == 348)
+            #expect(fitting.width == 402 && fitting.height == 254,
+                    "254pt is the measured extension content area, excluding UIKit's footer and backdrop")
             if let previousRoot {
                 #expect(previousRoot !== root && previousRoot.superview == nil)
-                #expect(previousHeight?.isActive == false)
             }
             previousRoot = root
-            previousHeight = height
             controller.viewWillDisappear(false)
             controller.viewWillAppear(false)
         }
     }
 
-    @Test(arguments: [false, true])
-    func candidatePinyinVisibilityControlsGeometryAndAccessibilityWithoutChangingMarkedText(_ enabled: Bool) throws {
+    @Test(arguments: [false, true], [IOSInputScheme.quanpin, .xiaohe, .nineKey])
+    func candidatePinyinVisibilityControlsGeometryAndAccessibilityWithoutChangingMarkedText(_ enabled: Bool, _ scheme: IOSInputScheme) throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: directory) }
-        let json = enabled ? #"{"version":1,"inputScheme":"quanpin","showPinyinInCandidates":true}"# : #"{"version":1,"inputScheme":"quanpin"}"#
+        let json = enabled
+            ? #"{"version":1,"inputScheme":"\#(scheme.protocolKey)","showPinyinInCandidates":true}"#
+            : #"{"version":1,"inputScheme":"\#(scheme.protocolKey)"}"#
         try Data(json.utf8).write(to: directory.appendingPathComponent("config.json"))
         let controller = OfflineKeyboardController(), engine = ScriptedEngine()
         engine.frames = [testFrame(1, pending: "hc", display: "hao", indices: [0])]
@@ -288,8 +292,26 @@ struct KeyboardLifecycleTests {
         let root = try #require(controller.rootView)
         let key = try #require(root.keyboardLayout?.rows.flatMap { $0 }.first { $0.action == .space })
         #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
-        #expect(controller.schemeChoiceMenu?.actions.map(\.title) == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
-        let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == key.accessibilityIdentifier })
+        #expect(controller.presentedViewController == nil)
+        let menu = try #require(controller.schemeChoiceMenu)
+        #expect(menu.labels == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
+        #expect(menu.superview === root)
+        #expect(menu.accessibilityViewIsModal)
+        #expect((root.accessibilityElements as? [UIView])?.first === menu)
+        menu.layoutSubviews()
+        let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+        #expect(options.count == IOSInputScheme.allCases.count + 1)
+        let choice = try #require(options.first { $0.accessibilityIdentifier == "keyboard.scheme.xiaohe" })
+        #expect(choice.accessibilityActivate())
+        #expect(controller.schemeChoiceMenu == nil)
+        #expect(controller.effectiveConfiguration.scheme == .xiaohe)
+        controller.renderKeyboard(traits: keyboardTraits())
+        let currentKey = try #require(root.keyboardLayout?.keys.first { $0.action == .space })
+        #expect(root.showSchemeChoices(at: CGPoint(x: currentKey.hitFrame.x + 2, y: currentKey.hitFrame.y + 2)))
+        #expect(controller.schemeChoiceMenu?.choose(nil) == true)
+        #expect(controller.schemeChoiceMenu == nil)
+        let language = try #require((root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityIdentifier == currentKey.accessibilityIdentifier })
+        #expect(language.accessibilityCustomActions?.map(\.name) == IOSInputScheme.allCases.map(\.displayName))
         let xiaohe = try #require(language.accessibilityCustomActions?.first { $0.name == "小鹤双拼" })
         #expect(xiaohe.actionHandler?(xiaohe) == true)
         #expect(controller.effectiveConfiguration.scheme == .xiaohe)
@@ -306,6 +328,32 @@ struct KeyboardLifecycleTests {
         controller.viewWillAppear(false)
         #expect(controller.effectiveConfiguration.scheme == .quanpin)
         controller.viewWillDisappear(false)
+    }
+
+    @Test func narrowPanelNavigationLabelsFitTheirRenderedKeys() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: nil, localDirectoryURL: directory)
+        try store.save(IOSConfiguration().withScheme(.quanpin))
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = store
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.loadViewIfNeeded()
+        controller.interactionRouter?.activate(.key(.numbers))
+        controller.renderKeyboard(traits: keyboardTraits(width: 402, height: 288))
+        let root = try #require(controller.rootView)
+        let keys = try #require(root.keyboardLayout).keys.filter {
+            $0.action == .alphabet || $0.action == .symbols
+        }
+        #expect(keys.contains { $0.action == .alphabet })
+        #expect(keys.contains { $0.action == .symbols })
+        #expect(keys.count == 2)
+        for key in keys {
+            let width = (key.label as NSString).size(withAttributes: [.font: KeyboardKeyView.font(for: key, traits: root.traitCollection)]).width
+            #expect(width <= key.visualFrame.width - 6)
+        }
     }
 
     @Test func candidatePinyinVisibilityCannotChangeMarkedOrCommitText() {
@@ -381,7 +429,8 @@ struct KeyboardLifecycleTests {
         let initial = try #require(configurations.first)
         #expect(initial.scheme == .ziguang && initial.pageSize == 5)
         #expect(!initial.jianpinEnabled && initial.fuzzyMask == IOSFuzzyRule.zZH.maskBit)
-        #expect(!initial.learningEnabled && !initial.englishCandidatesEnabled && !initial.emojiCandidatesEnabled)
+        #expect(!initial.learningEnabled && initial.englishCandidatesEnabled && initial.emojiCandidatesEnabled)
+        #expect(initial.englishPath == nil && initial.emojiPath == nil)
         #expect(initial.showPinyinInCandidates && initial.chinesePunctuationMode == .halfwidth)
 
         try controller.session?.deactivate()
@@ -419,6 +468,47 @@ struct KeyboardLifecycleTests {
         #expect(!controller.effectiveConfiguration.privacyMode)
         #expect(controller.effectiveConfiguration.l2Consent?.granted == true)
         controller.viewWillDisappear(false)
+    }
+
+    @Test func quickSchemeSelectionKeepsRuntimeAndPersistedFamilyLayoutInSync() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.configurationStore = store
+        controller.resourcePaths = { paths }
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        let router = try #require(controller.interactionRouter)
+        router.activate(.toggle)
+        router.scroll(by: 120)
+        #expect(router.activate(.key(.emoji)))
+        #expect(router.inputState.layer == .emoji)
+
+        #expect(controller.selectScheme(.nineKey))
+        #expect(router.inputState == KeyboardInputState())
+        #expect(router.candidatesExpanded == false && router.candidateScrollOffset == 0)
+        #expect(engine.schemes == [.nineKey])
+        #expect(controller.effectiveConfiguration.inputMethod == .quanpin)
+        #expect(controller.effectiveConfiguration.keyboardLayout == .nineKey)
+        #expect(controller.effectiveConfiguration.inputScheme == .nineKey)
+        let nineKey = try store.load()
+        #expect(nineKey.inputMethod == .quanpin)
+        #expect(nineKey.keyboardLayout == .nineKey)
+        #expect(nineKey.inputScheme == .nineKey)
+
+        #expect(controller.selectScheme(.xiaohe))
+        #expect(engine.schemes == [.nineKey, .xiaohe])
+        #expect(controller.effectiveConfiguration.inputMethod == .shuangpin)
+        #expect(controller.effectiveConfiguration.keyboardLayout == .nineKey)
+        #expect(controller.effectiveConfiguration.inputScheme == .xiaohe)
+        let shuangpin = try store.load()
+        #expect(shuangpin.inputMethod == .shuangpin)
+        #expect(shuangpin.keyboardLayout == .nineKey)
+        #expect(shuangpin.inputScheme == .xiaohe)
     }
 
     @Test(arguments: [false, true])

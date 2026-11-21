@@ -30,7 +30,8 @@ impl Dictionary {
         Dictionary::from_scored(scored)
     }
 
-    /// 合并多份普通词库为一份领域词典；保留输入顺序作为同分词条的稳定顺序。
+    /// 合并普通词库：同键同文本保留最高 logp，完全同分时保留输入顺序中的首条。
+    /// 同键的不同文本按 logp 降序、文本升序排列；不赋予来源优先级。
     pub fn merge(dictionaries: impl IntoIterator<Item = Dictionary>) -> Result<Dictionary, Error> {
         let entries = dictionaries
             .into_iter()

@@ -44,9 +44,15 @@ enum KeyboardAccessibility {
         let keys: [UIAccessibilityElement] = layout.keys.map { key in
             let binding = KeyboardActivation.bind(key.action, tokens: tokens,
                 items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch)
+            let selected: Bool
+            if case .emojiCategory(let rawValue) = key.action {
+                selected = router.inputState.emojiCategory.rawValue == Int(rawValue)
+            } else {
+                selected = false
+            }
             let element = KeyboardAccessibilityElement(container: canvas, label: key.accessibilityLabel,
                 identifier: key.accessibilityIdentifier, frame: key.accessibilityFrame,
-                enabled: key.isEnabled && binding != nil) {
+                enabled: key.isEnabled && binding != nil, selected: selected) {
                     guard let binding else { return false }
                     return router.activate(binding)
                 }
@@ -56,10 +62,9 @@ enum KeyboardAccessibility {
                 (key.action == .space && layout.mode == .iPhonePortrait)
             if isSchemeKey {
                 element.accessibilityHint = key.action == .space ? "长按选择拼音方案" : "轻点切换中英文；长按选择拼音方案"
-                element.accessibilityCustomActions = [
-                    UIAccessibilityCustomAction(name: "全拼") { _ in router.selectScheme(.quanpin) },
-                    UIAccessibilityCustomAction(name: "小鹤双拼") { _ in router.selectScheme(.xiaohe) }
-                ]
+                element.accessibilityCustomActions = IOSInputScheme.allCases.map { scheme in
+                    UIAccessibilityCustomAction(name: scheme.displayName) { _ in router.selectScheme(scheme) }
+                }
             }
             return element
         }
@@ -76,6 +81,25 @@ enum KeyboardAccessibility {
             return element
         }
         return metadata + candidates + controls + keys
+    }
+
+    static func makeEmojiCategoryElements(in canvas: UIView, frame: CGRect,
+                                          selected: KeyboardPanelCatalog.EmojiCategory,
+                                          router: KeyboardInteractionRouter) -> [UIAccessibilityElement] {
+        let categories = KeyboardPanelCatalog.EmojiCategory.allCases
+        let toolbar = CGRect(x: frame.minX + 8, y: frame.maxY - 14, width: frame.width - 16, height: 14)
+        let width = toolbar.width / CGFloat(categories.count)
+        return categories.enumerated().map { index, category in
+            let element = KeyboardAccessibilityElement(container: canvas,
+                label: category.title, identifier: "emoji-category-\(category.rawValue)",
+                frame: KeyboardRect(x: toolbar.minX + CGFloat(index) * width, y: toolbar.minY,
+                                    width: width, height: toolbar.height),
+                enabled: router.acceptsText, selected: category == selected) {
+                    router.activate(.key(.emojiCategory(Int16(category.rawValue))))
+                }
+            element.accessibilityValue = category == selected ? "当前分类" : "表情分类"
+            return element
+        }
     }
 
     private static func controlElement(_ control: CandidateStripLayout.Toggle, canvas: UIView,

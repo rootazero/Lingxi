@@ -71,6 +71,13 @@ impl ConfigStore {
         ))
     }
 
+    pub fn directory(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    }
+
     pub fn learning_dir(&self) -> PathBuf {
         self.path.with_file_name("learning")
     }

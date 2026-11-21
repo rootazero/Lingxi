@@ -1,0 +1,13 @@
+    self.assertTrue(SCRIPT.is_file(), "manual simulator dictionary copy tool is missing")
+AssertionError: False is not true : manual simulator dictionary copy tool is missing
+    self.assertTrue(SCRIPT.is_file(), "manual simulator dictionary copy tool is missing")
+AssertionError: False is not true : manual simulator dictionary copy tool is missing
+    self.assertTrue(SCRIPT.is_file(), "manual simulator dictionary copy tool is missing")
+AssertionError: False is not true : manual simulator dictionary copy tool is missing
+    self.assertTrue(SCRIPT.is_file(), "manual simulator dictionary copy tool is missing")
+AssertionError: False is not true : manual simulator dictionary copy tool is missing
+FAIL: test_missing_source_resource_does_not_publish (test_ios_simulator_dictionary.SimulatorDictionaryCopyTests.test_missing_source_resource_does_not_publish)
+    self.assertTrue(SCRIPT.is_file(), "manual simulator dictionary copy tool is missing")
+AssertionError: False is not true : manual simulator dictionary copy tool is missing
+Ran 5 tests in 0.001s
+FAILED (failures=5)

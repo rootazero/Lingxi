@@ -1,0 +1,21 @@
+import { expect, open, test } from "nsh/test";
+
+test("dictionary updates show versions and submit download with current policy", async () => {
+  const app = await open("./DictionaryUpdates.fixture.tsx", { platform: "windows", width: 1000, height: 900, host: { handlers: { dictionaryUpdateCommand: null } } });
+  expect(app.texts().join("\n")).toContain("2026.11.13.1");
+  await app.press("下载更新");
+  expect(app.host.posts().filter((post) => post.name === "dictionaryUpdateCommand")[0].data).toMatchObject({ action: "install", checks: true, install: false });
+  expect(app.texts()).toContain("正在下载词库");
+  expect(app.texts()).toContain("0.5 / 1.0 MB");
+});
+
+test("dictionary policy switches preserve the other setting and withdrawal stays visible", async () => {
+  const app = await open("./DictionaryUpdates.fixture.tsx", { platform: "windows", width: 1000, height: 900, host: { params: { withdrawn: true }, handlers: { dictionaryUpdateCommand: null } } });
+  expect(app.texts()).toContain("当前词库已撤回，请更新或回退。");
+  await app.press("自动下载，在输入结束后生效");
+  await app.press("自动检查并提醒");
+  const commands = app.host.posts().filter((post) => post.name === "dictionaryUpdateCommand");
+  expect(commands[0].data).toMatchObject({ action: "policy", checks: true, install: true });
+  expect(commands[1].data).toMatchObject({ action: "policy", checks: false, install: true });
+  expect(app.texts()).toContain("当前词库已撤回，请更新或回退。");
+});

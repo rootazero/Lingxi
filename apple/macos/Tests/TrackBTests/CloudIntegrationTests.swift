@@ -13,6 +13,21 @@ import XCTest
 @MainActor
 final class CloudL2IntegrationTests: XCTestCase {
 
+    func testSecureInputSeedFailureReportsAnErrorInsteadOfCrashingTheTestProcess() throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+                                     consent: CloudL2Fixtures.consent, seed: false,
+                                     secureInputProvider: { true })
+        XCTAssertThrowsError(try h.seedOwnContext()) { error in
+            XCTAssertEqual((error as NSError).domain, "CloudL2HostHarness")
+            XCTAssertTrue(error.localizedDescription.contains("own-commit proof"))
+        }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
+        XCTAssertFalse(h.bridge.events.contains {
+            if case .l1Commit(_, .ownCommit, .success, _, .some) = $0 { return true }
+            return false
+        }, "安全输入不得建立可发送给 AI 的自产上下文 proof")
+    }
+
     // MARK: - 零网络门禁
 
     /// L2 不再读独立授权记录：旧 legacy consent 既不阻塞也不额外授权，白名单 endpoint 直接可用。

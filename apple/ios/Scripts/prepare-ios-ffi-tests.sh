@@ -25,4 +25,14 @@ run_builder count --vocab "$OUTPUT/vocab.tsv" --corpus "$REPOSITORY_ROOT/core/as
     --out "$OUTPUT/counts" --min-bigram 1
 run_builder pack --vocab "$OUTPUT/vocab.tsv" --counts "$OUTPUT/counts" --out "$OUTPUT/sample.lx" \
     --name ios-ffi-test --license 'MIT OR Apache-2.0' --min-bigram 1
+# Distinct entries outside the base fixture let smoke tests prove each extension is loaded.
+for entry in $'尊\tzun\t9000' $'赃\tzang\t9000'; do
+    read -r word syllable weight <<< "$entry"
+    printf '%s\t%s\t%s\n' "$word" "$syllable" "$weight" > "$OUTPUT/$syllable.tsv"
+    run_builder import-tsv --input "$OUTPUT/$syllable.tsv" --out "$OUTPUT/$syllable-vocab.tsv"
+    run_builder count --vocab "$OUTPUT/$syllable-vocab.tsv" --corpus "$OUTPUT/$syllable.tsv" \
+        --out "$OUTPUT/$syllable-counts" --min-bigram 1
+    run_builder pack --vocab "$OUTPUT/$syllable-vocab.tsv" --counts "$OUTPUT/$syllable-counts" \
+        --out "$OUTPUT/$syllable.lx" --name "ios-ffi-$syllable" --license 'MIT OR Apache-2.0' --min-bigram 1
+done
 printf 'Generated FFI test dictionary: %s\n' "$OUTPUT/sample.lx"

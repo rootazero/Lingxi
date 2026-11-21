@@ -30,7 +30,7 @@ use crate::abi::{
     LX_CAND_KIND_EMOJI, LX_CAND_KIND_RAW, LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD,
     LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC, LX_PREEDIT_KIND_COMMITTED,
     LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_STAGE_FRAME, LxBytes, LxCandidate, LxFrame,
-    LxPreedit, LxStatus,
+    LxPinyinChoice, LxPreedit, LxStatus,
 };
 
 /// 空字节表示：`ptr == NULL, len == 0`（ABI 约定）。
@@ -91,6 +91,9 @@ const fn empty_frame(session_id: u64) -> LxFrame {
         error_detail: EMPTY_BYTES,
         candidate_abi_version: crate::abi::LX_CANDIDATE_ABI_VERSION,
         candidate_stride: core::mem::size_of::<LxCandidate>() as u32,
+        pinyin_choices_ptr: ptr::null(),
+        pinyin_choices_count: 0,
+        pinyin_choices_stride: core::mem::size_of::<LxPinyinChoice>() as u32,
     }
 }
 
@@ -136,6 +139,7 @@ pub struct FrameStore {
     preedit_segments: Vec<LxPreedit>,
     /// candidate 视图（`text` 指向 `scratch`）。
     candidates: Vec<LxCandidate>,
+    pinyin_choices: Vec<LxPinyinChoice>,
     /// 宿主可见的帧头（其指针字段指向上述缓冲）。
     frame: LxFrame,
 }
@@ -147,6 +151,7 @@ impl FrameStore {
             scratch: Vec::new(),
             preedit_segments: Vec::new(),
             candidates: Vec::new(),
+            pinyin_choices: Vec::new(),
             frame: empty_frame(0),
         }
     }
@@ -232,6 +237,7 @@ impl FrameStore {
         self.scratch.clear();
         self.preedit_segments.clear();
         self.candidates.clear();
+        self.pinyin_choices.clear();
         let mut frame = empty_frame(session_id);
         frame.generation = generation;
         frame.window_start = window_start;
@@ -245,6 +251,7 @@ impl FrameStore {
         self.scratch.clear();
         self.preedit_segments.clear();
         self.candidates.clear();
+        self.pinyin_choices.clear();
         self.frame = internal_error_frame(session_id);
         ptr::addr_of!(self.frame)
     }
@@ -266,6 +273,7 @@ impl FrameStore {
         self.scratch.clear();
         self.preedit_segments.clear();
         self.candidates.clear();
+        self.pinyin_choices.clear();
 
         let mut preedit_spans: Vec<(usize, usize)> = Vec::with_capacity(engine_frame.preedit.len());
         for segment in &engine_frame.preedit {
@@ -299,6 +307,19 @@ impl FrameStore {
             });
         }
 
+        let mut pinyin_spans: Vec<(usize, usize)> =
+            Vec::with_capacity(engine_frame.pinyin_choices.len());
+        for choice in &engine_frame.pinyin_choices {
+            let offset = self.scratch.len();
+            self.scratch.extend_from_slice(choice.text.as_bytes());
+            pinyin_spans.push((offset, self.scratch.len() - offset));
+            self.pinyin_choices.push(LxPinyinChoice {
+                text: EMPTY_BYTES,
+                key_span: u32::from(choice.key_span),
+                _pad: 0,
+            });
+        }
+
         let commit_offset = self.scratch.len();
         let commit = engine_frame.commit.as_deref();
         if let Some(text) = commit {
@@ -319,6 +340,9 @@ impl FrameStore {
         }
         for (candidate, &(offset, len)) in self.candidates.iter_mut().zip(candidate_spans.iter()) {
             candidate.text = bytes_view(&self.scratch, offset, len);
+        }
+        for (choice, &(offset, len)) in self.pinyin_choices.iter_mut().zip(pinyin_spans.iter()) {
+            choice.text = bytes_view(&self.scratch, offset, len);
         }
         let commit_bytes = bytes_view(&self.scratch, commit_offset, commit_len);
 
@@ -351,6 +375,13 @@ impl FrameStore {
             error_detail: EMPTY_BYTES,
             candidate_abi_version: crate::abi::LX_CANDIDATE_ABI_VERSION,
             candidate_stride: core::mem::size_of::<LxCandidate>() as u32,
+            pinyin_choices_ptr: if self.pinyin_choices.is_empty() {
+                ptr::null()
+            } else {
+                self.pinyin_choices.as_ptr()
+            },
+            pinyin_choices_count: self.pinyin_choices.len() as u32,
+            pinyin_choices_stride: core::mem::size_of::<LxPinyinChoice>() as u32,
         };
 
         Some(ptr::addr_of!(self.frame))

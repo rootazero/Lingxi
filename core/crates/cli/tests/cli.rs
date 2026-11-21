@@ -66,6 +66,46 @@ fn resource_validator_admits_native_inputs_and_rejects_semantic_corruption() {
         String::from_utf8_lossy(&admitted.stderr)
     );
 
+    let search = dir.path().join("emoji-search.tsv");
+    let levels = dir.path().join("levels-en.tsv");
+    std::fs::write(
+        &search,
+        format!(
+            "{}\ngrinnings\tsmileys\t笑\tgrin\tsmile\t😀\n",
+            engine::EMOJI_SEARCH_RESOURCE_HEADER
+        ),
+    )
+    .unwrap();
+    std::fs::write(&levels, "A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
+    let complete = || {
+        lingxi(&[
+            "validate-resources",
+            "--base",
+            paths[0].to_str().unwrap(),
+            "--domain",
+            paths[1].to_str().unwrap(),
+            "--english",
+            paths[2].to_str().unwrap(),
+            "--emoji",
+            paths[3].to_str().unwrap(),
+            "--emoji-search",
+            search.to_str().unwrap(),
+            "--levels",
+            levels.to_str().unwrap(),
+        ])
+    };
+    let admitted = complete();
+    assert!(
+        admitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+    for path in [&search, &levels] {
+        let original = std::fs::read(path).unwrap();
+        std::fs::write(path, "invalid companion\n").unwrap();
+        assert!(!complete().status.success(), "accepted {}", path.display());
+        std::fs::write(path, original).unwrap();
+    }
     let mut corrupt = std::fs::read(&paths[0]).unwrap();
     corrupt[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
     let mut corrupt_domain = std::fs::read(&paths[1]).unwrap();

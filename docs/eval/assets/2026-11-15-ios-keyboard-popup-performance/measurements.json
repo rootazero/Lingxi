@@ -1,0 +1,18 @@
+{
+  "environment": {
+    "device": "iPhone 18 Pro Simulator",
+    "runtime": "iOS 27.2",
+    "screenPoints": [402, 874],
+    "build": "Debug; 3e25fa55 plus candidate-strip correction; existing release Rust archive",
+    "host": "Files search",
+    "timing": "tap wall clock to settled keyboard video frame; bounds include video-zero alignment uncertainty"
+  },
+  "trials": [
+    {"label": "cold-search-2", "keyboard": "Lingxi", "sampled": false, "pidBefore": 58598, "pidAfter": 58842, "elapsedLowerMs": 2483.4, "elapsedUpperMs": 2637.6, "frameAlignmentUncertaintyMs": 154.2, "activationMs": 190.774, "beforeResourceLogMs": 2192.322},
+    {"label": "warm-search-2", "keyboard": "Lingxi", "sampled": false, "pidBefore": 58842, "pidAfter": 58842, "elapsedLowerMs": 889.8, "elapsedUpperMs": 1046.7, "frameAlignmentUncertaintyMs": 157.0, "activationMs": 179.630, "beforeResourceLogMs": 799.226},
+    {"label": "native-search-2", "keyboard": "Apple Simplified Chinese Pinyin", "sampled": false, "elapsedLowerMs": 822.1, "elapsedUpperMs": 974.9, "frameAlignmentUncertaintyMs": 152.8},
+    {"label": "cold-search-1", "keyboard": "Lingxi", "sampled": true, "sampleIntervalMs": 1, "elapsedLowerMs": 3936.0, "elapsedUpperMs": 4085.9, "frameAlignmentUncertaintyMs": 150.0, "note": "Sampler adds substantial overhead; excluded from unprofiled latency comparison"}
+  ],
+  "caveats": ["Small diagnostic sample, not percentile acceptance", "No Release or physical-device measurement", "Late low-frequency probes failed while Mac was locked and were excluded"],
+  "rawArtifacts": "/tmp/lingxi-keyboard-height/popup-performance/"
+}

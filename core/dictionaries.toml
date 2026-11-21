@@ -12,7 +12,7 @@
 #   description   一句话说明这个词库里到底是什么。
 #   file          构建产物文件名。
 #   license       许可串；多个来源用 AND 连接。整体许可按最严格者收敛。
-#   delivery      bundled=随安装包分发 / download=首启从服务器下载 / artifact=构建产物但当前不加载 / asset=仅数据资产不打包。
+#   delivery      migration=仅构建与旧安装迁移，不进新包 / bundled=随安装包分发 / download=首启下载 / artifact=仅构建产物 / asset=独立数据资产。
 #   build_target  core/Makefile 里对应的 make 目标名。
 #   sources       参与本词库构建的来源 id，必须同时存在于 core/tools/corpus/sources.toml。
 #   notice        许可证文本要进 NOTICE 的来源 id，必须各自有 core/assets/licenses/<id>/ 目录。
@@ -27,10 +27,10 @@
 [[dictionary]]
 id = "basic"
 display_name = "基础词库"
-description = "最小基础词表（通用规范汉字 8105 与常用词条），其它词库都在它之上扩充；随安装包分发，允许用户替换"
+description = "最小基础词表（通用规范汉字 8105 与常用词条），其它词库都在它之上扩充；供构建质量门禁与旧安装迁移，不进新安装包"
 file = "seed.lx"
 license = "MIT AND Unicode-3.0"
-delivery = "bundled"
+delivery = "migration"
 build_target = "seed"
 sources = ["pinyin-data", "phrase-pinyin-data", "lccc"]
 notice = ["pinyin-data", "unicode", "phrase-pinyin-data", "lccc"]
@@ -122,6 +122,18 @@ min_count = 0
 #   make base-wx && make check-nesting-wx && make check-wx
 size_limit = 62914560
 
+[[asset]]
+id = "auxiliary-strokes"
+display_name = "辅助笔画资源"
+description = "辅助笔画数据资产"
+license = "OFL-1.1"
+delivery = "asset"
+build_target = "auxiliary-pack"
+sources = []
+notice = ["cns11643"]
+merged_into = []
+min_count = 0
+size_limit = 0
 [[asset]]
 id = "english-words"
 display_name = "英文词表"

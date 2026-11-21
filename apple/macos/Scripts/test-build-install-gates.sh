@@ -9,12 +9,15 @@ import json
 import os
 import plistlib
 from pathlib import Path
-import plistlib
+import signal
 import shutil
 import subprocess
 import tempfile
 import unittest
 from xml.etree import ElementTree
+
+# A background shell can inherit ignored SIGINT; install subprocesses must still exercise INT traps.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 SCRIPTS = Path(os.environ['LINGXI_TEST_SCRIPTS'])
 REAL_CODESIGN = shutil.which('codesign')
@@ -112,6 +115,7 @@ class ReleaseGates(unittest.TestCase):
         self.tools.mkdir()
         self.env = os.environ.copy()
         self.env.update(PATH=str(self.tools) + ':' + os.environ['PATH'], LINGXI_INSTALL_ROOT=str(self.install),
+                        LINGXI_DICTIONARY_CHANNEL_URL='https://example.org/channels/stable.json',
                         TEST_REPO=str(self.repo), TEST_EXE=str(self.exe), TEST_ARCHIVE=str(self.template),
                         TEST_LOG=str(self.root / 'events'), TEST_CODESIGN=REAL_CODESIGN, TEST_CP=REAL_CP, TEST_MV=REAL_MV)
         self.tool('vm_stat', "printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nPages free: 1048576.\\nPages inactive: 0.\\nPages speculative: 0.\\n'\n")
@@ -269,8 +273,9 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                 if path.is_file():
                     self.assertEqual(path.read_bytes(), (bundled / path.relative_to(original)).read_bytes())
             self.cmd([REAL_CODESIGN, '--verify', '--deep', '--strict', str(bundled)])
-            notices = sorted(p.name for p in self.manifest.parent.glob('NOTICE-*.txt'))
-            self.assertEqual(sorted(p.name for p in (mounted / '许可与来源').iterdir()), notices)
+            notices = sorted(p.relative_to(self.manifest.parent) for p in self.manifest.parent.rglob('*')
+                             if p.is_file() and (p.name.startswith(('NOTICE', 'LICENSE')) or p.name == 'ORT-ThirdPartyNotices.txt'))
+            self.assertEqual(sorted(p.relative_to(mounted / '许可与来源') for p in (mounted / '许可与来源').rglob('*') if p.is_file()), notices)
             for name in notices:
                 self.assertEqual((mounted / '许可与来源' / name).read_bytes(), (self.manifest.parent / name).read_bytes())
             readme = (mounted / 'README-安装说明.txt').read_text()
@@ -284,34 +289,10 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             self.cmd(['hdiutil', 'detach', '-quiet', str(mounted)])
         self.assert_old()  # Packaging never installs into the live user directory.
 
-    def test_full_dictionaries_are_copied_hashed_and_verified(self):
-        full = self.root / 'full-dictionaries'
-        full.mkdir()
-        fields = {
-            'base.lx': 'baseSha256',
-            'domain.lx': 'domainSha256',
-            'NOTICE-base.txt': 'baseNoticeSha256',
-            'NOTICE-domain.txt': 'domainNoticeSha256',
-        }
-        for name in fields:
-            (full / name).write_text(f'official {name}\n')
-        # Exercise copy/hash integrity with a fixture above the production 40 MiB size gate.
-        with (full / 'base.lx').open('r+b') as stream:
-            stream.truncate(40 * 1024 * 1024 + 1)
-        result = self.run_build('--no-sign', '--full-dictionaries', str(full))
-        self.assertEqual(result.returncode, 0, result.stdout)
-        manifest = json.loads(self.manifest.read_text())
-        for name, field in fields.items():
-            bundled = self.manifest.parent / name
-            self.assertEqual(bundled.read_bytes(), (full / name).read_bytes())
-            self.assertEqual(manifest['generated'][field], hashlib.sha256(bundled.read_bytes()).hexdigest())
-        (self.manifest.parent / 'base.lx').write_text('tampered\n')
-        verified = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(self.manifest.parents[2]),
-                                   '--manifest', str(self.manifest), '--repo-root', str(self.repo),
-                                   '--archive', str(self.archive)],
-                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-        self.assertNotEqual(verified.returncode, 0, verified.stdout)
-        self.assertIn('base sha256 不一致', verified.stdout)
+    def test_dictionary_bundling_flags_are_rejected(self):
+        result = self.run_build('--full-dictionaries', str(self.repo / 'core/data/out'))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('independent distribution', result.stdout)
 
     def test_voice_usage_descriptions_reject_missing_empty_and_wrong_types_before_build(self):
         path = self.repo / 'apple/macos/Sources/MacInputMethodApp/Info.plist'
@@ -404,11 +385,11 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                     self.assertNotEqual(result.returncode, 0, result.stdout)
                     self.assertIn(key, result.stdout)
 
-    def test_v1_english_resource_is_rejected_before_build(self):
-        (self.repo / 'core/data/out/english-words.tsv').write_text('apple\tesdb-50\n')
-        result = self.run_build('--no-sign')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('不是 english-resource-v2', result.stdout)
+    def test_external_dictionary_inputs_do_not_gate_app_build(self):
+        shutil.rmtree(self.repo / 'core/data/out')
+        self.good_build()
+        self.assertFalse(list(self.manifest.parent.glob('*.lx')))
+        self.assertFalse(list(self.manifest.parent.glob('*.tsv')))
 
     def test_missing_icon_blocks_build_before_compilation(self):
         resources = self.repo / 'apple/macos/Sources/MacInputMethodApp/Resources'
@@ -434,38 +415,17 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertIn('图标与 SVG 不一致', result.stdout)
         self.assertFalse((self.root / 'events').exists(), result.stdout)
 
-    def test_verifier_rejects_missing_empty_or_tampered_emoji_resources(self):
+    def test_verifier_rejects_dictionary_assets_in_bundle(self):
         self.good_build()
-        bundle = self.manifest.parents[2]
-        for name, mutation, expected in [
-            ('emoji-annotations.tsv', 'missing', 'emoji-annotations.tsv'),
-            ('emoji-annotations.tsv', 'empty', 'emoji-annotations.tsv is empty'),
-            ('emoji-annotations.tsv', 'tampered', 'emoji-annotations sha256'),
-            ('emoji-search.tsv', 'missing', 'emoji-search.tsv'),
-            ('emoji-search.tsv', 'empty', 'emoji-search.tsv is empty'),
-            ('emoji-search.tsv', 'tampered', 'emoji-search sha256'),
-            ('NOTICE-emoji.txt', 'missing', 'NOTICE-emoji.txt'),
-            ('NOTICE-emoji.txt', 'empty', 'NOTICE-emoji.txt'),
-            ('NOTICE-emoji.txt', 'tampered', 'NOTICE-emoji sha256'),
-        ]:
-            with self.subTest(name=name, mutation=mutation):
-                path = self.manifest.parent / name
-                original = path.read_bytes()
-                if mutation == 'missing':
-                    path.unlink()
-                elif mutation == 'empty':
-                    path.write_bytes(b'')
-                else:
-                    path.write_bytes(original + b'changed\n')
-                try:
-                    result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(bundle),
-                                             '--manifest', str(self.manifest), '--repo-root', str(self.repo),
-                                             '--archive', str(self.archive)],
-                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertIn(expected, result.stdout)
-                finally:
-                    path.write_bytes(original)
+        for name in ['base.lx', 'domain.lx', 'aux-strokes.tsv', 'emoji-search.tsv', 'levels-en.tsv']:
+            path = self.manifest.parent / name
+            path.write_text('unexpected dictionary')
+            result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(self.manifest.parents[2]),
+                                     '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                     '--archive', str(self.archive)], text=True, capture_output=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(name, result.stdout + result.stderr)
+            path.unlink()
 
     def test_search_resource_validator_accepts_optional_metadata_and_rejects_bad_ids(self):
         resource = self.repo / 'core/data/out/emoji-search.tsv'
@@ -479,57 +439,31 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('sorted uniquely', result.stderr)
 
-    def test_build_rejects_missing_emoji_source_before_compilation(self):
-        for name in ['emoji-annotations.tsv', 'emoji-search.tsv', 'NOTICE-emoji.txt']:
-            with self.subTest(name=name):
-                path = self.repo / 'core/data/out' / name
-                original = path.read_bytes()
-                path.unlink()
-                try:
-                    result = self.run_build('--no-sign', '--allow-dirty')
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertIn(name, result.stdout)
-                    self.assertFalse((self.root / 'events').exists(), result.stdout)
-                finally:
-                    path.write_bytes(original)
+    def test_release_channel_must_be_explicit_https(self):
+        for channel in ['', 'http://example.org/stable.json', 'https://user:password@example.org/stable.json']:
+            result = self.run_build('--no-sign', LINGXI_DICTIONARY_CHANNEL_URL=channel)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn('LINGXI_DICTIONARY_CHANNEL_URL', result.stdout)
 
+    def test_manual_dictionaries_are_limited_to_local_app_builds(self):
+        result = self.run_build('--manual-dictionaries', LINGXI_DICTIONARY_CHANNEL_URL='')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('--app-only', result.stdout)
+        result = self.run_build('--app-only', '--manual-dictionaries', LINGXI_DICTIONARY_CHANNEL_URL='')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        with (self.manifest.parents[1] / 'Info.plist').open('rb') as file:
+            self.assertNotIn('LingxiDictionaryChannelURL', plistlib.load(file))
+        result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(self.manifest.parents[2]),
+                                 '--manifest', str(self.manifest), '--repo-root', str(self.repo)],
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('HTTPS', result.stdout + result.stderr)
 
-    def test_verifier_rejects_malformed_emoji_rows_even_with_fresh_manifest(self):
+    def test_channel_is_present_in_packaged_info(self):
         self.good_build()
-        bundle = self.manifest.parents[2]
-        resource = self.manifest.parent / 'emoji-annotations.tsv'
-        original = resource.read_bytes()
-        cases = {
-            'invalid-utf8': (b'# lingxi-emoji-resource-v1 word emoji\nhaha\t\xff\n', 'not valid UTF-8'),
-            'duplicate': (original + 'haha\t😄\n'.encode('utf-8'), 'duplicate word'),
-            'empty-field': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t\n'.encode('utf-8'), 'empty field'),
-            'empty-rows': ('# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8'), 'at least one row'),
-            'extra-column': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\textra\n'.encode('utf-8'), 'exactly two tab-separated fields'),
-            'invalid-emoji': (b'# lingxi-emoji-resource-v1 word emoji\nhaha\tA\n', 'not an official fully-qualified sequence'),
-            'unsorted': ('# lingxi-emoji-resource-v1 word emoji\nz\t😄\na\t😀\n'.encode('utf-8'), 'sorted uniquely'),
-            'word-limit': ('# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8') + b'x' * 257 + '\t😄\n'.encode('utf-8'), 'word exceeds'),
-            'emoji-limit': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t'.encode('utf-8') + '😀'.encode('utf-8') * 17 + b'\n', 'emoji exceeds'),
-        }
-        for label, (content, expected) in cases.items():
-            with self.subTest(case=label):
-                resource.write_bytes(content)
-                fresh = self.root / f'{label}.json'
-                emitted = subprocess.run(['/bin/bash', str(self.verifier), '--emit-manifest', '--bundle', str(bundle),
-                                          '--manifest', str(fresh), '--repo-root', str(self.repo),
-                                          '--archive', str(self.archive)],
-                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-                if emitted.returncode == 0:
-                    result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(bundle),
-                                             '--manifest', str(fresh), '--repo-root', str(self.repo),
-                                             '--archive', str(self.archive)],
-                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-                    output = result.stdout
-                else:
-                    self.assertNotEqual(emitted.returncode, 0, emitted.stdout)
-                    output = emitted.stdout
-                self.assertIn(expected, output)
-        resource.write_bytes(original)
+        with (self.manifest.parents[1] / 'Info.plist').open('rb') as file:
+            self.assertEqual(plistlib.load(file)['LingxiDictionaryChannelURL'],
+                             'https://example.org/channels/stable.json')
 
     def test_validator_rejects_practical_shrunken_limits(self):
         resource = self.repo / 'core/data/out/emoji-annotations.tsv'
@@ -565,17 +499,10 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                 finally:
                     path.write_bytes(original)
 
-    def test_no_build_rejects_tampered_emoji_receipt_hash(self):
-        self.save_receipt()
-        receipt = json.loads((self.root / 'receipt.json').read_text())
-        receipt['generated']['emojiAnnotationsSha256'] = '0' * 64
-        receipt_path = self.root / 'receipt.json'
-        receipt_path.write_text(json.dumps(receipt))
-        receipt_hash = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
-        shutil.copy2(receipt_path, self.repo / '.git/lingxi-release-receipts' / f'{receipt_hash}.json')
-        result = self.reuse('--no-sign')
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn('emoji', result.stdout)
+    def test_receipt_has_no_dictionary_hashes(self):
+        receipt = self.good_build()
+        for key in ['seedSha256', 'baseSha256', 'englishWordsSha256', 'emojiAnnotationsSha256', 'levelsSha256']:
+            self.assertNotIn(key, receipt['generated'])
 
     def test_cargo_failure_never_links_or_installs(self):
         result = self.run_build('--install', TEST_CARGO_FAIL='1')

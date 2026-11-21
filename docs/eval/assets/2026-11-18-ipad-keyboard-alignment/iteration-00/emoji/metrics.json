@@ -1,0 +1,29 @@
+{
+  "reference": {
+    "path": "/Volumes/TBU/Workspace/Lingxi-ipad-keyboard-alignment/docs/eval/assets/2026-11-18-ipad-keyboard-alignment/reference/mini/native-emoji.png",
+    "sha256": "eb0a4c2741882003b2d7db72c1f3b018f9fdea54ab11ea6cfbb7665798aabebb",
+    "box": [
+      0,
+      1480,
+      1512,
+      836
+    ]
+  },
+  "actual": {
+    "path": "/Volumes/TBU/Workspace/Lingxi-ipad-keyboard-alignment/docs/eval/assets/2026-11-18-ipad-keyboard-alignment/reference/mini/lingxi-before-emoji.png",
+    "sha256": "3b30d410c57f54ae4a06e9f6078b399acd617c665948ed39b52a97811aa6f2bf",
+    "box": [
+      0,
+      1480,
+      1512,
+      836
+    ]
+  },
+  "cropSize": [
+    1512,
+    836
+  ],
+  "meanAbsoluteChannelDifference": 26.115590955503237,
+  "fractionPixelsDifferent": 0.49405078352446774,
+  "maxChannelDifference": 255
+}

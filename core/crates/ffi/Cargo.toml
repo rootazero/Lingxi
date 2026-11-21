@@ -22,6 +22,8 @@ engine.workspace = true
 learning.workspace = true
 # Task 4: statistics store is owned by the host.
 statistics = { path = "../statistics" }
+# Task 6: distribution manifest adapter.
+dict.workspace = true
 # settings UI Task 6: fuzzy mask validation.
 pinyin.workspace = true
 serde = { version = "1", features = ["derive"] }

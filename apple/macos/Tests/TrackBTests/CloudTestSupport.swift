@@ -328,7 +328,8 @@ final class CloudL2HostHarness {
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
          seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
-         selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold) throws {
+         selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
+         secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -352,7 +353,8 @@ final class CloudL2HostHarness {
         try configStore.save(configuration)
         // The harness types directly through the host, bypassing controller key admission.
         try host.setSelectionThreshold(UInt32(selectionThreshold))
-        controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore)
+        controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore,
+                                     secureInputProvider: secureInputProvider)
         let epoch = controller.navigation!.handleIdentity
         let clock = self.clock
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
@@ -378,7 +380,7 @@ final class CloudL2HostHarness {
         controller.attachTrackBForTesting(stack.coordinator, clientToken: 3)
         controller.cloudGate = stack.gate
         activate(secure: secure)
-        if seed { seedOwnContext() }
+        if seed { try seedOwnContext() }
         baselineInsertions = client.insertions.count
     }
 
@@ -386,12 +388,16 @@ final class CloudL2HostHarness {
     private(set) var baselineInsertions = 0
 
     /// 经真实 L1 提交与回读建立自有上下文；不额外注入伪造 proof。
-    func seedOwnContext() {
+    func seedOwnContext() throws {
         type("ni ")
-        precondition(bridge.events.contains {
+        guard bridge.events.contains(where: {
             if case .l1Commit(_, .ownCommit, .success, _, .some) = $0 { return true }
             return false
-        }, "夹具必须经生产回读建立 proof")
+        }) else {
+            throw NSError(domain: "CloudL2HostHarness", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "夹具未能经生产回读建立 own-commit proof；安全输入必须拒绝此 proof。"
+            ])
+        }
     }
 
     func activate(secure: Bool = false) {

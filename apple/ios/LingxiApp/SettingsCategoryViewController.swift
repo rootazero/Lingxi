@@ -71,8 +71,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -20),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
@@ -143,15 +143,43 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "learningStatisticsClear":
             let button = actionButton("清除统计（保留用户词条）", id: descriptor.id, action: #selector(clearLearning))
             button.isEnabled = model.hasStatisticsHost
-            return row(title: descriptor.title, detail: model.hasStatisticsHost ? "调用当前 Rust 统计宿主并在成功后持久化。" : "当前场景没有 Rust 统计宿主；未提供伪造清除按钮。", control: button)
+            return row(title: descriptor.title, detail: model.hasStatisticsHost ? nil : "统计暂不可用", control: button)
         case "showPinyinInCandidates":
             return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.showPinyinInCandidates))
         case "candidateWindowTheme":
             return row(title: descriptor.title, detail: "当前画布跟随 iOS 系统浅色/深色外观；macOS 浮动窗口主题不在 iOS。")
         case "candidateWindowLayout":
             return row(title: descriptor.title, detail: "当前画布按 iPhone/iPad 尺寸自适应，并使用触控分页；没有 macOS 浮动窗口定位。")
-        case let id where id.hasPrefix("inputScheme."):
-            return schemeRow(id: id)
+        case "inputMethod":
+            let control = segmented(
+                id: descriptor.id,
+                items: IOSInputMethodFamily.allCases.map(\.displayName),
+                selected: IOSInputMethodFamily.allCases.firstIndex(of: model.configuration.inputMethod) ?? 0
+            )
+            control.setEnabled(false, forSegmentAt: IOSInputMethodFamily.allCases.firstIndex(of: .wubi) ?? 2)
+            return row(title: descriptor.title, detail: "五笔暂未开放。", control: control)
+        case "keyboardLayout":
+            let row = row(title: descriptor.title, control: segmented(
+                id: descriptor.id,
+                items: IOSKeyboardLayout.allCases.map(\.displayName),
+                selected: IOSKeyboardLayout.allCases.firstIndex(of: model.configuration.keyboardLayout) ?? 0
+            ))
+            row.isHidden = model.configuration.inputMethod != .quanpin
+            return row
+        case "iPadKeyboardForm":
+            return row(title: descriptor.title, detail: "仅控制灵犀自绘 iPad 键盘；不会读取或修改系统私有键盘状态。", control: segmented(
+                id: descriptor.id,
+                items: IOSKeyboardForm.allCases.map(\.displayName),
+                selected: IOSKeyboardForm.allCases.firstIndex(of: model.configuration.iPadKeyboardForm) ?? 0
+            ))
+        case "shuangpinScheme":
+            let row = row(title: descriptor.title, control: segmented(
+                id: descriptor.id,
+                items: IOSShuangpinScheme.allCases.map(\.displayName),
+                selected: IOSShuangpinScheme.allCases.firstIndex(of: model.configuration.shuangpinScheme) ?? 0
+            ))
+            row.isHidden = model.configuration.inputMethod != .shuangpin
+            return row
         case "chinesePunctuationMode":
             return row(title: descriptor.title, control: punctuationControl(id: descriptor.id, selected: model.configuration.chinesePunctuationMode))
         case "englishPunctuationMode":
@@ -168,8 +196,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: "显式辅助段、内置笔画与自定义码表。",
                        control: actionButton("设置…", id: descriptor.id, action: #selector(openAuxiliarySettings)))
         case "inputSettingsApply":
-            return row(title: descriptor.title, detail: "控件变更已保存到 config.json；此按钮重新读取磁盘当前设置，不会再次写入。键盘下次启用时读取。",
-                       control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
+            return row(title: descriptor.title, control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
         case "inputModeSwitchKey", "pageKeyMapping":
             return row(title: descriptor.title, detail: descriptor.disposition.explanation)
         case let id where id.hasPrefix("fuzzy."):
@@ -205,6 +232,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "voiceSystemSettings":
             return row(title: descriptor.title, detail: "打开灵犀的系统设置以检查权限；不表示权限已获准。",
                        control: actionButton("打开系统设置", id: descriptor.id, action: #selector(openSystemSettings)))
+        case "dictionaryUpdates":
+            return row(title: descriptor.title, control: IOSDictionaryUpdatesView(coordinator: model.dictionaryUpdates))
         case "dictionaryCurrentPath":
             return row(title: descriptor.title, detail: dictionaryDetails())
         case "dictionarySourceStatus":
@@ -255,7 +284,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         default: detail = descriptor.disposition.explanation
         }
         let button = actionButton("打开主 App 语音控制", id: "voice.open.\(descriptor.id)", action: #selector(openVoice))
-        button.isEnabled = onVoiceEntry != nil || voiceCoordinator != nil
+        button.isEnabled = true
         return row(title: descriptor.title, detail: detail, control: button)
     }
 
@@ -265,7 +294,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         }
         let button = actionButton(model.configuration.scheme == scheme ? "当前方案" : "选择", id: id, action: #selector(selectScheme(_:)))
         button.tag = Int(scheme.rawValue)
-        return row(title: scheme.displayName, detail: "保存后键盘下次启用时使用。", control: button)
+        return row(title: scheme.displayName, control: button)
     }
 
     private func toggle(_ id: String, _ isOn: Bool) -> UISwitch {
@@ -362,6 +391,14 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         let id = sender.accessibilityIdentifier ?? ""
         let saved: Bool
         switch id {
+        case "inputMethod":
+            saved = model.selectInputMethod(IOSInputMethodFamily.allCases[sender.selectedSegmentIndex])
+        case "keyboardLayout":
+            saved = model.selectKeyboardLayout(IOSKeyboardLayout.allCases[sender.selectedSegmentIndex])
+        case "iPadKeyboardForm":
+            saved = model.selectIPadKeyboardForm(IOSKeyboardForm.allCases[sender.selectedSegmentIndex])
+        case "shuangpinScheme":
+            saved = model.selectShuangpinScheme(IOSShuangpinScheme.allCases[sender.selectedSegmentIndex])
         case "pageSize": saved = model.updatePageSize(sender.selectedSegmentIndex + 5)
         case "chinesePunctuationMode": saved = model.updateInputPreferences(chinesePunctuation: sender.selectedSegmentIndex == 0 ? .fullwidth : .halfwidth)
         case "englishPunctuationMode": saved = model.updateInputPreferences(englishPunctuation: sender.selectedSegmentIndex == 0 ? .fullwidth : .halfwidth)
@@ -422,7 +459,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         let active = snapshot?.items.first(where: { $0.id == activeID })
         let detail: String
         if let active {
-            let source = active.isBundled ? "内置" : "用户导入"
+            let source = active.isDownloaded ? "官方下载" : (active.isBundled ? "内置" : "用户导入")
             let rule = auxiliaryRuleName(active.manifest.wordRule)
             detail = "当前：\(active.manifest.displayName)；来源=\(source)；规则=\(rule)。"
         } else {
@@ -451,7 +488,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         rule.showsMenuAsPrimaryAction = true
         let importButton = actionButton("导入…", id: "dictionary.auxiliary.import", action: #selector(importAuxiliaryDictionary))
         let removeButton = actionButton("移除当前用户词库", id: "dictionary.auxiliary.remove", action: #selector(removeAuxiliaryDictionary))
-        removeButton.isEnabled = active?.isBundled == false
+        removeButton.isEnabled = active?.isOfficial == false
         return row(title: title, detail: detail, controls: [select, rule, importButton, removeButton])
     }
 
@@ -473,7 +510,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         guard let snapshot = model.auxiliaryTableSnapshot(),
               let activeID = snapshot.activeTableID,
               let active = snapshot.items.first(where: { $0.id == activeID }),
-              !active.isBundled else { return }
+              !active.isOfficial else { return }
         let alert = UIAlertController(title: "移除辅助词库", message: "将移除“\(active.manifest.displayName)”并切回内置辅助词库。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "移除", style: .destructive) { [weak self] _ in
@@ -525,7 +562,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     @objc private func applyCurrentSettings() {
-        model.reload(successMessage: "当前设置已从共享配置刷新；无需重复写入。")
+        model.reload(successMessage: "设置已读取")
         refresh()
     }
 
@@ -640,39 +677,38 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     private func dictionaryDetails() -> String {
-        var details: [String] = []
-        if let resource = model.resourceDiagnostics {
-            details.append("基础=\(resource.dictionaryPath)")
-            details.append("领域=\(resource.domainPath ?? "未提供")")
-            details.append("学习=\(resource.learningStorageAvailable ? (resource.learningDirectoryPath ?? "可用") : "不可用")")
+        let resource = model.resourceDiagnostics
+        let source = switch resource?.dictionarySource {
+        case .bundled: "内置词库"
+        case .downloaded: "官方下载"
+        case nil: "词库来源暂不可用"
         }
-        if let info = model.dictionaryInfoSnapshot {
-            details.append("Rust path=\(info.path)")
-            details.append("entries=\(info.entryCount), keys=\(info.keyCount), LM=\(info.hasLanguageModel ? "有" : "无"), learner=\(info.hasLearner ? "有" : "无")")
-        } else {
-            details.append("Rust dictionaryInfo 不可用；未显示伪造计数。")
-        }
-        return details.joined(separator: "；")
+        let base = resource == nil ? "基础词库状态暂不可用" : "基础词库可用"
+        let domain = resource?.domainPath == nil ? "领域词库未提供" : "领域词库可用"
+        let learning = resource?.learningStorageAvailable == true ? "学习存储可用" : "学习存储不可用"
+        let levels = resource?.levelsPath == nil ? "CEFR 数据未提供" : "CEFR 数据可用"
+        let engine = model.dictionaryInfoSnapshot == nil ? "词库状态暂不可用" : "词库状态可用"
+        return [source, base, domain, learning, levels, engine].joined(separator: " · ")
     }
 
     private func statisticsSummary() -> String {
-        guard let snapshot = model.statisticsSnapshot else { return "当前 Rust 统计宿主不可用；不显示伪造的零值。" }
+        guard let snapshot = model.statisticsSnapshot else { return "统计暂不可用" }
         return "今日提交 \(snapshot.usage.today.commits)，累计提交 \(snapshot.usage.total.commits)，活跃天数 \(snapshot.usage.activeDays)。"
     }
 
     private func usageSummary() -> String {
-        guard let usage = model.statisticsSnapshot?.usage else { return "暂无真实 Rust usage snapshot。" }
+        guard let usage = model.statisticsSnapshot?.usage else { return "用量统计暂不可用" }
         return "汉字 \(usage.total.hanzi)，中文词 \(usage.total.chineseWords)，英文词 \(usage.total.englishWords)。"
     }
 
     private func vocabularySummary() -> String {
-        guard let vocabulary = model.statisticsSnapshot?.vocabulary else { return "暂无真实 Rust vocabulary snapshot。" }
+        guard let vocabulary = model.statisticsSnapshot?.vocabulary else { return "词汇统计暂不可用" }
         return "见过 \(vocabulary.seen)，熟悉 \(vocabulary.familiar)，提交 \(vocabulary.committed)，本周新增 \(vocabulary.newThisWeek)。"
     }
 
     private func cefrSummary() -> String {
         guard let levels = model.statisticsSnapshot?.vocabulary.levels, !levels.isEmpty else {
-            return "当前词库未提供 CEFR 分层；不伪造分层数据。"
+            return "CEFR 数据未提供"
         }
         return levels.map { "\($0.level): \($0.committed)" }.joined(separator: "；")
     }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LingxiDictionaryStorage
 
 public enum AuxiliaryCompatibility: String, Codable, CaseIterable, Sendable {
     case none
@@ -17,6 +18,7 @@ public enum AuxiliaryCompatibility: String, Codable, CaseIterable, Sendable {
 
 public enum AuxiliaryTableSourceKind: String, Codable, Sendable {
     case bundled
+    case officialDownload = "official_download"
     case userImport = "user_import"
 }
 
@@ -135,13 +137,17 @@ public struct AuxiliaryTableLibraryItem: Equatable, Identifiable, Sendable {
     public let tableURL: URL
     public let manifestURL: URL
     public let isBundled: Bool
+    public let isDownloaded: Bool
+    public var isOfficial: Bool { isBundled || isDownloaded }
+    public var sourceKind: AuxiliaryTableSourceKind { isDownloaded ? .officialDownload : manifest.sourceKind }
 
-    public init(manifest: AuxiliaryTableManifest, tableURL: URL, manifestURL: URL, isBundled: Bool) {
+    public init(manifest: AuxiliaryTableManifest, tableURL: URL, manifestURL: URL, isBundled: Bool, isDownloaded: Bool = false) {
         id = manifest.id
         self.manifest = manifest
         self.tableURL = tableURL
         self.manifestURL = manifestURL
         self.isBundled = isBundled
+        self.isDownloaded = isDownloaded
     }
 }
 
@@ -204,17 +210,33 @@ public final class AuxiliaryTableLibrary: @unchecked Sendable {
     private let stateURL: URL
     private let bundledTable: URL?
     private let bundledManifest: URL?
+    private let installationRoot: URL?
+    private let legacyRoot: URL?
     private let fileManager: FileManager
     private let lock = NSLock()
 
-    public init(root: URL, bundledTable: URL? = nil, bundledManifest: URL? = nil, fileManager: FileManager = .default) {
+    public init(root: URL, bundledTable: URL? = nil, bundledManifest: URL? = nil,
+                installationRoot: URL? = nil, legacyRoot: URL? = nil, fileManager: FileManager = .default) {
         self.root = root
         tableRoot = root.appendingPathComponent("tables", isDirectory: true)
         stagingRoot = root.appendingPathComponent(".staging", isDirectory: true)
         stateURL = root.appendingPathComponent("state.json")
         self.bundledTable = bundledTable
         self.bundledManifest = bundledManifest
+        self.installationRoot = installationRoot
+        self.legacyRoot = legacyRoot
         self.fileManager = fileManager
+    }
+
+    public static func configured(configurationDirectory: URL, bundle: Bundle = .main) -> AuxiliaryTableLibrary {
+        AuxiliaryTableLibrary(
+            root: configurationDirectory.appendingPathComponent("dict/auxiliary/imported"),
+            bundledTable: bundle.url(forResource: "aux-strokes", withExtension: "tsv")
+                ?? bundle.url(forResource: "aux-strokes", withExtension: "tsv", subdirectory: "Dictionaries"),
+            bundledManifest: bundle.url(forResource: "aux-strokes-manifest", withExtension: "json")
+                ?? bundle.url(forResource: "aux-strokes-manifest", withExtension: "json", subdirectory: "Dictionaries"),
+            installationRoot: configurationDirectory.appendingPathComponent("dict"),
+            legacyRoot: configurationDirectory.appendingPathComponent("auxiliary-tables"))
     }
 
     public func snapshot() throws -> AuxiliaryTableLibrarySnapshot {
@@ -257,7 +279,7 @@ public final class AuxiliaryTableLibrary: @unchecked Sendable {
         try lock.withLock {
             let current = try snapshotUnlocked()
             guard let item = current.items.first(where: { $0.id == id }) else { throw AuxiliaryTableLibraryError.unknownTable(id) }
-            guard !item.isBundled else { throw AuxiliaryTableLibraryError.cannotRemoveBundledTable }
+            guard !item.isOfficial else { throw AuxiliaryTableLibraryError.cannotRemoveBundledTable }
             try fileManager.removeItem(at: item.tableURL.deletingLastPathComponent())
             if try loadState().activeTableID == id { try saveState(State(activeTableID: nil)) }
             return try snapshotUnlocked()
@@ -265,8 +287,26 @@ public final class AuxiliaryTableLibrary: @unchecked Sendable {
     }
 
     private func snapshotUnlocked() throws -> AuxiliaryTableLibrarySnapshot {
+        try migrateLegacyLibrary()
         var items: [AuxiliaryTableLibraryItem] = []
-        if let bundledTable, let bundledManifest, let item = loadItem(tableURL: bundledTable, manifestURL: bundledManifest, isBundled: true) {
+        if let installationRoot {
+            let installation = DictionaryInstallation(root: installationRoot)
+            if let installed = try? installation.active() {
+                let bound = (try? installation.boundOfficialResources(in: installed, kinds: ["auxiliary", "metadata"])) ?? []
+                for resource in installed.release.resources where resource.kind == "auxiliary" && bound.contains(resource.id) {
+                    for dependency in resource.dependencies where bound.contains(dependency) {
+                        guard let descriptor = installed.release.resources.first(where: { $0.id == dependency && $0.kind == "metadata" }),
+                              let item = loadItem(tableURL: installed.url(resource: resource),
+                                                  manifestURL: installed.url(resource: descriptor), isBundled: false, isDownloaded: true),
+                              item.id == resource.id, item.manifest.redistribution == .bundledAudited else { continue }
+                        items.append(item)
+                        break
+                    }
+                }
+            }
+        }
+        if let bundledTable, let bundledManifest, let item = loadItem(tableURL: bundledTable, manifestURL: bundledManifest, isBundled: true),
+           !items.contains(where: { $0.id == item.id }) {
             items.append(item)
         }
         if fileManager.fileExists(atPath: tableRoot.path),
@@ -281,19 +321,41 @@ public final class AuxiliaryTableLibrary: @unchecked Sendable {
         }
         items.sort { $0.manifest.displayName.localizedStandardCompare($1.manifest.displayName) == .orderedAscending }
         let activeID = try loadState().activeTableID.flatMap { id in items.contains(where: { $0.id == id }) ? id : nil }
-            ?? items.first(where: { $0.isBundled })?.id
+            ?? items.first(where: { $0.isOfficial })?.id
         return AuxiliaryTableLibrarySnapshot(items: items, activeTableID: activeID)
     }
 
-    private func loadItem(tableURL: URL, manifestURL: URL, isBundled: Bool) -> AuxiliaryTableLibraryItem? {
+    private func loadItem(tableURL: URL, manifestURL: URL, isBundled: Bool, isDownloaded: Bool = false) -> AuxiliaryTableLibraryItem? {
         guard isRegularFile(tableURL), isRegularFile(manifestURL),
               let manifestData = try? Data(contentsOf: manifestURL),
               let manifest = try? JSONDecoder().decode(AuxiliaryTableManifest.self, from: manifestData),
               isSafeID(manifest.id),
-              manifest.sourceKind == (isBundled ? .bundled : .userImport),
+              (isDownloaded ? [.bundled, .officialDownload].contains(manifest.sourceKind)
+                  : manifest.sourceKind == (isBundled ? .bundled : .userImport)),
               let tableData = try? Data(contentsOf: tableURL),
               sha256(tableData) == manifest.tableSHA256 else { return nil }
-        return AuxiliaryTableLibraryItem(manifest: manifest, tableURL: tableURL, manifestURL: manifestURL, isBundled: isBundled)
+        return AuxiliaryTableLibraryItem(manifest: manifest, tableURL: tableURL, manifestURL: manifestURL,
+                                         isBundled: isBundled, isDownloaded: isDownloaded)
+    }
+
+    private func migrateLegacyLibrary() throws {
+        guard let legacyRoot else { return }
+        let marker = root.appendingPathComponent("legacy-migrated")
+        guard !fileManager.fileExists(atPath: marker.path) else { return }
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        let oldTables = legacyRoot.appendingPathComponent("tables")
+        if fileManager.fileExists(atPath: oldTables.path) {
+            try fileManager.createDirectory(at: tableRoot, withIntermediateDirectories: true)
+            for old in try fileManager.contentsOfDirectory(at: oldTables, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                let destination = tableRoot.appendingPathComponent(old.lastPathComponent)
+                if !fileManager.fileExists(atPath: destination.path) { try fileManager.copyItem(at: old, to: destination) }
+            }
+        }
+        let oldState = legacyRoot.appendingPathComponent("state.json")
+        if !fileManager.fileExists(atPath: stateURL.path), fileManager.fileExists(atPath: oldState.path) {
+            try fileManager.copyItem(at: oldState, to: stateURL)
+        }
+        try Data().write(to: marker, options: .atomic)
     }
 
     private func stageImportUnlocked(data: Data, sourceName: String, compatibility: AuxiliaryCompatibility, rule: AuxiliaryRule) throws -> AuxiliaryTableImportDraft {

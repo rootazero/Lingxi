@@ -2393,6 +2393,8 @@ impl WindowsHost {
             FfiHost::create_with_catalog(&next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
+        let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
+        replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
         let mut old = self
             .engine
             .replace(replacement)

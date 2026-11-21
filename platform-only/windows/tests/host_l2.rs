@@ -486,6 +486,67 @@ fn real_host_routes_key_through_shared_scheduler_and_copies_request() {
 }
 
 #[test]
+fn idle_catalog_switch_keeps_l2_scheduling_on_the_replacement_engine() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+
+    host.process_key(key("ni"));
+    let (_, deadline, _) = host.pending_l2_wake().expect("original engine L2 wake");
+    host.fire_l2_wake(deadline).unwrap();
+    let original = host
+        .pending_l2_request()
+        .expect("original engine L2 request");
+    assert!(host.process_key(key("Escape")).raw_input.is_empty());
+    let before = host.ai_admission_identity();
+
+    let result = host.set_extension_enabled("bundled-domain", false);
+
+    assert!(result.applied && result.saved, "{result:?}");
+    assert!(result.library.enabled_extension_ids.is_empty());
+    let after = host.ai_admission_identity();
+    assert_eq!(after.host_epoch, before.host_epoch + 1);
+    assert_eq!(after.output_epoch, before.output_epoch + 1);
+    assert_eq!(after.config_revision, before.config_revision);
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+
+    let frame = host.process_key(key("ni"));
+    assert_eq!(frame.status, "ready", "{frame:?}");
+    let (_, deadline, _) = host.pending_l2_wake().expect("replacement engine L2 wake");
+    host.fire_l2_wake(deadline).unwrap();
+    let replacement = host
+        .pending_l2_request()
+        .expect("replacement engine L2 request");
+    assert_eq!(replacement.stamp.config_revision, before.config_revision);
+    assert_ne!(
+        replacement.stamp.engine_instance,
+        original.stamp.engine_instance
+    );
+}
+
+#[test]
+fn idle_catalog_switch_keeps_l2_disabled_when_the_l2_toggle_is_off() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut preferences = AiPreferences::default();
+    preferences.master_enabled = true;
+    dir.config().save_ai(&preferences).unwrap();
+    let mut host = host(&dir);
+
+    let result = host.set_extension_enabled("bundled-domain", false);
+
+    assert!(result.applied && result.saved, "{result:?}");
+    assert!(result.library.enabled_extension_ids.is_empty());
+    let frame = host.process_key(key("ni"));
+    assert_eq!(frame.status, "ready", "{frame:?}");
+    assert!(!frame.candidates.is_empty());
+    assert!(host.pending_l2_wake().is_none());
+    assert!(host.pending_l2_request().is_none());
+}
+
+#[test]
 fn early_wake_is_rejected_and_repeated_wake_does_not_duplicate_request() {
     let _guard = TEST_LOCK.lock().unwrap();
     let dir = TestDir::new();

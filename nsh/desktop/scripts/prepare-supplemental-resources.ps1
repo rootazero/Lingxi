@@ -1,3 +1,9 @@
+[CmdletBinding()]
+param(
+    [switch]$Offline,
+    [string]$PythonPath
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -12,9 +18,9 @@ $evidenceRoot = if ([string]::IsNullOrWhiteSpace($env:LX_TASK1_EVIDENCE_ROOT)) {
     [System.IO.Path]::GetFullPath($env:LX_TASK1_EVIDENCE_ROOT)
 }
 
-New-Item -ItemType Directory -Path $rawRoot -Force | Out-Null
-New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $evidenceRoot -Force | Out-Null
+$stagedRawRoot = Join-Path $evidenceRoot ('verified-raw-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stagedRawRoot | Out-Null
 
 function Invoke-Checked {
     param(
@@ -47,88 +53,90 @@ function Assert-PinnedSource {
     }
 }
 
-function Ensure-GitSource {
-    param(
-        [Parameter(Mandatory = $true)][string]$Directory,
-        [Parameter(Mandatory = $true)][string]$Url,
-        [Parameter(Mandatory = $true)][string]$Revision,
-        [Parameter(Mandatory = $true)][string]$Label
-    )
+function Assert-FileHash {
+    param([string]$Path, [string]$ExpectedSha256, [string]$Label)
 
-    try {
-        if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
-            Invoke-Checked -FilePath 'git' -WorkingDirectory $rawRoot -ArgumentList @(
-                'clone', '--filter=blob:none', '--no-checkout', $Url, $Directory
-            )
-        }
-        $actual = (& git -C $Directory rev-parse HEAD).Trim()
-        if ($actual -ne $Revision) {
-            Invoke-Checked -FilePath 'git' -WorkingDirectory $Directory -ArgumentList @(
-                'fetch', '--depth=1', 'origin', $Revision
-            )
-        }
-        Invoke-Checked -FilePath 'git' -WorkingDirectory $Directory -ArgumentList @(
-            'checkout', '--detach', $Revision
-        )
-        $actual = (& git -C $Directory rev-parse HEAD).Trim()
-        if ($actual -ne $Revision) {
-            throw "$Label revision mismatch: expected $Revision, got $actual"
-        }
-        Write-Output "$Label revision $actual ($Url)"
-    }
-    catch {
-        # GitHub's archive endpoint carries the same immutable commit when git's
-        # Schannel transport is unavailable. The extracted tree is still used by
-        # the existing generator only after the pinned archive is downloaded.
-        $archive = Join-Path $rawRoot ("$Label-$Revision.zip")
-        $archiveUrl = $Url.Replace('.git', "/archive/$Revision.zip")
-        Invoke-WebRequest -UseBasicParsing -Uri $archiveUrl -OutFile $archive
-        $extractRoot = Join-Path $rawRoot ("$Label-archive-$Revision")
-        if (Test-Path -LiteralPath $extractRoot) { Remove-Item -LiteralPath $extractRoot -Recurse -Force }
-        Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
-        $tree = Get-ChildItem -LiteralPath $extractRoot -Directory | Select-Object -First 1
-        if ($null -eq $tree) { throw "$Label archive did not contain a source tree" }
-        if (Test-Path -LiteralPath $Directory) { Remove-Item -LiteralPath $Directory -Recurse -Force }
-        Move-Item -LiteralPath $tree.FullName -Destination $Directory
-        Remove-Item -LiteralPath $archive -Force
-        Write-Output "$Label source acquired from immutable archive $archiveUrl"
-    }
-}
-
-function Download-HashedFile {
-    param(
-        [Parameter(Mandatory = $true)][string]$Url,
-        [Parameter(Mandatory = $true)][string]$Destination,
-        [Parameter(Mandatory = $true)][string]$ExpectedSha256,
-        [Parameter(Mandatory = $true)][string]$Label
-    )
-
-    $parent = Split-Path -Parent $Destination
-    New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    if (-not (Test-Path -LiteralPath $Destination -PathType Leaf)) {
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destination
-    }
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash.ToLowerInvariant()
-    if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+    if ($actual -ne $ExpectedSha256) {
         throw "$Label SHA256 mismatch: expected $ExpectedSha256, got $actual"
     }
-    Write-Output "$Label SHA256 $actual ($Url)"
+    $length = (Get-Item -LiteralPath $Path).Length
+    Write-Output "$Label SHA256 $actual ($length bytes)"
 }
 
-Assert-PinnedSource -Needle 'revision = "1e5b7d3a72f47a71da5d28686c1dd4b397178485"' -Label 'ESDB'
-Assert-PinnedSource -Needle 'revision = "b41eb62e9a8096c9ba6636e2365d3f56018a203c"' -Label 'typos'
+function Copy-PinnedGitBlob {
+    param(
+        [string]$Source,
+        [string]$Revision,
+        [string]$Path,
+        [string]$ExpectedSha256,
+        [string]$Label
+    )
+
+    $gitDir = Join-Path $rawRoot "$Source\.git"
+    if (-not (Test-Path -LiteralPath $gitDir -PathType Container)) {
+        throw "$Label pinned Git cache is unavailable at '$gitDir'. Supply a local repository with the objects for $Revision."
+    }
+    $destination = Join-Path $stagedRawRoot "$Source\$Path"
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = (Get-Command -Name 'git' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $start.WorkingDirectory = Split-Path -Parent $gitDir
+    $start.Arguments = "--no-replace-objects --no-lazy-fetch --git-dir=.git cat-file blob ${Revision}:$Path"
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stderr = $process.StandardError.ReadToEndAsync()
+        # Stream raw bytes directly: PowerShell 5.1 redirection is text-based.
+        $file = [System.IO.File]::Open($destination, [System.IO.FileMode]::CreateNew)
+        try { $process.StandardOutput.BaseStream.CopyTo($file) }
+        finally { $file.Dispose() }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) {
+            throw "$Label pinned Git blob ${Revision}:$Path unavailable in '$gitDir': $($stderr.GetAwaiter().GetResult().Trim())"
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+    Assert-FileHash -Path $destination -ExpectedSha256 $ExpectedSha256 -Label "$Label ${Revision}:$Path"
+}
+
+function Copy-PinnedFile {
+    param([string]$Url, [string]$Path, [string]$ExpectedSha256, [string]$Label)
+
+    $cache = Join-Path $rawRoot $Path
+    $destination = Join-Path $stagedRawRoot $Path
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    if (Test-Path -LiteralPath $cache -PathType Leaf) {
+        [System.IO.File]::Copy($cache, $destination)
+    } elseif ($Offline) {
+        throw "$Label verified input is unavailable in offline mode at '$cache'."
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $destination
+    }
+    Assert-FileHash -Path $destination -ExpectedSha256 $ExpectedSha256 -Label $Label
+}
+
+$esdbRevision = '1e5b7d3a72f47a71da5d28686c1dd4b397178485'
+$typosRevision = 'b41eb62e9a8096c9ba6636e2365d3f56018a203c'
+Assert-PinnedSource -Needle "revision = `"$esdbRevision`"" -Label 'ESDB'
+Assert-PinnedSource -Needle "revision = `"$typosRevision`"" -Label 'typos'
 Assert-PinnedSource -Needle '65f28f9681c3ad24947357769e7f593aea3bec12' -Label 'CSpell'
 
-Ensure-GitSource `
-    -Directory (Join-Path $rawRoot 'esdb') `
-    -Url 'https://github.com/en-wl/wordlist.git' `
-    -Revision '1e5b7d3a72f47a71da5d28686c1dd4b397178485' `
-    -Label 'ESDB'
-Ensure-GitSource `
-    -Directory (Join-Path $rawRoot 'typos') `
-    -Url 'https://github.com/crate-ci/typos.git' `
-    -Revision 'b41eb62e9a8096c9ba6636e2365d3f56018a203c' `
-    -Label 'typos'
+Copy-PinnedGitBlob -Source 'esdb' -Revision $esdbRevision -Path 'data/scowl-pre.txt' `
+    -ExpectedSha256 'a5fe3f11682a6ab9d31f2ea2a185833b1a01be7af83409c671bd0756a870f6c7' -Label 'ESDB'
+$typosFiles = [ordered]@{
+    'words.csv' = '9f527a304e4ea717a4dc1b6fc5f3a4d50b8c872f17792097e28422bb595226db'
+    'english.csv' = 'eab3104d73a2bfd289e2e9c207e42edb4931aa8e5b0083341ef95198298ac334'
+    'allowed.csv' = '7e840247d3bf54e763a3ed77087aed8821ca6ad468ca59addc7d670da508e9f0'
+}
+foreach ($name in $typosFiles.Keys) {
+    Copy-PinnedGitBlob -Source 'typos' -Revision $typosRevision -Path "crates/typos-dict/assets/$name" `
+        -ExpectedSha256 $typosFiles[$name] -Label 'typos'
+}
 
 $cspellBase = 'https://raw.githubusercontent.com/streetsidesoftware/cspell-dicts/65f28f9681c3ad24947357769e7f593aea3bec12/dictionaries/software-terms/dict'
 $cspellFiles = [ordered]@{
@@ -139,11 +147,8 @@ $cspellFiles = [ordered]@{
     'computing-acronyms.txt' = '3654d7893d7803ec3682c9ffa19a0bff092e4cb6d4caef7d41804c37e3baf18a'
 }
 foreach ($name in $cspellFiles.Keys) {
-    Download-HashedFile `
-        -Url "$cspellBase/$name" `
-        -Destination (Join-Path $rawRoot "cspell-software-terms\$name") `
-        -ExpectedSha256 $cspellFiles[$name] `
-        -Label "CSpell $name"
+    Copy-PinnedFile -Url "$cspellBase/$name" -Path "cspell-software-terms\$name" `
+        -ExpectedSha256 $cspellFiles[$name] -Label "CSpell $name"
 }
 
 $unicodeFiles = [ordered]@{
@@ -152,24 +157,33 @@ $unicodeFiles = [ordered]@{
     'emoji-test.txt' = @('https://www.unicode.org/Public/emoji/15.1/emoji-test.txt', 'd876ee249aa28eaa76cfa6dfaa702847a8d13b062aa488d465d0395ee8137ed9')
 }
 foreach ($name in $unicodeFiles.Keys) {
-    Download-HashedFile `
-        -Url $unicodeFiles[$name][0] `
-        -Destination (Join-Path $rawRoot "unicode\$name") `
-        -ExpectedSha256 $unicodeFiles[$name][1] `
-        -Label "Unicode $name"
+    Copy-PinnedFile -Url $unicodeFiles[$name][0] -Path "unicode\$name" `
+        -ExpectedSha256 $unicodeFiles[$name][1] -Label "Unicode $name"
 }
 
-$uv = Get-Command -Name 'uv' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($null -eq $uv) {
-    throw 'uv was not found on PATH; the existing corpus CLI is required.'
+if ($Offline -or $PythonPath) {
+    if (-not $PythonPath) { $PythonPath = Join-Path $corpusRoot '.venv\Scripts\python.exe' }
+    if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
+        throw "Existing corpus Python executable not found at '$PythonPath'. Supply it via -PythonPath."
+    }
+    $corpusExecutable = (Resolve-Path -LiteralPath $PythonPath).ProviderPath
+    $pythonArguments = @('-B', '-m', 'corpus.cli')
+} else {
+    $uv = Get-Command -Name 'uv' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $uv) {
+        throw 'uv was not found on PATH; the existing corpus CLI is required.'
+    }
+    $corpusExecutable = $uv.Source
+    $pythonArguments = @('run', '--directory', $corpusRoot, 'python', '-B', '-m', 'corpus.cli')
 }
-$pythonArguments = @('run', '--directory', $corpusRoot, 'python', '-m', 'corpus.cli')
-Invoke-Checked -FilePath $uv.Source -WorkingDirectory $repositoryRoot -ArgumentList ($pythonArguments + @(
-    'lexicon', 'english', '--raw', (Join-Path $rawRoot '.'), '--out', (Join-Path $outRoot 'english-words.tsv'),
+New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+Write-Output "Verified corpus input stage: $stagedRawRoot"
+Invoke-Checked -FilePath $corpusExecutable -WorkingDirectory $corpusRoot -ArgumentList ($pythonArguments + @(
+    'lexicon', 'english', '--raw', $stagedRawRoot, '--out', (Join-Path $outRoot 'english-words.tsv'),
     '--typos-out', (Join-Path $outRoot 'english-typos.tsv'), '--report', (Join-Path $evidenceRoot 'english-report.md'), '--format', 'v2'
 ))
-Invoke-Checked -FilePath $uv.Source -WorkingDirectory $repositoryRoot -ArgumentList ($pythonArguments + @(
-    'lexicon', 'emoji', '--raw', (Join-Path $rawRoot '.'), '--overrides', (Join-Path $repositoryRoot 'core\assets\emoji\emoji-overrides.tsv'),
+Invoke-Checked -FilePath $corpusExecutable -WorkingDirectory $corpusRoot -ArgumentList ($pythonArguments + @(
+    'lexicon', 'emoji', '--raw', $stagedRawRoot, '--overrides', (Join-Path $repositoryRoot 'core\assets\emoji\emoji-overrides.tsv'),
     '--search-aliases', (Join-Path $repositoryRoot 'core\assets\emoji\search-aliases.tsv'), '--symbols', (Join-Path $repositoryRoot 'core\assets\emoji\symbols.tsv'),
     '--out', (Join-Path $outRoot 'emoji-annotations.tsv'), '--search-out', (Join-Path $outRoot 'emoji-search.tsv'),
     '--notice', (Join-Path $outRoot 'NOTICE-emoji.txt')

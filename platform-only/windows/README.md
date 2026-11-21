@@ -8,11 +8,13 @@ For the cross-platform boundary and target status, see [the platform architectur
 
 - Windows and PowerShell 5.1 or later.
 - Rust and Cargo on `PATH`.
-- NSH 0.5.0. Install with `irm https://nsh.dev/install.ps1 | iex`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
+- NSH 0.6.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
 - The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent.
-- Formal `core/data/out/english-words.tsv`, `emoji-annotations.tsv`, `NOTICE-english.txt` and `NOTICE-emoji.txt`. The existing `nsh/desktop/scripts/prepare-supplemental-resources.ps1` acquires pinned sources and generates these assets. Reuse identical outputs; staging only copies and validates the official resource set.
+- Formal `core/data/out/english-words.tsv`, `emoji-annotations.tsv`, `NOTICE-english.txt` and `NOTICE-emoji.txt`. Prepare these only when needed; staging copies and validates the official resource set without regenerating it.
 
-## Reproducible validation and package
+## Validation and packaging
+
+The release workflow does not enforce locked dependency resolution. Both standalone Cargo locks (`platform-only/windows/Cargo.lock` and `nsh/desktop/Cargo.lock`) are ignored local files; the root `Cargo.lock` does not lock those workspaces. The exact NSH crate pins do not pin every transitive dependency or validate the NSH executable on `PATH`. This workflow is not a guarantee of identical dependency resolution or build bytes across machines.
 
 From the repository root, run:
 
@@ -28,7 +30,7 @@ The script resolves the repository from its own location, so invoking it by abso
 4. Run `nsh test` from `nsh/desktop`.
 5. Run `nsh package --target windows` from `nsh/desktop`.
 
-It prints the resulting package directory and executable, and fails if `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is absent. Packaging also follows NSH's normal Windows output behavior; this script does not create or sign an installer.
+It prints the resulting package directory and executable, and fails if `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is absent. NSH 0.6.0 normally writes a Windows package directory, ZIP and Inno Setup script; NSH can also build the installer when Inno Setup 6 is installed. Lingxi's build script adds no installer or signing steps.
 
 ## Development run
 
@@ -92,7 +94,11 @@ The user configuration is `%APPDATA%\Lingxi\config.json`; learning data is store
 
 A missing file uses defaults. Invalid JSON is reported in the UI rather than silently replaced. Page size is clamped to 5–8 and horizontal candidate width to 280–800 when loaded.
 
-## Official resource staging
+## Official resource preparation and staging
+
+`nsh/desktop/scripts/prepare-supplemental-resources.ps1` needs local Git caches at `core/data/raw/esdb/.git` and `core/data/raw/typos/.git` with the committed blobs at the revisions in `core/tools/corpus/sources.toml`. Use a Git version that supports `--no-lazy-fetch`. Preparation does not fetch Git objects, check out a revision or trust archives or working-tree files. It checks SHA256 on the exact blob bytes and the five CSpell and three Unicode inputs in a new input directory under `LX_TASK1_EVIDENCE_ROOT`. Extra CSpell files in the cache are not staged. Without `-Offline`, absent CSpell/Unicode files can be downloaded into that directory and verified; existing raw caches are never written or repaired.
+
+For offline generation, use `-Offline -PythonPath <existing-corpus-python.exe>` with an existing Python environment that can run `corpus.cli`. The default offline executable is `core/tools/corpus/.venv/Scripts/python.exe`; offline mode does not run `uv` or provision Python. The preparation command writes to `core/data/out` in its own repository. To test without touching those outputs, run `nsh/desktop/scripts/tests/prepare-supplemental-resources.test.ps1 -EvidenceRoot <external-directory> -PythonPath <existing-corpus-python.exe>` with the official caches present. The test copies its inputs to a fresh external directory and retains the results there.
 
 `nsh/desktop/scripts/stage-resources.ps1` copies `core/data/out/base.lx`, `domain.lx`, `english-words.tsv` and `emoji-annotations.tsv` into `nsh/desktop/resources/dictionaries/`, copies both NOTICE files into `resources/`, and writes `resources/manifest.json` with byte lengths and lowercase SHA256 hashes. `App.tsx` retains the resource, NOTICE and manifest `?url` imports so NSH includes them in `nsh/assets/resources/`; the build script checks that all are packaged. Runtime package admission hashes actual dictionary bytes against the manifest before engine admission, with strict base/domain errors and independent optional-source status/reasons. This adds startup I/O and no hashing to the key path. Generated assets and the manifest are ignored and must not be committed. The build script reruns staging on every invocation; rerun staging alone whenever official outputs change. See `nsh/desktop/resources/README.md` for the staging command.
 

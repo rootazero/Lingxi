@@ -89,25 +89,30 @@ pub(crate) fn unit_at<'a>(
     })
 }
 
-/// 从 `at` 出发的边：`at` 与 `at + 1` 都有键则解码一对（附模糊音与纠错边），只剩一键则是
-/// 末尾单键的简拼边。先判断 `at` 是否在界内，再对它做加法，避免 `at == usize::MAX` 时溢出。
+/// 从 `at` 出发的边：共享单元决定原始跨度；合法键对、末尾单键与独立分隔符分别沿用
+/// 既有的 Exact/fuzzy/correction、Abbrev 与 separator 语义。无效键对仍可尝试邻键纠错。
 pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
-    let Some(&first) = keys.get(at) else {
-        return Vec::new();
-    };
-    let second = at.checked_add(1).and_then(|next| keys.get(next)).copied();
-    match second {
-        Some(second) => pair_edges(scheme, first, second, options),
-        None => scheme
-            .decode_single(first)
-            .map(|spec| {
-                vec![Edge {
-                    len: 1,
-                    spec,
-                    kind: SpellingKind::Abbrev,
-                }]
-            })
-            .unwrap_or_default(),
+    match unit_at(scheme, keys, at) {
+        Some(ShuangpinUnit::Pair { raw, consumed, .. }) => {
+            let len = u8::try_from(consumed).expect("shuangpin pairs consume two or three keys");
+            pair_edges(scheme, raw[0], raw[1], len, options)
+        }
+        Some(ShuangpinUnit::Invalid { raw, consumed }) if consumed >= 2 => {
+            let len = u8::try_from(consumed).expect("shuangpin pairs consume two or three keys");
+            pair_edges(scheme, raw[0], raw[1], len, options)
+        }
+        Some(ShuangpinUnit::Invalid { .. }) => Vec::new(),
+        Some(ShuangpinUnit::Single { spec, .. }) => vec![Edge {
+            len: 1,
+            spec,
+            kind: SpellingKind::Abbrev,
+        }],
+        Some(ShuangpinUnit::Separator { .. }) => vec![Edge {
+            len: 1,
+            spec: SyllableSpec::SEPARATOR,
+            kind: SpellingKind::Exact,
+        }],
+        None => Vec::new(),
     }
 }
 
@@ -135,11 +140,11 @@ pub fn fallback_edges_at(scheme: &Scheme, keys: &[u8], at: usize) -> Vec<Edge> {
 }
 
 /// 一对键：`Exact` 边、它的 `Fuzzy` 边、两键各试一次邻键替换得到的 `Correction` 边（去掉与
-/// `Exact` 相同或重复的音节）。
-fn pair_edges(scheme: &Scheme, first: u8, second: u8, options: &EdgeOptions) -> Vec<Edge> {
+/// `Exact` 相同或重复的音节）。所有边共享单元投影给出的原始跨度。
+fn pair_edges(scheme: &Scheme, first: u8, second: u8, len: u8, options: &EdgeOptions) -> Vec<Edge> {
     let exact = scheme.decode_pair(first, second);
     let mut edges: Vec<Edge> = exact
-        .map(|id| edge(id, SpellingKind::Exact))
+        .map(|id| edge(id, SpellingKind::Exact, len))
         .into_iter()
         .collect();
     let fuzzy = fuzzy_edges(&edges, options.fuzzy);
@@ -155,7 +160,7 @@ fn pair_edges(scheme: &Scheme, first: u8, second: u8, options: &EdgeOptions) -> 
         let Some(id) = scheme.decode_pair(a, b) else {
             continue;
         };
-        let corrected = edge(id, SpellingKind::Correction);
+        let corrected = edge(id, SpellingKind::Correction, len);
         // 去重按 (spec, kind)：an/ang↔j/h、en/eng↔f/g 互为邻键，故同一音节的 Fuzzy 与 Correction 边都保留。
         if Some(id) != exact && !edges.contains(&corrected) {
             edges.push(corrected);
@@ -164,9 +169,9 @@ fn pair_edges(scheme: &Scheme, first: u8, second: u8, options: &EdgeOptions) -> 
     edges
 }
 
-fn edge(id: u16, kind: SpellingKind) -> Edge {
+fn edge(id: u16, kind: SpellingKind, len: u8) -> Edge {
     Edge {
-        len: 2,
+        len,
         spec: SyllableSpec::exact(id),
         kind,
     }

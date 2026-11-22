@@ -9,7 +9,10 @@
 //! 引擎如何组边，都不在这里断言，本 crate 不声称 `;` 方案端到端可用。
 
 use pinyin::shuangpin::{BUILTIN_TABLES, table_for_name};
-use pinyin::{EdgeOptions, InputScheme, SYLLABLE_COUNT, SYLLABLES, syllable_id};
+use pinyin::{
+    Edge, EdgeOptions, InputScheme, SYLLABLE_COUNT, SYLLABLES, SpellingKind, SyllableSpec,
+    syllable_id,
+};
 
 /// 与另一个音节共用同一对键的音节：(本音节, 该键对实际解出的音节)。
 ///
@@ -214,6 +217,70 @@ fn edges_are_produced_for_every_scheme_without_panicking() {
         assert!(scheme.edges_at(&keys, keys.len(), &plain).is_empty());
         assert!(scheme.edges_at(b"", 0, &plain).is_empty());
         assert!(scheme.edges_at(&keys, usize::MAX, &plain).is_empty());
+    }
+}
+
+#[test]
+fn edges_preserve_separator_and_pair_raw_spans() {
+    let xiaohe = must_scheme("xiaohe");
+    let plain = EdgeOptions::PLAIN;
+
+    let ni = xiaohe.edges_at(b"ni'hc", 0, &plain);
+    assert_eq!(ni.len(), 1);
+    assert_eq!(ni[0].spec, SyllableSpec::exact(must_syllable("ni")));
+    assert_eq!(ni[0].kind, SpellingKind::Exact);
+    assert_eq!(ni[0].len, 3, "ni must consume its trailing separator");
+
+    let hao = xiaohe.edges_at(b"ni'hc", 3, &plain);
+    assert_eq!(hao.len(), 1);
+    assert_eq!(hao[0].spec, SyllableSpec::exact(must_syllable("hao")));
+    assert_eq!(hao[0].kind, SpellingKind::Exact);
+    assert_eq!(hao[0].len, 2);
+    assert!(
+        xiaohe
+            .edges_at(b"ni'hc", 2, &plain)
+            .iter()
+            .all(|edge| edge.spec.is_separator()),
+        "the absorbed separator at offset 2 cannot start a syllable arc"
+    );
+
+    let trailing = xiaohe.edges_at(b"hc'", 0, &plain);
+    assert_eq!(trailing.len(), 1);
+    assert_eq!(trailing[0].spec, SyllableSpec::exact(must_syllable("hao")));
+    assert_eq!(trailing[0].len, 3);
+
+    assert_eq!(
+        xiaohe.edges_at(b"'", 0, &plain),
+        vec![Edge {
+            len: 1,
+            spec: SyllableSpec::SEPARATOR,
+            kind: SpellingKind::Exact,
+        }]
+    );
+}
+
+#[test]
+fn edges_keep_invalid_pair_correction_with_the_same_raw_span() {
+    let xiaohe = must_scheme("xiaohe");
+    assert!(xiaohe.edges_at(b"ap", 0, &EdgeOptions::PLAIN).is_empty());
+    assert!(xiaohe.edges_at(b"ap'", 0, &EdgeOptions::PLAIN).is_empty());
+
+    let correction = EdgeOptions {
+        correction: true,
+        ..EdgeOptions::PLAIN
+    };
+    for (keys, consumed) in [(b"ap".as_slice(), 2), (b"ap'".as_slice(), 3)] {
+        let edges = xiaohe.edges_at(keys, 0, &correction);
+        assert!(
+            edges.iter().all(|edge| edge.kind != SpellingKind::Exact),
+            "invalid exact pair must not invent an Exact edge: {edges:?}"
+        );
+        let ao = edges
+            .iter()
+            .find(|edge| edge.spec == SyllableSpec::exact(must_syllable("ao")))
+            .unwrap_or_else(|| panic!("p → o correction must produce ao: {edges:?}"));
+        assert_eq!(ao.kind, SpellingKind::Correction);
+        assert_eq!(ao.len, consumed);
     }
 }
 

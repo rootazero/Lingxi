@@ -6,14 +6,14 @@
 
 **架构：** 推荐 Windows 专属 TSF in-proc DLL 负责系统输入，现有 NSH `lingxi.exe` 继续负责设置、词库管理和输入预览，不作为跨 App 输入代理。复用 `core/` 引擎与本地词库契约，不把整个 Workbench 宿主、AI、语音或联网更新器加载到宿主进程。
 
-**技术：** Rust、Windows SDK / `windows`、COM / TSF、Inno Setup、真实 Windows VM。
+**技术：** Rust、Windows SDK / `windows`、COM / TSF、Inno Setup、当前 Windows 机器。
 **设计门：** 下一会话先产出 `docs/superpowers/specs/<date>-windows-tsf-ime-design.md` 并获用户批准，再冻结本计划的接口与验证命令。既有 [Windows UI 对齐设计](../specs/2026-11-22-windows-ui-alignment-design.md)明确不含 TSF，不可当作本功能的设计批准。
 
 ## 范围与硬约束
 
 - 首版候选框按下文 macOS 截图验收，不照搬 Cocoa 或 NSH 窗口。先支持拼音 L1；双拼和其余既有配置是否随首版交付由 spec 明确，不静默冒称支持。无跨 App AI、纠错、语音、剪贴板、全局键盘钩子或模拟按键；不改 macOS、Linux、Android。
-- 应用继续叫 `lingxi`，保留已发布给本机的安装身份 `dev.nsh.lingxi.desktop`；配置、词库和学习仍归各 Windows 用户。首版 TSF 建议只在「所有用户」安装中提供；「仅当前用户」保留桌面应用并明确不提供系统输入法，不能偷偷提权或注册失败后仍宣称成功。此范围与是否启用 profile 须用户批准；不得更改默认输入法或替用户切换。
-- 只读打开当前用户 `%APPDATA%/Lingxi/dict` 下已安装的兼容词库；不从安装包内置、不在按键/TSF 回调中下载。首版不写共享学习数据，规避多个宿主进程争写；由设计说明何时重新读配置和加载新的词库版本。不在诊断记录中包含输入内容、应用文本或凭据。
+- 应用继续叫 `lingxi`，保留已发布给本机的安装身份 `dev.nsh.lingxi.desktop`；配置、词库和学习仍归各 Windows 用户。首版 TSF 只在「所有用户」安装中提供；「仅当前用户」保留桌面应用并明确不提供系统输入法，不能偷偷提权或注册失败后仍宣称成功。安装 TSF 即自动为发起安装的交互账户追加 profile，不另行询问，不更改默认输入法，也不替用户切换。
+- 只读打开当前用户 `%APPDATA%/Lingxi/dict` 下已安装的兼容词库；不从安装包内置、不在按键/TSF 回调中下载。TIP 不写学习、输入历史或诊断内容。明确敏感（包括 `IS_PRIVATE`）、安全模式、禁用/只读或编辑权限不明直通；无字段用途标注但已核实可写的目标只走纯离线 L1，详见设计 §4。资源快照在激活周期内固定，不读取带凭据的 `config.json`。
 - 不读取应用历史文本，不在安全输入或隐私状态无法判定时接管；资源不可用、编辑会话被拒绝或原目标失效时，撤销本轮组合并停止写入，后续按键不再吞。在已经消费的按键上不得通过模拟输入补发；按键转发和失败恢复须在真实应用验收。
 - x64 原生宿主只是一条工程验收路径：x86 进程、ARM64、AppContainer、登录/安全桌面、远程会话不默认宣称支持。候选 UI 在 TSF UI-less 模式遵守宿主选择；若宿主不展示候选也不允许自绘，则不在不可见状态下接管输入。公开发布前按目标 Windows / 宿主类型验证签名和代码完整性；无签名诊断包不是正式交付。
 
@@ -37,13 +37,13 @@
 
 ### 0. 冻结设计与搭建原生验证台
 
-- [ ] 记录 OS/build、x64 目标应用、可回滚 VM、签名工具和许可；确认实际参考图可访问。保留现有 `main` 的未提交打包修改，不覆盖、不复制配置和凭据到测试 VM。
+- [ ] 在当前机器记录 OS/build、x64 目标应用、现有安装与输入法状态、签名工具和许可；确认实际参考图可访问。保留现有未提交改动；不复制真实配置或凭据到测试目录。
 - [ ] 对照 Microsoft 的 [IME requirements](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editor-requirements)、[RegisterProfile](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfinputprocessorprofilemgr-registerprofile)、[RegisterCategory](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcategorymgr-registercategory)、[RequestEditSession](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession) 和 [ITfUIElementMgr](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itfuielementmgr)。冻结 COM/语言 profile 身份、x64 宿主白名单式验收范围、TSF 安全输入判断、组合显示策略、资源初始化预算与安装回滚顺序。记录需要实测而非猜测的项目。
-- [ ] 获用户批准设计与执行方式后补齐每项确切文件、接口和红/绿命令。涉及系统安装、提权、注册或卸载，在干净 VM 里按用户授权操作。初始证据：当前安装包不注册 TSF，`Win+Space` 无灵犀。
+- [ ] 获用户批准设计与执行方式后补齐每项确切文件、接口和红/绿命令。涉及系统安装、提权、注册或卸载，在当前 Windows 机器按用户授权操作。初始证据：当前安装包不注册 TSF，`Win+Space` 无灵犀。
 
 ### 1. 真实 TSF 加载与生命周期
 
-- [ ] 先写验证：干净 VM 没有灵犀；注册后中文（简体）可选「灵犀」，切换后实际应用激活正确架构的 DLL，而不是仅有注册项；空壳不拦截任何按键。撤销注册后列表无残留，其他输入法不变。
+- [ ] 先写验证：记录当前机器注册前无灵犀 TSF profile 的基线；机器注册后为发起安装的交互账户自动添加，不询问、不改默认；中文（简体）可选「灵犀」，切换后实际应用激活正确架构的 DLL，而不是仅有注册项；空壳不拦截任何按键。撤销注册后列表无残留，其他输入法不变。
 - [ ] 实现最小 COM 类工厂与 TIP，注册键盘类别和稳定语言 profile；生命周期成对释放订阅与对象。重复激活、切换与注销后无重复 profile 或回调。DLL 装载入口不做词库/网络 I/O。不自动改默认输入法。
 - [ ] 在真实 `Win+Space`、记事本与 Edge 普通编辑框复验，记录加载、停用和回滚证据。此阶段不宣称可打字。
 
@@ -62,8 +62,8 @@
 ### 4. 安装、升级与卸载
 
 - [ ] 先写失败用例：缺少/架构错误的 TSF DLL、部分注册失败或同范围升级失败时构建/安装明确失败且没有新坏条目。另测仅当前用户保持桌面功能、切换范围不会误删其它范围的安装或 profile。测试卸载保留配置、学习和词库。
-- [ ] 接入 `lingxi-setup.exe` 与 Inno 两范围流程，按设计只在批准的安装范围登记系统组件。安装成功可通过系统添加/切换灵犀；卸载逆序移除灵犀自己的注册项与组件。DLL 被应用占用时按安全流程关闭/延后，不静默留坏注册或强杀无关进程。无已发布 HTTPS 词库渠道仍不绕过正式发布门。
-- [ ] 在干净 VM 跑所有用户安装、真实切换/打字、同范围升级、卸载、仅当前用户安装、安装失败回滚。重开宿主应用后复验，保存非敏感日志。绿测与截图不能代替真实安装/卸载。公开发布前独立确认签名、支持矩阵和正式词库渠道。
+- [ ] 接入 `lingxi-setup.exe` 与 Inno 两范围流程，按设计只在批准的安装范围登记系统组件。安装时自动为发起安装的交互账户追加灵犀（不额外确认、不改默认、不自动切换）；卸载只移除灵犀自己的输入法条目、注册项与组件。验证不同管理员凭据提权时不写错账户。DLL 被应用占用时按安全流程关闭/延后，不静默留坏注册或强杀无关进程。无已发布 HTTPS 词库渠道仍不绕过正式发布门。
+- [ ] 在当前机器用无既有灵犀 TSF profile 的基线跑所有用户安装、真实切换/打字、同范围升级、卸载、仅当前用户安装、安装失败回滚。重开宿主应用后复验，保存非敏感日志。绿测与截图不能代替真实安装/卸载。公开发布前独立确认签名、支持矩阵和正式词库渠道。
 
 ## Review Focus（对应验收）
 

@@ -25,7 +25,7 @@ function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
 
-test("eight preference categories separate AI statistics and read-only voice", async () => {
+test("eight settings categories expose only existing capabilities", async () => {
   const app = await openPreferences();
   expect(app.shows("清除学习统计")).toBe(false);
   await app.press("设置分类：云服务");
@@ -46,7 +46,7 @@ test("eight preference categories separate AI statistics and read-only voice", a
   app.dispose();
 });
 
-test("read-only voice page reports returned recording failures and confirmation state", async () => {
+test("voice page is read only and category navigation preserves the reported state", async () => {
   for (const state of [
     { stage: "capturing", recording: true, partial: "本地识别中", error: "", expected: "正在录音" },
     { stage: "failed", recording: false, partial: "", error: "fixture 无可用设备", expected: "失败" },
@@ -58,6 +58,39 @@ test("read-only voice page reports returned recording failures and confirmation 
     expect(app.texts()).toContain(`录音状态：${state.expected}`);
     if (state.error) expect(app.texts()).toContain(state.error);
     expect(app.host.posts()).toEqual(before);
+    app.dispose();
+  }
+});
+
+test("AI drafts survive navigation without save consent or secret echo", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  await app.type("Cloud Endpoint", "/unsaved-draft");
+  await app.type("API key", "fixture-unsaved-key");
+  const endpoint = app.value("Cloud Endpoint");
+  const before = app.host.posts();
+  await app.press("设置分类：统计");
+  await app.press("设置分类：语音输入");
+  await app.press("设置分类：云服务");
+  expect(app.value("Cloud Endpoint")).toBe(endpoint);
+  expect(app.value("API key")).toBe("fixture-unsaved-key");
+  expect(app.host.posts()).toEqual(before);
+  expect(calls(app, "configureAi").length).toBe(0);
+  expect(calls(app, "reloadConfig").length).toBe(0);
+  expect(app.texts().join("\n")).not.toContain("fixture-unsaved-key");
+  app.dispose();
+});
+
+test("statistics confirmations reject external returned settings changes without navigation", async () => {
+  for (const action of ["清除学习统计", "清除个人表达"]) {
+    const app = await openPreferences({ reloadSettings: { pageSize: 7 } });
+    await app.press("设置分类：统计");
+    await app.press(action);
+    expect(app.shows(`确认${action}`)).toBe(true);
+    await app.keyboard.press("ctrl+r");
+    expect(app.shows(`确认${action}`)).toBe(false);
+    expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
     app.dispose();
   }
 });
@@ -114,7 +147,7 @@ test("dictionary save retry reports success without reapplying the active base",
   expect(app.texts()).toContain("词库操作：已保存");
 });
 
-test("destructive confirmations expire after navigation or unrelated settings", async () => {
+test("statistics confirmations expire on navigation and state changes", async () => {
   const app = await openPreferences();
   await app.press("设置分类：统计");
   await app.press("清除学习统计");

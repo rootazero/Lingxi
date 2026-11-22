@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Slider, Switch } from "nsh/base";
 import { windowState } from "nsh/desktop";
 import { cloudScopes } from "./native";
@@ -141,6 +141,9 @@ export function Preferences(props: {
     confirmStatistics.set(null);
     confirmExpressions.set(null);
   }
+
+  // A returned host state change expires the intent, even without navigation.
+  effect(() => { maintenanceStateKey(); invalidateConfirmations(); });
 
   function requestConfirmation(kind: ConfirmationKind) {
     const request = { kind, category: category(), epoch: confirmationEpoch(), stateKey: maintenanceStateKey() };
@@ -395,21 +398,21 @@ export function Preferences(props: {
       </View>
     );
   }
-  function aiInputRow(label: string, value: string, onChange: (value: string) => void, options: { masked?: boolean; placeholder?: string } = {}) {
-    const compact = compactLayout();
+  function AiInputRow(field: { label: string; value: string; onChange: (value: string) => void; masked?: boolean; placeholder?: string }) {
+    const compact = compactLayout;
     return (
-        <View style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "stretch" : "center", gap: 8 }}>
-          <Text style={{ width: compact ? undefined : 110, fontSize: 13, color: theme().candidateSecondaryText }}>{label}</Text>
+        <View style={{ flexDirection: compact() ? "column" : "row", alignItems: compact() ? "stretch" : "center", gap: 8 }}>
+          <Text style={{ width: compact() ? undefined : 110, fontSize: 13, color: theme().candidateSecondaryText }}>{field.label}</Text>
           <View style={{ flex: 1, minWidth: 0, minHeight: 24, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 6 }}>
           <Input
-            accessibilityLabel={label}
-            value={value}
-            placeholder={options.placeholder ?? ""}
-            masked={options.masked ?? false}
+            accessibilityLabel={field.label}
+            value={field.value}
+            placeholder={field.placeholder ?? ""}
+            masked={field.masked ?? false}
             autoCapitalize="none"
             autoCorrect={false}
             style={{ fontSize: 14, color: theme().candidateText, placeholderColor: theme().candidateSecondaryText }}
-            onChange={(event) => onChange(event.value)}
+            onChange={(event) => field.onChange(event.value)}
           />
         </View>
       </View>
@@ -429,45 +432,43 @@ export function Preferences(props: {
     );
   }
 
-  function aiSettingsSection() {
-    const draft = props.aiDraft;
-    const cloudConsent = props.aiPreferences.cloudConsent;
+  function AiSettingsSection() {
+    const draft = () => props.aiDraft;
+    const cloudConsent = () => props.aiPreferences.cloudConsent;
     return (
       <View style={{ flexDirection: "column", gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: theme().divider }}>
         <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>AI 与云服务</Text>
-        {aiToggle("启用 AI", draft.masterEnabled, (masterEnabled) => props.onAiDraftChange({ masterEnabled }))}
+        {aiToggle("启用 AI", draft().masterEnabled, (masterEnabled) => props.onAiDraftChange({ masterEnabled }))}
         <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
           <Text style={{ color: theme().candidateText }}>候选增强（L2）</Text>
-          {aiToggle("启用 AI 候选增强", draft.l2Enabled, (l2Enabled) => props.onAiDraftChange({ l2Enabled }))}
+          {aiToggle("启用 AI 候选增强", draft().l2Enabled, (l2Enabled) => props.onAiDraftChange({ l2Enabled }))}
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             <Text style={secondaryStyle()}>替换槽位</Text>
-            {([1, 2] as const).map((slots) => choiceButton(String(slots), `AI 替换槽位 ${slots}`, draft.replacementSlots === slots, () => props.onAiDraftChange({ replacementSlots: slots })))}
+            {([1, 2] as const).map((slots) => choiceButton(String(slots), `AI 替换槽位 ${slots}`, draft().replacementSlots === slots, () => props.onAiDraftChange({ replacementSlots: slots })))}
           </View>
         </View>
         <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
           <Text style={{ color: theme().candidateText }}>AI 模式</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {choiceButton("本地（不上云）", "AI 模式：本地", draft.provider === "local", () => props.onAiDraftChange({ provider: "local" }))}
-            {choiceButton("云端 API", "AI 模式：云端", draft.provider === "cloud", () => props.onAiDraftChange({ provider: "cloud" }))}
+            {choiceButton("本地（不上云）", "AI 模式：本地", draft().provider === "local", () => props.onAiDraftChange({ provider: "local" }))}
+            {choiceButton("云端 API", "AI 模式：云端", draft().provider === "cloud", () => props.onAiDraftChange({ provider: "cloud" }))}
           </View>
-          <If when={draft.provider === "local"}>
-            {aiInputRow("本地 Endpoint", draft.localEndpoint, (localEndpoint) => props.onAiDraftChange({ localEndpoint }))}
-            {aiInputRow("本地 Model", draft.localModel, (localModel) => props.onAiDraftChange({ localModel }))}
+          <If when={draft().provider === "local"}>
+            <AiInputRow label="本地 Endpoint" value={draft().localEndpoint} onChange={localEndpoint => props.onAiDraftChange({ localEndpoint })} />
+            <AiInputRow label="本地 Model" value={draft().localModel} onChange={localModel => props.onAiDraftChange({ localModel })} />
           </If>
-          <If when={draft.provider === "cloud"}>
-            {aiInputRow("Cloud Endpoint", draft.cloudEndpoint, (cloudEndpoint) => props.onAiDraftChange({ cloudEndpoint }))}
-            {aiInputRow("Cloud Model", draft.cloudModel, (cloudModel) => props.onAiDraftChange({ cloudModel }))}
-            {aiInputRow("API key", draft.cloudKey, (cloudKey) => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" }), {
-              masked: true,
-              placeholder: draft.hasCloudKey ? "已配置 · 留空保持不变" : "未配置",
-            })}
+          <If when={draft().provider === "cloud"}>
+            <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
+            <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
+            <AiInputRow label="API key" value={draft().cloudKey} onChange={cloudKey => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" })}
+              masked placeholder={draft().hasCloudKey ? "已配置 · 留空保持不变" : "未配置"} />
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <Button disabled={!draft.hasCloudKey} accessibilityLabel="清除已保存的 API key" onPress={() => props.onAiDraftChange({ cloudKey: "", cloudKeyAction: "clear" })}><Text style={textStyle()}>清除 API key</Text></Button>
-              <Text style={secondaryStyle()}>{draft.cloudKeyAction === "clear" ? "保存后清除密钥" : `密钥：${draft.hasCloudKey ? "已配置（不回显）" : "未配置"}`}</Text>
+              <Button disabled={!draft().hasCloudKey} accessibilityLabel="清除已保存的 API key" onPress={() => props.onAiDraftChange({ cloudKey: "", cloudKeyAction: "clear" })}><Text style={textStyle()}>清除 API key</Text></Button>
+              <Text style={secondaryStyle()}>{draft().cloudKeyAction === "clear" ? "保存后清除密钥" : `密钥：${draft().hasCloudKey ? "已配置（不回显）" : "未配置"}`}</Text>
             </View>
             <Text style={secondaryStyle()}>
-              {cloudConsent?.granted
-                ? `当前授权：${cloudConsent.origin} · ${cloudConsent.fieldScope}`
+              {cloudConsent()?.granted
+                ? `当前授权：${cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`
                 : "当前没有云端授权记录。保存配置不会自动授权。"}
             </Text>
             <Text style={secondaryStyle()}>目的主机（原生规范化）：{props.aiState.cloudOrigin || "请先保存有效端点"}</Text>
@@ -490,13 +491,13 @@ export function Preferences(props: {
               <Button accessibilityLabel="取消云端授权确认" onPress={() => pendingConsent.set(null)}><Text style={textStyle()}>取消</Text></Button>
             </If>
             <Button accessibilityLabel="撤销云端授权" onPress={() => {
-              pendingConsent.set(null); props.onCloudConsent(cloudConsent?.fieldScope ?? cloudScopes.l2, false);
+              pendingConsent.set(null); props.onCloudConsent(cloudConsent()?.fieldScope ?? cloudScopes.l2, false);
             }}><Text style={textStyle()}>撤销云端授权</Text></Button>
           </If>
         </View>
         <View style={{ flexDirection: "column", gap: 6, paddingLeft: 12 }}>
           <Text style={{ color: theme().candidateText }}>自动句界纠错（L3）</Text>
-          {aiToggle("启用自动句界纠错", draft.l3AutoConsent, (l3AutoConsent) => props.onAiDraftChange({ l3AutoConsent }))}
+          {aiToggle("启用自动句界纠错", draft().l3AutoConsent, (l3AutoConsent) => props.onAiDraftChange({ l3AutoConsent }))}
           <Text style={secondaryStyle()}>此开关保存单独的自动纠错许可；原生证明与云端授权不满足时不会执行。</Text>
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
@@ -664,7 +665,7 @@ export function Preferences(props: {
       case "candidateWindow": return candidateWindowPage();
       case "chineseInput": return chineseInputPage();
       case "fuzzy": return fuzzyPage();
-      case "cloud": return aiSettingsSection();
+      case "cloud": return <AiSettingsSection />;
       case "voice": return voicePage();
       case "statistics": return statisticsPage();
       case "dictionary": return dictionaryPage();

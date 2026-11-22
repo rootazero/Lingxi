@@ -384,7 +384,7 @@ test("idle adoption updates visible catalog and learning after unrelated setting
   await app.press("设置分类：词库");
   expect(app.texts()).toContain("当前基础词库：new-base");
   expect(app.texts().some((text) => text.includes("待应用：基础"))).toBe(false);
-  await app.press("设置分类：通用");
+  await app.press("设置分类：统计");
   expect(app.texts()).toContain("用户词：0 · 计数：1 · n-gram：1 · tick：1");
 });
 

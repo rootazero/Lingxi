@@ -3,7 +3,9 @@ import { Button, Input, Slider, Switch } from "nsh/base";
 import { windowState } from "nsh/desktop";
 import { cloudScopes } from "./native";
 import { activeTheme } from "./theme";
+import { voiceStatus } from "./voiceStatus";
 import type {
+  VoiceState,
   DesktopInfo,
   DesktopSettings,
   AiPreferences,
@@ -48,7 +50,7 @@ const finalFuzzy = [
   { label: "uan ↔ uang", bit: 1 << 10 },
 ] as const;
 
-type PreferenceCategory = "general" | "candidateWindow" | "chineseInput" | "fuzzy" | "dictionary";
+type PreferenceCategory = "general" | "candidateWindow" | "chineseInput" | "fuzzy" | "cloud" | "voice" | "dictionary" | "statistics";
 
 type ConfirmationKind = "statistics" | "expressions";
 type ConfirmationRequest = {
@@ -63,11 +65,15 @@ const categories: readonly { id: PreferenceCategory; label: string }[] = [
   { id: "candidateWindow", label: "候选窗口" },
   { id: "chineseInput", label: "中文输入" },
   { id: "fuzzy", label: "模糊音" },
+  { id: "cloud", label: "云服务" },
+  { id: "voice", label: "语音输入" },
   { id: "dictionary", label: "词库" },
+  { id: "statistics", label: "统计" },
 ];
 
 export function Preferences(props: {
   settings: DesktopSettings;
+  voice: VoiceState;
   aiPreferences: AiPreferences;
   aiState: AiState;
   aiDraft: AiSettingsDraft;
@@ -248,6 +254,13 @@ export function Preferences(props: {
             {(threshold) => choiceButton(`${threshold()} 次`, `主动选词调频次数 ${threshold()} 次`, props.settings.selectionThreshold === threshold(), () => applySettings({ ...props.settings, selectionThreshold: threshold() }))}
           </Each>
         </View>
+        <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
+      </View>
+    );
+  }
+
+  function statisticsPage() {
+    return <View style={{ flexDirection: "column", gap: 8 }}>
         <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>学习维护</Text>
         <Text style={secondaryStyle()}>学习状态：{props.learning.learningEnabled ? "已启用" : "已停用"}</Text>
         <Text style={secondaryStyle()}>用户词：{props.learning.userWords} · 计数：{props.learning.counts} · n-gram：{props.learning.ngrams} · tick：{props.learning.tick}</Text>
@@ -259,7 +272,6 @@ export function Preferences(props: {
           <Button accessibilityLabel="清除学习统计" onPress={() => { invalidateConfirmations(); requestConfirmation("statistics"); }}><Text style={textStyle()}>清除学习统计</Text></Button>
           <Button accessibilityLabel="清除个人表达" onPress={() => { invalidateConfirmations(); requestConfirmation("expressions"); }}><Text style={textStyle()}>清除个人表达</Text></Button>
         </View>
-        <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
         <If when={confirmStatistics() !== null}>
           <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme().divider }}>
             <Text style={secondaryStyle()}>确认清除学习统计？用户词内容保留，计数、n-gram 与表达统计会清除。</Text>
@@ -296,8 +308,17 @@ export function Preferences(props: {
         <If when={props.maintenanceError.length > 0}>
           <Text style={secondaryStyle()}>{props.maintenanceError}</Text>
         </If>
-      </View>
-    );
+    </View>;
+  }
+
+  function voicePage() {
+    return <View style={{ flexDirection: "column", gap: 8 }}>
+      <Text style={textStyle()}>识别语言：{props.voice.language}</Text>
+      <Text style={secondaryStyle()}>{props.voice.availability}</Text>
+      <Text style={textStyle()}>录音状态：{voiceStatus(props.voice)}</Text>
+      <If when={props.voice.error.length > 0}><Text style={{ color: theme().errorText }}>{props.voice.error}</Text></If>
+      <Text style={secondaryStyle()}>语音输入仅在输入预览中启动、结束和确认插入。</Text>
+    </View>;
   }
 
   function candidateWindowPage() {
@@ -413,7 +434,7 @@ export function Preferences(props: {
     const cloudConsent = props.aiPreferences.cloudConsent;
     return (
       <View style={{ flexDirection: "column", gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: theme().divider }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>AI</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>AI 与云服务</Text>
         {aiToggle("启用 AI", draft.masterEnabled, (masterEnabled) => props.onAiDraftChange({ masterEnabled }))}
         <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
           <Text style={{ color: theme().candidateText }}>候选增强（L2）</Text>
@@ -488,7 +509,7 @@ export function Preferences(props: {
   function chineseInputPage() {
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
-        {aiSettingsSection()}
+
         <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>输入方案</Text>
         <Text style={secondaryStyle()}>输入方案：{props.settings.inputScheme}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -643,6 +664,9 @@ export function Preferences(props: {
       case "candidateWindow": return candidateWindowPage();
       case "chineseInput": return chineseInputPage();
       case "fuzzy": return fuzzyPage();
+      case "cloud": return aiSettingsSection();
+      case "voice": return voicePage();
+      case "statistics": return statisticsPage();
       case "dictionary": return dictionaryPage();
       case "general": return generalPage();
     }

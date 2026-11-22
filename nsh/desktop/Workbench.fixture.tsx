@@ -247,7 +247,9 @@ const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
 };
-let fixtureVoice: VoiceState = { session: "", generation: "0", stage: "idle", language: "fixture zh-CN", availability: "fixture：未使用麦克风", recording: false, partial: "", finalText: "", ticket: "", error: "" };
+const initialVoiceState = typeof host.params.initialVoiceState === "object" && host.params.initialVoiceState !== null
+  ? host.params.initialVoiceState as Partial<VoiceState> : {};
+let fixtureVoice: VoiceState = { session: "", generation: "0", stage: "idle", language: "fixture zh-CN", availability: "fixture：未使用麦克风", recording: false, partial: "", finalText: "", ticket: "", error: "", ...initialVoiceState };
 let voiceRevision = 0;
 let voiceResolve: ((state: VoiceState) => void) | null = null;
 function voiceEvent(patch: Partial<VoiceState>) {
@@ -257,7 +259,10 @@ function voiceEvent(patch: Partial<VoiceState>) {
   resolve?.({ ...fixtureVoice });
   return { ...fixtureVoice };
 }
-function cancelFixtureVoice() { return voiceEvent({ stage: "cancelled", recording: false, partial: "", finalText: "", ticket: "" }); }
+function cancelFixtureVoice() {
+  if (host.params.observeVoice === true) host.post("persist", { voiceOperation: "cancel" });
+  return voiceEvent({ stage: "cancelled", recording: false, partial: "", finalText: "", ticket: "" });
+}
 function fixtureVoiceState() {
   if (fixtureVoice.session && voiceRevision !== outputRevision && fixtureVoice.stage !== "confirmed") cancelFixtureVoice();
   return { ...fixtureVoice };
@@ -265,12 +270,16 @@ function fixtureVoiceState() {
 const fakeHost: WorkbenchHost = {
   voiceState: fixtureVoiceState,
   startVoice: () => {
+    if (host.params.observeVoice === true) host.post("persist", { voiceOperation: "start" });
     voiceRevision = outputRevision;
     const error = typeof host.params.voiceError === "string" ? host.params.voiceError : "";
     fixtureVoice = { ...fixtureVoice, session: "fixture-voice:1", generation: "0", stage: error ? "failed" : "capturing", recording: !error, partial: error ? "" : "本地临时文本", finalText: "", ticket: "", error };
     return fixtureVoiceState();
   },
-  finishVoice: () => voiceEvent({ stage: "completed", recording: false, partial: "", finalText: "本地最终文本", ticket: "fixture-voice:1:final" }),
+  finishVoice: () => {
+    if (host.params.observeVoice === true) host.post("persist", { voiceOperation: "finish" });
+    return voiceEvent({ stage: "completed", recording: false, partial: "", finalText: "本地最终文本", ticket: "fixture-voice:1:final" });
+  },
   cancelVoice: cancelFixtureVoice,
   closeVoice: cancelFixtureVoice,
   nextVoiceEvent: () => new Promise<VoiceState>((resolve) => { voiceResolve = resolve; }),

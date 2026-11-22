@@ -96,6 +96,104 @@ fn correction_rejects_non_fuzzy_substitution() {
     assert!(engine.prove_l2_candidate(&claim, &stamp).is_err());
 }
 
+fn shuangpin_exact_claim(
+    engine: &Engine,
+    text: &str,
+    syllables: &[&str],
+) -> (L2CandidateClaim, L2RegistrationStamp) {
+    let stamp = engine.l2_registration_stamp();
+    let syllables: Vec<String> = syllables.iter().map(|s| (*s).into()).collect();
+    let mut claim = L2CandidateClaim {
+        text: text.into(),
+        typed_syllables: syllables.clone(),
+        normalized_syllables: syllables,
+        continuation_syllables: Vec::new(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    (claim, stamp)
+}
+
+#[test]
+fn shuangpin_exact_proof_absorbs_one_trailing_separator_without_adding_a_syllable() {
+    let mut engine = correction_engine("xiaohe");
+    for key in b"ni'" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let (claim, stamp) = shuangpin_exact_claim(&engine, "你", &["ni"]);
+
+    let proof = engine.prove_l2_candidate(&claim, &stamp).unwrap();
+    assert_eq!(proof.syllable_path.len(), 1);
+    assert_eq!(proof.syllable_path[0].syllable, "ni");
+    assert_eq!(proof.syllable_path[0].key_span, stamp.remaining_key_span);
+    assert_eq!(stamp.remaining_key_span.start, 0);
+    assert_eq!(stamp.remaining_key_span.end, 3);
+}
+
+#[test]
+fn shuangpin_exact_proof_rejects_an_unmatched_repeated_separator() {
+    let mut engine = correction_engine("xiaohe");
+    for key in b"ni''hc" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let (claim, stamp) = shuangpin_exact_claim(&engine, "你好", &["ni", "hao"]);
+
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+}
+
+#[test]
+fn shuangpin_fuzzy_and_corrected_edges_cannot_become_exact_proofs() {
+    let mut fuzzy = correction_engine("xiaohe");
+    fuzzy.set_fuzzy_mask(FuzzyMask::NONE.with(FuzzyRule::InIng, true));
+    for key in b"xb" {
+        fuzzy.handle(KeyEvent::Char(*key));
+    }
+    let fuzzy_edges = fuzzy
+        .config()
+        .scheme
+        .edges_at(b"xb", 0, &fuzzy.config().edge_options());
+    assert!(
+        fuzzy_edges.iter().any(|edge| {
+            edge.kind == pinyin::SpellingKind::Fuzzy
+                && edge.spec.lo == pinyin::syllable_id("xing").unwrap()
+        }),
+        "premise: xb has a fuzzy xing edge: {fuzzy_edges:?}"
+    );
+    let (claim, stamp) = shuangpin_exact_claim(&fuzzy, "龘", &["xing"]);
+    assert_eq!(
+        fuzzy.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+
+    let mut corrected = correction_engine("xiaohe");
+    for key in b"ap" {
+        corrected.handle(KeyEvent::Char(*key));
+    }
+    let corrected_edges =
+        corrected
+            .config()
+            .scheme
+            .edges_at(b"ap", 0, &corrected.config().edge_options());
+    assert!(
+        corrected_edges.iter().any(|edge| {
+            edge.kind == pinyin::SpellingKind::Correction
+                && edge.spec.lo == pinyin::syllable_id("ao").unwrap()
+        }),
+        "premise: ap has a corrected ao edge: {corrected_edges:?}"
+    );
+    let (claim, stamp) = shuangpin_exact_claim(&corrected, "龘", &["ao"]);
+    assert_eq!(
+        corrected.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+}
+
 #[test]
 fn stale_rollback_reclaims_entries_instead_of_only_hiding_them() {
     let (mut engine, stamp, token) = registered();

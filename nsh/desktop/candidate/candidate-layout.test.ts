@@ -10,6 +10,38 @@ import {
 import type { CandidateLayoutItem } from "./candidate-layout";
 import { candidateMetrics } from "../theme";
 
+test("first-row tail reservation changes only horizontal first row", () => {
+  const items = candidates(8, 50);
+  const base = { items, orientation: "horizontal" as const, panelWidth: 280, expanded: false };
+  expect(layoutCandidates(base).rows[0].cells.map(cell => cell.absoluteIndex)).toEqual([20, 21, 22]);
+  expect(layoutCandidates({ ...base, firstRowTrailingWidth: 32 }).rows[0].cells.map(cell => cell.absoluteIndex)).toEqual([20, 21]);
+  const expanded = layoutCandidates({ ...base, expanded: true, firstRowTrailingWidth: 32 });
+  expect(expanded.rows[1].cells.length).toBe(3);
+  expect(expanded.rows.flatMap(row => row.cells.map(cell => cell.absoluteIndex))).toEqual(items.map(item => item.absoluteIndex));
+  expect(layoutCandidates({ ...base, orientation: "vertical", firstRowTrailingWidth: 32 })).toEqual(layoutCandidates({ ...base, orientation: "vertical" }));
+});
+
+test("tail reservation preserves finite widths order and reachable originals", () => {
+  for (const panelWidth of [280, 800]) for (const count of [0, 1, 8]) {
+    const items = candidates(count, 50).map((item, index) => ({ ...item, measuredWidth: index === 0 ? 5000 : 50 }));
+    const before = JSON.stringify(items);
+    for (const orientation of ["horizontal", "vertical"] as const) for (const reserve of [0, 32, NaN, -10, Infinity]) {
+      const input = { items, orientation, expanded: true, panelWidth, firstRowTrailingWidth: reserve };
+      const result = layoutCandidates(input);
+      expect(result.rows.flatMap(row => row.cells.map(cell => cell.absoluteIndex))).toEqual(items.map(item => item.absoluteIndex));
+      for (const [index, row] of result.rows.entries()) {
+        const occupied = row.cells.reduce((width, cell) => {
+          expect(Number.isFinite(cell.availableTextWidth) && cell.availableTextWidth >= 0).toBe(true);
+          return width + cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH;
+        }, Math.max(0, row.cells.length - 1) * HORIZONTAL_CELL_SPACING);
+        const tail = orientation === "horizontal" && index === 0 && reserve === 32 ? 32 : 0;
+        expect(occupied <= panelWidth - 14.5 - tail).toBe(true);
+      }
+      expect(JSON.stringify(items)).toBe(before);
+    }
+  }
+});
+
 function candidates(
   count: number,
   measuredWidth = 8,

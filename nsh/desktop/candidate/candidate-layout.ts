@@ -26,6 +26,7 @@ export interface CandidateLayoutInput {
   readonly orientation: CandidateOrientation;
   readonly expanded: boolean;
   readonly panelWidth?: number;
+  readonly firstRowTrailingWidth?: number;
 }
 
 export interface CandidateLayoutCell {
@@ -58,10 +59,8 @@ export function layoutCandidates(
     panelWidth -
     candidateMetrics.contentInsets.left -
     candidateMetrics.contentInsets.right;
-  const maximumTextWidth = Math.max(
-    0,
-    contentWidth - CANDIDATE_CELL_RESERVED_WIDTH,
-  );
+  const trailingWidth = Number.isFinite(input.firstRowTrailingWidth) && (input.firstRowTrailingWidth ?? 0) > 0
+    ? Math.min(input.firstRowTrailingWidth ?? 0, contentWidth - CANDIDATE_CELL_RESERVED_WIDTH) : 0;
   const maximumRows =
     input.orientation === "vertical"
       ? MAX_VERTICAL_VISIBLE_ROWS
@@ -71,6 +70,7 @@ export function layoutCandidates(
   const rows: { cells: CandidateLayoutCell[] }[] = [];
   let cells: CandidateLayoutCell[] = [];
   let occupiedWidth = 0;
+  const rowWidth = () => contentWidth - (input.orientation === "horizontal" && rows.length === 0 ? trailingWidth : 0);
 
   for (let itemIndex = 0; itemIndex < input.items.length; itemIndex += 1) {
     if (rows.length === maximumRows) {
@@ -81,16 +81,16 @@ export function layoutCandidates(
       Number.isFinite(item.measuredWidth) && item.measuredWidth > 0
         ? item.measuredWidth
         : 0;
-    const availableTextWidth = Math.min(measuredWidth, maximumTextWidth);
-    const cellWidth = availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH;
+    const textWidth = () => Math.min(measuredWidth, Math.max(0, rowWidth() - CANDIDATE_CELL_RESERVED_WIDTH));
+    const cellWidthBeforeWrap = textWidth() + CANDIDATE_CELL_RESERVED_WIDTH;
     const itemLimit =
       input.orientation === "vertical" ? 1 : MAX_HORIZONTAL_ITEMS_PER_ROW;
     const widthWithCell =
       cells.length === 0
-        ? cellWidth
-        : occupiedWidth + HORIZONTAL_CELL_SPACING + cellWidth;
+        ? cellWidthBeforeWrap
+        : occupiedWidth + HORIZONTAL_CELL_SPACING + cellWidthBeforeWrap;
 
-    if (cells.length === itemLimit || widthWithCell > contentWidth) {
+    if (cells.length === itemLimit || widthWithCell > rowWidth()) {
       rows.push({ cells });
       cells = [];
       occupiedWidth = 0;
@@ -99,6 +99,8 @@ export function layoutCandidates(
       }
     }
 
+    const availableTextWidth = textWidth();
+    const cellWidth = availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH;
     cells.push({
       itemIndex,
       absoluteIndex: item.absoluteIndex,

@@ -27,6 +27,9 @@ jobs:
         run: cargo test --lib --test distribution --test distribution_http
       - name: Check Windows desktop bindings
         run: cargo check --manifest-path ../../nsh/desktop/Cargo.toml
+      - name: Verify Windows installer preflight
+        shell: pwsh
+        run: ../../nsh/desktop/scripts/tests/build-windows.test.ps1
   check:
     runs-on: macos-latest
     steps:

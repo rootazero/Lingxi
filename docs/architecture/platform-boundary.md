@@ -45,6 +45,7 @@ Unsupported or unverified local toolchains stop at the corresponding gate. The c
 
 ## 构建与签名
 
+- 桌面安装范围与用户数据范围分离。Windows 安装向导提供「所有用户」（默认，写入系统 Program Files）与「仅当前用户」（无需提权）两个选项；配置、学习与词库仍按用户独立存放。未来 Linux 安装交付须提供同等范围选择，默认系统级；操作系统包管理器只支持系统级时，另提供明确的当前用户安装入口，按 Linux/XDG 路径与权限规则落地，不复用 Windows 安装器。
 - 直接在 Xcode 构建 iOS 前，首次检出或更新 Rust/FFI 后，从仓库根运行 `bash apple/ios/Scripts/build-rust-ios.sh`。Xcode 使用生成的本地静态库，不会自动重建 Rust；Debug 与 Release 的模拟器构建都只支持 `arm64`。
 - simulator CI lane：复用共享 Rust simulator archive，使用 `CODE_SIGNING_ALLOWED=NO`；interactive simulator lane 使用 Xcode 本地签名，供键盘宿主连接验证。
 - device/archive lane：必须显式提供 Apple signing identity、team/profile 或 `xcodebuild` 等价签名参数；未提供时只能报告“未执行”，不得伪造已签名结果。

@@ -1,16 +1,16 @@
 # Windows NSH desktop
 
-This is the production NSH desktop shell. It uses the shared Lingxi engine through `platform-only/windows`; it is not the earlier temporary spike and does not install a system-wide IME.
+This is the NSH desktop app, not a system-wide Windows input method. It uses the shared Lingxi engine through `platform-only/windows` and opens Settings on startup. To try typing, open **窗口 → 输入预览** (or press `Ctrl+Shift+P` inside the app). It does not register a TSF input profile, appear in the Windows input method switcher, or accept input in other apps.
 
 For the cross-platform boundary and target status, see [the platform architecture map](../../docs/architecture/platform-boundary.md), [the approved boundary design](../../docs/superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md), and [the validation report](../../docs/superpowers/verification/2026-11-13-nsh-cross-platform-ui.md). Windows owns the native lifecycle, `%APPDATA%` configuration and learning paths, packaged resource resolution, and FFI host lifetime. The shared TSX workbench consumes the stable `DesktopHost` value contract. Linux and Android remain design-defined and environment-blocked; this package does not claim either target.
 
 ## Prerequisites
 
 - Windows and PowerShell 5.1 or later.
-- Rust and Cargo on `PATH`.
+- Rust, Cargo, OpenSSL (`openssl.exe`, for the TLS test), and Inno Setup 6 (`ISCC.exe`) on `PATH`.
 - NSH 0.6.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
-- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx`. Build them with the existing core workflow if they are absent.
-- Formal `core/data/out/english-words.tsv`, `emoji-annotations.tsv`, `NOTICE-english.txt` and `NOTICE-emoji.txt`. Prepare these only when needed; staging copies and validates the official resource set without regenerating it.
+- Set `LINGXI_DICTIONARY_CHANNEL_URL` to the published HTTPS dictionary channel in the build shell. The packaged app downloads dictionaries independently on first use; the installer does not contain dictionaries.
+- The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx` and the supplemental outputs needed by the tests. Generate missing outputs with the existing core workflow; these are development and test inputs only.
 
 ## Validation and packaging
 
@@ -24,13 +24,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\nsh\desktop\scripts\build-
 
 The script resolves the repository from its own location, so invoking it by absolute path works from any caller working directory. It fails on script errors and every nonzero external exit code, and runs these steps in order:
 
-1. Stage the four official dictionaries, two NOTICE files and their SHA256 manifest.
-2. Run `cargo test --manifest-path platform-only/windows/Cargo.toml`.
+1. Validate the dictionary channel and build tools, then remove legacy bundled dictionary outputs.
+2. Run `cargo test --release --manifest-path platform-only/windows/Cargo.toml`.
 3. Run `nsh check` from `nsh/desktop`.
 4. Run `nsh test` from `nsh/desktop`.
-5. Run `nsh package --target windows` from `nsh/desktop`.
+5. Run `nsh package --target windows` from `nsh/desktop` to generate the portable directory, ZIP, and Inno Setup recipe. Discard NSH's default per-user installer.
+6. Reject bundled dictionary data, configure the Windows install-scope chooser, and compile a fresh `nsh/desktop/.nsh/out/lingxi-setup.exe` before reporting success.
 
-It prints the resulting package directory and executable, and fails if `nsh/desktop/.nsh/out/lingxi-desktop/lingxi-desktop.exe` is absent. NSH 0.6.0 normally writes a Windows package directory, ZIP and Inno Setup script; NSH can also build the installer when Inno Setup 6 is installed. Lingxi's build script adds no installer or signing steps.
+The interactive installer defaults to **all users** (`%ProgramFiles%\lingxi`, elevation required) and offers **current user** (`%LOCALAPPDATA%\Programs\lingxi` by default, no elevation). An existing custom directory may be remembered within the selected scope. If the earlier diagnostic `lingxi-desktop` build is installed, uninstall it first to avoid leaving its old shortcuts or executable behind. Neither mode moves configuration or dictionaries out of the current user's `%APPDATA%\Lingxi`. The script prints the installer and portable executable paths; it does not sign the installer.
 
 ## Development run
 
@@ -42,14 +43,14 @@ Set-Location nsh\desktop
 nsh run
 ```
 
-If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly when no complete package layout exists. Packaged executables resolve staged resources beside the exe under `nsh/assets/resources`, with `resources` as the secondary packaged layout. A complete package must have a valid `manifest.json`: base/domain metadata and bytes are mandatory; each optional English/Emoji source degrades independently on missing, invalid, oversized or mismatching data/metadata. A rejected package manifest does not fall back to development files.
+If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly. Packaged builds resolve independently installed dictionaries from the configuration directory's `dict` folder; see the [distribution rules](../../docs/architecture/platform-boundary.md).
 
 ## Isolated APPDATA testing
 
 Launch the packaged exe with an override on the child process only. From the repository root:
 
 ```powershell
-$proofExe = (Resolve-Path '.\nsh\desktop\.nsh\out\lingxi-desktop\lingxi-desktop.exe').Path
+$proofExe = (Resolve-Path '.\nsh\desktop\.nsh\out\lingxi\lingxi.exe').Path
 $proofData = Join-Path $env:TEMP ('lingxi-nsh-proof-' + [Guid]::NewGuid().ToString('N'))
 $start = New-Object System.Diagnostics.ProcessStartInfo
 $start.FileName = $proofExe

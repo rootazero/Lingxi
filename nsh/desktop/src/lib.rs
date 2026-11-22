@@ -55,11 +55,8 @@ impl Native {
         })
     }
 
-    /// Creates the user host; asset URLs keep dictionaries in the package.
-    pub fn create_user_host(
-        _base_dictionary_url: String,
-        _domain_dictionary_url: String,
-    ) -> DesktopHost {
+    /// Creates the user host using the platform's independent dictionary installation.
+    pub fn create_user_host() -> DesktopHost {
         DesktopHost {
             host: platform::create_user_host(Path::new(env!("CARGO_MANIFEST_DIR"))),
             ai: ai_bridge::AiBridge::default(),

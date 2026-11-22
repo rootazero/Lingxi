@@ -232,8 +232,14 @@ fn display_decoding_keeps_raw_keys_for_odd_and_invalid_input() {
         // 全拼方案不受影响。
         assert_eq!(InputScheme::QuanPin.display_pinyin(b"ni'hao"), "ni'hao");
     }
-    // 小鹤保持历史行为：uu = shu。
+    // 小鹤保持历史行为：uu = shu；显式分隔符保留，但不能参与机械两键分组。
     let xiaohe = must_scheme("xiaohe");
     assert_eq!(xiaohe.display_pinyin(b"uurufa"), "shurufa");
     assert_eq!(xiaohe.display_pinyin(b"uuruf"), "shuruf");
+    assert_eq!(xiaohe.display_pinyin(b"ni'hc"), "ni'hao");
+    assert_eq!(xiaohe.display_pinyin(b"hc'"), "hao'");
+    assert_eq!(xiaohe.display_pinyin(b"ni''hc"), "ni''hao");
+    assert_eq!(xiaohe.display_pinyin(b"'hc"), "'hao");
+    assert_eq!(xiaohe.display_pinyin(b"hch"), "haoh");
+    assert_eq!(xiaohe.display_pinyin(b"ap"), "ap");
 }

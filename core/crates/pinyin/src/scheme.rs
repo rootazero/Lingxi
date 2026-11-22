@@ -134,19 +134,29 @@ impl DoublePinyinScheme {
     }
 }
 
-/// 显示用的按键解码：两个键一组，能解出音节就写标准拼音，否则原样保留这对键；末尾落单
-/// 的键同样原样保留。只影响显示，上屏仍走 [`crate::Engine::enter`] 的原始按键。
+/// 显示用的按键解码：顺序消费共享双拼单元。完整键对写标准拼音并保留其尾部分隔符；
+/// 独立分隔符、落单键与无法解码的键对原样保留。只影响显示，上屏仍走原始按键。
 fn display_pinyin(table: &shuangpin::Scheme, keys: &[u8]) -> String {
     let mut out = String::with_capacity(keys.len() * 2);
-    let (pairs, rest) = keys.as_chunks::<2>();
-    for pair in pairs {
-        match table.decode_pair(pair[0], pair[1]).and_then(syllable) {
-            Some(text) => out.push_str(text),
-            None => out.push_str(&String::from_utf8_lossy(pair)),
-        }
-    }
-    if !rest.is_empty() {
-        out.push_str(&String::from_utf8_lossy(rest));
+    let mut offset = 0;
+    while let Some(unit) = shuangpin::unit_at(table, keys, offset) {
+        offset += match unit {
+            shuangpin::ShuangpinUnit::Pair { id, consumed, .. } => {
+                if let Some(text) = syllable(id) {
+                    out.push_str(text);
+                }
+                if consumed == 3 {
+                    out.push('\'');
+                }
+                consumed
+            }
+            shuangpin::ShuangpinUnit::Single { raw, .. }
+            | shuangpin::ShuangpinUnit::Separator { raw }
+            | shuangpin::ShuangpinUnit::Invalid { raw, .. } => {
+                out.push_str(&String::from_utf8_lossy(raw));
+                raw.len()
+            }
+        };
     }
     out
 }

@@ -36,6 +36,59 @@ pub fn table_for_name(name: &str) -> Option<&'static Scheme> {
 use crate::keyboard::neighbors;
 use crate::spec::{Edge, EdgeOptions, SpellingKind, SyllableSpec, fuzzy_edges};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShuangpinUnit<'a> {
+    Pair {
+        id: u16,
+        raw: &'a [u8],
+        consumed: usize,
+    },
+    Single {
+        spec: SyllableSpec,
+        raw: &'a [u8],
+    },
+    Separator {
+        raw: &'a [u8],
+    },
+    Invalid {
+        raw: &'a [u8],
+        consumed: usize,
+    },
+}
+
+/// 从 `offset` 投影一个借用的双拼单元，保留原始键跨度供显示与普通取边共用。
+pub(crate) fn unit_at<'a>(
+    table: &Scheme,
+    keys: &'a [u8],
+    offset: usize,
+) -> Option<ShuangpinUnit<'a>> {
+    let first = *keys.get(offset)?;
+    let next = offset.checked_add(1)?;
+    if first == b'\'' {
+        return Some(ShuangpinUnit::Separator {
+            raw: keys.get(offset..next)?,
+        });
+    }
+    let Some(second) = keys.get(next).copied() else {
+        let raw = keys.get(offset..next)?;
+        return Some(match table.decode_single(first) {
+            Some(spec) => ShuangpinUnit::Single { spec, raw },
+            None => ShuangpinUnit::Invalid { raw, consumed: 1 },
+        });
+    };
+    let pair_end = next.checked_add(1)?;
+    let (raw, consumed) = if keys.get(pair_end) == Some(&b'\'') {
+        let end = pair_end.checked_add(1)?;
+        (keys.get(offset..end)?, 3)
+    } else {
+        (keys.get(offset..pair_end)?, 2)
+    };
+    Some(match table.decode_pair(first, second) {
+        Some(id) => ShuangpinUnit::Pair { id, raw, consumed },
+        None => ShuangpinUnit::Invalid { raw, consumed },
+    })
+}
+
 /// 从 `at` 出发的边：`at` 与 `at + 1` 都有键则解码一对（附模糊音与纠错边），只剩一键则是
 /// 末尾单键的简拼边。先判断 `at` 是否在界内，再对它做加法，避免 `at == usize::MAX` 时溢出。
 pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
@@ -284,5 +337,53 @@ mod tests {
         );
         // 末尾单键不纠错
         assert_eq!(edges_at(&XIAOHE, b"hcd", 2, &options).len(), 1);
+    }
+
+    #[test]
+    fn units_report_pair_separator_single_and_invalid_consumption() {
+        let hao = syllable_id("hao").unwrap();
+        assert_eq!(
+            unit_at(&XIAOHE, b"hcde", 0),
+            Some(ShuangpinUnit::Pair {
+                id: hao,
+                raw: b"hc",
+                consumed: 2,
+            })
+        );
+        assert_eq!(
+            unit_at(&XIAOHE, b"ni'hc", 0),
+            Some(ShuangpinUnit::Pair {
+                id: syllable_id("ni").unwrap(),
+                raw: b"ni'",
+                consumed: 3,
+            })
+        );
+        assert_eq!(
+            unit_at(&XIAOHE, b"'hc", 0),
+            Some(ShuangpinUnit::Separator { raw: b"'" })
+        );
+        assert_eq!(
+            unit_at(&XIAOHE, b"h", 0),
+            Some(ShuangpinUnit::Single {
+                spec: XIAOHE.decode_single(b'h').unwrap(),
+                raw: b"h",
+            })
+        );
+        assert_eq!(
+            unit_at(&XIAOHE, b"ap'", 0),
+            Some(ShuangpinUnit::Invalid {
+                raw: b"ap'",
+                consumed: 3,
+            })
+        );
+        assert_eq!(
+            unit_at(&XIAOHE, b"1", 0),
+            Some(ShuangpinUnit::Invalid {
+                raw: b"1",
+                consumed: 1,
+            })
+        );
+        assert_eq!(unit_at(&XIAOHE, b"hc", 2), None);
+        assert_eq!(unit_at(&XIAOHE, b"hc", usize::MAX), None);
     }
 }

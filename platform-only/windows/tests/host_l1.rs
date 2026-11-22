@@ -508,6 +508,41 @@ fn settings_roundtrip_real_core_values_and_info() {
 }
 
 #[test]
+fn shuangpin_scheme_names_and_codes_round_trip_through_host() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("settings-shuangpin-schemes");
+    let mut host = host(&dir, DesktopConfig::default());
+
+    for (name, code) in [
+        ("xiaohe", 1),
+        ("ziranma", 2),
+        ("microsoft", 3),
+        ("sogou", 4),
+        ("abc", 5),
+        ("jiajia", 6),
+        ("ziguang", 7),
+    ] {
+        let mut requested = host.settings();
+        requested.input_scheme = name.to_owned();
+        let applied = host.apply_settings(requested);
+        assert_eq!(applied.persistence_error, "");
+        assert_eq!(applied.snapshot.status, "ready");
+
+        let mapped_name = host.settings().input_scheme;
+        assert_eq!(mapped_name, name);
+        let mut roundtrip = host.settings();
+        roundtrip.input_scheme = mapped_name;
+        let reapplied = host.apply_settings(roundtrip);
+        assert_eq!(reapplied.persistence_error, "");
+        assert_eq!(reapplied.snapshot.status, "ready");
+
+        let info = host.info().unwrap();
+        assert_eq!(info.scheme, name);
+        assert_eq!(info.scheme_code, code);
+    }
+}
+
+#[test]
 fn ui_only_settings_do_not_disturb_core_or_snapshot() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
     let dir = TestDir::new("settings-ui-only");

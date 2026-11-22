@@ -93,13 +93,13 @@ pub(crate) fn unit_at<'a>(
 /// 既有的 Exact/fuzzy/correction、Abbrev 与 separator 语义。无效键对仍可尝试邻键纠错。
 pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
     match unit_at(scheme, keys, at) {
-        Some(ShuangpinUnit::Pair { raw, consumed, .. }) => {
+        Some(ShuangpinUnit::Pair { id, raw, consumed }) => {
             let len = u8::try_from(consumed).expect("shuangpin pairs consume two or three keys");
-            pair_edges(scheme, raw[0], raw[1], len, options)
+            pair_edges(scheme, raw[0], raw[1], len, Some(id), options)
         }
         Some(ShuangpinUnit::Invalid { raw, consumed }) if consumed >= 2 => {
             let len = u8::try_from(consumed).expect("shuangpin pairs consume two or three keys");
-            pair_edges(scheme, raw[0], raw[1], len, options)
+            pair_edges(scheme, raw[0], raw[1], len, None, options)
         }
         Some(ShuangpinUnit::Invalid { .. }) => Vec::new(),
         Some(ShuangpinUnit::Single { spec, .. }) => vec![Edge {
@@ -141,8 +141,14 @@ pub fn fallback_edges_at(scheme: &Scheme, keys: &[u8], at: usize) -> Vec<Edge> {
 
 /// 一对键：`Exact` 边、它的 `Fuzzy` 边、两键各试一次邻键替换得到的 `Correction` 边（去掉与
 /// `Exact` 相同或重复的音节）。所有边共享单元投影给出的原始跨度。
-fn pair_edges(scheme: &Scheme, first: u8, second: u8, len: u8, options: &EdgeOptions) -> Vec<Edge> {
-    let exact = scheme.decode_pair(first, second);
+fn pair_edges(
+    scheme: &Scheme,
+    first: u8,
+    second: u8,
+    len: u8,
+    exact: Option<u16>,
+    options: &EdgeOptions,
+) -> Vec<Edge> {
     let mut edges: Vec<Edge> = exact
         .map(|id| edge(id, SpellingKind::Exact, len))
         .into_iter()

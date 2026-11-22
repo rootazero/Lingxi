@@ -199,6 +199,8 @@ impl WindowsHost {
 
     pub(crate) fn adopt_dictionary_replacement(&mut self, mut replacement: Self) {
         // Preparation checked idle state and epoch capacity while the caller held the host lock.
+        let recovering_resource_error =
+            self.engine.is_none() && self.error_status == "resourceError";
         self.error = None;
         self.error_status = "ready";
         self.invalidate_output_context();
@@ -212,6 +214,11 @@ impl WindowsHost {
         self.active_extension_ids = std::mem::take(&mut replacement.active_extension_ids);
         self.sources = replacement.sources.clone();
         self.frame = replacement.frame.clone();
+        if recovering_resource_error {
+            self.library_write_disabled = replacement.library_write_disabled;
+            self.library_save_pending = replacement.library_save_pending;
+            self.learning_write_disabled = replacement.learning_write_disabled;
+        }
         self.engine_epoch += 1;
         self.set_learning_write_gate();
     }

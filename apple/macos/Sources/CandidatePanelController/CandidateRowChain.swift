@@ -58,6 +58,13 @@ public struct CandidateViewport: Equatable, Sendable {
         self.spacing = spacing
         self.packing = packing
     }
+
+    public func withHighlight(_ highlight: UInt32) -> CandidateViewport? {
+        guard rows.contains(where: { $0.start <= highlight && highlight < $0.end }) else { return nil }
+        return CandidateViewport(start: start, highlight: highlight, rows: rows, items: items,
+            candidateRevision: candidateRevision, layoutRevision: layoutRevision,
+            availableWidth: availableWidth, spacing: spacing, packing: packing)
+    }
 }
 
 public enum CandidateRowChainError: Error, Equatable, Sendable {

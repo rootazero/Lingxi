@@ -354,11 +354,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         return CandidateNavigationPlan(start: startRow.start, highlight: targetRow.start)
     }
 
-    /// 高亮当前行 / 推到含高亮的最近可见行（不变则不调 `setView`）。
-    ///
-    /// 与 ``navigate(delta:snapshot:expanded:measure:)`` 的差别：`reconcile` 不基于
-    /// 当前行 + delta，而是**直接**把 highlight 所在行设为首行；仅收起且高亮
-    /// 已在当前视口首项时不调 `setView`，重建 viewport 后返回。
+    /// 确保指定高亮可见。展开时保留仍包含高亮的视口；否则以高亮所在行起始。
+    /// 收起且高亮已是视口首项时，可以复用上一帧而不调 `setView`。
     ///
     /// - Returns: 含 highlight 的 viewport；highlight 不在已知链中但也无更多可读 ⇒ `nil`。
     /// - Throws: ``CandidateNavigationError`` 任一子类。
@@ -414,14 +411,14 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         if observedTotal == nil { try bootstrapTotal(generation: generation, measure: measure) }
         let currentRowIndex = try ensureChainCovers(highlight: highlight, generation: generation, measure: measure)
 
-        // 若 highlight 已在当前 viewport.rows 中 → 仍然 setView 一次，让 Rust 的窗口
-        // 与协调器 viewport 对齐到 highlight 所在行首；这与 navigate 的语义一致。
+        guard chain.confirmedRows.indices.contains(currentRowIndex) else { return nil }
         let start: UInt32
-        if currentRowIndex >= 0, currentRowIndex < chain.confirmedRows.count {
-            start = chain.confirmedRows[currentRowIndex].start
+        if expanded, let current = lastResult, current.frame.generation == generation,
+           current.viewport.rows.contains(where: { $0.start <= highlight && highlight < $0.end }) {
+            // A redisplay must not undo the stable viewport chosen by row navigation.
+            start = current.viewport.start
         } else {
-            // 没找到行（链已耗尽且 highlight 不在已知行内）：当作边界。
-            return nil
+            start = chain.confirmedRows[currentRowIndex].start
         }
 
         try prepareRows(start: start, generation: generation, expanded: expanded, measure: measure)
@@ -540,6 +537,20 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         try validateConfigured()
         guard frame.error == nil, frame.windowStart == plan.start, frame.highlight == plan.highlight else {
             throw CandidateNavigationError.invalidSlice
+        }
+        // A navigation still uses the authoritative Rust frame. Reuse only rows fully
+        // covered by the unchanged frame prefix; short ABI frames still need the slice.
+        if expanded, let previous = lastResult, previous.viewport.start == plan.start,
+           (previous.viewport.rows.count == CandidateLayoutEngine.expandedRows || previous.viewport.rows.last?.end == observedTotal),
+           previous.frame.hasMore == frame.hasMore,
+           let viewport = previous.viewport.withHighlight(plan.highlight),
+           frame.candidates.count >= viewport.items.count,
+           previous.frame.candidates.count >= viewport.items.count,
+           frame.candidates.prefix(viewport.items.count).elementsEqual(previous.frame.candidates.prefix(viewport.items.count)) {
+            let result = CandidateNavigationResult(frame: frame, viewport: viewport)
+            currentGeneration = frame.generation
+            lastResult = result
+            return result
         }
         try prepareRows(start: plan.start, generation: frame.generation, expanded: expanded, measure: measure)
         let sourceItems: [CandidateItem]

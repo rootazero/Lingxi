@@ -470,6 +470,38 @@ final class InputControllerV2UITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testExpandedTypedRowNavigationKeepsViewportAndRebindsNumberSelection() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        XCTAssertTrue(h.press(125, characters: "\u{F701}"))
+        let viewport = try XCTUnwrap(h.panel.currentViewport)
+        let initial = try XCTUnwrap(h.panel.visibleSnapshot)
+        let oldNumberOne = try XCTUnwrap(h.panel.visibleSelectionPayload(forSlot: 0))
+        let secondRow = try XCTUnwrap(viewport.rows.dropFirst().first)
+
+        XCTAssertTrue(h.press(125, characters: "\u{F701}"))
+        let next = try XCTUnwrap(h.panel.visibleSnapshot)
+        XCTAssertEqual(h.panel.currentViewport?.rows, viewport.rows)
+        XCTAssertEqual(next.highlight, secondRow.start)
+        XCTAssertEqual(next.candidateRevision, initial.candidateRevision, "Navigation does not replace the candidate order")
+        XCTAssertGreaterThan(next.generation, initial.generation)
+
+        XCTAssertTrue(h.controller.navigateV2(.reconcile))
+        XCTAssertEqual(h.panel.currentViewport?.rows, viewport.rows)
+        XCTAssertEqual(h.panel.visibleSnapshot?.highlight, secondRow.start)
+        let numberOne = try XCTUnwrap(h.panel.visibleSelectionPayload(forSlot: 0))
+        XCTAssertEqual(numberOne.absoluteIndex, secondRow.start)
+        XCTAssertEqual(numberOne.generation, next.generation)
+        // Stale clicks are consumed but must not write to the client.
+        XCTAssertTrue(h.controller.selectCandidate(payload: oldNumberOne))
+        XCTAssertTrue(h.client.insertions.isEmpty)
+        let publication = try XCTUnwrap(h.controller.installedV2Publication)
+        let expected = try XCTUnwrap(publication.entry(forAbsolute: secondRow.start)?.text)
+        XCTAssertTrue(h.press(18, characters: "1"))
+        XCTAssertEqual(h.client.insertions, [expected])
+    }
+
     /// 收起态 `[` / `↑` 同样走一条分支：本已收起时只是消费，不得改变视口行数。
     @MainActor
     func testCollapseDirectiveWhileCollapsedKeepsSingleRow() throws {

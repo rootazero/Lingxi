@@ -6,6 +6,8 @@
 - 文档工作树：`/Volumes/TBU4/Workspace/Lingxi-nav-bundle-closeout`。
 - 本次只创建本文，不修改 Swift、Rust、FFI、旧 spec、截图或安装包。
 
+> 后续实现说明：本文中「高亮行始终置顶」是当时的交互约定，不再作为 macOS 横排展开导航或 Windows/Linux 的移植要求。现行行为与验收见[桌面候选框：行导航、刷新与验收](../../architecture/desktop-candidate-navigation.md)。
+
 ## 1. 目标、覆盖关系与边界
 
 目标是**完全复刻 macOS 系统「简体拼音」候选窗**，不是保留现有小字号列表再调整几个色值。默认外观包含原生单行胶囊、展开顶部词条行及网格、分隔线和底栏；默认候选窗不显示拼音，拼音继续由客户端内联 marked text 显示。字号、编号、间距、颜色、材质、选中态、位置、鼠标/AX 与快捷键都属于验收面，不能以“肉眼差不多”替代证据。

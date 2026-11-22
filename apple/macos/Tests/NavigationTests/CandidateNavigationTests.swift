@@ -172,6 +172,44 @@ final class CandidateNavigationTests: XCTestCase {
                                                expanded: true, measure: rowMeasure))
     }
 
+    func testExpandedRedisplayKeepsScrolledViewportWhileHighlightIsVisible() throws {
+        let (_, coordinator) = try fixture(count: 80)
+        let rowMeasure: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: 20, keySpan: item.keySpan)
+        }
+        let initial = try XCTUnwrap(coordinator.reconcile(
+            highlight: 8, snapshot: snapshot(coordinator, indices: []), expanded: true, measure: rowMeasure
+        ))
+        let next = try XCTUnwrap(coordinator.navigate(delta: 1,
+            snapshot: snapshot(coordinator, generation: initial.frame.generation, highlight: 8,
+                               indices: initial.viewport.items.map(\.absoluteIndex)),
+            expanded: true, measure: rowMeasure))
+        XCTAssertEqual(next.viewport.highlight, 12)
+
+        // A host redisplay knows the current generation, but doesn't pass panel indices.
+        let redisplayed = try XCTUnwrap(coordinator.reconcile(highlight: 12,
+            snapshot: snapshot(coordinator, generation: next.frame.generation, highlight: 12, indices: []),
+            expanded: true, measure: rowMeasure))
+        XCTAssertEqual(redisplayed.viewport.rows.map(\.start), [8, 12, 16, 20, 24])
+        XCTAssertEqual(redisplayed.viewport.highlight, 12)
+        XCTAssertEqual(redisplayed.frame.windowStart, 8)
+    }
+
+    func testExpandedSameViewportNavigationDoesNotFetchAnotherSlice() throws {
+        let (backend, coordinator) = try fixture(count: 80)
+        let initial = try XCTUnwrap(coordinator.reconcile(
+            highlight: 0, snapshot: snapshot(coordinator, indices: []), expanded: true, measure: measure
+        ))
+        backend.trace.removeAll()
+        let visible = snapshot(coordinator, generation: initial.frame.generation,
+                               indices: initial.viewport.items.map(\.absoluteIndex))
+        let next = try XCTUnwrap(coordinator.navigate(delta: 1, snapshot: visible, expanded: true, measure: measure))
+        XCTAssertEqual(backend.trace, ["view:0:3"])
+        XCTAssertEqual(next.viewport.items, initial.viewport.items)
+        XCTAssertEqual(next.viewport.highlight, 3)
+        XCTAssertGreaterThan(next.frame.generation, initial.frame.generation)
+    }
+
     /// 重复 activate（activationToken 变化）后，旧 activation 的可见快照一律 stale，
     /// 且不触碰后端（不 query / 不 setView）。新 activation 下重新构造的快照可用。
     func testReactivationMakesPreviousSnapshotStale() throws {

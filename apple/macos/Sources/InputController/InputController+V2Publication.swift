@@ -123,6 +123,23 @@ extension InputController {
         return count
     }
 
+    private func canReuseV2CandidateOrder(_ publication: V2Publication) -> Bool {
+        guard let previous = installedV2Publication else { return false }
+        // Same-frame transactions need a new host revision to reject the old payload.
+        return publication.receipt.frameGeneration > previous.receipt.frameGeneration
+            && previous.stamp.handleEpoch == publication.stamp.handleEpoch
+            && previous.stamp.activationToken == publication.stamp.activationToken
+            && previous.stamp.clientToken == publication.stamp.clientToken
+            && previous.stamp.sessionID == publication.stamp.sessionID
+            && previous.stamp.candidateRevision == publication.stamp.candidateRevision
+            && previous.stamp.publicationRevision == publication.stamp.publicationRevision
+            && previous.displayRevision == publication.displayRevision
+            && previous.geometryRevision == publication.geometryRevision
+            && previous.firstPageCount == publication.firstPageCount
+            && previous.tailSlots == publication.tailSlots
+            && previous.visibleEntries == publication.visibleEntries
+    }
+
     /// 先构建并校验全部显示值，再一次绑定面板、publication 与选择镜像；从不 apply 文档。
     func trackBPublishV2(_ publication: V2Publication, frame: FrameSnapshot) -> Bool {
         guard let frozen = v2Geometry, v2GeometryIsCurrent(frozen),
@@ -143,7 +160,10 @@ extension InputController {
             let horizontal = frozen.preferences.orientation == .horizontal
             let result: CandidateNavigationResult? = try hostContext.sync {
                 guard frameGate.acceptDisplay(frame) else { throw CandidateNavigationError.staleSnapshot }
-                if installedV2Publication?.stamp != publication.stamp {
+                // Typed navigation advances freshness, but does not install a new order.
+                // Keep the row chain while rebinding every selection to the new frame.
+                if installedV2Publication?.stamp != publication.stamp,
+                   !canReuseV2CandidateOrder(publication) {
                     navigation.invalidateCandidates()
                 }
                 if navigationMeasurement != measurement { navigation.invalidateLayout() }

@@ -21,6 +21,10 @@ The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-1
 - Future Android code owns `LingxiInputMethodService`, mobile layout, and `AndroidInputConnectionAdapter`. It shares typed input/frame/settings values and core/FFI semantics only; it does not share desktop windows, resize events, workbench initialization, or fixed desktop candidate widths.
 - `core/` and `core/crates/ffi` remain platform-independent. Platform hosts may copy ABI results into owned frames, but platform UI types and borrowed C pointers do not cross into TypeScript or Kotlin.
 
+### 桌面候选框导航
+
+[桌面候选框：行导航、刷新与验收](desktop-candidate-navigation.md)记录 macOS 展开候选框的稳定视口规则、选择身份与缓存边界，以及 Windows/Linux 的移植顺序和实机验收方法。跨平台复用交互规则，不复用 macOS 窗口代码。
+
 ### Target status and native gates
 
 | Target | Status | Required evidence before support claim |

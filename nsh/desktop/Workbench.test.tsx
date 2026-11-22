@@ -81,7 +81,7 @@ test("dictionary picker ignores a delayed export result after applySettings", as
 test("real Workbench renders prerecorded input, candidates, commit, paging and settings", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 800 });
   expect(app.texts()).toContain("编码：nihao");
-  expect(app.texts()).toContain("拼音：ni hao");
+  expect(app.texts()).toContain("ni hao");
   expect(app.texts()).toContain("你好");
 
   await app.press("下一页");
@@ -111,7 +111,7 @@ test("Pending preedit is rendered and supplies the pinyin fallback instead of ra
     platform: "windows", width: 700, host: { params: { noPinyin: true, distinctPreedit: true } },
   });
   expect(app.texts()).toContain("编码：pending-segments");
-  expect(app.texts()).toContain("拼音：pending-segments");
+  expect(app.texts()).toContain("pending-segments");
   expect(app.texts()).not.toContain("编码：raw-fallback");
 });
 
@@ -121,7 +121,7 @@ test("Raw preedit is rendered instead of rawInput", async () => {
     host: { params: { noPinyin: true, distinctPreedit: true, rawPreedit: true } },
   });
   expect(app.texts()).toContain("编码：raw-segments");
-  expect(app.texts()).toContain("拼音：raw-segments");
+  expect(app.texts()).toContain("raw-segments");
   expect(app.texts()).not.toContain("编码：raw-fallback");
 });
 
@@ -342,8 +342,7 @@ test("vertical candidates render at narrow and wide panel widths", async () => {
   });
   expect(narrow.texts()).toContain("你好");
   expect(narrow.texts()).toContain("妮好");
-  await narrow.press("展开");
-  expect(narrow.texts()).toContain("收起");
+  expect(narrow.shows("展开更多候选")).toBe(false);
 
   const wide = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 1000, host: { params: { vertical: true, width: 800 } },

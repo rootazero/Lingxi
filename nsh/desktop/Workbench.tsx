@@ -572,12 +572,8 @@ export function Workbench(props: {
             <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme().selectionText : theme().candidateText }}>中文</Text></Button>
             <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme().selectionText : theme().candidateText }}>英文</Text></Button>
           </View>
-          <If when={settings().showPinyinInCandidates && (snapshot().displayPinyin || editingText(snapshot()))}>
-            <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>
-              拼音：{snapshot().displayPinyin || editingText(snapshot())}
-            </Text>
-          </If>
           <CandidateView
+            preeditText={snapshot().displayPinyin || editingText(snapshot())}
             aiWords={aiState().words}
             aiPromoted={aiState().promoted}
             onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}

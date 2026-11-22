@@ -1,0 +1,21 @@
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path ([IO.Path]::GetTempPath()) ('lingxi-recipe-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $dir | Out-Null
+try {
+    $recipe = Join-Path $dir 'lingxi.iss'
+    [IO.File]::WriteAllLines($recipe, @('[Setup]', 'DefaultDirName={autopf}\lingxi', 'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', 'Source: "lingxi\*"; DestDir: "{app}"', '[Code]', 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', 'begin', '  if CurUninstallStep <> usUninstall then', '    Exit;', 'end;'))
+    $script = Join-Path $PSScriptRoot '..\configure-windows-installer.ps1'
+    & $script -RecipePath $recipe -TsfPayload (Join-Path $dir 'tsf')
+    $output = Get-Content -LiteralPath $recipe -Raw
+    if ($output -notmatch '(?s)function PrepareToInstall\(.*?LingxiVerifyPayload\(\).*?procedure CurStepChanged') {
+        throw 'TSF payload trust must be checked before installation writes application files.'
+    }
+    foreach ($name in 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe') {
+        if (!$output.Contains('DestName: "preflight-' + $name + '"; Flags: dontcopy noencryption')) {
+            throw "Missing temporary-only trust check input: $name"
+        }
+    }
+    foreach ($expected in @('Check: IsAdminInstallMode', 'lingxi-tsf-register.exe', 'InitializeUninstall', 'ExecAsOriginalUser', 'CloseApplications=no', '  LingxiRemoveKeyboard();')) {
+        if (!$output.Contains($expected)) { throw "Missing TSF installer guard: $expected" }
+    }
+} finally { Remove-Item -LiteralPath $dir -Recurse -Force }

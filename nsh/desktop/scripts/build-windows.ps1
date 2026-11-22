@@ -1,3 +1,5 @@
+param([string]$SignedTsfPayload)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -59,6 +61,19 @@ if ($null -eq $innoCommand) {
     throw 'ISCC.exe was not found on PATH. Add the Inno Setup 6 compiler to PATH before building the Windows installer.'
 }
 
+$payload = $null
+if ($SignedTsfPayload) {
+    $payload = (Resolve-Path -LiteralPath $SignedTsfPayload).Path
+    $signer = $null
+    foreach ($name in 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe') {
+        $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $payload $name)
+        if ($signature.Status -ne 'Valid' -or ($signer -and $signer -ne $signature.SignerCertificate.Thumbprint)) {
+            throw "Invalid or inconsistent TSF signature: $name"
+        }
+        $signer = $signature.SignerCertificate.Thumbprint
+    }
+}
+
 & $stageResourcesScript
 
 # The host regressions load full dictionaries; the debug profile makes these tests several times slower.
@@ -84,7 +99,7 @@ if (-not (Test-Path -LiteralPath $expectedExecutable -PathType Leaf)) {
 
 & (Join-Path $desktopRoot 'scripts\validate-package-resources.ps1') -PackageDirectory $packageDirectory
 
-& (Join-Path $desktopRoot 'scripts\configure-windows-installer.ps1') -RecipePath $recipe
+& (Join-Path $desktopRoot 'scripts\configure-windows-installer.ps1') -RecipePath $recipe -TsfPayload $payload
 Invoke-ExternalCommand -FilePath $innoCommand.Source -WorkingDirectory $outputDirectory -ArgumentList @('/Q', "/O$outputDirectory", $recipe)
 $installer = Get-Item -LiteralPath $installerPath -ErrorAction SilentlyContinue
 if ($null -eq $installer -or $installer.PSIsContainer -or $installer.Length -eq 0) {

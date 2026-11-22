@@ -2279,10 +2279,15 @@ public final class InputController: IMKInputController {
         // Native mixed input switches to ASCII marked text for any active composition.
         // The trigger is the punctuation key itself, not whether the token is an English
         // word or can be segmented as pinyin.
+        let shouldRouteApostropheToRust = hasComposition
+            && inputMode == .chinese
+            && event.characters == "'"
+            && InputShuangpinScheme(rawValue: config.inputScheme) != nil
         if hasComposition,
            let characters = event.characters,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
-           Self.isMixedASCIISeparator(characters) {
+           Self.isMixedASCIISeparator(characters),
+           !shouldRouteApostropheToRust {
             beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
                                        separator: characters,
                                        client: senderClient)
@@ -2400,7 +2405,8 @@ public final class InputController: IMKInputController {
         // - 无候选时 `[`/`]` 是用户要输入的中文方括号 `【】`（不再交还应用）；
         // - Shift 产生的 `{`/`}` 是用户要输入的标点（`「」`），不得抢走
         //   面板快捷键，仍按标点映射上屏；
-        // - 引号 `"`/`'` 也走本路径：`"` 永远不是引擎键，`'` 仅在无 composition 时才到这里。
+        // - 引号 `"`/`'` 也走本路径：`"` 永远不是引擎键；`'` 在空组合、
+        //   全拼组合中走标点或既有 mixed ASCII，活动中文双拼组合则由上方判定进入 Rust。
         //
         // 双拼分号：合法第二键必须作为 `.char(0x3B)` 进入 Rust 编码，而不是全角标点。
         //
@@ -2419,6 +2425,7 @@ public final class InputController: IMKInputController {
         }
 
         if let characters = event.characters, !characters.isEmpty,
+           !shouldRouteApostropheToRust,
            Self.isChinesePunctuationKey(
                 characters: characters,
                 keyCode: event.keyCode,
@@ -4304,8 +4311,8 @@ extension InputController {
         // `-` / `=` 已进入 `asciiPunctuationToFullwidth`，因此也在此通过：
         // 无 composition 的日期/算式得以走 smartASCII 原文直通或宽度映射，
         // 而不是作为非法 `.char` 被 Rust 静默丢弃。
-        // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对；composition 中的
-        // `'` 已在 mixed ASCII 路径中保留为 marked text。
+        // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对；全拼 composition 中的
+        // `'` 已在 mixed ASCII 路径中保留为 marked text，活动中文双拼组合不进入本路径。
         return characters.allSatisfy { PunctuationTransformer.isConvertible($0) }
     }
 

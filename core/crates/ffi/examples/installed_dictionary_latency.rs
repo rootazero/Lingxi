@@ -48,6 +48,18 @@ const SAMPLES_DEFAULT: usize = 2000;
 const INIT_ROUNDS_DEFAULT: usize = 5;
 const PAGE_SIZE_DEFAULT: u32 = 9;
 
+/// 主矩阵的唯一方案清单；FIXTURE 元数据与实际测量用例共用，避免二者漂移。
+const SCHEMES: [(&str, u32); 8] = [
+    ("quanpin", 0),
+    ("xiaohe", 1),
+    ("ziranma", 2),
+    ("microsoft", 3),
+    ("sogou", 4),
+    ("abc", 5),
+    ("jiajia", 6),
+    ("ziguang", 7),
+];
+
 /// 被测词条：中文文本 + 音节序列（音节序列用于按方案编码成按键）。
 const WORDS: [(&str, &[&str]); 3] = [
     ("你好", &["ni", "hao"]),
@@ -126,12 +138,13 @@ fn main() {
     println!(
         "INSTDICT_LATENCY_FIXTURE {{\"dict_path\":{},\"size_bytes\":{},\"sha256\":{},\"mtime_unix\":{},\
 \"format\":\"lx container (mmap)\",\"read_only\":true,\"learn_dir\":null,\"jianpin_enabled\":1,\
-\"page_size\":{},\"scheme_matrix\":[\"quanpin\",\"ziranma\",\"sogou\"]}}",
+\"page_size\":{},\"scheme_matrix\":{}}}",
         json_string(&dict_meta.path),
         dict_meta.size_bytes,
         json_string(&dict_meta.sha256),
         dict_meta.mtime_unix,
-        args.page_size
+        args.page_size,
+        format!("[{}]", SCHEMES.map(|(name, _)| json_string(name)).join(","))
     );
 
     measure_cold_init(&args, &dict_meta);
@@ -293,8 +306,7 @@ struct Case {
 
 fn build_cases() -> Vec<Case> {
     let mut cases = Vec::new();
-    let schemes: [(&'static str, u32); 3] = [("quanpin", 0), ("ziranma", 2), ("sogou", 4)];
-    for (scheme_name, scheme_code) in schemes {
+    for (scheme_name, scheme_code) in SCHEMES {
         for (word, syllables) in WORDS {
             let keys = match encode_keys(scheme_name, syllables) {
                 Ok(keys) => keys,

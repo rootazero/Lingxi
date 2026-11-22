@@ -15,7 +15,7 @@ export function CandidateView(props: {
   onSelectAi?: (token: string, generation: number) => void;
   onFirstRow?: (generation: number, count: number) => void;
 }) {
-  const theme = activeTheme();
+  const theme = computed(activeTheme);
   const expanded = signal(false);
   const baseItems = computed(() => props.snapshot.candidates.map((candidate, offset) => ({
     absoluteIndex: props.snapshot.windowStart + offset,
@@ -67,7 +67,7 @@ export function CandidateView(props: {
       <View style={{ width: layout().panelWidth, height: 40 + layout().rows.length * candidateMetrics.rowHeight,
         flexDirection: "column", paddingTop: candidateMetrics.contentInsets.top, paddingBottom: candidateMetrics.contentInsets.bottom,
         paddingLeft: candidateMetrics.contentInsets.left, paddingRight: candidateMetrics.contentInsets.right,
-        borderRadius: candidateMetrics.cornerRadius, backgroundColor: theme.panelBackground, gap: 2 }}>
+        borderRadius: candidateMetrics.cornerRadius, backgroundColor: theme().panelBackground, gap: 2 }}>
         <View style={{ flexDirection: "row", gap: 4 }}>
           <Button onPress={() => props.onPage(-1)}><Text>上一页</Text></Button>
           <Button onPress={() => props.onPage(1)}><Text>下一页</Text></Button>
@@ -82,14 +82,14 @@ export function CandidateView(props: {
                   if (word) { props.onSelectAi?.(word.token, word.generation); return; }
                   props.onSelect(cell().absoluteIndex);
                 }} style={{ minHeight: candidateMetrics.rowHeight, borderRadius: candidateMetrics.pillHeight / 2,
-                  backgroundColor: cell().absoluteIndex === props.snapshot.highlight ? theme.selectionBackground : theme.panelBackground,
+                  backgroundColor: cell().absoluteIndex === props.snapshot.highlight ? theme().selectionBackground : theme().panelBackground,
                   paddingLeft: 6, paddingRight: 6 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Text style={{ fontSize: candidateMetrics.numberFontSize, color: theme.candidateSecondaryText }}>
+                  <Text style={{ fontSize: candidateMetrics.numberFontSize, color: theme().candidateSecondaryText }}>
                     {cell().absoluteIndex < 0 ? "✦" : cell().absoluteIndex - props.snapshot.windowStart + 1}
                   </Text>
                   <Text style={{ numberOfLines: 1, maxWidth: cell().availableTextWidth, fontSize: candidateMetrics.candidateFontSize,
-                    color: cell().absoluteIndex === props.snapshot.highlight ? theme.selectionText : theme.candidateText }}>
+                    color: cell().absoluteIndex === props.snapshot.highlight ? theme().selectionText : theme().candidateText }}>
                     {props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{aiWord(cell().absoluteIndex)?.text ?? props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart]?.text ?? ""}
                   </Text>
                 </View>

@@ -25,6 +25,20 @@ function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
 
+test("mounted Preferences responds to system color scheme without losing category", async () => {
+  const app = await openPreferences();
+  await app.setColorScheme("light");
+  await app.press("设置分类：词库");
+  const light = app.viewStyle("preferences-surface")?.backgroundColor;
+  expect(light).toBe("#f7f7f7ff");
+  await app.setColorScheme("dark");
+  expect(app.viewStyle("preferences-surface")?.backgroundColor).toBe("#202020ff");
+  expect(app.texts()).toContain("当前基础词库：bundled-base");
+  await app.setColorScheme("light");
+  expect(app.viewStyle("preferences-surface")?.backgroundColor).toBe(light);
+  app.dispose();
+});
+
 test("dictionary maintenance controls use actual library values and separate learning confirmations", async () => {
   const app = await openPreferences({ width: 640, height: 800, dictionaryOperationUnsaved: true });
   await app.press("设置分类：词库");

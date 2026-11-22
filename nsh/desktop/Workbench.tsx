@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
+import { computed, cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
@@ -460,15 +460,15 @@ export function Workbench(props: {
     };
   }
 
-  const theme = activeTheme();
+  const theme = computed(activeTheme);
   const Capture = props.capture ?? OwnedWindowInput;
   const Dialog = props.libraryDialog ?? LibraryDialog;
   return (
-    <View style={{ flex: 1, backgroundColor: theme.panelBackground }}>
+    <View style={{ flex: 1, backgroundColor: theme().panelBackground }}>
       <CandidateTextMeasurement />
       <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError()}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
-          <Text style={{ fontSize: 12, color: theme.errorText }}>
+          <Text style={{ fontSize: 12, color: theme().errorText }}>
             {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError()].filter((error) => error).join(" · ")}
           </Text>
         </View>
@@ -525,13 +525,13 @@ export function Workbench(props: {
           inputPreviewOpen.set(event.open);
         }}
       >
-        <Scroll accessibilityLabel="输入预览内容" style={{ flex: 1, backgroundColor: theme.panelBackground }} contentStyle={{ flexDirection: "column", gap: 16, padding: 20 }}>
+        <Scroll accessibilityLabel="输入预览内容" style={{ flex: 1, backgroundColor: theme().panelBackground }} contentStyle={{ flexDirection: "column", gap: 16, padding: 20 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ fontSize: 15, fontWeight: "bold", color: theme.candidateText }}>输入预览</Text>
-            <Button onPress={focusSettingsWindow}><Text style={{ fontSize: 13, color: theme.candidateText }}>设置</Text></Button>
+            <Text style={{ fontSize: 15, fontWeight: "bold", color: theme().candidateText }}>输入预览</Text>
+            <Button onPress={focusSettingsWindow}><Text style={{ fontSize: 13, color: theme().candidateText }}>设置</Text></Button>
           </View>
           <If when={captureError()}>
-            <Text style={{ fontSize: 12, color: theme.errorText }}>原生输入捕获不可用：{captureError()}；已回退到基础 L1 输入</Text>
+            <Text style={{ fontSize: 12, color: theme().errorText }}>原生输入捕获不可用：{captureError()}；已回退到基础 L1 输入</Text>
           </If>
           <If when={captureRequested()}>
             <Capture
@@ -547,8 +547,8 @@ export function Workbench(props: {
           </If>
           <View
             onPress={() => focusCompositionInput()}
-            focusWithinStyle={{ borderColor: theme.selectionBackground }}
-            style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme.divider, paddingHorizontal: 10 }}
+            focusWithinStyle={{ borderColor: theme().selectionBackground }}
+            style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 10 }}
           >
             <Input
               ref={(input) => { focusCompositionInput = () => input.focus(); }}
@@ -559,21 +559,21 @@ export function Workbench(props: {
               readonly
               caret={false}
               autoFocus
-              style={{ fontSize: 18, color: theme.candidateText, placeholderColor: theme.candidateSecondaryText }}
+              style={{ fontSize: 18, color: theme().candidateText, placeholderColor: theme().candidateSecondaryText }}
             />
           </View>
           <View style={{ minHeight: 24, justifyContent: "center" }}>
-            <Text style={{ fontSize: 13, color: theme.candidateSecondaryText }}>编码：{editingText(snapshot()) || "—"}</Text>
+            <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>编码：{editingText(snapshot()) || "—"}</Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text style={{ fontSize: 13, color: theme.candidateSecondaryText }}>
+            <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>
               {inputState().mode === "chinese" ? "中文" : "英文"} · {inputState().punctuationMode}
             </Text>
-            <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme.selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme.selectionText : theme.candidateText }}>中文</Text></Button>
-            <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme.selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme.selectionText : theme.candidateText }}>英文</Text></Button>
+            <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme().selectionText : theme().candidateText }}>中文</Text></Button>
+            <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme().selectionText : theme().candidateText }}>英文</Text></Button>
           </View>
           <If when={settings().showPinyinInCandidates && (snapshot().displayPinyin || editingText(snapshot()))}>
-            <Text style={{ fontSize: 13, color: theme.candidateSecondaryText }}>
+            <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>
               拼音：{snapshot().displayPinyin || editingText(snapshot())}
             </Text>
           </If>
@@ -595,53 +595,53 @@ export function Workbench(props: {
           />
           <View style={{ minHeight: 32, flexDirection: "column", gap: 8 }}>
             <View accessibilityLabel="本地语音预览" style={{ flexDirection: "column", gap: 8 }}>
-              <Text style={{ fontSize: 14, fontWeight: "bold", color: theme.candidateText }}>本地语音输入</Text>
-              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>识别语言：{voice().language}</Text>
-              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{voice().availability}</Text>
-              <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
-              <Text style={{ fontSize: 12, color: theme.errorText }}>{voice().error}</Text>
+              <Text style={{ fontSize: 14, fontWeight: "bold", color: theme().candidateText }}>本地语音输入</Text>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>识别语言：{voice().language}</Text>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{voice().availability}</Text>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
+              <Text style={{ fontSize: 12, color: theme().errorText }}>{voice().error}</Text>
               <Button accessibilityLabel="开始本地语音" disabled={["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
-                <Text style={{ fontSize: 13, color: theme.candidateText }}>开始本地语音</Text>
+                <Text style={{ fontSize: 13, color: theme().candidateText }}>开始本地语音</Text>
               </Button>
               <Button accessibilityLabel="结束录音" disabled={!["preparing", "capturing"].includes(voice().stage)} onPress={() => { controller.finishVoice(); synchronize(false); }}>
-                <Text style={{ fontSize: 13, color: theme.candidateText }}>结束录音</Text>
+                <Text style={{ fontSize: 13, color: theme().candidateText }}>结束录音</Text>
               </Button>
-              <Text style={{ fontSize: 13, color: theme.candidateText }}>语音临时预览：{voice().partial || "—"}</Text>
-              <Text style={{ fontSize: 13, color: theme.candidateText }}>语音最终预览：{voice().finalText || "—"}</Text>
+              <Text style={{ fontSize: 13, color: theme().candidateText }}>语音临时预览：{voice().partial || "—"}</Text>
+              <Text style={{ fontSize: 13, color: theme().candidateText }}>语音最终预览：{voice().finalText || "—"}</Text>
               <Button accessibilityLabel="确认插入语音" disabled={!voice().ticket} onPress={() => { controller.confirmVoice(); synchronize(false); }}>
-                <Text style={{ fontSize: 13, color: theme.candidateText }}>确认插入语音</Text>
+                <Text style={{ fontSize: 13, color: theme().candidateText }}>确认插入语音</Text>
               </Button>
               <Button accessibilityLabel="取消语音" disabled={!["preparing", "capturing", "finalizing", "completed"].includes(voice().stage)} onPress={() => { controller.cancelVoice(); synchronize(false); }}>
-                <Text style={{ fontSize: 13, color: theme.candidateText }}>取消语音</Text>
+                <Text style={{ fontSize: 13, color: theme().candidateText }}>取消语音</Text>
               </Button>
             </View>
-            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().availability}</Text>
-            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().l2Status} {aiState().l3Status}</Text>
-            <Text style={{ fontSize: 12, color: theme.errorText }}>{aiBridgeError()}</Text>
+            <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().availability}</Text>
+            <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().l2Status} {aiState().l3Status}</Text>
+            <Text style={{ fontSize: 12, color: theme().errorText }}>{aiBridgeError()}</Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
-            <Text style={{ fontSize: 13, color: theme.candidateText }}>已提交：{committedText() || "—"}</Text>
+            <Text style={{ fontSize: 13, color: theme().candidateText }}>已提交：{committedText() || "—"}</Text>
             <Button onPress={() => {
               controller.clearCommitted();
               synchronize();
-            }}><Text style={{ fontSize: 13, color: theme.candidateText }}>清空输出</Text></Button>
+            }}><Text style={{ fontSize: 13, color: theme().candidateText }}>清空输出</Text></Button>
             <Button onPress={() => {
               controller.undoCommitted();
               synchronize();
-            }}><Text style={{ fontSize: 13, color: theme.candidateText }}>撤销输出</Text></Button>
+            }}><Text style={{ fontSize: 13, color: theme().candidateText }}>撤销输出</Text></Button>
             </View>
-            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>自动纠错与显式改写仅支持云端已证明的 L1 输出；本地服务不自动回退云端。</Text>
-            <Button accessibilityLabel="请求显式改写预览" disabled={rewriteBusy()} onPress={startRewrite}><Text style={{ fontSize: 13, color: theme.candidateText }}>显式改写（仅预览）</Text></Button>
-            <Text style={{ fontSize: 12, color: theme.candidateSecondaryText }}>{aiState().rewriteStatus}</Text>
+            <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>自动纠错与显式改写仅支持云端已证明的 L1 输出；本地服务不自动回退云端。</Text>
+            <Button accessibilityLabel="请求显式改写预览" disabled={rewriteBusy()} onPress={startRewrite}><Text style={{ fontSize: 13, color: theme().candidateText }}>显式改写（仅预览）</Text></Button>
+            <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().rewriteStatus}</Text>
             <If when={aiState().preview}>
-              <Text style={{ fontSize: 13, color: theme.candidateText }}>改写原文：{aiState().preview?.original}</Text>
-              <Text style={{ fontSize: 13, color: theme.candidateText }}>完整替换文本：{aiState().preview?.replacement}</Text>
+              <Text style={{ fontSize: 13, color: theme().candidateText }}>改写原文：{aiState().preview?.original}</Text>
+              <Text style={{ fontSize: 13, color: theme().candidateText }}>完整替换文本：{aiState().preview?.replacement}</Text>
               <Button accessibilityLabel="确认应用改写" onPress={() => {
                 const preview = aiState().preview;
                 if (preview) host.confirmRewrite(preview.field, preview.request);
                 refreshNativeAi();
-              }}><Text style={{ fontSize: 13, color: theme.candidateText }}>确认应用改写</Text></Button>
+              }}><Text style={{ fontSize: 13, color: theme().candidateText }}>确认应用改写</Text></Button>
             </If>
-            <Button accessibilityLabel="取消改写" onPress={() => { host.cancelRewrite(); refreshNativeAi(); }}><Text style={{ fontSize: 13, color: theme.candidateText }}>取消改写</Text></Button>
+            <Button accessibilityLabel="取消改写" onPress={() => { host.cancelRewrite(); refreshNativeAi(); }}><Text style={{ fontSize: 13, color: theme().candidateText }}>取消改写</Text></Button>
           </View>
         </Scroll>
       </Window>

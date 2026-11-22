@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Slider, Switch } from "nsh/base";
 import { windowState } from "nsh/desktop";
 import { cloudScopes } from "./native";
@@ -95,26 +95,26 @@ export function Preferences(props: {
   onSaveAi: () => void;
   onCloudConsent: (scope: string, granted: boolean) => void;
 }) {
-  const theme = activeTheme();
+  const theme = computed(activeTheme);
   const category = signal<PreferenceCategory>("general");
   const pendingConsent = signal<{ scope: string; endpoint: string } | null>(null);
   const compactLayout = () => (windowState()?.contentBounds.size.width ?? 1000) < 760;
   const confirmationEpoch = signal(0);
   const confirmStatistics = signal<ConfirmationRequest | null>(null);
   const confirmExpressions = signal<ConfirmationRequest | null>(null);
-  const textStyle = { fontSize: 13, color: theme.candidateText };
-  const secondaryStyle = { fontSize: 13, color: theme.candidateSecondaryText };
+  const textStyle = () => ({ fontSize: 13, color: theme().settingsText });
+  const secondaryStyle = () => ({ fontSize: 13, color: theme().settingsSecondaryText });
 
   function choiceButton(label: string, accessibilityLabel: string, selected: boolean, onPress: () => void) {
     return (
       <Button
         accessibilityLabel={accessibilityLabel}
         selected={selected}
-        style={{ minHeight: 24, paddingHorizontal: 8, borderWidth: 1, borderColor: theme.divider, borderRadius: 4 }}
-        selectedStyle={{ backgroundColor: theme.selectionBackground, borderColor: theme.selectionBackground }}
+        style={{ minHeight: 24, paddingHorizontal: 8, borderWidth: 1, borderColor: theme().divider, borderRadius: 4 }}
+        selectedStyle={{ backgroundColor: theme().selectionBackground, borderColor: theme().selectionBackground }}
         onPress={onPress}
       >
-        <Text style={{ fontSize: 13, color: selected ? theme.selectionText : theme.candidateText }}>{label}</Text>
+        <Text style={{ fontSize: 13, color: selected ? theme().selectionText : theme().candidateText }}>{label}</Text>
       </Button>
     );
   }
@@ -206,11 +206,11 @@ export function Preferences(props: {
                     : props.settings.fuzzyMask & ~bit,
                 });
               }}
-              trackStyle={{ width: 34, height: 18, backgroundColor: theme.divider }}
-              checkedStyle={{ backgroundColor: theme.selectionBackground }}
-              thumbStyle={{ width: 14, height: 14, backgroundColor: theme.selectionText }}
+              trackStyle={{ width: 34, height: 18, backgroundColor: theme().divider }}
+              checkedStyle={{ backgroundColor: theme().selectionBackground }}
+              thumbStyle={{ width: 14, height: 14, backgroundColor: theme().selectionText }}
             >
-              <Text style={textStyle}>{item().label}</Text>
+              <Text style={textStyle()}>{item().label}</Text>
             </Switch>
           )}
         </Each>
@@ -221,8 +221,8 @@ export function Preferences(props: {
   function generalPage() {
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>候选</Text>
-        <Text style={secondaryStyle}>每页候选：{props.settings.pageSize}</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>候选</Text>
+        <Text style={secondaryStyle()}>每页候选：{props.settings.pageSize}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Each of={[5, 6, 7, 8]} key={(size) => size}>
             {(size) => choiceButton(`${size()} 个`, `每页候选 ${size()} 个`, props.settings.pageSize === size(), () => applySettings({ ...props.settings, pageSize: size() }))}
@@ -233,36 +233,36 @@ export function Preferences(props: {
             checked={props.settings.learningPaused}
             accessibilityLabel="暂停学习"
             onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}
-            trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-            checkedStyle={{ backgroundColor: theme.selectionBackground }}
-            thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+            trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }}
+            checkedStyle={{ backgroundColor: theme().selectionBackground }}
+            thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}
           >
-            <Text style={textStyle}>暂停学习</Text>
+            <Text style={textStyle()}>暂停学习</Text>
           </Switch>
-          <Text style={secondaryStyle}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
+          <Text style={secondaryStyle()}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
         </View>
-        <Text style={secondaryStyle}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
+        <Text style={secondaryStyle()}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
 
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Each of={[1, 2, 3, 4]} key={(threshold) => threshold}>
             {(threshold) => choiceButton(`${threshold()} 次`, `主动选词调频次数 ${threshold()} 次`, props.settings.selectionThreshold === threshold(), () => applySettings({ ...props.settings, selectionThreshold: threshold() }))}
           </Each>
         </View>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>学习维护</Text>
-        <Text style={secondaryStyle}>学习状态：{props.learning.learningEnabled ? "已启用" : "已停用"}</Text>
-        <Text style={secondaryStyle}>用户词：{props.learning.userWords} · 计数：{props.learning.counts} · n-gram：{props.learning.ngrams} · tick：{props.learning.tick}</Text>
-        <Text style={secondaryStyle}>丢弃：{props.learning.droppedEntries} · 跳过：{props.learning.skippedLines} · 阻止文件：{props.learning.blockedFiles} · 损坏文件：{props.learning.corruptFiles}</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>学习维护</Text>
+        <Text style={secondaryStyle()}>学习状态：{props.learning.learningEnabled ? "已启用" : "已停用"}</Text>
+        <Text style={secondaryStyle()}>用户词：{props.learning.userWords} · 计数：{props.learning.counts} · n-gram：{props.learning.ngrams} · tick：{props.learning.tick}</Text>
+        <Text style={secondaryStyle()}>丢弃：{props.learning.droppedEntries} · 跳过：{props.learning.skippedLines} · 阻止文件：{props.learning.blockedFiles} · 损坏文件：{props.learning.corruptFiles}</Text>
         <If when={props.learning.statisticsClearPending}>
-          <Text style={secondaryStyle}>统计清理：等待学习器确认</Text>
+          <Text style={secondaryStyle()}>统计清理：等待学习器确认</Text>
         </If>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Button accessibilityLabel="清除学习统计" onPress={() => { invalidateConfirmations(); requestConfirmation("statistics"); }}><Text style={textStyle}>清除学习统计</Text></Button>
-          <Button accessibilityLabel="清除个人表达" onPress={() => { invalidateConfirmations(); requestConfirmation("expressions"); }}><Text style={textStyle}>清除个人表达</Text></Button>
+          <Button accessibilityLabel="清除学习统计" onPress={() => { invalidateConfirmations(); requestConfirmation("statistics"); }}><Text style={textStyle()}>清除学习统计</Text></Button>
+          <Button accessibilityLabel="清除个人表达" onPress={() => { invalidateConfirmations(); requestConfirmation("expressions"); }}><Text style={textStyle()}>清除个人表达</Text></Button>
         </View>
-        <Text style={secondaryStyle}>修改后从下一次组合开始生效</Text>
+        <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
         <If when={confirmStatistics() !== null}>
-          <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme.divider }}>
-            <Text style={secondaryStyle}>确认清除学习统计？用户词内容保留，计数、n-gram 与表达统计会清除。</Text>
+          <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme().divider }}>
+            <Text style={secondaryStyle()}>确认清除学习统计？用户词内容保留，计数、n-gram 与表达统计会清除。</Text>
             <View style={{ flexDirection: "row", gap: 6 }}>
               <Button accessibilityLabel="确认清除学习统计" onPress={() => {
                 const request = confirmStatistics();
@@ -270,14 +270,14 @@ export function Preferences(props: {
                 confirmStatistics.set(null);
                 invalidateConfirmations();
                 props.onClearStatistics();
-              }}><Text style={textStyle}>确认清除统计</Text></Button>
-              <Button accessibilityLabel="取消清除学习统计" onPress={() => confirmStatistics.set(null)}><Text style={textStyle}>取消</Text></Button>
+              }}><Text style={textStyle()}>确认清除统计</Text></Button>
+              <Button accessibilityLabel="取消清除学习统计" onPress={() => confirmStatistics.set(null)}><Text style={textStyle()}>取消</Text></Button>
             </View>
           </View>
         </If>
         <If when={confirmExpressions() !== null}>
-          <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme.divider }}>
-            <Text style={secondaryStyle}>确认清除个人表达？表达词条与读音会删除，用户词与其他统计保留。</Text>
+          <View style={{ flexDirection: "column", gap: 4, padding: 8, borderWidth: 1, borderColor: theme().divider }}>
+            <Text style={secondaryStyle()}>确认清除个人表达？表达词条与读音会删除，用户词与其他统计保留。</Text>
             <View style={{ flexDirection: "row", gap: 6 }}>
               <Button accessibilityLabel="确认清除个人表达" onPress={() => {
                 const request = confirmExpressions();
@@ -285,16 +285,16 @@ export function Preferences(props: {
                 confirmExpressions.set(null);
                 invalidateConfirmations();
                 props.onClearPersonalExpressions();
-              }}><Text style={textStyle}>确认清除个人表达</Text></Button>
-              <Button accessibilityLabel="取消清除个人表达" onPress={() => confirmExpressions.set(null)}><Text style={textStyle}>取消</Text></Button>
+              }}><Text style={textStyle()}>确认清除个人表达</Text></Button>
+              <Button accessibilityLabel="取消清除个人表达" onPress={() => confirmExpressions.set(null)}><Text style={textStyle()}>取消</Text></Button>
             </View>
           </View>
         </If>
         <If when={props.learningOperation !== null}>
-          <Text style={secondaryStyle}>{learningOperationText()}</Text>
+          <Text style={secondaryStyle()}>{learningOperationText()}</Text>
         </If>
         <If when={props.maintenanceError.length > 0}>
-          <Text style={secondaryStyle}>{props.maintenanceError}</Text>
+          <Text style={secondaryStyle()}>{props.maintenanceError}</Text>
         </If>
       </View>
     );
@@ -303,13 +303,13 @@ export function Preferences(props: {
   function candidateWindowPage() {
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>候选窗口</Text>
-        <Text style={secondaryStyle}>候选方向：{props.settings.candidateOrientation}</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>候选窗口</Text>
+        <Text style={secondaryStyle()}>候选方向：{props.settings.candidateOrientation}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {choiceButton("横排 · horizontal", "横排 · horizontal", props.settings.candidateOrientation === "horizontal", () => applySettings({ ...props.settings, candidateOrientation: "horizontal" }))}
           {choiceButton("竖排 · vertical", "竖排 · vertical", props.settings.candidateOrientation === "vertical", () => applySettings({ ...props.settings, candidateOrientation: "vertical" }))}
         </View>
-        <Text style={secondaryStyle}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
+        <Text style={secondaryStyle()}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
         <View style={{ flexDirection: "row", minWidth: 280, gap: 8 }}>
           <Slider
             accessibilityLabel="横向候选宽度"
@@ -323,9 +323,9 @@ export function Preferences(props: {
             }}
             style={{ flex: 1, minWidth: 280, minHeight: 28 }}
             trackStyle={{ height: 20 }}
-            indicatorStyle={{ height: 4, backgroundColor: theme.divider }}
-            rangeStyle={{ backgroundColor: theme.selectionBackground }}
-            thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionBackground }}
+            indicatorStyle={{ height: 4, backgroundColor: theme().divider }}
+            rangeStyle={{ backgroundColor: theme().selectionBackground }}
+            thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionBackground }}
           />
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
@@ -333,13 +333,13 @@ export function Preferences(props: {
             checked={props.settings.showPinyinInCandidates}
             accessibilityLabel="候选中显示拼音"
             onChange={(event) => applySettings({ ...props.settings, showPinyinInCandidates: event.checked })}
-            trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-            checkedStyle={{ backgroundColor: theme.selectionBackground }}
-            thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+            trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }}
+            checkedStyle={{ backgroundColor: theme().selectionBackground }}
+            thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}
           >
-            <Text style={textStyle}>候选中显示拼音</Text>
+            <Text style={textStyle()}>候选中显示拼音</Text>
           </Switch>
-          <Text style={secondaryStyle}>拼音辅助行：{props.settings.showPinyinInCandidates ? "显示" : "隐藏"}</Text>
+          <Text style={secondaryStyle()}>拼音辅助行：{props.settings.showPinyinInCandidates ? "显示" : "隐藏"}</Text>
         </View>
       </View>
     );
@@ -356,20 +356,20 @@ export function Preferences(props: {
           checked={source.enabled}
           accessibilityLabel={label}
           onChange={(event) => onChange(event.checked)}
-          trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-          checkedStyle={{ backgroundColor: theme.selectionBackground }}
-          thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+          trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }}
+          checkedStyle={{ backgroundColor: theme().selectionBackground }}
+          thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}
         >
-          <Text style={textStyle}>{label}</Text>
+          <Text style={textStyle()}>{label}</Text>
         </Switch>
-        <Text style={secondaryStyle}>
+        <Text style={secondaryStyle()}>
           {label}：{source.available ? "可用" : "不可用"} · {source.enabled ? "已启用" : "已停用"}
         </Text>
         <If when={source.error.length > 0}>
-          <Text style={secondaryStyle}>{source.error}</Text>
+          <Text style={secondaryStyle()}>{source.error}</Text>
         </If>
         <If when={props.supplementalSources.pending && props.supplementalSources.pendingMessage.length > 0}>
-          <Text style={secondaryStyle}>{props.supplementalSources.pendingMessage}</Text>
+          <Text style={secondaryStyle()}>{props.supplementalSources.pendingMessage}</Text>
         </If>
       </View>
     );
@@ -378,8 +378,8 @@ export function Preferences(props: {
     const compact = compactLayout();
     return (
         <View style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "stretch" : "center", gap: 8 }}>
-          <Text style={{ width: compact ? undefined : 110, fontSize: 13, color: theme.candidateSecondaryText }}>{label}</Text>
-          <View style={{ flex: 1, minWidth: 0, minHeight: 24, justifyContent: "center", borderWidth: 1, borderColor: theme.divider, paddingHorizontal: 6 }}>
+          <Text style={{ width: compact ? undefined : 110, fontSize: 13, color: theme().candidateSecondaryText }}>{label}</Text>
+          <View style={{ flex: 1, minWidth: 0, minHeight: 24, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 6 }}>
           <Input
             accessibilityLabel={label}
             value={value}
@@ -387,7 +387,7 @@ export function Preferences(props: {
             masked={options.masked ?? false}
             autoCapitalize="none"
             autoCorrect={false}
-            style={{ fontSize: 14, color: theme.candidateText, placeholderColor: theme.candidateSecondaryText }}
+            style={{ fontSize: 14, color: theme().candidateText, placeholderColor: theme().candidateSecondaryText }}
             onChange={(event) => onChange(event.value)}
           />
         </View>
@@ -401,10 +401,10 @@ export function Preferences(props: {
         checked={checked}
         accessibilityLabel={label}
         onChange={(event) => onChange(event.checked)}
-        trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-        checkedStyle={{ backgroundColor: theme.selectionBackground }}
-        thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
-      ><Text style={textStyle}>{label}</Text></Switch>
+        trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }}
+        checkedStyle={{ backgroundColor: theme().selectionBackground }}
+        thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}
+      ><Text style={textStyle()}>{label}</Text></Switch>
     );
   }
 
@@ -412,19 +412,19 @@ export function Preferences(props: {
     const draft = props.aiDraft;
     const cloudConsent = props.aiPreferences.cloudConsent;
     return (
-      <View style={{ flexDirection: "column", gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: theme.divider }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>AI</Text>
+      <View style={{ flexDirection: "column", gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: theme().divider }}>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>AI</Text>
         {aiToggle("启用 AI", draft.masterEnabled, (masterEnabled) => props.onAiDraftChange({ masterEnabled }))}
         <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
-          <Text style={{ color: theme.candidateText }}>候选增强（L2）</Text>
+          <Text style={{ color: theme().candidateText }}>候选增强（L2）</Text>
           {aiToggle("启用 AI 候选增强", draft.l2Enabled, (l2Enabled) => props.onAiDraftChange({ l2Enabled }))}
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            <Text style={secondaryStyle}>替换槽位</Text>
+            <Text style={secondaryStyle()}>替换槽位</Text>
             {([1, 2] as const).map((slots) => choiceButton(String(slots), `AI 替换槽位 ${slots}`, draft.replacementSlots === slots, () => props.onAiDraftChange({ replacementSlots: slots })))}
           </View>
         </View>
         <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
-          <Text style={{ color: theme.candidateText }}>AI 模式</Text>
+          <Text style={{ color: theme().candidateText }}>AI 模式</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {choiceButton("本地（不上云）", "AI 模式：本地", draft.provider === "local", () => props.onAiDraftChange({ provider: "local" }))}
             {choiceButton("云端 API", "AI 模式：云端", draft.provider === "cloud", () => props.onAiDraftChange({ provider: "cloud" }))}
@@ -441,45 +441,45 @@ export function Preferences(props: {
               placeholder: draft.hasCloudKey ? "已配置 · 留空保持不变" : "未配置",
             })}
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <Button disabled={!draft.hasCloudKey} accessibilityLabel="清除已保存的 API key" onPress={() => props.onAiDraftChange({ cloudKey: "", cloudKeyAction: "clear" })}><Text style={textStyle}>清除 API key</Text></Button>
-              <Text style={secondaryStyle}>{draft.cloudKeyAction === "clear" ? "保存后清除密钥" : `密钥：${draft.hasCloudKey ? "已配置（不回显）" : "未配置"}`}</Text>
+              <Button disabled={!draft.hasCloudKey} accessibilityLabel="清除已保存的 API key" onPress={() => props.onAiDraftChange({ cloudKey: "", cloudKeyAction: "clear" })}><Text style={textStyle()}>清除 API key</Text></Button>
+              <Text style={secondaryStyle()}>{draft.cloudKeyAction === "clear" ? "保存后清除密钥" : `密钥：${draft.hasCloudKey ? "已配置（不回显）" : "未配置"}`}</Text>
             </View>
-            <Text style={secondaryStyle}>
+            <Text style={secondaryStyle()}>
               {cloudConsent?.granted
                 ? `当前授权：${cloudConsent.origin} · ${cloudConsent.fieldScope}`
                 : "当前没有云端授权记录。保存配置不会自动授权。"}
             </Text>
-            <Text style={secondaryStyle}>目的主机（原生规范化）：{props.aiState.cloudOrigin || "请先保存有效端点"}</Text>
-            <Text style={secondaryStyle}>授权只针对已保存的主机和一种精确用途；切换用途会撤销原用途，不会合并权限。保存配置或 key 不等于授权。</Text>
+            <Text style={secondaryStyle()}>目的主机（原生规范化）：{props.aiState.cloudOrigin || "请先保存有效端点"}</Text>
+            <Text style={secondaryStyle()}>授权只针对已保存的主机和一种精确用途；切换用途会撤销原用途，不会合并权限。保存配置或 key 不等于授权。</Text>
             {([
               ["授权云端候选增强", cloudScopes.l2], ["授权云端自动纠错", cloudScopes.l3],
               ["授权云端显式改写", cloudScopes.rewrite],
             ] as const).map(([label, scope]) => (
               <View style={{ gap: 4 }}>
-                <Text style={secondaryStyle}>{scope}</Text>
-                <Button accessibilityLabel={label} onPress={() => pendingConsent.set({ scope, endpoint: props.aiPreferences.cloudEndpoint })}><Text style={textStyle}>{label}</Text></Button>
+                <Text style={secondaryStyle()}>{scope}</Text>
+                <Button accessibilityLabel={label} onPress={() => pendingConsent.set({ scope, endpoint: props.aiPreferences.cloudEndpoint })}><Text style={textStyle()}>{label}</Text></Button>
               </View>
             ))}
             <If when={pendingConsent()}>
-              <Text style={secondaryStyle}>确认授权：{props.aiState.cloudOrigin} · {pendingConsent()?.scope}。数据将发送到配置的第三方服务，按该服务政策处理。</Text>
+              <Text style={secondaryStyle()}>确认授权：{props.aiState.cloudOrigin} · {pendingConsent()?.scope}。数据将发送到配置的第三方服务，按该服务政策处理。</Text>
               <Button accessibilityLabel="确认授权当前主机和字段范围" onPress={() => {
                 const pending = pendingConsent(); pendingConsent.set(null);
                 if (pending?.endpoint === props.aiPreferences.cloudEndpoint) props.onCloudConsent(pending.scope, true);
-              }}><Text style={textStyle}>确认授权当前主机和字段范围</Text></Button>
-              <Button accessibilityLabel="取消云端授权确认" onPress={() => pendingConsent.set(null)}><Text style={textStyle}>取消</Text></Button>
+              }}><Text style={textStyle()}>确认授权当前主机和字段范围</Text></Button>
+              <Button accessibilityLabel="取消云端授权确认" onPress={() => pendingConsent.set(null)}><Text style={textStyle()}>取消</Text></Button>
             </If>
             <Button accessibilityLabel="撤销云端授权" onPress={() => {
               pendingConsent.set(null); props.onCloudConsent(cloudConsent?.fieldScope ?? cloudScopes.l2, false);
-            }}><Text style={textStyle}>撤销云端授权</Text></Button>
+            }}><Text style={textStyle()}>撤销云端授权</Text></Button>
           </If>
         </View>
         <View style={{ flexDirection: "column", gap: 6, paddingLeft: 12 }}>
-          <Text style={{ color: theme.candidateText }}>自动句界纠错（L3）</Text>
+          <Text style={{ color: theme().candidateText }}>自动句界纠错（L3）</Text>
           {aiToggle("启用自动句界纠错", draft.l3AutoConsent, (l3AutoConsent) => props.onAiDraftChange({ l3AutoConsent }))}
-          <Text style={secondaryStyle}>此开关保存单独的自动纠错许可；原生证明与云端授权不满足时不会执行。</Text>
+          <Text style={secondaryStyle()}>此开关保存单独的自动纠错许可；原生证明与云端授权不满足时不会执行。</Text>
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-          <Button accessibilityLabel="保存 AI 设置" onPress={props.onSaveAi}><Text style={textStyle}>保存 AI 设置</Text></Button>
+          <Button accessibilityLabel="保存 AI 设置" onPress={props.onSaveAi}><Text style={textStyle()}>保存 AI 设置</Text></Button>
         </View>
       </View>
     );
@@ -489,8 +489,8 @@ export function Preferences(props: {
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
         {aiSettingsSection()}
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>输入方案</Text>
-        <Text style={secondaryStyle}>输入方案：{props.settings.inputScheme}</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>输入方案</Text>
+        <Text style={secondaryStyle()}>输入方案：{props.settings.inputScheme}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Each of={schemes} key={(scheme) => scheme.code}>
             {(scheme) => choiceButton(`${scheme().label} · ${scheme().code}`, `${scheme().label} · ${scheme().code}`, props.settings.inputScheme === scheme().code, () => applySettings({ ...props.settings, inputScheme: scheme().code }))}
@@ -501,28 +501,28 @@ export function Preferences(props: {
             checked={props.settings.jianpinEnabled}
             accessibilityLabel="启用简拼"
             onChange={(event) => applySettings({ ...props.settings, jianpinEnabled: event.checked })}
-            trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-            checkedStyle={{ backgroundColor: theme.selectionBackground }}
-            thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
+            trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }}
+            checkedStyle={{ backgroundColor: theme().selectionBackground }}
+            thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}
           >
-            <Text style={textStyle}>启用简拼</Text>
+            <Text style={textStyle()}>启用简拼</Text>
           </Switch>
-          <Text style={secondaryStyle}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
+          <Text style={secondaryStyle()}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
         </View>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>模式与标点</Text>
-        <Text style={secondaryStyle}>中英文切换键：{props.settings.inputModeSwitchKey === "shift" ? "Shift" : props.settings.inputModeSwitchKey === "control" ? "Control" : props.settings.inputModeSwitchKey === "capsLock" ? "Caps Lock" : "已禁用"}</Text>
-        <Text style={secondaryStyle}>Caps Lock 选择会同时切换中英文模式；Windows 仍负责 Caps Lock 的字母大小写。禁用后不响应修饰键切换。</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>模式与标点</Text>
+        <Text style={secondaryStyle()}>中英文切换键：{props.settings.inputModeSwitchKey === "shift" ? "Shift" : props.settings.inputModeSwitchKey === "control" ? "Control" : props.settings.inputModeSwitchKey === "capsLock" ? "Caps Lock" : "已禁用"}</Text>
+        <Text style={secondaryStyle()}>Caps Lock 选择会同时切换中英文模式；Windows 仍负责 Caps Lock 的字母大小写。禁用后不响应修饰键切换。</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {([
             ["shift", "Shift"], ["control", "Control"], ["capsLock", "Caps Lock"], ["disabled", "已禁用"],
           ] as const).map(([value, label]) => choiceButton(label, `中英文切换键 ${label}`, props.settings.inputModeSwitchKey === value, () => applySettings({ ...props.settings, inputModeSwitchKey: value })))}
         </View>
-        <Text style={secondaryStyle}>中文标点：{props.settings.chinesePunctuationMode}</Text>
+        <Text style={secondaryStyle()}>中文标点：{props.settings.chinesePunctuationMode}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {choiceButton("全角", "中文标点全角", props.settings.chinesePunctuationMode === "fullwidth", () => applySettings({ ...props.settings, chinesePunctuationMode: "fullwidth" }))}
           {choiceButton("半角", "中文标点半角", props.settings.chinesePunctuationMode === "halfwidth", () => applySettings({ ...props.settings, chinesePunctuationMode: "halfwidth" }))}
         </View>
-        <Text style={secondaryStyle}>英文标点：{props.settings.englishPunctuationMode}</Text>
+        <Text style={secondaryStyle()}>英文标点：{props.settings.englishPunctuationMode}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {choiceButton("全角", "英文标点全角", props.settings.englishPunctuationMode === "fullwidth", () => applySettings({ ...props.settings, englishPunctuationMode: "fullwidth" }))}
           {choiceButton("半角", "英文标点半角", props.settings.englishPunctuationMode === "halfwidth", () => applySettings({ ...props.settings, englishPunctuationMode: "halfwidth" }))}
@@ -531,11 +531,11 @@ export function Preferences(props: {
           checked={props.settings.smartPunctuationEnabled}
           accessibilityLabel="启用智能标点"
           onChange={(event) => applySettings({ ...props.settings, smartPunctuationEnabled: event.checked })}
-          trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }}
-          checkedStyle={{ backgroundColor: theme.selectionBackground }}
-          thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}
-        ><Text style={textStyle}>智能标点</Text></Switch>
-        <Text style={secondaryStyle}>Caps Lock 大小写由 Windows 保持；中文模式使用输入法标点策略，英文模式保留英文大小写与直接文本。</Text>
+          trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }}
+          checkedStyle={{ backgroundColor: theme().selectionBackground }}
+          thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}
+        ><Text style={textStyle()}>智能标点</Text></Switch>
+        <Text style={secondaryStyle()}>Caps Lock 大小写由 Windows 保持；中文模式使用输入法标点策略，英文模式保留英文大小写与直接文本。</Text>
         {supplementalSwitch(
           "英文候选",
           props.supplementalSources.english,
@@ -553,9 +553,9 @@ export function Preferences(props: {
   function fuzzyPage() {
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>声母模糊</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>声母模糊</Text>
         {fuzzySwitches(initialFuzzy)}
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>韵母模糊</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>韵母模糊</Text>
         {fuzzySwitches(finalFuzzy)}
       </View>
     );
@@ -569,32 +569,32 @@ export function Preferences(props: {
       const active = entry.id === props.dictionaryLibrary.effectiveBaseId || activeExtensions.includes(entry.id);
       const pending = entry.id === pendingBase || pendingExtensions.includes(entry.id);
       return (
-        <View style={{ flexDirection: "column", gap: 3, padding: 8, borderWidth: 1, borderColor: theme.divider }}>
-          <Text style={textStyle}>{entry.displayName} · {entry.role} · {entry.id}</Text>
-          <Text style={secondaryStyle}>路径：{entry.path}</Text>
-          <Text style={secondaryStyle}>大小：{entry.byteLength} bytes · SHA-256：{entry.sha256}</Text>
-          <Text style={secondaryStyle}>词条：{entry.entryCount} · 键数：{entry.keyCount} · {entry.bundled ? "bundled" : "private"} · {entry.available ? "可用" : "不可用"}</Text>
-          <Text style={secondaryStyle}>状态：{active ? "已生效" : "未启用"}{pending ? " · 待应用" : ""}</Text>
+        <View style={{ flexDirection: "column", gap: 3, padding: 8, borderWidth: 1, borderColor: theme().divider }}>
+          <Text style={textStyle()}>{entry.displayName} · {entry.role} · {entry.id}</Text>
+          <Text style={secondaryStyle()}>路径：{entry.path}</Text>
+          <Text style={secondaryStyle()}>大小：{entry.byteLength} bytes · SHA-256：{entry.sha256}</Text>
+          <Text style={secondaryStyle()}>词条：{entry.entryCount} · 键数：{entry.keyCount} · {entry.bundled ? "bundled" : "private"} · {entry.available ? "可用" : "不可用"}</Text>
+          <Text style={secondaryStyle()}>状态：{active ? "已生效" : "未启用"}{pending ? " · 待应用" : ""}</Text>
           <If when={Boolean(entry.error)}>
-            <Text style={secondaryStyle}>{entry.error ?? ""}</Text>
+            <Text style={secondaryStyle()}>{entry.error ?? ""}</Text>
           </If>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             <If when={entry.role === "base"}>
-              <Button accessibilityLabel={`选择基础词库 ${entry.id}`} selected={entry.id === props.dictionaryLibrary.effectiveBaseId} onPress={() => selectBase(entry.id)}><Text style={textStyle}>选择基础词库</Text></Button>
+              <Button accessibilityLabel={`选择基础词库 ${entry.id}`} selected={entry.id === props.dictionaryLibrary.effectiveBaseId} onPress={() => selectBase(entry.id)}><Text style={textStyle()}>选择基础词库</Text></Button>
             </If>
             <If when={entry.role === "extension"}>
-              <Switch checked={activeExtensions.includes(entry.id)} accessibilityLabel={`启用扩展词库 ${entry.id}`} onChange={(event) => toggleExtension(entry.id, event.checked)} trackStyle={{ width: 36, height: 20, backgroundColor: theme.divider }} checkedStyle={{ backgroundColor: theme.selectionBackground }} thumbStyle={{ width: 16, height: 16, backgroundColor: theme.selectionText }}><Text style={textStyle}>启用扩展</Text></Switch>
+              <Switch checked={activeExtensions.includes(entry.id)} accessibilityLabel={`启用扩展词库 ${entry.id}`} onChange={(event) => toggleExtension(entry.id, event.checked)} trackStyle={{ width: 36, height: 20, backgroundColor: theme().divider }} checkedStyle={{ backgroundColor: theme().selectionBackground }} thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionText }}><Text style={textStyle()}>启用扩展</Text></Switch>
             </If>
           <If when={active}>
-            <Button accessibilityLabel={`导出词库 ${entry.id}`} onPress={() => exportDictionary(entry.id)}><Text style={textStyle}>导出</Text></Button>
+            <Button accessibilityLabel={`导出词库 ${entry.id}`} onPress={() => exportDictionary(entry.id)}><Text style={textStyle()}>导出</Text></Button>
           </If>
           </View>
           <If when={props.pendingExport?.id === entry.id}>
             <View style={{ flexDirection: "column", gap: 4 }}>
-              <Text style={secondaryStyle}>目标已存在或需要覆盖确认：{props.pendingExport?.destination}</Text>
+              <Text style={secondaryStyle()}>目标已存在或需要覆盖确认：{props.pendingExport?.destination}</Text>
               <View style={{ flexDirection: "row", gap: 6 }}>
-                <Button accessibilityLabel={`确认覆盖导出 ${entry.id}`} onPress={props.onConfirmExport}><Text style={textStyle}>确认覆盖导出</Text></Button>
-                <Button accessibilityLabel={`取消导出 ${entry.id}`} onPress={props.onCancelExport}><Text style={textStyle}>取消导出</Text></Button>
+                <Button accessibilityLabel={`确认覆盖导出 ${entry.id}`} onPress={props.onConfirmExport}><Text style={textStyle()}>确认覆盖导出</Text></Button>
+                <Button accessibilityLabel={`取消导出 ${entry.id}`} onPress={props.onCancelExport}><Text style={textStyle()}>取消导出</Text></Button>
               </View>
             </View>
           </If>
@@ -604,35 +604,35 @@ export function Preferences(props: {
     return (
       <View style={{ flexDirection: "column", gap: 6 }}>
         <DictionaryUpdatesView state={props.dictionaryUpdates ?? null} onCommand={props.onDictionaryCommand ?? (() => {})} />
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme.candidateText }}>词库与方案</Text>
+        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().candidateText }}>词库与方案</Text>
         <If when={props.dictionary !== null}>
-          <Text style={secondaryStyle}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
-          <Text style={secondaryStyle}>方案信息：{props.dictionary?.scheme ?? ""} ({props.dictionary?.schemeCode ?? 0})</Text>
-          <Text style={secondaryStyle}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
-          <Text style={secondaryStyle}>语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}</Text>
+          <Text style={secondaryStyle()}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
+          <Text style={secondaryStyle()}>方案信息：{props.dictionary?.scheme ?? ""} ({props.dictionary?.schemeCode ?? 0})</Text>
+          <Text style={secondaryStyle()}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
+          <Text style={secondaryStyle()}>语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}</Text>
         </If>
 
-        <Text style={secondaryStyle}>当前基础词库：{props.dictionaryLibrary.effectiveBaseId}</Text>
-        <Text style={secondaryStyle}>当前扩展词库：{activeExtensions.length ? activeExtensions.join("、") : "无"}</Text>
+        <Text style={secondaryStyle()}>当前基础词库：{props.dictionaryLibrary.effectiveBaseId}</Text>
+        <Text style={secondaryStyle()}>当前扩展词库：{activeExtensions.length ? activeExtensions.join("、") : "无"}</Text>
 
         <If when={(pendingBase !== null && pendingBase !== undefined) || pendingExtensions.length > 0 || Boolean(props.dictionaryLibrary.pendingMessage)}>
-          <Text style={secondaryStyle}>待应用：基础 {pendingBase ?? "—"} · 扩展 {pendingExtensions.join("、") || "无"} · {props.dictionaryLibrary.pendingMessage ?? "等待空闲应用"}</Text>
+          <Text style={secondaryStyle()}>待应用：基础 {pendingBase ?? "—"} · 扩展 {pendingExtensions.join("、") || "无"} · {props.dictionaryLibrary.pendingMessage ?? "等待空闲应用"}</Text>
         </If>
         <If when={props.dictionaryOperation !== null}>
-          <Text style={secondaryStyle}>{dictionaryOperationText()}</Text>
+          <Text style={secondaryStyle()}>{dictionaryOperationText()}</Text>
         </If>
         <If when={Boolean(props.dictionaryLibrary.libraryError)}>
-          <Text style={secondaryStyle}>{props.dictionaryLibrary.libraryError ?? ""}</Text>
+          <Text style={secondaryStyle()}>{props.dictionaryLibrary.libraryError ?? ""}</Text>
         </If>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Button accessibilityLabel="导入基础词库" onPress={() => importDictionary("base")}><Text style={textStyle}>导入基础词库</Text></Button>
-          <Button accessibilityLabel="导入扩展词库" onPress={() => importDictionary("extension")}><Text style={textStyle}>导入扩展词库</Text></Button>
+          <Button accessibilityLabel="导入基础词库" onPress={() => importDictionary("base")}><Text style={textStyle()}>导入基础词库</Text></Button>
+          <Button accessibilityLabel="导入扩展词库" onPress={() => importDictionary("extension")}><Text style={textStyle()}>导入扩展词库</Text></Button>
         </View>
         <Each of={props.dictionaryLibrary.entries} key={(entry) => entry.id}>
           {(entry) => entryLine(entry())}
         </Each>
         <If when={props.dictionary === null}>
-          <Text style={secondaryStyle}>词库信息不可用</Text>
+          <Text style={secondaryStyle()}>词库信息不可用</Text>
         </If>
       </View>
     );
@@ -649,11 +649,11 @@ export function Preferences(props: {
   }
 
   return (
-    <View style={{ flex: 1, flexDirection: compactLayout() ? "column" : "row", backgroundColor: theme.panelBackground }}>
+    <View testID="preferences-surface" style={{ flex: 1, flexDirection: compactLayout() ? "column" : "row", backgroundColor: theme().settingsBackground }}>
         <View
           style={compactLayout()
-            ? { flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 8, borderBottomWidth: 1, borderBottomColor: theme.divider }
-            : { flexDirection: "column", gap: 2, width: 200, flexShrink: 0, padding: 8, borderRightWidth: 1, borderRightColor: theme.divider }}
+            ? { flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 8, borderBottomWidth: 1, borderBottomColor: theme().divider }
+            : { flexDirection: "column", gap: 2, width: 200, flexShrink: 0, padding: 8, borderRightWidth: 1, borderRightColor: theme().divider }}
           accessibilityLabel={compactLayout() ? "设置导航布局：顶部导航" : "设置导航布局：左侧栏"}
         >
           <Each of={categories} key={(item) => item.id}>
@@ -661,13 +661,13 @@ export function Preferences(props: {
               <Button
                 accessibilityLabel={`设置分类：${item().label}`}
                 selected={category() === item().id}
-                selectedStyle={{ backgroundColor: theme.selectionBackground }}
+                selectedStyle={{ backgroundColor: theme().selectionBackground }}
                 style={compactLayout()
                   ? { height: 30, paddingHorizontal: 10, borderRadius: 4 }
                   : { width: "100%", height: 30, paddingHorizontal: 10, borderRadius: 4, justifyContent: "flex-start" }}
                 onPress={() => { invalidateConfirmations(); category.set(item().id); }}
               >
-                <Text style={{ fontSize: 13, color: category() === item().id ? theme.selectionText : theme.candidateText }}>{item().label}</Text>
+                <Text style={{ fontSize: 13, color: category() === item().id ? theme().selectionText : theme().candidateText }}>{item().label}</Text>
               </Button>
             )}
           </Each>
@@ -677,13 +677,13 @@ export function Preferences(props: {
           contentStyle={{ alignItems: "center", padding: 20 }}
         >
           <View style={{ width: "100%", maxWidth: 520, flexDirection: "column", gap: 16 }}>
-            <Text style={{ fontSize: 15, fontWeight: "bold", color: theme.candidateText }}>
+            <Text style={{ fontSize: 15, fontWeight: "bold", color: theme().candidateText }}>
               {categories.find((item) => item.id === category())?.label ?? "通用"}
             </Text>
             <If when={props.aiSaveStatus.message}>
-              <Text style={{ color: props.aiSaveStatus.saved ? theme.candidateSecondaryText : theme.errorText }}>{props.aiSaveStatus.message}</Text>
+              <Text style={{ color: props.aiSaveStatus.saved ? theme().candidateSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
             </If>
-            <Text style={secondaryStyle}>{props.aiState.availability}</Text>
+            <Text style={secondaryStyle()}>{props.aiState.availability}</Text>
             {activePage()}
           </View>
         </Scroll>

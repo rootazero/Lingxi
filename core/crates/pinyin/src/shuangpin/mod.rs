@@ -14,15 +14,39 @@ pub mod ziranma;
 
 pub use scheme::Scheme;
 
+use crate::scheme::BuiltinDoublePinyin;
+
 /// 内建双拼方案表：(协议名, 表)。顺序即 `registry` 中的展示顺序基线。
+/// 名称和表指针均来自各方案的 descriptor，避免维护第二份元数据事实。
 pub const BUILTIN_TABLES: &[(&str, &Scheme)] = &[
-    ("xiaohe", &xiaohe::XIAOHE),
-    ("ziranma", &ziranma::ZIRANMA),
-    ("microsoft", &microsoft::MICROSOFT),
-    ("sogou", &sogou::SOGOU),
-    ("abc", &abc::ABC),
-    ("jiajia", &jiajia::JIAJIA),
-    ("ziguang", &ziguang::ZIGUANG),
+    (
+        BuiltinDoublePinyin::Xiaohe.descriptor().name,
+        BuiltinDoublePinyin::Xiaohe.descriptor().table,
+    ),
+    (
+        BuiltinDoublePinyin::Ziranma.descriptor().name,
+        BuiltinDoublePinyin::Ziranma.descriptor().table,
+    ),
+    (
+        BuiltinDoublePinyin::Microsoft.descriptor().name,
+        BuiltinDoublePinyin::Microsoft.descriptor().table,
+    ),
+    (
+        BuiltinDoublePinyin::Sogou.descriptor().name,
+        BuiltinDoublePinyin::Sogou.descriptor().table,
+    ),
+    (
+        BuiltinDoublePinyin::Abc.descriptor().name,
+        BuiltinDoublePinyin::Abc.descriptor().table,
+    ),
+    (
+        BuiltinDoublePinyin::Jiajia.descriptor().name,
+        BuiltinDoublePinyin::Jiajia.descriptor().table,
+    ),
+    (
+        BuiltinDoublePinyin::Ziguang.descriptor().name,
+        BuiltinDoublePinyin::Ziguang.descriptor().table,
+    ),
 ];
 
 /// 按协议名取内建表；未知名返回 `None`（不 panic、不猜测）。
@@ -200,6 +224,16 @@ mod tests {
 
     #[test]
     fn every_builtin_table_is_registered_once_with_a_matching_name() {
+        for which in crate::scheme::BuiltinDoublePinyin::ALL {
+            let descriptor = which.descriptor();
+            let matches: Vec<_> = BUILTIN_TABLES
+                .iter()
+                .filter(|(name, table)| {
+                    *name == descriptor.name && core::ptr::eq(*table, descriptor.table)
+                })
+                .collect();
+            assert_eq!(matches.len(), 1, "{}", descriptor.name);
+        }
         let names: Vec<&str> = BUILTIN_TABLES.iter().map(|(name, _)| *name).collect();
         let mut sorted = names.clone();
         sorted.sort_unstable();

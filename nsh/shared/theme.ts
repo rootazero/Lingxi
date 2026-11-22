@@ -3,7 +3,7 @@ export const semanticTokenNames = [
   "selectionBackground", "selectionText", "pageControlText", "errorText",
   "settingsBackground", "settingsText", "settingsSecondaryText", "navigationBackground",
   "navigationSelectedBackground", "navigationSelectedText", "navigationIndicator",
-  "controlBorder", "focusRing", "statusText",
+  "controlBorder", "focusRing", "statusText", "controlOnBackground", "controlOffBackground", "controlThumb",
 ] as const;
 
 export type SemanticTokenName = (typeof semanticTokenNames)[number];
@@ -29,6 +29,9 @@ export const lightTheme: SemanticCandidateTheme = {
   controlBorder: "#858585",
   focusRing: "#0A64D8",
   statusText: "#4A4A4A",
+  controlOnBackground: "#0A64D8",
+  controlOffBackground: "#737373",
+  controlThumb: "#FFFFFF",
 };
 
 export const darkTheme: SemanticCandidateTheme = {
@@ -51,6 +54,9 @@ export const darkTheme: SemanticCandidateTheme = {
   controlBorder: "#909090",
   focusRing: "#78B5FF",
   statusText: "#C6C6C6",
+  controlOnBackground: "#2476D2",
+  controlOffBackground: "#737373",
+  controlThumb: "#FFFFFF",
 };
 
 export function themeForScheme(scheme: string | null | undefined): SemanticCandidateTheme {

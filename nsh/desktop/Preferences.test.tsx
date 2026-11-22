@@ -95,6 +95,82 @@ test("statistics confirmations reject external returned settings changes without
   }
 });
 
+test("restraint settings keep eight categories usable across the 760 breakpoint", async () => {
+  const app = await openPreferences();
+  const before = app.host.posts();
+  for (const width of [1000, 760, 759, 640]) {
+    await app.setViewport(width, 800);
+    for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计"]) {
+      await app.press(`设置分类：${category}`);
+      expect(app.viewStyle(`settings-category-${category}`)?.backgroundColor).toBe("#e2eaf5ff");
+      expect(app.shows("保存 AI 设置")).toBe(category === "云服务");
+      expect(app.shows("清除学习统计")).toBe(category === "统计");
+    }
+    await app.setViewport(width === 640 ? 1000 : 640, 800);
+    expect(app.shows("清除学习统计")).toBe(true);
+    expect(app.texts()).toContain("ni hao");
+  }
+  expect(app.host.posts()).toEqual(before);
+  app.dispose();
+});
+
+test("scheme choice commits once and displays the host returned scheme", async () => {
+  const choices = [["全拼", "quanpin"], ["小鹤双拼", "xiaohe"], ["自然码", "ziranma"], ["微软双拼", "microsoft"], ["搜狗双拼", "sogou"], ["智能 ABC", "abc"], ["拼音加加", "jiajia"], ["紫光双拼", "ziguang"]];
+  const app = await openPreferences({ returnedSettings: { inputScheme: "ziranma" } });
+  await app.press("设置分类：中文输入");
+  for (const [label, code] of choices) {
+    const before = calls(app, "applySettings").length;
+    await app.press(`${label} · ${code}`);
+    expect(calls(app, "applySettings").length).toBe(before + 1);
+    expect(calls(app, "applySettings")[before].data).toMatchObject({ settings: { inputScheme: code } });
+    expect(app.texts()).toContain("输入方案：ziranma");
+  }
+  app.dispose();
+});
+
+test("IME composition Enter in an AI draft never saves or grants", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  const before = app.host.posts();
+  await app.compose("Cloud Model", "测试");
+  await app.keyboard.press("Enter");
+  await app.compose("Cloud Model", "");
+  expect(app.host.posts()).toEqual(before);
+  expect(calls(app, "configureAi").length).toBe(0);
+  app.dispose();
+});
+
+test("theme and category navigation preserve values and pending errors", async () => {
+  const app = await openPreferences({ aiSaveError: "第一行保存失败\n第二行不可丢失" });
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  await app.type("Cloud Model", "-draft");
+  const value = app.value("Cloud Model");
+  await app.press("保存 AI 设置");
+  for (const width of [640, 1000]) {
+    await app.setViewport(width, 800);
+    for (const scheme of ["dark", "light"] as const) {
+      await app.setColorScheme(scheme);
+      await app.press("设置分类：词库");
+      expect(app.texts().join("\n")).toContain("第一行保存失败\n第二行不可丢失");
+      await app.press("设置分类：云服务");
+      expect(app.value("Cloud Model")).toBe(value);
+      expect(app.viewStyle("settings-category-云服务")?.backgroundColor).toBe(scheme === "dark" ? "#303945ff" : "#e2eaf5ff");
+    }
+  }
+  app.dispose();
+});
+
+test("settings switches color only their track and keep visible labels", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：中文输入");
+  expect(app.viewStyle("启用简拼")?.backgroundColor).not.toBe("#0a64d8ff");
+  await app.press("启用简拼");
+  expect(app.texts()).toContain("简拼：已停用");
+  app.dispose();
+});
+
 test("mounted Preferences responds to system color scheme without losing category", async () => {
   const app = await openPreferences();
   await app.setColorScheme("light");

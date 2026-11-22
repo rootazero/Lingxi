@@ -66,6 +66,10 @@ test("semantic palettes cover settings roles and meet contrast targets", () => {
       [theme.navigationIndicator, theme.navigationSelectedBackground],
       [theme.focusRing, theme.settingsBackground],
       [theme.controlBorder, theme.settingsBackground],
+      [theme.controlOnBackground, theme.settingsBackground],
+      [theme.controlOffBackground, theme.settingsBackground],
+      [theme.controlThumb, theme.controlOnBackground],
+      [theme.controlThumb, theme.controlOffBackground],
     ]) expect(contrastRatio(foreground, background) >= 3).toBe(true);
   }
 });

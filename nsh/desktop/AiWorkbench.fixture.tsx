@@ -15,7 +15,7 @@ function createNative() { return new DesktopHost({
 }, paths.basePath, paths.domainPath, `${paths.appPath}/.nsh/test-data/${id}/learning`,
   host.params.saveFailure ? paths.appPath : `${paths.appPath}/.nsh/test-data/${id}/config.json`); }
 const native = signal<DesktopHost | null>(null);
-mount(() => <View>
+mount(() => <View style={{ flex: 1 }}>
   <CandidateTextMeasurement />
   <If when={!native()}><Button accessibilityLabel="加载真实原生宿主" onPress={() => native.set(createNative())}><Text>加载真实原生宿主</Text></Button></If>
   <If when={native()}><Workbench host={native()!} settings={native()!.settings().settings} initialPreviewOpen={false} /></If>

@@ -246,4 +246,20 @@ The installed round-2 build still did not speak the highlighted candidate, altho
 | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` | 1 test passed; the existing `1 原创` and `2 原创` request assertions are unchanged. |
 | `swift test --package-path apple/macos --filter PanelGeometryTests` | 235 tests, 1 skipped (`LINGXI_UI_RENDER_SPEC` unset), 0 failures. |
 
-**Real VoiceOver delivery remains unverified for round 3.** The test seam bypasses the production post and cannot verify OS delivery. Repeat the installed IME test above. If VoiceOver still does not speak, stop and discuss the accessibility architecture before attempting a fourth fix.
+**At the end of round 3, real VoiceOver delivery was still unverified.** The test seam bypasses the production post and cannot verify OS delivery. The later installed-IME observations are in `docs/eval/2026-11-22-shuangpin-correctness-acceptance.md` §9.
+
+## Independent review fix, round 1 — vertical duplicate announcements
+
+Starting HEAD: `f055a47de7c351ff44db8400e4a57786a8e9cb2a`. In `apple/macos/Sources/InputController/InputController.swift:4056–4061`, vertical layout publishes the same frame first without a selection snapshot to determine visible indices, then publishes it with the snapshot to bind selection. Binding the snapshot replaces the AX child without changing the highlighted label. Identity-plus-label deduplication requested the same announcement twice.
+
+`CandidatePanelController.announceHighlightedCandidate()` now compares the last announced label, including its numeric prefix, rather than child identity. Hide, new-composition, and ineligible-candidate resets remain in place. The selected AX element is still the notification source; immutable selection payloads, focus, panel presentation, and visual UI are unchanged.
+
+| Stage | Command (from repository root) | Result |
+| --- | --- | --- |
+| RED | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement` | Exit 1: 1 test, 1 failure. First show requested `2 原创`; binding the snapshot produced `["2 原创", "2 原创"]` instead of `["2 原创"]`. Log: `/tmp/task9-review-round1-red.log`. |
+| GREEN | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement` | Exit 0: 1 test, 0 failures; both publications together requested exactly one `2 原创`. Log: `/tmp/task9-review-round1-green.log`. |
+| Regression | `swift test --package-path apple/macos --filter PanelGeometryTests` | Exit 0: 236 tests, 1 skipped (`LINGXI_UI_RENDER_SPEC` unset), 0 failures. Includes initial, changed-highlight, identical-refresh, hide/re-show, and immutable AX payload coverage. Log: `/tmp/task9-review-round1-panel.log`. |
+| Regression | `swift test --package-path apple/macos --filter TrackBTests.InputControllerV2UITests` | Exit 0: 24 tests, 0 failures. Log: `/tmp/task9-review-round1-trackb.log`. |
+| Whitespace | `git diff --check` | Exit 0. |
+
+No installed IME or live VoiceOver session was run for this fix. The earlier installed build showed highlight-change delivery; initial delivery was not captured, and actual speech deduplication remains unverified.

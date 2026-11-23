@@ -217,6 +217,28 @@ final class CollapsedPanelVisualTests: XCTestCase {
     }
 
     @MainActor
+    func testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement() {
+        _ = NSApplication.shared
+        let preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        var announcements: [String] = []
+        panel.postCandidateAnnouncement = { _, label in announcements.append(label) }
+
+        let snapshot = frame(count: 2, highlight: 1)
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
+        let indices = panel.visibleAbsoluteIndices
+        XCTAssertEqual(indices, [0, 1])
+        XCTAssertEqual(announcements, ["2 原创"])
+
+        // The vertical InputController binds selection only after the first show lays out the frame.
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: visible(indices, highlight: 1))
+        XCTAssertEqual(announcements, ["2 原创"], "Binding the selection snapshot must not repeat the label")
+    }
+
+    @MainActor
     func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
         _ = NSApplication.shared
         let preferences = collapsed398

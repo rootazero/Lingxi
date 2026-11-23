@@ -150,7 +150,7 @@ git diff -U0 main...HEAD -- . ':(exclude)docs/**' ':(exclude).superpowers/**'
 结论：
 
 - 无 `gb2017` / GB/T 34947 实现，无 Custom 方案，无 mixed decoding，无新增 UI，无新增依赖 manifest 或 lockfile 改动，无无关 AI 生产代码改动。
-- macOS 改动限于既有 `InputController` 的显示/原始按键行为与既有测试；未新增候选 UI。
+- macOS 改动包括 `apple/macos/Sources/InputController/InputController.swift` 的双拼显示/原始按键行为，以及 `apple/macos/Sources/CandidatePanelController/CandidatePanelController.swift`、`apple/macos/Sources/CandidatePanelController/CandidatePanelChrome.swift` 的候选面板 AX 子元素保留、播报请求和去重，另有对应测试。未新增候选 UI，未改变焦点或面板呈现方式。
 - `core/crates/engine/src/engine/l2/tests.rs` 仅是既有 L2 测试适配，不是 AI 功能扩展。
 - **GB/T 34947-2017 仍单独 BLOCKED**：必须取得可读取、可独立测试的权威完整映射后另行修订规范；本分支不实现、不猜测映射。
 
@@ -176,6 +176,6 @@ git diff -U0 main...HEAD -- . ':(exclude)docs/**' ':(exclude).superpowers/**'
 
 文本输入焦点始终留在 TextEdit。外部 AX 客户端能读取六个候选标签及各自的 `AXSelected` 状态；树快照见 `.gstack/baseline/acceptance/lingxi-ax-retained.txt`。这些证据为本地忽略文件，未提交。验收结束后关闭 VoiceOver，并恢复原系统输入法。
 
-`7561d5b` 让候选面板保留发布的 AX 子元素，使外部 AX 客户端可读；`f30887f` 将 `.announcementRequested` 的发布对象从面板改为当前选中的候选 AX 元素。`CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` 验证控制器发出请求的时机、标签和去重，不验证 macOS 是否将请求传达给 VoiceOver。真实 VoiceOver 字幕确认了左右切换时的传达；**未捕获候选首次呈现时的播报**，也不据此判定首次播报或实际朗读去重通过。本次证据未覆盖 §8 的组合显示检查及反例。
+`7561d5b` 让候选面板保留发布的 AX 子元素，使外部 AX 客户端可读；`f30887f` 将 `.announcementRequested` 的发布对象从面板改为当前选中的候选 AX 元素。`CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` 验证控制器发出请求的时机、标签和去重，不验证 macOS 是否将请求传达给 VoiceOver。真实 VoiceOver 字幕确认了左右切换时的传达；**未捕获候选首次呈现时的播报**，也不据此判定首次播报或实际朗读去重通过。本次证据未覆盖 §8 的组合显示检查及反例。后续 `CollapsedPanelVisualTests.testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement` 验证竖排同帧绑定选择快照时仅发出一次请求；此修复未重新安装或做 VoiceOver 实测。
 
 Windows manifest 在 macOS 上的默认 `cargo test --manifest-path platform-only/windows/Cargo.toml` 已结束，退出 0，**231 passed / 0 failed / 0 ignored**，日志 `/tmp/task9-child-windows-default.log`；`CARGO_PROFILE_TEST_OPT_LEVEL=2` 的完整测试同为 **231 passed / 0 failed / 0 ignored**，日志 `/tmp/task9-child-windows-opt.log`。两者均不替代 Windows 原生验证；**未在实体 Windows 硬件上测试**。**GB/T 34947-2017 官方完整映射仍是阻塞项，本分支未实现。**

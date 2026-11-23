@@ -179,14 +179,10 @@ public final class CandidatePanelController {
 
     /// 最近一次已上报的首行度量（去重键）；每次上报前更新。
     private var lastLayoutReport: CandidateLayoutReport?
-    private struct CandidateAnnouncement {
-        weak var element: NSAccessibilityElement?
-        let label: String
-    }
 
     // Per-controller override for tests; offscreen panels never post to the OS.
     var postCandidateAnnouncement: (@MainActor (NSWindow, String) -> Void)?
-    private var lastCandidateAnnouncement: CandidateAnnouncement?
+    private var lastCandidateAnnouncementLabel: String?
     private var panel: CandidatePanel?
     private let listViewStorage = CandidateListView()
     private var lastFrame: FrameSnapshot?
@@ -773,7 +769,7 @@ public final class CandidatePanelController {
     /// 默认结束组合；偏好窗口暂时夺取焦点时传 `preserveComposition: true`，
     /// 仍使旧 click/AX 失效，但不提前读取下一组合的偏好。
     public func hide(preserveComposition: Bool = false) {
-        lastCandidateAnnouncement = nil
+        lastCandidateAnnouncementLabel = nil
         clearVisibleLayout()
         discardSupplements()
         listView.snapshot = nil
@@ -806,7 +802,7 @@ public final class CandidatePanelController {
     @discardableResult
     public func beginCompositionIfNeeded() -> Bool {
         guard !isComposing else { return false }
-        lastCandidateAnnouncement = nil
+        lastCandidateAnnouncementLabel = nil
         isComposing = true
         // 系统强调色设置可能在两次组合之间改变；客户端声明色已按 bundle 缓存，重解析很便宜。
         accent = accentSource.accent(forClientBundleIdentifier: clientBundleIdentifier)
@@ -955,11 +951,12 @@ public final class CandidatePanelController {
               postCandidateAnnouncement != nil || (presentation == .normal && NSWorkspace.shared.isVoiceOverEnabled),
               let element = listView.highlightedAccessibilityCandidate(),
               let label = element.accessibilityLabel(), !label.isEmpty else {
-            lastCandidateAnnouncement = nil
+            lastCandidateAnnouncementLabel = nil
             return
         }
-        guard lastCandidateAnnouncement?.element !== element || lastCandidateAnnouncement?.label != label else { return }
-        lastCandidateAnnouncement = CandidateAnnouncement(element: element, label: label)
+        // Binding a selection snapshot can replace the AX child without changing what VoiceOver should read.
+        guard lastCandidateAnnouncementLabel != label else { return }
+        lastCandidateAnnouncementLabel = label
         if let postCandidateAnnouncement {
             postCandidateAnnouncement(panel, label)
         } else {

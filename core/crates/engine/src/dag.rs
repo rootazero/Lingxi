@@ -259,8 +259,7 @@ impl<'a> Walker<'a> {
         if self.specs.len() >= self.max_syllables {
             return;
         }
-        // At an apostrophe both schemes (including fallback) emit only one
-        // exact separator edge. Crossing it neither records a path nor adds a syllable.
+        // Crossing a standalone exact separator neither records a path nor adds a syllable.
         let at = self.skip_separators(at);
         for edge in self.edges_at(at, &self.options) {
             if self.exact_continuation
@@ -297,6 +296,14 @@ impl<'a> Walker<'a> {
     }
 
     fn skip_separators(&self, mut at: usize) -> usize {
+        // NineKey emits a standalone edge for raw 1 and delegates apostrophes
+        // to QuanPin. Its shuangpin fallback emits no edges.
+        if matches!(self.scheme, InputScheme::NineKey) && matches!(self.mode, EdgeMode::Normal) {
+            while matches!(self.keys.get(at), Some(b'1' | b'\'')) {
+                at += 1;
+            }
+            return at;
+        }
         while self.keys.get(at) == Some(&b'\'') {
             at += 1;
         }
@@ -483,6 +490,39 @@ mod tests {
     }
 
     #[test]
+    fn nine_key_raw_separator_preserves_paths() {
+        assert!(paths_from(InputScheme::NineKey, &PLAIN, b"1", 0, 8, 64).is_empty());
+        for (raw, apostrophe) in [
+            (b"162".as_slice(), b"'62".as_slice()),
+            (b"62162", b"62'62"),
+            (b"621", b"62'"),
+        ] {
+            let expected = paths_from(InputScheme::NineKey, &PLAIN, apostrophe, 0, 8, 64);
+            assert!(!expected.is_empty());
+            assert_eq!(
+                paths_from(InputScheme::NineKey, &PLAIN, raw, 0, 8, 64),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn nine_key_raw_separator_allows_pinned_letter_correction() {
+        let expected = paths_from(InputScheme::NineKey, &CORRECTION, b"62'mim", 0, 8, 64);
+        assert!(expected.iter().any(|path| {
+            path.specs == [exact("ma"), exact("min")]
+                && path.bounds == [2, 6]
+                && path.spelling
+                    == SpellingStats {
+                        correction: 1,
+                        ..exact_keys(2)
+                    }
+        }));
+        assert_eq!(
+            paths_from(InputScheme::NineKey, &CORRECTION, b"621mim", 0, 8, 64),
+            expected
+        );
+    }
+    #[test]
     fn shuangpin_separator_run_only_shifts_following_bounds() {
         let expected = paths_from(xiaohe(), &PLAIN, b"ma'ma", 0, 8, 64);
         assert_eq!(expected.len(), 2);
@@ -542,6 +582,13 @@ mod tests {
                 .iter()
                 .all(|path| path.specs.len() == 1)
         );
+        assert!(shuangpin_fallback_paths_from(xiaohe(), b"'''", 0, 2, 64).is_empty());
+        let terminal = shuangpin_fallback_paths_from(xiaohe(), b"ap'", 0, 2, 64);
+        assert_eq!(
+            shuangpin_fallback_paths_from(xiaohe(), b"ap'''", 0, 2, 64),
+            terminal
+        );
+        assert_eq!(terminal.last().unwrap().bounds, [1, 3]);
         let separated = shuangpin_fallback_paths_from(xiaohe(), b"a'p", 0, 2, 64);
         assert!(separated.iter().all(|path| path.key_end() >= 2));
         assert!(shuangpin_fallback_paths_from(InputScheme::QuanPin, b"ap", 0, 2, 64).is_empty());

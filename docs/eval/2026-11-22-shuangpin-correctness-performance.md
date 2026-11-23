@@ -325,7 +325,7 @@ PASS Xiaohe batch64: 3 query records, ns_per_call, query_batch=64
 - 病理矩阵为 7 个双拼方案 × 3 类用例：`valid_repeated_syllables`、`invalid_exact_pair`（由各方案自己的 `decode_pair` 推导，保证无 Exact 边）、`repeated_separators`（12 个有效对 + 24 个分隔符）。每例恰好 48 个被接受的 raw keys。
 - 接受性检查在计时之外完成：`reset → 键入 48 键 → 读回 raw preedit → 追加第 49 键并确认 raw 不变 → raw Enter 回读`。`learn_dir` 为空，不触发学习。
 - 计时分为两个明确指标：`key48_candidate_generation`（47 键前缀不计时，只计第 48 键的候选生成）与 `l1_first_page_query`（既有 `lx_host_query_slice`，与生成分开）。记录都带 `scheme/case/keys/cap/accepted_keys` 与 P50/P95/P99。
-- 批准规格中的 256 键长串仅属于展示要求；FFI 没有展示入口，因此探针只输出 `INSTDICT_LATENCY_PATHOLOGICAL_DISPLAY` 状态 `skipped_no_ffi_display_entry`，不把 256 键代入候选生产路径，也不形成性能结论。
+- 批准规格中的 256 键长串最初只属于展示要求；首版探针没有可调用的展示入口，因此当时只输出 `INSTDICT_LATENCY_PATHOLOGICAL_DISPLAY` 状态 `skipped_no_ffi_display_entry`，不形成性能结论（历史事实，不代表 v2 结论）。2026-11-23 的 v2 探针已直接调用纯 `display_pinyin` 投影，新增 28 个 display 身份并纳入门禁，见下节。
 - `docs/eval/analyze_shuangpin_latency.py` 对普通 57 记录矩阵新增严格身份校验：精确词条/按键/encode、方案码、每方案算子计数、warmup=200、samples=2000、page_size=9、分位数单调性、记录内单位以及跨捕获 units/query_batch 存在性与取值一致性；`--validate-only` 只校验不跑门禁。新增 `analyze_shuangpin_latency_smoke.py`，在真实历史捕获的临时副本上验证正常通过，并对重复记录、错误按键和混入病理记录分别要求失败。
 - 历史文件复验：21 个普通捕获（a1–a7 与 7 轮 main/branch）全部通过；既有分析输出与 `task8-analysis-output.txt` 逐字节一致，门禁结论仍为 18 PASS / 1 FAIL（xiaohe/l1_first_page_query 计时器量化），本轮不改变该结论。
 
@@ -340,3 +340,38 @@ python3 docs/eval/analyze_shuangpin_latency_smoke.py \
 ```
 
 冒烟结果：普通矩阵 57 条、病理矩阵 21 个身份/42 条指标，全部 48 键接受且第 49 键拒绝；分析器历史捕获校验通过，三类负例均被拒绝。以上仅为正确性/协议自检，不是延迟测量。
+
+## Task 17 pathological-v2 正式门禁（2026-11-23，21 捕获）
+
+**结论：BLOCKED。** 70 个门禁身份中 **48 PASS / 22 FAIL / 0 未决**。按批准规格 §8 D3 的门禁原样执行，未放松阈值、未做延迟归一化、未重跑任何捕获。
+
+### 方法与身份
+
+- 21 个捕获 = 7 个 A/A（`aa-a1`..`aa-a7`，probe-main）+ 7 轮 A/B（`round-N-main` = probe-main，`round-N-branch` = probe-branch）。
+- 每侧 7 次捕获的 P50/P95/P99 先取每捕获 nearest-rank 值，再取 7 个值的中位数（偶数长度用 `statistics.median` 的中心两秩均值）。
+- A/A 噪声 = 6 对相邻 A/A P95 的 `abs(new-old)/old` 中位数；门禁 = `max(5%, A/A 噪声)`；分支 P95 回归严格大于门禁即 FAIL。
+- 绝对上限只用于候选生成 5 ms 与首候选查询 20 ms（仅作代理指标）；display 不设绝对上限。
+- 精确校验 21 个 48 键 acceptance 身份、42 个病理门禁算子与 28 个 display 算子；2 个 `empty_composition` 烟测只校验、不计门。重复记录、键/cap/分位/fixture 不匹配、畸形文件和缺失捕获均拒绝。display 文本允许有意变化。
+- 输入、环境与二进制身份：source HEAD `0024f0c8`；dictionary `base.lx` sha256 `3173ba43…d4eef`；probe-main `ab8ecbba…175139`；probe-branch `6033ac82…d1e896`；Mac15,10 / M3 Max / macOS 27.2.1 / rustc 1.99.1。21 个捕获的 SHA256 清单见 `docs/eval/2026-11-23-task17-pathological-v2-capture-sha256.txt`。
+
+### 失败明细
+
+- **病理矩阵 15 FAIL。** 7 个方案的 `repeated_separators` 在 `key48_candidate_generation` 与 `l1_first_page_query` 上全部 FAIL：generation 回归 +7.00%..+14.98%，query +17.48%..+19.67%；另有 `key48_candidate_generation/ziranma/invalid_exact_pair` +5.27%（p95 331083→348542 ns）。
+- **display 7 FAIL。** 7 个方案的 `separators` 全部 FAIL：xiaohe/ziranma/microsoft/sogou/abc/ziguang 均 +25.15%（P95 167→209 ns），jiajia +67.20%（P95 125→209 ns）。
+- **最大病理回归：** `l1_first_page_query/microsoft/repeated_separators` +19.67%（244→292 ns）。**最大 display 回归：** `display_projection/jiajia/separators` +67.20%（125→209 ns）。
+- 分支在 `repeated_separators` 上比 main 多产生 7 个候选（例如 xiaohe 126→133，jiajia 153→160，ziguang 137→144）；此处只如实报告，不按候选数归一化，因此不改变 FAIL。
+
+### 量化限制（限制说明，不是豁免）
+
+亚 500 ns 的 display/query 分位数落在约 41.67 ns 的 Mach 计时 tick 上；`separators` 的 167→209 ns 与 query 的约 244→290 ns 都是 1–2 个 tick 的位移。它们仍按规格判定为 FAIL；该限制解释噪声来源，但不把门禁改成 PASS。
+
+### 复现
+
+```bash
+python3 docs/eval/analyze_shuangpin_pathological_v2.py --dir .gstack/baseline/pathological-v2 \
+  --markdown docs/eval/2026-11-23-task17-pathological-v2-analysis.md
+python3 docs/eval/test_analyze_shuangpin_pathological_v2.py
+python3 docs/eval/analyze_shuangpin_latency.py --validate-only
+```
+
+完整逐身份 P50/P95/P99、A/A 噪声与门禁见 `docs/eval/2026-11-23-task17-pathological-v2-analysis.md`。Task 17 在本次结果下保持 blocked，未修改产品、探针或捕获，也未重跑。

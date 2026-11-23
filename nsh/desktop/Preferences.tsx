@@ -1,6 +1,6 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button, Input, Slider, Switch } from "nsh/base";
+import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { windowState } from "nsh/desktop";
 import { cloudScopes } from "./native";
 import { activeTheme } from "./theme";
@@ -235,34 +235,66 @@ export function Preferences(props: {
     );
   }
 
-  function generalPage() {
+  function GeneralNumberChoice(field: {
+    label: string;
+    value: number;
+    values: readonly number[];
+    unit: "个" | "次";
+    onPick: (value: number) => void;
+  }): JSX.Element {
     return (
-      <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>候选</Text>
-        <Text style={secondaryStyle()}>每页候选：{props.settings.pageSize}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={[5, 6, 7, 8]} key={(size) => size}>
-            {(size) => choiceButton(`${size()} 个`, `每页候选 ${size()} 个`, props.settings.pageSize === size(), () => applySettings({ ...props.settings, pageSize: size() }))}
-          </Each>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <Text style={{ ...textStyle(), minWidth: 116 }}>{field.label}</Text>
+        <Select
+          accessibilityLabel={field.label}
+          value={String(field.value)}
+          items={field.values.map((value) => ({ value: String(value), title: `${value} ${field.unit}` }))}
+          onChange={({ value }) => {
+            const next = field.values.find((choice) => String(choice) === value);
+            if (next !== undefined && next !== field.value) field.onPick(next);
+          }}
+          popupStyle={{ padding: 4, backgroundColor: theme().settingsBackground, borderWidth: 1,
+            borderColor: theme().controlBorder, borderRadius: 6 }}
+          itemClass="group focus:bg-blue-100 dark:focus:bg-blue-950"
+          itemStyle={{ minHeight: 28, paddingHorizontal: 8, borderRadius: 4 }}
+          renderItem={(item) => (
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+              <Text style={textStyle()}>{item.title}</Text>
+              <Text class="opacity-0 group-selected:opacity-100" style={{ ...textStyle(), color: theme().focusRing }}>✓</Text>
+            </View>
+          )}
+          trigger={
+            <View style={{ width: 94, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+              paddingHorizontal: 10, borderRadius: 5, borderWidth: 1, borderColor: theme().controlBorder }}
+              focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
+              <Text style={textStyle()}>{field.value} {field.unit}</Text>
+              <Text style={secondaryStyle()}>▾</Text>
+            </View>
+          }
+        />
+      </View>
+    );
+  }
+
+  function generalPage() {
+    const groupHeading = () => ({ ...textStyle(), fontSize: 14, fontWeight: "bold" as const });
+    return (
+      <View style={{ gap: 20 }}>
+        <View style={{ gap: 10 }}>
+          <Text style={groupHeading()}>候选</Text>
+          <GeneralNumberChoice label="每页候选数" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
+            onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <SettingsSwitch
-            checked={props.settings.learningPaused}
-            accessibilityLabel="暂停学习"
-            onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}
-          >
+        <View style={{ gap: 10, paddingTop: 16, borderTopWidth: 1, borderTopColor: theme().divider }}>
+          <Text style={groupHeading()}>学习</Text>
+          <SettingsSwitch checked={props.settings.learningPaused} accessibilityLabel="暂停学习"
+            onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}>
             <Text style={textStyle()}>暂停学习</Text>
           </SettingsSwitch>
-          <Text style={secondaryStyle()}>暂停学习：{props.settings.learningPaused ? "是" : "否"}</Text>
+          <GeneralNumberChoice label="主动选词调频次数" value={props.settings.selectionThreshold} values={[1, 2, 3, 4]} unit="次"
+            onPick={(selectionThreshold) => applySettings({ ...props.settings, selectionThreshold })} />
+          <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
         </View>
-        <Text style={secondaryStyle()}>主动选词调频次数：{props.settings.selectionThreshold} 次</Text>
-
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={[1, 2, 3, 4]} key={(threshold) => threshold}>
-            {(threshold) => choiceButton(`${threshold()} 次`, `主动选词调频次数 ${threshold()} 次`, props.settings.selectionThreshold === threshold(), () => applySettings({ ...props.settings, selectionThreshold: threshold() }))}
-          </Each>
-        </View>
-        <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
       </View>
     );
   }

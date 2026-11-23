@@ -10,7 +10,7 @@ use pinyin::{InputScheme, SyllableSpec, is_initial};
 
 use crate::config::EngineConfig;
 use crate::constants::CORRECTION_LOOKUPS;
-use crate::dag::{SpanPath, SpellingStats, paths_from_with_budget};
+use crate::dag::{SpanPath, SpellingStats, paths_for_lattice_endpoint};
 use crate::lexicon::Lexicon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +54,7 @@ pub fn arcs_into(
     let paths = (0..end)
         .filter(|&start| keys.get(start) != Some(&SEPARATOR_KEY))
         .flat_map(|start| {
-            paths_from_with_budget(
+            paths_for_lattice_endpoint(
                 config.scheme.clone(),
                 &config.edge_options(),
                 keys,

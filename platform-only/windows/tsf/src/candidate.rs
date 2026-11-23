@@ -1,3 +1,4 @@
+use crate::candidate_popup::CandidatePopup;
 use crate::com::Object;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
@@ -5,52 +6,22 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::TextServices::{
     ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfDocumentMgr, ITfThreadMgr,
     ITfUIElementMgr, ITfUIElement_Impl, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR,
     TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetAncestor, GetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, GA_ROOT, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_STYLE, WS_BORDER,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
-};
-use windows_core::{implement, w, ComObject, Interface, Result, BOOL, BSTR, GUID, PCWSTR};
-
-// SS_CENTERIMAGE from WinUser.h (static-control style).
-const STATIC_CENTER_IMAGE: WINDOW_STYLE = WINDOW_STYLE(0x0200);
-
-pub(crate) fn candidate_line(draft: &Draft) -> String {
-    draft
-        .candidates
-        .iter()
-        .enumerate()
-        .map(|(index, word)| {
-            let mark = if index == draft.highlighted {
-                "›"
-            } else {
-                ""
-            };
-            format!("{mark}{}. {word}", index + 1)
-        })
-        .collect::<Vec<_>>()
-        .join("     ")
-}
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+use windows_core::{implement, ComObject, Interface, Result, BOOL, BSTR, GUID};
 
 #[implement(ITfCandidateListUIElement)]
 struct List {
     document: ITfDocumentMgr,
     draft: RefCell<Draft>,
     allowed: Cell<bool>,
-    visible: Cell<bool>,
-    window: HWND,
+    popup: CandidatePopup,
     _object: Object,
-}
-
-impl Drop for List {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyWindow(self.window) };
-    }
 }
 
 impl ITfUIElement_Impl for List_Impl {
@@ -63,13 +34,12 @@ impl ITfUIElement_Impl for List_Impl {
     fn Show(&self, show: BOOL) -> Result<()> {
         self.allowed.set(show.as_bool());
         if !show.as_bool() {
-            self.visible.set(false);
-            let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
+            self.popup.hide();
         }
         Ok(())
     }
     fn IsShown(&self) -> Result<BOOL> {
-        Ok(self.visible.get().into())
+        Ok(self.popup.is_shown().into())
     }
 }
 
@@ -138,28 +108,12 @@ impl Candidates {
         if owner.is_invalid() || owner != unsafe { GetForegroundWindow() } {
             return Err(E_INVALIDARG.into());
         }
-        let window = unsafe {
-            CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                w!("STATIC"),
-                w!(""),
-                WS_POPUP | WS_BORDER | STATIC_CENTER_IMAGE,
-                0,
-                0,
-                1,
-                1,
-                Some(owner),
-                None,
-                None,
-                None,
-            )?
-        };
+        let popup = CandidatePopup::new(owner)?;
         let list = List {
             document,
             draft: RefCell::new(draft),
             allowed: Cell::new(true),
-            visible: Cell::new(false),
-            window,
+            popup,
             _object: Object::new(),
         }
         .into();
@@ -181,11 +135,18 @@ impl Candidates {
     }
 
     pub fn hide(&self) {
-        self.list.visible.set(false);
-        let _ = unsafe { ShowWindow(self.list.window, SW_HIDE) };
+        self.list.popup.hide();
     }
 
     pub fn show(&self, draft: &Draft, bounds: RECT) -> Result<()> {
+        let result = self.update_and_present(draft, bounds);
+        if result.is_err() {
+            self.hide();
+        }
+        result
+    }
+
+    fn update_and_present(&self, draft: &Draft, bounds: RECT) -> Result<()> {
         if self.owner != unsafe { GetForegroundWindow() } || !self.list.allowed.get() {
             return Err(E_INVALIDARG.into());
         }
@@ -209,36 +170,8 @@ impl Candidates {
         if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
             return Err(E_INVALIDARG.into());
         }
-        let line = candidate_line(draft);
-        let width = (18 * line.chars().count().min(300) as i32 + 16)
-            .min(info.rcWork.right.saturating_sub(info.rcWork.left));
-        let height = 30;
-        if width <= 0 || info.rcWork.bottom.saturating_sub(info.rcWork.top) < height {
-            return Err(E_INVALIDARG.into());
-        }
-        let x = bounds
-            .left
-            .clamp(info.rcWork.left, info.rcWork.right - width);
-        let y = if bounds.bottom > info.rcWork.bottom - height {
-            bounds.top.saturating_sub(height)
-        } else {
-            bounds.bottom
-        }
-        .clamp(info.rcWork.top, info.rcWork.bottom - height);
-        let wide: Vec<_> = line.encode_utf16().chain([0]).collect();
-        unsafe {
-            SetWindowTextW(self.list.window, PCWSTR(wide.as_ptr()))?;
-            SetWindowPos(
-                self.list.window,
-                None,
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
-        }
-        self.list.visible.set(true);
+        let dpi = unsafe { GetDpiForWindow(self.owner) };
+        self.list.popup.present(draft, bounds, info.rcWork, dpi)?;
         #[cfg(feature = "local-diagnostic")]
         crate::trace("Candidate window shown");
         Ok(())
@@ -247,9 +180,8 @@ impl Candidates {
 
 impl Drop for Candidates {
     fn drop(&mut self) {
-        self.list.visible.set(false);
+        self.hide();
         unsafe {
-            let _ = ShowWindow(self.list.window, SW_HIDE);
             let _ = self.manager.EndUIElement(self.id);
         }
     }

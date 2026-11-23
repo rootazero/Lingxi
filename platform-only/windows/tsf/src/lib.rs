@@ -2,6 +2,7 @@
 
 mod candidate;
 mod candidate_layout;
+mod candidate_popup;
 mod com;
 mod composition;
 mod dictionary;

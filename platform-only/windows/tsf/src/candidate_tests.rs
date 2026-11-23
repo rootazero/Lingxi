@@ -1,16 +1,29 @@
-use crate::candidate::candidate_line;
 use crate::candidate_layout::{layout_candidate_popup, CellMeasure};
 use crate::keys::Draft;
 use windows::Win32::Foundation::RECT;
 
 #[test]
-fn candidate_strip_uses_one_based_labels_and_marks_the_exact_highlight() {
+fn candidate_popup_keeps_highlight_and_ordinal_from_draft() {
     let draft = Draft {
         raw: b"nihao".to_vec(),
-        candidates: vec!["你好".into(), "拟好".into()],
-        highlighted: 1,
+        candidates: (1..=9)
+            .map(|i| format!("候选{i}𠮷{}", "你好".repeat(i)))
+            .collect(),
+        highlighted: 8,
     };
-    assert_eq!(candidate_line(&draft), "1. 你好     ›2. 拟好");
+    let items = crate::candidate_popup::popup_items(&draft);
+    assert_eq!(items.len(), 9);
+    for (index, item) in items.iter().enumerate() {
+        assert_eq!(
+            item.ordinal,
+            (index + 1).to_string().encode_utf16().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            item.word,
+            draft.candidates[index].encode_utf16().collect::<Vec<_>>()
+        );
+        assert_eq!(item.selected, index == 8);
+    }
 }
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {

@@ -37,8 +37,8 @@ use std::time::Instant;
 
 use ffi::abi::{
     LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_EMOJI, LX_EV_BACKSPACE, LX_EV_CHAR,
-    LX_EV_MOVE_PAGE, LX_EV_RESET, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig,
-    LxSliceRequest, LxSliceResult, LxStatus,
+    LX_EV_ENTER, LX_EV_MOVE_PAGE, LX_EV_RESET, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame,
+    LxHostConfig, LxSliceRequest, LxSliceResult, LxStatus,
 };
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process, lx_host_query_slice};
 use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, syllable};
@@ -74,6 +74,13 @@ const WORDS: [(&str, &[&str]); 3] = [
     ("飞翔", &["fei", "xiang"]),
     ("组织", &["zu", "zhi"]),
 ];
+
+/// Production composition cap (`core/crates/engine/src/constants.rs`). The pathological
+/// matrix always fills exactly this many accepted raw keys.
+const PATHOLOGICAL_CAP: usize = 48;
+/// Display-only long key string from the approved spec. It must never be substituted
+/// into a candidate path; there is no FFI display entry, so the probe reports readiness only.
+const PATHOLOGICAL_DISPLAY_KEYS: usize = 256;
 
 /// 英文 raw-key 用例：`applic` 补全、常见两字母前缀（补全区间最宽）、`ok` 精确词 + emoji。
 const ENGLISH_KEYS: [&str; 7] = ["applic", "ap", "co", "th", "re", "in", "ok"];
@@ -127,12 +134,17 @@ fn main() {
         "INSTDICT_LATENCY_PROTOCOL {{\"probe\":\"installed_dictionary_latency\",\"version\":3,\
 \"abi_version\":{LX_ABI_VERSION},\"host_config_version\":{LX_HOST_CONFIG_VERSION},\
 \"quantile\":\"nearest-rank\",\"units\":\"operation_specific\",\"page_size\":{},\"warmup\":{},\
-\"samples\":{},\"init_rounds\":{},\"query_batch\":{},\"query_batch_applies_to\":\"l1_first_page_query\",\"scheme_filter\":{},\"operation_filter\":{}}}",
+\"samples\":{},\"init_rounds\":{},\"query_batch\":{},\"query_batch_applies_to\":\"l1_first_page_query\",\"mode\":{},\"scheme_filter\":{},\"operation_filter\":{}}}",
         args.page_size,
         args.warmup,
         args.samples,
         args.init_rounds,
         args.query_batch,
+        json_string(if args.pathological {
+            "pathological"
+        } else {
+            "ordinary"
+        }),
         optional_json_string(args.scheme.as_deref()),
         optional_json_string(args.operation.as_deref())
     );
@@ -162,6 +174,12 @@ fn main() {
     );
 
     measure_cold_init(&args, &dict_meta);
+
+    if args.pathological {
+        run_pathological(&args, &dict_meta);
+        println!("INSTDICT_LATENCY_DONE {{\"status\":\"ok\"}}");
+        return;
+    }
 
     let mut emitted_operations = 0usize;
     let cases = build_cases(args.scheme.as_deref());
@@ -208,6 +226,7 @@ struct Args {
     query_batch: usize,
     scheme: Option<String>,
     operation: Option<String>,
+    pathological: bool,
 }
 
 impl Args {
@@ -223,6 +242,7 @@ impl Args {
         let mut query_batch = QUERY_BATCH_DEFAULT;
         let mut scheme = None;
         let mut operation = None;
+        let mut pathological = false;
         while let Some(flag) = argv.next() {
             let mut value = || argv.next().ok_or_else(|| format!("{flag} 缺少取值"));
             match flag.as_str() {
@@ -252,6 +272,7 @@ impl Args {
                     }
                     operation = Some(selected);
                 }
+                "--pathological" => pathological = true,
                 "--page-size" => {
                     let raw = parse_usize(&value()?, flag.as_str())?;
                     page_size = u32::try_from(raw)
@@ -273,6 +294,14 @@ impl Args {
                 "过滤组合为空：方案 {scheme} 不支持算子 {operation}（该算子仅属于 quanpin）"
             ));
         }
+        if pathological && operation.is_some() {
+            return Err("--pathological 自带固定算子，不能与 --operation 同用".to_string());
+        }
+        if pathological && (english.is_some() || emoji.is_some()) {
+            return Err(
+                "--pathological 不加载英文/emoji 资源，不能与 --english/--emoji 同用".to_string(),
+            );
+        }
         Ok(Args {
             dict: absolute(&dict)?,
             warmup,
@@ -284,6 +313,7 @@ impl Args {
             query_batch,
             scheme,
             operation,
+            pathological,
         })
     }
 }
@@ -412,6 +442,343 @@ fn encode_keys(scheme_name: &str, syllables: &[&str]) -> Result<Vec<u8>, String>
         keys.extend_from_slice(&pair);
     }
     Ok(keys)
+}
+
+// --------------------------------------------------------- pathological --
+
+/// One pathological identity. `case` is stable output vocabulary; `detail` explains
+/// how the 48 bytes were built without changing the measured candidate path.
+struct PathologicalCase {
+    scheme_code: u32,
+    scheme_name: &'static str,
+    case: &'static str,
+    keys: Vec<u8>,
+    detail: String,
+}
+
+fn build_pathological_cases(scheme_filter: Option<&str>) -> Result<Vec<PathologicalCase>, String> {
+    let mut cases = Vec::new();
+    for (scheme_name, scheme_code) in SCHEMES {
+        // Quanpin is not a shuangpin scheme; the pathological matrix is the approved
+        // seven-scheme double-pinyin matrix only.
+        if scheme_code == 0 || scheme_filter.is_some_and(|selected| selected != scheme_name) {
+            continue;
+        }
+        let valid_pair = encode_keys(scheme_name, &["ma"])?;
+        if valid_pair.len() != 2 {
+            return Err(format!(
+                "方案 {scheme_name} 的有效双拼对不是 2 键：{valid_pair:?}"
+            ));
+        }
+
+        let mut repeated = Vec::with_capacity(PATHOLOGICAL_CAP);
+        while repeated.len() < PATHOLOGICAL_CAP {
+            repeated.extend_from_slice(&valid_pair);
+        }
+        repeated.truncate(PATHOLOGICAL_CAP);
+        cases.push(PathologicalCase {
+            scheme_code,
+            scheme_name,
+            case: "valid_repeated_syllables",
+            keys: repeated,
+            detail: format!(
+                "\"ma\" 双拼对 {} 重复 {} 次，截到 48 键",
+                key_text(&valid_pair),
+                PATHOLOGICAL_CAP / valid_pair.len()
+            ),
+        });
+
+        let invalid_pair = invalid_exact_pair(scheme_name)?;
+        let mut invalid = Vec::with_capacity(PATHOLOGICAL_CAP);
+        while invalid.len() < PATHOLOGICAL_CAP {
+            invalid.extend_from_slice(&invalid_pair);
+        }
+        invalid.truncate(PATHOLOGICAL_CAP);
+        cases.push(PathologicalCase {
+            scheme_code,
+            scheme_name,
+            case: "invalid_exact_pair",
+            keys: invalid,
+            detail: format!(
+                "{} 在本方案 decode_pair 无 Exact 边，重复 {} 次",
+                key_text(&invalid_pair),
+                PATHOLOGICAL_CAP / invalid_pair.len()
+            ),
+        });
+
+        let mut separators = Vec::with_capacity(PATHOLOGICAL_CAP);
+        for _ in 0..12 {
+            separators.extend_from_slice(&valid_pair);
+        }
+        separators.extend(std::iter::repeat_n(b'\'', 24));
+        if separators.len() != PATHOLOGICAL_CAP {
+            return Err(format!(
+                "方案 {scheme_name} 分隔符用例长度为 {}，应为 48",
+                separators.len()
+            ));
+        }
+        cases.push(PathologicalCase {
+            scheme_code,
+            scheme_name,
+            case: "repeated_separators",
+            keys: separators,
+            detail: format!(
+                "{} 重复 12 次后接 24 个分隔符（全部按键均被接受）",
+                key_text(&valid_pair)
+            ),
+        });
+    }
+    if cases.is_empty() {
+        return Err("病理矩阵过滤后没有用例".to_string());
+    }
+    Ok(cases)
+}
+
+/// Derive an Exact-invalid 2-byte pair from the same table the engine uses.
+/// Iteration is deterministic (`aa`, `ab`, ...) so captured identities are stable.
+fn invalid_exact_pair(scheme_name: &str) -> Result<[u8; 2], String> {
+    let which = BuiltinDoublePinyin::from_name(scheme_name)
+        .ok_or_else(|| format!("未知双拼方案 {scheme_name}"))?;
+    let table = which.table();
+    for first in b'a'..=b'z' {
+        for second in b'a'..=b'z' {
+            if table.decode_pair(first, second).is_none() {
+                return Ok([first, second]);
+            }
+        }
+    }
+    Err(format!("方案 {scheme_name} 找不到非法的双拼对"))
+}
+
+fn run_pathological(args: &Args, dict_meta: &DictMeta) {
+    let cases = match build_pathological_cases(args.scheme.as_deref()) {
+        Ok(cases) => cases,
+        Err(message) => fail(&message),
+    };
+    let scheme_names: Vec<&str> = cases.iter().map(|case| case.scheme_name).collect();
+    println!(
+        "INSTDICT_LATENCY_PATHOLOGICAL_SCOPE {{\"dict_sha256\":{},\"dict_size_bytes\":{},\
+\"production_candidate_cap\":{},\"identity_count\":{},\"cases\":{},\"schemes\":[{}],\
+\"metrics\":[\"key48_candidate_generation\",\"l1_first_page_query\"],\
+\"measurement\":\"Rust FFI calls only; acceptance checks are untimed and happen before timing\",\
+\"state_reset_per_sample\":\"LX_EV_RESET + 47-key prefix typing, untimed\",\
+\"learner\":\"disabled (learn_dir empty)\",\"acceptance_check\":\"reset, type 48 keys, read raw preedit, append 49th key, verify raw unchanged, then raw Enter readback\",\
+\"candidate_query\":\"lx_host_query_slice(start=0, limit=page_size) on the existing composition; distinct from 48th-key candidate generation\",\
+\"query_batch\":{},\"query_batch_applies_to\":\"l1_first_page_query\"}}",
+        json_string(&dict_meta.sha256),
+        dict_meta.size_bytes,
+        PATHOLOGICAL_CAP,
+        cases.len(),
+        cases.len(),
+        scheme_names
+            .iter()
+            .map(|name| json_string(name))
+            .collect::<Vec<_>>()
+            .join(","),
+        args.query_batch
+    );
+    println!(
+        "INSTDICT_LATENCY_PATHOLOGICAL_DISPLAY {{\"requested_keys\":{},\"display_cap\":{},\
+\"status\":\"skipped_no_ffi_display_entry\",\"production_candidate_cap\":{},\
+\"note\":\"256-key long string is a display-only requirement in the approved spec; it is not substituted into the production candidate path and no timing claim is made\"}}",
+        PATHOLOGICAL_DISPLAY_KEYS, PATHOLOGICAL_DISPLAY_KEYS, PATHOLOGICAL_CAP
+    );
+
+    let mut measured = 0usize;
+    for case in &cases {
+        let host = match create_host(args, case.scheme_code, Mode::Baseline) {
+            Ok(host) => host,
+            Err(message) => fail(&message),
+        };
+        let result = run_pathological_case(host, args, case);
+        unsafe { lx_host_destroy(host) };
+        match result {
+            Ok(count) => measured += count,
+            Err(message) => fail(&message),
+        }
+    }
+    if measured == 0 {
+        fail("病理矩阵没有产生任何操作记录");
+    }
+}
+
+fn run_pathological_case(
+    host: *mut LxHost,
+    args: &Args,
+    case: &PathologicalCase,
+) -> Result<usize, String> {
+    let keys_text = key_text(&case.keys);
+    let acceptance = verify_acceptance(host, args.page_size, &case.keys)?;
+    println!(
+        "INSTDICT_LATENCY_PATHOLOGICAL_ACCEPTANCE {{\"scheme\":\"{}\",\"scheme_code\":{},\"case\":{},\
+\"detail\":{},\"keys\":{},\"cap\":{},\"accepted_keys\":{},\"raw_readback\":{},\
+\"rejected_49th\":{},\"enter_readback\":{},\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}}}",
+        case.scheme_name,
+        case.scheme_code,
+        json_string(case.case),
+        json_string(&case.detail),
+        json_string(&keys_text),
+        PATHOLOGICAL_CAP,
+        acceptance.accepted_keys,
+        acceptance.raw_readback,
+        acceptance.rejected_49th,
+        acceptance.enter_readback,
+        acceptance.total_candidates,
+        acceptance.page_candidates,
+        acceptance.has_more
+    );
+    if acceptance.total_candidates == 0 {
+        println!(
+            "INSTDICT_LATENCY_PATHOLOGICAL_SKIP {{\"scheme\":\"{}\",\"scheme_code\":{},\"case\":{},\
+\"reason\":\"zero_candidates_at_full_key\",\"candidates\":0}}",
+            case.scheme_name,
+            case.scheme_code,
+            json_string(case.case)
+        );
+        return Ok(0);
+    }
+
+    // 48th-key candidate generation: 47-key prefix untimed, only the final key timed.
+    let generation = measure_key_tail(host, &case.keys, args)?;
+    print_pathological_metric(
+        case,
+        "key48_candidate_generation",
+        args,
+        "null",
+        &generation,
+        &acceptance,
+    );
+
+    // Existing FFI first-page query, measured separately from generation.
+    let query = measure_first_page_query(host, &case.keys, args)?;
+    print_pathological_metric(
+        case,
+        "l1_first_page_query",
+        args,
+        &args.query_batch.to_string(),
+        &query,
+        &acceptance,
+    );
+    Ok(2)
+}
+
+fn print_pathological_metric(
+    case: &PathologicalCase,
+    metric: &str,
+    args: &Args,
+    query_batch: &str,
+    measured: &Measured,
+    acceptance: &Acceptance,
+) {
+    println!(
+        "INSTDICT_LATENCY_PATHOLOGICAL_OP {{\"metric\":{},\"scheme\":\"{}\",\"scheme_code\":{},\
+\"case\":{},\"keys\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
+\"units\":\"ns_per_call\",\"query_batch\":{},\"cap\":{},\"accepted_keys\":{},\
+\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}{}}}",
+        json_string(metric),
+        case.scheme_name,
+        case.scheme_code,
+        json_string(case.case),
+        json_string(&key_text(&case.keys)),
+        args.warmup,
+        args.samples,
+        query_batch,
+        PATHOLOGICAL_CAP,
+        acceptance.accepted_keys,
+        acceptance.total_candidates,
+        measured.page_candidates,
+        measured.has_more,
+        measured.quantile_json()
+    );
+}
+
+struct Acceptance {
+    accepted_keys: u64,
+    raw_readback: bool,
+    rejected_49th: bool,
+    enter_readback: bool,
+    total_candidates: u32,
+    page_candidates: u32,
+    has_more: u32,
+}
+
+/// Acceptance evidence is collected before any timed sample. Raw Enter is used so the
+/// check cannot select a candidate or mutate a measured candidate path.
+fn verify_acceptance(
+    host: *mut LxHost,
+    page_size: u32,
+    expected: &[u8],
+) -> Result<Acceptance, String> {
+    reset(host)?;
+    let frame = type_keys(host, expected)?;
+    let raw = read_preedit_bytes(frame);
+    let generation = read_frame(frame).generation;
+    let slice = query_slice(host, generation, 0, page_size)?;
+
+    let after_49th = process(host, &char_event(b'z'))?;
+    let raw_after_49th = read_preedit_bytes(after_49th);
+    let enter = process(host, &event(LX_EV_ENTER, 0, 0))?;
+    let commit = read_commit_bytes(enter);
+
+    if raw != expected {
+        return Err(format!(
+            "接受键回读不符：expected {} bytes {:?}, got {} bytes {:?}",
+            expected.len(),
+            key_text(expected),
+            raw.len(),
+            key_text(&raw)
+        ));
+    }
+    if raw_after_49th != raw {
+        return Err(format!(
+            "第 49 键被接受：48 键后 {:?}，追加后 {:?}",
+            key_text(&raw),
+            key_text(&raw_after_49th)
+        ));
+    }
+    if commit != expected {
+        return Err(format!(
+            "Enter 原样回读不符：expected {:?}, got {:?}",
+            key_text(expected),
+            key_text(&commit)
+        ));
+    }
+    Ok(Acceptance {
+        accepted_keys: u64::try_from(raw.len()).unwrap_or(u64::MAX),
+        raw_readback: true,
+        rejected_49th: true,
+        enter_readback: true,
+        total_candidates: slice.total,
+        page_candidates: slice.count,
+        has_more: slice.has_more,
+    })
+}
+
+fn read_preedit_bytes(frame: *const LxFrame) -> Vec<u8> {
+    let frame = unsafe { &*frame };
+    if frame.preedit_count == 0 {
+        return Vec::new();
+    }
+    let items =
+        unsafe { core::slice::from_raw_parts(frame.preedit_ptr, frame.preedit_count as usize) };
+    let mut bytes = Vec::new();
+    for item in items {
+        if item.text.len == 0 {
+            continue;
+        }
+        let text = unsafe { core::slice::from_raw_parts(item.text.ptr, item.text.len as usize) };
+        bytes.extend_from_slice(text);
+    }
+    bytes
+}
+
+fn read_commit_bytes(frame: *const LxFrame) -> Vec<u8> {
+    let frame = unsafe { &*frame };
+    if frame.commit.len == 0 {
+        return Vec::new();
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+    bytes.to_vec()
 }
 
 // --------------------------------------------------------------------- run --

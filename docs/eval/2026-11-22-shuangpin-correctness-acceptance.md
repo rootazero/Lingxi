@@ -5,7 +5,7 @@
 自动化 lint 修复：`5bfeda72` (`fix(core): satisfy strict clippy checks`)
 Windows 测试修复：`2e17c744` (`test(windows): gate platform-specific transport tests`)
 
-> **2026-11-23 更新：** 已在真实安装版 IME 中验证 VoiceOver 候选高亮变更、TextEdit 焦点保持，以及空格和回车上屏；未捕获候选首次呈现时的播报。见 §9。
+> **2026-11-23 更新：** 真实安装版 IME 已完成组合显示、键盘选择、原始回车、Escape 后重启及输入反例检查。VoiceOver 字幕确认横排高亮切换；候选首次呈现播报、竖排高亮播报和实际朗读去重仍未验证。见 §8–9。
 
 ## 1. 自动化结果总览
 
@@ -154,14 +154,10 @@ git diff -U0 main...HEAD -- . ':(exclude)docs/**' ':(exclude).superpowers/**'
 - `core/crates/engine/src/engine/l2/tests.rs` 仅是既有 L2 测试适配，不是 AI 功能扩展。
 - **GB/T 34947-2017 仍单独 BLOCKED**：必须取得可读取、可独立测试的权威完整映射后另行修订规范；本分支不实现、不猜测映射。
 
-## 8. 初次自动化记录：待补的手工验收项
+## 8. 手工验收矩阵状态
 
-初次自动化验证未安装此 worktree 的 macOS IME，也未开启 VoiceOver。以下是当时待补的真实会话验收项；后续已取得的证据见 §9：
-
-1. 在真实安装版 IME 中启用 Xiaohe，输入 `ni'hc`，确认显示 `ni'hao`，只用键盘导航并选择 `你好`。
-2. 重复输入后按 Enter，确认上屏原始 `ni'hc`。
-3. 检查 Escape 后空组合 apostrophe，以及 QuanPin、period、slash 反例。
-4. 记录 VoiceOver 实际朗读内容、焦点行为、是否重复朗读和纯键盘候选选择过程。
+- **已观察**：小鹤 `ni'hc` 显示 `ni'hao`；横排候选可用方向键导航并以空格选择 `你好`；Enter 原样上屏 `ni'hc`；Escape 后可重新组合。空组合 apostrophe、全拼 apostrophe、period 和 slash 反例均已检查，见 §9。
+- **部分验证**：VoiceOver 字幕确认横排左右高亮切换，TextEdit 保持输入焦点；未捕获候选首次呈现播报，未可靠捕获竖排高亮播报，亦未验证实际朗读去重。
 
 ## 9. 真实安装版验收补记（2026-11-23）
 
@@ -174,8 +170,26 @@ git diff -U0 main...HEAD -- . ':(exclude)docs/**' ':(exclude).superpowers/**'
 | 按空格 | TextEdit 上屏 `你好` | `.gstack/baseline/acceptance/vo-element-selected.png` |
 | 在新文稿中再次输入 `ni'hc` 后按回车 | TextEdit 原样上屏 `ni'hc` | `.gstack/baseline/acceptance/vo-element-raw.png` |
 
-文本输入焦点始终留在 TextEdit。外部 AX 客户端能读取六个候选标签及各自的 `AXSelected` 状态；树快照见 `.gstack/baseline/acceptance/lingxi-ax-retained.txt`。这些证据为本地忽略文件，未提交。验收结束后关闭 VoiceOver，并恢复原系统输入法。
+文本输入焦点始终留在 TextEdit。外部 AX 客户端能读取六个候选标签及各自的 `AXSelected` 状态；树快照见 `.gstack/baseline/acceptance/lingxi-ax-retained.txt`。这些证据为本地忽略文件，未提交。
 
-`7561d5b` 让候选面板保留发布的 AX 子元素，使外部 AX 客户端可读；`f30887f` 将 `.announcementRequested` 的发布对象从面板改为当前选中的候选 AX 元素。`CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` 验证控制器发出请求的时机、标签和去重，不验证 macOS 是否将请求传达给 VoiceOver。真实 VoiceOver 字幕确认了左右切换时的传达；**未捕获候选首次呈现时的播报**，也不据此判定首次播报或实际朗读去重通过。本次证据未覆盖 §8 的组合显示检查及反例。后续 `CollapsedPanelVisualTests.testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement` 验证竖排同帧绑定选择快照时仅发出一次请求；此修复未重新安装或做 VoiceOver 实测。
+`7561d5b` 让候选面板保留发布的 AX 子元素，使外部 AX 客户端可读；`f30887f` 将 `.announcementRequested` 的发布对象从面板改为当前选中的候选 AX 元素。`CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` 验证控制器发出请求的时机、标签和去重，不验证 macOS 是否将请求传达给 VoiceOver。真实 VoiceOver 字幕确认了左右切换时的传达；**未捕获候选首次呈现时的播报**，也不据此判定首次播报或实际朗读去重通过。
+
+### 后续回归与真实输入反例
+
+`91e0ffdc15c7978855b7591b11ec0cd2afc52828` 按包含候选序号的标签去重，不再依赖 AX 子元素身份，修复竖排同帧分两次发布（先确定可见索引，再绑定选择快照）时的重复请求。`CollapsedPanelVisualTests.testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement`：RED 请求 `['2 原创', '2 原创']`，GREEN 仅请求一次 `2 原创`。`swift test --package-path apple/macos --filter PanelGeometryTests`：236 项、1 skipped、0 failed；`swift test --package-path apple/macos --filter TrackBTests.InputControllerV2UITests`：24 passed、0 failed。这些测试验证通知请求，不验证实际朗读。
+
+最新的真实 worktree IME 会话临时启用竖排偏好。以下截图路径均相对于 `.gstack/baseline/acceptance/`（本地忽略，未提交）：
+
+| 操作 | 观察结果 | 本地证据 |
+|---|---|---|
+| 小鹤输入 `ni'hc` | 显示 `ni'hao`，候选竖排 | `final-vo-vertical-pre.png` |
+| 按 Escape，再输入 `ni'hc` | 可重新组合并显示候选 | `final-escape-restart.png` |
+| 在空组合按 apostrophe | 插入既有智能标点 `‘` | `final-empty-apostrophe.png` |
+| 输入 `ni.x` | 保持混合 ASCII，无中文候选 | `final-period.png` |
+| 输入 `ni/x` | 保持混合 ASCII，无中文候选 | `final-slash.png` |
+| 临时切到全拼，输入 `ni'hc` | 保持原始混合 ASCII，无中文候选 | `final-quanpin-apostrophe.png` |
+| 另一次小鹤输入 `ni'hc` 后按 Enter | 原样上屏 `ni'hc` | 最新会话观察；前一轮截图为 `vo-element-raw.png` |
+
+竖排会话未可靠捕获高亮变更播报。验收后将 `inputScheme` 恢复为 `xiaohe`，删除临时方向偏好键（默认横排），关闭 VoiceOver，仅保留原系统输入法。
 
 Windows manifest 在 macOS 上的默认 `cargo test --manifest-path platform-only/windows/Cargo.toml` 已结束，退出 0，**231 passed / 0 failed / 0 ignored**，日志 `/tmp/task9-child-windows-default.log`；`CARGO_PROFILE_TEST_OPT_LEVEL=2` 的完整测试同为 **231 passed / 0 failed / 0 ignored**，日志 `/tmp/task9-child-windows-opt.log`。两者均不替代 Windows 原生验证；**未在实体 Windows 硬件上测试**。**GB/T 34947-2017 官方完整映射仍是阻塞项，本分支未实现。**

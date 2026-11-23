@@ -190,12 +190,12 @@ Results:
 - 22 changed files versus local `main`, including the new acceptance document.
 - No dependency manifest or lockfile changes.
 - No added code lines implementing `gb2017`, GB/T 34947, Custom, or mixed decoding.
-- No new UI and no unrelated AI production change. The existing macOS `InputController` change is limited to Shuangpin display/raw-key behavior; the L2 change is test-only.
+- No new UI and no unrelated AI production change. The initial scope audit covered Shuangpin display/raw-key behavior in `apple/macos/Sources/InputController/InputController.swift`; subsequent macOS changes also cover candidate AX child retention, announcement requests, and deduplication in `apple/macos/Sources/CandidatePanelController/` without changing focus or panel presentation. The L2 change is test-only.
 - `git diff --check main...HEAD` additionally reports an existing blank line at EOF in `docs/superpowers/specs/2026-11-22-shuangpin-correctness-spine-design.md:830`; Task 9 did not alter that design file. The acceptance document's own whitespace was corrected before commit.
 
 **GB/T 34947-2017 remains separately BLOCKED** pending the authoritative complete mapping and independent tests. No mapping was guessed or silently added.
 
-## Step 3: Manual Accessibility Evidence — BLOCKED
+## Step 3: Initial Manual Accessibility Status (superseded by final evidence below)
 
 This child task explicitly prohibited IME installation and VoiceOver work. No real installed worktree IME session, VoiceOver session, or physical/keyboard-only interaction was attempted. The exact missing evidence is a real macOS IME + VoiceOver session with observed announcements and keyboard focus behavior; automated controller/FFI tests cannot supply it.
 
@@ -209,7 +209,7 @@ Still required:
 
 Until those observations are attached, Task 9 remains incomplete and no manual accessibility pass is claimed. Later manual evidence should update `docs/eval/2026-11-22-shuangpin-correctness-acceptance.md`.
 
-## Remaining Risks / Parent Handoff
+## Initial Risks / Parent Handoff (historical)
 
 - The macOS-applicable Windows manifest suite passes in full with test optimization enabled; the default-profile full run has not finished. Native Windows transport remains unverified on this macOS host.
 - Eight FFI environment skips remain skipped pending `LINGXI_T7_DICT`.
@@ -262,4 +262,11 @@ Starting HEAD: `f055a47de7c351ff44db8400e4a57786a8e9cb2a`. In `apple/macos/Sourc
 | Regression | `swift test --package-path apple/macos --filter TrackBTests.InputControllerV2UITests` | Exit 0: 24 tests, 0 failures. Log: `/tmp/task9-review-round1-trackb.log`. |
 | Whitespace | `git diff --check` | Exit 0. |
 
-No installed IME or live VoiceOver session was run for this fix. The earlier installed build showed highlight-change delivery; initial delivery was not captured, and actual speech deduplication remains unverified.
+No installed IME or live VoiceOver session was run during that regression-test round. The later installed evidence is recorded below.
+
+## Final Task 9 acceptance evidence (2026-11-23)
+
+- `91e0ffdc15c7978855b7591b11ec0cd2afc52828` deduplicates the vertical two-step announcement requests by numbered candidate label: RED `["2 原创", "2 原创"]` → GREEN `["2 原创"]`. `PanelGeometryTests`: 236 tests, 1 skipped, 0 failures; `TrackBTests.InputControllerV2UITests`: 24 passed. This measures requests, not spoken output.
+- In live horizontal TextEdit with VoiceOver, Right showed `2 你号`, Left showed `1 你好`, and Space committed `你好` without moving input focus. Initial-presentation speech was not captured; vertical highlight speech was not reliably captured; audible deduplication was not verified.
+- In the latest installed worktree IME, with vertical orientation enabled temporarily, `ni'hc` displayed `ni'hao` with vertical candidates; Escape followed by `ni'hc` restarted composition; an apostrophe in empty composition inserted existing smart punctuation `‘`. `ni.x` and `ni/x` stayed mixed ASCII with no Chinese candidates, as did raw `ni'hc` in temporary QuanPin. A separate Enter trial committed exactly `ni'hc`. The screenshot filenames and completed input matrix are in `docs/eval/2026-11-22-shuangpin-correctness-acceptance.md` §§8–9.
+- Restored `inputScheme=xiaohe`, deleted the temporary orientation key (default horizontal), turned VoiceOver off, and left only the original system IME. The default Windows manifest profile passed 231/231 on macOS; physical Windows remains unverified and GB/T 34947-2017 remains blocked on an authoritative complete mapping.

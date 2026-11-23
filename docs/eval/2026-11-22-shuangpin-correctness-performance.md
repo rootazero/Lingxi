@@ -291,3 +291,28 @@ xiaohe 在扩展 A/A 下仍超门禁 0.7pp；ziranma 通过。
 2. **性能验收:** **门禁失败**，18/19 项通过，xiaohe/l1_first_page_query 回归 +14.0% 超出扩展门禁 13.3%
 3. **失败原因分析:** xiaohe 回归绝对值为 41ns（292→333ns），恰好一个计时器滴答周期（Apple Silicon 约 42ns）；扩展 A/A 噪声中位数为 13.3%，回归 14.0% 超标 0.7pp
 4. **建议:** **不建议合并主线**，需调查 xiaohe/l1_first_page_query 一滴答回归原因或修订门禁方法以处理计时器量化
+
+## Task 8 Final Review：探针过滤与元数据加固
+
+**探针提交:** `687300b5 test(core): harden latency probe metadata`
+
+- 非 QuanPin 方案与仅 QuanPin 支持的算子组合在参数解析时直接报错退出；任何带过滤条件却未产生主矩阵操作记录的运行也以退出码 1 结束，不输出 `DONE ok`。
+- `typing_full` 明确标记为 `ns_per_sequence`；单 FFI 调用与批量均摊后的首页查询标记为 `ns_per_call`。只有 `l1_first_page_query` 记录数值型 `query_batch`，其他算子记录 `null`。协议版本升为 3，并声明单位按算子解释。
+- 新增 `core/crates/ffi/examples/installed_dictionary_latency_smoke.py`，只检查过滤器、记录数量和元数据，不形成延迟证据。
+
+### 聚焦冒烟验证
+
+```bash
+cargo build --release -p ffi --example installed_dictionary_latency
+python3 core/crates/ffi/examples/installed_dictionary_latency_smoke.py \
+  core/target/release/examples/installed_dictionary_latency \
+  "$HOME/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/base.lx"
+```
+
+```text
+PASS empty filter: nonzero exit, zero OP records, no DONE ok
+PASS default matrix: 57 OP records with operation-specific metadata
+PASS Xiaohe batch64: 3 query records, ns_per_call, query_batch=64
+```
+
+`cargo fmt --all -- --check` 与 `git diff --check` 均通过。本轮未修改任何计时循环、批量除法、分位数计算或性能门禁，也未重跑七轮延迟比较；既有测量与门禁结论保持不变。

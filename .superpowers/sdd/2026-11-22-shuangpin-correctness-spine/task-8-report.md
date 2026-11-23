@@ -491,3 +491,34 @@ Adjacent-pair A/A P95 noise values are `[9.871245, 1.904762, 12.621359, 3.017241
 ## Limits
 
 Batching improves timing resolution; it does not establish that quantization is harmless, waive the earlier single-call failure, or change any gate. No claim is made for the other 18 operations because they were not rerun with the new harness.
+
+---
+
+# Task 8 Final Review: Filter And Metadata Hardening
+
+**Harness commit:** `687300b5 test(core): harden latency probe metadata`
+
+The independent review found two harness-only defects. The probe now rejects non-QuanPin schemes combined with QuanPin-only operations during argument parsing. It also counts emitted main-matrix records and fails any filtered run with zero records, so an empty result cannot exit 0 or emit `DONE ok`.
+
+Operation records now distinguish `typing_full` (`ns_per_sequence`) from true single-call and per-call batch-divided measurements (`ns_per_call`). `query_batch` is numeric only for `l1_first_page_query`; all other operations emit `null`. Protocol version 3 declares `units:"operation_specific"` and identifies the query operation to which batching applies. The same metadata helper covers normal and enhanced records.
+
+## Focused Smoke Evidence
+
+Added `core/crates/ffi/examples/installed_dictionary_latency_smoke.py`. Before the Cargo build, `memory_pressure` was checked. The build and smoke commands were:
+
+```bash
+cargo build --release -p ffi --example installed_dictionary_latency
+python3 core/crates/ffi/examples/installed_dictionary_latency_smoke.py \
+  core/target/release/examples/installed_dictionary_latency \
+  "$HOME/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/base.lx"
+```
+
+Output:
+
+```text
+PASS empty filter: nonzero exit, zero OP records, no DONE ok
+PASS default matrix: 57 OP records with operation-specific metadata
+PASS Xiaohe batch64: 3 query records, ns_per_call, query_batch=64
+```
+
+`cargo fmt --all -- --check` and `git diff --check` passed. The smoke runs used zero warmup, one sample, and zero init rounds; they validate behavior, not latency. No timing loop, batch division, quantile estimator, gate, or preserved measurement changed, and no seven-round comparison was rerun.

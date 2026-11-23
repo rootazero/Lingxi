@@ -152,13 +152,13 @@ fn main() {
     println!(
         "INSTDICT_LATENCY_FIXTURE {{\"dict_path\":{},\"size_bytes\":{},\"sha256\":{},\"mtime_unix\":{},\
 \"format\":\"lx container (mmap)\",\"read_only\":true,\"learn_dir\":null,\"jianpin_enabled\":1,\
-\"page_size\":{},\"scheme_matrix\":{}}}",
+\"page_size\":{},\"scheme_matrix\":[{}]}}",
         json_string(&dict_meta.path),
         dict_meta.size_bytes,
         json_string(&dict_meta.sha256),
         dict_meta.mtime_unix,
         args.page_size,
-        format!("[{}]", SCHEMES.map(|(name, _)| json_string(name)).join(","))
+        SCHEMES.map(|(name, _)| json_string(name)).join(",")
     );
 
     measure_cold_init(&args, &dict_meta);
@@ -265,13 +265,13 @@ impl Args {
         let dict = dict.ok_or_else(|| {
             "缺少词库路径：用 --dict PATH 或环境变量 LINGXI_INSTALLED_DICT".to_string()
         })?;
-        if let (Some(scheme), Some(operation)) = (scheme.as_deref(), operation.as_deref()) {
-            if scheme != "quanpin" && !["key_tail_char", "l1_first_page_query"].contains(&operation)
-            {
-                return Err(format!(
-                    "过滤组合为空：方案 {scheme} 不支持算子 {operation}（该算子仅属于 quanpin）"
-                ));
-            }
+        if let (Some(scheme), Some(operation)) = (scheme.as_deref(), operation.as_deref())
+            && scheme != "quanpin"
+            && !["key_tail_char", "l1_first_page_query"].contains(&operation)
+        {
+            return Err(format!(
+                "过滤组合为空：方案 {scheme} 不支持算子 {operation}（该算子仅属于 quanpin）"
+            ));
         }
         Ok(Args {
             dict: absolute(&dict)?,
@@ -365,7 +365,7 @@ struct Case {
 fn build_cases(scheme_filter: Option<&str>) -> Vec<Case> {
     let mut cases = Vec::new();
     for (scheme_name, scheme_code) in SCHEMES {
-        if scheme_filter.map_or(false, |selected| selected != scheme_name) {
+        if scheme_filter.is_some_and(|selected| selected != scheme_name) {
             continue;
         }
         for (word, syllables) in WORDS {
@@ -450,7 +450,7 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
         if args
             .operation
             .as_deref()
-            .map_or(false, |selected| selected != *op)
+            .is_some_and(|selected| selected != *op)
         {
             continue;
         }

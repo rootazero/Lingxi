@@ -181,7 +181,7 @@ fn display_pinyin(table: &shuangpin::Scheme, keys: &[u8]) -> String {
                 if consumed == 3 {
                     out.push('\'');
                 }
-                consumed
+                usize::from(consumed)
             }
             shuangpin::ShuangpinUnit::Single { raw, .. }
             | shuangpin::ShuangpinUnit::Separator { raw }

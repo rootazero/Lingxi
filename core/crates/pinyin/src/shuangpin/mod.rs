@@ -65,7 +65,7 @@ pub(crate) enum ShuangpinUnit<'a> {
     Pair {
         id: u16,
         raw: &'a [u8],
-        consumed: usize,
+        consumed: u8,
     },
     Single {
         spec: SyllableSpec,
@@ -76,7 +76,7 @@ pub(crate) enum ShuangpinUnit<'a> {
     },
     Invalid {
         raw: &'a [u8],
-        consumed: usize,
+        consumed: u8,
     },
 }
 
@@ -118,12 +118,10 @@ pub(crate) fn unit_at<'a>(
 pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
     match unit_at(scheme, keys, at) {
         Some(ShuangpinUnit::Pair { id, raw, consumed }) => {
-            let len = u8::try_from(consumed).expect("shuangpin pairs consume two or three keys");
-            pair_edges(scheme, raw[0], raw[1], len, Some(id), options)
+            pair_edges(scheme, raw[0], raw[1], consumed, Some(id), options)
         }
         Some(ShuangpinUnit::Invalid { raw, consumed }) if consumed >= 2 => {
-            let len = u8::try_from(consumed).expect("shuangpin pairs consume two or three keys");
-            pair_edges(scheme, raw[0], raw[1], len, None, options)
+            pair_edges(scheme, raw[0], raw[1], consumed, None, options)
         }
         Some(ShuangpinUnit::Invalid { .. }) => Vec::new(),
         Some(ShuangpinUnit::Single { spec, .. }) => vec![Edge {

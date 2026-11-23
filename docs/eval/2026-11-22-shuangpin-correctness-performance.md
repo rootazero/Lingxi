@@ -1,7 +1,7 @@
 # Shuangpin Correctness Performance Evaluation
 
-**Date:** 2026-11-23  
-**Task:** Task 8 — Baseline (main) vs Branch Latency Comparison  
+**Date:** 2026-11-23
+**Task:** Task 8 — Baseline (main) vs Branch Latency Comparison
 **Commit:** `0703fe7f16b049b34ca814c1394462ffb2731e62`
 
 ## Environment

@@ -12,10 +12,10 @@
 
 ## 专用窗口与响应数据
 
-- 专用 Win32 前台测试窗口以 96 DPI 呈现九项含长词的合成快照，另用 160 像素宽工作区重排后切换高亮；验证前台身份未变，1×1 无效工作区报错并隐藏，之后关闭/重开正常。测试用例和原始输出在隔离 worktree 的 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/{native-fixture.rs,native-fixture.log}`。
-- 同一已预热窗口直接从 `CandidatePopup::present` 调用前测至同步 `UpdateWindow` 返回，100 个样本，P50/P95/P99 分别为 **2.154 / 6.067 / 7.273 ms**。没有测按键回调或从按键到帧首次可见，不与 `5 ms` / `20 ms` 验收线比较。
+- 专用 Win32 前台测试窗口以 96 DPI 呈现九项含长词的合成快照，另用 160 像素宽工作区重排后切换高亮；验证前台身份未变，1×1 无效工作区报错并隐藏，之后关闭/重开正常。复验锚在真实主屏右下时窗口向上翻转并钳到右边，实移光标到候选上未夺焦；切换到专用第二窗后重绘会隐藏，回到原窗可重开。测试用例和原始输出在隔离 worktree 的 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/{native-fixture.rs,native-fixture.log,native-fixture-edge.log}`。
+- 已预热的测试窗口直接从 `CandidatePopup::present` 调用前测至同步 `UpdateWindow` 返回，初测 100 个样本，P50/P95/P99 为 **2.154 / 6.067 / 7.273 ms**；贴边复验另 100 样本为 **2.164 / 6.152 / 6.534 ms**。没有测按键回调或从按键到帧首次可见，不与 `5 ms` / `20 ms` 验收线比较。
 - 专用窗口另外用真实 `ITfThreadMgr` 注册 `ITfUIElementSink`：拒绝 `BeginUIElement` 时未呈现；先允许并呈现，再在 `UpdateUIElement` 中调用 `Show(false)` 时即隐藏、没有重开，两轮分别收到一次 `EndUIElement`。夹具需在允许分支显式写回 `TRUE`；保留首次未明确允许而返回 `E_NOTIMPL` 的记录。原始记录同上目录的 `native-sink-final.log` 和 `native-sink-explicit-allow.log`。
-- 尚未完成：实测暗色/高对比/读屏与副屏，真实贴边/切 DPI，已显示候选时的 Alt+Tab、鼠标经过和切走再切回，以及各 100 份按键进入/返回和输入到画面首次可见的端到端样本。纯布局测试覆盖 96/144/192 DPI、负坐标、翻转/钳位和窄区序号保留，不替代实机验收。
+- 尚未完成：实测暗色/高对比/读屏与副屏、原生窗口跨屏切 DPI、真实宿主已显示候选时的 Alt+Tab 及 Win+Space 切走再切回，以及各 100 份按键进入/返回和输入到画面首次可见的端到端样本。纯布局测试覆盖 96/144/192 DPI、负坐标、翻转/钳位和窄区序号保留，不替代实机验收。
 
 ## 清理
 

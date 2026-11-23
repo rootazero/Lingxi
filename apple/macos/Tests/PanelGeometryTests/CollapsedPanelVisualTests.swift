@@ -178,6 +178,45 @@ final class CollapsedPanelVisualTests: XCTestCase {
     }
 
     @MainActor
+    func testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce() {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        var announcements: [String] = []
+        panel.postCandidateAnnouncement = { window, label in
+            XCTAssertTrue(window.isVisible, "Announcements must follow orderFront")
+            announcements.append(label)
+        }
+
+        func show(highlight: UInt32) {
+            panel.show(frame: frame(count: 2, highlight: highlight), cursorRect: .zero, targetScreen: nil,
+                       visible: visible([0, 1], highlight: highlight))
+        }
+
+        show(highlight: 0)
+        XCTAssertEqual(announcements, ["1 原创"])
+        show(highlight: 1)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创"])
+        show(highlight: 1)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创"], "An identical refresh must not announce")
+        panel.hide()
+        XCTAssertEqual(announcements, ["1 原创", "2 原创"], "Hiding must not announce")
+        show(highlight: 1)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创", "2 原创"], "A new presentation announces again")
+
+        panel.hide()
+        let legacyFrame = frame(count: 2, highlight: 1)
+        panel.show(frame: legacyFrame, cursorRect: .zero, targetScreen: nil)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创", "2 原创", "2 原创"])
+        panel.update(frame: legacyFrame)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创", "2 原创", "2 原创"],
+                       "An identical update without a selection snapshot must not announce")
+    }
+
+    @MainActor
     func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
         _ = NSApplication.shared
         let preferences = collapsed398

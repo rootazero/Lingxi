@@ -216,3 +216,23 @@ Until those observations are attached, Task 9 remains incomplete and no manual a
 - Performance evidence is historical and operation-scoped as described above; no new full performance approval was produced.
 - Real installed IME and VoiceOver behavior is unverified and is the explicit Task 9 blocker.
 - Independent code review is still a parent-workflow responsibility; this child task did not spawn reviewers or claim ship approval.
+
+## VoiceOver blocker, round 2 — announcement request
+
+Baseline `7561d5b73e96a25e2e7cfef327ca869825e58a88` already retains candidate AX children. The controller reported that an external AX client could read candidate labels and selected states, but VoiceOver still focused on the text area and did not read the highlighted candidate.
+
+`CandidatePanelController` now posts `.announcementRequested` at high priority on the visible candidate window, after layout and initial `orderFrontRegardless()`. The text is the highlighted retained AX element's current accessibility label. The announcement path prefers an active English lead or supplement over the baseline L1 selection and excludes non-candidate controls. It deduplicates by AX element identity (weak reference) and label, and resets on hide, new composition, or loss of an eligible candidate. An unchanged read-only refresh also preserves the element identity. Production posts only while VoiceOver is enabled; an internal per-controller test override records requests from the offscreen fixture. The change adds no focus, key/main-window, or visual UI behavior.
+
+Validation from `/Volumes/TBU/Workspace/Lingxi-shuangpin-correctness` (`memory_pressure -Q` reported 55–58% system-wide memory free before the behavioral runs):
+
+| Stage | Command | Result |
+| --- | --- | --- |
+| RED, test before seam | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` | Exit 1: `value of type 'CandidatePanelController' has no member 'postCandidateAnnouncement'`. |
+| RED, seam only | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` | Exit 1: 1 test, 5 assertion failures; the recorder received `[]`, including on initial display and highlight change. |
+| RED, legacy refresh regression | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` | Exit 1: 1 test, 1 failure; identical read-only `update(frame:)` recreated the element and added a duplicate `2 原创`. |
+| GREEN | `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` | Exit 0: 1 test, 0 failures; the recorder observed the expected labels after the window became visible, nothing on identical refresh or hide, and a fresh request on re-show. |
+| Regression | `swift test --package-path apple/macos --filter PanelGeometryTests` | Exit 0: 235 tests, 1 skipped (`LINGXI_UI_RENDER_SPEC` unset), 0 failures. |
+| Regression | `swift test --package-path apple/macos --filter TrackBTests.InputControllerV2UITests` | Exit 0: 24 tests, 0 failures. |
+| Whitespace | `git diff --check` | Exit 0. No project SwiftFormat configuration or installed `swiftformat` found. |
+
+**Real VoiceOver acceptance remains open.** The recorder verifies controller requests, not OS delivery or speech. Reinstall the worktree IME and confirm VoiceOver speaks the initial and changed candidate exactly once, stays on the client text area, and remains silent on an unchanged refresh or hide. Record those results and keyboard-only selection in the acceptance evidence.

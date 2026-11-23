@@ -230,44 +230,51 @@ python3 docs/eval/analyze_shuangpin_latency.py > docs/eval/task8-analysis-output
 
 ### 门禁状态
 
-**✓ PASS**
+**✗ FAIL**
 
-19 个方案/操作对：**全部 19 个 PASS**
+19 个方案/操作对：**18 PASS，1 FAIL**
 
-扩展 A/A 噪声中位数范围：4.2% ～ 24.9%
+扩展 A/A 噪声中位数范围：3.0% ～ 22.6%
+
+### 失败项目
+
+- **xiaohe/l1_first_page_query**: Main P95=292ns, Branch P95=333ns, 回归 +14.0% > 门禁 13.3%
+  - 原始 A/A 噪声：12.6%
+  - 扩展 A/A 噪声（6对中位数）：13.3%
+  - 实际回归：+14.0%（41ns，恰好一个计时器滴答周期 ~42ns）
 
 ### 关键变化对比
 
 | 操作 | 原始 A/A% | 扩展 A/A% | 原结果 | 新结果 |
 |------|----------|----------|--------|--------|
-| xiaohe/l1_first_page_query | 12.6% | 14.0% | FAIL (超 1.4pp) | PASS (+14.0% < 14.0% gate) |
-| ziranma/l1_first_page_query | 0.3% | 20.1% | FAIL (超 9.0pp) | PASS (+14.0% < 20.1% gate) |
+| xiaohe/l1_first_page_query | 12.6% | 13.3% | FAIL (超 1.4pp) | FAIL (+14.0% > 13.3% gate) |
+| ziranma/l1_first_page_query | 0.3% | 16.4% | FAIL (超 9.0pp) | PASS (+14.0% < 16.4% gate) |
 
-两个原超标操作在扩展 A/A 基准下均转为 PASS，因为扩展基准通过采样更多探测消除了极值的影响。
+xiaohe 在扩展 A/A 下仍超门禁 0.7pp；ziranma 通过。
 
 ### 完整 19 操作门禁检查
 
 | Scheme | Operation | Main P95 | Branch P95 | Reg% | Orig A/A% | Exp A/A% | Gate% | Status |
 |--------|-----------|----------|-----------|------|-----------|----------|-------|--------|
-| xiaohe | key_tail_char | 168.4µs | 165.8µs | -1.6% | 3.1% | 23.7% | 23.7% | ✓ PASS |
-| xiaohe | l1_first_page_query | 0.3µs | 0.3µs | +14.0% | 12.6% | 14.0% | 14.0% | ✓ PASS |
-| ziranma | key_tail_char | 161.3µs | 162.8µs | +0.9% | 7.1% | 7.1% | 7.1% | ✓ PASS |
-| ziranma | l1_first_page_query | 0.3µs | 0.3µs | +14.0% | 0.3% | 20.1% | 20.1% | ✓ PASS |
-| microsoft | key_tail_char | 166.5µs | 169.8µs | +2.0% | 3.5% | 6.0% | 6.0% | ✓ PASS |
-| microsoft | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 0.0% | 12.6% | 12.6% | ✓ PASS |
-| sogou | key_tail_char | 162.2µs | 168.2µs | +3.7% | 3.7% | 5.9% | 5.9% | ✓ PASS |
-| sogou | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 11.2% | 24.9% | 24.9% | ✓ PASS |
-| abc | key_tail_char | 150.7µs | 144.7µs | -4.0% | 8.2% | 8.2% | 8.2% | ✓ PASS |
-| abc | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 12.6% | 22.1% | 22.1% | ✓ PASS |
-| jiajia | key_tail_char | 184.8µs | 181.2µs | -1.9% | 10.7% | 10.7% | 10.7% | ✓ PASS |
-| jiajia | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 11.2% | 23.2% | 23.2% | ✓ PASS |
-| ziguang | key_tail_char | 181.5µs | 183.2µs | +0.9% | 1.8% | 5.1% | 5.1% | ✓ PASS |
-| ziguang | l1_first_page_query | 0.3µs | 0.3µs | +0.3% | 11.2% | 14.4% | 14.4% | ✓ PASS |
-| quanpin | key_tail_char | 1112.2µs | 1158.9µs | +4.2% | 14.7% | 11.6% | 11.6% | ✓ PASS |
-| quanpin | l1_first_page_query | 0.7µs | 0.7µs | 0.0% | 33.3% | 20.0% | 20.0% | ✓ PASS |
-| quanpin | typing_full | 7386.7µs | 7413.8µs | +0.4% | 9.3% | 5.1% | 5.1% | ✓ PASS |
-| quanpin | key_backspace | 729.5µs | 730.8µs | +0.2% | 9.8% | 8.1% | 8.1% | ✓ PASS |
-| quanpin | l1_next_page_nav | 12.4µs | 12.8µs | +3.4% | 4.2% | 4.2% | 5.0% | ✓ PASS |
+| xiaohe | key_tail_char | 168.4µs | 165.8µs | -1.6% | 3.1% | 18.2% | 18.2% | ✓ PASS |
+| xiaohe | l1_first_page_query | 0.3µs | 0.3µs | +14.0% | 12.6% | 13.3% | 13.3% | ✗ FAIL |
+| ziranma | key_tail_char | 161.3µs | 162.8µs | +0.9% | 7.1% | 7.0% | 7.0% | ✓ PASS |
+| ziranma | l1_first_page_query | 0.3µs | 0.3µs | +14.0% | 0.3% | 16.4% | 16.4% | ✓ PASS |
+| microsoft | key_tail_char | 166.5µs | 169.8µs | +2.0% | 3.5% | 4.7% | 5.0% | ✓ PASS |
+| microsoft | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 0.0% | 11.8% | 11.8% | ✓ PASS |
+| sogou | key_tail_char | 162.2µs | 168.2µs | +3.7% | 3.7% | 5.6% | 5.6% | ✓ PASS |
+| sogou | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 11.2% | 22.6% | 22.6% | ✓ PASS |
+| abc | key_tail_char | 150.7µs | 144.7µs | -4.0% | 8.2% | 7.0% | 7.0% | ✓ PASS |
+| abc | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 12.6% | 17.4% | 17.4% | ✓ PASS |
+| jiajia | key_tail_char | 184.8µs | 181.2µs | -1.9% | 10.7% | 10.0% | 10.0% | ✓ PASS |
+| jiajia | l1_first_page_query | 0.3µs | 0.3µs | 0.0% | 11.2% | 21.5% | 21.5% | ✓ PASS |
+| ziguang | key_tail_char | 181.5µs | 183.2µs | +0.9% | 1.8% | 4.5% | 5.0% | ✓ PASS |
+| ziguang | l1_first_page_query | 0.3µs | 0.3µs | +0.3% | 11.2% | 12.8% | 12.8% | ✓ PASS |
+| quanpin | key_tail_char | 1112.2µs | 1158.9µs | +4.2% | 14.7% | 9.2% | 9.2% | ✓ PASS |
+| quanpin | l1_first_page_query | 0.7µs | 0.7µs | 0.0% | 33.3% | 15.0% | 15.0% | ✓ PASS |
+| quanpin | typing_full | 7386.7µs | 7413.8µs | +0.4% | 9.3% | 4.9% | 5.0% | ✓ PASS |
+| quanpin | key_backspace | 729.5µs | 730.8µs | +0.2% | 9.8% | 7.6% | 7.6% | ✓ PASS |
+| quanpin | l1_next_page_nav | 12.4µs | 12.8µs | +3.4% | 4.2% | 3.0% | 5.0% | ✓ PASS |
 
 注：
 - 所有 key_tail_char / key_backspace / l1_next_page_nav 操作 P95 ≤ 5ms（绝对预算 ✓）
@@ -277,6 +284,6 @@ python3 docs/eval/analyze_shuangpin_latency.py > docs/eval/task8-analysis-output
 ### 结论
 
 1. **扩展 A/A 验证:** 7-probe 基准通过 6 个相邻对的中位数处理异常值，提高了门禁的可信度
-2. **性能验收:** 分支代码未引入可归因的性能退化；所有绝对和相对门禁已通过
-3. **原超标原因:** xiaohe/ziranma l1_first_page_query 的原相对超标（+14.0%）在扩展基准下被正确归因于测量噪声（原始基准噪声过小 0.3%-12.6% vs 扩展基准 14.0%-20.1%）
-4. **建议:** 可安全合并主线
+2. **性能验收:** **门禁失败**，18/19 项通过，xiaohe/l1_first_page_query 回归 +14.0% 超出扩展门禁 13.3%
+3. **失败原因分析:** xiaohe 回归绝对值为 41ns（292→333ns），恰好一个计时器滴答周期（Apple Silicon 约 42ns）；扩展 A/A 噪声中位数为 13.3%，回归 14.0% 超标 0.7pp
+4. **建议:** **不建议合并主线**，需调查 xiaohe/l1_first_page_query 一滴答回归原因或修订门禁方法以处理计时器量化

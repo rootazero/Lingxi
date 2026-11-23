@@ -182,7 +182,7 @@ def main():
     print()
     print("GATE CHECK RESULTS")
     print("-" * 120)
-    print(f"{'Scheme':<12s} {'Operation':<20s} {'Main P95':>10s} {'Branch P95':>10s} {'Reg%':>7s} {'Orig A/A%':>10s} {'Exp A/A%':>9s} {'Gate%':>7s} {'Status':<15s}")
+    print((f"{'Scheme':<12s} {'Operation':<20s} {'Main P95':>10s} {'Branch P95':>10s} {'Reg%':>7s} {'Orig A/A%':>10s} {'Exp A/A%':>9s} {'Gate%':>7s} Status").rstrip())
     print("-" * 120)
 
     all_pass = True
@@ -228,7 +228,7 @@ def main():
             if operation == "typing_full":
                 op_label += "*"  # mark as sequence
 
-            print(f"{scheme:<12s} {op_label:<20s} {main_p95/1000:>9.1f}µs {branch_p95/1000:>9.1f}µs {regression:>6.1f}% {orig_noise:>9.1f}% {exp_noise:>8.1f}% {gate:>6.1f}% {status:<15s}")
+            print((f"{scheme:<12s} {op_label:<20s} {main_p95/1000:>9.1f}µs {branch_p95/1000:>9.1f}µs {regression:>6.1f}% {orig_noise:>9.1f}% {exp_noise:>8.1f}% {gate:>6.1f}% {status}").rstrip())
 
     print("-" * 120)
     print("* typing_full is a full typing sequence, not subject to single-key 5ms budget")

@@ -29,27 +29,27 @@ quanpin      l1_next_page_nav            10291        10291        12375        
 
 GATE CHECK RESULTS
 ------------------------------------------------------------------------------------------------------------------------
-Scheme       Operation              Main P95 Branch P95    Reg%  Orig A/A%  Exp A/A%   Gate% Status         
+Scheme       Operation              Main P95 Branch P95    Reg%  Orig A/A%  Exp A/A%   Gate% Status
 ------------------------------------------------------------------------------------------------------------------------
-xiaohe       key_tail_char            168.4µs     165.8µs   -1.6%       3.1%     23.7%   23.7% PASS           
-xiaohe       l1_first_page_query        0.3µs       0.3µs   14.0%      12.6%     14.0%   14.0% PASS           
-ziranma      key_tail_char            161.3µs     162.8µs    0.9%       7.1%      7.1%    7.1% PASS           
-ziranma      l1_first_page_query        0.3µs       0.3µs   14.0%       0.3%     20.1%   20.1% PASS           
-microsoft    key_tail_char            166.5µs     169.8µs    2.0%       3.5%      6.0%    6.0% PASS           
-microsoft    l1_first_page_query        0.3µs       0.3µs    0.0%       0.0%     12.6%   12.6% PASS           
-sogou        key_tail_char            162.2µs     168.2µs    3.7%       3.7%      5.9%    5.9% PASS           
-sogou        l1_first_page_query        0.3µs       0.3µs    0.0%      11.2%     24.9%   24.9% PASS           
-abc          key_tail_char            150.7µs     144.7µs   -4.0%       8.2%      8.2%    8.2% PASS           
-abc          l1_first_page_query        0.3µs       0.3µs    0.0%      12.6%     22.1%   22.1% PASS           
-jiajia       key_tail_char            184.8µs     181.2µs   -1.9%      10.7%     10.7%   10.7% PASS           
-jiajia       l1_first_page_query        0.3µs       0.3µs    0.0%      11.2%     23.2%   23.2% PASS           
-ziguang      key_tail_char            181.5µs     183.2µs    0.9%       1.8%      5.1%    5.1% PASS           
-ziguang      l1_first_page_query        0.3µs       0.3µs    0.3%      11.2%     14.4%   14.4% PASS           
-quanpin      key_tail_char           1112.2µs    1158.9µs    4.2%      14.7%     11.6%   11.6% PASS           
-quanpin      l1_first_page_query        0.7µs       0.7µs    0.0%      33.3%     20.0%   20.0% PASS           
-quanpin      typing_full*            7386.7µs    7413.8µs    0.4%       9.3%      5.1%    5.1% PASS           
-quanpin      key_backspace            729.5µs     730.8µs    0.2%       9.8%      8.1%    8.1% PASS           
-quanpin      l1_next_page_nav          12.4µs      12.8µs    3.4%       4.2%      4.2%    5.0% PASS           
+xiaohe       key_tail_char            168.4µs     165.8µs   -1.6%       3.1%     23.7%   23.7% PASS
+xiaohe       l1_first_page_query        0.3µs       0.3µs   14.0%      12.6%     14.0%   14.0% PASS
+ziranma      key_tail_char            161.3µs     162.8µs    0.9%       7.1%      7.1%    7.1% PASS
+ziranma      l1_first_page_query        0.3µs       0.3µs   14.0%       0.3%     20.1%   20.1% PASS
+microsoft    key_tail_char            166.5µs     169.8µs    2.0%       3.5%      6.0%    6.0% PASS
+microsoft    l1_first_page_query        0.3µs       0.3µs    0.0%       0.0%     12.6%   12.6% PASS
+sogou        key_tail_char            162.2µs     168.2µs    3.7%       3.7%      5.9%    5.9% PASS
+sogou        l1_first_page_query        0.3µs       0.3µs    0.0%      11.2%     24.9%   24.9% PASS
+abc          key_tail_char            150.7µs     144.7µs   -4.0%       8.2%      8.2%    8.2% PASS
+abc          l1_first_page_query        0.3µs       0.3µs    0.0%      12.6%     22.1%   22.1% PASS
+jiajia       key_tail_char            184.8µs     181.2µs   -1.9%      10.7%     10.7%   10.7% PASS
+jiajia       l1_first_page_query        0.3µs       0.3µs    0.0%      11.2%     23.2%   23.2% PASS
+ziguang      key_tail_char            181.5µs     183.2µs    0.9%       1.8%      5.1%    5.1% PASS
+ziguang      l1_first_page_query        0.3µs       0.3µs    0.3%      11.2%     14.4%   14.4% PASS
+quanpin      key_tail_char           1112.2µs    1158.9µs    4.2%      14.7%     11.6%   11.6% PASS
+quanpin      l1_first_page_query        0.7µs       0.7µs    0.0%      33.3%     20.0%   20.0% PASS
+quanpin      typing_full*            7386.7µs    7413.8µs    0.4%       9.3%      5.1%    5.1% PASS
+quanpin      key_backspace            729.5µs     730.8µs    0.2%       9.8%      8.1%    8.1% PASS
+quanpin      l1_next_page_nav          12.4µs      12.8µs    3.4%       4.2%      4.2%    5.0% PASS
 ------------------------------------------------------------------------------------------------------------------------
 * typing_full is a full typing sequence, not subject to single-key 5ms budget
 

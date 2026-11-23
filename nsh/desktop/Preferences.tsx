@@ -237,6 +237,7 @@ export function Preferences(props: {
 
   function GeneralNumberChoice(field: {
     label: string;
+    testID: string;
     value: number;
     values: readonly number[];
     unit: "个" | "次";
@@ -246,7 +247,8 @@ export function Preferences(props: {
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <Text style={{ ...textStyle(), minWidth: 116 }}>{field.label}</Text>
         <Select
-          accessibilityLabel={field.label}
+          testID={field.testID}
+          accessibilityLabel={`${field.label}：${field.value} ${field.unit}`}
           value={String(field.value)}
           items={field.values.map((value) => ({ value: String(value), title: `${value} ${field.unit}` }))}
           onChange={({ value }) => {
@@ -282,7 +284,7 @@ export function Preferences(props: {
       <View style={{ gap: 20 }}>
         <View style={{ gap: 10 }}>
           <Text style={groupHeading()}>候选</Text>
-          <GeneralNumberChoice label="每页候选数" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
+          <GeneralNumberChoice label="每页候选数" testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
             onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
         </View>
         <View style={{ gap: 10, paddingTop: 16, borderTopWidth: 1, borderTopColor: theme().divider }}>
@@ -291,7 +293,7 @@ export function Preferences(props: {
             onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}>
             <Text style={textStyle()}>暂停学习</Text>
           </SettingsSwitch>
-          <GeneralNumberChoice label="主动选词调频次数" value={props.settings.selectionThreshold} values={[1, 2, 3, 4]} unit="次"
+          <GeneralNumberChoice label="主动选词调频次数" testID="settings-selection-threshold" value={props.settings.selectionThreshold} values={[1, 2, 3, 4]} unit="次"
             onPick={(selectionThreshold) => applySettings({ ...props.settings, selectionThreshold })} />
           <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
         </View>

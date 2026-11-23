@@ -32,6 +32,7 @@
 
 use core::mem::size_of;
 use core::ptr;
+use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -41,7 +42,7 @@ use ffi::abi::{
     LxHostConfig, LxSliceRequest, LxSliceResult, LxStatus,
 };
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process, lx_host_query_slice};
-use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, syllable};
+use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, InputScheme, syllable};
 
 const WARMUP_DEFAULT: usize = 200;
 const SAMPLES_DEFAULT: usize = 2000;
@@ -79,7 +80,7 @@ const WORDS: [(&str, &[&str]); 3] = [
 /// matrix always fills exactly this many accepted raw keys.
 const PATHOLOGICAL_CAP: usize = 48;
 /// Display-only long key string from the approved spec. It must never be substituted
-/// into a candidate path; there is no FFI display entry, so the probe reports readiness only.
+/// into a candidate path; the display benchmark calls the production projection directly.
 const PATHOLOGICAL_DISPLAY_KEYS: usize = 256;
 
 /// 英文 raw-key 用例：`applic` 补全、常见两字母前缀（补全区间最宽）、`ok` 精确词 + emoji。
@@ -506,11 +507,16 @@ fn build_pathological_cases(scheme_filter: Option<&str>) -> Result<Vec<Pathologi
             ),
         });
 
+        // Interior repeated-separator run between valid pairs, ending on the second key of
+        // a complete pair. 10 pairs + 8 separators + 10 pairs = exactly 48 keys.
         let mut separators = Vec::with_capacity(PATHOLOGICAL_CAP);
-        for _ in 0..12 {
+        for _ in 0..10 {
             separators.extend_from_slice(&valid_pair);
         }
-        separators.extend(std::iter::repeat_n(b'\'', 24));
+        separators.extend(std::iter::repeat_n(b'\'', 8));
+        for _ in 0..10 {
+            separators.extend_from_slice(&valid_pair);
+        }
         if separators.len() != PATHOLOGICAL_CAP {
             return Err(format!(
                 "方案 {scheme_name} 分隔符用例长度为 {}，应为 48",
@@ -523,7 +529,8 @@ fn build_pathological_cases(scheme_filter: Option<&str>) -> Result<Vec<Pathologi
             case: "repeated_separators",
             keys: separators,
             detail: format!(
-                "{} 重复 12 次后接 24 个分隔符（全部按键均被接受）",
+                "{} 重复 10 次 + 8 个内部分隔符 + {} 重复 10 次；末键为完整双拼对的第二键",
+                key_text(&valid_pair),
                 key_text(&valid_pair)
             ),
         });
@@ -550,18 +557,172 @@ fn invalid_exact_pair(scheme_name: &str) -> Result<[u8; 2], String> {
     Err(format!("方案 {scheme_name} 找不到非法的双拼对"))
 }
 
+/// One display identity from the approved §8 matrix: short valid, long valid 256,
+/// invalid pair, and separator coverage. Built from the same production table lookup
+/// as the candidate matrix, but timed through the pinyin projection directly (no host).
+struct DisplayCase {
+    scheme_code: u32,
+    scheme_name: &'static str,
+    case: &'static str,
+    keys: Vec<u8>,
+    detail: String,
+}
+
+fn build_display_cases(scheme_filter: Option<&str>) -> Result<Vec<DisplayCase>, String> {
+    let mut cases = Vec::new();
+    for (scheme_name, scheme_code) in SCHEMES {
+        if scheme_code == 0 || scheme_filter.is_some_and(|selected| selected != scheme_name) {
+            continue;
+        }
+        let valid_pair = encode_keys(scheme_name, &["ma"])?;
+        if valid_pair.len() != 2 {
+            return Err(format!(
+                "方案 {scheme_name} 的有效双拼对不是 2 键：{valid_pair:?}"
+            ));
+        }
+
+        cases.push(DisplayCase {
+            scheme_code,
+            scheme_name,
+            case: "short_valid",
+            keys: valid_pair.clone(),
+            detail: format!("\"ma\" 双拼对 {}（2 键）", key_text(&valid_pair)),
+        });
+
+        let mut long = Vec::with_capacity(PATHOLOGICAL_DISPLAY_KEYS);
+        while long.len() < PATHOLOGICAL_DISPLAY_KEYS {
+            long.extend_from_slice(&valid_pair);
+        }
+        long.truncate(PATHOLOGICAL_DISPLAY_KEYS);
+        cases.push(DisplayCase {
+            scheme_code,
+            scheme_name,
+            case: "long_valid_256",
+            keys: long,
+            detail: format!(
+                "\"ma\" 双拼对重复到 256 键（{} 个完整 pair）",
+                PATHOLOGICAL_DISPLAY_KEYS / valid_pair.len()
+            ),
+        });
+
+        let invalid_pair = invalid_exact_pair(scheme_name)?;
+        cases.push(DisplayCase {
+            scheme_code,
+            scheme_name,
+            case: "invalid_pair",
+            keys: invalid_pair.to_vec(),
+            detail: format!(
+                "{} 在本方案 decode_pair 无 Exact 边",
+                key_text(&invalid_pair)
+            ),
+        });
+
+        // Leading separator, pair'pair, consecutive interior separators, and an
+        // absorbed trailing separator: the approved display separator coverage.
+        let mut separators = vec![b'\''];
+        separators.extend_from_slice(&valid_pair);
+        separators.push(b'\'');
+        separators.extend_from_slice(&valid_pair);
+        separators.extend_from_slice(b"''");
+        separators.extend_from_slice(&valid_pair);
+        separators.push(b'\'');
+        cases.push(DisplayCase {
+            scheme_code,
+            scheme_name,
+            case: "separators",
+            keys: separators,
+            detail: format!(
+                "开头分隔符 + {}'{} + 连续 '' + {} + 尾分隔符",
+                key_text(&valid_pair),
+                key_text(&valid_pair),
+                key_text(&valid_pair)
+            ),
+        });
+    }
+    if cases.is_empty() {
+        return Err("display matrix 过滤后没有用例".to_string());
+    }
+    Ok(cases)
+}
+
+fn run_display_benchmark(args: &Args) {
+    let cases = match build_display_cases(args.scheme.as_deref()) {
+        Ok(cases) => cases,
+        Err(message) => fail(&message),
+    };
+    println!(
+        "INSTDICT_LATENCY_DISPLAY_SCOPE {{\"display_protocol_version\":1,\"measurement\":\"pinyin::InputScheme::display_pinyin only; no FFI host or composition state\",\
+\"source\":\"same built-in table lookup as the candidate matrix\",\"metrics\":[\"display_projection\"],\
+\"units\":\"ns_per_call\",\"candidate_cap_independent\":true,\"page_size_independent\":true,\
+\"state_reset_per_sample\":\"none (pure projection; scheme handle built once)\",\
+\"timing\":\"single display_pinyin call with black_box input/output\",\"comparison\":\"compare input identities and percentiles; display text may change intentionally and is reported by sha256 only\",\
+\"warmup\":{},\"samples\":{},\"identity_count\":{},\"cases\":[\"short_valid\",\"long_valid_256\",\"invalid_pair\",\"separators\"]}}",
+        args.warmup,
+        cases.len() / 4,
+        cases.len()
+    );
+
+    for case in &cases {
+        let scheme = match InputScheme::by_name(case.scheme_name) {
+            Some(scheme) => scheme,
+            None => fail(&format!("未知双拼方案 {}", case.scheme_name)),
+        };
+        let (mut ns, display) = measure_display(&scheme, &case.keys, args);
+        ns.sort_unstable();
+        println!(
+            "INSTDICT_LATENCY_DISPLAY_OP {{\"metric\":\"display_projection\",\"scheme\":\"{}\",\"scheme_code\":{},\"case\":{},\"detail\":{},\"keys\":{},\"key_count\":{},\"keys_sha256\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\"units\":\"ns_per_call\",\"candidate_cap_independent\":true,\
+\"display_len\":{},\"display_sha256\":{}{}}}",
+            case.scheme_name,
+            case.scheme_code,
+            json_string(case.case),
+            json_string(&case.detail),
+            json_string(&key_text(&case.keys)),
+            case.keys.len(),
+            json_string(&sha256_hex(&case.keys)),
+            args.warmup,
+            args.samples,
+            display.len(),
+            json_string(&sha256_hex(display.as_bytes())),
+            percentile_json(&ns)
+        );
+    }
+}
+
+/// Warmup is separate from sampling; the returned string is the final observed display.
+fn measure_display(scheme: &InputScheme, keys: &[u8], args: &Args) -> (Vec<u64>, String) {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut last = String::new();
+    for index in 0..args.warmup + args.samples {
+        let started = Instant::now();
+        let text = black_box(scheme.display_pinyin(black_box(keys)));
+        let elapsed = dur_ns(started);
+        black_box(&text);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        last = text;
+    }
+    (ns, last)
+}
+
 fn run_pathological(args: &Args, dict_meta: &DictMeta) {
     let cases = match build_pathological_cases(args.scheme.as_deref()) {
         Ok(cases) => cases,
         Err(message) => fail(&message),
     };
     let scheme_names: Vec<&str> = cases.iter().map(|case| case.scheme_name).collect();
+    let case_names: Vec<&str> = cases.iter().map(|case| case.case).collect();
     println!(
         "INSTDICT_LATENCY_PATHOLOGICAL_SCOPE {{\"dict_sha256\":{},\"dict_size_bytes\":{},\
-\"production_candidate_cap\":{},\"identity_count\":{},\"cases\":{},\"schemes\":[{}],\
+\"production_candidate_cap\":{},\"identity_count\":{},\"cases\":{},\"case_names\":[{}],\"schemes\":[{}],\
 \"metrics\":[\"key48_candidate_generation\",\"l1_first_page_query\"],\
+\"pathological_protocol_version\":2,\
 \"measurement\":\"Rust FFI calls only; acceptance checks are untimed and happen before timing\",\
-\"state_reset_per_sample\":\"LX_EV_RESET + 47-key prefix typing, untimed\",\
+\"key48_state_reset_per_sample\":\"LX_EV_RESET + 47-key prefix typing, untimed\",\
+\"key48_timing\":\"final (48th) key only\",\
+\"query_state_reset_per_sample\":\"LX_EV_RESET + full 48-key typing, untimed\",\
+\"query_timing\":\"lx_host_query_slice(start=0, limit=page_size) only; typing excluded\",\
+\"zero_candidate_policy\":\"both metrics are measured even when total_candidates=0; ordinary mode guards are unchanged\",\
 \"learner\":\"disabled (learn_dir empty)\",\"acceptance_check\":\"reset, type 48 keys, read raw preedit, append 49th key, verify raw unchanged, then raw Enter readback\",\
 \"candidate_query\":\"lx_host_query_slice(start=0, limit=page_size) on the existing composition; distinct from 48th-key candidate generation\",\
 \"query_batch\":{},\"query_batch_applies_to\":\"l1_first_page_query\"}}",
@@ -570,6 +731,11 @@ fn run_pathological(args: &Args, dict_meta: &DictMeta) {
         PATHOLOGICAL_CAP,
         cases.len(),
         cases.len(),
+        case_names
+            .iter()
+            .map(|name| json_string(name))
+            .collect::<Vec<_>>()
+            .join(","),
         scheme_names
             .iter()
             .map(|name| json_string(name))
@@ -577,12 +743,7 @@ fn run_pathological(args: &Args, dict_meta: &DictMeta) {
             .join(","),
         args.query_batch
     );
-    println!(
-        "INSTDICT_LATENCY_PATHOLOGICAL_DISPLAY {{\"requested_keys\":{},\"display_cap\":{},\
-\"status\":\"skipped_no_ffi_display_entry\",\"production_candidate_cap\":{},\
-\"note\":\"256-key long string is a display-only requirement in the approved spec; it is not substituted into the production candidate path and no timing claim is made\"}}",
-        PATHOLOGICAL_DISPLAY_KEYS, PATHOLOGICAL_DISPLAY_KEYS, PATHOLOGICAL_CAP
-    );
+    run_display_benchmark(args);
 
     let mut measured = 0usize;
     for case in &cases {
@@ -600,6 +761,95 @@ fn run_pathological(args: &Args, dict_meta: &DictMeta) {
     if measured == 0 {
         fail("病理矩阵没有产生任何操作记录");
     }
+    run_zero_candidate_proof(args);
+}
+
+/// Actual zero-candidate proof. No non-empty composition can reach `total_candidates == 0`
+/// in baseline mode because the raw-text fallback is always present, so the empty
+/// composition is the one production state that truly produces zero candidates. Both
+/// pathological metrics are still measured: an empty generation frame (reset) and the
+/// existing first-page query. The `PATHOLOGICAL_SKIP` line is informational only.
+fn run_zero_candidate_proof(args: &Args) {
+    let (scheme_name, scheme_code) = SCHEMES
+        .iter()
+        .copied()
+        .find(|(name, code)| {
+            *code != 0
+                && args
+                    .scheme
+                    .as_deref()
+                    .is_none_or(|selected| selected == *name)
+        })
+        .unwrap_or(("xiaohe", 1));
+    let host = match create_host(args, scheme_code, Mode::Baseline) {
+        Ok(host) => host,
+        Err(message) => fail(&message),
+    };
+    let frame = match process(host, &event(LX_EV_RESET, 0, 0)) {
+        Ok(frame) => frame,
+        Err(message) => fail(&message),
+    };
+    let generation = read_frame(frame).generation;
+    let slice = match query_slice(host, generation, 0, args.page_size) {
+        Ok(slice) => slice,
+        Err(message) => fail(&message),
+    };
+    if slice.total != 0 || slice.count != 0 {
+        fail(&format!(
+            "空组成应产生零候选，实际 total={} page={}",
+            slice.total, slice.count
+        ));
+    }
+    let acceptance = Acceptance {
+        accepted_keys: 0,
+        raw_readback: true,
+        rejected_49th: false,
+        enter_readback: false,
+        total_candidates: slice.total,
+        page_candidates: slice.count,
+        has_more: slice.has_more,
+    };
+    let case = PathologicalCase {
+        scheme_code,
+        scheme_name,
+        case: "empty_composition",
+        keys: Vec::new(),
+        detail: "空组成是基线模式下唯一真实的零候选状态；raw fallback 使任何非空组成至少 1 个候选"
+            .to_string(),
+    };
+    println!(
+        "INSTDICT_LATENCY_PATHOLOGICAL_ZERO_PROOF {{\"scheme\":\"{}\",\"scheme_code\":{},\"total_candidates\":{},\"page_candidates\":{},\"nonempty_zero_candidates_possible\":false,\"reason\":\"raw_text_fallback_always_present\"}}",
+        scheme_name, scheme_code, slice.total, slice.count
+    );
+    println!(
+        "INSTDICT_LATENCY_PATHOLOGICAL_SKIP {{\"scheme\":\"{}\",\"scheme_code\":{},\"case\":\"empty_composition\",\"reason\":\"zero_candidates_empty_composition\",\"candidates\":0,\"measured\":true}}",
+        scheme_name, scheme_code
+    );
+    let generation_measured = match measure_reset_generation(host, args) {
+        Ok(measured) => measured,
+        Err(message) => fail(&message),
+    };
+    print_pathological_metric(
+        &case,
+        "key48_candidate_generation",
+        args,
+        "null",
+        &generation_measured,
+        &acceptance,
+    );
+    let query = match measure_first_page_query_empty(host, args) {
+        Ok(measured) => measured,
+        Err(message) => fail(&message),
+    };
+    print_pathological_metric(
+        &case,
+        "l1_first_page_query",
+        args,
+        &args.query_batch.to_string(),
+        &query,
+        &acceptance,
+    );
+    unsafe { lx_host_destroy(host) };
 }
 
 fn run_pathological_case(
@@ -630,12 +880,11 @@ fn run_pathological_case(
     if acceptance.total_candidates == 0 {
         println!(
             "INSTDICT_LATENCY_PATHOLOGICAL_SKIP {{\"scheme\":\"{}\",\"scheme_code\":{},\"case\":{},\
-\"reason\":\"zero_candidates_at_full_key\",\"candidates\":0}}",
+\"reason\":\"zero_candidates_at_full_key\",\"candidates\":0,\"measured\":true}}",
             case.scheme_name,
             case.scheme_code,
             json_string(case.case)
         );
-        return Ok(0);
     }
 
     // 48th-key candidate generation: 47-key prefix untimed, only the final key timed.
@@ -988,22 +1237,26 @@ impl Measured {
     fn quantile_json(&self) -> String {
         let mut sorted = self.ns.clone();
         sorted.sort_unstable();
-        if sorted.is_empty() {
-            return ",\"p50_ns\":null".to_string();
-        }
-        let sum: u128 = sorted.iter().map(|ns| u128::from(*ns)).sum();
-        let count = u128::try_from(sorted.len()).unwrap_or(1);
-        let mean = sum / count;
-        format!(
-            ",\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"min_ns\":{},\"max_ns\":{},\"mean_ns\":{}",
-            nearest_rank(&sorted, 50),
-            nearest_rank(&sorted, 95),
-            nearest_rank(&sorted, 99),
-            sorted.first().copied().unwrap_or(0),
-            sorted.last().copied().unwrap_or(0),
-            mean
-        )
+        percentile_json(&sorted)
     }
+}
+
+fn percentile_json(sorted: &[u64]) -> String {
+    if sorted.is_empty() {
+        return ",\"p50_ns\":null".to_string();
+    }
+    let sum: u128 = sorted.iter().map(|ns| u128::from(*ns)).sum();
+    let count = u128::try_from(sorted.len()).unwrap_or(1);
+    let mean = sum / count;
+    format!(
+        ",\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"min_ns\":{},\"max_ns\":{},\"mean_ns\":{}",
+        nearest_rank(sorted, 50),
+        nearest_rank(sorted, 95),
+        nearest_rank(sorted, 99),
+        sorted.first().copied().unwrap_or(0),
+        sorted.last().copied().unwrap_or(0),
+        mean
+    )
 }
 
 fn nearest_rank(sorted: &[u64], percentile: u64) -> u64 {
@@ -1018,6 +1271,29 @@ fn nearest_rank(sorted: &[u64], percentile: u64) -> u64 {
 }
 
 // -------------------------------------------------------------- operations --
+
+/// Empty-composition generation: `LX_EV_RESET` is the production call that produces the
+/// zero-candidate frame. Timing stays one host call per sample with black-boxed frames.
+fn measure_reset_generation(host: *mut LxHost, args: &Args) -> Result<Measured, String> {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    for index in 0..args.warmup + args.samples {
+        let started = Instant::now();
+        let frame = process(host, &event(LX_EV_RESET, 0, 0))?;
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        observed = Some(frame);
+    }
+    let frame = observed.ok_or_else(|| "没有采样".to_string())?;
+    let frame = read_frame(frame);
+    Ok(Measured {
+        ns,
+        page_candidates: frame.candidate_count,
+        has_more: frame.has_more,
+    })
+}
 
 fn measure_key_tail(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Measured, String> {
     let (prefix, tail) = keys.split_at(keys.len().saturating_sub(1));
@@ -1083,6 +1359,34 @@ fn measure_backspace(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Meas
         ns,
         page_candidates: frame.candidate_count,
         has_more: frame.has_more,
+    })
+}
+
+/// Empty-composition first-page query: reset supplies the generation without typing a key.
+fn measure_first_page_query_empty(host: *mut LxHost, args: &Args) -> Result<Measured, String> {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    let batch =
+        u64::try_from(args.query_batch).map_err(|_| "query_batch 超出 u64 范围".to_string())?;
+    for index in 0..args.warmup + args.samples {
+        let frame = process(host, &event(LX_EV_RESET, 0, 0))?;
+        let generation = read_frame(frame).generation;
+        let started = Instant::now();
+        let mut slice = None;
+        for _ in 0..args.query_batch {
+            slice = Some(query_slice(host, generation, 0, args.page_size)?);
+        }
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed / batch);
+        }
+        observed = slice;
+    }
+    let slice = observed.ok_or_else(|| "没有采样".to_string())?;
+    Ok(Measured {
+        ns,
+        page_candidates: slice.count,
+        has_more: slice.has_more,
     })
 }
 
@@ -1485,4 +1789,119 @@ fn sha256_hex(input: &[u8]) -> String {
         hex.push_str(&format!("{word:08x}"));
     }
     hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case<'a>(cases: &'a [PathologicalCase], label: &str) -> &'a PathologicalCase {
+        cases
+            .iter()
+            .find(|case| case.case == label)
+            .unwrap_or_else(|| panic!("missing case {label}"))
+    }
+
+    #[test]
+    fn repeated_separators_have_an_interior_run_and_end_with_a_complete_pair() {
+        let cases = build_pathological_cases(Some("xiaohe")).expect("cases");
+        let separators = case(&cases, "repeated_separators");
+        assert_eq!(separators.keys.len(), PATHOLOGICAL_CAP);
+        let table = BuiltinDoublePinyin::from_name("xiaohe")
+            .expect("xiaohe")
+            .table();
+        assert!(
+            table
+                .decode_pair(
+                    separators.keys[PATHOLOGICAL_CAP - 2],
+                    separators.keys[PATHOLOGICAL_CAP - 1]
+                )
+                .is_some(),
+            "final key must complete a valid pair: {:?}",
+            key_text(&separators.keys)
+        );
+        let run_start = separators
+            .keys
+            .windows(2)
+            .position(|window| window == b"''")
+            .expect("interior repeated-separator run");
+        assert!(run_start >= 2, "run must follow at least one valid pair");
+        assert!(
+            table
+                .decode_pair(
+                    separators.keys[run_start - 2],
+                    separators.keys[run_start - 1]
+                )
+                .is_some(),
+            "a valid pair must precede the interior run"
+        );
+        let run_end = separators.keys[run_start..]
+            .iter()
+            .position(|byte| *byte != b'\'')
+            .map(|offset| run_start + offset)
+            .expect("run must be followed by more keys");
+        assert!(
+            table
+                .decode_pair(separators.keys[run_end], separators.keys[run_end + 1])
+                .is_some(),
+            "a valid pair must follow the interior run"
+        );
+    }
+
+    #[test]
+    fn display_cases_cover_short_long_invalid_and_separator_identities() {
+        let cases = build_display_cases(None).expect("display cases");
+        assert_eq!(cases.len(), 7 * 4);
+        for scheme_name in [
+            "xiaohe",
+            "ziranma",
+            "microsoft",
+            "sogou",
+            "abc",
+            "jiajia",
+            "ziguang",
+        ] {
+            let table = BuiltinDoublePinyin::from_name(scheme_name)
+                .expect("scheme")
+                .table();
+            let find = |label: &str| {
+                cases
+                    .iter()
+                    .find(|case| case.scheme_name == scheme_name && case.case == label)
+                    .unwrap_or_else(|| panic!("missing {scheme_name}/{label}"))
+            };
+            let short = find("short_valid");
+            assert_eq!(short.keys.len(), 2, "{scheme_name}");
+            assert!(table.decode_pair(short.keys[0], short.keys[1]).is_some());
+            let long = find("long_valid_256");
+            assert_eq!(long.keys.len(), 256, "{scheme_name}");
+            assert!(
+                long.keys
+                    .chunks_exact(2)
+                    .all(|pair| table.decode_pair(pair[0], pair[1]).is_some()),
+                "{scheme_name} long display input must be all valid pairs"
+            );
+            let invalid = find("invalid_pair");
+            assert_eq!(invalid.keys.len(), 2, "{scheme_name}");
+            assert!(
+                table
+                    .decode_pair(invalid.keys[0], invalid.keys[1])
+                    .is_none()
+            );
+            let separators = find("separators");
+            assert_eq!(separators.keys.first(), Some(&b'\''), "{scheme_name}");
+            assert_eq!(separators.keys.last(), Some(&b'\''), "{scheme_name}");
+            assert!(
+                separators.keys.windows(2).any(|window| window == b"''"),
+                "{scheme_name} must contain consecutive separators"
+            );
+            assert!(
+                separators
+                    .keys
+                    .windows(2)
+                    .any(|pair| table.decode_pair(pair[0], pair[1]).is_some()),
+                "{scheme_name} must contain a complete pair"
+            );
+        }
+    }
 }

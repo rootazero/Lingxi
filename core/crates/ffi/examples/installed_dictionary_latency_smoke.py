@@ -14,8 +14,11 @@ from pathlib import Path
 OP_PREFIX = "INSTDICT_LATENCY_OP "
 PATHOLOGICAL_ACCEPTANCE_PREFIX = "INSTDICT_LATENCY_PATHOLOGICAL_ACCEPTANCE "
 PATHOLOGICAL_OP_PREFIX = "INSTDICT_LATENCY_PATHOLOGICAL_OP "
-PATHOLOGICAL_DISPLAY_PREFIX = "INSTDICT_LATENCY_PATHOLOGICAL_DISPLAY "
+PATHOLOGICAL_ZERO_PREFIX = "INSTDICT_LATENCY_PATHOLOGICAL_ZERO_PROOF "
+PATHOLOGICAL_SKIP_PREFIX = "INSTDICT_LATENCY_PATHOLOGICAL_SKIP "
 PATHOLOGICAL_SCOPE_PREFIX = "INSTDICT_LATENCY_PATHOLOGICAL_SCOPE "
+DISPLAY_SCOPE_PREFIX = "INSTDICT_LATENCY_DISPLAY_SCOPE "
+DISPLAY_OP_PREFIX = "INSTDICT_LATENCY_DISPLAY_OP "
 DONE_OK = 'INSTDICT_LATENCY_DONE {"status":"ok"}'
 PATHOLOGICAL_SCHEMES = [
     "xiaohe",
@@ -31,6 +34,13 @@ PATHOLOGICAL_CASES = [
     "invalid_exact_pair",
     "repeated_separators",
 ]
+DISPLAY_CASES = [
+    "short_valid",
+    "long_valid_256",
+    "invalid_pair",
+    "separators",
+]
+DISPLAY_KEY_COUNTS = {"short_valid": 2, "long_valid_256": 256, "invalid_pair": 2, "separators": 11}
 
 
 def invoke(binary: Path, dict_path: Path, *extra: str) -> subprocess.CompletedProcess:
@@ -140,11 +150,27 @@ def main() -> None:
     require_success(pathological)
     assert not operation_records(pathological.stdout), "pathological mode leaked ordinary OP"
     assert PATHOLOGICAL_SCOPE_PREFIX in pathological.stdout
-    display = prefixed_records(pathological.stdout, PATHOLOGICAL_DISPLAY_PREFIX)
-    assert len(display) == 1, display
-    assert display[0]["requested_keys"] == 256
-    assert display[0]["status"] == "skipped_no_ffi_display_entry"
-    assert display[0]["production_candidate_cap"] == 48
+    display_scope = prefixed_records(pathological.stdout, DISPLAY_SCOPE_PREFIX)
+    assert len(display_scope) == 1, display_scope
+    assert display_scope[0]["display_protocol_version"] == 1, display_scope
+    assert display_scope[0]["candidate_cap_independent"] is True, display_scope
+    assert display_scope[0]["page_size_independent"] is True, display_scope
+    assert display_scope[0]["identity_count"] == 7 * 4, display_scope
+    display = prefixed_records(pathological.stdout, DISPLAY_OP_PREFIX)
+    assert len(display) == 7 * 4, len(display)
+    display_identities = {(record["scheme"], record["case"]) for record in display}
+    assert display_identities == {
+        (scheme, case) for scheme in PATHOLOGICAL_SCHEMES for case in DISPLAY_CASES
+    }, display_identities
+    for record in display:
+        assert record["metric"] == "display_projection", record
+        assert record["units"] == "ns_per_call", record
+        assert record["candidate_cap_independent"] is True, record
+        assert record["key_count"] == DISPLAY_KEY_COUNTS[record["case"]], record
+        assert record["display_len"] == record["key_count"], record
+        assert record["p50_ns"] <= record["p95_ns"] <= record["p99_ns"], record
+    long_display = [r for r in display if r["case"] == "long_valid_256"]
+    assert all(r["display_len"] == 256 for r in long_display), long_display
 
     acceptance = prefixed_records(pathological.stdout, PATHOLOGICAL_ACCEPTANCE_PREFIX)
     assert len(acceptance) == 21, len(acceptance)
@@ -164,22 +190,45 @@ def main() -> None:
         assert record["total_candidates"] > 0, record
 
     metrics = prefixed_records(pathological.stdout, PATHOLOGICAL_OP_PREFIX)
-    assert len(metrics) == 42, len(metrics)
-    for record in metrics:
+    assert len(metrics) == 44, len(metrics)
+    matrix_metrics = [r for r in metrics if r["case"] != "empty_composition"]
+    assert len(matrix_metrics) == 42, len(matrix_metrics)
+    for record in matrix_metrics:
         assert record["cap"] == 48, record
         assert record["accepted_keys"] == 48, record
         assert record["units"] == "ns_per_call", record
         expected_batch = 1 if record["metric"] == "l1_first_page_query" else None
         assert record["query_batch"] == expected_batch, record
         assert record["p50_ns"] <= record["p95_ns"] <= record["p99_ns"], record
-    metric_keys = {(record["scheme"], record["case"], record["metric"]) for record in metrics}
+    metric_keys = {
+        (record["scheme"], record["case"], record["metric"]) for record in matrix_metrics
+    }
     assert metric_keys == {
         (scheme, case, metric)
         for scheme in PATHOLOGICAL_SCHEMES
         for case in PATHOLOGICAL_CASES
         for metric in ("key48_candidate_generation", "l1_first_page_query")
     }, metric_keys
+    zero = prefixed_records(pathological.stdout, PATHOLOGICAL_ZERO_PREFIX)
+    assert len(zero) == 1, zero
+    assert zero[0]["total_candidates"] == 0, zero
+    assert zero[0]["page_candidates"] == 0, zero
+    assert zero[0]["nonempty_zero_candidates_possible"] is False, zero
+    skips = prefixed_records(pathological.stdout, PATHOLOGICAL_SKIP_PREFIX)
+    assert len(skips) == 1, skips
+    assert skips[0]["case"] == "empty_composition", skips
+    assert skips[0]["candidates"] == 0 and skips[0]["measured"] is True, skips
+    zero_metrics = [r for r in metrics if r["case"] == "empty_composition"]
+    assert len(zero_metrics) == 2, zero_metrics
+    assert {r["metric"] for r in zero_metrics} == {
+        "key48_candidate_generation",
+        "l1_first_page_query",
+    }, zero_metrics
+    assert all(r["total_candidates"] == 0 and r["page_candidates"] == 0 for r in zero_metrics)
+    assert all(r["accepted_keys"] == 0 for r in zero_metrics)
     print("PASS pathological matrix: 21 identities, 48 accepted keys, 42 metric records")
+    print("PASS zero-candidate proof: empty composition measured for generation and query")
+    print("PASS display matrix: 28 identities, direct production projection, 256-key long case")
 
 
 if __name__ == "__main__":

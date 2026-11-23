@@ -173,7 +173,9 @@ impl Candidates {
         let dpi = unsafe { GetDpiForWindow(self.owner) };
         self.list.popup.present(draft, bounds, info.rcWork, dpi)?;
         #[cfg(feature = "local-diagnostic")]
-        crate::trace("Candidate window shown");
+        if self.list.popup.is_shown() {
+            crate::trace("Candidate window shown");
+        }
         Ok(())
     }
 }

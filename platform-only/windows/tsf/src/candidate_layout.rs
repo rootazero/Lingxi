@@ -52,26 +52,33 @@ pub(crate) fn layout_candidate_popup(
             .sum::<i64>()
     };
 
-    // A natural-width row is preferable to truncation. If no full-width
-    // arrangement fits, keep every ordinal and allocate the remaining pixels to words.
+    // Prefer the fewest rows that keep every word at full width. If none
+    // fit, keep every ordinal and maximize the worst row's retained text share.
     let mut columns = None;
+    let mut best_share = -1;
     for count in (1..=cells.len()).rev() {
         let rows = cells.len().div_ceil(count) as i64;
         if 2 * outer + rows * row_height + (rows - 1) * gap > available_height {
             break;
         }
-        if cells
-            .chunks(count)
-            .any(|row| row_fixed_width(row) > inner_width)
-        {
-            continue;
+        const FULL_SHARE: i64 = 1_000_000;
+        let mut share = FULL_SHARE;
+        for row in cells.chunks(count) {
+            let room = inner_width - row_fixed_width(row);
+            if room < 0 {
+                share = -1;
+                break;
+            }
+            let words = row_word_width(row);
+            if words > room {
+                share = share.min(room * FULL_SHARE / words);
+            }
         }
-        columns.get_or_insert(count);
-        if cells
-            .chunks(count)
-            .all(|row| row_fixed_width(row) + row_word_width(row) <= inner_width)
-        {
+        if share > best_share {
+            best_share = share;
             columns = Some(count);
+        }
+        if share == FULL_SHARE {
             break;
         }
     }

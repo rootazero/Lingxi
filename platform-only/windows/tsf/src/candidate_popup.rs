@@ -127,12 +127,18 @@ impl CandidatePopup {
         // consistently operate with virtualized 96-DPI dimensions.
         for _ in 0..2 {
             let frame = Frame::measure(hwnd, draft, anchor, work, dpi)?;
-            let bounds = frame.layout.bounds;
-            let width = bounds.right - bounds.left;
-            let height = bounds.bottom - bounds.top;
             if !current() {
                 return Err(E_INVALIDARG.into());
             }
+            let Some(frame) = frame else {
+                // The edit target is still valid. A work area that cannot fit
+                // any frame must hide only the popup, not end composition.
+                self.hide();
+                return Ok(());
+            };
+            let bounds = frame.layout.bounds;
+            let width = bounds.right - bounds.left;
+            let height = bounds.bottom - bounds.top;
             let mut previous = RECT::default();
             unsafe { GetWindowRect(hwnd, &mut previous)? };
             if previous != bounds {
@@ -378,6 +384,27 @@ fn scale(points: i32, dpi: u32) -> Result<i32> {
         .ok_or_else(|| E_INVALIDARG.into())
 }
 
+#[cfg(test)]
+#[test]
+fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
+    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let draft = Draft {
+        raw: b"nihao".to_vec(),
+        candidates: vec!["你好".into()],
+        highlighted: 0,
+    };
+    let work = RECT {
+        right: 1,
+        bottom: 1,
+        ..Default::default()
+    };
+    assert!(
+        Frame::measure(popup.state.hwnd.get(), &draft, work, work, 96)
+            .unwrap()
+            .is_none()
+    );
+}
+
 struct Frame {
     layout: PopupLayout,
     items: Vec<PopupItem>,
@@ -388,7 +415,13 @@ struct Frame {
 }
 
 impl Frame {
-    fn measure(hwnd: HWND, draft: &Draft, anchor: RECT, work: RECT, dpi: u32) -> Result<Self> {
+    fn measure(
+        hwnd: HWND,
+        draft: &Draft,
+        anchor: RECT,
+        work: RECT,
+        dpi: u32,
+    ) -> Result<Option<Self>> {
         let items = popup_items(draft);
         let dc = MeasureDc::new(hwnd)?;
         let ordinal_font = GdiObject::font(scale(11, dpi)?)?;
@@ -425,16 +458,17 @@ impl Frame {
                 height: ordinal.cy.max(word.cy),
             })
             .collect();
-        let layout = layout_candidate_popup(&measures, anchor, work, dpi)
-            .ok_or_else(|| Error::from(E_INVALIDARG))?;
-        Ok(Self {
+        let Some(layout) = layout_candidate_popup(&measures, anchor, work, dpi) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
             layout,
             items,
             ordinal_font,
             word_font,
             panel_diameter: scale(12, dpi)?,
             selected_diameter: scale(8, dpi)?,
-        })
+        }))
     }
 
     fn paint(&mut self, dc: HDC, colors: Palette) -> Result<()> {

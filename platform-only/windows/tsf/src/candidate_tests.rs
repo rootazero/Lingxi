@@ -97,6 +97,22 @@ fn popup_layout_preserves_nine_numbered_cells_when_narrow() {
 }
 
 #[test]
+fn popup_layout_uses_available_rows_to_preserve_readable_word_width() {
+    let measures = [(); 9].map(|()| CellMeasure {
+        ordinal_width: 8,
+        word_width: 200,
+        height: 18,
+    });
+    let layout =
+        layout_candidate_popup(&measures, rect(6, 5, 20, 20), rect(0, 0, 230, 230), 96).unwrap();
+    assert_eq!(layout.cells.len(), measures.len());
+    assert!(layout
+        .cells
+        .iter()
+        .all(|cell| cell.word.right - cell.word.left >= 86));
+}
+
+#[test]
 fn popup_layout_flips_clamps_and_scales() {
     let work = rect(-600, -400, -20, -10);
     let anchor = rect(-30, -41, -20, -12);

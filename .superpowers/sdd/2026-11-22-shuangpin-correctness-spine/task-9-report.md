@@ -236,3 +236,14 @@ Validation from `/Volumes/TBU/Workspace/Lingxi-shuangpin-correctness` (`memory_p
 | Whitespace | `git diff --check` | Exit 0. No project SwiftFormat configuration or installed `swiftformat` found. |
 
 **Real VoiceOver acceptance remains open.** The recorder verifies controller requests, not OS delivery or speech. Reinstall the worktree IME and confirm VoiceOver speaks the initial and changed candidate exactly once, stays on the client text area, and remains silent on an unchanged refresh or hide. Record those results and keyboard-only selection in the acceptance evidence.
+
+## VoiceOver blocker, round 3 — announcement source
+
+The installed round-2 build still did not speak the highlighted candidate, although the selected candidate was readable via AX. OS-delivery hypothesis: VoiceOver may handle `.announcementRequested` from the retained selected candidate AX element even though it did not speak requests from the nonactivating `NSPanel`. In `CandidatePanelController.announceHighlightedCandidate()`, only the production notification source changes from `panel` to `element`. Announcement text, priority, deduplication, focus behavior, and the test seam are unchanged; no layout or focus notifications were added.
+
+| Command | Result |
+| --- | --- |
+| `swift test --package-path apple/macos --filter CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` | 1 test passed; the existing `1 原创` and `2 原创` request assertions are unchanged. |
+| `swift test --package-path apple/macos --filter PanelGeometryTests` | 235 tests, 1 skipped (`LINGXI_UI_RENDER_SPEC` unset), 0 failures. |
+
+**Real VoiceOver delivery remains unverified for round 3.** The test seam bypasses the production post and cannot verify OS delivery. Repeat the installed IME test above. If VoiceOver still does not speak, stop and discuss the accessibility architecture before attempting a fourth fix.

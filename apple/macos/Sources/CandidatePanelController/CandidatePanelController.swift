@@ -963,7 +963,7 @@ public final class CandidatePanelController {
         if let postCandidateAnnouncement {
             postCandidateAnnouncement(panel, label)
         } else {
-            NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
+            NSAccessibility.post(element: element, notification: .announcementRequested, userInfo: [
                 .announcement: label,
                 .priority: NSAccessibilityPriorityLevel.high.rawValue
             ])

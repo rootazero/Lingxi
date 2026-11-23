@@ -19,7 +19,7 @@
 //! LINGXI_INSTALLED_DICT=/path/to/base.lx \
 //!   cargo run --release -p ffi --example installed_dictionary_latency -- \
 //!   [--dict PATH] [--warmup 200] [--samples 2000] [--init-rounds 5] [--page-size 9] \
-//!   [--english PATH] [--emoji PATH]
+//!   [--english PATH] [--emoji PATH] [--query-batch 1] [--scheme NAME] [--operation NAME]
 //! ```
 //!
 //! 给出 `--english` / `--emoji` 时额外输出 `INSTDICT_LATENCY_ENHANCED_OP`：同一组按键
@@ -47,6 +47,14 @@ const WARMUP_DEFAULT: usize = 200;
 const SAMPLES_DEFAULT: usize = 2000;
 const INIT_ROUNDS_DEFAULT: usize = 5;
 const PAGE_SIZE_DEFAULT: u32 = 9;
+const QUERY_BATCH_DEFAULT: usize = 1;
+const OPERATIONS: [&str; 5] = [
+    "key_tail_char",
+    "typing_full",
+    "key_backspace",
+    "l1_first_page_query",
+    "l1_next_page_nav",
+];
 
 /// 主矩阵的唯一方案清单；FIXTURE 元数据与实际测量用例共用，避免二者漂移。
 const SCHEMES: [(&str, u32); 8] = [
@@ -116,11 +124,17 @@ fn main() {
     };
 
     println!(
-        "INSTDICT_LATENCY_PROTOCOL {{\"probe\":\"installed_dictionary_latency\",\"version\":1,\
+        "INSTDICT_LATENCY_PROTOCOL {{\"probe\":\"installed_dictionary_latency\",\"version\":2,\
 \"abi_version\":{LX_ABI_VERSION},\"host_config_version\":{LX_HOST_CONFIG_VERSION},\
-\"quantile\":\"nearest-rank\",\"units\":\"ns\",\"page_size\":{},\"warmup\":{},\
-\"samples\":{},\"init_rounds\":{}}}",
-        args.page_size, args.warmup, args.samples, args.init_rounds
+\"quantile\":\"nearest-rank\",\"units\":\"ns_per_call\",\"page_size\":{},\"warmup\":{},\
+\"samples\":{},\"init_rounds\":{},\"query_batch\":{},\"scheme_filter\":{},\"operation_filter\":{}}}",
+        args.page_size,
+        args.warmup,
+        args.samples,
+        args.init_rounds,
+        args.query_batch,
+        optional_json_string(args.scheme.as_deref()),
+        optional_json_string(args.operation.as_deref())
     );
     println!("INSTDICT_LATENCY_ENV {}", env_json());
     println!(
@@ -149,7 +163,7 @@ fn main() {
 
     measure_cold_init(&args, &dict_meta);
 
-    let cases = build_cases();
+    let cases = build_cases(args.scheme.as_deref());
     for case in &cases {
         let host = match create_host(&args, case.scheme_code, Mode::Baseline) {
             Ok(host) => host,
@@ -184,6 +198,9 @@ struct Args {
     page_size: u32,
     english: Option<PathBuf>,
     emoji: Option<PathBuf>,
+    query_batch: usize,
+    scheme: Option<String>,
+    operation: Option<String>,
 }
 
 impl Args {
@@ -196,6 +213,9 @@ impl Args {
         let mut page_size = PAGE_SIZE_DEFAULT;
         let mut english = None;
         let mut emoji = None;
+        let mut query_batch = QUERY_BATCH_DEFAULT;
+        let mut scheme = None;
+        let mut operation = None;
         while let Some(flag) = argv.next() {
             let mut value = || argv.next().ok_or_else(|| format!("{flag} 缺少取值"));
             match flag.as_str() {
@@ -205,6 +225,26 @@ impl Args {
                 "--init-rounds" => init_rounds = parse_usize(&value()?, flag.as_str())?,
                 "--english" => english = Some(PathBuf::from(value()?)),
                 "--emoji" => emoji = Some(PathBuf::from(value()?)),
+                "--query-batch" => {
+                    query_batch = parse_usize(&value()?, flag.as_str())?;
+                    if query_batch == 0 {
+                        return Err("--query-batch 必须大于 0".to_string());
+                    }
+                }
+                "--scheme" => {
+                    let selected = value()?;
+                    if !SCHEMES.iter().any(|(name, _)| *name == selected) {
+                        return Err(format!("未知方案 {selected}"));
+                    }
+                    scheme = Some(selected);
+                }
+                "--operation" => {
+                    let selected = value()?;
+                    if !OPERATIONS.contains(&selected.as_str()) {
+                        return Err(format!("未知算子 {selected}"));
+                    }
+                    operation = Some(selected);
+                }
                 "--page-size" => {
                     let raw = parse_usize(&value()?, flag.as_str())?;
                     page_size = u32::try_from(raw)
@@ -226,6 +266,9 @@ impl Args {
             page_size,
             english: english.as_deref().map(absolute).transpose()?,
             emoji: emoji.as_deref().map(absolute).transpose()?,
+            query_batch,
+            scheme,
+            operation,
         })
     }
 }
@@ -304,9 +347,12 @@ struct Case {
     encode_note: &'static str,
 }
 
-fn build_cases() -> Vec<Case> {
+fn build_cases(scheme_filter: Option<&str>) -> Vec<Case> {
     let mut cases = Vec::new();
     for (scheme_name, scheme_code) in SCHEMES {
+        if scheme_filter.map_or(false, |selected| selected != scheme_name) {
+            continue;
+        }
         for (word, syllables) in WORDS {
             let keys = match encode_keys(scheme_name, syllables) {
                 Ok(keys) => keys,
@@ -384,6 +430,13 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
     };
 
     for op in ops {
+        if args
+            .operation
+            .as_deref()
+            .map_or(false, |selected| selected != *op)
+        {
+            continue;
+        }
         let outcome = match *op {
             "key_tail_char" => measure_key_tail(host, &case.keys, args),
             "typing_full" => measure_typing_full(host, &case.keys, args),
@@ -395,7 +448,7 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
         println!(
             "INSTDICT_LATENCY_OP {{\"op\":{},\"scheme\":\"{}\",\"scheme_code\":{},\"word\":{},\
 \"keys\":{},\"encode\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
-\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}{}}}",
+\"units\":\"ns_per_call\",\"query_batch\":{},\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}{}}}",
             json_string(op),
             case.scheme_name,
             case.scheme_code,
@@ -404,6 +457,7 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
             json_string(case.encode_note),
             args.warmup,
             args.samples,
+            args.query_batch,
             probe.total,
             outcome.page_candidates,
             outcome.has_more,
@@ -481,12 +535,13 @@ fn run_enhanced_case(
         println!(
             "INSTDICT_LATENCY_ENHANCED_OP {{\"mode\":\"{}\",\"op\":\"{op}\",\"scheme\":\"{scheme_name}\",\
 \"case\":{},\"keys\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
-\"page_candidates\":{},\"page_english\":{},\"page_emoji\":{}{}}}",
+\"units\":\"ns_per_call\",\"query_batch\":{},\"page_candidates\":{},\"page_english\":{},\"page_emoji\":{}{}}}",
             mode.name(),
             json_string(label),
             json_string(&key_text(keys)),
             args.warmup,
             args.samples,
+            args.query_batch,
             mix.0,
             mix.1,
             mix.2,
@@ -628,6 +683,7 @@ fn measure_backspace(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Meas
 }
 
 /// 首页切片查询：宿主取当前组成的第一页候选（`start=0`，`limit=page_size`）。
+/// 每批用同一 generation 重复查询并除以批大小，降低亚微秒调用的计时器量化影响。
 fn measure_first_page_query(
     host: *mut LxHost,
     keys: &[u8],
@@ -635,16 +691,21 @@ fn measure_first_page_query(
 ) -> Result<Measured, String> {
     let mut ns = Vec::with_capacity(args.samples);
     let mut observed = None;
+    let batch =
+        u64::try_from(args.query_batch).map_err(|_| "query_batch 超出 u64 范围".to_string())?;
     for index in 0..args.warmup + args.samples {
         reset(host)?;
         let frame = read_frame(type_keys(host, keys)?);
         let started = Instant::now();
-        let slice = query_slice(host, frame.generation, 0, args.page_size)?;
-        let elapsed = dur_ns(started);
+        let mut slice = None;
+        for _ in 0..args.query_batch {
+            slice = Some(query_slice(host, frame.generation, 0, args.page_size)?);
+        }
+        let elapsed = dur_ns(started) / batch;
         if index >= args.warmup {
             ns.push(elapsed);
         }
-        observed = Some(slice);
+        observed = slice;
     }
     let slice = observed.ok_or_else(|| "没有采样".to_string())?;
     Ok(Measured {
@@ -912,6 +973,10 @@ fn fail(message: &str) -> ! {
         json_string(message)
     );
     std::process::exit(1);
+}
+
+fn optional_json_string(text: Option<&str>) -> String {
+    text.map_or_else(|| "null".to_string(), json_string)
 }
 
 fn json_string(text: &str) -> String {

@@ -183,8 +183,11 @@ fn display_pinyin(table: &shuangpin::Scheme, keys: &[u8]) -> String {
                 }
                 usize::from(consumed)
             }
+            shuangpin::ShuangpinUnit::Separator { raw } => {
+                out.push('\'');
+                raw.len()
+            }
             shuangpin::ShuangpinUnit::Single { raw, .. }
-            | shuangpin::ShuangpinUnit::Separator { raw }
             | shuangpin::ShuangpinUnit::Invalid { raw, .. } => {
                 out.push_str(&String::from_utf8_lossy(raw));
                 raw.len()

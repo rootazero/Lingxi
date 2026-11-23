@@ -137,6 +137,47 @@ final class CollapsedPanelVisualTests: XCTestCase {
     }
 
     @MainActor
+    func testCandidateAXChildSurvivesAfterReturnedChildrenAreReleased() throws {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        let snapshot = frame()
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
+        let indices = panel.visibleAbsoluteIndices
+        let visibleSnapshot = visible(indices, highlight: 0)
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: visibleSnapshot)
+        var selections: [CandidateSelectionPayload] = []
+        panel.onSelect = { selections.append($0) }
+
+        weak var original: CandidateAccessibilityElement?
+        try autoreleasepool {
+            let children = try XCTUnwrap(panel.listView.accessibilityChildren())
+            original = try XCTUnwrap(children.first as? CandidateAccessibilityElement)
+        }
+
+        let current = try XCTUnwrap(panel.listView.accessibilityChildren()?.first as? CandidateAccessibilityElement)
+        XCTAssertTrue(original === current, "The view must keep the published AX child alive and reuse it")
+        XCTAssertEqual(current.accessibilityLabel(), "1 原创")
+        XCTAssertTrue(current.isAccessibilitySelected())
+        XCTAssertTrue(current.accessibilityPerformPress())
+        XCTAssertEqual(selections, [try XCTUnwrap(visibleSnapshot.payload(forAbsolute: 0))])
+
+        // Same layout, new candidate revision: a retained AX handle must never acquire the new payload.
+        let updated = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 2, layoutRevision: 1, absoluteIndices: indices, highlight: 0)
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: updated)
+        let replacement = try XCTUnwrap(panel.listView.accessibilityChildren()?.first as? CandidateAccessibilityElement)
+        XCTAssertFalse(current === replacement)
+        XCTAssertFalse(current.accessibilityPerformPress())
+        XCTAssertTrue(replacement.accessibilityPerformPress())
+        XCTAssertEqual(selections, [try XCTUnwrap(visibleSnapshot.payload(forAbsolute: 0)),
+                                    try XCTUnwrap(updated.payload(forAbsolute: 0))])
+    }
+
+    @MainActor
     func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
         _ = NSApplication.shared
         let preferences = collapsed398

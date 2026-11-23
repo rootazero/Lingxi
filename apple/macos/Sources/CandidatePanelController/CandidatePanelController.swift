@@ -774,6 +774,7 @@ public final class CandidatePanelController {
     }
 
     private func clearVisibleLayout() {
+        listView.clearAccessibilityChildren()
         lastVisible = nil
         lastViewport = nil
         lastNumberMetrics = nil
@@ -2065,97 +2066,131 @@ final class CandidateListView: NSView {
 
     // MARK: 辅助功能（AX）
 
+    struct AccessibilityChild {
+        let element: NSAccessibilityElement
+        let frame: CGRect
+        var candidateIndex: UInt32? = nil
+    }
+
+    private struct AccessibilityIdentity: Equatable {
+        let layout: CandidatePanelLayout
+        let visible: VisibleCandidateSnapshot?
+        let toggleToken: CandidatePanelToggleToken?
+        let panel: ObjectIdentifier?
+        // 同样的文本与几何可能对应不同的 L2 token 或英文载荷。
+        let supplementPayloads: [CandidateSelectionPayload?]
+        let leadPayload: CandidateSelectionPayload?
+    }
+
+    // AX 客户端不会持有进程内的子元素；视图必须保有已发布的元素。
+    private var accessibilityCache: (identity: AccessibilityIdentity, children: [AccessibilityChild])?
+
+    func clearAccessibilityChildren() {
+        accessibilityCache = nil
+    }
+
     override func accessibilityChildren() -> [Any]? {
-        // Task 8：优先走 viewport + visible 派发的可 press AX element；
-        // 旧路径（无 viewport / visible）退回只读 staticText（不参与选择）。
-        if let layout = currentLayout(), let visible = visibleSnapshot, let panel = panel {
-            var elements: [NSAccessibilityElement] = layout.cells.compactMap { cell -> CandidateAccessibilityElement? in
+        guard let layout = currentLayout() else {
+            clearAccessibilityChildren()
+            return []
+        }
+        let identity = AccessibilityIdentity(
+            layout: layout,
+            visible: visibleSnapshot,
+            toggleToken: layout.controlFrame == nil ? nil : panel?.currentToggleToken,
+            panel: panel.map(ObjectIdentifier.init),
+            supplementPayloads: layout.supplementCells.map { panel?.l2SelectionPayload(at: $0.index) },
+            leadPayload: layout.leadCell == nil ? nil : panel?.leadSelectionPayload()
+        )
+        let children: [AccessibilityChild]
+        if let cache = accessibilityCache, cache.identity == identity {
+            children = cache.children
+        } else {
+            children = makeAccessibilityChildren(for: identity)
+            accessibilityCache = (identity, children)
+        }
+        return children.map { child in
+            // 面板可移动而布局不变；L1 标签也可在几何不变时更新。
+            child.element.setAccessibilityFrame(screenRect(for: child.frame))
+            if let index = child.candidateIndex {
+                child.element.setAccessibilityLabel(accessibilityLabel(for: index, layout: layout))
+            }
+            return child.element
+        }
+    }
+
+    private func makeAccessibilityChildren(for identity: AccessibilityIdentity) -> [AccessibilityChild] {
+        let layout = identity.layout
+        var children: [AccessibilityChild]
+        if let visible = identity.visible, let panel {
+            children = layout.cells.compactMap { cell in
                 guard let payload = visible.payload(forAbsolute: cell.absoluteIndex) else { return nil }
                 let element = CandidateAccessibilityElement(panel: panel, payload: payload)
-                element.setAccessibilityLabel(accessibilityLabel(for: cell.absoluteIndex, layout: layout))
                 element.setAccessibilitySelected(cell.absoluteIndex == visible.highlight)
-                element.setAccessibilityFrame(screenRect(for: cell.frame))
-                return element
+                return AccessibilityChild(element: element, frame: cell.frame, candidateIndex: cell.absoluteIndex)
             }
-            // chevron：AX button，press 与 mouse 共用 dispatchToggle；token 绑定创建时状态。
-            if let controlFrame = layout.controlFrame, let token = panel.currentToggleToken {
+            if let controlFrame = layout.controlFrame, let token = identity.toggleToken {
                 let toggle = CandidateToggleAccessibilityElement(panel: panel, token: token)
-                toggle.setAccessibilityFrame(screenRect(for: controlFrame))
-                elements.append(toggle)
+                children.append(AccessibilityChild(element: toggle, frame: controlFrame))
             }
             if let footer = layout.footer {
-                elements.append(contentsOf: footerAccessibilityElements(footer))
+                children.append(contentsOf: footerAccessibilityChildren(footer))
             }
-            elements.append(contentsOf: supplementAccessibilityElements(for: layout))
-            if let lead = layout.leadCell {
-                elements.append(leadAccessibilityElement(lead, layout: layout))
+        } else {
+            // 旧路径（无 visible）只读，不参与选择。
+            children = layout.cells.map { cell in
+                let element = NSAccessibilityElement()
+                element.setAccessibilityRole(.staticText)
+                element.setAccessibilitySelected(cell.absoluteIndex == layout.l1Highlight)
+                element.setAccessibilityParent(self)
+                return AccessibilityChild(element: element, frame: cell.frame, candidateIndex: cell.absoluteIndex)
             }
-            return elements
         }
-        guard let layout = currentLayout() else { return [] }
-        let cells: [NSAccessibilityElement] = layout.cells.map { cell in
-            let element = NSAccessibilityElement()
-            element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel(accessibilityLabel(for: cell.absoluteIndex, layout: layout))
-            element.setAccessibilitySelected(cell.absoluteIndex == layout.l1Highlight)
-            element.setAccessibilityFrame(screenRect(for: cell.frame))
-            element.setAccessibilityParent(self)
-            return element
-        }
-        var elements = cells + supplementAccessibilityElements(for: layout)
+        children.append(contentsOf: supplementAccessibilityChildren(for: layout, payloads: identity.supplementPayloads))
         if let lead = layout.leadCell {
-            elements.append(leadAccessibilityElement(lead, layout: layout))
+            children.append(leadAccessibilityChild(lead, layout: layout, payload: identity.leadPayload))
         }
-        return elements
+        return children
     }
 
     /// lead 英文槽的 AX 元素：有完整身份时为可 press button（走同一 ``dispatchSelection``），
     /// 否则退化为只读 `staticText`。与绘制同源于 `layout.leadCell`（没画就不出现）。
-    private func leadAccessibilityElement(_ lead: CandidateSupplementCell,
-                                          layout: CandidatePanelLayout) -> NSAccessibilityElement {
-        let prefix = layout.leadNumberLabel.map { "\($0) " } ?? ""
-        if let panel, let payload = panel.leadSelectionPayload() {
-            let element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
-            element.setAccessibilityLabel("\(prefix)英文候选 \(lead.text)")
-            element.setAccessibilitySelected(layout.leadHighlight)
-            element.setAccessibilityFrame(screenRect(for: lead.frame))
-            return element
+    private func leadAccessibilityChild(_ lead: CandidateSupplementCell, layout: CandidatePanelLayout,
+                                        payload: CandidateSelectionPayload?) -> AccessibilityChild {
+        let element: NSAccessibilityElement
+        if let panel, let payload {
+            element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
+        } else {
+            element = NSAccessibilityElement()
+            element.setAccessibilityRole(.staticText)
+            element.setAccessibilityHelp("英文候选缺少完整身份，只读，不可提交")
+            element.setAccessibilityParent(self)
         }
-        let element = NSAccessibilityElement()
-        element.setAccessibilityRole(.staticText)
+        let prefix = layout.leadNumberLabel.map { "\($0) " } ?? ""
         element.setAccessibilityLabel("\(prefix)英文候选 \(lead.text)")
-        element.setAccessibilityHelp("英文候选缺少完整身份，只读，不可提交")
         element.setAccessibilitySelected(layout.leadHighlight)
-        element.setAccessibilityFrame(screenRect(for: lead.frame))
-        element.setAccessibilityParent(self)
-        return element
+        return AccessibilityChild(element: element, frame: lead.frame)
     }
 
     /// L2 补充候选的 AX 元素：有完整身份时为可 press button（与鼠标共用
     /// ``CandidatePanelController/dispatchSelection(_:)``）；旧 fixture 缺 stamp 时
     /// 退化为只读 `staticText`。与绘制同源于 `layout.supplementCells`（没画就不出现）。
-    private func supplementAccessibilityElements(for layout: CandidatePanelLayout) -> [NSAccessibilityElement] {
-        layout.supplementCells.map { supplement in
-            let selected = supplement.index == layout.supplementHighlight
-            if let panel, let payload = panel.l2SelectionPayload(at: supplement.index) {
-                let element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
-                let label = layout.numberLabel(forSupplementIndex: supplement.index)
-                    .map { "\($0) " } ?? ""
-                element.setAccessibilityLabel("\(label)补充候选 \(supplement.text)")
-                element.setAccessibilitySelected(selected)
-                element.setAccessibilityFrame(screenRect(for: supplement.frame))
-                return element
+    private func supplementAccessibilityChildren(for layout: CandidatePanelLayout,
+                                                 payloads: [CandidateSelectionPayload?]) -> [AccessibilityChild] {
+        zip(layout.supplementCells, payloads).map { supplement, payload in
+            let element: NSAccessibilityElement
+            if let panel, let payload {
+                element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
+            } else {
+                element = NSAccessibilityElement()
+                element.setAccessibilityRole(.staticText)
+                element.setAccessibilityHelp("L2 补充候选缺少完整身份，只读，不可提交")
+                element.setAccessibilityParent(self)
             }
-            let element = NSAccessibilityElement()
-            element.setAccessibilityRole(.staticText)
-            let label = layout.numberLabel(forSupplementIndex: supplement.index)
-                .map { "\($0) " } ?? ""
-            element.setAccessibilityLabel("\(label)补充候选 \(supplement.text)")
-            element.setAccessibilityHelp("L2 补充候选缺少完整身份，只读，不可提交")
-            element.setAccessibilitySelected(selected)
-            element.setAccessibilityFrame(screenRect(for: supplement.frame))
-            element.setAccessibilityParent(self)
-            return element
+            let prefix = layout.numberLabel(forSupplementIndex: supplement.index).map { "\($0) " } ?? ""
+            element.setAccessibilityLabel("\(prefix)补充候选 \(supplement.text)")
+            element.setAccessibilitySelected(supplement.index == layout.supplementHighlight)
+            return AccessibilityChild(element: element, frame: supplement.frame)
         }
     }
 

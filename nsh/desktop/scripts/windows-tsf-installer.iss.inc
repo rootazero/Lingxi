@@ -1,6 +1,6 @@
 const
-  LingxiClsid = 'Software\Classes\CLSID\{E5E8DD65-01DD-4282-8054-986A076CDDA8}';
-  LingxiTip = 'Software\Microsoft\CTF\TIP\{E5E8DD65-01DD-4282-8054-986A076CDDA8}';
+  LingxiClsid = 'Software\Classes\CLSID\{#LingxiClsidId}';
+  LingxiTip = 'Software\Microsoft\CTF\TIP\{#LingxiClsidId}';
 
 function LingxiAccount(Operation: String; OriginalUser: Boolean): Boolean;
 var
@@ -37,7 +37,7 @@ begin
   Result := Exec(PowerShell, Args, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function LingxiPrepareTsf(): String;
 var
   Version: TWindowsVersion;
 begin
@@ -50,19 +50,16 @@ begin
     else if not DirExists(ExpandConstant('{autopf}')) or
       (CompareText(WizardDirValue, ExpandConstant('{autopf}\{#LingxiAdminDirectory}')) <> 0) then
       Result := 'Install the Lingxi system keyboard in its default Program Files directory.'
-    else if RegKeyExists(HKLM64, LingxiClsid) or RegKeyExists(HKLM64, LingxiTip) then
-      Result := 'An existing Lingxi system keyboard must be uninstalled before this install.'
     else if not LingxiVerifyPayload() then
       Result := 'Windows does not trust the Lingxi keyboard signature, or could not verify it. No application files were changed. See the installation instructions.';
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure LingxiInstallTsf();
 var
   DllPath: String;
   Registered, MayHaveAdded: Boolean;
 begin
-  if (CurStep <> ssPostInstall) or not IsAdminInstallMode then Exit;
   DllPath := ExpandConstant('{app}\tsf\lingxi_windows_tsf.dll');
   Registered := False;
   MayHaveAdded := False;

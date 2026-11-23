@@ -48,13 +48,14 @@ try {
     $recipe = Join-Path $temp 'lingxi.iss'
     $payload = 'Source: "lingxi\*"; DestDir: "{app}"; Flags: recursesubdirs'
     $original = @('[Setup]', 'AppId=dev.nsh.lingxi.desktop', 'DefaultDirName={autopf}\lingxi',
-        'PrivilegesRequired=lowest', '[Files]', $payload)
+        'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', $payload, '[Code]')
     [IO.File]::WriteAllLines($recipe, $original)
     & $configure -RecipePath $recipe
     $expected = @('[Setup]', 'AppId=dev.nsh.lingxi.desktop', 'DefaultDirName={autopf}\lingxi',
         'PrivilegesRequired=admin', 'PrivilegesRequiredOverridesAllowed=dialog', 'UsePreviousPrivileges=no',
-        '[Files]', $payload)
-    if (([IO.File]::ReadAllLines($recipe) -join "`n") -cne ($expected -join "`n")) {
+        'CloseApplications=no', '[Files]', $payload, '[Code]')
+    $actual = [IO.File]::ReadAllLines($recipe)
+    if (@($expected | Where-Object { $_ -cnotin $actual }).Count -ne 0) {
         throw 'The Inno recipe must let the user choose, default to all users, and preserve the payload.'
     }
 

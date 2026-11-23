@@ -3,11 +3,19 @@ $dir = Join-Path ([IO.Path]::GetTempPath()) ('lingxi-recipe-' + [guid]::NewGuid(
 New-Item -ItemType Directory $dir | Out-Null
 try {
     $recipe = Join-Path $dir 'lingxi.iss'
-    [IO.File]::WriteAllLines($recipe, @('[Setup]', 'DefaultDirName={autopf}\lingxi', 'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', 'Source: "lingxi\*"; DestDir: "{app}"', '[Code]', 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', 'begin', '  if CurUninstallStep <> usUninstall then', '    Exit;', 'end;'))
+    [IO.File]::WriteAllLines($recipe, @('[Setup]', 'AppId=dev.nsh.lingxi.desktop', 'DefaultDirName={autopf}\lingxi', 'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', 'Source: "lingxi\*"; DestDir: "{app}"', '[Code]', 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', 'begin', '  if CurUninstallStep <> usUninstall then', '    Exit;', 'end;'))
     $script = Join-Path $PSScriptRoot '..\configure-windows-installer.ps1'
     & $script -RecipePath $recipe -TsfPayload (Join-Path $dir 'tsf')
     $output = Get-Content -LiteralPath $recipe -Raw
-    if ($output -notmatch '(?s)function PrepareToInstall\(.*?LingxiVerifyPayload\(\).*?procedure CurStepChanged') {
+    $desktop = Join-Path $dir 'desktop.iss'
+    [IO.File]::WriteAllLines($desktop, @('[Setup]', 'AppId=dev.nsh.lingxi.desktop', 'DefaultDirName={autopf}\lingxi', 'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', '[Code]'))
+    & $script -RecipePath $desktop
+    foreach ($text in $output, (Get-Content -LiteralPath $desktop -Raw)) {
+        if ([regex]::Matches($text, 'function PrepareToInstall\(').Count -ne 1 -or $text -notmatch 'LingxiClassifyInstall' -or $text -notmatch 'DestName: "lingxi-install-state.ps1"; Flags: dontcopy noencryption') {
+            throw 'Both scopes require the same install ownership preflight.'
+        }
+    }
+    if ($output -notmatch '(?s)function PrepareToInstall\(.*?LingxiPrepareTsf\(.*?procedure CurStepChanged') {
         throw 'TSF payload trust must be checked before installation writes application files.'
     }
     foreach ($name in 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe') {

@@ -259,6 +259,9 @@ impl<'a> Walker<'a> {
         if self.specs.len() >= self.max_syllables {
             return;
         }
+        // At an apostrophe both schemes (including fallback) emit only one
+        // exact separator edge. Crossing it neither records a path nor adds a syllable.
+        let at = self.skip_separators(at);
         for edge in self.edges_at(at, &self.options) {
             if self.exact_continuation
                 && self.spelling.correction > 0
@@ -266,11 +269,7 @@ impl<'a> Walker<'a> {
             {
                 continue;
             }
-            if edge.spec.is_separator() {
-                self.walk(at + usize::from(edge.len), false);
-            } else {
-                self.follow(at, edge);
-            }
+            self.follow(at, edge);
         }
     }
 
@@ -282,11 +281,8 @@ impl<'a> Walker<'a> {
         budget: &mut CorrectionBudget,
         single: bool,
     ) {
+        let at = self.skip_separators(at);
         if matches!(self.scheme, InputScheme::QuanPin) {
-            if self.keys.get(at) == Some(&b'\'') {
-                self.correct(at + 1, options, budget, single);
-                return;
-            }
             self.correct_full_pinyin(at, budget, single);
             return;
         }
@@ -294,12 +290,17 @@ impl<'a> Walker<'a> {
             if self.out.len() >= self.cap {
                 return;
             }
-            if edge.spec.is_separator() {
-                self.correct(at + usize::from(edge.len), options, budget, single);
-            } else if edge.kind == SpellingKind::Correction {
+            if edge.kind == SpellingKind::Correction {
                 self.follow(at, edge);
             }
         }
+    }
+
+    fn skip_separators(&self, mut at: usize) -> usize {
+        while self.keys.get(at) == Some(&b'\'') {
+            at += 1;
+        }
+        at
     }
 
     fn correct_full_pinyin(&mut self, at: usize, budget: &mut CorrectionBudget, single: bool) {
@@ -479,6 +480,20 @@ mod tests {
         let paths = paths_from(InputScheme::QuanPin, &PLAIN, b"'a", 0, 8, 64);
         assert_eq!(paths.len(), 2);
         assert!(paths.iter().all(|p| p.key_end() == 2 && p.specs.len() == 1));
+    }
+
+    #[test]
+    fn shuangpin_separator_run_only_shifts_following_bounds() {
+        let expected = paths_from(xiaohe(), &PLAIN, b"ma'ma", 0, 8, 64);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(expected[1].bounds, vec![3, 5]);
+        assert_eq!(expected[1].spelling, exact_keys(5));
+        let mut shifted = expected;
+        shifted[1].bounds[1] += 7;
+        assert_eq!(
+            paths_from(xiaohe(), &PLAIN, b"ma''''''''ma", 0, 8, 64),
+            shifted
+        );
     }
 
     #[test]

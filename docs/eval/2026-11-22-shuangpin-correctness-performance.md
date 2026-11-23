@@ -195,12 +195,12 @@ key scope 的 72 个分位数噪声中位数为 2.516%，最大为 58.42%（`abc
 ```bash
 for i in 3 4 5 6 7; do
   time .gstack/baseline/installed_dictionary_latency-main \
-    --dict '$DICT' --warmup 200 --samples 2000 \
+    --dict "$DICT" --warmup 200 --samples 2000 \
     > .gstack/baseline/a${i}.jsonl
 done
 ```
 
-各次耗时约 5m44s-5m50s；总扩展测量耗时约 29 分钟。
+*Commands above are historical reference. Actual probes pre-computed; direct re-run will overwrite baseline. Use atomic temp-file-then-rename pattern for future baseline updates.*
 
 ## 命令与输出
 

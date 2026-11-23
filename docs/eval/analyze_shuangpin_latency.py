@@ -22,6 +22,7 @@ Exits nonzero on missing data or gate failure.
 """
 
 import json
+import statistics
 import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -118,7 +119,7 @@ def main():
                 noise = abs(p95_j - p95_i) / p95_i * 100
                 pair_noises.append(noise)
             pair_noises.sort()
-            expanded_aa_noise[(scheme, operation)] = pair_noises[3]  # median of 6
+            expanded_aa_noise[(scheme, operation)] = statistics.median(pair_noises)
 
     # Parse 7 rounds
     main_p50s = {(s, o): [] for s in SCHEMES for o in (COMMON_OPS if s != "quanpin" else COMMON_OPS + QUANPIN_OPS)}

@@ -5,7 +5,7 @@
 自动化 lint 修复：`5bfeda72` (`fix(core): satisfy strict clippy checks`)
 Windows 测试修复：`2e17c744` (`test(windows): gate platform-specific transport tests`)
 
-> **状态：BLOCKED。** 本文只记录自动化验证、范围审计和既有性能证据索引；真实安装版 IME、VoiceOver 与纯键盘验收未执行，Task 9 不能视为完成，也不能据此声称可访问性验收通过。
+> **2026-11-23 更新：** 已在真实安装版 IME 中验证 VoiceOver 候选高亮变更、TextEdit 焦点保持，以及空格和回车上屏；未捕获候选首次呈现时的播报。见 §9。
 
 ## 1. 自动化结果总览
 
@@ -15,7 +15,7 @@ Windows 测试修复：`2e17c744` (`test(windows): gate platform-specific transp
 | `cargo fmt --all --check` | PASS（lint 修复后再次执行） |
 | `cargo clippy --all-targets --all-features -- -D warnings` | 初次 FAIL，修复分支引入的 lint 后 PASS |
 | `cargo test --workspace` | PASS；174 个 test result，合计 2518 passed / 0 failed / 11 ignored |
-| `cargo test --manifest-path platform-only/windows/Cargo.toml` | 修复前 **FAIL（E0432）**；修复后 macOS 完整测试以 `CARGO_PROFILE_TEST_OPT_LEVEL=2` **PASS：231 passed / 0 failed / 0 ignored**。默认 profile 的修复后重跑尚无最终结果，详见 §3 |
+| `cargo test --manifest-path platform-only/windows/Cargo.toml` | 修复前 **FAIL（E0432）**；修复后在 macOS 上，默认和优化测试 profile 均 **PASS：231 passed / 0 failed / 0 ignored**。见 §3、§9 |
 | `cargo test --manifest-path platform-only/windows/Cargo.toml --test host_ai` | 修复后 **PASS：8 passed / 0 failed / 0 ignored**（默认 profile） |
 | `cargo test --manifest-path platform-only/windows/Cargo.toml --test host_l1` | PASS；23 passed / 0 failed，405.68 s |
 | macOS `swift test --filter FrameGateTests` | PASS；两个 XCTest bundle 共 13 tests，另有 3 个 Swift Testing tests 通过 |
@@ -91,7 +91,7 @@ cargo test --manifest-path platform-only/windows/Cargo.toml --test host_l1
 CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --manifest-path platform-only/windows/Cargo.toml
 ```
 
-退出 0；16 个 test result，合计 **231 passed / 0 failed / 0 ignored / 0 filtered out**（各测试目标用时合计 182.83 s）。该设置只改变测试 profile 的优化级别，不筛选测试；Windows 原生传输用例与 `host_provider` 不在 macOS 编译，不能计为通过。日志：`/tmp/task9-child-windows-opt.log`。默认 profile 也启动了同一完整命令（`/tmp/task9-child-windows-default.log`），截至记录时仍在运行，不记为通过。既有 `PrivacyFact` 和 `Path` 未使用 import warning 未导致失败。
+退出 0；16 个 test result，合计 **231 passed / 0 failed / 0 ignored / 0 filtered out**（各测试目标用时合计 182.83 s）。该设置只改变测试 profile 的优化级别，不筛选测试；Windows 原生传输用例与 `host_provider` 不在 macOS 编译，不能计为通过。日志：`/tmp/task9-child-windows-opt.log`。默认 profile 完整重跑的最终结果见 §9。既有 `PrivacyFact` 和 `Path` 未使用 import warning 未导致失败。
 
 ## 4. macOS Step 2：实际命令与结果
 
@@ -154,13 +154,28 @@ git diff -U0 main...HEAD -- . ':(exclude)docs/**' ':(exclude).superpowers/**'
 - `core/crates/engine/src/engine/l2/tests.rs` 仅是既有 L2 测试适配，不是 AI 功能扩展。
 - **GB/T 34947-2017 仍单独 BLOCKED**：必须取得可读取、可独立测试的权威完整映射后另行修订规范；本分支不实现、不猜测映射。
 
-## 8. **BLOCKED：真实 IME + VoiceOver + 纯键盘手工验收**
+## 8. 初次自动化记录：待补的手工验收项
 
-本轮是自动化子任务，明确未安装/运行此 worktree 的真实 macOS IME，未开启 VoiceOver，也没有真实键盘-only 会话的观察记录。因此当前缺少的不是模拟测试，而是**真实安装会话与辅助功能实测证据**。以下项目全部保持 BLOCKED：
+初次自动化验证未安装此 worktree 的 macOS IME，也未开启 VoiceOver。以下是当时待补的真实会话验收项；后续已取得的证据见 §9：
 
 1. 在真实安装版 IME 中启用 Xiaohe，输入 `ni'hc`，确认显示 `ni'hao`，只用键盘导航并选择 `你好`。
 2. 重复输入后按 Enter，确认上屏原始 `ni'hc`。
 3. 检查 Escape 后空组合 apostrophe，以及 QuanPin、period、slash 反例。
 4. 记录 VoiceOver 实际朗读内容、焦点行为、是否重复朗读和纯键盘候选选择过程。
 
-未获得上述证据前，不得把 Task 9 标为完成，不得声称真实 IME 或 VoiceOver 验收通过。后续人工证据应回填本文，而不是以单元测试结果替代。
+## 9. 真实安装版验收补记（2026-11-23）
+
+在 `f30887f9` 上从本 worktree 构建并安装到用户输入法目录，安装后的 IME bundle 校验 **PASS**。在真实 TextEdit 会话中启用小鹤双拼和 VoiceOver，以键盘验证：
+
+| 操作 | 观察结果 | 本地证据 |
+|---|---|---|
+| 输入 `ni'hc` 后按右方向键 | VoiceOver 字幕显示 `2 你号` | `.gstack/baseline/acceptance/vo-element-right.png` |
+| 按左方向键 | VoiceOver 字幕显示 `1 你好` | `.gstack/baseline/acceptance/vo-element-left.png` |
+| 按空格 | TextEdit 上屏 `你好` | `.gstack/baseline/acceptance/vo-element-selected.png` |
+| 在新文稿中再次输入 `ni'hc` 后按回车 | TextEdit 原样上屏 `ni'hc` | `.gstack/baseline/acceptance/vo-element-raw.png` |
+
+文本输入焦点始终留在 TextEdit。外部 AX 客户端能读取六个候选标签及各自的 `AXSelected` 状态；树快照见 `.gstack/baseline/acceptance/lingxi-ax-retained.txt`。这些证据为本地忽略文件，未提交。验收结束后关闭 VoiceOver，并恢复原系统输入法。
+
+`7561d5b` 让候选面板保留发布的 AX 子元素，使外部 AX 客户端可读；`f30887f` 将 `.announcementRequested` 的发布对象从面板改为当前选中的候选 AX 元素。`CollapsedPanelVisualTests.testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce` 验证控制器发出请求的时机、标签和去重，不验证 macOS 是否将请求传达给 VoiceOver。真实 VoiceOver 字幕确认了左右切换时的传达；**未捕获候选首次呈现时的播报**，也不据此判定首次播报或实际朗读去重通过。本次证据未覆盖 §8 的组合显示检查及反例。
+
+Windows manifest 在 macOS 上的默认 `cargo test --manifest-path platform-only/windows/Cargo.toml` 已结束，退出 0，**231 passed / 0 failed / 0 ignored**，日志 `/tmp/task9-child-windows-default.log`；`CARGO_PROFILE_TEST_OPT_LEVEL=2` 的完整测试同为 **231 passed / 0 failed / 0 ignored**，日志 `/tmp/task9-child-windows-opt.log`。两者均不替代 Windows 原生验证；**未在实体 Windows 硬件上测试**。**GB/T 34947-2017 官方完整映射仍是阻塞项，本分支未实现。**

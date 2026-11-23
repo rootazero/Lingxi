@@ -46,6 +46,38 @@
 
 分段原始记录：`%TEMP%/lingxi-popup-phase-{current,baseline2,queued}/{callback.csv,visible-ms.csv,product-account.log}`；复用试验保留 `phase-reuse` 和 `phase-reuse2` 的 `product-account.log`。探针和汇总日志位于 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/`。本轮未改变产品代码、系统主题或读屏设置。
 
+## 合并呈现后的复测
+
+TSF 写会话和布局刷新仍同步检查宿主显示许可与前台，仅把测量和绘制留到宿主 UI 线程的下一条消息。一次只排一个呈现消息，并使用最新候选快照。清除组合或宿主撤销许可会取消待绘制内容。新回归测试覆盖连续两次呈现取最新和隐藏后消息不能重开弹窗；另在专用原生前台窗口中用真实 `ITfUIElementSink` 验证拒绝 Begin、允许后在排队与绘制之间 `Show(false)`、Update 中撤销显示，及配对的两次 End。
+
+同一台单屏 RDP、真实 Edge 合成字段，词库预热、每轮空字段首键 `n`、Escape 清除、逐次校验前台与无旧候选。按最近秩计算 P50/P95/P99：
+
+| 端点 | 有效样本 | P50 / P95 / P99（ms） | 验收 |
+| --- | ---: | ---: | --- |
+| `OnKeyDown` 进入至返回 | 100 | 1.975 / 2.695 / 3.196 | 通过，P95 ≤ 5 ms |
+| 注入首键至 DXGI 中首次含候选像素的桌面合成帧 | 100 | 52.767 / 53.922 / 67.972 | **未通过**，P95 > 20 ms |
+
+同轮 `Candidates::show` 200 次 P95 为 0.096 ms（两个回调仍各提交一次快照，但只绘制最新的）。DXGI 使用 `LastPresentTime` 与注入前的 QPC 差值，核对候选窗口所属 Edge HWND、可见状态、物理矩形和选中像素；发现丢失中间帧或失焦则不采纳。该端点测的是 Windows 会话内的合成帧，不是 RDP 客户端显示器的扫描输出，也不能把剩余耗时全部归因于 RDP。旧 GDI 采样和 DXGI 不是同一种端点。前两轮 DXGI 枚举用大小写敏感的类名条件，没有识别系统 `Static`，第三轮的 GDI 控制证明输入和真实候选存在；修正后才取得上述 100 个有效样本。附加的跨阶段 QPC 首轮收到 `DXGI_ERROR_ACCESS_LOST`，没有有效样本；随后改为在注入前检查并恢复桌面复制，注入后不重启采集。第二轮在同一频率的 QPC 上配对 100 个输入、TSF 回调、原生刷新返回和 DXGI 帧，逐条验证时间顺序：
+
+| 第二轮端点 | P50 / P95 / P99（ms） |
+| --- | ---: |
+| 注入到 TSF 回调进入 | 0.270 / 0.369 / 0.439 |
+| `OnKeyDown` 进入到返回 | 2.203 / 2.891 / 3.294 |
+| 回调返回到首个有效 `UpdateWindow` 完成 | 4.368 / 6.379 / 7.331 |
+| 注入到首个有效 `UpdateWindow` 完成 | 6.892 / 9.453 / 10.136 |
+| `UpdateWindow` 完成到 DXGI 中含候选的帧 | 39.393 / 54.054 / 57.617 |
+| 注入到 DXGI 中含候选的帧 | 46.054 / 61.228 / 67.317 |
+
+剩余耗时主要落在 GDI 刷新返回之后、桌面合成帧产生之前；最慢一次刷新仍在注入后 11 ms 内，不能用这个端点代替可见帧，也不能据此确定到本地实体显示器的开销。第二轮离开 Edge 后失焦隐藏成立，但未重新获得 Edge 焦点，因此不计入切回或密码功能验收；计时所有样本在切换前完成并通过空字段和前台检查。原始记录：`%TEMP%/lingxi-popup-phase-dxgi-stage2/{input-qpc.csv,callback.csv,visible-ms.csv,product-account.log}`。
+
+有效 DXGI 轮还在 Edge 验证 `nihao` 内联、Tab 不夺焦、Esc 隐藏、Space 与数字 1 精确上屏、Enter 原样、Alt+Tab 失焦隐藏并切回无旧窗、Win+Space 切离隐藏并可用新键重开，以及合成密码框原样透传。第一轮 Edge 中无可见候选的尝试不算通过。记录：`%TEMP%/lingxi-popup-phase-dxgi4/{callback.csv,visible-ms.csv,product-account.log,product-machine.log}`；原生 sink 和其他尝试见 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/{native-deferred-sink.log,dxgi*-host.log}`。候选窗实机深色、高对比、读屏宣布、跨屏 DPI 仍无通过证据；该 RDP 会话没有第二个活动显示器。
+
+### 无诊断插桩的发布构建
+
+单独使用发布构建（只替换隔离测试 CLSID）在真实 Edge 复验：`nihao` 内联，候选像素可见，Tab 保持焦点，Esc 清除并隐藏，Space 和数字 1 精确上屏一次，Enter 原样，合成密码框 ASCII 透传且无候选。Rust 21 项单元测试、1 项 COM 集成测试、格式检查、锁定发布构建及 `local-diagnostic` 编译检查通过。
+
+同轮记事本未能立即证明测试标签唯一。另两次以已知合成测试文件定位标签，但未稳定保住前台焦点，故均未向其他标签发送输入，不计入异步版本的记事本验收；前文记事本通过记录属此前同步版本。原始日志在隔离 worktree 的 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/{deferred-signed-host,deferred-notepad-host,deferred-notepad-click-host}.log`。针对异步改动发起的独立审阅在 130000 ms 超时，没有审阅结论；此前的通过结论不覆盖本次改动。
+
 ## 清理
 
-发起账户原输入法列表和默认覆盖对比一致；测试用户 TIP、机器 COM/CTF TIP 及精确临时根信任均已消失。已有记事本进程仍映射测试 DLL，未关闭其中其他标签或重启机器；只将隔离 `C:/Program Files/Lingxi Candidate QA c494fa26/product-signed.dll` 和其目录登记为下次 Windows 重启时删除，已回读两条记录。签名证书文件已从该目录移除。清理日志：`%TEMP%/lingxi-popup-c494fa26/cleanup-elevated-retry.log`。复验各轮也移除了测试注册及精确临时信任；Edge 最终计时轮文件已移除，早期三轮被宿主保留的隔离 DLL 及其目录已单独排队重启清理（`.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/latency-qa-cleanup.log`）。分段复测各轮没有保留测试注册或信任，六个临时安装目录均已移除（同目录 `phase-*-host.log` 和 `phase-cleanup.log`）。正常安装目录 `C:/Program Files/lingxi/tsf` 未写入，复验前后 DLL SHA-256 一致。
+发起账户原输入法列表和默认覆盖对比一致；测试用户 TIP、机器 COM/CTF TIP 及精确临时根信任均已消失。已有记事本进程仍映射测试 DLL，未关闭其中其他标签或重启机器；只将隔离 `C:/Program Files/Lingxi Candidate QA c494fa26/product-signed.dll` 和其目录登记为下次 Windows 重启时删除，已回读两条记录。签名证书文件已从该目录移除。清理日志：`%TEMP%/lingxi-popup-c494fa26/cleanup-elevated-retry.log`。复验各轮也移除了测试注册及精确临时信任；Edge 最终计时轮文件已移除，早期三轮被宿主保留的隔离 DLL 及其目录已单独排队重启清理（`.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/latency-qa-cleanup.log`）。分段复测各轮没有保留测试注册或信任，六个临时安装目录均已移除（同目录 `phase-*-host.log` 和 `phase-cleanup.log`）。异步计时轮的 `phase-coalesced`、`phase-dxgi-stage2` 目录已移除。发布构建三轮测试均撤销了注册和临时信任，被占用的三组测试 DLL 及其专用目录（`c494fa27`、`c494fa28`、`c494fa29`）已逐一核对哈希并排队重启删除，没有关闭现有记事本或重启机器；日志为对应 `%TEMP%/lingxi-popup-<编号>/cleanup-elevated-retry.log`。正常安装目录 `C:/Program Files/lingxi/tsf` 未写入，复验前后 DLL SHA-256 一致（`E3AB6BFD317C57A02FC35AB15418988D3B1999930CB35B3FDE642A94BE8F6EFE`）。

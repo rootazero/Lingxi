@@ -15,6 +15,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{w, Result};
 
 const SUBCLASS_ID: usize = 1;
+const PRESENT_PENDING: u32 = WM_APP;
+
+struct PendingFrame {
+    draft: Draft,
+    anchor: RECT,
+    work: RECT,
+    dpi: u32,
+}
 
 pub(crate) struct PopupItem {
     pub ordinal: Vec<u16>,
@@ -45,6 +53,8 @@ struct WindowState {
     revision: Cell<u64>,
     shape: Cell<(i32, i32, i32)>,
     palette: Cell<Palette>,
+    posted: Cell<bool>,
+    pending: RefCell<Option<PendingFrame>>,
     frame: RefCell<Option<Frame>>,
     _object: Object,
 }
@@ -73,6 +83,8 @@ impl CandidatePopup {
             revision: Cell::new(0),
             shape: Cell::new((0, 0, 0)),
             palette: Cell::new(Palette::system()),
+            posted: Cell::new(false),
+            pending: RefCell::new(None),
             frame: RefCell::new(None),
             _object: Object::new(),
         });
@@ -96,20 +108,58 @@ impl CandidatePopup {
     }
 
     pub(crate) fn is_shown(&self) -> bool {
-        self.state.frame.borrow().is_some()
-            && unsafe { IsWindowVisible(self.state.hwnd.get()) }.as_bool()
+        self.state.is_shown()
     }
 
     pub(crate) fn present(&self, draft: &Draft, anchor: RECT, work: RECT, dpi: u32) -> Result<()> {
-        let result = self.present_frame(draft, anchor, work, dpi);
-        if result.is_err() {
-            self.hide();
+        let state = &self.state;
+        let hwnd = state.hwnd.get();
+        if hwnd.is_invalid() || dpi == 0 {
+            return Err(E_INVALIDARG.into());
         }
-        result
+        // The write session and its follow-up layout read may both supply an
+        // anchor for this draft. Paint only the most recent snapshot, after
+        // both have returned to the host thread's message loop.
+        if !state.posted.get() {
+            unsafe { PostMessageW(Some(hwnd), PRESENT_PENDING, WPARAM(0), LPARAM(0))? };
+            state.posted.set(true);
+        }
+        state.pending.replace(Some(PendingFrame {
+            draft: draft.clone(),
+            anchor,
+            work,
+            dpi,
+        }));
+        Ok(())
+    }
+}
+
+impl WindowState {
+    fn is_shown(&self) -> bool {
+        self.frame.borrow().is_some() && unsafe { IsWindowVisible(self.hwnd.get()) }.as_bool()
     }
 
-    fn present_frame(&self, draft: &Draft, anchor: RECT, work: RECT, mut dpi: u32) -> Result<()> {
-        let state = &self.state;
+    fn present_pending(&self) {
+        self.posted.set(false);
+        let pending = self.pending.borrow_mut().take();
+        let Some(frame) = pending else { return };
+        if self.present_frame(frame).is_err() {
+            self.clear_frame();
+        }
+        #[cfg(feature = "local-diagnostic")]
+        if self.is_shown() {
+            crate::trace("Candidate window shown");
+        }
+    }
+
+    fn present_frame(&self, pending: PendingFrame) -> Result<()> {
+        let PendingFrame {
+            draft,
+            anchor,
+            work,
+            mut dpi,
+        } = pending;
+        let state = self;
         let hwnd = state.hwnd.get();
         let revision = state.revision.get();
         let current = || {
@@ -126,14 +176,14 @@ impl CandidatePopup {
         // it at the destination before publishing any frame; unaware hosts
         // consistently operate with virtualized 96-DPI dimensions.
         for _ in 0..2 {
-            let frame = Frame::measure(hwnd, draft, anchor, work, dpi)?;
+            let frame = Frame::measure(hwnd, &draft, anchor, work, dpi)?;
             if !current() {
                 return Err(E_INVALIDARG.into());
             }
             let Some(frame) = frame else {
                 // The edit target is still valid. A work area that cannot fit
                 // any frame must hide only the popup, not end composition.
-                self.hide();
+                self.clear_frame();
                 return Ok(());
             };
             let bounds = frame.layout.bounds;
@@ -207,6 +257,7 @@ impl Drop for CandidatePopup {
 impl WindowState {
     fn hide(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
+        self.pending.replace(None);
         self.clear_frame();
     }
 
@@ -263,10 +314,15 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_NCDESTROY => {
             state.hwnd.set(HWND::default());
+            state.pending.replace(None);
             state.frame.replace(None);
             unsafe {
                 detach(hwnd, data);
             }
+        }
+        PRESENT_PENDING => {
+            state.present_pending();
+            return LRESULT(0);
         }
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
@@ -403,6 +459,59 @@ fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
             .unwrap()
             .is_none()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn pending_popup_can_be_cancelled_before_dispatch() {
+    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let draft = Draft {
+        raw: b"n".to_vec(),
+        candidates: vec!["你".into()],
+        highlighted: 0,
+    };
+    let work = RECT {
+        right: 640,
+        bottom: 480,
+        ..Default::default()
+    };
+    popup.present(&draft, work, work, 96).unwrap();
+    let mut next = draft;
+    next.candidates = vec!["你".into(), "呢".into()];
+    next.highlighted = 1;
+    popup.present(&next, work, work, 96).unwrap();
+    {
+        let pending = popup.state.pending.borrow();
+        let draft = &pending.as_ref().unwrap().draft;
+        assert_eq!(draft.highlighted, 1);
+        assert_eq!(draft.candidates, ["你", "呢"]);
+    }
+    assert!(!popup.is_shown());
+    popup.hide();
+    assert!(popup.state.pending.borrow().is_none());
+    let mut message = MSG::default();
+    assert!(unsafe {
+        PeekMessageW(
+            &mut message,
+            Some(popup.state.hwnd.get()),
+            PRESENT_PENDING,
+            PRESENT_PENDING,
+            PM_REMOVE,
+        )
+    }
+    .as_bool());
+    unsafe { DispatchMessageW(&message) };
+    assert!(!popup.is_shown());
+    assert!(!unsafe {
+        PeekMessageW(
+            &mut message,
+            Some(popup.state.hwnd.get()),
+            PRESENT_PENDING,
+            PRESENT_PENDING,
+            PM_REMOVE,
+        )
+    }
+    .as_bool());
 }
 
 struct Frame {

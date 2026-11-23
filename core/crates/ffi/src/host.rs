@@ -1872,7 +1872,7 @@ unsafe fn query_impl(
             &all,
             req.start,
             req.limit,
-            |text| engine.resolve(text).as_bytes().to_vec(),
+            |text| engine.resolve(text).as_bytes(),
         );
     }
     // 候选完整表必须先物化；不写入 `cached_candidate_snapshot` 之外的任何状态。
@@ -1895,7 +1895,7 @@ unsafe fn query_impl(
         all,
         req.start,
         req.limit,
-        |text| engine.resolve(text).as_bytes().to_vec(),
+        |text| engine.resolve(text).as_bytes(),
     )
 }
 

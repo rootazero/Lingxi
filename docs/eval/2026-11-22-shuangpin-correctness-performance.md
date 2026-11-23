@@ -316,3 +316,27 @@ PASS Xiaohe batch64: 3 query records, ns_per_call, query_batch=64
 ```
 
 `cargo fmt --all -- --check` 与 `git diff --check` 均通过。本轮未修改任何计时循环、批量除法、分位数计算或性能门禁，也未重跑七轮延迟比较；既有测量与门禁结论保持不变。
+
+## Task 17 Follow-up：病理矩阵与普通矩阵身份校验（仅探针/分析器，无新延迟结论）
+
+**范围:** 只改探针的可选病理模式与分析器校验，不修改引擎、生产候选路径、阈值或既有七轮测量。
+
+- `--pathological` 为显式 opt-in，默认 57 记录矩阵、过滤器和 batch-64 协议保持不变；病理模式不输出普通 `INSTDICT_LATENCY_OP`。
+- 病理矩阵为 7 个双拼方案 × 3 类用例：`valid_repeated_syllables`、`invalid_exact_pair`（由各方案自己的 `decode_pair` 推导，保证无 Exact 边）、`repeated_separators`（12 个有效对 + 24 个分隔符）。每例恰好 48 个被接受的 raw keys。
+- 接受性检查在计时之外完成：`reset → 键入 48 键 → 读回 raw preedit → 追加第 49 键并确认 raw 不变 → raw Enter 回读`。`learn_dir` 为空，不触发学习。
+- 计时分为两个明确指标：`key48_candidate_generation`（47 键前缀不计时，只计第 48 键的候选生成）与 `l1_first_page_query`（既有 `lx_host_query_slice`，与生成分开）。记录都带 `scheme/case/keys/cap/accepted_keys` 与 P50/P95/P99。
+- 批准规格中的 256 键长串仅属于展示要求；FFI 没有展示入口，因此探针只输出 `INSTDICT_LATENCY_PATHOLOGICAL_DISPLAY` 状态 `skipped_no_ffi_display_entry`，不把 256 键代入候选生产路径，也不形成性能结论。
+- `docs/eval/analyze_shuangpin_latency.py` 对普通 57 记录矩阵新增严格身份校验：精确词条/按键/encode、方案码、每方案算子计数、warmup=200、samples=2000、page_size=9、分位数单调性、记录内单位以及跨捕获 units/query_batch 存在性与取值一致性；`--validate-only` 只校验不跑门禁。新增 `analyze_shuangpin_latency_smoke.py`，在真实历史捕获的临时副本上验证正常通过，并对重复记录、错误按键和混入病理记录分别要求失败。
+- 历史文件复验：21 个普通捕获（a1–a7 与 7 轮 main/branch）全部通过；既有分析输出与 `task8-analysis-output.txt` 逐字节一致，门禁结论仍为 18 PASS / 1 FAIL（xiaohe/l1_first_page_query 计时器量化），本轮不改变该结论。
+
+```bash
+cargo build --release -p ffi --example installed_dictionary_latency
+python3 core/crates/ffi/examples/installed_dictionary_latency_smoke.py \
+  core/target/release/examples/installed_dictionary_latency \
+  /Volumes/TBU/Workspace/Lingxi/core/data/out/base.lx
+python3 docs/eval/analyze_shuangpin_latency.py --validate-only
+python3 docs/eval/analyze_shuangpin_latency_smoke.py \
+  docs/eval/analyze_shuangpin_latency.py .gstack/baseline
+```
+
+冒烟结果：普通矩阵 57 条、病理矩阵 21 个身份/42 条指标，全部 48 键接受且第 49 键拒绝；分析器历史捕获校验通过，三类负例均被拒绝。以上仅为正确性/协议自检，不是延迟测量。

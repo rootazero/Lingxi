@@ -33,6 +33,8 @@ The script resolves the repository from its own location, so invoking it by abso
 
 The interactive installer defaults to **all users** (`%ProgramFiles%\lingxi`, elevation required) and offers **current user** (`%LOCALAPPDATA%\Programs\lingxi` by default, no elevation). An existing custom directory may be remembered within the selected scope. If the earlier diagnostic `lingxi-desktop` build is installed, uninstall it first to avoid leaving its old shortcuts or executable behind. Neither mode moves configuration or dictionaries out of the current user's `%APPDATA%\Lingxi`. The script prints the installer and portable executable paths; it does not sign the installer.
 
+To update a supported Lingxi installation, run the new installer and choose the same scope and directory. Do not uninstall first. An all-users installation that already has the system keyboard needs a package with a signed TSF payload. The upgrade leaves the existing keyboard registration, language list and default in place. If Setup reports files in use, exit Lingxi, switch to another keyboard, close apps that used Lingxi, and retry. If Windows still holds the DLL, sign out and back in with a different keyboard active before retrying. If Setup reports incomplete recovery, do not uninstall or retry; keep the recovery directory and installer log. See [local upgrade verification](../../docs/superpowers/verification/2026-11-23-windows-installer-upgrade-local.md) for coverage and limits.
+
 ## Development run
 
 From the repository root:

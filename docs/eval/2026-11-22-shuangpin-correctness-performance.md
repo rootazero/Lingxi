@@ -193,14 +193,18 @@ key scope 的 72 个分位数噪声中位数为 2.516%，最大为 58.42%（`abc
 **运行命令:**
 
 ```bash
+capture_dir="$(mktemp -d .gstack/baseline/aa-capture.XXXXXX)"
 for i in 3 4 5 6 7; do
-  time .gstack/baseline/installed_dictionary_latency-main \
-    --dict "$DICT" --warmup 200 --samples 2000 \
-    > .gstack/baseline/a${i}.jsonl
+  tmp="$capture_dir/a${i}.jsonl.tmp"
+  out="$capture_dir/a${i}.jsonl"
+  .gstack/baseline/installed_dictionary_latency-main \
+    --dict "$DICT" --warmup 200 --samples 2000 > "$tmp" &&
+    mv "$tmp" "$out"
 done
+printf 'New captures are isolated in %s; existing a1–a7 evidence is unchanged.\n' "$capture_dir"
 ```
 
-*Commands above are historical reference. Actual probes pre-computed; direct re-run will overwrite baseline. Use atomic temp-file-then-rename pattern for future baseline updates.*
+每个探针只有成功退出后才由 `.tmp` 重命名；输出始终进入新的临时目录，不会覆盖已保存的 `a1`–`a7` 证据。
 
 ## 命令与输出
 

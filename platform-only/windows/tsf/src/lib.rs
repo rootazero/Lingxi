@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 mod candidate;
+mod candidate_layout;
 mod com;
 mod composition;
 mod dictionary;

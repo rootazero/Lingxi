@@ -163,12 +163,27 @@ begin
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  Recovery: String;
 begin
+  Result := False;
+  if IsAdminInstallMode and not LingxiLockMaintenance() then
+  begin
+    SuppressibleMsgBox('Lingxi keyboard maintenance is in progress. Please retry uninstall.', mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  Recovery := ExpandConstant('{app}') + '.lingxi-upgrade-recovery';
+  if DirExists(Recovery) or FileExists(Recovery) then
+  begin
+    SuppressibleMsgBox('An incomplete Lingxi upgrade needs recovery. Keep the recovery files and setup log. Do not uninstall yet: ' + Recovery, mbError, MB_OK, IDOK);
+    Exit;
+  end;
   Result := True;
-  if not IsAdminInstallMode or not RegKeyExists(HKLM64, LingxiClsid) then Exit;
-  Result := LingxiLockMaintenance() and LingxiOwnsRegistration() and LingxiAccount('can-remove', False);
+  if not IsAdminInstallMode then Exit;
+  if not RegKeyExists(HKLM64, LingxiClsid) and not RegKeyExists(HKLM64, LingxiTip) then Exit;
+  Result := LingxiOwnsRegistration() and LingxiAccount('can-remove', False);
   if not Result then
-    SuppressibleMsgBox('Lingxi could not remove the system keyboard. Sign in as the account that installed it, switch to another keyboard, and close applications using Lingxi before retrying.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Lingxi could not verify ownership of the system keyboard. Sign in as the account that installed it before retrying.', mbError, MB_OK, IDOK);
 end;
 
 procedure LingxiRemoveKeyboard();

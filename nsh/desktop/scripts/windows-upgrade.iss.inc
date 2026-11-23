@@ -126,7 +126,7 @@ begin
 #endif
   case LingxiRunUpgradePhase('begin') of
     0: LingxiUpgradeActive := True;
-    30: Result := 'Lingxi files are in use. Exit Lingxi, switch to another keyboard, and close the apps that used Lingxi. Then run Setup again.';
+    30: Result := 'A Lingxi file that Setup must replace is in use. Exit the Lingxi desktop app or close the application holding the file shown in the Setup log, then retry.';
     31: Result := LingxiRecoveryMessage();
   else
     Result := 'Setup could not prepare a safe upgrade. No installed files were changed. See the setup log.';

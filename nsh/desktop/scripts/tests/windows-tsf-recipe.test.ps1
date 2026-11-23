@@ -33,6 +33,9 @@ try {
     if ($dllSources.Count -ne 1 -or $dllSources[0] -notmatch 'DestDir: "\{code:LingxiTsfDirectory\}"; Flags: uninsneveruninstall') {
         throw 'The mapped DLL must never be overwritten or deleted by the Inno file table.'
     }
+    if ($output -notmatch '(?s)function InitializeUninstall\(\).*?LingxiLockMaintenance\(\).*?DirExists\(Recovery\).*?RegKeyExists\(HKLM64, LingxiClsid\)') {
+        throw 'TSF uninstall must refuse a pending recovery under the maintenance lock.'
+    }
     foreach ($expected in @('Check: IsAdminInstallMode', 'lingxi-tsf-register.exe', 'InitializeUninstall', 'ExecAsOriginalUser', 'CloseApplications=no', '  LingxiRemoveKeyboard();')) {
         if (!$output.Contains($expected)) { throw "Missing TSF installer guard: $expected" }
     }

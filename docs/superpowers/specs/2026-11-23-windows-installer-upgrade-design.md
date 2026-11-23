@@ -1,6 +1,6 @@
 # Windows 安装包：同范围原地升级
 
-**状态：** 2026-11-23，用户确认。补充 [Windows TSF 安装生命周期设计](2026-11-22-windows-tsf-ime-design.md) §§3、8，不改变输入法行为。
+**状态：** 2026-11-23，用户确认。补充 [Windows TSF 安装生命周期设计](2026-11-22-windows-tsf-ime-design.md) §§3、8，不改变输入法行为。关于升级时旧 TSF DLL 仍被加载的情形，以后续 [DLL 并存升级与自动清理设计](2026-11-23-windows-tsf-side-by-side-upgrade-design.md) 为准。
 
 ## 问题与目标
 

@@ -1,0 +1,20 @@
+# Windows TSF side-by-side upgrade — local verification
+
+Tested 2026-11-23 on Windows 11 x64 over RDP, using Inno Setup 6.7.4. Implementation: `d4a9f432` and `a80ce7c2`. All installation tests used an isolated AppId, CLSID, profile, Program Files directory and temporary signing trust. The old and new fixture packages use the same visible version. The daily Lingxi installation was not updated by these tests.
+
+| Scenario | Observed result |
+| --- | --- |
+| Fixed-path DLL still loaded | A fixture process mapped the old DLL with `LoadLibraryW` and kept it mapped throughout the upgrade. Setup copied the new DLL to `tsf\versions\<generation>\lingxi_windows_tsf.dll`, verified its hash, switched `InprocServer32`, and changed `IconFile` to `lingxi.exe`. CLSID, profile, language list and default were unchanged. This was a controlled mapping test, not an Explorer migration test. |
+| Failed upgrade with old DLL mapped | Both an omitted bundle file and a fault injected after the COM switch returned exit `40`. The previous DLL and icon registry values were restored, the old DLL remained mapped, and no recovery directory or retirement task was left. A PowerShell test also exercised restoration with only the icon value changed. |
+| Abrupt exit after switching DLLs | A fault exited with code `97` after publishing the new path. Both DLLs and the journal remained; a second Setup run and the new uninstaller refused to write. The test restored the old COM/icon binding from the journal while the old DLL stayed mapped. |
+| Install the same package again | A second installation produced another generation while the first generated DLL remained mapped. Setup reported `Need to restart Windows? No`. |
+| Windows task and uninstall | Verified both boot and logon triggers on the actual SYSTEM task. Ran it on demand: it kept the mapped predecessor and active DLL, then removed the predecessor once the fixture released it. The upgraded uninstaller removed its registration and desktop executable, without deleting a still-mapped generation. The task retained it until release, then removed the remaining generation, maintenance files and task. No reboot or sign-out was performed to fire the triggers. |
+| Real application input | The interactive test runs did not yet verify a new-generation commit in Notepad or Edge; the test did not establish the required target window and focus. These are not substitutes for the earlier fixed-path input results. |
+
+All six installer PowerShell suites passed, including generation path validation, unknown pointer rejection, rollback and handle-based deletion. Both Inno recipe variants compiled. The unchanged stock TSF sources passed 15 Rust unit tests and one COM integration test in a clean Cargo target; `nsh check` passed for the unchanged desktop application. `git diff --check` passed.
+
+Local evidence is in the worktree's `.superpowers/sdd/2026-11-23-windows-installer-upgrade/side-native/`, including `elevated-run.log`, `elevated-cleanup-pass.log`, `migrate.log`, `repeat.log`, `uninstall-interrupted.log` and `uninstall.log`. The daily fixed-path DLL remained SHA-256 `B2DF0227A93B091500674A8793CDC950D3022463B0B3D89F270047BD26244824`.
+
+A production-identity **local QA** setup was built as `%LOCALAPPDATA%\Temp\lingxi-upgrade-qa-a80ce7c2-8e444ecf\lingxi-setup.exe`, SHA-256 `397C3EDB2CC4B8B3AD9E6998642E8578575779BCF32228B27C9851A035E92600`. The packaged stock DLL is SHA-256 `474FEB56BD112CB633E6BCA005CF42DEDBE158FCE736E2A93B571F1D3A20891A`. Before and after signing, `DllGetClassObject` accepted the stock CLSID and rejected the fixture CLSID. The temporary QA signer was not added to trust; this setup was not run over the daily installation and is not a release package.
+
+**Scope of this receipt:** No Explorer migration, visual keyboard-switcher icon check, real boot/logon event or independent final review is claimed. Earlier fixed-path abrupt-exit coverage is in the [same-scope upgrade receipt](2026-11-23-windows-installer-upgrade-local.md).

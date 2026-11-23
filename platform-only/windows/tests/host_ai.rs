@@ -1,13 +1,10 @@
 use lingxi_windows::ai::{AiSettingsUpdate, ProviderPreference, SecretUpdate};
 use lingxi_windows::{ConfigStore, DesktopConfig, InputPhase, WindowInput, WindowsHost};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -325,9 +322,15 @@ fn startup_invalid_ai_config_reports_redacted_diagnostic() {
     assert!(diagnostic.contains("AI configuration is invalid"));
     assert!(!diagnostic.contains("startup-marker-secret"));
 }
+
+#[cfg(windows)]
 #[test]
 fn ai_change_waits_for_real_blocked_loopback_owner_to_complete() {
     use lingxi_windows::transport::{start_post, TransportError};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::Instant;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

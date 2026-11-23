@@ -2,6 +2,9 @@ const
   LingxiClsid = 'Software\Classes\CLSID\{#LingxiClsidId}';
   LingxiTip = 'Software\Microsoft\CTF\TIP\{#LingxiClsidId}';
 
+var
+  LingxiTsfRollbackIncomplete: Boolean;
+
 function LingxiAccount(Operation: String; OriginalUser: Boolean): Boolean;
 var
   Args, PowerShell: String;
@@ -77,10 +80,14 @@ begin
       MayHaveAdded := True;
       if not LingxiAccount('add', True) then RaiseException('Windows could not add the Lingxi keyboard to the initiating account.');
     except
-      if MayHaveAdded then LingxiAccount('remove', True);
-      if Registered and not LingxiProfiles('remove') then
+      if MayHaveAdded and not LingxiAccount('remove', True) then
+        LingxiTsfRollbackIncomplete := True;
+      if not LingxiTsfRollbackIncomplete and (Registered or RegKeyExists(HKLM64, LingxiTip)) then
+        LingxiTsfRollbackIncomplete := not LingxiProfiles('remove');
+      if not LingxiTsfRollbackIncomplete then
+        LingxiTsfRollbackIncomplete := not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid);
+      if LingxiTsfRollbackIncomplete then
         RaiseException('Could not roll back the Lingxi profile. Do not delete the installed files.');
-      RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid);
       RaiseException(GetExceptionMessage);
     end;
   except

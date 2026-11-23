@@ -46,6 +46,8 @@ $temp = Join-Path ([IO.Path]::GetTempPath()) ('lingxi-installer-test-' + [Guid]:
 $null = New-Item -ItemType Directory $temp
 try {
     $recipe = Join-Path $temp 'lingxi.iss'
+    $staged = New-Item -ItemType Directory -Path (Join-Path $temp 'lingxi')
+    Set-Content (Join-Path $staged.FullName 'lingxi.exe') 'fixture'
     $payload = 'Source: "lingxi\*"; DestDir: "{app}"; Flags: recursesubdirs'
     $original = @('[Setup]', 'AppId=dev.nsh.lingxi.desktop', 'DefaultDirName={autopf}\lingxi',
         'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', $payload, '[Code]')

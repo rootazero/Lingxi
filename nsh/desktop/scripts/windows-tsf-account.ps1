@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('verify-payload','remember','check','add','can-remove','remove')][string]$Operation
 )
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $ErrorActionPreference = 'Stop'
 $id = '0804:{E5E8DD65-01DD-4282-8054-986A076CDDA8}{94168A91-3530-456B-B04C-5A3E0267AA8F}'
 $cache = 'HKCU:\Software\Microsoft\CTF\TIP\{E5E8DD65-01DD-4282-8054-986A076CDDA8}'

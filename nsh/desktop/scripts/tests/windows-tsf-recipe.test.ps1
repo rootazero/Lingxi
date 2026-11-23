@@ -2,6 +2,12 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('lingxi-recipe-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $dir | Out-Null
 try {
+    $payload = New-Item -ItemType Directory -Path (Join-Path $dir 'lingxi')
+    Set-Content (Join-Path $payload.FullName 'lingxi.exe') 'fixture'
+    $tsf = New-Item -ItemType Directory -Path (Join-Path $dir 'tsf')
+    foreach ($name in 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe') {
+        Set-Content (Join-Path $tsf.FullName $name) 'fixture'
+    }
     $recipe = Join-Path $dir 'lingxi.iss'
     [IO.File]::WriteAllLines($recipe, @('[Setup]', 'AppId=dev.nsh.lingxi.desktop', 'DefaultDirName={autopf}\lingxi', 'PrivilegesRequired=lowest', 'CloseApplications=force', '[Files]', 'Source: "lingxi\*"; DestDir: "{app}"', '[Code]', 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', 'begin', '  if CurUninstallStep <> usUninstall then', '    Exit;', 'end;'))
     $script = Join-Path $PSScriptRoot '..\configure-windows-installer.ps1'

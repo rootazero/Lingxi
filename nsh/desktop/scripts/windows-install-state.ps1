@@ -7,6 +7,7 @@ param(
     [switch]$WithTsf
 )
 
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 

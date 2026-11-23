@@ -171,7 +171,12 @@ impl Candidates {
             return Err(E_INVALIDARG.into());
         }
         let dpi = unsafe { GetDpiForWindow(self.owner) };
-        self.list.popup.present(draft, bounds, info.rcWork, dpi)
+        self.list.popup.present(draft, bounds, info.rcWork, dpi)?;
+        #[cfg(feature = "local-diagnostic")]
+        if self.list.popup.is_shown() {
+            crate::trace("Candidate window shown");
+        }
+        Ok(())
     }
 }
 

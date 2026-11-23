@@ -78,6 +78,15 @@ TSF 写会话和布局刷新仍同步检查宿主显示许可与前台，仅把�
 
 同轮记事本未能立即证明测试标签唯一。另两次以已知合成测试文件定位标签，但未稳定保住前台焦点，故均未向其他标签发送输入，不计入异步版本的记事本验收；前文记事本通过记录属此前同步版本。原始日志在隔离 worktree 的 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/{deferred-signed-host,deferred-notepad-host,deferred-notepad-click-host}.log`。针对异步改动发起的独立审阅在 130000 ms 超时，没有审阅结论；此前的通过结论不覆盖本次改动。
 
+## 单屏 RDP 收尾与保留版本
+
+用户确认这台机器没有实体屏幕或多屏，明确跳过必须依赖实体屏幕或第二显示器的验证（实体呈现和跨屏 DPI）。该决定不把已测量但未达标的 RDP 延迟变为通过。
+
+独立审阅 `b7da54ed-6f4b-4f84-97f0-2ed2b245325f` 实际审阅了 `ac7b23d7` 的异步改动，阻止合并：同一 HWND 内切换 TSF 文档并在宿主回调中重入消息循环时，排队旧候选可能先显示；异步硬渲染错误也不再触发原有的组合恢复。撤回异步实现，只保留上文历史诊断。当前 TSF 源码与 `5ced0caf` 完全一致，已通过此前独立复审 `f1acfd34-a395-4afa-980a-b72889a91faa`。因此上文异步版的 2.695 / 2.891 ms P95 **不属于保留版本**；保留同步版的同口径实测回调 P95 **11.230 ms**、屏幕像素采样可见 P95 **56.360 ms**，分别未达 5 / 20 ms。没有合并到 `main`。
+
+- 保留版本重新通过 `cargo fmt --check`、20 项 Rust 单元测试、1 项 COM 集成测试、锁定发布构建及 `local-diagnostic` 检查；见同一隔离 worktree 的 `rdp-retained-rust.log`。先前同版本的真实记事本与 Edge 功能验收记录仍适用。另一次已撤回异步版的记事本复测正确定位并操作了合成文档，但 8 次切换均未映射该临时 DLL，未计为通过；合成测试标签已关闭，未关闭现存的其他标签。该轮确认测试注册、根信任和目录均已清理，正常 DLL 未变化；见 `rdp-notepad.log`。
+- 单屏上补做了不修改当前 Windows 设置的 Win32 GDI 绘制测试：在临时源码副本中注入浅色、深色和高对比模式状态，使用生产字体、布局和绘制代码渲染位图，逐一验证高亮及普通单元背景像素，高对比分支从 Windows `GetSysColor` 取色（`rdp-gdi-theme.log`）。这不是切换实际桌面主题或实际 Narrator 播报测试。没有调整系统主题或读屏设置。
+
 ## 清理
 
 发起账户原输入法列表和默认覆盖对比一致；测试用户 TIP、机器 COM/CTF TIP 及精确临时根信任均已消失。已有记事本进程仍映射测试 DLL，未关闭其中其他标签或重启机器；只将隔离 `C:/Program Files/Lingxi Candidate QA c494fa26/product-signed.dll` 和其目录登记为下次 Windows 重启时删除，已回读两条记录。签名证书文件已从该目录移除。清理日志：`%TEMP%/lingxi-popup-c494fa26/cleanup-elevated-retry.log`。复验各轮也移除了测试注册及精确临时信任；Edge 最终计时轮文件已移除，早期三轮被宿主保留的隔离 DLL 及其目录已单独排队重启清理（`.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/latency-qa-cleanup.log`）。分段复测各轮没有保留测试注册或信任，六个临时安装目录均已移除（同目录 `phase-*-host.log` 和 `phase-cleanup.log`）。异步计时轮的 `phase-coalesced`、`phase-dxgi-stage2` 目录已移除。发布构建三轮测试均撤销了注册和临时信任，被占用的三组测试 DLL 及其专用目录（`c494fa27`、`c494fa28`、`c494fa29`）已逐一核对哈希并排队重启删除，没有关闭现有记事本或重启机器；日志为对应 `%TEMP%/lingxi-popup-<编号>/cleanup-elevated-retry.log`。正常安装目录 `C:/Program Files/lingxi/tsf` 未写入，复验前后 DLL SHA-256 一致（`E3AB6BFD317C57A02FC35AB15418988D3B1999930CB35B3FDE642A94BE8F6EFE`）。

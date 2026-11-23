@@ -1,6 +1,6 @@
 # Windows installer same-scope upgrades — local verification
 
-Tested 2026-11-23 on the local Windows 11 x64 host with Inno Setup 6.7.4. Baseline installer logic from `414108ed`; upgrade implementation `4f7ba495`. The install tests used separate AppIds, directories and (where applicable) CLSIDs and profiles. The installed daily-use Lingxi was checked read-only, not upgraded: the classifier recognized it as an owned machine TSF install.
+Tested 2026-11-23 on the local Windows 11 x64 host with Inno Setup 6.7.4. Baseline installer logic from `414108ed`; upgrade implementation `4f7ba495`. The install tests used separate AppIds, directories and (where applicable) CLSIDs and profiles. During the isolated tests, the installed daily-use Lingxi was checked read-only: the classifier recognized it as an owned machine TSF install. The later manual upgrade is recorded separately below.
 
 | Scenario | Observation |
 | --- | --- |
@@ -26,6 +26,10 @@ A separate local QA installer was built from `4f7ba4953db8575f553f5811aeaaf50cc0
 
 - Installer: `%LOCALAPPDATA%\Temp\lingxi-upgrade-qa-4f7ba495-1a454783\lingxi-setup.exe`.
 - SHA-256: `56C87C59BF41398F475C9BF3A7F8F35DD283EB56193FDC0DDD5D7C4280B988A3`.
-- Local-only signer: `80D2D7C4B93C82AA58747858F875BCDF3D783FBD`, expires `2026-11-26T19:41:53+08:00`. No trust was added; Windows PowerShell did not report `Valid`. This package was not run against the daily install.
+- Local-only signer: `80D2D7C4B93C82AA58747858F875BCDF3D783FBD`, expires `2026-11-26T19:41:53+08:00`. At build time the signer was not trusted and Windows PowerShell did not report `Valid`. The later manual test used separately authorized current-user trust, as recorded below.
+
+### Manual upgrade of the daily installation
+
+The user authorized temporary trust for the exact QA signer in `CurrentUser` and ran the interactive all-users upgrade. Two attempts hit the old DLL's write lock before modifying installed files. Switching keyboards and closing Notepad did not release the DLL from Explorer and Magpie (including its WebView2 subprocess). With explicit authorization, only Magpie was closed and Explorer was restarted; no sign-out or reboot was performed. The user then advanced the reopened wizard. `manual-install-20261123-202621.log` records `state: 12`, `begin: 0`, `verify: 0`, `commit: 0`, and `Need to restart Windows? No`. Read-back verified installed DLL and helper hashes match the QA package, the original CLSID still points to the fixed TSF DLL location, and the recovery directory is gone. This proves upgrade of the real installation once the DLL is released, not upgrade while it remains loaded. No additional real typing result was recorded on the daily installation.
 
 **Not release acceptance.** The independent review reached its timeout and did not return a verdict. No public signing credential or published dictionary channel was used. Alternate credentials and cross-scope migration are not supported.

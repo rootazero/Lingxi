@@ -124,10 +124,10 @@ fn main() {
     };
 
     println!(
-        "INSTDICT_LATENCY_PROTOCOL {{\"probe\":\"installed_dictionary_latency\",\"version\":2,\
+        "INSTDICT_LATENCY_PROTOCOL {{\"probe\":\"installed_dictionary_latency\",\"version\":3,\
 \"abi_version\":{LX_ABI_VERSION},\"host_config_version\":{LX_HOST_CONFIG_VERSION},\
-\"quantile\":\"nearest-rank\",\"units\":\"ns_per_call\",\"page_size\":{},\"warmup\":{},\
-\"samples\":{},\"init_rounds\":{},\"query_batch\":{},\"scheme_filter\":{},\"operation_filter\":{}}}",
+\"quantile\":\"nearest-rank\",\"units\":\"operation_specific\",\"page_size\":{},\"warmup\":{},\
+\"samples\":{},\"init_rounds\":{},\"query_batch\":{},\"query_batch_applies_to\":\"l1_first_page_query\",\"scheme_filter\":{},\"operation_filter\":{}}}",
         args.page_size,
         args.warmup,
         args.samples,
@@ -163,6 +163,7 @@ fn main() {
 
     measure_cold_init(&args, &dict_meta);
 
+    let mut emitted_operations = 0usize;
     let cases = build_cases(args.scheme.as_deref());
     for case in &cases {
         let host = match create_host(&args, case.scheme_code, Mode::Baseline) {
@@ -170,11 +171,17 @@ fn main() {
             Err(message) => fail(&message),
         };
         let primary = case.scheme_code == 0;
-        if let Err(message) = run_case(host, &args, case, primary) {
-            unsafe { lx_host_destroy(host) };
-            fail(&message);
+        match run_case(host, &args, case, primary) {
+            Ok(count) => emitted_operations += count,
+            Err(message) => {
+                unsafe { lx_host_destroy(host) };
+                fail(&message);
+            }
         }
         unsafe { lx_host_destroy(host) };
+    }
+    if (args.scheme.is_some() || args.operation.is_some()) && emitted_operations == 0 {
+        fail("过滤后的主矩阵没有产生任何操作记录");
     }
 
     if args.english.is_some() || args.emoji.is_some() {
@@ -258,6 +265,14 @@ impl Args {
         let dict = dict.ok_or_else(|| {
             "缺少词库路径：用 --dict PATH 或环境变量 LINGXI_INSTALLED_DICT".to_string()
         })?;
+        if let (Some(scheme), Some(operation)) = (scheme.as_deref(), operation.as_deref()) {
+            if scheme != "quanpin" && !["key_tail_char", "l1_first_page_query"].contains(&operation)
+            {
+                return Err(format!(
+                    "过滤组合为空：方案 {scheme} 不支持算子 {operation}（该算子仅属于 quanpin）"
+                ));
+            }
+        }
         Ok(Args {
             dict: absolute(&dict)?,
             warmup,
@@ -402,7 +417,8 @@ fn encode_keys(scheme_name: &str, syllables: &[&str]) -> Result<Vec<u8>, String>
 // --------------------------------------------------------------------- run --
 
 /// 一个用例：先探命中（候选总数），再无命中则跳过；命中则跑该用例的算子。
-fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Result<(), String> {
+/// 返回实际输出的操作记录数，调用方据此拒绝看似成功的空过滤结果。
+fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Result<usize, String> {
     let probe = probe_case(host, args.page_size, &case.keys)?;
     if probe.total == 0 {
         println!(
@@ -413,9 +429,10 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
             json_string(case.word),
             json_string(&key_text(&case.keys))
         );
-        return Ok(());
+        return Ok(0);
     }
     let keys_text = key_text(&case.keys);
+    let mut emitted_operations = 0usize;
 
     let ops: &[&str] = if primary {
         &[
@@ -445,10 +462,11 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
             "l1_next_page_nav" => measure_next_page_nav(host, &case.keys, args),
             other => Err(format!("未实现的算子 {other}")),
         }?;
+        let (units, query_batch) = operation_metadata(op, args.query_batch);
         println!(
             "INSTDICT_LATENCY_OP {{\"op\":{},\"scheme\":\"{}\",\"scheme_code\":{},\"word\":{},\
 \"keys\":{},\"encode\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
-\"units\":\"ns_per_call\",\"query_batch\":{},\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}{}}}",
+\"units\":{},\"query_batch\":{},\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}{}}}",
             json_string(op),
             case.scheme_name,
             case.scheme_code,
@@ -457,14 +475,16 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
             json_string(case.encode_note),
             args.warmup,
             args.samples,
-            args.query_batch,
+            json_string(units),
+            query_batch,
             probe.total,
             outcome.page_candidates,
             outcome.has_more,
             outcome.quantile_json()
         );
+        emitted_operations += 1;
     }
-    Ok(())
+    Ok(emitted_operations)
 }
 
 /// 英文/emoji 增强用例：同一按键在三种 [`Mode`] 下逐一测量，输出可直接对比的增量。
@@ -532,16 +552,18 @@ fn run_enhanced_case(
             "typing_full" => measure_typing_full(host, keys, args),
             _ => measure_first_page_query(host, keys, args),
         }?;
+        let (units, query_batch) = operation_metadata(op, args.query_batch);
         println!(
             "INSTDICT_LATENCY_ENHANCED_OP {{\"mode\":\"{}\",\"op\":\"{op}\",\"scheme\":\"{scheme_name}\",\
 \"case\":{},\"keys\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
-\"units\":\"ns_per_call\",\"query_batch\":{},\"page_candidates\":{},\"page_english\":{},\"page_emoji\":{}{}}}",
+\"units\":{},\"query_batch\":{},\"page_candidates\":{},\"page_english\":{},\"page_emoji\":{}{}}}",
             mode.name(),
             json_string(label),
             json_string(&key_text(keys)),
             args.warmup,
             args.samples,
-            args.query_batch,
+            json_string(units),
+            query_batch,
             mix.0,
             mix.1,
             mix.2,
@@ -549,6 +571,21 @@ fn run_enhanced_case(
         );
     }
     Ok(())
+}
+
+/// `typing_full` 测量完整多键序列；只有首页查询使用重复调用批并除以批大小。
+fn operation_metadata(op: &str, query_batch: usize) -> (&'static str, String) {
+    let units = if op == "typing_full" {
+        "ns_per_sequence"
+    } else {
+        "ns_per_call"
+    };
+    let query_batch = if op == "l1_first_page_query" {
+        query_batch.to_string()
+    } else {
+        "null".to_string()
+    };
+    (units, query_batch)
 }
 
 /// First-page `(candidates, English-flagged, emoji)` counts, proving which mode is active.

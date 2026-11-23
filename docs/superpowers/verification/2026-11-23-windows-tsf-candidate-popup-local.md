@@ -30,6 +30,22 @@
 - 全窗像素扫描初测三轮的当前 P95 在 117.457–118.358 ms；缩短扫描耗时后仍未通过，未以绘制夹具或全窗扫描值替代上表。快速探针的原始数据：`%TEMP%/lingxi-popup-88ca6ef0fast/{visible-ms.csv,callback.csv,product-account.log}`，基线：`%TEMP%/lingxi-popup-88ca6ef0basefast/visible-ms.csv`。复验未取得可比较的基线回调序列。
 - **仍未通过验收**：除了上述延迟门槛，尚无 TSF 实机深色、高对比、读屏及跨屏 DPI 结论。当前会话只有一个 RDP 显示设备；纯布局用例覆盖 96/144/192 DPI、负坐标、翻转/钳位和窄区序号保留，不代替跨屏验证。空闲期间收到 DPI 变更时，旧候选会先隐藏，需等下一次按键或 TSF 布局通知重新呈现。
 
+## 首键分段复测
+
+在同一台单屏 RDP 会话和 Edge 合成字段，用同一套探针同时记录旧窗和新窗的回调。每轮 100 次 `OnKeyDown`、200 次 `Candidates::show`。前一次基线因失焦未采得数据，重试的 100 次通过逐次前台、无旧窗和出现所属候选窗检查，但在结束时未通过空文本检查；这轮用于定位回调差异，不作为通过验收的基线。百分位按各段独立计算，不相加。
+
+| 版本 | `OnKeyDown` P50 / P95 / P99（ms） | 引擎计划 P95（ms） | `Candidates::show` P95（ms） | 首键至屏幕采到候选 P95（ms） |
+| --- | ---: | ---: | ---: | ---: |
+| 基线 `414108ed` | 4.050 / 5.798 / 7.406 | 1.673 | 1.340 | 51.728 |
+| 当前 `5f593aed` | 8.601 / 11.230 / 12.621 | 1.679 | 5.157 | 56.360 |
+| 当前，仅试验将同步 `UpdateWindow` 留给消息循环 | 5.639 / 7.118 / 8.596 | 1.977 | 2.709 | 53.064 |
+
+引擎计划分布接近；新增开销集中在候选呈现。当前 100 个首键均在写会话和后续布局刷新各呈现一次，两个阶段都承担呈现成本。只去掉同步绘制能降低回调时间，但仍超过 5 ms，屏幕采集也未达到 20 ms；该试验的 Alt+Tab 返回和合成密码焦点检查没有通过，未将变体纳入产品。基线和新窗屏幕探针仍以各自的像素特征识别窗口，不能把屏幕采集差值全部归因于代码。
+
+另试验仅在候选内容、选中态、锚点、工作区及 DPI 完全一致时复用已显示帧。首次未能确保 Edge 的测试焦点及空字段，重试仍未在隔离字段复现内联组合，未得到有效延迟样本；不将此视为优化效果或产品回归，未合入。
+
+分段原始记录：`%TEMP%/lingxi-popup-phase-{current,baseline2,queued}/{callback.csv,visible-ms.csv,product-account.log}`；复用试验保留 `phase-reuse` 和 `phase-reuse2` 的 `product-account.log`。探针和汇总日志位于 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/`。本轮未改变产品代码、系统主题或读屏设置。
+
 ## 清理
 
-发起账户原输入法列表和默认覆盖对比一致；测试用户 TIP、机器 COM/CTF TIP 及精确临时根信任均已消失。已有记事本进程仍映射测试 DLL，未关闭其中其他标签或重启机器；只将隔离 `C:/Program Files/Lingxi Candidate QA c494fa26/product-signed.dll` 和其目录登记为下次 Windows 重启时删除，已回读两条记录。签名证书文件已从该目录移除。清理日志：`%TEMP%/lingxi-popup-c494fa26/cleanup-elevated-retry.log`。复验各轮也移除了测试注册及精确临时信任；Edge 最终计时轮文件已移除，早期三轮被宿主保留的隔离 DLL 及其目录已单独排队重启清理（`.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/latency-qa-cleanup.log`）。正常安装目录 `C:/Program Files/lingxi/tsf` 未写入，复验前后 DLL SHA-256 一致。
+发起账户原输入法列表和默认覆盖对比一致；测试用户 TIP、机器 COM/CTF TIP 及精确临时根信任均已消失。已有记事本进程仍映射测试 DLL，未关闭其中其他标签或重启机器；只将隔离 `C:/Program Files/Lingxi Candidate QA c494fa26/product-signed.dll` 和其目录登记为下次 Windows 重启时删除，已回读两条记录。签名证书文件已从该目录移除。清理日志：`%TEMP%/lingxi-popup-c494fa26/cleanup-elevated-retry.log`。复验各轮也移除了测试注册及精确临时信任；Edge 最终计时轮文件已移除，早期三轮被宿主保留的隔离 DLL 及其目录已单独排队重启清理（`.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/latency-qa-cleanup.log`）。分段复测各轮没有保留测试注册或信任，六个临时安装目录均已移除（同目录 `phase-*-host.log` 和 `phase-cleanup.log`）。正常安装目录 `C:/Program Files/lingxi/tsf` 未写入，复验前后 DLL SHA-256 一致。

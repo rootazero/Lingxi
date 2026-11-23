@@ -29,6 +29,10 @@ try {
             throw "Missing temporary-only trust check input: $name"
         }
     }
+    $dllSources = @($output -split '\r?\n' | Where-Object { $_ -match '^Source: .*\\lingxi_windows_tsf\.dll"; DestDir:' })
+    if ($dllSources.Count -ne 1 -or $dllSources[0] -notmatch 'DestDir: "\{code:LingxiTsfDirectory\}"; Flags: uninsneveruninstall') {
+        throw 'The mapped DLL must never be overwritten or deleted by the Inno file table.'
+    }
     foreach ($expected in @('Check: IsAdminInstallMode', 'lingxi-tsf-register.exe', 'InitializeUninstall', 'ExecAsOriginalUser', 'CloseApplications=no', '  LingxiRemoveKeyboard();')) {
         if (!$output.Contains($expected)) { throw "Missing TSF installer guard: $expected" }
     }

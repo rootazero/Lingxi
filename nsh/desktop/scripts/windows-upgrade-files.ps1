@@ -1,16 +1,21 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('begin','verify','commit','restore')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('begin','verify','activate-tsf','commit','restore')][string]$Operation,
     [Parameter(Mandatory)][ValidateSet('machine','user')][string]$Scope,
     [Parameter(Mandatory)][string]$InstallRoot,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+$')][string]$AppId,
     [Parameter(Mandatory)][string]$Manifest,
     [string]$MachineDirectory = 'lingxi',
-    [switch]$WithTsf
+    [switch]$WithTsf,
+    [switch]$ExistingTsf,
+    [string]$TsfGeneration,
+    [guid]$Clsid = 'E5E8DD65-01DD-4282-8054-986A076CDDA8',
+    [guid]$Profile = '94168A91-3530-456B-B04C-5A3E0267AA8F'
 )
 
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'windows-tsf-paths.ps1')
 
 function Get-LocalAttributes([string]$Path) {
     try { $attributes = [IO.File]::GetAttributes($Path) }
@@ -86,6 +91,14 @@ function Verify-InstalledPayload {
 function Save-InstalledPackage {
     if ($null -ne (Get-LocalAttributes $backup)) { return 31 }
     $values = @(Read-UninstallRecord)
+    $binding = $null
+    if ($ExistingTsf) { $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile }
+    if ($binding -and $binding.Owner -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        throw 'The TSF binding belongs to a different account.'
+    }
+    if ($newDll -and $null -ne (Get-LocalAttributes ([IO.Path]::GetDirectoryName($newDll)))) {
+        throw 'The new TSF generation already exists.'
+    }
     $priorFiles = @('lingxi.exe', 'nsh\app.json', 'nsh\bundle.nshc', 'nsh\capabilities.json') + @(Get-UninstallerPaths)
     if ($Scope -eq 'machine' -and $WithTsf) { $priorFiles += $tsfFiles }
     $files = @()
@@ -126,7 +139,7 @@ function Save-InstalledPackage {
             [IO.File]::Copy((Join-Path $root $file.Path), $destination)
             if ((Get-PayloadHash $destination) -cne $file.Hash) { throw "File changed during backup: $($file.Path)" }
         }
-        [pscustomobject]@{ Files = $files; NewDirectories = @($newDirs | Sort-Object -Unique); Uninstall = $values } |
+        [pscustomobject]@{ Files = $files; NewDirectories = @($newDirs | Sort-Object -Unique); Uninstall = $values; Binding = $binding; NewDll = $newDll } |
             Export-Clixml -LiteralPath $journal -Depth 6
     } catch {
         Remove-Item -LiteralPath $backup -Recurse -Force
@@ -138,11 +151,16 @@ function Save-InstalledPackage {
 function Restore-InstalledPackage {
     Assert-LocalPath $journal
     $saved = Import-Clixml -LiteralPath $journal
+    if ($ExistingTsf) {
+        if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
+        Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
+    }
     foreach ($file in $saved.Files | Where-Object Hash) {
         if ((Get-PayloadHash (Join-Path (Join-Path $backup 'files') $file.Path)) -cne $file.Hash) {
             throw "Recovery copy failed verification: $($file.Path)"
         }
     }
+    $stagedDllMapped = $false
     foreach ($file in $saved.Files) {
         $target = Join-Path $root $file.Path
         Assert-LocalPath $target
@@ -156,6 +174,9 @@ function Restore-InstalledPackage {
                 else { [IO.File]::Move($staged, $target) }
             } finally { [IO.File]::Delete($staged) }
             if ((Get-PayloadHash $target) -cne $file.Hash) { throw "Could not restore $target" }
+        } elseif ($newDll -and $target -ieq $newDll -and [IO.File]::Exists($target)) {
+            . (Join-Path $PSScriptRoot 'windows-tsf-delete.ps1')
+            $stagedDllMapped = -not (Remove-LingxiReleasedDll $target)
         } else { [IO.File]::Delete($target) }
     }
     foreach ($relative in @(Get-UninstallerPaths)) {
@@ -168,9 +189,11 @@ function Restore-InstalledPackage {
     foreach ($relative in $saved.NewDirectories | Sort-Object Length -Descending) {
         $directory = Join-Path $root $relative
         Assert-LocalPath $directory
+        if ($stagedDllMapped -and $newDll.StartsWith($directory + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
         if ([IO.Directory]::Exists($directory)) { [IO.Directory]::Delete($directory) }
     }
     Restore-UninstallRecord $saved.Uninstall
+    if ($stagedDllMapped) { throw 'The staged DLL is still mapped; keeping recovery materials.' }
     Remove-Item -LiteralPath $backup -Recurse -Force
 }
 
@@ -186,7 +209,17 @@ try {
     $backup = "$root.lingxi-upgrade-recovery"
     Assert-LocalPath $backup
     $journal = Join-Path $backup 'journal.xml'
-    $tsfFiles = @('tsf\lingxi_windows_tsf.dll', 'tsf\lingxi-tsf-register.exe', 'tsf\windows-tsf-account.ps1')
+    $dllEntry = 'tsf\lingxi_windows_tsf.dll'
+    $tsfFiles = @($dllEntry, 'tsf\lingxi-tsf-register.exe', 'tsf\windows-tsf-account.ps1',
+        'tsf\windows-tsf-paths.ps1', 'tsf\windows-tsf-delete.ps1', 'tsf\windows-tsf-retirement.ps1')
+    $newDll = $null
+    if ($WithTsf -and $Scope -eq 'machine') {
+        if ($TsfGeneration -cnotmatch '^[0-9a-f]{32}\z') { throw 'Missing or invalid TSF generation.' }
+        $newRelative = "tsf\versions\$TsfGeneration\lingxi_windows_tsf.dll"
+        $newDll = Join-Path $root $newRelative
+        Assert-LocalPath $newDll
+    }
+    if ($ExistingTsf -and -not $newDll) { throw 'Missing versioned TSF destination.' }
     $incoming = @((Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json) | Where-Object {
         $Scope -eq 'machine' -or $_.Path -notin $tsfFiles
     })
@@ -198,6 +231,12 @@ try {
             throw "Invalid package manifest path or hash: $($entry.Path)"
         }
     }
+    if ($newDll) {
+        $entry = @($incoming | Where-Object Path -eq $dllEntry)
+        if ($entry.Count -ne 1) { throw 'Missing TSF DLL in the manifest.' }
+        $entry[0].Path = $newRelative
+        $tsfFiles = @($tsfFiles | Where-Object { $_ -ne $dllEntry })
+    }
     $hive = if ($Scope -eq 'machine') { 'LocalMachine' } else { 'CurrentUser' }
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, 'Registry64')
     $uninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
@@ -205,12 +244,34 @@ try {
         switch ($Operation) {
             begin { exit (Save-InstalledPackage) }
             verify { Verify-InstalledPayload }
+            'activate-tsf' {
+                Assert-LocalPath $journal
+                Verify-InstalledPayload
+                $saved = Import-Clixml -LiteralPath $journal
+                if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
+                Update-LingxiTsfPointers $registry $root $newDll $saved.Binding
+            }
             commit {
                 if (-not [IO.File]::Exists($journal)) { throw 'Missing recovery marker.' }
+                $previous = $null
+                if ($ExistingTsf) {
+                    $saved = Import-Clixml -LiteralPath $journal
+                    $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile
+                    if ($binding.Dll -ine $newDll -or $binding.Icon -ine (Join-Path $root 'lingxi.exe')) { throw 'The published TSF binding changed before commit.' }
+                    $previous = $saved.Binding.Dll
+                }
                 $retired = "$backup.committed-$([Guid]::NewGuid().ToString('N'))"
                 [IO.Directory]::Move($backup, $retired)
+                $cleanupFailed = $false
+                if ($previous) {
+                    & (Join-Path $PSScriptRoot 'windows-tsf-retirement.ps1') -Operation retire -AppId $AppId `
+                        -InstallRoot $root -Clsid $Clsid -Profile $Profile -Dll $previous
+                    $cleanupFailed = $LASTEXITCODE -ne 0
+                    if ($cleanupFailed) { [Console]::Error.WriteLine("The previous DLL was retained: $previous") }
+                }
                 try { Remove-Item -LiteralPath $retired -Recurse -Force }
                 catch { [Console]::Error.WriteLine("Upgrade committed, but its retired backup could not be removed: $retired") }
+                if ($cleanupFailed) { exit 33 }
             }
             restore { Restore-InstalledPackage }
         }

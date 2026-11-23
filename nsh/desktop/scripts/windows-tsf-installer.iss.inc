@@ -2,8 +2,65 @@ const
   LingxiClsid = 'Software\Classes\CLSID\{#LingxiClsidId}';
   LingxiTip = 'Software\Microsoft\CTF\TIP\{#LingxiClsidId}';
 
+type
+  TLingxiGuid = record
+    Data1: Cardinal;
+    Data2, Data3: Word;
+    Data4: array[0..7] of Byte;
+  end;
+
 var
   LingxiTsfRollbackIncomplete: Boolean;
+  LingxiTsfGeneration: String;
+  LingxiMaintenanceLock: THandle;
+
+function LingxiCreateMutex(Attributes: Integer; InitialOwner: Boolean; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function LingxiWaitForMutex(Handle: THandle; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function LingxiCloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function LingxiLockMaintenance(): Boolean;
+var
+  WaitResult: Cardinal;
+begin
+  Result := True;
+  if LingxiMaintenanceLock <> 0 then Exit;
+  LingxiMaintenanceLock := LingxiCreateMutex(0, False, 'Global\{#LingxiAppId}.tsf-maintenance');
+  Result := False;
+  if LingxiMaintenanceLock = 0 then Exit;
+  WaitResult := LingxiWaitForMutex(LingxiMaintenanceLock, 10000);
+  Result := (WaitResult = 0) or (WaitResult = 128);
+  if not Result then
+  begin
+    LingxiCloseHandle(LingxiMaintenanceLock);
+    LingxiMaintenanceLock := 0;
+  end;
+end;
+
+function LingxiCreateGuid(var Value: TLingxiGuid): Integer;
+  external 'CoCreateGuid@ole32.dll stdcall';
+
+function LingxiTsfDirectory(Param: String): String;
+begin
+  Result := ExpandConstant('{app}\tsf\versions\') + LingxiTsfGeneration;
+end;
+
+function LingxiGenerateTsfDestination(): Boolean;
+var
+  Value: TLingxiGuid;
+  I: Integer;
+  Destination: String;
+begin
+  Result := False;
+  if LingxiCreateGuid(Value) <> 0 then Exit;
+  LingxiTsfGeneration := Lowercase(Format('%.8x%.4x%.4x', [Value.Data1, Value.Data2, Value.Data3]));
+  for I := 0 to 7 do
+    LingxiTsfGeneration := LingxiTsfGeneration + Lowercase(Format('%.2x', [Value.Data4[I]]));
+  Destination := WizardDirValue + '\tsf\versions\' + LingxiTsfGeneration;
+  Result := (Length(LingxiTsfGeneration) = 32) and not DirExists(Destination) and not FileExists(Destination);
+end;
 
 function LingxiAccount(Operation: String; OriginalUser: Boolean): Boolean;
 var
@@ -53,6 +110,8 @@ begin
     else if not DirExists(ExpandConstant('{autopf}')) or
       (CompareText(WizardDirValue, ExpandConstant('{autopf}\{#LingxiAdminDirectory}')) <> 0) then
       Result := 'Install the Lingxi system keyboard in its default Program Files directory.'
+    else if not LingxiGenerateTsfDestination() then
+      Result := 'Setup could not reserve a new Lingxi DLL generation.'
     else if not LingxiVerifyPayload() then
       Result := 'Windows does not trust the Lingxi keyboard signature, or could not verify it. No application files were changed. See the installation instructions.';
   end;
@@ -63,10 +122,12 @@ var
   DllPath: String;
   Registered, MayHaveAdded: Boolean;
 begin
-  DllPath := ExpandConstant('{app}\tsf\lingxi_windows_tsf.dll');
+  DllPath := LingxiTsfDirectory('') + '\lingxi_windows_tsf.dll';
   Registered := False;
   MayHaveAdded := False;
   try
+    if GetSHA256OfFile(DllPath) <> GetSHA256OfFile(ExpandConstant('{tmp}\preflight-lingxi_windows_tsf.dll')) then
+      RaiseException('Installed Lingxi DLL does not match the verified payload.');
     if RegKeyExists(HKLM64, LingxiClsid) or RegKeyExists(HKLM64, LingxiTip) then
       RaiseException('A Lingxi registration already exists.');
     if not RegWriteStringValue(HKLM64, LingxiClsid + '\InprocServer32', '', DllPath) then
@@ -75,7 +136,7 @@ begin
       if not RegWriteStringValue(HKLM64, LingxiClsid + '\InprocServer32', 'ThreadingModel', 'Apartment') or
         not LingxiAccount('remember', False) or not LingxiAccount('check', True) then
         RaiseException('Cannot establish the initiating account, signed files, or Simplified Chinese language entry.');
-      Registered := LingxiProfiles('install "' + DllPath + '"');
+      Registered := LingxiProfiles('install ' + AddQuotes(ExpandConstant('{app}\lingxi.exe')));
       if not Registered then RaiseException('Windows could not register the Lingxi keyboard.');
       MayHaveAdded := True;
       if not LingxiAccount('add', True) then RaiseException('Windows could not add the Lingxi keyboard to the initiating account.');
@@ -97,27 +158,34 @@ begin
 end;
 
 function LingxiOwnsRegistration(): Boolean;
-var
-  RegisteredDll: String;
 begin
-  Result := IsAdminInstallMode and
-    RegQueryStringValue(HKLM64, LingxiClsid + '\InprocServer32', '', RegisteredDll) and
-    (CompareText(RegisteredDll, ExpandConstant('{app}\tsf\lingxi_windows_tsf.dll')) = 0);
+  Result := IsAdminInstallMode and LingxiAccount('owns-registration', False);
 end;
 
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
   if not IsAdminInstallMode or not RegKeyExists(HKLM64, LingxiClsid) then Exit;
-  Result := LingxiOwnsRegistration() and LingxiAccount('can-remove', False);
+  Result := LingxiLockMaintenance() and LingxiOwnsRegistration() and LingxiAccount('can-remove', False);
   if not Result then
     SuppressibleMsgBox('Lingxi could not remove the system keyboard. Sign in as the account that installed it, switch to another keyboard, and close applications using Lingxi before retrying.', mbError, MB_OK, IDOK);
 end;
 
 procedure LingxiRemoveKeyboard();
+var
+  DllPath, Args: String;
+  ExitCode: Integer;
 begin
   if not IsAdminInstallMode or not RegKeyExists(HKLM64, LingxiClsid) then Exit;
-  if not LingxiOwnsRegistration() or not LingxiAccount('remove', False) or not LingxiProfiles('remove') or
+  if not LingxiOwnsRegistration() or not RegQueryStringValue(HKLM64, LingxiClsid + '\InprocServer32', '', DllPath) then
+    RaiseException('Could not prove ownership of the Lingxi keyboard.');
+  Args := '-NoProfile -NonInteractive -File ' + AddQuotes(ExpandConstant('{app}\tsf\windows-tsf-retirement.ps1')) +
+    ' -Operation retire -AppId "{#LingxiAppId}" -InstallRoot ' + AddQuotes(ExpandConstant('{app}')) +
+    ' -Clsid {#LingxiClsidId} -Profile {#LingxiProfileId} -Dll ' + AddQuotes(DllPath);
+  if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE,
+    ewWaitUntilTerminated, ExitCode, nil) or (ExitCode <> 0) then
+    RaiseException('Could not arrange safe cleanup of the Lingxi keyboard DLL. Uninstall was stopped.');
+  if not LingxiAccount('remove', False) or not LingxiProfiles('remove') or
     not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid) then
     RaiseException('Could not remove the Lingxi keyboard. No application files should be removed until cleanup succeeds.');
 end;

@@ -10,6 +10,7 @@ param(
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'windows-tsf-paths.ps1')
 
 function Get-NormalPath([string]$Path) {
     # Do not resolve a relative path or device/UNC path against Setup's working directory.
@@ -45,7 +46,10 @@ function Get-LingxiInstallMode {
     $root = Get-NormalPath $InstallRoot
     Assert-NoReparsePoint $root
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    if ($Scope -eq 'machine') { Assert-InteractiveAccount $sid }
+    if ($Scope -eq 'machine') {
+        Assert-InteractiveAccount $sid
+        if ($WithTsf) { Assert-LingxiMachinePath (Join-Path $root 'tsf\versions') }
+    }
     $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
     $user = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser','Registry64')
     $uninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
@@ -74,13 +78,11 @@ function Get-LingxiInstallMode {
         }
         if (-not ($com -or $tip)) { return 11 }
         if (-not ($com -and $tip) -or -not $WithTsf) { return 21 }
-        $server = $com.OpenSubKey('InprocServer32')
-        $profileKey = $tip.OpenSubKey('LanguageProfile\0x00000804\' + $Profile.ToString('B').ToUpperInvariant())
-        if (-not ($server -and $profileKey) -or $server.GetValue('LingxiOwnerSid') -cne $sid -or
-            $server.GetValue('ThreadingModel') -ine 'Apartment') { return 21 }
-        $dll = Join-Path $root 'tsf\lingxi_windows_tsf.dll'
-        if ((Get-NormalPath $server.GetValue('')) -ine $dll) { return 21 }
-        foreach ($file in $dll, (Join-Path $root 'tsf\lingxi-tsf-register.exe'), (Join-Path $root 'tsf\windows-tsf-account.ps1')) {
+        $binding = Get-LingxiTsfBinding $machine $root $Clsid $Profile
+        if ($binding.Owner -cne $sid) { return 21 }
+        Assert-LingxiMachinePath $binding.Dll
+        Assert-LingxiMachinePath $binding.Icon
+        foreach ($file in $binding.Dll, (Join-Path $root 'tsf\lingxi-tsf-register.exe'), (Join-Path $root 'tsf\windows-tsf-account.ps1')) {
             Assert-NoReparsePoint $file
             if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { return 21 }
         }

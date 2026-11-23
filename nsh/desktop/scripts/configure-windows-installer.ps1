@@ -39,15 +39,22 @@ $lines[$close] = 'CloseApplications=no'
 $lines[$setup] += "`r`nSetupMutex=Global\$appId.setup"
 $stateScript = Join-Path $PSScriptRoot 'windows-install-state.ps1'
 $upgradeScript = Join-Path $PSScriptRoot 'windows-upgrade-files.ps1'
+$tsfPathsScript = Join-Path $PSScriptRoot 'windows-tsf-paths.ps1'
 $manifestPath = Join-Path (Split-Path $path) 'lingxi-install-manifest.json'
 $lines[$files] += "`r`nSource: `"$stateScript`"; DestName: `"lingxi-install-state.ps1`"; Flags: dontcopy noencryption"
 $lines[$files] += "`r`nSource: `"$upgradeScript`"; DestName: `"lingxi-upgrade-files.ps1`"; Flags: dontcopy noencryption"
+$lines[$files] += "`r`nSource: `"$tsfPathsScript`"; DestName: `"windows-tsf-paths.ps1`"; Flags: dontcopy noencryption"
 $lines[$files] += "`r`nSource: `"$manifestPath`"; DestName: `"lingxi-install-manifest.json`"; Flags: dontcopy noencryption"
 # NSH normally deletes its previous bundle tree. On upgrade, overwrite only packaged files.
 $deleteBundle = [Array]::IndexOf($lines, 'Type: filesandordirs; Name: "{app}\nsh"')
 if ($deleteBundle -ge 0) { $lines[$deleteBundle] += '; Check: LingxiFreshInstall' }
 foreach ($icon in @($lines -match '^Name: "\{auto(?:programs|desktop)\}\\lingxi";')) {
-    $lines[[Array]::IndexOf($lines, $icon)] += '; Check: LingxiFreshInstall'
+    if (-not $TsfPayload) {
+        $lines[[Array]::IndexOf($lines, $icon)] += '; Check: LingxiFreshInstall'
+    } elseif ($icon.StartsWith('Name: "{autodesktop}')) {
+        # Overwriting the old uninstall log must also carry a previously installed shortcut.
+        $lines[[Array]::IndexOf($lines, $icon)] = $icon.Replace('; Tasks: desktopicon', '; Check: LingxiKeepDesktopShortcut')
+    }
 }
 $launch = @($lines -match '^Filename: "\{app\}\\lingxi.exe"; .*postinstall')
 if ($launch.Count -gt 1) { throw 'Unexpected application launch entries.' }
@@ -72,11 +79,22 @@ if ($TsfPayload) {
         throw 'Unexpected NSH Windows recipe: cannot safely integrate uninstall cleanup.'
     }
     $lines[$uninstallGuard + 1] += "`r`n  LingxiRemoveKeyboard();"
-    foreach ($file in 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe', 'windows-tsf-account.ps1') {
-        $source = if ($file -eq 'windows-tsf-account.ps1') { Join-Path $PSScriptRoot $file } else { Join-Path $payload $file }
+    # The previous log tracks the fixed-path TSF DLL. Carry forward the supported payload,
+    # but let the retirement task own mapped DLLs rather than the inherited uninstall log.
+    $lines[$setup] += "`r`nUninstallLogMode=overwrite"
+    foreach ($file in 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe', 'windows-tsf-account.ps1', 'windows-tsf-paths.ps1', 'windows-tsf-delete.ps1', 'windows-tsf-retirement.ps1') {
+        $source = if ($file.EndsWith('.ps1')) { Join-Path $PSScriptRoot $file } else { Join-Path $payload $file }
         $manifest += [pscustomobject]@{ Path = "tsf\$file"; Hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash }
-        $lines[$files] += "`r`nSource: `"$source`"; DestDir: `"{app}\tsf`"; Flags: ignoreversion; Check: IsAdminInstallMode"
-        $lines[$files] += "`r`nSource: `"$source`"; DestName: `"preflight-$file`"; Flags: dontcopy noencryption"
+        if ($file -eq 'lingxi_windows_tsf.dll') {
+            $lines[$files] += "`r`nSource: `"$source`"; DestDir: `"{code:LingxiTsfDirectory}`"; Flags: uninsneveruninstall; Check: IsAdminInstallMode"
+        } else {
+            $lines[$files] += "`r`nSource: `"$source`"; DestDir: `"{app}\tsf`"; Flags: ignoreversion; Check: IsAdminInstallMode"
+        }
+        if ($file -in 'windows-tsf-delete.ps1', 'windows-tsf-retirement.ps1') {
+            $lines[$files] += "`r`nSource: `"$source`"; DestName: `"$file`"; Flags: dontcopy noencryption"
+        } elseif ($file -ne 'windows-tsf-paths.ps1') {
+            $lines[$files] += "`r`nSource: `"$source`"; DestName: `"preflight-$file`"; Flags: dontcopy noencryption"
+        }
     }
     $name = if ($LocalDiagnostic) { 'Lingxi TSF Local Diagnostic' } else { 'lingxi' }
     if ($LocalDiagnostic) {

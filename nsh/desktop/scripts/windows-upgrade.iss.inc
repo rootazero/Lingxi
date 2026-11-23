@@ -11,6 +11,23 @@ begin
   Result := LingxiInstallMode = limFresh;
 end;
 
+#ifdef LingxiWithTsf
+function LingxiKeepDesktopShortcut(): Boolean;
+var
+  Shell, Shortcut: Variant;
+begin
+  Result := WizardIsTaskSelected('desktopicon');
+  if Result or LingxiFreshInstall() or not FileExists(ExpandConstant('{autodesktop}\{#LingxiAdminDirectory}.lnk')) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(ExpandConstant('{autodesktop}\{#LingxiAdminDirectory}.lnk'));
+    Result := CompareText(Shortcut.TargetPath, ExpandConstant('{app}\lingxi.exe')) = 0;
+  except
+    Log('Could not verify the previous Lingxi desktop shortcut.');
+  end;
+end;
+#endif
+
 function LingxiMayLaunch(): Boolean;
 begin
   Result := not LingxiUpgradeFailed;
@@ -27,6 +44,7 @@ var
   ExitCode: Integer;
 begin
   Result := 'Setup could not verify ownership of the existing Lingxi installation. No files were changed.';
+  ExtractTemporaryFile('windows-tsf-paths.ps1');
   ExtractTemporaryFile('lingxi-install-state.ps1');
   Args := '-NoProfile -NonInteractive -File ' + AddQuotes(ExpandConstant('{tmp}\lingxi-install-state.ps1')) +
     ' -Scope ' + LingxiScope() + ' -InstallRoot ' + AddQuotes(WizardDirValue) +
@@ -61,7 +79,9 @@ begin
     ' -AppId "{#LingxiAppId}" -Manifest ' + AddQuotes(ExpandConstant('{tmp}\lingxi-install-manifest.json')) +
     ' -MachineDirectory "{#LingxiAdminDirectory}"';
 #ifdef LingxiWithTsf
-  Args := Args + ' -WithTsf';
+  Args := Args + ' -WithTsf -Clsid {#LingxiClsidId} -Profile {#LingxiProfileId}';
+  if IsAdminInstallMode then Args := Args + ' -TsfGeneration ' + LingxiTsfGeneration;
+  if LingxiInstallMode = limUpgradeTsf then Args := Args + ' -ExistingTsf';
 #endif
   Args := Args + ' -Operation ' + Operation;
   Result := 32;
@@ -84,6 +104,13 @@ begin
     Result := LingxiRecoveryMessage();
     Exit;
   end;
+#ifdef LingxiWithTsf
+  if IsAdminInstallMode and not LingxiLockMaintenance() then
+  begin
+    Result := 'Lingxi keyboard maintenance is in progress. Please retry Setup.';
+    Exit;
+  end;
+#endif
   Result := LingxiClassifyInstall(LingxiInstallMode);
   if Result <> '' then Exit;
 #ifdef LingxiWithTsf
@@ -93,6 +120,10 @@ begin
   if LingxiFreshInstall() then Exit;
   ExtractTemporaryFile('lingxi-upgrade-files.ps1');
   ExtractTemporaryFile('lingxi-install-manifest.json');
+#ifdef LingxiWithTsf
+  if IsAdminInstallMode then ExtractTemporaryFile('windows-tsf-delete.ps1');
+  if LingxiInstallMode = limUpgradeTsf then ExtractTemporaryFile('windows-tsf-retirement.ps1');
+#endif
   case LingxiRunUpgradePhase('begin') of
     0: LingxiUpgradeActive := True;
     30: Result := 'Lingxi files are in use. Exit Lingxi, switch to another keyboard, and close the apps that used Lingxi. Then run Setup again.';
@@ -103,20 +134,31 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  CommitResult: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
   try
     if LingxiUpgradeActive and (LingxiRunUpgradePhase('verify') <> 0) then
       RaiseException('Lingxi was not completely updated. Setup will try to restore the previous installation.');
 #ifdef LingxiWithTsf
-    if IsAdminInstallMode and (LingxiInstallMode <> limUpgradeTsf) then LingxiInstallTsf();
+    if IsAdminInstallMode then
+    begin
+      if LingxiInstallMode = limUpgradeTsf then
+      begin
+        if LingxiRunUpgradePhase('activate-tsf') <> 0 then
+          RaiseException('Could not switch the Lingxi keyboard to the new DLL.');
+      end
+      else LingxiInstallTsf();
+    end;
 #endif
     if LingxiUpgradeActive then
     begin
-      { The payload and registration are already live. A cleanup failure must not undo them. }
+      CommitResult := LingxiRunUpgradePhase('commit');
+      if (CommitResult <> 0) and (CommitResult <> 33) then RaiseException(LingxiRecoveryMessage());
       LingxiUpgradeActive := False;
-      if LingxiRunUpgradePhase('commit') <> 0 then
-        RaiseException(LingxiRecoveryMessage());
+      if CommitResult = 33 then
+        SuppressibleMsgBox('Lingxi was updated, but Setup could not arrange automatic cleanup. The old DLL was retained. See the Setup log.', mbInformation, MB_OK, IDOK);
     end;
   except
     LingxiUpgradeFailed := True;

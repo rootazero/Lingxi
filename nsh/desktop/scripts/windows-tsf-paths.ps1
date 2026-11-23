@@ -1,0 +1,111 @@
+# Shared by setup, rollback and retirement. These paths are product-owned candidates,
+# not deletion authority; callers must also prove the registration or retirement record.
+function Test-LingxiTsfPath([string]$Root, [string]$Path) {
+    if (-not $Path) { return $false }
+    $legacy = Join-Path $Root 'tsf\lingxi_windows_tsf.dll'
+    if ($Path -ieq $legacy) { return $true }
+    $prefix = (Join-Path $Root 'tsf\versions') + '\'
+    if (-not $Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    return $Path.Substring($prefix.Length) -cmatch '^[0-9a-f]{32}\\lingxi_windows_tsf\.dll\z'
+}
+
+function Assert-LingxiNoReparse([string]$Path) {
+    while ($Path) {
+        try { $attributes = [IO.File]::GetAttributes($Path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $attributes = 0 }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unsafe reparse point: $Path" }
+        $Path = [IO.Path]::GetDirectoryName($Path)
+    }
+}
+
+function Assert-LingxiMachinePath([string]$Path) {
+    Assert-LingxiNoReparse $Path
+    $programFiles = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\')
+    $trusted = @('S-1-5-32-544','S-1-5-18','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if ($Path -ine $programFiles -and -not $Path.StartsWith("$programFiles\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Machine TSF files must be under Program Files.'
+    }
+    while ($true) {
+        if ([IO.File]::Exists($Path) -or [IO.Directory]::Exists($Path)) {
+            $acl = Get-Acl -LiteralPath $Path
+            if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw "Untrusted owner: $Path" }
+            foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne 'Allow' -or $rule.PropagationFlags -band 'InheritOnly') { continue }
+                # Write payload/attributes, delete, change permissions/ownership, or GENERIC_WRITE/ALL.
+                if (($rule.FileSystemRights -band 0x500D0156) -and $rule.IdentityReference.Value -notin $trusted) {
+                    throw "Non-administrator write access: $Path"
+                }
+            }
+        }
+        if ($Path -ieq $programFiles) { break }
+        $Path = [IO.Path]::GetDirectoryName($Path)
+    }
+}
+
+function Get-LingxiTsfBinding($Registry, [string]$Root, [guid]$Clsid, [guid]$Profile) {
+    $serverKey = 'Software\Classes\CLSID\' + $Clsid.ToString('B') + '\InprocServer32'
+    $profileKey = 'Software\Microsoft\CTF\TIP\' + $Clsid.ToString('B') + '\LanguageProfile\0x00000804\' + $Profile.ToString('B')
+    $server = $Registry.OpenSubKey($serverKey)
+    $entry = $Registry.OpenSubKey($profileKey)
+    try {
+        if (-not ($server -and $entry)) { throw 'Incomplete Lingxi TSF registration.' }
+        $dll = $server.GetValue('', $null, 'DoNotExpandEnvironmentNames')
+        $icon = $entry.GetValue('IconFile', $null, 'DoNotExpandEnvironmentNames')
+        $owner = $server.GetValue('LingxiOwnerSid')
+        if ($server.GetValueKind('') -ne 'String' -or $entry.GetValueKind('IconFile') -ne 'String' -or
+            $server.GetValue('ThreadingModel') -ine 'Apartment' -or $owner -notmatch '^S-1-[0-9-]+$' -or
+            -not (Test-LingxiTsfPath $Root $dll) -or
+            ($icon -ine $dll -and $icon -ine (Join-Path $Root 'lingxi.exe'))) { throw 'Unexpected Lingxi TSF binding.' }
+        Assert-LingxiNoReparse $dll
+        Assert-LingxiNoReparse $icon
+        if (-not [IO.File]::Exists($dll)) { throw 'The registered DLL is missing.' }
+        [pscustomobject]@{ Dll = $dll; Icon = $icon; Owner = $owner; ServerKey = $serverKey; ProfileKey = $profileKey }
+    } finally {
+        if ($entry) { $entry.Dispose() }
+        if ($server) { $server.Dispose() }
+    }
+}
+
+function Update-LingxiTsfPointers($Registry, [string]$Root, [string]$NewDll, $Prior, [switch]$Restore) {
+    if (-not $Prior) { throw 'The transaction has no existing TSF binding.' }
+    $icon = Join-Path $Root 'lingxi.exe'
+    if (-not (Test-LingxiTsfPath $Root $NewDll) -or $NewDll -ieq $Prior.Dll -or
+        -not (Test-LingxiTsfPath $Root $Prior.Dll) -or
+        ($prior.Icon -ine $prior.Dll -and $prior.Icon -ine $icon)) { throw 'Unexpected binding journal.' }
+    Assert-LingxiNoReparse $newDll
+    if (-not $Restore -and -not [IO.File]::Exists($newDll)) { throw 'The new TSF DLL is missing.' }
+    $server = $registry.OpenSubKey($prior.ServerKey, $true)
+    $entry = $registry.OpenSubKey($prior.ProfileKey, $true)
+    try {
+        if (-not ($server -and $entry) -or $server.GetValue('LingxiOwnerSid') -cne $prior.Owner -or
+            $server.GetValue('ThreadingModel') -ine 'Apartment') { throw 'The TSF registration changed during setup.' }
+        if ($server.GetValueKind('') -ne 'String' -or $entry.GetValueKind('IconFile') -ne 'String') {
+            throw 'The TSF binding type changed during setup.'
+        }
+        $dllNow = $server.GetValue('', $null, 'DoNotExpandEnvironmentNames')
+        $iconNow = $entry.GetValue('IconFile', $null, 'DoNotExpandEnvironmentNames')
+        if ($Restore) {
+            if ($dllNow -notin $prior.Dll, $newDll -or $iconNow -notin $prior.Icon, $icon) {
+                throw 'The TSF binding changed outside setup; leaving both DLLs intact.'
+            }
+            Assert-LingxiNoReparse $prior.Dll
+            if (-not [IO.File]::Exists($prior.Dll)) { throw 'The previous TSF DLL is missing.' }
+            if ($dllNow -ine $prior.Dll) { $server.SetValue('', $prior.Dll, 'String') }
+            if ($iconNow -ine $prior.Icon) { $entry.SetValue('IconFile', $prior.Icon, 'String') }
+            $expectedDll = $prior.Dll
+            $expectedIcon = $prior.Icon
+        } else {
+            if ($dllNow -ine $prior.Dll -or $iconNow -ine $prior.Icon) { throw 'The TSF binding changed during setup.' }
+            if ($iconNow -ine $icon) { $entry.SetValue('IconFile', $icon, 'String') }
+            $server.SetValue('', $newDll, 'String')
+            $expectedDll = $newDll
+            $expectedIcon = $icon
+        }
+        if ($server.GetValue('') -ine $expectedDll -or $entry.GetValue('IconFile') -ine $expectedIcon) {
+            throw 'TSF pointer readback failed.'
+        }
+    } finally {
+        if ($entry) { $entry.Dispose() }
+        if ($server) { $server.Dispose() }
+    }
+}

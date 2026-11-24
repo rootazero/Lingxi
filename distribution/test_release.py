@@ -4,11 +4,50 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 try:
-    from . import release
+    from . import dev_local_channel, release
 except ImportError:
+    import dev_local_channel
     import release
+
+
+class DevelopmentReleaseTests(unittest.TestCase):
+    def test_dev_release_includes_levels_with_source_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            data = repo / "core" / "data"
+            out = data / "out"
+            out.mkdir(parents=True)
+            for filename in ("base.lx", "domain.lx", "english-words.tsv", "emoji-annotations.tsv"):
+                (out / filename).write_bytes(b"Synthetic test data\n")
+            levels = data / "levels"
+            levels.mkdir()
+            sources = {
+                "official-levels": ("levels", "levels-en.tsv", b"apple\tA1\n"),
+                "levels-notice": ("license", "NOTICE-levels-en.txt", b"CEFR-J and Octanove test notice\n"),
+            }
+            for _, filename, contents in sources.values():
+                (levels / filename).write_bytes(contents)
+
+            release_id = "2026.11.24.1"
+            with patch.object(dev_local_channel, "repository_revision", return_value="a" * 40):
+                manifest = dev_local_channel.make_release(repo, root, release_id, "http://127.0.0.1:1234")
+            resources = {resource["id"]: resource for resource in manifest["resources"]}
+            self.assertIn("official-levels", manifest["default_resource_ids"])
+            self.assertEqual(resources["official-levels"]["dependencies"], ["levels-notice"])
+            self.assertIn("NOTICE-levels-en.txt", resources["official-levels"]["license"])
+            self.assertEqual(manifest["capabilities"], {"lx": 1, "english": 1, "emoji": 1})
+            for resource_id, (kind, filename, contents) in sources.items():
+                with self.subTest(resource_id=resource_id):
+                    resource = resources[resource_id]
+                    self.assertEqual(resource["kind"], kind)
+                    self.assertEqual(resource["filename"], filename)
+                    self.assertEqual(resource["byte_length"], len(contents))
+                    self.assertEqual(resource["sha256"], hashlib.sha256(contents).hexdigest())
+                    self.assertEqual((root / "releases" / release_id / filename).read_bytes(), contents)
 
 
 class ReleaseTests(unittest.TestCase):

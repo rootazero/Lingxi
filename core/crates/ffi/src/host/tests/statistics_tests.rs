@@ -739,7 +739,7 @@ fn statistics_at_reads_cold_and_unsaved_without_changing_input_day() {
         );
         assert_eq!(
             sections,
-            LX_STATISTICS_SECTION_USAGE | LX_STATISTICS_SECTION_VOCABULARY
+            LX_STATISTICS_SECTION_USAGE | crate::abi::LX_STATISTICS_SECTION_VOCABULARY
         );
         out.usage
     };
@@ -813,4 +813,79 @@ fn saved_statistics_reports_sections_and_rejects_invalid_arguments() {
     out = statistics_output();
     out.version += 1;
     invalid(path, 20261124, &mut out, &mut sections);
+}
+
+#[test]
+fn saved_statistics_empty_cefr_preserves_overall_sections() {
+    let learn = tempfile::tempdir().unwrap();
+    let path = statistics_path(learn.path());
+    let levels = learn.path().join("levels.tsv");
+    std::fs::write(learn.path().join("usage-v1.tsv"), "20261124\t4\t1\t0\t1\n").unwrap();
+    std::fs::write(
+        learn.path().join("english-vocabulary-v1.tsv"),
+        "hello\t1\t2\t3\t1\n",
+    )
+    .unwrap();
+    for content in ["", " \n# comment\n"] {
+        std::fs::write(&levels, content).unwrap();
+        let mut out = statistics_output();
+        let mut sections = 0;
+        assert_eq!(
+            unsafe {
+                lx_statistics_read_saved(
+                    path,
+                    statistics_path(&levels),
+                    20261124,
+                    &mut out,
+                    &mut sections,
+                )
+            },
+            LxStatus::Ok
+        );
+        assert_eq!(
+            sections,
+            LX_STATISTICS_SECTION_USAGE | crate::abi::LX_STATISTICS_SECTION_VOCABULARY
+        );
+        assert_eq!(out.usage.total.hanzi, 4);
+        assert_eq!(out.vocabulary.seen, 1);
+        assert_eq!(out.levels_available, 0);
+    }
+}
+
+#[test]
+fn saved_statistics_stalled_read_does_not_block_ordinary_guard() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let learn = tempfile::tempdir().unwrap();
+        BEFORE_SAVED_READ.with(|slot| {
+            slot.replace(Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                panic!("saved-history-private-test-marker");
+            })));
+        });
+        unsafe {
+            lx_statistics_read_saved(
+                statistics_path(learn.path()),
+                statistics_path(Path::new("")),
+                20261124,
+                &mut statistics_output(),
+                &mut 0,
+            )
+        }
+    });
+    let timeout = Duration::from_secs(5);
+    entered_rx.recv_timeout(timeout).unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let ordinary = thread::spawn(move || {
+        done_tx.send(ffi_guard(|| 42, 0)).unwrap();
+    });
+    let before_release = done_rx.recv_timeout(timeout);
+    release_tx.send(()).unwrap();
+    assert_eq!(reader.join().unwrap(), LxStatus::Internal);
+    ordinary.join().unwrap();
+    assert_eq!(before_release, Ok(42));
 }

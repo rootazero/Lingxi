@@ -33,7 +33,15 @@ The script resolves the repository from its own location, so invoking it by abso
 
 The interactive installer defaults to **all users** (`%ProgramFiles%\lingxi`, elevation required) and offers **current user** (`%LOCALAPPDATA%\Programs\lingxi` by default, no elevation). For an existing Lingxi installation, run the new installer and select the same scope and directory; do not uninstall first. Cross-scope upgrades are not supported. Neither mode moves configuration, learning data, or dictionaries out of the current user's `%APPDATA%\Lingxi`. The separate legacy diagnostic `lingxi-desktop` build is not an upgrade target. The script prints the installer and portable executable paths; it does not sign the installer.
 
-The **all-users** upgrade requires a signed TSF payload. It registers the new DLL at a new path without changing your Lingxi entry or default input method. Processes that have already loaded the old DLL can keep it mapped; Setup does not close those apps, sign you out, or restart Windows. When a process activates Lingxi without a cached binding, Windows can load the newly registered DLL. A scheduled task runs on startup and login and removes retired copies only after Windows releases them.
+The **all-users** upgrade requires a signed TSF payload. Build it from the same checkout into a new directory using an x64 Visual Studio Developer shell with the Windows SDK installed:
+
+```powershell
+.\nsh\desktop\scripts\build-windows-tsf-payload.ps1 -OutputDirectory C:\Temp\lingxi-tsf-new
+```
+
+The script uses the TSF lockfile and a private Cargo target directory. Sign the two files in the reported `payload` directory in place with the same signer; do not replace them with a previously signed DLL or registrar. Then run `build-windows.ps1 -SignedTsfPayload C:\Temp\lingxi-tsf-new\payload`. The installer manifest must be generated after signing.
+
+All-users Setup registers the new DLL at a new path without changing your Lingxi entry or default input method. Processes that have already loaded the old DLL can keep it mapped; Setup does not close those apps, sign you out, or restart Windows. When a process activates Lingxi without a cached binding, Windows can load the newly registered DLL. A scheduled task runs on startup and login and removes retired copies only after Windows releases them.
 
 If another file must be replaced and is in use, close the application holding that file and retry. If Setup reports an incomplete upgrade that needs recovery, keep the recovery folder and Setup log; do not uninstall, retry, or delete either DLL before investigating. See [side-by-side upgrade verification](../../docs/superpowers/verification/2026-11-23-windows-tsf-side-by-side-upgrade-local.md) for coverage and limits.
 

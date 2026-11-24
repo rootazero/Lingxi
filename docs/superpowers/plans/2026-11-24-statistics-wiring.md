@@ -36,7 +36,7 @@
 
 由父会话检查每个交付的文件边界、测试、提交树；子线不自行合并。线 2 的任务 1 提交先进入隔离集成分支 `statistics-wiring`，再接线 1，以及线 2 的任务 3。不要把这个集成分支当成 Git `main`。发现实现必须改冻结契约，先通知父会话协调两条线，不分别发明接口。
 
-### 任务 1：Rust 只读查询和一次扫描的 CEFR 汇总（线 2）
+### Task 1: Rust 只读查询和一次扫描的 CEFR 汇总（线 2）
 
 **Interfaces:**
 
@@ -62,7 +62,7 @@ pub unsafe extern "C" fn lx_statistics_read_saved(learn_dir: LxBytes, levels_pat
 - [ ] **ABI：** 复用 `read_optional_path`、`statistics_windows`、`ffi_guard` 及唯一 packer，新入口先验证公历日期与 out 头和指针；旧入口仍按 `statistics_day` 及原可用标志返回。在新入口中 `available = mask != 0`，未可信栏值清零，CEFR `levels_available` 只在词汇可信且有效词表时置位（不得泄露半读计数）。仅新历史入口接收调用方解析好的可选等级路径。生成 Track A 头，不手写生成文件；核对新增两个符号、两个常量，旧 layout 不变。
 - [ ] **GREEN/提交：** 经内存门槛运行 `cargo test -p statistics -p ffi --lib`，确保新增及旧统计 ABI 测试通过；`cargo fmt --all --check`。在仓库根运行 `cbindgen --config core/crates/ffi/cbindgen.toml --crate ffi --output core/crates/ffi/include/lingxi_track_a.h`（同样过内存门槛）。仅提交任务 1 的路径：`fix(statistics): expose reliable live and saved snapshots`。
 
-### 任务 2：Swift 查询桥及设置页刷新（线 1）
+### Task 2: Swift 查询桥及设置页刷新（线 1）
 
 **Consumes:** 任务 1 的新入口、标志和 v1 结构。**Produces:**
 
@@ -82,7 +82,7 @@ public init(usageAvailable: Bool, vocabularyAvailable: Bool, levelsAvailable: Bo
 - [ ] **渲染：** `apple/macos/Sources/InputController/StatisticsPageView.swift` 保留原栏目与可访问性标识；显示「正在读取统计…」「尚未记录」「仅含已保存数据」或栏目不可用，不用全 0 代替失败。CEFR 缺失独立提示。累计总览直接显示汉字数，书籍参考选不大于累计的最大值（《道德经》约 5,000 字、《论语》约 16,000 字，仅 UI 参考）；不足 5,000 字不折算。
 - [ ] **交付/提交：** 用 `git diff --check` 检查且只提交线 1 路径：`fix(macos): refresh statistics from live or read-only data`；注明编译依赖任务 1。集成后的 Swift 命令见任务 4，若失败由线 1 修复，不以未编译视为验收通过。
 
-### 任务 3：开发词库发行接入等级和许可（线 2）
+### Task 3: 开发词库发行接入等级和许可（线 2）
 
 **Interface:** 保留 `make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict`；`official-levels` 为 `levels`，`levels-notice` 为 `license`。
 
@@ -90,7 +90,7 @@ public init(usageAvailable: Bool, vocabularyAvailable: Bool, levelsAvailable: Bo
 - [ ] **接线：** `distribution/dev_local_channel.py` 复用现有清单构建、摘要和拷贝流程。`levels-en.tsv` 与 `NOTICE-levels-en.txt` 从 `core/data/levels/` 复制；仅开发 manifest 声明 CEFR 词表、添加至默认资源，许可字段指向原 NOTICE（CEFR-J/Octanove），不声明全局必需的新客户端 capability。保持旧发行可选，不把资源放入 App bundle，不改生产清单。
 - [ ] **GREEN/提交：** `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s distribution -p 'test_*.py'`；记录真实运行与 skip，`git diff --check` 后只提交两个 distribution 路径：`fix(distribution): include CEFR levels in development releases`。
 
-### 任务 4：隔离集成、验证、独立复审（父会话）
+### Task 4: 隔离集成、验证、独立复审（父会话）
 
 - [ ] **集成：** 在 `/Volumes/TBU/Workspace/Lingxi-statistics` 验证当前分支为 `statistics-wiring`，核验子提交的范围和测试报告。先引入任务 1，随后接入任务 2、3。不要改 `main`、推送或删除任何 worktree。合并修复留在隔离分支。
 - [ ] **一次 Rust 批次：** 在仓库根依次 `cargo fmt --all --check`、`cargo test --workspace -- --test-threads=1`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release -p ffi`，每条先过内存门槛，不并行起大构建。若离线词库测试需要真实只读 fixture，只将必要 fixture 复制到隔离 worktree 的 ignored 路径，并记录，禁止改主工作区；如测试受环境阻塞，分别记录具体失败与未验证部分。

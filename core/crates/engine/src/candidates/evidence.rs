@@ -405,8 +405,8 @@ fn full_span_chinese(entry: &CandidateEvidence, policy: ResourcePolicy) -> bool 
 }
 
 fn coverage_cmp(a: &CoverageEvidence, b: &CoverageEvidence) -> Ordering {
-    state_rank(b.state())
-        .cmp(&state_rank(a.state()))
+    coverage_rank(b)
+        .cmp(&coverage_rank(a))
         .then_with(|| b.full.cmp(&a.full))
         .then_with(|| b.exact_reading.cmp(&a.exact_reading))
         .then_with(|| b.key_span.cmp(&a.key_span))
@@ -425,12 +425,16 @@ fn score_cmp(a: &ScoreEvidence, b: &ScoreEvidence) -> Ordering {
     finite_or_floor(b.effective).total_cmp(&finite_or_floor(a.effective))
 }
 
-fn state_rank(state: CoverageState) -> u8 {
-    match state {
+fn coverage_rank(coverage: &CoverageEvidence) -> u8 {
+    // A completion proven against every typed key may outrank a spelling edit,
+    // but it must not displace a complete conversion that requires no edit.
+    match coverage.state() {
         CoverageState::Invalid => 0,
         CoverageState::Partial => 1,
+        CoverageState::Completion if coverage.full && coverage.exact_reading => 4,
         CoverageState::Completion => 2,
-        CoverageState::Complete => 3,
+        CoverageState::Complete if coverage.correction != 0 => 3,
+        CoverageState::Complete => 5,
     }
 }
 
@@ -702,6 +706,56 @@ mod tests {
             1,
         );
         assert_eq!(compare_evidence(&complete, &completion), Ordering::Less);
+    }
+
+    #[test]
+    fn exact_full_span_completion_stays_behind_exact_words_but_beats_correction() {
+        let exact_word = entry(
+            "输入法",
+            CandidateKind::Word,
+            complete(8),
+            SourceTier::Primary,
+            -10.0,
+            Some(0),
+            0,
+        );
+        let exact_completion = entry(
+            "输入法设置",
+            CandidateKind::Completion,
+            CoverageEvidence::new(8, true, true, true, false, false).with_added_syllables(2),
+            SourceTier::Primary,
+            -20.0,
+            Some(1),
+            1,
+        );
+        let correction = entry(
+            "输入码",
+            CandidateKind::Sentence,
+            complete(8).with_correction(1),
+            SourceTier::Primary,
+            0.0,
+            None,
+            2,
+        );
+        let partial_completion = entry(
+            "输入模式",
+            CandidateKind::Completion,
+            CoverageEvidence::new(7, false, true, true, false, false).with_added_syllables(2),
+            SourceTier::Primary,
+            100.0,
+            Some(3),
+            3,
+        );
+        let entries = sort_and_dedupe(vec![
+            correction,
+            partial_completion,
+            exact_completion,
+            exact_word,
+        ]);
+        assert_eq!(
+            entries.iter().map(|entry| entry.text()).collect::<Vec<_>>(),
+            ["输入法", "输入法设置", "输入码", "输入模式"]
+        );
     }
 
     #[test]

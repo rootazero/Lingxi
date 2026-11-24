@@ -104,20 +104,20 @@ impl SliceStore {
     /// - `all`：全量候选列表。
     /// - `start`：请求起点（已校验 `<= total`）。
     /// - `limit`：请求数量（已校验 `1..=45`）。
-    /// - `resolve`：把 [`TextRef`] 解析为拥有型 bytes（调用方传入 `|t| engine.resolve(t).as_bytes().to_vec()`）。
+    /// - `resolve`：把 [`TextRef`] 解析为借用的 bytes（调用方传入 `|t| engine.resolve(t).as_bytes()`）。
     ///
     /// 返回 `*const LxSliceResult` 指向内部 `self.result`；生命周期与 `self` 绑定。
-    pub fn query<R>(
+    pub fn query<'a, R>(
         &mut self,
         session_id: u64,
         generation: u64,
-        all: &[Candidate],
+        all: &'a [Candidate],
         start: u32,
         limit: u32,
         resolve: R,
     ) -> Result<*const LxSliceResult, LxStatus>
     where
-        R: Fn(&TextRef) -> Vec<u8>,
+        R: Fn(&'a TextRef) -> &'a [u8],
     {
         // 清空旧状态。
         self.scratch.clear();
@@ -137,7 +137,7 @@ impl SliceStore {
                 TextRef::Owned(_) => LX_CAND_SOURCE_OWNED,
             };
 
-            self.scratch.extend_from_slice(&text_bytes);
+            self.scratch.extend_from_slice(text_bytes);
 
             // 先填充除 text.ptr 外的所有字段；text.ptr 第二阶段回填。
             self.candidates.push(LxCandidate {
@@ -189,10 +189,17 @@ impl Default for SliceStore {
 mod tests {
     use super::*;
 
+    fn resolve(t: &TextRef) -> &[u8] {
+        match t {
+            TextRef::Static { .. } => b"static",
+            TextRef::Owned(s) => s.as_bytes(),
+        }
+    }
+
     #[test]
     fn slice_store_empty() {
         let mut store = SliceStore::new();
-        let result_ptr = store.query(100, 42, &[], 0, 10, |_| Vec::new()).unwrap();
+        let result_ptr = store.query(100, 42, &[], 0, 10, |_| &[]).unwrap();
         // SAFETY: 测试内有效。
         let result = unsafe { &*result_ptr };
         assert_eq!(result.generation, 42);
@@ -220,10 +227,6 @@ mod tests {
         ];
 
         let mut store = SliceStore::new();
-        let resolve = |t: &TextRef| match t {
-            TextRef::Static { .. } => b"static".to_vec(),
-            TextRef::Owned(s) => s.as_bytes().to_vec(),
-        };
         let result_ptr = store.query(200, 10, &candidates, 0, 2, resolve).unwrap();
         // SAFETY: 测试内有效。
         let result = unsafe { &*result_ptr };
@@ -272,10 +275,6 @@ mod tests {
         ];
 
         let mut store = SliceStore::new();
-        let resolve = |t: &TextRef| match t {
-            TextRef::Static { .. } => b"static".to_vec(),
-            TextRef::Owned(s) => s.as_bytes().to_vec(),
-        };
         let result_ptr = store.query(300, 20, &candidates, 1, 2, resolve).unwrap();
         // SAFETY: 测试内有效。
         let result = unsafe { &*result_ptr };
@@ -314,10 +313,6 @@ mod tests {
         ];
 
         let mut store = SliceStore::new();
-        let resolve = |t: &TextRef| match t {
-            TextRef::Static { .. } => b"static".to_vec(),
-            TextRef::Owned(s) => s.as_bytes().to_vec(),
-        };
         let result_ptr = store.query(400, 30, &candidates, 0, 2, resolve).unwrap();
         // SAFETY: 测试内有效。
         let result = unsafe { &*result_ptr };
@@ -335,10 +330,6 @@ mod tests {
         }];
 
         let mut store = SliceStore::new();
-        let resolve = |t: &TextRef| match t {
-            TextRef::Static { .. } => b"static".to_vec(),
-            TextRef::Owned(s) => s.as_bytes().to_vec(),
-        };
         // start == total，空尾。
         let result_ptr = store.query(500, 40, &candidates, 1, 10, resolve).unwrap();
         // SAFETY: 测试内有效。

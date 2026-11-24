@@ -5,8 +5,8 @@ use ai::l3_contract::{
 };
 use format::ai_contract::digest;
 use lingxi_windows::ai::{
-    AiSettingsUpdate, L3AutomaticAdmissionRequest, L3AutomaticDenialReason, ProviderPreference,
-    SecretUpdate, CLOUD_L3_AUTO_SCOPE,
+    AiSettingsUpdate, DenialReason, L3AutomaticAdmissionRequest, L3AutomaticDenialReason,
+    ProviderPreference, SecretUpdate, CLOUD_L3_AUTO_SCOPE,
 };
 use lingxi_windows::{
     ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot, DictionaryRole, HostPaths, InputMode,
@@ -374,7 +374,12 @@ fn failed_l3_config_save_preserves_previous_runtime_gate() {
         output_epoch: identity.output_epoch,
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
     };
-    assert!(fixture.host.admit_ai_request(&request).is_ok());
+    let before_admission = fixture.host.admit_ai_request(&request).map(|_| ());
+    if cfg!(windows) {
+        assert_eq!(before_admission, Ok(()));
+    } else {
+        assert_eq!(before_admission, Err(DenialReason::ProviderUnavailable));
+    }
     fs::remove_file(fixture.root.join("config.json")).unwrap();
     fs::create_dir(fixture.root.join("config.json")).unwrap();
     let view = fixture.host.ai_preferences();
@@ -403,7 +408,10 @@ fn failed_l3_config_save_preserves_previous_runtime_gate() {
         output_epoch: identity.output_epoch,
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
     };
-    assert!(fixture.host.admit_ai_request(&request).is_ok());
+    assert_eq!(
+        fixture.host.admit_ai_request(&request).map(|_| ()),
+        before_admission
+    );
 }
 
 #[test]

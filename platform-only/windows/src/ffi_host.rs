@@ -1292,3 +1292,30 @@ mod source_ownership_tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
+
+#[cfg(test)]
+mod scheme_mapping_tests {
+    use super::{scheme_code, scheme_name};
+
+    #[test]
+    fn shuangpin_mappings_round_trip_and_reject_unknown_values() {
+        for (name, code) in [
+            ("xiaohe", 1),
+            ("ziranma", 2),
+            ("microsoft", 3),
+            ("sogou", 4),
+            ("abc", 5),
+            ("jiajia", 6),
+            ("ziguang", 7),
+        ] {
+            assert_eq!(scheme_name(code), Ok(name));
+            assert_eq!(scheme_code(name), Ok(code));
+            assert_eq!(scheme_code(scheme_name(code).unwrap()), Ok(code));
+            assert_eq!(scheme_name(scheme_code(name).unwrap()), Ok(name));
+        }
+
+        assert!(scheme_name(8).is_err());
+        assert!(scheme_name(u32::MAX).is_err());
+        assert!(scheme_code("not-a-scheme").is_err());
+    }
+}

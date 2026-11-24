@@ -73,7 +73,7 @@ extension CandidateListView {
     }
 
     /// 底栏 AX：五段各一元素；只有「词频」可用且选中，其余 `isEnabled = false`（spec §10.4）。
-    func footerAccessibilityElements(_ footer: CandidateFooterLayout) -> [NSAccessibilityElement] {
+    func footerAccessibilityChildren(_ footer: CandidateFooterLayout) -> [AccessibilityChild] {
         footer.titles.enumerated().compactMap { index, title in
             guard footer.segments.indices.contains(index) else { return nil }
             let element = NSAccessibilityElement()
@@ -81,9 +81,8 @@ extension CandidateListView {
             element.setAccessibilityLabel(title)
             element.setAccessibilityEnabled(footer.isEnabled(index))
             element.setAccessibilitySelected(index == footer.selectedIndex)
-            element.setAccessibilityFrame(screenRect(for: footer.segments[index]))
             element.setAccessibilityParent(self)
-            return element
+            return AccessibilityChild(element: element, frame: footer.segments[index])
         }
     }
 }

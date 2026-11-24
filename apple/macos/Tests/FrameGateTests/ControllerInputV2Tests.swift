@@ -185,7 +185,79 @@ final class ControllerInputV2Tests: XCTestCase {
             XCTAssertTrue(h.controller.handle(keyEvent("x", keyCode: 7), client: h.client))
             XCTAssertEqual(h.client.marked.last, "ni" + separator + "x")
             XCTAssertTrue(h.client.inserted.isEmpty)
+            XCTAssertEqual(h.backend.raw, "", "QuanPin mixed ASCII must continue to reset Rust composition")
         }
+    }
+
+    func testXiaoheApostropheUsesRustDisplayCandidatesAndRawEnterThroughController() throws {
+        let (controller, client, panel, directory) = try makeRealFFIHarness(inputScheme: "xiaohe")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for (text, keyCode) in [("n", 45), ("i", 34), ("'", 39), ("h", 4), ("c", 8)] as [(String, UInt16)] {
+            XCTAssertTrue(controller.handle(keyEvent(text, keyCode: keyCode), client: client))
+        }
+
+        let frame = try XCTUnwrap(MainActor.assumeIsolated { panel.currentFrame })
+        XCTAssertEqual(frame.rawComposition, "ni'hc", "Apostrophe and both syllables must remain in Rust")
+        XCTAssertEqual(frame.markedText, "ni'hao")
+        XCTAssertEqual(frame.panelEchoText, "ni'hao")
+        XCTAssertEqual(client.marked.last, "ni'hao")
+        XCTAssertTrue(frame.candidates.contains { $0.text == "你好" })
+
+        XCTAssertTrue(controller.handle(keyEvent("\r", keyCode: 36), client: client))
+        XCTAssertEqual(client.inserted, ["ni'hc"], "Enter must commit raw keys, not display pinyin")
+    }
+
+    func testXiaoheApostropheRouteWorksAfterEscape() throws {
+        let (controller, client, panel, directory) = try makeRealFFIHarness(inputScheme: "xiaohe")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for (text, keyCode) in [("n", 45), ("i", 34)] as [(String, UInt16)] {
+            XCTAssertTrue(controller.handle(keyEvent(text, keyCode: keyCode), client: client))
+        }
+        XCTAssertTrue(controller.handle(keyEvent("\u{1b}", keyCode: 53), client: client))
+
+        for (text, keyCode) in [("n", 45), ("i", 34), ("'", 39), ("h", 4), ("c", 8)] as [(String, UInt16)] {
+            XCTAssertTrue(controller.handle(keyEvent(text, keyCode: keyCode), client: client))
+        }
+        let frame = try XCTUnwrap(MainActor.assumeIsolated { panel.currentFrame })
+        XCTAssertEqual(frame.rawComposition, "ni'hc")
+        XCTAssertEqual(client.marked.last, "ni'hao")
+    }
+
+    func testXiaoheApostropheWithoutCompositionMatchesQuanPinPunctuationRoute() throws {
+        let xiaohe = try makeHarness()
+        try xiaohe.controller.applySettings(scheme: "xiaohe", jianpin: true)
+        let quanpin = try makeHarness()
+
+        XCTAssertTrue(xiaohe.controller.handle(keyEvent("'", keyCode: 39), client: xiaohe.client))
+        XCTAssertTrue(quanpin.controller.handle(keyEvent("'", keyCode: 39), client: quanpin.client))
+        XCTAssertEqual(xiaohe.client.inserted, quanpin.client.inserted)
+        XCTAssertEqual(xiaohe.backend.raw, "")
+    }
+
+    func testXiaohePeriodAndSlashStillUseMixedASCIIComposition() throws {
+        for (separator, keyCode) in [(".", UInt16(47)), ("/", UInt16(44))] {
+            let h = try makeHarness(backendCandidates: ["你"])
+            try h.controller.applySettings(scheme: "xiaohe", jianpin: true)
+            for (text, code) in [("n", 45), ("i", 34)] as [(String, UInt16)] {
+                XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: code), client: h.client))
+            }
+            XCTAssertTrue(h.controller.handle(keyEvent(separator, keyCode: keyCode), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent("x", keyCode: 7), client: h.client))
+            XCTAssertEqual(h.client.marked.last, "ni" + separator + "x")
+            XCTAssertEqual(h.backend.raw, "")
+        }
+    }
+
+    func testXiaoheApostropheInEnglishModeStaysASCII() throws {
+        let h = try makeHarness()
+        try h.controller.applySettings(scheme: "xiaohe", jianpin: true)
+        tapShift(h)
+
+        XCTAssertTrue(h.controller.handle(keyEvent("'", keyCode: 39), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["'"])
+        XCTAssertEqual(h.backend.raw, "")
     }
 
     func testMixedASCIICompositionIsClearedAtSessionBoundary() throws {
@@ -292,7 +364,7 @@ final class ControllerInputV2Tests: XCTestCase {
     }
 
     func testEmptyDeleteWithRealFFIStillPassesThroughWithoutWrites() throws {
-        let (controller, client, directory) = try makeRealFFIHarness()
+        let (controller, client, _, directory) = try makeRealFFIHarness()
         defer { try? FileManager.default.removeItem(at: directory) }
         XCTAssertFalse(controller.handle(keyEvent("\u{7f}", keyCode: 51), client: client))
         XCTAssertTrue(client.inserted.isEmpty)
@@ -355,7 +427,7 @@ final class ControllerInputV2Tests: XCTestCase {
 
     /// 真实 FFI：空组合回车 / 空格 / Esc 仍须交还应用（端到端，不只是 mock）。
     func testEmptyEditingKeysWithRealFFIStillPassThroughWithoutWrites() throws {
-        let (controller, client, directory) = try makeRealFFIHarness()
+        let (controller, client, _, directory) = try makeRealFFIHarness()
         defer { try? FileManager.default.removeItem(at: directory) }
         for (characters, keyCode) in [("\r", UInt16(36)), ("\r", UInt16(76)), (" ", UInt16(49)),
                                       ("\u{1b}", UInt16(53))] {
@@ -368,7 +440,7 @@ final class ControllerInputV2Tests: XCTestCase {
 
     /// 真实 FFI：有组合时回车上屏原始字母，不插入换行。
     func testReturnWithCompositionAndRealFFICommitsRawInput() throws {
-        let (controller, client, directory) = try makeRealFFIHarness()
+        let (controller, client, _, directory) = try makeRealFFIHarness()
         defer { try? FileManager.default.removeItem(at: directory) }
         XCTAssertTrue(controller.handle(keyEvent("n", keyCode: 45), client: client))
         XCTAssertTrue(controller.handle(keyEvent("i", keyCode: 34), client: client))
@@ -378,19 +450,26 @@ final class ControllerInputV2Tests: XCTestCase {
     }
 
     /// 真实 FFI harness：真实 `RustFFIBackend` + 真实 `RustHostBridge`。
-    private func makeRealFFIHarness() throws -> (InputController, RecordingInsertionClient, URL) {
+    private func makeRealFFIHarness(
+        inputScheme: String = "quanpin"
+    ) throws -> (InputController, RecordingInsertionClient, CandidatePanelController, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let scheme = try XCTUnwrap(InputController.schemeCode(for: inputScheme))
         let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
-                                learnDir: directory.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
+                                learnDir: directory.path, pageSize: 45, scheme: scheme)
         let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
                                     backend: try RustFFIBackend(config: config))
         let client = RecordingInsertionClient()
-        let controller = InputController(bridge: bridge, panel: CandidatePanelController(presentation: .offscreen), client: client,
-                                         configStore: LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json")))
-        return (controller, client, directory)
+        let panel = CandidatePanelController(presentation: .offscreen)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var stored = LingxiConfiguration.default
+        stored.inputScheme = inputScheme
+        try store.save(stored)
+        let controller = InputController(bridge: bridge, panel: panel, client: client, configStore: store)
+        return (controller, client, panel, directory)
     }
 
     private func tapShift(_ h: Harness) {

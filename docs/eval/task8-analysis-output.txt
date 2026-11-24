@@ -1,0 +1,65 @@
+
+========================================================================================================================
+SHUANGPIN LATENCY GATE CHECK (Task 8 Round 3/5 - Expanded A/A Measurement)
+========================================================================================================================
+
+DETAILED LATENCY MEASUREMENTS (all values in nanoseconds)
+------------------------------------------------------------------------------------------------------------------------
+Scheme       Operation                P50 Main   P50 Branch     P95 Main   P95 Branch     P99 Main   P99 Branch
+------------------------------------------------------------------------------------------------------------------------
+xiaohe       key_tail_char              147667       148625       168417       165792       181291       180750
+xiaohe       l1_first_page_query           209          209          292          333          417          500
+ziranma      key_tail_char              144500       145083       161291       162791       179458       175292
+ziranma      l1_first_page_query           209          209          292          333          417          459
+microsoft    key_tail_char              147583       148417       166542       169791       183708       182042
+microsoft    l1_first_page_query           209          209          333          333          458          417
+sogou        key_tail_char              143750       146250       162250       168250       173167       183542
+sogou        l1_first_page_query           209          209          333          333          417          458
+abc          key_tail_char              133000       133916       150709       144667       157084       154417
+abc          l1_first_page_query           209          209          333          333          417          458
+jiajia       key_tail_char              164417       165166       184792       181209       202625       197458
+jiajia       l1_first_page_query           209          209          333          333          459          417
+ziguang      key_tail_char              164667       164958       181542       183209       193375       196834
+ziguang      l1_first_page_query           209          209          333          334          458          583
+quanpin      key_tail_char             1037417      1035500      1112167      1158917      1197542      1236625
+quanpin      l1_first_page_query           333          334          667          667         1042         1042
+quanpin      typing_full               6840084      7054250      7386666      7413750      7689334      7797500
+quanpin      key_backspace              673416       673208       729541       730750       778750       781708
+quanpin      l1_next_page_nav            10291        10291        12375        12792        13416        13417
+
+GATE CHECK RESULTS
+------------------------------------------------------------------------------------------------------------------------
+Scheme       Operation              Main P95 Branch P95    Reg%  Orig A/A%  Exp A/A%   Gate% Status
+------------------------------------------------------------------------------------------------------------------------
+xiaohe       key_tail_char            168.4µs     165.8µs   -1.6%       3.1%     18.2%   18.2% PASS
+xiaohe       l1_first_page_query        0.3µs       0.3µs   14.0%      12.6%     13.3%   13.3% FAIL (reg)
+ziranma      key_tail_char            161.3µs     162.8µs    0.9%       7.1%      7.0%    7.0% PASS
+ziranma      l1_first_page_query        0.3µs       0.3µs   14.0%       0.3%     16.4%   16.4% PASS
+microsoft    key_tail_char            166.5µs     169.8µs    2.0%       3.5%      4.7%    5.0% PASS
+microsoft    l1_first_page_query        0.3µs       0.3µs    0.0%       0.0%     11.8%   11.8% PASS
+sogou        key_tail_char            162.2µs     168.2µs    3.7%       3.7%      5.6%    5.6% PASS
+sogou        l1_first_page_query        0.3µs       0.3µs    0.0%      11.2%     22.6%   22.6% PASS
+abc          key_tail_char            150.7µs     144.7µs   -4.0%       8.2%      7.0%    7.0% PASS
+abc          l1_first_page_query        0.3µs       0.3µs    0.0%      12.6%     17.4%   17.4% PASS
+jiajia       key_tail_char            184.8µs     181.2µs   -1.9%      10.7%     10.0%   10.0% PASS
+jiajia       l1_first_page_query        0.3µs       0.3µs    0.0%      11.2%     21.5%   21.5% PASS
+ziguang      key_tail_char            181.5µs     183.2µs    0.9%       1.8%      4.5%    5.0% PASS
+ziguang      l1_first_page_query        0.3µs       0.3µs    0.3%      11.2%     12.8%   12.8% PASS
+quanpin      key_tail_char           1112.2µs    1158.9µs    4.2%      14.7%      9.2%    9.2% PASS
+quanpin      l1_first_page_query        0.7µs       0.7µs    0.0%      33.3%     15.0%   15.0% PASS
+quanpin      typing_full*            7386.7µs    7413.8µs    0.4%       9.3%      4.9%    5.0% PASS
+quanpin      key_backspace            729.5µs     730.8µs    0.2%       9.8%      7.6%    7.6% PASS
+quanpin      l1_next_page_nav          12.4µs      12.8µs    3.4%       4.2%      3.0%    5.0% PASS
+------------------------------------------------------------------------------------------------------------------------
+* typing_full is a full typing sequence, not subject to single-key 5ms budget
+
+========================================================================================================================
+✗ GATE FAILED
+
+Failed operations (1):
+  - xiaohe/l1_first_page_query: regression
+    Main P95=292ns, Branch P95=333ns, Regression=+14.0%
+    Original A/A noise=12.6%, Expanded A/A noise=13.3%, Gate=13.3%
+
+Gate method: median of 6 adjacent baseline pair noises (a1,a2), (a2,a3), ..., (a6,a7)
+Note: Original A/A noise (a1 vs a2) is preserved for comparison

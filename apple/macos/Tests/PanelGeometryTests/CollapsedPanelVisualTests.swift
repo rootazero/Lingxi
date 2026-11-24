@@ -137,6 +137,108 @@ final class CollapsedPanelVisualTests: XCTestCase {
     }
 
     @MainActor
+    func testCandidateAXChildSurvivesAfterReturnedChildrenAreReleased() throws {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        let snapshot = frame()
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
+        let indices = panel.visibleAbsoluteIndices
+        let visibleSnapshot = visible(indices, highlight: 0)
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: visibleSnapshot)
+        var selections: [CandidateSelectionPayload] = []
+        panel.onSelect = { selections.append($0) }
+
+        weak var original: CandidateAccessibilityElement?
+        try autoreleasepool {
+            let children = try XCTUnwrap(panel.listView.accessibilityChildren())
+            original = try XCTUnwrap(children.first as? CandidateAccessibilityElement)
+        }
+
+        let current = try XCTUnwrap(panel.listView.accessibilityChildren()?.first as? CandidateAccessibilityElement)
+        XCTAssertTrue(original === current, "The view must keep the published AX child alive and reuse it")
+        XCTAssertEqual(current.accessibilityLabel(), "1 原创")
+        XCTAssertTrue(current.isAccessibilitySelected())
+        XCTAssertTrue(current.accessibilityPerformPress())
+        XCTAssertEqual(selections, [try XCTUnwrap(visibleSnapshot.payload(forAbsolute: 0))])
+
+        // Same layout, new candidate revision: a retained AX handle must never acquire the new payload.
+        let updated = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 2, layoutRevision: 1, absoluteIndices: indices, highlight: 0)
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: updated)
+        let replacement = try XCTUnwrap(panel.listView.accessibilityChildren()?.first as? CandidateAccessibilityElement)
+        XCTAssertFalse(current === replacement)
+        XCTAssertFalse(current.accessibilityPerformPress())
+        XCTAssertTrue(replacement.accessibilityPerformPress())
+        XCTAssertEqual(selections, [try XCTUnwrap(visibleSnapshot.payload(forAbsolute: 0)),
+                                    try XCTUnwrap(updated.payload(forAbsolute: 0))])
+    }
+
+    @MainActor
+    func testVisibleHighlightedCandidateAnnouncesItsAccessibilityLabelOnce() {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        var announcements: [String] = []
+        panel.postCandidateAnnouncement = { window, label in
+            XCTAssertTrue(window.isVisible, "Announcements must follow orderFront")
+            announcements.append(label)
+        }
+
+        func show(highlight: UInt32) {
+            panel.show(frame: frame(count: 2, highlight: highlight), cursorRect: .zero, targetScreen: nil,
+                       visible: visible([0, 1], highlight: highlight))
+        }
+
+        show(highlight: 0)
+        XCTAssertEqual(announcements, ["1 原创"])
+        show(highlight: 1)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创"])
+        show(highlight: 1)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创"], "An identical refresh must not announce")
+        panel.hide()
+        XCTAssertEqual(announcements, ["1 原创", "2 原创"], "Hiding must not announce")
+        show(highlight: 1)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创", "2 原创"], "A new presentation announces again")
+
+        panel.hide()
+        let legacyFrame = frame(count: 2, highlight: 1)
+        panel.show(frame: legacyFrame, cursorRect: .zero, targetScreen: nil)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创", "2 原创", "2 原创"])
+        panel.update(frame: legacyFrame)
+        XCTAssertEqual(announcements, ["1 原创", "2 原创", "2 原创", "2 原创"],
+                       "An identical update without a selection snapshot must not announce")
+    }
+
+    @MainActor
+    func testVerticalSelectionSnapshotBindingDoesNotRepeatCandidateAnnouncement() {
+        _ = NSApplication.shared
+        let preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        var announcements: [String] = []
+        panel.postCandidateAnnouncement = { _, label in announcements.append(label) }
+
+        let snapshot = frame(count: 2, highlight: 1)
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
+        let indices = panel.visibleAbsoluteIndices
+        XCTAssertEqual(indices, [0, 1])
+        XCTAssertEqual(announcements, ["2 原创"])
+
+        // The vertical InputController binds selection only after the first show lays out the frame.
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: visible(indices, highlight: 1))
+        XCTAssertEqual(announcements, ["2 原创"], "Binding the selection snapshot must not repeat the label")
+    }
+
+    @MainActor
     func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
         _ = NSApplication.shared
         let preferences = collapsed398

@@ -14,6 +14,14 @@ use crate::shuangpin::{self, abc, jiajia, microsoft, sogou, xiaohe, ziguang, zir
 use crate::spec::{Edge, EdgeOptions};
 use crate::syllable::syllable;
 
+/// 内建双拼的静态元数据。协议名、显示名与键位表只在这里定义一次。
+#[derive(Clone, Copy, Debug)]
+pub struct DoublePinyinDescriptor {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub table: &'static shuangpin::Scheme,
+}
+
 /// 内建双拼方案。每个值都对应 [`crate::shuangpin::BUILTIN_TABLES`] 里的一张表。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -39,17 +47,50 @@ impl BuiltinDoublePinyin {
         Self::Ziguang,
     ];
 
+    /// 该方案的唯一静态元数据；穷尽匹配避免名称、显示名和表发生漂移。
+    pub const fn descriptor(self) -> DoublePinyinDescriptor {
+        match self {
+            Self::Xiaohe => DoublePinyinDescriptor {
+                name: "xiaohe",
+                label: "小鹤",
+                table: &xiaohe::XIAOHE,
+            },
+            Self::Ziranma => DoublePinyinDescriptor {
+                name: "ziranma",
+                label: "自然码",
+                table: &ziranma::ZIRANMA,
+            },
+            Self::Microsoft => DoublePinyinDescriptor {
+                name: "microsoft",
+                label: "微软",
+                table: &microsoft::MICROSOFT,
+            },
+            Self::Sogou => DoublePinyinDescriptor {
+                name: "sogou",
+                label: "搜狗",
+                table: &sogou::SOGOU,
+            },
+            Self::Abc => DoublePinyinDescriptor {
+                name: "abc",
+                label: "智能ABC",
+                table: &abc::ABC,
+            },
+            Self::Jiajia => DoublePinyinDescriptor {
+                name: "jiajia",
+                label: "拼音加加",
+                table: &jiajia::JIAJIA,
+            },
+            Self::Ziguang => DoublePinyinDescriptor {
+                name: "ziguang",
+                label: "紫光",
+                table: &ziguang::ZIGUANG,
+            },
+        }
+    }
+
     /// 协议名，与 [`crate::shuangpin::BUILTIN_TABLES`] 的注册名一致。
     pub fn canonical_name(self) -> &'static str {
-        match self {
-            Self::Xiaohe => "xiaohe",
-            Self::Ziranma => "ziranma",
-            Self::Microsoft => "microsoft",
-            Self::Sogou => "sogou",
-            Self::Abc => "abc",
-            Self::Jiajia => "jiajia",
-            Self::Ziguang => "ziguang",
-        }
+        self.descriptor().name
     }
 
     /// 协议名 → 内建方案；未知名返回 `None`。
@@ -61,15 +102,7 @@ impl BuiltinDoublePinyin {
 
     /// 该方案的键位表。穷尽匹配，不留「表和名字对不上」的运行期分支。
     pub fn table(self) -> &'static shuangpin::Scheme {
-        match self {
-            Self::Xiaohe => &xiaohe::XIAOHE,
-            Self::Ziranma => &ziranma::ZIRANMA,
-            Self::Microsoft => &microsoft::MICROSOFT,
-            Self::Sogou => &sogou::SOGOU,
-            Self::Abc => &abc::ABC,
-            Self::Jiajia => &jiajia::JIAJIA,
-            Self::Ziguang => &ziguang::ZIGUANG,
-        }
+        self.descriptor().table
     }
 }
 
@@ -134,19 +167,32 @@ impl DoublePinyinScheme {
     }
 }
 
-/// 显示用的按键解码：两个键一组，能解出音节就写标准拼音，否则原样保留这对键；末尾落单
-/// 的键同样原样保留。只影响显示，上屏仍走 [`crate::Engine::enter`] 的原始按键。
+/// 显示用的按键解码：顺序消费共享双拼单元。完整键对写标准拼音并保留其尾部分隔符；
+/// 独立分隔符、落单键与无法解码的键对原样保留。只影响显示，上屏仍走原始按键。
 fn display_pinyin(table: &shuangpin::Scheme, keys: &[u8]) -> String {
     let mut out = String::with_capacity(keys.len() * 2);
-    let (pairs, rest) = keys.as_chunks::<2>();
-    for pair in pairs {
-        match table.decode_pair(pair[0], pair[1]).and_then(syllable) {
-            Some(text) => out.push_str(text),
-            None => out.push_str(&String::from_utf8_lossy(pair)),
-        }
-    }
-    if !rest.is_empty() {
-        out.push_str(&String::from_utf8_lossy(rest));
+    let mut offset = 0;
+    while let Some(unit) = shuangpin::unit_at(table, keys, offset) {
+        offset += match unit {
+            shuangpin::ShuangpinUnit::Pair { id, consumed, .. } => {
+                if let Some(text) = syllable(id) {
+                    out.push_str(text);
+                }
+                if consumed == 3 {
+                    out.push('\'');
+                }
+                usize::from(consumed)
+            }
+            shuangpin::ShuangpinUnit::Separator { raw } => {
+                out.push('\'');
+                raw.len()
+            }
+            shuangpin::ShuangpinUnit::Single { raw, .. }
+            | shuangpin::ShuangpinUnit::Invalid { raw, .. } => {
+                out.push_str(&String::from_utf8_lossy(raw));
+                raw.len()
+            }
+        };
     }
     out
 }
@@ -244,6 +290,25 @@ impl Eq for InputScheme {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptors_match_existing_scheme_accessors() {
+        let labels = [
+            "小鹤",
+            "自然码",
+            "微软",
+            "搜狗",
+            "智能ABC",
+            "拼音加加",
+            "紫光",
+        ];
+        for (which, label) in BuiltinDoublePinyin::ALL.into_iter().zip(labels) {
+            let descriptor = which.descriptor();
+            assert_eq!(descriptor.name, which.canonical_name());
+            assert_eq!(descriptor.label, label);
+            assert!(core::ptr::eq(descriptor.table, which.table()));
+        }
+    }
 
     #[test]
     fn resolves_names() {

@@ -1187,8 +1187,8 @@ fn fuzzy_mask_bits(mask: FuzzyMask) -> u32 {
 /// `0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、`4 = sogou`、
 /// `5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回 `InvalidArgument`。
 ///
-/// 编码只是**展示顺序**的冻结下标，真正的方案解析仍由 pinyin 的协议名表决定
-/// （`InputScheme::by_name`），因此新增/改动方案不需要改这里的分支逻辑。
+/// 编码是独立、append-only 的宿主 ABI，不得跟随 UI 展示顺序重排；真正的方案解析仍由
+/// pinyin 的协议名表决定（`InputScheme::by_name`），新增方案必须追加到此数组末尾。
 const SCHEME_NAMES: [&str; 9] = [
     "quanpin",
     "xiaohe",
@@ -1872,7 +1872,7 @@ unsafe fn query_impl(
             &all,
             req.start,
             req.limit,
-            |text| engine.resolve(text).as_bytes().to_vec(),
+            |text| engine.resolve(text).as_bytes(),
         );
     }
     // 候选完整表必须先物化；不写入 `cached_candidate_snapshot` 之外的任何状态。
@@ -1895,7 +1895,7 @@ unsafe fn query_impl(
         all,
         req.start,
         req.limit,
-        |text| engine.resolve(text).as_bytes().to_vec(),
+        |text| engine.resolve(text).as_bytes(),
     )
 }
 
@@ -4548,6 +4548,28 @@ mod tests {
         assert_eq!(decoded.size, 48);
         assert_eq!(decoded.version, LX_ABI_VERSION);
         assert_eq!(decoded.jianpin_enabled, 1);
+    }
+
+    #[test]
+    fn scheme_numeric_abi_is_exact() {
+        const EXPECTED: [&str; 9] = [
+            "quanpin",
+            "xiaohe",
+            "ziranma",
+            "microsoft",
+            "sogou",
+            "abc",
+            "jiajia",
+            "ziguang",
+            "ninekey",
+        ];
+        assert_eq!(SCHEME_NAMES, EXPECTED);
+        for (code, name) in EXPECTED.into_iter().enumerate() {
+            let scheme = scheme_from(code as u32).unwrap();
+            assert_eq!(scheme.canonical_name(), Some(name));
+            assert_eq!(scheme_code(scheme), code as u32);
+        }
+        assert_eq!(scheme_from(9), Err(LxStatus::InvalidArgument));
     }
 
     /// `lx_host_set_scheme`：同方案真 no-op；切换后走小鹤 edges；非法编码 / null 句柄

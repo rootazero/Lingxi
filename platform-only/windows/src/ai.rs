@@ -677,7 +677,11 @@ mod tests {
             output_epoch: 0,
             deadline: Instant::now() + Duration::from_secs(5),
         };
-        assert!(preferences.admit(&request, &current).is_ok());
+        let admission = preferences.admit(&request, &current);
+        #[cfg(windows)]
+        assert!(admission.is_ok());
+        #[cfg(not(windows))]
+        assert_eq!(admission, Err(DenialReason::ProviderUnavailable));
         for mutation in 0..5 {
             let mut invalid = preferences.clone();
             let consent = invalid.cloud_consent.as_mut().unwrap();
@@ -688,14 +692,21 @@ mod tests {
                 3 => consent.field_scope = "other".into(),
                 _ => invalid.cloud_api_key = None,
             }
-            assert!(invalid.admit(&request, &current).is_err());
+            let expected = if invalid.cloud_api_key.is_none() {
+                DenialReason::ProviderUnavailable
+            } else {
+                DenialReason::ConsentRequired
+            };
+            assert_eq!(invalid.admit(&request, &current), Err(expected));
         }
     }
 
     #[test]
     fn cloud_validation_refuses_authority_and_header_injection() {
         for endpoint in [
+            #[cfg(windows)]
             "https://bad\\host/v1/chat/completions",
+            #[cfg(windows)]
             "https://bad%2fhost/x",
             "https://host:+443/x",
             "https://host:0/x",

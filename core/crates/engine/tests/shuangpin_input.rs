@@ -5,10 +5,11 @@
 //! 真能解出音节时才进入合成；其余一切位置（起始、已成键对之后再按、全拼与不用 `;` 的方案）
 //! 都必须原样留给宿主，引擎状态不动。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use engine::lattice::arcs::arcs_into;
 use engine::testkit::FakeLearner;
 use engine::{
     Base, CandidateKind, Dictionary, EMOJI_RESOURCE_HEADER, ENGLISH_RESOURCE_HEADER, EmojiIndex,
-    Engine, EngineConfig, EnglishIndex, Frame, InputScheme, KeyEvent, syllable_id,
+    Engine, EngineConfig, EnglishIndex, Frame, InputScheme, KeyEvent, Lexicon, syllable_id,
 };
 use pinyin::shuangpin::table_for_name;
 
@@ -189,6 +190,59 @@ fn raw_enter_still_commits_the_original_keys() {
 }
 
 #[test]
+fn separator_spans_produce_candidates_and_preserve_raw_enter() {
+    let mut e = engine("xiaohe");
+    type_keys(&mut e, b"ni'hc");
+    assert_eq!(e.display_pinyin(), "ni'hao");
+    assert!(texts(&e, &e.frame()).contains(&"你好".to_string()));
+    assert_eq!(e.handle(KeyEvent::Enter).commit.as_deref(), Some("ni'hc"));
+}
+
+#[test]
+fn repeated_separator_preserves_l1_candidates_and_raw_enter() {
+    let mut e = engine("xiaohe");
+    type_keys(&mut e, b"ni''hc");
+    assert_eq!(e.display_pinyin(), "ni''hao");
+    assert!(
+        texts(&e, &e.frame()).contains(&"你好".to_string()),
+        "L1 may cross the redundant interior separator"
+    );
+    assert_eq!(e.handle(KeyEvent::Enter).commit.as_deref(), Some("ni''hc"));
+}
+
+#[test]
+fn leading_separator_has_no_normal_chinese_arc_and_never_panics() {
+    let dict = Dictionary::parse_tsv(TSV).expect("fixture tsv parses");
+    let config = EngineConfig::new(InputScheme::by_name("xiaohe").unwrap());
+    let arcs = arcs_into(&Lexicon::new(&dict, None), &config, b"'ni'hc", 6);
+    assert!(
+        arcs.iter().all(|arc| arc.start != 0),
+        "a leading separator cannot start a normal Chinese arc: {arcs:?}"
+    );
+
+    let mut e = engine("xiaohe");
+    type_keys(&mut e, b"'ni'hc");
+    assert_eq!(e.display_pinyin(), "'ni'hao");
+    let _frame = e.frame();
+    assert_eq!(e.handle(KeyEvent::Enter).commit.as_deref(), Some("'ni'hc"));
+}
+
+#[test]
+fn xiaohe_separator_and_invalid_inputs_preserve_display_and_raw_enter() {
+    for (keys, display) in [("hc'", "hao'"), ("'hc", "'hao"), ("ap", "ap")] {
+        let mut e = engine("xiaohe");
+        type_keys(&mut e, keys.as_bytes());
+        assert_eq!(e.display_pinyin(), display, "{keys}: display");
+        assert_eq!(e.keys(), keys.as_bytes(), "{keys}: remaining raw keys");
+        assert_eq!(
+            e.handle(KeyEvent::Enter).commit.as_deref(),
+            Some(keys),
+            "{keys}: Enter commits the original bytes"
+        );
+    }
+}
+
+#[test]
 fn all_schemes_still_select_and_enter_words() {
     for scheme in ALL_SCHEMES {
         let keys = typed_keys(scheme, &["ni", "hao"]);
@@ -210,6 +264,41 @@ fn all_schemes_still_select_and_enter_words() {
         let expected = String::from_utf8(keys.clone()).expect("ascii keys");
         assert_eq!(frame.commit.as_deref(), Some(expected.as_str()), "{scheme}");
         assert!(raw.keys().is_empty(), "{scheme}: 原始上屏后剩余键清空");
+    }
+}
+
+#[test]
+fn every_shuangpin_scheme_integrates_separator_display_candidates_and_raw_enter() {
+    for scheme in ALL_SCHEMES.iter().skip(1) {
+        let mut keys = pair_keys(scheme, "ni");
+        keys.push(b'\'');
+        keys.extend(pair_keys(scheme, "hao"));
+        let raw = String::from_utf8(keys.clone()).expect("ascii keys");
+
+        let mut select = engine(scheme);
+        type_keys(&mut select, &keys);
+        let display = select.display_pinyin();
+        assert!(
+            display.contains("ni") && display.contains("hao"),
+            "{scheme}: readable display {display:?}"
+        );
+        assert!(
+            texts(&select, &select.frame()).contains(&"你好".to_string()),
+            "{scheme}: separator input has the ordinary candidate"
+        );
+        assert_eq!(
+            select.handle(KeyEvent::Space).commit.as_deref(),
+            Some("你好"),
+            "{scheme}: Space"
+        );
+
+        let mut enter = engine(scheme);
+        type_keys(&mut enter, &keys);
+        assert_eq!(
+            enter.handle(KeyEvent::Enter).commit.as_deref(),
+            Some(raw.as_str()),
+            "{scheme}: Enter preserves every original key byte"
+        );
     }
 }
 
@@ -344,6 +433,19 @@ fn valid_pair_without_dictionary_result_uses_fallback() {
     let mut engine = fallback_engine();
     type_keys(&mut engine, b"hc");
     assert_eq!(first_text(&engine).as_deref(), Some("回程"));
+}
+
+#[test]
+fn zero_candidate_fallback_remains_limited_to_two_unseparated_keys() {
+    for keys in ["ap'", "a'p", "apz"] {
+        let mut engine = fallback_engine();
+        type_keys(&mut engine, keys.as_bytes());
+        let candidates = texts(&engine, &engine.frame());
+        assert!(
+            !candidates.contains(&"阿婆".to_string()),
+            "{keys}: the two-key zero-candidate fallback must not run: {candidates:?}"
+        );
+    }
 }
 
 #[test]

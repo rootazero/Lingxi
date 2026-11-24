@@ -34,6 +34,15 @@ fn xiaohe_displays_decoded_pinyin_but_enter_commits_raw() {
 }
 
 #[test]
+fn xiaohe_unseparated_pairs_keep_display_and_raw_enter() {
+    let mut engine = engine("xiaohe");
+    type_keys(&mut engine, "hcde");
+    assert_eq!(engine.display_pinyin(), "haode");
+    let frame = engine.handle(KeyEvent::Enter);
+    assert_eq!(frame.commit.as_deref(), Some("hcde"));
+}
+
+#[test]
 fn quanpin_display_is_raw() {
     let mut engine = engine("quanpin");
     type_keys(&mut engine, "shurufa");

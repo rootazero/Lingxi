@@ -12,7 +12,9 @@ use std::time::Instant;
 
 use engine::{
     Base, Dictionary, Engine, EngineConfig, Entry, InputScheme, KeyEvent, MAX_TEXT_BYTES,
+    syllable_id,
 };
+use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme};
 
 const WARMUP: usize = 50;
 const ROUNDS: usize = 3;
@@ -46,10 +48,10 @@ fn build_dictionary() -> Dictionary {
     Dictionary::from_entries(entries).expect("homophones fixture dictionary builds")
 }
 
-fn build_engine() -> Engine {
+fn build_engine(scheme: InputScheme) -> Engine {
     // 关简拼：让每个音节只匹配自己的 64 条词目，不被同声母的其它音节"借走"候选。
     // 夹具只验 L1 端到端 p99，不需要顺带测 jianpin/纠错/模糊的扩展开销。
-    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    let mut config = EngineConfig::new(scheme);
     config.jianpin_enabled = false;
     config.correction_enabled = false;
     Engine::new(Base::from_dictionary(build_dictionary()), config)
@@ -61,51 +63,80 @@ fn percentile(sorted: &[u128], q: usize) -> u128 {
     sorted[idx]
 }
 
-#[test]
-fn l1_track_a_p99_under_5ms() {
-    let mut engine = build_engine();
+fn encoded_syllable(scheme: &InputScheme, pinyin: &str) -> Vec<u8> {
+    match scheme {
+        InputScheme::QuanPin => pinyin.as_bytes().to_vec(),
+        InputScheme::DoublePinyin(table) => {
+            let id = syllable_id(pinyin).expect("fixture pinyin has an id");
+            table
+                .encode(id)
+                .expect("fixture pinyin encodes in the registered scheme")
+                .to_vec()
+        }
+        InputScheme::NineKey => panic!("this fixture does not encode NineKey"),
+    }
+}
 
-    // 健全性：每个音节都产出 64 候选（`MAX_CANDIDATES`），即"满容量"语义成立。
+fn reset_and_type(engine: &mut Engine, scheme: &InputScheme, pinyin: &str) {
+    engine.reset();
+    for key in encoded_syllable(scheme, pinyin) {
+        black_box(engine.handle(KeyEvent::Char(key)));
+    }
+}
+
+fn assert_full_capacity(engine: &mut Engine, scheme: &InputScheme) {
     for pinyin in &PINYINS {
-        engine.reset();
-        let keys = pinyin.as_bytes();
-        black_box(engine.handle(KeyEvent::Char(keys[0])));
-        black_box(engine.handle(KeyEvent::Char(keys[1])));
+        reset_and_type(engine, scheme, pinyin);
         let n = engine.candidates(0, usize::MAX).len();
         assert_eq!(
-            n, ENTRIES_PER_PINYIN,
-            "pinyin `{pinyin}` should produce {ENTRIES_PER_PINYIN} candidates, got {n}"
+            n,
+            ENTRIES_PER_PINYIN,
+            "scheme `{}` pinyin `{pinyin}` should produce {ENTRIES_PER_PINYIN} candidates, got {n}",
+            scheme.canonical_name().expect("fixture scheme has a name")
         );
     }
+}
 
-    // 预热：50 次冷启动，覆盖每个音节至少一次；让 CPU 缓存、allocator 与 jemalloc 稳态。
+fn warmup(engine: &mut Engine, scheme: &InputScheme) {
     for i in 0..WARMUP {
-        let pinyin = &PINYINS[i % PINYINS.len()];
-        let keys = pinyin.as_bytes();
-        engine.reset();
-        black_box(engine.handle(KeyEvent::Char(keys[0])));
-        black_box(engine.handle(KeyEvent::Char(keys[1])));
+        reset_and_type(engine, scheme, PINYINS[i % PINYINS.len()]);
     }
+}
 
-    // 3 轮 × 30 个起点。每轮把 30 个测量值排序后取 p50/p95/p99。
-    let mut round_p99s: Vec<u128> = Vec::with_capacity(ROUNDS);
+fn measure_round(engine: &mut Engine, scheme: &InputScheme) -> [u128; 3] {
+    let mut timings = Vec::with_capacity(SAMPLES_PER_ROUND);
+    for pinyin in &PINYINS {
+        let keys = encoded_syllable(scheme, pinyin);
+        assert_eq!(keys.len(), 2, "fixture syllables must encode to two keys");
+        engine.reset();
+        // 冷启动：输入第一键（准备），测量第二键（产出满容量 Frame）。
+        black_box(engine.handle(KeyEvent::Char(keys[0])));
+        let start = Instant::now();
+        let _frame = black_box(engine.handle(KeyEvent::Char(keys[1])));
+        timings.push(start.elapsed().as_nanos());
+    }
+    timings.sort_unstable();
+    [
+        percentile(&timings, 50),
+        percentile(&timings, 95),
+        percentile(&timings, 99),
+    ]
+}
+
+#[test]
+fn l1_track_a_p99_under_5ms() {
+    let scheme = InputScheme::QuanPin;
+    let mut engine = build_engine(scheme.clone());
+    assert_full_capacity(&mut engine, &scheme);
+    warmup(&mut engine, &scheme);
+
+    // 3 轮 × 30 个起点。每轮把 30 个测量值排序后取 nearest-rank p50/p95/p99。
+    let mut round_p99s = Vec::with_capacity(ROUNDS);
     for round in 0..ROUNDS {
-        let mut timings: Vec<u128> = Vec::with_capacity(SAMPLES_PER_ROUND);
-        for pinyin in &PINYINS {
-            let keys = pinyin.as_bytes();
-            engine.reset();
-            // 冷启动：输入第一键（准备），测量第二键（产出满容量 Frame）。
-            black_box(engine.handle(KeyEvent::Char(keys[0])));
-            let start = Instant::now();
-            let _frame = black_box(engine.handle(KeyEvent::Char(keys[1])));
-            timings.push(start.elapsed().as_nanos());
-        }
-        // 三次独立排序，分别取出 p50/p95/p99（互不破坏已排序数组）。
-        let mut sorted = timings.clone();
-        sorted.sort_unstable();
-        let p50 = percentile(&sorted, 50);
-        let p95 = percentile(&sorted, 95);
-        let p99 = percentile(&sorted, 99);
+        let quantiles = measure_round(&mut engine, &scheme);
+        let p50 = quantiles[0];
+        let p95 = quantiles[1];
+        let p99 = quantiles[2];
         round_p99s.push(p99);
         println!(
             "L1_TRACK_A_P99 round={round} samples={SAMPLES_PER_ROUND} \
@@ -122,11 +153,65 @@ fn l1_track_a_p99_under_5ms() {
     }
 }
 
+#[test]
+fn shuangpin_matrix_uses_all_registered_schemes() {
+    let names = BuiltinDoublePinyin::ALL.map(|which| which.canonical_name());
+    assert_eq!(
+        names,
+        [
+            "xiaohe",
+            "ziranma",
+            "microsoft",
+            "sogou",
+            "abc",
+            "jiajia",
+            "ziguang",
+        ]
+    );
+
+    for which in BuiltinDoublePinyin::ALL {
+        let scheme = InputScheme::DoublePinyin(
+            DoublePinyinScheme::builtin(which).expect("registered scheme has a table"),
+        );
+        let mut engine = build_engine(scheme.clone());
+        assert_full_capacity(&mut engine, &scheme);
+        warmup(&mut engine, &scheme);
+
+        for round in 0..ROUNDS {
+            let quantiles = measure_round(&mut engine, &scheme);
+            let p50 = quantiles[0];
+            let p95 = quantiles[1];
+            let p99 = quantiles[2];
+            println!(
+                "L1_SHUANGPIN_MATRIX scheme={} round={round} samples={SAMPLES_PER_ROUND} \
+                 p50_ns={p50} p95_ns={p95} p99_ns={p99} budget_ns={BUDGET_P99_NANOS}",
+                which.canonical_name()
+            );
+            assert!(
+                p99 <= BUDGET_P99_NANOS,
+                "scheme `{}` round {round} p99 {p99}ns exceeded budget {BUDGET_P99_NANOS}ns",
+                which.canonical_name()
+            );
+        }
+    }
+}
+
+#[test]
+fn accepted_keys_stay_capped_at_48_during_stress_input() {
+    let mut engine = build_engine(InputScheme::QuanPin);
+    for _ in 0..48 {
+        black_box(engine.handle(KeyEvent::Char(b'a')));
+    }
+    assert_eq!(engine.keys().len(), 48);
+    black_box(engine.handle(KeyEvent::Char(b'a')));
+    assert_eq!(engine.keys().len(), 48);
+}
+
 /// 健全性：30 个起点彼此独立 — 同一个引擎在两个不同音节之间 reset 后，
 /// 第二个音节产出的候选数等于第一个音节产出的候选数；不共享状态。
 #[test]
 fn l1_track_a_p99_starting_points_are_independent() {
-    let mut engine = build_engine();
+    let mut engine = build_engine(InputScheme::QuanPin);
     for pinyin_a in &PINYINS {
         engine.reset();
         let keys = pinyin_a.as_bytes();

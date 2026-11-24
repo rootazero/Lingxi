@@ -92,16 +92,28 @@ pub fn paths_from_with_budget(
     cap: usize,
     budget: &mut CorrectionBudget,
 ) -> Vec<SpanPath> {
-    let mut walker = Walker::new(scheme, *options, keys, max_syllables, cap, EdgeMode::Normal);
-    walker.walk(start, true);
-    let mut out = std::mem::take(&mut walker.out);
-    if options.correction {
-        let mut corrected = walker.corrections(start, &out, options, cap, budget);
-        out.append(&mut corrected);
-    }
-    out
+    Walker::new(scheme, *options, keys, max_syllables, cap, EdgeMode::Normal)
+        .paths(start, options, budget, false)
 }
 
+/// L1 lattice endpoint: skip materializing off-end double-pinyin corrections.
+pub(crate) fn paths_for_lattice_endpoint(
+    scheme: InputScheme,
+    options: &EdgeOptions,
+    keys: &[u8],
+    start: usize,
+    max_syllables: usize,
+    cap: usize,
+    budget: &mut CorrectionBudget,
+) -> Vec<SpanPath> {
+    let endpoint_only = matches!(scheme, InputScheme::DoublePinyin(_));
+    Walker::new(scheme, *options, keys, max_syllables, cap, EdgeMode::Normal).paths(
+        start,
+        options,
+        budget,
+        endpoint_only,
+    )
+}
 /// 双拼零中文候选时，每个键都按单键简拼枚举；不生成模糊音或纠错边。
 pub fn shuangpin_fallback_paths_from(
     scheme: InputScheme,
@@ -142,6 +154,8 @@ struct Walker<'a> {
     spelling: SpellingStats,
     exact_continuation: bool,
     out: Vec<SpanPath>,
+    correction_endpoint: Option<usize>,
+    skipped_paths: usize,
 }
 
 impl<'a> Walker<'a> {
@@ -168,7 +182,31 @@ impl<'a> Walker<'a> {
             spelling: SpellingStats::default(),
             exact_continuation: false,
             out: Vec::new(),
+            correction_endpoint: None,
+            skipped_paths: 0,
         }
+    }
+
+    fn paths(
+        mut self,
+        start: usize,
+        options: &EdgeOptions,
+        budget: &mut CorrectionBudget,
+        endpoint_only: bool,
+    ) -> Vec<SpanPath> {
+        self.walk(start, true);
+        let mut out = std::mem::take(&mut self.out);
+        if options.correction {
+            // The complete normal output is still needed as the root snapshot.
+            self.correction_endpoint = endpoint_only.then_some(self.keys.len());
+            let mut corrected = self.corrections(start, &out, options, self.cap, budget);
+            out.append(&mut corrected);
+        }
+        out
+    }
+
+    fn recorded_paths(&self) -> usize {
+        self.out.len() + self.skipped_paths
     }
 
     /// 第二遍：以空路径（起于 `start`）与 `clean` 的每条路径为 root，按 `paths_from` 文档的
@@ -213,7 +251,7 @@ impl<'a> Walker<'a> {
                 for &edit in edits {
                     budget.set_pass(edit);
                     for root in &roots {
-                        let used = self.out.len();
+                        let used = self.recorded_paths();
                         if used >= total {
                             break;
                         }
@@ -246,19 +284,29 @@ impl<'a> Walker<'a> {
     }
 
     fn walk(&mut self, at: usize, record: bool) {
-        if self.out.len() >= self.cap {
+        if self.recorded_paths() >= self.cap {
             return;
         }
         if record && !self.specs.is_empty() {
-            self.out.push(SpanPath {
-                specs: self.specs.clone(),
-                bounds: self.bounds.clone(),
-                spelling: self.spelling,
-            });
+            // Charge the same path slots, even when no owned path is needed.
+            if self
+                .correction_endpoint
+                .is_some_and(|end| self.bounds.last().copied().unwrap_or(0) != end)
+            {
+                self.skipped_paths += 1;
+            } else {
+                self.out.push(SpanPath {
+                    specs: self.specs.clone(),
+                    bounds: self.bounds.clone(),
+                    spelling: self.spelling,
+                });
+            }
         }
         if self.specs.len() >= self.max_syllables {
             return;
         }
+        // Crossing a standalone exact separator neither records a path nor adds a syllable.
+        let at = self.skip_separators(at);
         for edge in self.edges_at(at, &self.options) {
             if self.exact_continuation
                 && self.spelling.correction > 0
@@ -266,11 +314,7 @@ impl<'a> Walker<'a> {
             {
                 continue;
             }
-            if edge.spec.is_separator() {
-                self.walk(at + usize::from(edge.len), false);
-            } else {
-                self.follow(at, edge);
-            }
+            self.follow(at, edge);
         }
     }
 
@@ -282,24 +326,34 @@ impl<'a> Walker<'a> {
         budget: &mut CorrectionBudget,
         single: bool,
     ) {
+        let at = self.skip_separators(at);
         if matches!(self.scheme, InputScheme::QuanPin) {
-            if self.keys.get(at) == Some(&b'\'') {
-                self.correct(at + 1, options, budget, single);
-                return;
-            }
             self.correct_full_pinyin(at, budget, single);
             return;
         }
         for edge in self.edges_at(at, options) {
-            if self.out.len() >= self.cap {
+            if self.recorded_paths() >= self.cap {
                 return;
             }
-            if edge.spec.is_separator() {
-                self.correct(at + usize::from(edge.len), options, budget, single);
-            } else if edge.kind == SpellingKind::Correction {
+            if edge.kind == SpellingKind::Correction {
                 self.follow(at, edge);
             }
         }
+    }
+
+    fn skip_separators(&self, mut at: usize) -> usize {
+        // NineKey emits a standalone edge for raw 1 and delegates apostrophes
+        // to QuanPin. Its shuangpin fallback emits no edges.
+        if matches!(self.scheme, InputScheme::NineKey) && matches!(self.mode, EdgeMode::Normal) {
+            while matches!(self.keys.get(at), Some(b'1' | b'\'')) {
+                at += 1;
+            }
+            return at;
+        }
+        while self.keys.get(at) == Some(&b'\'') {
+            at += 1;
+        }
+        at
     }
 
     fn correct_full_pinyin(&mut self, at: usize, budget: &mut CorrectionBudget, single: bool) {
@@ -335,7 +389,7 @@ impl<'a> Walker<'a> {
                 if !single && span.syllables().len() != 2 {
                     continue;
                 }
-                if self.out.len() >= self.cap {
+                if self.recorded_paths() >= self.cap {
                     return;
                 }
                 if self.specs.len() + span.syllables().len() > self.max_syllables {
@@ -403,6 +457,65 @@ mod tests {
 
     fn xiaohe() -> InputScheme {
         InputScheme::by_name("xiaohe").unwrap()
+    }
+
+    #[test]
+    fn lattice_endpoint_matches_filtering_full_double_pinyin_walk() {
+        let scheme = InputScheme::by_name("microsoft").unwrap();
+        let options = EdgeOptions {
+            correction: true,
+            ..PLAIN
+        };
+        let repeated = b"mamamamamamamamamama''''''''mamamamamamamamamama";
+        let mut saw_skippable_correction = false;
+        let mut saw_endpoint_correction = false;
+        for keys in [repeated.as_slice(), b"ma'''ma''", b"''''", b"", b"ababab"] {
+            for cap in [0, 1, 3, 64, 256] {
+                let mut expected_budget = CorrectionBudget::default();
+                let unused_budget = format!("{expected_budget:?}");
+                // Double-pinyin itself doesn't debit this proof budget. Seed a
+                // used budget (including its cache) before sharing it across starts.
+                let _ = correction_spans(b"nigao", 2, 5, &mut expected_budget);
+                assert_ne!(format!("{expected_budget:?}"), unused_budget);
+                let mut actual_budget = expected_budget.clone();
+                for start in 0..=keys.len() {
+                    let full = paths_from_with_budget(
+                        scheme.clone(),
+                        &options,
+                        keys,
+                        start,
+                        8,
+                        cap,
+                        &mut expected_budget,
+                    );
+                    if keys == repeated && cap == 256 {
+                        saw_skippable_correction |= full
+                            .iter()
+                            .any(|p| p.spelling.correction != 0 && p.key_end() != keys.len());
+                        saw_endpoint_correction |= full
+                            .iter()
+                            .any(|p| p.spelling.correction != 0 && p.key_end() == keys.len());
+                    }
+                    let expected: Vec<_> = full
+                        .into_iter()
+                        .filter(|p| p.spelling.correction == 0 || p.key_end() == keys.len())
+                        .collect();
+                    let actual = paths_for_lattice_endpoint(
+                        scheme.clone(),
+                        &options,
+                        keys,
+                        start,
+                        8,
+                        cap,
+                        &mut actual_budget,
+                    );
+                    // This also checks that the unfiltered normal output is untouched.
+                    assert_eq!(actual, expected, "{keys:?}, {start}, {cap}");
+                    assert_eq!(format!("{actual_budget:?}"), format!("{expected_budget:?}"));
+                }
+            }
+        }
+        assert!(saw_skippable_correction && saw_endpoint_correction);
     }
 
     #[test]
@@ -482,6 +595,53 @@ mod tests {
     }
 
     #[test]
+    fn nine_key_raw_separator_preserves_paths() {
+        assert!(paths_from(InputScheme::NineKey, &PLAIN, b"1", 0, 8, 64).is_empty());
+        for (raw, apostrophe) in [
+            (b"162".as_slice(), b"'62".as_slice()),
+            (b"62162", b"62'62"),
+            (b"621", b"62'"),
+        ] {
+            let expected = paths_from(InputScheme::NineKey, &PLAIN, apostrophe, 0, 8, 64);
+            assert!(!expected.is_empty());
+            assert_eq!(
+                paths_from(InputScheme::NineKey, &PLAIN, raw, 0, 8, 64),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn nine_key_raw_separator_allows_pinned_letter_correction() {
+        let expected = paths_from(InputScheme::NineKey, &CORRECTION, b"62'mim", 0, 8, 64);
+        assert!(expected.iter().any(|path| {
+            path.specs == [exact("ma"), exact("min")]
+                && path.bounds == [2, 6]
+                && path.spelling
+                    == SpellingStats {
+                        correction: 1,
+                        ..exact_keys(2)
+                    }
+        }));
+        assert_eq!(
+            paths_from(InputScheme::NineKey, &CORRECTION, b"621mim", 0, 8, 64),
+            expected
+        );
+    }
+    #[test]
+    fn shuangpin_separator_run_only_shifts_following_bounds() {
+        let expected = paths_from(xiaohe(), &PLAIN, b"ma'ma", 0, 8, 64);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(expected[1].bounds, vec![3, 5]);
+        assert_eq!(expected[1].spelling, exact_keys(5));
+        let mut shifted = expected;
+        shifted[1].bounds[1] += 7;
+        assert_eq!(
+            paths_from(xiaohe(), &PLAIN, b"ma''''''''ma", 0, 8, 64),
+            shifted
+        );
+    }
+
+    #[test]
     fn nothing_from_invalid_start() {
         assert!(paths_from(InputScheme::QuanPin, &PLAIN, b"iu", 0, 8, 64).is_empty());
         assert!(paths_from(InputScheme::QuanPin, &PLAIN, b"", 0, 8, 64).is_empty());
@@ -527,6 +687,13 @@ mod tests {
                 .iter()
                 .all(|path| path.specs.len() == 1)
         );
+        assert!(shuangpin_fallback_paths_from(xiaohe(), b"'''", 0, 2, 64).is_empty());
+        let terminal = shuangpin_fallback_paths_from(xiaohe(), b"ap'", 0, 2, 64);
+        assert_eq!(
+            shuangpin_fallback_paths_from(xiaohe(), b"ap'''", 0, 2, 64),
+            terminal
+        );
+        assert_eq!(terminal.last().unwrap().bounds, [1, 3]);
         let separated = shuangpin_fallback_paths_from(xiaohe(), b"a'p", 0, 2, 64);
         assert!(separated.iter().all(|path| path.key_end() >= 2));
         assert!(shuangpin_fallback_paths_from(InputScheme::QuanPin, b"ap", 0, 2, 64).is_empty());

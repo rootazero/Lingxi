@@ -12,12 +12,13 @@ W = Windows Workbench，T = 系统 TSF，O = Windows 系统界面或限定的文
 | gen.ttl / max-records / max-size / count / size / cleanup / cleanup-status | P1012–14、1039–47 期限 7/14/30/60/90 天默认 30，数量 100/500/1000/2000/5000 默认 1000，容量 1/5/10/25/50 MiB 默认 10；显示当前计数、文件大小，立即清理及结果 | W4，历史还须 Windows 默认关闭的明确同意；T 永不记录 | 边界裁剪、写失败、清理失败、撤回、无已验证记录 |
 | gen.clear-learning / clear-expressions / clear-hint / clear-status | P1062–65 分开清空、确认、说明和结果 | W4，两类数据不得相互删除；T 无此数据 | 切页取消确认、两种清空分别核对 |
 | cand.pinyin / pinyin-hint | P1068–70 显示拼音默认关，开关与说明 | W3/T8，T 下一组合 | 开关、双拼展示与原始 Enter 区分；候选窗实拍 |
-| cand.theme / orientation | P1161–64 主题、布局是不可用静态行 | W3/T8 原样呈现，平台固定主题和布局不冒充可选设置 | 无假控件；系统 DPI 与候选定位 |
+| cand.theme / orientation / horizontal-width | P1161–64 主题、布局是不可用静态行；方向、横向宽度是 Windows 扩展 | W3/T8 保留真实方向及宽度；不可调主题不做假选项 | 横/竖、宽度、DPI 与候选定位，TSF 下一组合刷新 |
 | input.method / scheme / jianpin / scheme-hint | P1654–69 全拼默认，双拼才显示方案：自然码、小鹤、微软、搜狗、紫光、智能 ABC、拼音加加；简拼默认开；双拼合法第二键分号、Enter 原编码 | W3/T8，应用后 T 下一组合 | 七方案、简拼、切换时不污染现有组合 |
 | input.english / emoji / candidate-hint | P1670–74 英文精确及补全、Emoji 独立开关，默认均开（C131–33） | W3/T9，资源可用才生效 | 有/无资源、开关、停用旧资源新组合 |
 | input.space-latin / space-digit / clipboard / datetime / v-tools / tool-hint | P191–98、1686–95 两独立空格默认关；macOS 剪贴板历史关、限 20 条内存；日期和 v 工具默认开 | W3 输入工具；剪贴板告知 macOS 限定，不移植自动监听；T 只纳入设计明确允许项 | 回归开关、原样 Enter、无自动剪贴板读取 |
 | input.switch / cn-punctuation / en-punctuation / smart | P1675–80 切换键 Shift/Control/Caps Lock/禁用；全角/半角独立，中文全角英文半角；结构标点默认开 | W3/T8，T 下一组合，系统 Caps Lock 不被替代 | 中英分别实测、URL 等半角、失焦、组合中切换 |
 | input.aux-on / aux-trigger / aux-annotation / aux-empty / aux-manage / aux-status / aux-hint | P1704–31 辅助码开关、触发键、注释、空段、转词库页、状态和说明；不用隐藏的内置笔画按钮 | W5/T9，装载与行为区分 | 选项与真实导入词表联动，撤销与坏文件 |
+| input.page-keys | Windows 范围明列的翻页键，不对应 Mac 独立设置行 | W3/T8，T 下一组合 | 翻页键选项和越界；不得改变原始 Enter |
 | input.apply / apply-status | P1681–84 应用输入设置与失败状态；即时单项与应用草稿不可混写 | W3/T7–9，独立的 TSF 发布状态 | 草稿未保存、失败、离线快照仅凭读取证据标示生效 |
 | fuzzy.z-zh / c-ch / s-sh / n-l / f-h / r-l | P1166–69 声母逐项开关，默认均关（C90–95） | W3/T8，T 下一组合 | 逐项候选与勾选回读 |
 | fuzzy.an-ang / en-eng / in-ing / ian-iang / uan-uang / availability / status | P1170–81 韵母逐项默认关，随后可用性及状态 | W3/T8，T 下一组合 | 引擎可用与降级；状态不误报 |

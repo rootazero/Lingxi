@@ -126,6 +126,24 @@ final class StatisticsIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedStatisticsDaySetterRetriesSameDayAndHostReplacementInvalidatesCache() {
+        let h = StatisticsHarness()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        h.backend.failDaySetter = true
+        h.controller.updateStatisticsDayIfNeeded(now: now)
+        XCTAssertNil(h.controller.statisticsDayCache)
+        h.backend.failDaySetter = false
+        h.controller.updateStatisticsDayIfNeeded(now: now)
+        XCTAssertEqual(h.backend.dayUpdates.count, 2)
+        XCTAssertNotNil(h.controller.statisticsDayCache)
+        let replacement = StatisticsHarness()
+        h.controller.bridge = replacement.bridge
+        XCTAssertNil(h.controller.statisticsDayCache)
+        h.controller.updateStatisticsDayIfNeeded(now: now)
+        XCTAssertEqual(replacement.backend.dayUpdates, [h.backend.dayUpdates[1]])
+    }
+
+    @MainActor
     func testCachedDayTransitionWithoutPerKeyFFI() {
         let h = StatisticsHarness()
 
@@ -271,8 +289,11 @@ private final class StatisticsTrackingBackend: HostBackend {
     }
 
     // Statistics methods
+    var failDaySetter = false
+
     func setStatisticsDay(_ day: UInt32) throws {
         dayUpdates.append(day)
+        if failDaySetter { throw NSError(domain: "StatisticsFixture", code: 1) }
     }
 
     func recordEnglishExposure(generation: UInt64, word: String) throws {

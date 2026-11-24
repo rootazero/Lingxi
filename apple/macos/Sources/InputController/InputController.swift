@@ -108,7 +108,9 @@ public final class InputController: IMKInputController {
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
     let secureInputProvider: @Sendable () -> Bool
-    var bridge: RustHostBridge?
+    var bridge: RustHostBridge? {
+        didSet { if oldValue !== bridge { statisticsDayCache = nil } }
+    }
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
     var appliedUtilitySettings: (Bool, Bool)?
@@ -405,6 +407,7 @@ public final class InputController: IMKInputController {
         }
         try bridge?.persist()
         trackB?.deactivate()
+        statisticsDayCache = nil
         if let bridge {
             _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
         } else {
@@ -3897,10 +3900,11 @@ public final class InputController: IMKInputController {
 
     internal func updateStatisticsDayIfNeeded(now: Date = Date()) {
         if let cached = statisticsDayCache, now < cached.nextRefresh { return }
+        guard let bridge else { return }
         let day = StatisticsDate.now(date: now).today
+        do { try bridge.setStatisticsDay(day) } catch { return }
         let next = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
         statisticsDayCache = (day, next)
-        try? bridge?.setStatisticsDay(day)
     }
 
     /// Update learning day (UTC ordinal days since Unix epoch) if needed.

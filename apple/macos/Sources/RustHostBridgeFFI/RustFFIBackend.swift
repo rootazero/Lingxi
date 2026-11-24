@@ -341,10 +341,38 @@ public final class RustFFIBackend: HostBackend {
 
     public func statistics() throws -> StatisticsSnapshot {
         guard let handle else { throw Self.destroyed() }
+        return try Self.decodeStatistics { raw, _ in UInt32(lx_host_statistics(handle, raw)) }
+    }
+
+    public func statistics(on day: UInt32) throws -> StatisticsSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        return try Self.decodeStatistics { raw, sections in
+            UInt32(lx_host_statistics_at(handle, day, raw, sections))
+        }
+    }
+
+    public static func savedStatistics(learnDirectory: URL, levelsURL: URL?, on day: UInt32) throws -> StatisticsSnapshot {
+        let learn = Array(learnDirectory.path.utf8)
+        let levels = Array((levelsURL?.path ?? "").utf8)
+        return try learn.withUnsafeBufferPointer { directory in
+            try levels.withUnsafeBufferPointer { table in
+                try decodeStatistics { raw, sections in
+                    UInt32(lx_statistics_read_saved(
+                        LxBytes(ptr: directory.baseAddress, len: UInt32(directory.count), _pad: 0),
+                        LxBytes(ptr: table.baseAddress, len: UInt32(table.count), _pad: 0), day, raw, sections))
+                }
+            }
+        }
+    }
+
+    private static func decodeStatistics(
+        _ query: (UnsafeMutablePointer<LxStatisticsSummary>, UnsafeMutablePointer<UInt32>) -> UInt32
+    ) throws -> StatisticsSnapshot {
         let zeroLevel = LxVocabularyLevel(level: (0, 0), total: 0, seen: 0, familiar: 0, committed: 0)
         let zeroCounts = LxUsageCounts(hanzi: 0, chinese_words: 0, english_words: 0, commits: 0)
         var raw = LxStatisticsSummary(size: UInt32(MemoryLayout<LxStatisticsSummary>.size), version: UInt32(LX_STATISTICS_VERSION), available: 0, levels_available: 0, usage: LxUsageSummary(today: zeroCounts, recent_7_days: zeroCounts, total: zeroCounts, active_days: 0, first_day: 0), vocabulary: LxVocabularySummary(seen: 0, familiar: 0, committed: 0, used: 0, new_this_week: 0, levels: (zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel)))
-        let status = UInt32(lx_host_statistics(handle, &raw))
+        var sections = UInt32.max // Sentinel: the legacy entry point does not write a section mask.
+        let status = query(&raw, &sections)
         guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
 
         // Convert usage counts
@@ -383,7 +411,13 @@ public final class RustFFIBackend: HostBackend {
             levels: levels
         )
 
-        return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0, usage: usage, vocabulary: vocabulary)
+        if sections == UInt32.max {
+            return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0,
+                                      usage: usage, vocabulary: vocabulary)
+        }
+        return StatisticsSnapshot(usageAvailable: sections & UInt32(LX_STATISTICS_SECTION_USAGE) != 0,
+                                  vocabularyAvailable: sections & UInt32(LX_STATISTICS_SECTION_VOCABULARY) != 0,
+                                  levelsAvailable: raw.levels_available != 0, usage: usage, vocabulary: vocabulary)
     }
 
     public func persist() throws {

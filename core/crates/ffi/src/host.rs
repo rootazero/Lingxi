@@ -108,14 +108,16 @@ where
     let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(saved) = state.as_mut() {
         saved.active -= 1;
-        if saved.active == 0 {
-            let saved = state
-                .take()
-                .expect("active saved guard owns the dispatcher");
+        if saved.active == 0
+            && let Some(saved) = state.take()
+        {
             // take_hook waits for in-flight callbacks; dropping the dispatcher releases its Arc.
             drop(std::panic::take_hook());
-            let previous = std::sync::Arc::into_inner(saved.previous)
-                .expect("dispatcher was the only other owner");
+            let previous: PanicHook = match std::sync::Arc::try_unwrap(saved.previous) {
+                Ok(previous) => previous,
+                // Another library could have taken the installed dispatcher and kept it alive.
+                Err(previous) => Box::new(move |info| previous(info)),
+            };
             std::panic::set_hook(previous);
         }
     }

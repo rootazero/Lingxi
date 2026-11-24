@@ -31,12 +31,19 @@ public struct VocabularySummary: Equatable, Sendable {
 }
 
 public struct StatisticsSnapshot: Equatable, Sendable {
-    public let available: Bool
+    public var available: Bool { usageAvailable || vocabularyAvailable }
+    public let usageAvailable: Bool
+    public let vocabularyAvailable: Bool
     public let levelsAvailable: Bool
     public let usage: UsageSummary
     public let vocabulary: VocabularySummary
     public init(available: Bool, levelsAvailable: Bool, usage: UsageSummary = UsageSummary(), vocabulary: VocabularySummary = VocabularySummary()) {
-        self.available = available; self.levelsAvailable = levelsAvailable; self.usage = usage; self.vocabulary = vocabulary
+        self.init(usageAvailable: available, vocabularyAvailable: available, levelsAvailable: levelsAvailable,
+                  usage: usage, vocabulary: vocabulary)
+    }
+    public init(usageAvailable: Bool, vocabularyAvailable: Bool, levelsAvailable: Bool,
+                usage: UsageSummary = UsageSummary(), vocabulary: VocabularySummary = VocabularySummary()) {
+        self.usageAvailable = usageAvailable; self.vocabularyAvailable = vocabularyAvailable; self.levelsAvailable = levelsAvailable; self.usage = usage; self.vocabulary = vocabulary
     }
     public static let unavailable = StatisticsSnapshot(available: false, levelsAvailable: false)
 }

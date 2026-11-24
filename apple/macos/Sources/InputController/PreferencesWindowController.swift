@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import CandidatePanelController
 import CloudAI
 import HostSupport
+import LingxiDictionaryStorage
 import RustHostBridge
 import RustHostBridgeFFI
 
@@ -179,6 +180,79 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 分类 → 内容页；初始化时一次创建，切换只改可见性。
     private var pageViews: [PreferencesCategory: NSView] = [:]
     /// 侧栏选中状态（纯值模型，测试可独立驱动）。
+    let statisticsPage = StatisticsPageView(frame: .zero)
+    private var statisticsWindowShown = false
+    private var statisticsRefreshID: UUID?
+    private var statisticsTask: Task<Void, Never>?
+    // Navigation tests inject a fixed day and queries without opening user files.
+    var statisticsDay: () -> UInt32 = { StatisticsDate.now().today }
+    var liveStatistics: ((UInt32) throws -> StatisticsSnapshot?)?
+    var historicalStatistics: (@MainActor (URL, URL, UInt32) async -> StatisticsSnapshot)?
+
+    private nonisolated static func readSavedStatistics(root: URL, directory: URL, day: UInt32) -> StatisticsSnapshot {
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict", isDirectory: true))
+        let levels = (try? installation.hostResources())?.levels?.url
+        return (try? RustFFIBackend.savedStatistics(learnDirectory: directory, levelsURL: levels, on: day)) ?? .unavailable
+    }
+
+    @discardableResult
+    func setStatisticsWindowShown(_ shown: Bool) -> Task<Void, Never>? {
+        statisticsWindowShown = shown
+        updateStatisticsVisibility()
+        return statisticsTask
+    }
+
+    private func updateStatisticsVisibility() {
+        guard statisticsWindowShown, selectedCategory == .statistics else {
+            statisticsRefreshID = nil
+            statisticsTask?.cancel()
+            statisticsTask = nil
+            return
+        }
+        // Sidebar delegate and programmatic selection can both report the same visit.
+        guard statisticsRefreshID == nil else { return }
+        let id = UUID()
+        statisticsRefreshID = id
+        statisticsPage.showLoading()
+        let root = configStore.configurationDirectoryURL
+        let day = statisticsDay()
+        let queried: StatisticsSnapshot?
+        if let liveStatistics {
+            queried = try? liveStatistics(day)
+        } else {
+            queried = try? activeController()?.bridge?.statistics(on: day)
+        }
+        let live = queried.flatMap { $0.available ? $0 : nil }
+        let historical = historicalStatistics
+        statisticsTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let directory = root.appendingPathComponent("learn", isDirectory: true)
+            let injected: StatisticsSnapshot?
+            if live == nil, let historical {
+                injected = await historical(root, directory, day)
+            } else {
+                injected = nil
+            }
+            guard !Task.isCancelled else { return }
+            // Only value inputs cross to the filesystem worker.
+            let worker = Task.detached { () -> (StatisticsSnapshot, String, String) in
+                guard !Task.isCancelled else { return (.unavailable, directory.path, "") }
+                let snapshot = live ?? injected ?? Self.readSavedStatistics(root: root, directory: directory, day: day)
+                guard !Task.isCancelled else { return (.unavailable, directory.path, "") }
+                let status = Self.learningDataStatus(directory: directory)
+                return (snapshot, status.directory, status.footprint)
+            }
+            let (snapshot, path, footprint) = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled, self.statisticsRefreshID == id else { return }
+            self.statisticsPage.update(snapshot: snapshot, dataDirectory: path, footprint: footprint,
+                                       savedOnly: live == nil && snapshot.available)
+        }
+    }
+
     private var sidebarSelection = PreferencesSidebarSelection()
     /// 输入法类型与双拼方案控件。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -634,9 +708,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     /// 学习目录真实占用（只读；不读取或展示任何输入内容）。
-    static func learningDataStatus(configStore: LingxiConfigurationStore,
-                                   fileManager: FileManager = .default) -> (directory: String, footprint: String) {
-        let directory = configStore.configurationDirectoryURL.appendingPathComponent("learn", isDirectory: true)
+    nonisolated static func learningDataStatus(directory: URL,
+                                               fileManager: FileManager = .default) -> (directory: String, footprint: String) {
         guard fileManager.fileExists(atPath: directory.path) else {
             return (directory.path, "尚未创建（还没有已上屏的学习记录）")
         }
@@ -1210,11 +1283,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ])
 
 
-        let statistics = Self.learningDataStatus(configStore: configStore)
-        let statisticsSection = StatisticsPageView.render(
-            snapshot: (try? activeController()?.bridge?.statistics()) ?? .unavailable,
-            dataDirectory: statistics.directory,
-            footprint: statistics.footprint)
+
 
 
         let advancedSection = PreferencesRowFactory.section(title: "文件位置", rows: [
@@ -1251,7 +1320,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .cloud: Self.makePage(category: .cloud, sections: [aiStack]),
             .voice: Self.makePage(category: .voice, sections: [makeVoiceSection()]),
             .dictionary: Self.makePage(category: .dictionary, sections: [dictionarySection]),
-            .statistics: Self.makePage(category: .statistics, sections: [statisticsSection]),
+            .statistics: Self.makeStatisticsPage(statisticsPage),
             .advanced: Self.makePage(category: .advanced, sections: [advancedStack]),
             .about: Self.makePage(category: .about, sections: [aboutSection])
         ]
@@ -1380,6 +1449,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 切换右侧内容页并推进选中模型。
     private func showPage(for category: PreferencesCategory) {
         sidebarSelection.select(category)
+        updateStatisticsVisibility()
         for (candidate, page) in pageViews {
             page.isHidden = candidate != category
         }
@@ -2127,6 +2197,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     /// 内容页：标题 + 区块，放进可滚动容器（窗口最小高度下也能看到全部项）。
+    private static func makeStatisticsPage(_ content: StatisticsPageView) -> NSView {
+        let page = NSView()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        page.setAccessibilityIdentifier(PreferencesCategory.statistics.pageIdentifier)
+        let title = NSTextField(labelWithString: PreferencesCategory.statistics.displayName)
+        title.font = .boldSystemFont(ofSize: PreferencesLayout.pageTitleSize)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(title)
+        page.addSubview(content)
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: PreferencesLayout.pagePadding),
+            title.topAnchor.constraint(equalTo: page.topAnchor, constant: PreferencesLayout.pagePadding),
+            content.topAnchor.constraint(equalTo: title.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: page.bottomAnchor)
+        ])
+        return page
+    }
+
     private static func makePage(category: PreferencesCategory, sections: [NSView]) -> NSView {
         let title = NSTextField(labelWithString: category.displayName)
         title.font = .boldSystemFont(ofSize: PreferencesLayout.pageTitleSize)
@@ -2201,6 +2292,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         NSApplication.shared.activate(ignoringOtherApps: true)
         super.showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
+        setStatisticsWindowShown(window?.isVisible == true)
     }
 
     /// 测试入口：用临时目录的 L2SettingsStore 覆盖默认路径。
@@ -2217,6 +2309,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     
     /// 窗口关闭时恢复原始激活策略
     public func windowWillClose(_ notification: Notification) {
+        setStatisticsWindowShown(false)
         voiceHotkeyRecorder.cancelRecording()
         voiceRefreshTask?.cancel()
         if originalActivationPolicy == .accessory {

@@ -4,6 +4,31 @@ import XCTest
 import HostSupport
 
 final class StatisticsFFITests: XCTestCase {
+    func testDateAddressedLiveAndSavedDecodeTheSamePartialFixture() throws {
+        guard let dictPath = ProcessInfo.processInfo.environment["LINGXI_T7_DICT"] else {
+            throw XCTSkip("LINGXI_T7_DICT must point to a synthetic test dictionary")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "20261123\t4\t1\t0\t1\n20261124\t7\t2\t0\t2\n".write(
+            to: directory.appendingPathComponent("usage-v1.tsv"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("english-vocabulary-v1.tsv"),
+                                                withIntermediateDirectories: false)
+        let backend = try RustFFIBackend(config: HostConfig(dictPath: dictPath, learnDir: directory.path,
+                                                            pageSize: 8, scheme: HostConfig.schemeQuanpin))
+        defer { backend.destroy() }
+        let live = try backend.statistics(on: 20261124)
+        let saved = try RustFFIBackend.savedStatistics(learnDirectory: directory, levelsURL: nil, on: 20261124)
+        XCTAssertEqual(live, saved)
+        XCTAssertTrue(live.available)
+        XCTAssertTrue(live.usageAvailable)
+        XCTAssertFalse(live.vocabularyAvailable)
+        XCTAssertFalse(live.levelsAvailable)
+        XCTAssertEqual(live.usage.today.hanzi, 7)
+        XCTAssertEqual(live.usage.total.hanzi, 11)
+    }
+
     /// Verifies complete StatisticsSnapshot conversion including today/recent/total usage,
     /// active days, first day, vocabulary totals (seen/committed/used), and exact counts
     /// for different commit kinds (Candidate vs Direct) and exposure deduplication.

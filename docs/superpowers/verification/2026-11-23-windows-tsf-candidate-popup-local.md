@@ -87,6 +87,19 @@ TSF 写会话和布局刷新仍同步检查宿主显示许可与前台，仅把�
 - 保留版本重新通过 `cargo fmt --check`、20 项 Rust 单元测试、1 项 COM 集成测试、锁定发布构建及 `local-diagnostic` 检查；见同一隔离 worktree 的 `rdp-retained-rust.log`。先前同版本的真实记事本与 Edge 功能验收记录仍适用。另一次已撤回异步版的记事本复测正确定位并操作了合成文档，但 8 次切换均未映射该临时 DLL，未计为通过；合成测试标签已关闭，未关闭现存的其他标签。该轮确认测试注册、根信任和目录均已清理，正常 DLL 未变化；见 `rdp-notepad.log`。
 - 单屏上补做了不修改当前 Windows 设置的 Win32 GDI 绘制测试：在临时源码副本中注入浅色、深色和高对比模式状态，使用生产字体、布局和绘制代码渲染位图，逐一验证高亮及普通单元背景像素，高对比分支从 Windows `GetSysColor` 取色（`rdp-gdi-theme.log`）。这不是切换实际桌面主题或实际 Narrator 播报测试。没有调整系统主题或读屏设置。
 
+## 2026-11-24：分离首帧可见与按键回调
+
+用户确认本机无实体显示器，要求跳过依赖高刷新率会话的验收，不等于放宽按键回调的 5 ms 门槛。32 Hz RDP 中，不加载输入法的 GDI 原生窗口对照在每种模式采集 100 帧：重绘已有窗口首帧可见 P95 63.581 ms，新显示窗口 P95 60.956 ms。20 ms 首帧门槛在本轮跳过，不标为通过。
+
+另在同一会话用隔离、临时签名的 Edge 测试档案独立测量 `OnKeyDown`，不计等待屏幕出帧的时间。每轮 100 次：确认专用普通字段为空且保持焦点，输入 `n` 并经 UIA 读回组合串，再按 Escape 清空。两个版本均通过 `nihao` 组合、Tab 不夺焦、Escape 清空、Space/数字准确提交 `你好`、Enter 原样提交，以及合成密码字段直通。计时单位为 ms：
+
+| 版本 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| `7a4b8eb1` 同步渲染源码（仅添加计时探针） | 11.438 | 14.787 | 292.179 |
+| 精确相同的布局输入和候选数据复用已显示帧（仅隔离实验） | 10.596 | 14.020 | 14.709 |
+
+单纯复用相同帧没有达到 5 ms，未修改产品代码或合入 TSF。原始证据在 `.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/`：`callback-only.csv`、`callback-reuse.csv`、`callback-{only,reuse}-host.log`、`callback-reuse-cleanup.log`、`floor-refresh/retest-20261124-181835-{paint,show}.csv`。两轮原输入法列表及默认覆盖不变，临时注册与信任均移除，正常 DLL 未变；复用轮被延迟释放的隔离 DLL 随后经哈希校验删除，目录回读不存在。
+
 ## 清理
 
 发起账户原输入法列表和默认覆盖对比一致；测试用户 TIP、机器 COM/CTF TIP 及精确临时根信任均已消失。已有记事本进程仍映射测试 DLL，未关闭其中其他标签或重启机器；只将隔离 `C:/Program Files/Lingxi Candidate QA c494fa26/product-signed.dll` 和其目录登记为下次 Windows 重启时删除，已回读两条记录。签名证书文件已从该目录移除。清理日志：`%TEMP%/lingxi-popup-c494fa26/cleanup-elevated-retry.log`。复验各轮也移除了测试注册及精确临时信任；Edge 最终计时轮文件已移除，早期三轮被宿主保留的隔离 DLL 及其目录已单独排队重启清理（`.superpowers/sdd/2026-11-23-windows-tsf-candidate-popup/latency-qa-cleanup.log`）。分段复测各轮没有保留测试注册或信任，六个临时安装目录均已移除（同目录 `phase-*-host.log` 和 `phase-cleanup.log`）。异步计时轮的 `phase-coalesced`、`phase-dxgi-stage2` 目录已移除。发布构建三轮测试均撤销了注册和临时信任，被占用的三组测试 DLL 及其专用目录（`c494fa27`、`c494fa28`、`c494fa29`）已逐一核对哈希并排队重启删除，没有关闭现有记事本或重启机器；日志为对应 `%TEMP%/lingxi-popup-<编号>/cleanup-elevated-retry.log`。正常安装目录 `C:/Program Files/lingxi/tsf` 未写入，复验前后 DLL SHA-256 一致（`E3AB6BFD317C57A02FC35AB15418988D3B1999930CB35B3FDE642A94BE8F6EFE`）。

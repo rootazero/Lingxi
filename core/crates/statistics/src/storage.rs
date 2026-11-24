@@ -1,6 +1,6 @@
 use crate::{LevelTable, StatisticsAvailability, StatisticsStore, Usage, VocabularyEntry};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 impl StatisticsStore {
     pub fn open(d: &Path, l: Option<&Path>) -> Self {
@@ -80,10 +80,7 @@ impl StatisticsStore {
             .directory
             .clone()
             .ok_or_else(|| io::Error::other("persistence unavailable"))?;
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(d.join("usage-v1.tsv"))?;
+        let mut f = open_append_log(&d.join("usage-v1.tsv"), !self.pending_usage.is_empty())?;
         for (day, u) in &self.pending_usage {
             writeln!(
                 f,
@@ -94,10 +91,10 @@ impl StatisticsStore {
         f.flush()?;
         self.pending_usage.clear();
         compact_usage(&d.join("usage-v1.tsv"))?;
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(d.join("english-vocabulary-v1.tsv"))?;
+        let mut f = open_append_log(
+            &d.join("english-vocabulary-v1.tsv"),
+            !self.dirty_words.is_empty(),
+        )?;
         for w in &self.dirty_words {
             if let Some(v) = self.vocabulary.get(w) {
                 writeln!(
@@ -114,6 +111,26 @@ impl StatisticsStore {
         Ok(())
     }
 }
+fn open_append_log(path: &Path, has_records: bool) -> io::Result<File> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(has_records)
+        .append(true)
+        .open(path)?;
+    if has_records && file.metadata()?.len() != 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            // A bare newline could revive a syntactically valid but unfinished row.
+            // Both formats require exactly five fields with a numeric last field,
+            // so this suffix invalidates any torn row before the following append.
+            file.write_all(b"\t!\n")?;
+        }
+    }
+    Ok(file)
+}
+
 fn read_complete_rows(path: &Path, row: impl FnMut(&str)) -> io::Result<()> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -374,6 +391,41 @@ mod tests {
             .today
             .commits,
             2
+        );
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn append_after_torn_tails_keeps_new_records_without_reviving_old_fragments() {
+        let p = dir();
+        let usage = p.join("usage-v1.tsv");
+        let vocabulary = p.join("english-vocabulary-v1.tsv");
+        let saved_usage = "20261122\t4\t1\t0\t1\n20261123\t99\t0\t0\t99";
+        let saved_vocabulary = "alpha\t1\t0\t0\t20261122\ntorn";
+        fs::write(&usage, saved_usage).unwrap();
+        fs::write(&vocabulary, saved_vocabulary).unwrap();
+        let mut s = StatisticsStore::open(&p, None);
+        assert_eq!(fs::read_to_string(&usage).unwrap(), saved_usage);
+        assert_eq!(fs::read_to_string(&vocabulary).unwrap(), saved_vocabulary);
+        s.record_usage(
+            20261124,
+            UsageDelta::from_text("字", EnglishCommitKind::Direct),
+        );
+        s.record_exposure(20261124, "hello");
+        s.persist().unwrap();
+        s.persist().unwrap();
+
+        let reloaded = StatisticsStore::open_read_only(&p, None);
+        assert_eq!(snapshot(&reloaded).usage.total.hanzi, 5);
+        assert_eq!(snapshot(&reloaded).usage.today.commits, 1);
+        assert_eq!(reloaded.usage.len(), 2);
+        assert_eq!(
+            reloaded
+                .vocabulary
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["alpha", "hello"]
         );
         fs::remove_dir_all(p).unwrap();
     }

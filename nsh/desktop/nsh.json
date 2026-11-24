@@ -5,5 +5,10 @@
   "build": 1,
   "rust": ".",
   "nsh": "=0.6.0",
+  "window": {
+    "title": "灵犀偏好设置",
+    "defaultSize": { "width": 820, "height": 600 },
+    "minSize": { "width": 780, "height": 540 }
+  },
   "capabilities": { "application": true, "host": ["persist", "applySettings", "reloadConfig", "aiPreferences", "configureAi", "dictionaryUpdates", "dictionaryUpdateCommand"], "windows": true }
 }

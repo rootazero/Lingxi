@@ -55,7 +55,7 @@ export function Workbench(props: {
   settings: DesktopSettings;
   initialPersistenceError?: string;
   initialPreviewOpen?: boolean;
-  preserveInitialWindowBounds?: boolean;
+  resizeSettingsForMenu?: boolean;
   /** Test-controlled capture seam; production defaults to the native owned component. */
   capture?: typeof OwnedWindowInput;
   /** Test-controlled dialog seam; production defaults to the native owned component. */
@@ -163,11 +163,6 @@ export function Workbench(props: {
   const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   let focusCompositionInput = () => {};
   const windowRef = currentWindow();
-  windowRef.set({ title: "灵犀偏好设置", minSize: { width: 640, height: 540 } });
-  if (!props.preserveInitialWindowBounds) {
-    windowRef.setBounds({ size: { width: 820, height: 600 } });
-    windowRef.center();
-  }
   const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
   const dictionaryOperation = signal(controller.state.dictionaryOperation);
   const learning = signal(controller.state.learning);
@@ -440,6 +435,19 @@ export function Workbench(props: {
     },
   ]);
   Menu.setMenuBar("autoHide");
+
+  if (props.resizeSettingsForMenu !== false) {
+    // Win32 attaches its application menu after applying the manifest's client size.
+    // Measure the completed frame once; subsequent resizes belong to the user.
+    const timer = setTimeout(() => {
+      const window = windowRef.state();
+      if (!window?.visible) return;
+      const { width, height } = window.contentBounds.size;
+      if (width !== 820 || height >= 600 || height < 570) return;
+      windowRef.setBounds({ size: { height: window.bounds.size.height + 600 - height } });
+    }, 250);
+    cleanup(() => clearTimeout(timer));
+  }
 
   function dictionaryInfo() {
     const info = dictionary();

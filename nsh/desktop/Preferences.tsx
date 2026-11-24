@@ -1,7 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
-import { windowState } from "nsh/desktop";
+import { PreferenceFormRow, PreferenceSection, preferenceLayout } from "./PreferenceLayout";
 import { cloudScopes } from "./native";
 import { activeTheme } from "./theme";
 import { voiceStatus } from "./voiceStatus";
@@ -51,7 +51,7 @@ const finalFuzzy = [
   { label: "uan ↔ uang", bit: 1 << 10 },
 ] as const;
 
-type PreferenceCategory = "general" | "candidateWindow" | "chineseInput" | "fuzzy" | "cloud" | "voice" | "dictionary" | "statistics";
+export type PreferenceCategory = "general" | "candidateWindow" | "chineseInput" | "fuzzy" | "cloud" | "voice" | "dictionary" | "statistics" | "advanced" | "about";
 
 type ConfirmationKind = "statistics" | "expressions";
 type ConfirmationRequest = {
@@ -70,6 +70,8 @@ const categories: readonly { id: PreferenceCategory; label: string }[] = [
   { id: "voice", label: "语音输入" },
   { id: "dictionary", label: "词库" },
   { id: "statistics", label: "统计" },
+  { id: "advanced", label: "高级" },
+  { id: "about", label: "关于" },
 ];
 
 export function Preferences(props: {
@@ -105,7 +107,6 @@ export function Preferences(props: {
   const theme = computed(activeTheme);
   const category = signal<PreferenceCategory>("general");
   const pendingConsent = signal<{ scope: string; endpoint: string } | null>(null);
-  const compactLayout = () => (windowState()?.contentBounds.size.width ?? 1000) < 760;
   const confirmationEpoch = signal(0);
   const confirmStatistics = signal<ConfirmationRequest | null>(null);
   const confirmExpressions = signal<ConfirmationRequest | null>(null);
@@ -114,7 +115,7 @@ export function Preferences(props: {
 
   function SettingsSwitch(field: { checked: boolean; accessibilityLabel: string; onChange: (event: { checked: boolean }) => void; children?: JSX.Element }) {
     return <Switch checked={field.checked} accessibilityLabel={field.accessibilityLabel} onChange={field.onChange}
-      style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 28 }}
+      style={{ flexDirection: "row", alignItems: "center", gap: preferenceLayout.columnGap, minHeight: preferenceLayout.rowHeight }}
       focusStyle={{ borderWidth: 2, borderColor: theme().focusRing }}
       trackStyle={{ width: 36, height: 20, padding: 2, borderRadius: 10, flexShrink: 0, backgroundColor: field.checked ? theme().controlOnBackground : theme().controlOffBackground }}
       thumbStyle={{ width: 16, height: 16, borderRadius: 8, backgroundColor: theme().controlThumb, transform: [{ translateX: field.checked ? 16 : 0 }] }}
@@ -126,7 +127,7 @@ export function Preferences(props: {
       <Button
         accessibilityLabel={accessibilityLabel}
         selected={selected}
-        style={{ minHeight: 28, paddingHorizontal: 8, borderWidth: 1, borderColor: theme().controlBorder, borderRadius: 4 }}
+        style={{ minHeight: preferenceLayout.rowHeight, paddingHorizontal: 8, borderWidth: 1, borderColor: theme().controlBorder, borderRadius: 4 }}
         focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}
         selectedStyle={{ backgroundColor: theme().selectionBackground, borderColor: theme().selectionBackground }}
         onPress={onPress}
@@ -244,8 +245,7 @@ export function Preferences(props: {
     onPick: (value: number) => void;
   }): JSX.Element {
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-        <Text style={{ ...textStyle(), minWidth: 116 }}>{field.label}</Text>
+      <PreferenceFormRow label={field.label}>
         <Select
           testID={field.testID}
           accessibilityLabel={`${field.label}：${field.value} ${field.unit}`}
@@ -274,21 +274,18 @@ export function Preferences(props: {
             </View>
           }
         />
-      </View>
+      </PreferenceFormRow>
     );
   }
 
   function generalPage() {
-    const groupHeading = () => ({ ...textStyle(), fontSize: 14, fontWeight: "bold" as const });
     return (
-      <View style={{ gap: 20 }}>
-        <View style={{ gap: 10 }}>
-          <Text style={groupHeading()}>候选</Text>
+      <>
+        <PreferenceSection title="候选">
           <GeneralNumberChoice label="每页候选数" testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
             onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
-        </View>
-        <View style={{ gap: 10, paddingTop: 16, borderTopWidth: 1, borderTopColor: theme().divider }}>
-          <Text style={groupHeading()}>学习</Text>
+        </PreferenceSection>
+        <PreferenceSection title="隐私与按应用控制">
           <SettingsSwitch checked={props.settings.learningPaused} accessibilityLabel="暂停学习"
             onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}>
             <Text style={textStyle()}>暂停学习</Text>
@@ -296,14 +293,13 @@ export function Preferences(props: {
           <GeneralNumberChoice label="主动选词调频次数" testID="settings-selection-threshold" value={props.settings.selectionThreshold} values={[1, 2, 3, 4]} unit="次"
             onPick={(selectionThreshold) => applySettings({ ...props.settings, selectionThreshold })} />
           <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
-        </View>
-      </View>
+        </PreferenceSection>
+      </>
     );
   }
 
   function statisticsPage() {
-    return <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>学习维护</Text>
+    return <PreferenceSection title="学习维护">
         <Text style={secondaryStyle()}>学习状态：{props.learning.learningEnabled ? "已启用" : "已停用"}</Text>
         <Text style={secondaryStyle()}>用户词：{props.learning.userWords} · 计数：{props.learning.counts} · n-gram：{props.learning.ngrams} · tick：{props.learning.tick}</Text>
         <Text style={secondaryStyle()}>丢弃：{props.learning.droppedEntries} · 跳过：{props.learning.skippedLines} · 阻止文件：{props.learning.blockedFiles} · 损坏文件：{props.learning.corruptFiles}</Text>
@@ -350,7 +346,7 @@ export function Preferences(props: {
         <If when={props.maintenanceError.length > 0}>
           <Text style={secondaryStyle()}>{props.maintenanceError}</Text>
         </If>
-    </View>;
+    </PreferenceSection>;
   }
 
   function voicePage() {
@@ -365,33 +361,8 @@ export function Preferences(props: {
 
   function candidateWindowPage() {
     return (
-      <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>候选窗口</Text>
-        <Text style={secondaryStyle()}>候选方向：{props.settings.candidateOrientation}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {choiceButton("横排 · horizontal", "横排 · horizontal", props.settings.candidateOrientation === "horizontal", () => applySettings({ ...props.settings, candidateOrientation: "horizontal" }))}
-          {choiceButton("竖排 · vertical", "竖排 · vertical", props.settings.candidateOrientation === "vertical", () => applySettings({ ...props.settings, candidateOrientation: "vertical" }))}
-        </View>
-        <Text style={secondaryStyle()}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
-        <View style={{ flexDirection: "row", minWidth: 280, gap: 8 }}>
-          <Slider
-            accessibilityLabel="横向候选宽度"
-            min={280}
-            max={800}
-            step={1}
-            value={props.settings.candidateHorizontalWidth}
-            onChangeEnd={(event) => {
-              if (typeof event.value !== "number") return;
-              applySettings({ ...props.settings, candidateHorizontalWidth: event.value });
-            }}
-            style={{ flex: 1, minWidth: 280, minHeight: 28 }}
-            trackStyle={{ height: 20 }}
-            indicatorStyle={{ height: 4, backgroundColor: theme().divider }}
-            rangeStyle={{ backgroundColor: theme().selectionBackground }}
-            thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionBackground }}
-          />
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <>
+        <PreferenceSection title="候选窗">
           <SettingsSwitch
             checked={props.settings.showPinyinInCandidates}
             accessibilityLabel="候选中显示拼音"
@@ -400,8 +371,34 @@ export function Preferences(props: {
             <Text style={textStyle()}>候选中显示拼音</Text>
           </SettingsSwitch>
           <Text style={secondaryStyle()}>拼音辅助行：{props.settings.showPinyinInCandidates ? "显示" : "隐藏"}</Text>
-        </View>
-      </View>
+        </PreferenceSection>
+        <PreferenceSection title="工作台外观">
+          <Text style={secondaryStyle()}>候选方向：{props.settings.candidateOrientation}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {choiceButton("横排 · horizontal", "横排 · horizontal", props.settings.candidateOrientation === "horizontal", () => applySettings({ ...props.settings, candidateOrientation: "horizontal" }))}
+            {choiceButton("竖排 · vertical", "竖排 · vertical", props.settings.candidateOrientation === "vertical", () => applySettings({ ...props.settings, candidateOrientation: "vertical" }))}
+          </View>
+          <Text style={secondaryStyle()}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
+          <View style={{ flexDirection: "row", minWidth: 280, gap: 8 }}>
+            <Slider
+              accessibilityLabel="横向候选宽度"
+              min={280}
+              max={800}
+              step={1}
+              value={props.settings.candidateHorizontalWidth}
+              onChangeEnd={(event) => {
+                if (typeof event.value !== "number") return;
+                applySettings({ ...props.settings, candidateHorizontalWidth: event.value });
+              }}
+              style={{ flex: 1, minWidth: 280, minHeight: preferenceLayout.rowHeight }}
+              trackStyle={{ height: 20 }}
+              indicatorStyle={{ height: 4, backgroundColor: theme().divider }}
+              rangeStyle={{ backgroundColor: theme().selectionBackground }}
+              thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionBackground }}
+            />
+          </View>
+        </PreferenceSection>
+      </>
     );
   }
 
@@ -432,10 +429,8 @@ export function Preferences(props: {
     );
   }
   function AiInputRow(field: { label: string; value: string; onChange: (value: string) => void; masked?: boolean; placeholder?: string }) {
-    const compact = compactLayout;
     return (
-        <View style={{ flexDirection: compact() ? "column" : "row", alignItems: compact() ? "stretch" : "center", gap: 8 }}>
-          <Text style={{ width: compact() ? undefined : 110, fontSize: 13, color: theme().settingsSecondaryText }}>{field.label}</Text>
+      <PreferenceFormRow label={field.label}>
           <View style={{ flex: 1, minWidth: 0, minHeight: 24, justifyContent: "center", borderWidth: 1, borderColor: theme().controlBorder, paddingHorizontal: 8, paddingVertical: 4 }}>
           <Input
             accessibilityLabel={field.label}
@@ -449,7 +444,7 @@ export function Preferences(props: {
             onChange={(event) => field.onChange(event.value)}
           />
         </View>
-      </View>
+      </PreferenceFormRow>
     );
   }
 
@@ -468,7 +463,8 @@ export function Preferences(props: {
     const cloudConsent = () => props.aiPreferences.cloudConsent;
     return (
       <View style={{ flexDirection: "column", gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: theme().divider }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>AI 与云服务</Text>
+        <Text style={{ fontSize: preferenceLayout.sectionTitleSize, fontWeight: "bold", color: theme().settingsText }}>AI 与云服务</Text>
+        <Text style={secondaryStyle()}>{props.aiState.availability}</Text>
         {aiToggle("启用 AI", draft().masterEnabled, (masterEnabled) => props.onAiDraftChange({ masterEnabled }))}
         <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
           <Text style={{ color: theme().settingsText }}>候选增强（L2）</Text>
@@ -536,11 +532,9 @@ export function Preferences(props: {
     );
   }
 
-  function AiSaveFooter() {
+  function AiSaveActions() {
     return (
-      <View style={{ alignItems: "center", paddingHorizontal: compactLayout() ? 16 : 24, paddingVertical: 12,
-        borderTopWidth: 1, borderTopColor: theme().divider }}>
-        <View style={{ width: "100%", maxWidth: 640, gap: 8 }}>
+      <View style={{ gap: preferenceLayout.rowGap }}>
           <If when={props.aiSaveStatus.message}>
             <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
           </If>
@@ -550,7 +544,6 @@ export function Preferences(props: {
             focusStyle={{ borderColor: theme().selectionText }}>
             <Text style={{ fontSize: 14, fontWeight: "bold", color: theme().selectionText }}>保存 AI 设置</Text>
           </Button>
-        </View>
       </View>
     );
   }
@@ -616,12 +609,10 @@ export function Preferences(props: {
 
   function fuzzyPage() {
     return (
-      <View style={{ flexDirection: "column", gap: 8 }}>
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>声母模糊</Text>
-        {fuzzySwitches(initialFuzzy)}
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>韵母模糊</Text>
-        {fuzzySwitches(finalFuzzy)}
-      </View>
+      <>
+        <PreferenceSection title="声母">{fuzzySwitches(initialFuzzy)}</PreferenceSection>
+        <PreferenceSection title="韵母">{fuzzySwitches(finalFuzzy)}</PreferenceSection>
+      </>
     );
   }
 
@@ -702,26 +693,27 @@ export function Preferences(props: {
     );
   }
 
-  function activePage() {
-    switch (category()) {
+  function activePage(page: PreferenceCategory) {
+    switch (page) {
       case "candidateWindow": return candidateWindowPage();
       case "chineseInput": return chineseInputPage();
       case "fuzzy": return fuzzyPage();
-      case "cloud": return <AiSettingsSection />;
+      case "cloud": return <><AiSettingsSection /><AiSaveActions /></>;
       case "voice": return voicePage();
       case "statistics": return statisticsPage();
       case "dictionary": return dictionaryPage();
+      case "advanced": return <PreferenceSection title="文件位置"><Text style={secondaryStyle()}>此版本暂不能从设置打开配置文件或数据目录。</Text></PreferenceSection>;
+      case "about": return <PreferenceSection title="灵犀输入法"><Text style={secondaryStyle()}>当前版本不提供自动更新通道。</Text></PreferenceSection>;
       case "general": return generalPage();
     }
   }
 
   return (
-    <View testID="preferences-surface" style={{ flex: 1, flexDirection: compactLayout() ? "column" : "row", backgroundColor: theme().settingsBackground }}>
+    <View testID="preferences-surface" style={{ flex: 1, flexDirection: "row", backgroundColor: theme().settingsBackground }}>
         <View
-          style={compactLayout()
-            ? { flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 12, backgroundColor: theme().navigationBackground, borderBottomWidth: 1, borderBottomColor: theme().divider }
-            : { flexDirection: "column", gap: 4, width: 192, flexShrink: 0, padding: 12, backgroundColor: theme().navigationBackground, borderRightWidth: 1, borderRightColor: theme().divider }}
-          accessibilityLabel={compactLayout() ? "设置导航布局：顶部导航" : "设置导航布局：左侧栏"}
+          style={{ flexDirection: "column", width: preferenceLayout.sidebarWidth, flexShrink: 0, padding: 8,
+            backgroundColor: theme().navigationBackground, borderRightWidth: 1, borderRightColor: theme().divider }}
+          accessibilityLabel="设置导航布局：左侧栏"
         >
           <Each of={categories} key={(item) => item.id}>
             {(item) => (
@@ -732,34 +724,39 @@ export function Preferences(props: {
                 selectedStyle={{ backgroundColor: theme().navigationSelectedBackground, borderLeftColor: theme().navigationIndicator }}
                 focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}
                 style={{
-                  width: compactLayout() ? undefined : "100%", minHeight: 36, paddingHorizontal: 10,
+                  width: "100%", height: preferenceLayout.navigationRowHeight, paddingHorizontal: 10,
                   borderRadius: 4, borderLeftWidth: 3, borderLeftColor: "transparent", justifyContent: "flex-start",
                   backgroundColor: category() === item().id ? theme().navigationSelectedBackground : "transparent",
                 }}
-                onPress={() => { invalidateConfirmations(); category.set(item().id); }}
+                onPress={() => {
+                  if (category() === item().id) return;
+                  invalidateConfirmations();
+                  pendingConsent.set(null);
+                  if (props.pendingExport) props.onCancelExport();
+                  category.set(item().id);
+                }}
               >
-                <Text style={{ fontSize: 14, color: category() === item().id ? theme().navigationSelectedText : theme().settingsText }}>{item().label}</Text>
+                <Text style={{ fontSize: 13, color: category() === item().id ? theme().navigationSelectedText : theme().settingsText }}>{item().label}</Text>
               </Button>
             )}
           </Each>
         </View>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Scroll
-            style={{ flex: 1, minWidth: 0, minHeight: 0 }}
-            contentStyle={{ alignItems: "center", padding: compactLayout() ? 16 : 24 }}
-          >
-            <View style={{ width: "100%", maxWidth: 640, flexDirection: "column", gap: 24 }}>
-              <Text style={{ fontSize: 22, fontWeight: "bold", color: theme().settingsText }}>
-                {categories.find((item) => item.id === category())?.label ?? "通用"}
-              </Text>
-              <If when={category() !== "cloud" && props.aiSaveStatus.message}>
-                <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
-              </If>
-              <Text style={secondaryStyle()}>{props.aiState.availability}</Text>
-              {activePage()}
-            </View>
-          </Scroll>
-          <If when={category() === "cloud"}><AiSaveFooter /></If>
+          <Each of={categories.filter((item) => item.id === category())} key={(item) => item.id}>
+            {(item) => (
+              <Scroll testID="preferences-page-scroll"
+                style={{ flex: 1, minWidth: 0, minHeight: 0 }}
+                contentStyle={{ alignItems: "center", padding: preferenceLayout.pagePadding }}
+              >
+                <View style={{ width: "100%", maxWidth: preferenceLayout.pageWidth, flexDirection: "column", gap: preferenceLayout.sectionGap }}>
+                  <Text style={{ fontSize: preferenceLayout.pageTitleSize, fontWeight: "bold", color: theme().settingsText }}>
+                    {item().label}
+                  </Text>
+                  {activePage(item().id)}
+                </View>
+              </Scroll>
+            )}
+          </Each>
         </View>
     </View>
   );

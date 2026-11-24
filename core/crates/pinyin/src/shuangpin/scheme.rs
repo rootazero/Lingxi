@@ -5,7 +5,26 @@
 //! 不存在按方案分支的输入逻辑。新增方案 = 加一张 [`Scheme`] 表 + 在
 //! `crate::scheme::BuiltinDoublePinyin` 登记身份。
 use crate::spec::SyllableSpec;
-use crate::syllable::{is_initial, prefix_range, syllable, syllable_id};
+use crate::syllable::{SYLLABLE_COUNT, SYLLABLES, is_initial, prefix_range, syllable, syllable_id};
+
+// 大端补零保留规范音节的字典序，表位置仍是原来的音节 ID。
+static PACKED_SYLLABLES: [u64; SYLLABLE_COUNT] = {
+    let mut entries = [0; SYLLABLE_COUNT];
+    let mut i = 0;
+    while i < entries.len() {
+        let bytes = SYLLABLES[i].as_bytes();
+        let mut padded = [0; 8];
+        let mut j = 0;
+        while j < bytes.len() {
+            padded[j] = bytes[j];
+            j += 1;
+        }
+        entries[i] = u64::from_be_bytes(padded);
+        assert!(i == 0 || entries[i - 1] < entries[i]);
+        i += 1;
+    }
+    entries
+};
 
 #[derive(Debug)]
 pub struct Scheme {
@@ -120,9 +139,11 @@ fn concat_syllable(initial: &str, final_: &str) -> Option<u16> {
     }
     buf[..initial.len()].copy_from_slice(initial.as_bytes());
     buf[initial.len()..total].copy_from_slice(final_.as_bytes());
-    std::str::from_utf8(&buf[..total])
-        .ok()
-        .and_then(syllable_id)
+    let id = PACKED_SYLLABLES
+        .binary_search(&u64::from_be_bytes(buf))
+        .ok()?;
+    // 调用者提供的韵母可能以 NUL 结尾；不能把原始字节误当作补零。
+    (SYLLABLES.get(id)?.len() == total).then_some(id as u16)
 }
 
 /// 把音节拆成声母与韵母：`zh/ch/sh` 两字母，其余单辅音；元音开头的音节不在这里处理。
@@ -141,8 +162,21 @@ fn split_initial(name: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::Scheme;
     use crate::shuangpin::xiaohe::XIAOHE;
     use crate::syllable::{SYLLABLE_COUNT, syllable_id};
+
+    #[test]
+    fn decode_pair_skips_non_exact_finals_before_a_valid_final() {
+        let scheme = Scheme {
+            name: "test",
+            initial_keys: &[],
+            final_keys: &[(b'x', &["a\0", "ü", "abcdefgh", "i", "a"])],
+            zero_initial: &[],
+            extra_keys: &[],
+        };
+        assert_eq!(scheme.decode_pair(b'm', b'x'), syllable_id("mi"));
+    }
 
     #[test]
     fn encode_round_trips_every_syllable_except_lo() {

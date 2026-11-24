@@ -38,6 +38,8 @@ pub struct LevelTable {
 }
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum StatisticsError {
+    #[error("empty CEFR table")]
+    EmptyTable,
     #[error("invalid CEFR row: {0}")]
     InvalidRow(String),
     #[error("invalid CEFR level: {0}")]
@@ -87,6 +89,9 @@ impl LevelTable {
                     }
                 })
                 .or_insert(l);
+        }
+        if words.is_empty() {
+            return Err(StatisticsError::EmptyTable);
         }
         let mut totals = [0; 6];
         for &level in words.values() {

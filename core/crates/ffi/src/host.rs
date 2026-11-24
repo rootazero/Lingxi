@@ -44,6 +44,13 @@ use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_vie
 use crate::frame::FrameStore;
 use crate::slice::SliceStore;
 
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
+
+struct SavedPanicHook {
+    active: usize,
+    previous: std::sync::Arc<PanicHook>,
+}
+
 /// 串行化 `ffi_guard` 期间的 process-global panic hook swap。
 ///
 /// pgm 约束（Track A）：同一 host handle 由宿主单条串行队列驱动，guard 调用不会重叠；
@@ -51,7 +58,69 @@ use crate::slice::SliceStore;
 /// 恢复旧 hook」这一窗口内不会与其他 guard 交错。锁被 poison（此前持锁的 guard 内
 /// panic——闭包体已被完整捕获，正常不会发生）时取回内部 guard，避免把已 containment 的
 /// panic 升级成二次 panic/UB。
-static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
+/// The same lock serializes saved hook ownership transitions, never the saved read itself.
+static PANIC_HOOK_SERIAL: Mutex<Option<SavedPanicHook>> = Mutex::new(None);
+
+thread_local! {
+    static SUPPRESS_FFI_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn with_thread_panic_suppressed<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    let previous = SUPPRESS_FFI_PANIC.with(|flag| flag.replace(true));
+    let value = catch_unwind(AssertUnwindSafe(f)).unwrap_or(on_panic);
+    SUPPRESS_FFI_PANIC.with(|flag| flag.set(previous));
+    value
+}
+
+fn saved_ffi_guard<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    {
+        let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(saved) = state.as_mut() {
+            saved.active += 1;
+        } else {
+            let previous = std::sync::Arc::new(std::panic::take_hook());
+            let original = previous.clone();
+            std::panic::set_hook(Box::new(move |info| {
+                if !SUPPRESS_FFI_PANIC
+                    .try_with(|flag| flag.get())
+                    .unwrap_or(false)
+                {
+                    original(info);
+                }
+            }));
+            *state = Some(SavedPanicHook {
+                active: 1,
+                previous,
+            });
+        }
+    }
+
+    let value = with_thread_panic_suppressed(f, on_panic);
+
+    let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(saved) = state.as_mut() {
+        saved.active -= 1;
+        if saved.active == 0 {
+            let saved = state
+                .take()
+                .expect("active saved guard owns the dispatcher");
+            // take_hook waits for in-flight callbacks; dropping the dispatcher releases its Arc.
+            drop(std::panic::take_hook());
+            let previous = std::sync::Arc::into_inner(saved.previous)
+                .expect("dispatcher was the only other owner");
+            std::panic::set_hook(previous);
+        }
+    }
+    value
+}
 
 /// 精确 view 激活后（set_view 换 tuple、AI 安装重排）展示层可见的候选上限；与 Swift 侧
 /// `CandidateLayoutEngine.maximumCandidateWindow` 及契约 §11.3 的 view_limit=45 一致。
@@ -78,10 +147,16 @@ where
     F: FnOnce() -> R,
     R: Copy,
 {
-    let _serial = match PANIC_HOOK_SERIAL.lock() {
+    let serial = match PANIC_HOOK_SERIAL.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
+
+    // A live saved call can panic concurrently. Swapping via take_hook would temporarily
+    // expose the default hook, so keep the dispatcher installed and suppress on this thread.
+    if serial.is_some() {
+        return with_thread_panic_suppressed(f, on_panic);
+    }
 
     // 安装不读取 payload 的 no-op hook；恢复放在捕获之后，Ok/Err 两条路径都恢复。
     let previous_hook = std::panic::take_hook();
@@ -3117,6 +3192,12 @@ pub unsafe extern "C" fn lx_host_statistics_at(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_SAVED_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Read saved statistics without opening a host or creating files.
 ///
 /// # Safety
@@ -3136,7 +3217,7 @@ pub unsafe extern "C" fn lx_statistics_read_saved(
     {
         return LxStatus::InvalidArgument;
     }
-    ffi_guard(
+    saved_ffi_guard(
         || {
             let directory = match unsafe { read_optional_path(learn_dir) } {
                 Ok(Some(path)) => path,
@@ -3147,6 +3228,10 @@ pub unsafe extern "C" fn lx_statistics_read_saved(
                 Ok(path) => path,
                 Err(status) => return status,
             };
+            #[cfg(test)]
+            if let Some(before_read) = BEFORE_SAVED_READ.with(|slot| slot.take()) {
+                before_read();
+            }
             let store = statistics::StatisticsStore::open_read_only(&directory, levels.as_deref());
             unsafe {
                 write_statistics_sections(&store, day, out, sections_out);

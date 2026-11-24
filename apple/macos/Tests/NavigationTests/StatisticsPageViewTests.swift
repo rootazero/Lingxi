@@ -112,6 +112,7 @@ final class StatisticsPageViewTests: XCTestCase {
 
     func testStatisticsQueriesOnlyWhenShownAndRefreshesAfterLeavingOrClosing() async {
         let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
         let controller = makePreferences(root: root)
         var calls: [UInt32] = []
         controller.liveStatistics = { day in calls.append(day); return self.snapshot(42) }
@@ -130,7 +131,9 @@ final class StatisticsPageViewTests: XCTestCase {
     }
 
     func testLateHistoricalResultCannotReplaceNewerLiveSnapshot() async {
-        let controller = makePreferences(root: temporaryRoot())
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = makePreferences(root: root)
         var finishOld: CheckedContinuation<StatisticsSnapshot, Never>?
         let entered = AsyncStream<Void>.makeStream()
         controller.historicalStatistics = { _, _, _ in
@@ -155,7 +158,9 @@ final class StatisticsPageViewTests: XCTestCase {
     }
 
     func testPartialLiveStatisticsDoesNotReadHistory() async {
-        let controller = makePreferences(root: temporaryRoot())
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = makePreferences(root: root)
         controller.liveStatistics = { _ in self.snapshot(42) }
         controller.historicalStatistics = { _, _, _ in XCTFail("Partial live result must bypass history"); return .unavailable }
         controller.select(category: .statistics)

@@ -60,14 +60,10 @@ impl LevelTable {
                 .next()
                 .ok_or_else(|| StatisticsError::InvalidRow(line.into()))?;
             if p.next().is_some()
-                || w.is_empty()
-                || !w.is_ascii()
-                || !w.chars().any(|c| c.is_ascii_alphabetic())
-                || !w
-                    .chars()
-                    .all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-')
-                || !w.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                || !w.chars().last().is_some_and(|c| c.is_ascii_alphabetic())
+                || !w.chars().any(char::is_alphabetic)
+                || !w.chars().all(|c| {
+                    c.is_alphabetic() || c.is_ascii_digit() || matches!(c, ' ' | '.' | '\'' | '-')
+                })
             {
                 return Err(StatisticsError::InvalidRow(line.into()));
             }
@@ -163,7 +159,15 @@ mod remediation_levels {
     #[test]
     fn boundaries() {
         assert!(LevelTable::parse("A1\t---\n").is_err());
-        assert!(LevelTable::parse("A1\two!rd\n").is_err());
+        for invalid in ["wo!rd", "   ", "12.", "a\u{00a0}b", "a\u{0000}b", "a\rb"] {
+            assert!(LevelTable::parse(&format!("A1\t{invalid}\n")).is_err());
+        }
+        let reference =
+            LevelTable::parse("A1\t'm\nA2\tcafé au lait\nB1\ta.m.\nB2\twell-known\nC1\t3D\n")
+                .unwrap();
+        for term in ["'m", "café au lait", "a.m.", "well-known", "3D"] {
+            assert!(reference.level(term).is_some());
+        }
         let t = LevelTable::parse("A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
         assert_eq!(t.rows().len(), 6);
     }

@@ -85,3 +85,26 @@ fn validated_sidecars_cannot_silently_disable_a_candidate_family() {
     );
     assert_eq!(validate(&english, 999), LxStatus::InvalidArgument);
 }
+
+#[test]
+fn repository_cefr_asset_passes_installation_preflight() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/levels/levels-en.tsv");
+    assert_eq!(validate(&path, LX_RESOURCE_KIND_LEVELS), LxStatus::Ok);
+    let table = statistics::LevelTable::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        table
+            .rows()
+            .iter()
+            .map(|r| (r.level.as_str(), r.total))
+            .collect::<Vec<_>>(),
+        [
+            ("A1", 1084),
+            ("A2", 1272),
+            ("B1", 2174),
+            ("B2", 2490),
+            ("C1", 929),
+            ("C2", 896)
+        ]
+    );
+}

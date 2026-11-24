@@ -39,7 +39,23 @@ The **all-users** upgrade requires a signed TSF payload. Build it from the same 
 .\nsh\desktop\scripts\build-windows-tsf-payload.ps1 -OutputDirectory C:\Temp\lingxi-tsf-new
 ```
 
-The script uses the TSF lockfile and a private Cargo target directory. Sign the two files in the reported `payload` directory in place with the same signer; do not replace them with a previously signed DLL or registrar. Then run `build-windows.ps1 -SignedTsfPayload C:\Temp\lingxi-tsf-new\payload`. The installer manifest must be generated after signing.
+The script uses the TSF lockfile and a private Cargo target directory. Choose a signing workflow below before compiling Setup. In both workflows, sign `lingxi_windows_tsf.dll` and `lingxi-tsf-register.exe` in the reported `payload` directory in place with the same signer. Never substitute previously signed binaries. Generate the installer manifest **after** signing the payload, and verify the hashes of the embedded files against that manifest.
+
+### Release installer: no manual certificate import
+
+Use a publicly trusted Windows Authenticode signer (for example, [Microsoft Artifact Signing Public Trust](https://learn.microsoft.com/azure/artifact-signing/concept-trust-models)) and an RFC 3161 timestamp. Sign and timestamp both TSF payload files before running `build-windows.ps1 -SignedTsfPayload C:\Temp\lingxi-tsf-new\payload` with the published HTTPS dictionary channel. Sign and timestamp `lingxi-setup.exe` **after** its final compilation; signing Setup alone does not make the files it embeds trusted.
+
+Before calling the package release-ready, run `signtool verify /pa /tw /v` on Setup and on both TSF files extracted from Setup. Require exit code 0 and a valid timestamp for each. Record the final signed Setup hash and test an all-users install on a representative clean Windows account or machine **without** importing a Lingxi or QA root. Confirm that Setup's signature preflight and TSF activation both pass. If the public signer, dictionary channel, or clean-target verification is missing, do not promote a local package to a release.
+
+### Local QA installer: start it only with scoped trust
+
+A self-signed payload is for local testing only. Use a separate output directory such as `lingxi-local-qa-<commit>` and label the executable `lingxi-local-qa-setup.exe` when handing it off. Keep the public `.cer`, expected signer thumbprint, and SHA-256 hashes of Setup and both signed payload files with the QA receipt. Do not include the private key or distribute the package as a release.
+
+1. Before launching Setup (interactive **or** silent), verify the Setup hash and the two embedded payload hashes, confirm both embedded signatures identify the recorded signer, and verify the `.cer` thumbprint and expiry. Ask for explicit authorization for this exact certificate before changing trust. If authorization is absent or the certificate has expired, stop; do not open the raw QA executable as a substitute.
+2. From the installing interactive Windows account, temporarily import **only** the approved certificate into `Cert:\CurrentUser\Root`. Keep machine trust and Windows security policy unchanged. Run `Get-AuthenticodeSignature` on both verified payload files and require `Status = Valid` and the expected signer thumbprint on each **before** starting Setup. If either check fails, do not launch Setup.
+3. Launch Setup in the existing installation scope and keep the same trust in place until Setup exits. On success, compare the installed desktop and active TSF DLL with the build hashes. Whether Setup succeeds, fails, or is cancelled, remove only the trust entry added for this run and verify it is gone. Do not reuse an old authorization for a different signer.
+
+**If Setup says “Windows does not trust the Lingxi keyboard signature, or could not verify it,”** cancel Setup. Check `Get-AuthenticodeSignature` for **both** embedded files under the installing account. Reopening a QA executable after its temporary trust was removed is expected to fail: the embedded signatures are still present but the signing chain is no longer trusted. To test again, start a new scoped QA run, or use a publicly trusted release installer. Do not weaken or skip the signature check, change scopes to avoid it, or uninstall a working copy. A preflight rejection does not change application files.
 
 All-users Setup registers the new DLL at a new path without changing your Lingxi entry or default input method. Processes that have already loaded the old DLL can keep it mapped; Setup does not close those apps, sign you out, or restart Windows. When a process activates Lingxi without a cached binding, Windows can load the newly registered DLL. A scheduled task runs on startup and login and removes retired copies only after Windows releases them.
 

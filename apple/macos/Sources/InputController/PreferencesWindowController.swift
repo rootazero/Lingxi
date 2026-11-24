@@ -164,6 +164,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let settingsStore: CloudAISettingsStore
     /// 非敏感配置的唯一事实源（config.json）。
     private let configStore: LingxiConfigurationStore
+    private let dictionaryLibrary: DictionaryLibrary
     private let activeController: () -> InputController?
     private let confirmCleanup: ((String, String) -> Bool)?
     private let content = NSView()
@@ -464,7 +465,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshDictionaryControls() {
         let snapshot: DictionaryLibrarySnapshot
         do {
-            snapshot = try DictionaryLibrary.shared.snapshot(
+            snapshot = try dictionaryLibrary.snapshot(
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
             )
@@ -539,7 +540,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let id = sender.selectedItem?.representedObject as? String,
               let previous = dictionarySnapshot else { return }
         do {
-            _ = try DictionaryLibrary.shared.selectBase(
+            _ = try dictionaryLibrary.selectBase(
                 id,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
@@ -547,7 +548,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try InputController.active?.reloadDictionaries()
             refreshInformationPages()
         } catch {
-            _ = try? DictionaryLibrary.shared.selectBase(
+            _ = try? dictionaryLibrary.selectBase(
                 previous.activeBaseID,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
@@ -566,7 +567,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let previous = dictionarySnapshot
         do {
-            let imported = try DictionaryLibrary.shared.importBase(
+            let imported = try dictionaryLibrary.importBase(
                 from: url,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL,
@@ -583,7 +584,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
         } catch {
             if let previous {
-                _ = try? DictionaryLibrary.shared.selectBase(
+                _ = try? dictionaryLibrary.selectBase(
                     previous.activeBaseID,
                     bundledSeed: dictionarySeedURL,
                     bundledDomain: dictionaryDomainURL
@@ -601,7 +602,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.nameFieldStringValue = "base.lx"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DictionaryLibrary.shared.exportBase(to: url, bundledSeed: dictionarySeedURL)
+            try dictionaryLibrary.exportBase(to: url, bundledSeed: dictionarySeedURL)
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
             dictionaryManagementStatusLabel.stringValue = "当前基础词库已导出。"
         } catch {
@@ -618,7 +619,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK else { return }
         do {
             for url in panel.urls {
-                _ = try DictionaryLibrary.shared.importExtension(
+                _ = try dictionaryLibrary.importExtension(
                     from: url,
                     bundledSeed: dictionarySeedURL,
                     bundledDomain: dictionaryDomainURL,
@@ -642,7 +643,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DictionaryLibrary.shared.exportExtensions(
+            try dictionaryLibrary.exportExtensions(
                 to: url,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
@@ -659,7 +660,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let id = sender.identifier?.rawValue,
               let previous = dictionarySnapshot else { return }
         do {
-            _ = try DictionaryLibrary.shared.setExtensionEnabled(
+            _ = try dictionaryLibrary.setExtensionEnabled(
                 id,
                 enabled: sender.state == .on,
                 bundledSeed: dictionarySeedURL,
@@ -668,7 +669,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try InputController.active?.reloadDictionaries()
             refreshInformationPages()
         } catch {
-            _ = try? DictionaryLibrary.shared.setExtensionEnabled(
+            _ = try? dictionaryLibrary.setExtensionEnabled(
                 id,
                 enabled: previous.enabledExtensionIDs.contains(id),
                 bundledSeed: dictionarySeedURL,
@@ -722,6 +723,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var fileCount = 0
         var totalBytes = 0
         for case let url as URL in enumerator {
+            guard !Task.isCancelled else { return (directory.path, "") }
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
             fileCount += 1
@@ -835,8 +837,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
          confirmCleanup: ((String, String) -> Bool)? = nil,
          presentation: PreferencesPresentation = .normal,
          voiceSettingsStore: VoiceSettingsStore = VoiceSettingsStore(),
-         speechModelController: SpeechModelController = SpeechModelController()) {
+         speechModelController: SpeechModelController = SpeechModelController(),
+         dictionaryLibrary: DictionaryLibrary = .shared) {
         self.configStore = configStore
+        self.dictionaryLibrary = dictionaryLibrary
         self.presentsWindows = presentsWindows
         self.settingsStore = CloudAISettingsStore(configStore: configStore)
         self.activeController = activeController

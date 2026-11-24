@@ -234,6 +234,7 @@ private final class StatisticsHarness {
     let controller: InputController
     let client = StatisticsClient()
     let panel = CandidatePanelController(presentation: .offscreen)
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     init(initialPrivacyDecision: InputPrivacyDecision? = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)) {
         backend = StatisticsTrackingBackend()
@@ -242,11 +243,16 @@ private final class StatisticsHarness {
             queue: HostExecutionContext.shared.queue,
             backend: backend
         )
-        controller = InputController(bridge: bridge, panel: panel, client: client)
+        let configStore = LingxiConfigurationStore(fileURL: root.appendingPathComponent("config.json"))
+        controller = InputController(bridge: bridge, panel: panel, client: client, configStore: configStore)
         controller.seedDisplayForTesting(backend.frame())
         if let decision = initialPrivacyDecision {
             controller.lastPrivacyDecision = decision
         }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: root)
     }
 }
 

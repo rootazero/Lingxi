@@ -173,7 +173,8 @@ final class StatisticsPageViewTests: XCTestCase {
     private func makePreferences(root: URL) -> PreferencesWindowController {
         let preferences = PreferencesWindowController(configStore: LingxiConfigurationStore(fileURL: root.appendingPathComponent("config.json")),
                                                       presentsWindows: false, activeController: { nil },
-                                                      voiceSettingsStore: VoiceSettingsStore(fileURL: root.appendingPathComponent("voice.json")))
+                                                      voiceSettingsStore: VoiceSettingsStore(fileURL: root.appendingPathComponent("voice.json")),
+                                                      dictionaryLibrary: DictionaryLibrary(root: root.appendingPathComponent("dict", isDirectory: true)))
         preferences.statisticsDay = { 20261124 }
         return preferences
     }

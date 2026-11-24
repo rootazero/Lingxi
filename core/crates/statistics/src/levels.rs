@@ -34,6 +34,7 @@ pub struct VocabularyLevel {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LevelTable {
     words: BTreeMap<String, L>,
+    totals: [u64; 6],
 }
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum StatisticsError {
@@ -87,7 +88,11 @@ impl LevelTable {
                 })
                 .or_insert(l);
         }
-        Ok(Self { words })
+        let mut totals = [0; 6];
+        for &level in words.values() {
+            totals[level as usize] += 1;
+        }
+        Ok(Self { words, totals })
     }
     pub fn level(&self, w: &str) -> Option<String> {
         self.words
@@ -99,29 +104,23 @@ impl LevelTable {
             .into_iter()
             .map(|l| VocabularyLevel {
                 level: l.s().into(),
+                total: self.totals[l as usize],
                 ..Default::default()
             })
             .collect()
     }
-    pub(crate) fn summarize(&self, e: &BTreeMap<String, VocabularyEntry>) -> Vec<VocabularyLevel> {
-        L::ALL
-            .into_iter()
-            .map(|l| {
-                let mut r = VocabularyLevel {
-                    level: l.s().into(),
-                    ..Default::default()
-                };
-                for (w, x) in e {
-                    if self.words.get(w) == Some(&l) {
-                        r.total = r.total.saturating_add(1);
-                        r.seen = r.seen.saturating_add(u64::from(x.seen > 0));
-                        r.familiar = r.familiar.saturating_add(u64::from(x.seen >= 3));
-                        r.committed = r.committed.saturating_add(u64::from(x.committed > 0))
-                    }
-                }
-                r
-            })
-            .collect()
+    pub(crate) fn accumulate(
+        &self,
+        word: &str,
+        entry: &VocabularyEntry,
+        rows: &mut [VocabularyLevel],
+    ) {
+        if let Some(&level) = self.words.get(word) {
+            let row = &mut rows[level as usize];
+            row.seen += u64::from(entry.seen > 0);
+            row.familiar += u64::from(entry.seen >= 3);
+            row.committed += u64::from(entry.committed > 0);
+        }
     }
 }
 #[cfg(test)]
@@ -210,7 +209,32 @@ mod summary_coverage_round2 {
         );
         assert_eq!(
             rows.iter().skip(2).map(|r| r.total).collect::<Vec<_>>(),
-            vec![0, 0, 0, 0]
+            vec![1, 1, 1, 1]
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reference_totals_are_deduplicated_without_exposure() {
+    let table = LevelTable::parse("A1\talpha\nA1\tapple\nC2\talpha\nB2\tpear\n").unwrap();
+    let mut store = crate::StatisticsStore::in_memory(Some(table));
+    for _ in 0..3 {
+        store.record_exposure(20261124, "alpha");
+    }
+    store.record_exposure(20261124, "unlisted");
+    let v = store
+        .summary(crate::StatisticsDate {
+            today: 20261124,
+            rolling_week_start: 20261118,
+            current_week_start: 20261123,
+        })
+        .vocabulary;
+    assert_eq!(
+        (v.levels[0].total, v.levels[0].seen, v.levels[0].familiar),
+        (2, 1, 1)
+    );
+    assert_eq!((v.levels[3].total, v.levels[3].seen), (1, 0));
+    assert_eq!(v.levels[5].total, 0);
+    assert_eq!(v.seen, 2);
 }

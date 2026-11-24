@@ -114,13 +114,16 @@ impl StatisticsStore {
         Ok(())
     }
 }
-fn read_complete_rows(path: &Path, mut row: impl FnMut(&str)) -> io::Result<()> {
+fn read_complete_rows(path: &Path, row: impl FnMut(&str)) -> io::Result<()> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let mut reader = BufReader::new(file);
+    parse_complete_rows(BufReader::new(file), row)
+}
+
+fn parse_complete_rows(mut reader: impl BufRead, mut row: impl FnMut(&str)) -> io::Result<()> {
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
@@ -133,16 +136,27 @@ fn read_complete_rows(path: &Path, mut row: impl FnMut(&str)) -> io::Result<()> 
         }
     }
 }
+fn exceeds_compaction_threshold(path: &Path, threshold: usize) -> io::Result<bool> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut count = 0;
+    let mut reader = BufReader::new(file);
+    // Match the previous physical-row threshold, including a torn tail.
+    while reader.skip_until(b'\n')? != 0 {
+        count += 1;
+    }
+    Ok(count > threshold)
+}
 fn compact_usage(path: &Path) -> io::Result<()> {
-    if !path.exists() || BufReader::new(File::open(path)?).lines().count() <= 2000 {
+    if !exceeds_compaction_threshold(path, 2000)? {
         return Ok(());
     }
     let mut rows: std::collections::BTreeMap<crate::DayKey, Usage> =
         std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(path)?)
-        .lines()
-        .map_while(Result::ok)
-    {
+    parse_complete_rows(BufReader::new(File::open(path)?), |line| {
         let p: Vec<_> = line.split('\t').collect();
         if p.len() == 5
             && let (Ok(d), Ok(a), Ok(b), Ok(c), Ok(e)) = (
@@ -160,7 +174,7 @@ fn compact_usage(path: &Path) -> io::Result<()> {
                 commits: e,
             });
         }
-    }
+    })?;
     let tmp = path.with_extension("tsv.tmp");
     let mut f = File::create(&tmp)?;
     for (d, u) in rows {
@@ -174,14 +188,11 @@ fn compact_usage(path: &Path) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 fn compact_vocab(path: &Path) -> io::Result<()> {
-    if !path.exists() || BufReader::new(File::open(path)?).lines().count() <= 4000 {
+    if !exceeds_compaction_threshold(path, 4000)? {
         return Ok(());
     }
     let mut rows = std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(path)?)
-        .lines()
-        .map_while(Result::ok)
-    {
+    parse_complete_rows(BufReader::new(File::open(path)?), |line| {
         let p: Vec<_> = line.split('\t').collect();
         if p.len() == 5
             && let (Ok(a), Ok(b), Ok(c), Ok(d)) =
@@ -198,7 +209,7 @@ fn compact_vocab(path: &Path) -> io::Result<()> {
                 },
             );
         }
-    }
+    })?;
     let tmp = path.with_extension("tsv.tmp");
     let mut f = File::create(&tmp)?;
     for (w, v) in rows {
@@ -364,6 +375,33 @@ mod tests {
             .commits,
             2
         );
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn compaction_does_not_promote_torn_rows() {
+        let p = dir();
+        let usage = p.join("usage-v1.tsv");
+        let vocabulary = p.join("english-vocabulary-v1.tsv");
+        fs::write(&usage, "1\t1\t0\t0\t1\n".repeat(2001) + "2\t99\t0\t0\t99").unwrap();
+        fs::write(
+            &vocabulary,
+            "hello\t1\t0\t0\t1\n".repeat(4001) + "torn\t99\t0\t0\t1",
+        )
+        .unwrap();
+        let assert_counts = |s: &StatisticsStore| {
+            assert_eq!(s.usage.len(), 1);
+            assert_eq!(s.usage[&1].commits, 2001);
+            assert_eq!(s.vocabulary.len(), 1);
+            assert_eq!(s.vocabulary["hello"].seen, 1);
+        };
+        let mut s = StatisticsStore::open(&p, None);
+        assert_counts(&s);
+        s.persist().unwrap();
+        assert_counts(&StatisticsStore::open_read_only(&p, None));
+        assert_counts(&StatisticsStore::open(&p, None));
+        assert_eq!(fs::read_to_string(usage).unwrap().lines().count(), 1);
+        assert_eq!(fs::read_to_string(vocabulary).unwrap().lines().count(), 1);
         fs::remove_dir_all(p).unwrap();
     }
 

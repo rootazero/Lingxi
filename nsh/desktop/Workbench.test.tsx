@@ -71,7 +71,7 @@ test("dictionary picker ignores a delayed export result after applySettings", as
   await app.press("导出词库 bundled-base");
   expect(app.texts()).toContain("fixture-dialog-open");
   await app.press("设置分类：通用");
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   await app.press("5 个");
   await new Promise((resolve) => setTimeout(resolve, 1100));
   expect(app.texts()).toContain("dictionary import calls: 0");
@@ -373,7 +373,7 @@ test("idle adoption updates visible catalog and learning after unrelated setting
   });
   await app.press("设置");
   await app.press("设置分类：通用");
-  await app.press("主动选词调频次数");
+  await app.press("id:settings-selection-threshold");
   await app.press("2 次");
   await app.press("设置分类：词库");
   expect(app.texts()).toContain("当前基础词库：old-base");

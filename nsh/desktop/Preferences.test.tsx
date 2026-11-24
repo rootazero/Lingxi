@@ -229,7 +229,7 @@ test("statistics confirmations expire on navigation and state changes", async ()
   await app.press("清除学习统计");
   expect(app.texts().join("\n")).toContain("确认清除学习统计？");
   await app.press("设置分类：通用");
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   await app.press("6 个");
   expect(app.texts().join("\n")).not.toContain("确认清除学习统计？");
 
@@ -250,13 +250,15 @@ test("general settings show compact choices and one learning label", async () =>
   expect(app.texts()).not.toContain("4 次");
   expect(app.texts().filter((value) => value === "暂停学习")).toHaveLength(1);
   expect(app.texts().some((value) => value.startsWith("暂停学习："))).toBe(false);
+  expect(app.shows("label:每页候选数：8 个")).toBe(true);
+  expect(app.shows("label:主动选词调频次数：1 次")).toBe(true);
 
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   for (const size of [5, 6, 7, 8]) expect(app.shows(`${size} 个`)).toBe(true);
   await app.keyboard.press("ArrowUp");
   await app.keyboard.press("Escape");
   expect(app.shows("5 个")).toBe(false);
-  await app.press("主动选词调频次数");
+  await app.press("id:settings-selection-threshold");
   for (const threshold of [1, 2, 3, 4]) expect(app.shows(`${threshold} 次`)).toBe(true);
   await app.press("1 次");
   expect(app.shows("4 次")).toBe(false);
@@ -435,7 +437,7 @@ test("only the active category is mounted and navigation has no host side effect
 test("category selection survives settings operations and resets after reentry", async () => {
   const app = await openPreferences({ saveError: "disk full", reloadSettings: { pageSize: 7 } });
   await app.press("设置分类：通用");
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   await app.press("6 个");
   await app.press("设置分类：模糊音");
   expect(calls(app, "applySettings").length).toBe(1);
@@ -542,8 +544,9 @@ test("narrow category navigation keeps adaptive candidate controls usable", asyn
 
 test("selection threshold submits once and renders the host-returned value", async () => {
   const app = await openPreferences({ returnedSettings: { selectionThreshold: 2 } });
-  await app.press("主动选词调频次数");
+  await app.press("id:settings-selection-threshold");
   await app.press("3 次");
+  expect(app.shows("label:主动选词调频次数：2 次")).toBe(true);
   expect(calls(app, "applySettings").length).toBe(1);
   expect(calls(app, "applySettings")[0].data).toMatchObject({
     count: 1, settings: { selectionThreshold: 3 },
@@ -568,8 +571,9 @@ test("scheme and page size submit once and render returned settings instead of r
   });
 
   await app.press("设置分类：通用");
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   await app.press("6 个");
+  expect(app.shows("label:每页候选数：5 个")).toBe(true);
   expect(app.texts()).toContain("5 个");
   expect(app.texts()).not.toContain("6 个");
   expect(calls(app, "applySettings").length).toBe(2);
@@ -645,7 +649,7 @@ test("save failure is explicit and the returned snapshot replaces controller sta
       candidates: [],
     },
   });
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   await app.press("6 个");
   expect(app.texts()).toContain("已生效但未保存：disk full");
   await app.keyboard.press("ctrl+shift+p");
@@ -656,7 +660,7 @@ test("save failure is explicit and the returned snapshot replaces controller sta
 
 test("engine-unavailable apply keeps prior settings and never claims success", async () => {
   const app = await openPreferences({ engineUnavailable: true });
-  await app.press("每页候选数");
+  await app.press("id:settings-page-size");
   await app.press("6 个");
   expect(app.texts()).toContain("8 个");
   expect(app.texts()).toContain("fixture resources unavailable");
@@ -747,8 +751,8 @@ test("cloud consent is a separate origin and exact-purpose action", async () => 
 test("native Preferences accepts keyboard and pointer input on the compact rows", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 640, height: 800 });
   await app.press("加载真实原生宿主");
-  await app.waitFor("每页候选数", { timeout: 20000 });
-  await app.press("每页候选数");
+  await app.waitFor("label:每页候选数：8 个", { timeout: 20000 });
+  await app.press("id:settings-page-size");
   await app.keyboard.press("ArrowUp");
   await app.keyboard.press("Escape");
   expect(app.texts()).toContain("8 个");
@@ -758,7 +762,7 @@ test("native Preferences accepts keyboard and pointer input on the compact rows"
   await app.keyboard.press("Enter");
   expect(app.texts()).toContain("7 个");
   expect(app.shows("8 个")).toBe(false);
-  await app.press("主动选词调频次数");
+  await app.press("id:settings-selection-threshold");
   await app.press("4 次");
   expect(app.texts()).toContain("4 次");
   expect(app.shows("1 次")).toBe(false);

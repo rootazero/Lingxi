@@ -51,7 +51,7 @@ pub use emoji::{
 pub use emoji_search::{
     EMOJI_SEARCH_RESOURCE_HEADER, EmojiSearchIndex, EmojiSearchItem, EmojiSearchPage,
 };
-pub use engine::Engine;
+pub use engine::{Engine, EngineScheme};
 pub use english::{
     ENGLISH_RESOURCE_HEADER, ENGLISH_RESOURCE_VERSION, EnglishEntry, EnglishFrequency,
     EnglishIndex, EnglishResourceError, MAX_ENGLISH_ENTRIES, MAX_ENGLISH_FILE_BYTES,

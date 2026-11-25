@@ -456,6 +456,7 @@ fn kind_rank(kind: CandidateKind) -> u8 {
         CandidateKind::Emoji => 6,
         CandidateKind::Utility { .. } => 8,
         CandidateKind::PersonalExpression { .. } => 7,
+        CandidateKind::Wubi86 => 9,
     }
 }
 

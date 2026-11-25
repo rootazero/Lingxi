@@ -266,6 +266,10 @@ pub(crate) use selection::PreparedV2View;
 use selection::{TrustedTarget, TrustedTargetKind};
 
 impl LxHostInner {
+    pub(crate) fn is_wubi86(&self) -> bool {
+        self.engine.active_scheme() == &engine::EngineScheme::Wubi86
+    }
+
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
     /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
@@ -374,7 +378,9 @@ impl LxHostInner {
             target_token: self.utilities.target_token(),
             secure: false,
         };
-        if self.engine.auxiliary_snapshot().code.is_empty() {
+        if self.engine.active_scheme() != &engine::EngineScheme::Wubi86
+            && self.engine.auxiliary_snapshot().code.is_empty()
+        {
             self.utilities.finish_input(&mut self.engine, context);
             self.utilities.apply_inline_candidates(&mut engine_frame);
         }
@@ -424,6 +430,9 @@ impl LxHostInner {
         text: &str,
         key_span: u32,
     ) -> Result<bool, LxStatus> {
+        if self.is_wubi86() {
+            return Ok(false);
+        }
         self.ensure_candidates()?;
         let display = if self.mixed_v2_active {
             self.trusted_targets.iter().position(|target| {
@@ -448,6 +457,9 @@ impl LxHostInner {
 
     /// 4d：以 Engine base 下标做一次正常 Select（含 Learner），返回 owned 实际 commit。
     pub(crate) fn select_base(&mut self, base: u32) -> Result<Option<String>, LxStatus> {
+        if self.is_wubi86() {
+            return Err(LxStatus::StaleResult);
+        }
         self.ensure_candidates()?;
         if self.mixed_v2_active
             && !self.trusted_targets.iter().any(|target| {
@@ -1297,6 +1309,9 @@ unsafe fn create_impl_with_domain(
     // v5 emoji is optional decoration: an unusable path (null, non-UTF-8, NUL, relative) only
     // disables emoji and never rejects the Chinese/English host.
     let emoji_path = unsafe { read_optional_path(cfg.emoji_path) }.ok().flatten();
+    if cfg.scheme == crate::abi::LX_SCHEME_WUBI86 {
+        return Err(LxStatus::NotFound);
+    }
     let scheme = scheme_from(cfg.scheme)?;
     let has_learner = learn_dir.is_some();
     // 词库路径在 v2 起已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
@@ -1802,6 +1817,18 @@ fn process_decoded(
                     }
                     KeyEvent::Select(inner.base_index(index))
                 }
+                DecodedEvent::Digit { digit, .. } if inner.is_wubi86() => {
+                    let Some(slot @ 0..=8) = digit.checked_sub(b'1') else {
+                        return inner.publish();
+                    };
+                    let index = inner.window_start + u32::from(slot);
+                    if u32::from(slot) >= inner.window_limit()
+                        || index as usize >= inner.display_total()?
+                    {
+                        return inner.publish();
+                    }
+                    KeyEvent::Select(inner.base_index(index))
+                }
                 DecodedEvent::SelectPinyin { index, .. } => {
                     let choice_count = unsafe { (*inner.store.current()).pinyin_choices_count };
                     if index >= choice_count {
@@ -2052,15 +2079,31 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
     if host.is_null() {
         return Err(LxStatus::InvalidArgument);
     }
-    let scheme = scheme_from(code)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if inner.engine.config().scheme.same_behavior(&scheme) {
+    let wubi = code == crate::abi::LX_SCHEME_WUBI86;
+    let scheme = if wubi {
+        if !inner.engine.wubi86_ready() {
+            return Err(LxStatus::NotFound);
+        }
+        None
+    } else {
+        Some(scheme_from(code)?)
+    };
+    if match (inner.engine.active_scheme(), &scheme) {
+        (engine::EngineScheme::Wubi86, None) => true,
+        (engine::EngineScheme::Phonetic(current), Some(scheme)) => current.same_behavior(scheme),
+        _ => false,
+    } {
         inner.publish()?;
         return Ok(());
     }
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
-    let engine_frame = inner.engine.set_scheme(scheme);
+    let engine_frame = if let Some(scheme) = scheme {
+        inner.engine.set_scheme(scheme)
+    } else {
+        inner.engine.set_wubi86().map_err(|_| LxStatus::NotFound)?
+    };
     inner.preedit.clone_from(&engine_frame.preedit);
     inner.truncated = engine_frame.truncated;
     inner.window_start = 0;
@@ -2073,7 +2116,8 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
 /// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
 ///
 /// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
+/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`、`9 = wubi86`。
+/// `9` 在未装入码表时返回 [`LxStatus::NotFound`]；未知值返回
 /// [`LxStatus::InvalidArgument`]。
 /// 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
 /// 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -2096,6 +2140,28 @@ pub unsafe extern "C" fn lx_host_set_scheme(host: *mut LxHost, scheme: u32) -> L
         || match unsafe { set_scheme_impl(host, scheme) } {
             Ok(()) => LxStatus::Ok,
             Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Reports whether this host has a validated Wubi 86 table (0 or 1).
+/// Like other host calls, this terminates outstanding frame slice and AI borrows.
+///
+/// # Safety
+/// `host` must be null or a live handle. `out_ready` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_wubi86_ready(host: *mut LxHost, out_ready: *mut u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() || out_ready.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &*host.cast::<LxHostInner>() };
+            unsafe { out_ready.write(u32::from(inner.engine.wubi86_ready())) };
+            LxStatus::Ok
         },
         LxStatus::Internal,
     )
@@ -2373,7 +2439,10 @@ pub unsafe extern "C" fn lx_host_settings(
             let settings = LxHostSettings {
                 size: expected,
                 version: LX_SETTINGS_VERSION,
-                scheme: scheme_code(config.scheme.clone()),
+                scheme: match inner.engine.active_scheme() {
+                    engine::EngineScheme::Wubi86 => crate::abi::LX_SCHEME_WUBI86,
+                    engine::EngineScheme::Phonetic(scheme) => scheme_code(scheme.clone()),
+                },
                 jianpin_enabled: u32::from(config.jianpin_enabled),
                 page_size: inner.page_size,
                 max_candidates: u32::try_from(config.max_candidates)
@@ -2522,7 +2591,7 @@ pub unsafe extern "C" fn lx_host_scheme_info(
             }
             let index = usize::try_from(code)
                 .ok()
-                .filter(|index| *index < SCHEME_NAMES.len())
+                .filter(|index| *index <= SCHEME_NAMES.len())
                 .ok_or(LxStatus::InvalidArgument);
             let index = match index {
                 Ok(index) => index,
@@ -2534,7 +2603,11 @@ pub unsafe extern "C" fn lx_host_scheme_info(
             } {
                 return status;
             }
-            let name = SCHEME_NAMES[index].as_bytes();
+            let name = SCHEME_NAMES
+                .get(index)
+                .copied()
+                .unwrap_or("wubi86")
+                .as_bytes();
             let info = LxSchemeInfo {
                 size: expected,
                 version: LX_SCHEME_INFO_VERSION,
@@ -3491,6 +3564,7 @@ mod tests {
     mod navigation_regressions;
     mod nine_key;
     mod statistics_tests;
+    mod wubi;
 
     use super::*;
     use crate::abi::{

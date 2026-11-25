@@ -221,6 +221,10 @@ pub const LX_CAND_KIND_EMOJI: u32 = 5;
 pub const LX_CAND_KIND_PERSONAL_EXPRESSION: u32 = 6;
 /// Engine-owned utility suggestion; selection emits an external CommitPlan.
 pub const LX_CAND_KIND_UTILITY: u32 = 7;
+/// Native Wubi 86 shape-code hit, never a phonetic identity.
+pub const LX_CAND_KIND_WUBI86: u32 = 8;
+/// Native Wubi 86 input scheme.
+pub const LX_SCHEME_WUBI86: u32 = 9;
 
 // === candidate source（`lx_candidate.source`）===
 /// 候选来源（`lx_candidate.source`）。

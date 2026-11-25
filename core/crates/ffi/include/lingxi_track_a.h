@@ -334,6 +334,16 @@
 #define LX_CAND_KIND_UTILITY 7
 
 /**
+ * Native Wubi 86 shape-code hit, never a phonetic identity.
+ */
+#define LX_CAND_KIND_WUBI86 8
+
+/**
+ * Native Wubi 86 input scheme.
+ */
+#define LX_SCHEME_WUBI86 9
+
+/**
  * 候选来源（`lx_candidate.source`）。
  *
  * 候选身份由 `flags` 承载，`source` 仍然是所有权 / 生命周期分类。
@@ -1735,7 +1745,8 @@ LxStatus lx_host_set_view(struct lx_host *host,
  * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
  *
  * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
- * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
+ * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`、`9 = wubi86`。
+ * `9` 在未装入码表时返回 [`LxStatus::NotFound`]；未知值返回
  * [`LxStatus::InvalidArgument`]。
  * 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
  * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -1753,6 +1764,15 @@ LxStatus lx_host_set_view(struct lx_host *host,
  */
 LxStatus lx_host_set_scheme(struct lx_host *host,
                             uint32_t scheme);
+
+/**
+ * Reports whether this host has a validated Wubi 86 table (0 or 1).
+ * Like other host calls, this terminates outstanding frame slice and AI borrows.
+ *
+ * # Safety
+ * `host` must be null or a live handle. `out_ready` must be null or writable.
+ */
+LxStatus lx_host_wubi86_ready(struct lx_host *host, uint32_t *out_ready);
 
 /**
  * 切换简拼（settings UI Task 4）。`enabled` 只接受 `0` / `1`；其余值返回

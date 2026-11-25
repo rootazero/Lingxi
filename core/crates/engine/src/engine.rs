@@ -40,6 +40,8 @@ use crate::scorer::{Context, Scorer};
 use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
 
 pub struct Engine {
+    active_scheme: EngineScheme,
+    wubi86: wubi::State,
     base: Base,
     draft_destination: bool,
     utility_candidates: Vec<Candidate>,
@@ -126,6 +128,9 @@ impl CorrectionInstall<'_> {
     }
 }
 
+mod wubi;
+pub use wubi::EngineScheme;
+
 impl Engine {
     pub fn new(base: Base, config: EngineConfig) -> Engine {
         Engine {
@@ -134,6 +139,8 @@ impl Engine {
             utility_candidates: Vec::new(),
             utility_raw: None,
             selected_utility: None,
+            active_scheme: EngineScheme::Phonetic(config.scheme.clone()),
+            wubi86: wubi::State::default(),
             config,
             aux_config: AuxiliaryConfig::default(),
             auxiliary_index: None,
@@ -293,10 +300,17 @@ impl Engine {
     /// `learner`、`dirty`、`reset_pending` 与 tick；重建空词图，返回空帧。不调 `reset`（会清
     /// `last_commit`）、不调 `on_commit`、不推进 tick、不自动上屏、不把旧按键按新方案重解释。
     pub fn set_scheme(&mut self, scheme: InputScheme) -> Frame {
+        if self.is_wubi86() {
+            self.config.scheme = scheme.clone();
+            self.active_scheme = EngineScheme::Phonetic(scheme);
+            self.clear_wubi_context();
+            return self.frame();
+        }
         if self.config.scheme.same_behavior(&scheme) {
             return self.frame();
         }
         self.clear_expression_memory();
+        self.active_scheme = EngineScheme::Phonetic(scheme.clone());
         self.config.scheme = scheme;
         self.clear_auxiliary();
         if !self.composition.is_empty() {
@@ -410,6 +424,9 @@ impl Engine {
         &self,
         proposal: &CorrectionProposal,
     ) -> Result<PreparedCorrection, CorrectionError> {
+        if self.is_wubi86() {
+            return Err(CorrectionError::Schema);
+        }
         crate::correction::prepare(self, proposal)
     }
 
@@ -623,6 +640,9 @@ impl Engine {
         intent: crate::SelectionIntent,
         limit: usize,
     ) -> Frame {
+        if self.is_wubi86() {
+            return self.handle_wubi86(event, limit);
+        }
         if !self.draft_destination
             && (self.expression_memory.pending.is_some()
                 || matches!(
@@ -695,6 +715,9 @@ impl Engine {
     }
 
     pub fn set_utility_candidates(&mut self, candidates: Vec<Candidate>, raw: Option<String>) {
+        if self.is_wubi86() {
+            return;
+        }
         self.utility_candidates = candidates;
         self.utility_raw = raw;
     }
@@ -704,6 +727,7 @@ impl Engine {
     }
 
     pub fn reset(&mut self) {
+        self.wubi86.candidates.clear();
         self.utility_candidates.clear();
         self.utility_raw = None;
         self.selected_utility = None;
@@ -726,6 +750,9 @@ impl Engine {
     /// 全拼返回原始组合键；双拼按方案解码成标准拼音（如小鹤 `uurufa` → `shurufa`）。
     /// 上屏仍走 `enter` / 选词，始终使用原始按键，**不**读这里的结果。
     pub fn display_pinyin(&self) -> String {
+        if self.is_wubi86() {
+            return String::new();
+        }
         if self.config.scheme == InputScheme::NineKey && self.composition.pinyin_pins.is_empty() {
             let (sentences, candidates) = self.candidate_list();
             if let Some(sentence) = candidates.first().and_then(|candidate| {
@@ -782,6 +809,9 @@ impl Engine {
     }
 
     fn pinyin_choices(&self) -> Vec<crate::types::PinyinChoice> {
+        if self.is_wubi86() {
+            return Vec::new();
+        }
         if self.config.scheme != InputScheme::NineKey {
             return Vec::new();
         }
@@ -1040,6 +1070,16 @@ impl Engine {
     }
 
     fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+        if self.is_wubi86() {
+            return (
+                Vec::new(),
+                self.wubi86
+                    .candidates
+                    .iter()
+                    .map(|hit| hit.candidate.clone())
+                    .collect(),
+            );
+        }
         let (mut sentences, evidence) = self.candidate_evidence();
         let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
         if self.utility_raw.is_some() {
@@ -1124,6 +1164,9 @@ impl Engine {
     }
 
     fn relattice(&mut self) {
+        if self.is_wubi86() {
+            return;
+        }
         self.auxiliary_candidates = None;
         let ctx = self.context();
         let scorer = engine_scorer(&self.base, &self.learner, &self.config);
@@ -1181,6 +1224,9 @@ impl Engine {
     /// 键确实解得出音节时才可接受：起始位置、已成完整键对（`m;`）之后再按、`quanpin` 与不用
     /// `;` 的方案（小鹤 / 自然码 / 智能 ABC / 拼音加加）一律 false。
     pub fn can_accept_input_key(&self, key: u8) -> bool {
+        if self.is_wubi86() {
+            return (b'a'..=b'y').contains(&key) || key == b'z' && !self.keys().is_empty();
+        }
         if self.config.scheme == InputScheme::NineKey {
             return pinyin::nine_key::is_key(key) || key == b'\'';
         }

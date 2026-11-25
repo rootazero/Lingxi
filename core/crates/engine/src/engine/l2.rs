@@ -13,7 +13,7 @@ impl Engine {
     /// L2 请求提示只从当前 L1 音节边界推导；不完整/原始键不猜读音。
     /// 这是请求提示，不授予任何候选身份；返回词仍须经过 prove_l2_candidate。
     pub fn l2_request_pinyin(&self) -> Option<String> {
-        if self.auxiliary.is_active() {
+        if self.is_wubi86() || self.auxiliary.is_active() {
             return None;
         }
         use crate::types::PreeditKind;
@@ -49,17 +49,19 @@ impl Engine {
     /// Engine's composition epoch is the primitive generation. Runtime mapping belongs to FFI.
     pub fn l2_registration_stamp(&self) -> L2RegistrationStamp {
         let start = self.composition.total_keys() - self.keys().len();
+        let scheme = if self.is_wubi86() {
+            std::borrow::Cow::Borrowed("wubi86")
+        } else {
+            self.config.scheme.protocol_key()
+        };
         L2RegistrationStamp {
             composition_revision: self.revision,
             generation: self.revision,
             engine_instance: self.ai_commits.instance,
             dictionary_epoch: u64::from(self.user_epoch),
-            scheme: self.config.scheme.protocol_key().into_owned(),
+            scheme: scheme.to_string(),
             raw_key_digest: digest(self.keys()),
-            normalized_key_digest: canonical_key_digest(
-                &self.config.scheme.protocol_key(),
-                self.keys(),
-            ),
+            normalized_key_digest: canonical_key_digest(&scheme, self.keys()),
             remaining_key_span: ByteSpan {
                 start: start as u64,
                 end: self.composition.total_keys() as u64,
@@ -191,6 +193,9 @@ impl Engine {
         &self,
         stamp: &L2RegistrationStamp,
     ) -> Result<(), L2TokenError> {
+        if self.is_wubi86() {
+            return Err(L2TokenError::Reading);
+        }
         stamp.validate().map_err(|_| L2TokenError::Binding)?;
         if stamp != &self.l2_registration_stamp() {
             return Err(L2TokenError::Stale);
@@ -532,7 +537,8 @@ impl Engine {
         text: &str,
         syllables: &[String],
     ) -> Result<Vec<u16>, L2TokenError> {
-        if text.is_empty()
+        if self.is_wubi86()
+            || text.is_empty()
             || !text.chars().all(format::ai_contract::is_han)
             || text.chars().count() != syllables.len()
             || syllables.is_empty()

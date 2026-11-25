@@ -1,5 +1,7 @@
 use crate::{
     candidate::Candidates,
+    candidate_popup::PopupCommand,
+    candidate_view::{CandidateHit, CandidateHitAction, Selection},
     composition::{selection, set_caret, Inline},
     dictionary,
     edit_session::{request_layout_read, request_write},
@@ -25,7 +27,7 @@ use windows::Win32::{
         },
         TextServices::{
             ITfContext, ITfContextView, ITfSource, ITfTextLayoutSink, ITfTextLayoutSink_Impl,
-            ITfThreadMgr, TfLayoutCode, TF_E_NOLAYOUT, TF_LC_CHANGE, TF_LC_DESTROY,
+            ITfThreadMgr, TfLayoutCode, TF_LC_CHANGE, TF_LC_DESTROY,
         },
     },
 };
@@ -38,6 +40,9 @@ pub(crate) struct Runtime {
     offline: RefCell<Refresh>,
     current: RefCell<Option<Current>>,
     epoch: Cell<u64>,
+    serial: Cell<u64>,
+    layout_ticket: Cell<u64>,
+    layout_busy: Cell<bool>,
     busy: Cell<bool>,
     enabled: Cell<bool>,
     english_mode: Cell<bool>,
@@ -50,9 +55,27 @@ struct Current {
     view: ITfContextView,
     owner: HWND,
     inline: Inline,
-    draft: Draft,
+    draft: Rc<Draft>,
+    selection: Selection,
+    safe_selection: Selection,
+    id: u64,
+    layout_alive: bool,
     candidates: Rc<Candidates>,
     _layout: LayoutSubscription,
+}
+
+#[derive(Clone, Copy)]
+enum Command {
+    Key(Key, Option<u64>),
+    Hit(CandidateHit),
+}
+
+struct Reset<'a>(&'a Cell<bool>);
+
+impl Drop for Reset<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 struct LayoutSubscription(ITfSource, u32);
@@ -80,16 +103,24 @@ impl ITfTextLayoutSink_Impl for Layout_Impl {
         };
         let candidates = runtime
             .current
-            .borrow()
-            .as_ref()
-            .filter(|current| current.context == *context && current.view == *view)
-            .map(|current| current.candidates.clone());
+            .borrow_mut()
+            .as_mut()
+            .filter(|current| {
+                current.context.as_raw() == context.as_raw()
+                    && current.view.as_raw() == view.as_raw()
+            })
+            .map(|current| {
+                if code == TF_LC_DESTROY {
+                    current.layout_alive = false;
+                }
+                current.candidates.clone()
+            });
         if let Some(candidates) = candidates {
-            if code == TF_LC_CHANGE {
-                runtime.refresh_layout(context, runtime.epoch.get());
-            }
             if code == TF_LC_DESTROY {
-                candidates.hide();
+                runtime.layout_ticket.set(runtime.next_id());
+                candidates.unavailable();
+            } else if code == TF_LC_CHANGE {
+                runtime.refresh_layout(context, runtime.epoch.get());
             }
         }
         Ok(())
@@ -109,6 +140,9 @@ impl Runtime {
             offline: RefCell::new(offline),
             current: RefCell::new(None),
             epoch: Cell::new(0),
+            serial: Cell::new(0),
+            layout_ticket: Cell::new(0),
+            layout_busy: Cell::new(false),
             busy: Cell::new(false),
             enabled: Cell::new(true),
             english_mode: Cell::new(false),
@@ -117,8 +151,15 @@ impl Runtime {
         }))
     }
 
+    fn next_id(&self) -> u64 {
+        let id = self.serial.get().wrapping_add(1);
+        self.serial.set(id);
+        id
+    }
+
     pub fn invalidate(&self) {
         self.epoch.set(self.epoch.get().wrapping_add(1));
+        self.layout_ticket.set(self.next_id());
         self.switch_press.set(None);
         self.punctuation.borrow_mut().reset_session();
         let previous = self.current.replace(None);
@@ -132,6 +173,7 @@ impl Runtime {
                 candidates,
                 ..
             } = previous;
+            candidates.hide();
             drop(candidates);
             let edit = context.clone();
             request_write(&context, self.client, self.epoch.get(), move |cookie, _| {
@@ -234,22 +276,57 @@ impl Runtime {
     }
 
     pub fn test(&self, context: &ITfContext, key: Key) -> bool {
-        if !self.enabled.get() || self.busy.get() || focused(&self.manager, context).is_none() {
-            return false;
+        self.test_command(context, key).is_some()
+    }
+
+    fn test_command(&self, context: &ITfContext, key: Key) -> Option<Command> {
+        let epoch = self.epoch.get();
+        if !self.enabled.get()
+            || self.busy.get()
+            || self.layout_busy.get()
+            || focused(&self.manager, context).is_none()
+        {
+            return None;
+        }
+        let target = self
+            .current
+            .borrow()
+            .as_ref()
+            .map(|current| (current.view.clone(), current.owner));
+        if let Some((view, owner)) = target {
+            let active = unsafe { context.GetActiveView() }.ok()?;
+            if active != view || unsafe { active.GetWnd() }.ok()? != owner {
+                return None;
+            }
         }
         let current = self.current.borrow();
-        if current
-            .as_ref()
-            .is_some_and(|current| current.context != *context)
+        if epoch != self.epoch.get()
+            || current.as_ref().is_some_and(|current| {
+                current.context.as_raw() != context.as_raw()
+                    || !current.layout_alive
+                    || !current.candidates.allowed()
+            })
         {
-            return false;
+            return None;
         }
-        let draft = current.as_ref().map(|current| &current.draft);
+        let draft = current.as_ref().map(|current| current.draft.as_ref());
+        let view = current
+            .as_ref()
+            .and_then(|current| current.candidates.view());
+        let fallback = current
+            .as_ref()
+            .map_or(Selection::default(), |current| current.safe_selection);
         let offline = self.offline.borrow();
         let accepts = |options: &OfflineOptions| match key.with_options(draft, options) {
             Some(Key::Punctuation(value)) => match draft {
                 Some(draft) => {
-                    draft.candidates.get(draft.highlighted).is_some()
+                    draft
+                        .candidates
+                        .get(
+                            view.as_ref()
+                                .map_or(fallback.index, |view| view.selection.index),
+                        )
+                        .is_some()
                         || self.punctuation.borrow().is_structure_start(
                             &char::from(value).to_string(),
                             std::str::from_utf8(&draft.raw).unwrap_or_default(),
@@ -258,45 +335,80 @@ impl Runtime {
                 }
                 None => self.accepts_punctuation(value, options),
             },
-            Some(key) if !self.english_mode.get() => key.accepts(draft),
+            Some(key) if !self.english_mode.get() => key.accepts(draft, view.as_deref(), fallback),
             _ => false,
         };
-        if current.is_some() {
+        let accepted = if current.is_some() {
             accepts(offline.options())
         } else {
             offline
                 .preview_options()
                 .is_some_and(|options| accepts(&options))
-        }
+        };
+        accepted.then(|| Command::Key(key, view.as_ref().map(|view| view.view_id)))
     }
 
     pub fn key(self: &Rc<Self>, context: &ITfContext, key: Key) -> bool {
-        if !self.test(context, key) || self.busy.replace(true) {
-            return false;
-        }
-        struct Reset<'a>(&'a Cell<bool>);
-        impl Drop for Reset<'_> {
-            fn drop(&mut self) {
-                self.0.set(false);
+        self.test_command(context, key)
+            .is_some_and(|command| self.execute(context, command))
+    }
+
+    fn popup_command(self: &Rc<Self>, id: u64, command: PopupCommand) {
+        let target = self
+            .current
+            .borrow()
+            .as_ref()
+            .filter(|current| {
+                current.id == id && current.layout_alive && current.candidates.allowed()
+            })
+            .map(|current| (current.context.clone(), current.candidates.view()));
+        let Some((context, view)) = target else {
+            return;
+        };
+        match command {
+            PopupCommand::Hit(hit) if view.is_some_and(|view| view.validate_hit(hit).is_some()) => {
+                self.execute(&context, Command::Hit(hit));
             }
+            PopupCommand::Reflow => self.refresh_layout(&context, self.epoch.get()),
+            _ => {}
+        }
+    }
+
+    fn execute(self: &Rc<Self>, context: &ITfContext, command: Command) -> bool {
+        if !self.enabled.get() || self.layout_busy.get() || self.busy.replace(true) {
+            return false;
         }
         let _reset = Reset(&self.busy);
         let epoch = self.epoch.get();
         let runtime = self.clone();
         let edit = context.clone();
         let result = request_write(context, self.client, epoch, move |cookie, attempt| {
-            let status = runtime.apply(&edit, cookie, epoch, key, attempt);
+            let status = runtime.apply(&edit, cookie, epoch, command, attempt);
             if let Err(_error) = &status {
                 #[cfg(feature = "local-diagnostic")]
                 crate::trace(&format!("Edit error {:08x}", _error.code().0));
-                runtime.invalidate();
+                if matches!(command, Command::Key(..)) {
+                    runtime.invalidate();
+                }
             }
             status
         });
         #[cfg(feature = "local-diagnostic")]
         crate::trace(&format!("Edit result {result:?}"));
         match result {
-            Completion::Forward => false,
+            Completion::Forward => {
+                // A layout-dependent command may have retired the frame without
+                // taking the key. Retry layout only, not the rejected command.
+                let unpublished = self
+                    .current
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.candidates.view().is_none());
+                if unpublished {
+                    self.refresh_layout(context, epoch);
+                }
+                false
+            }
             Completion::Consume => {
                 self.refresh_layout(context, epoch);
                 true
@@ -309,53 +421,74 @@ impl Runtime {
     }
 
     fn refresh_layout(self: &Rc<Self>, context: &ITfContext, epoch: u64) {
-        if self.epoch.get() != epoch || self.current.borrow().is_none() {
+        if self.epoch.get() != epoch || self.layout_busy.get() || self.current.borrow().is_none() {
             return;
         }
+        let ticket = self.next_id();
+        self.layout_ticket.set(ticket);
         let runtime = Rc::downgrade(self);
-        let context_for_read = context.clone();
+        let edit = context.clone();
         request_layout_read(context, self.client, move |cookie| {
-            let Some(runtime) = runtime.upgrade() else {
-                return Ok(());
-            };
-            let context = context_for_read;
-            if runtime.epoch.get() != epoch || focused(&runtime.manager, &context).is_none() {
-                return Ok(());
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.publish_layout(&edit, cookie, epoch, ticket);
             }
-            let snapshot = runtime
-                .current
-                .borrow()
-                .as_ref()
-                .filter(|current| current.context == context)
-                .map(|current| {
-                    (
-                        current.inline.clone(),
-                        current.view.clone(),
-                        current.draft.clone(),
-                        current.candidates.clone(),
-                    )
-                });
-            let Some((inline, view, draft, candidates)) = snapshot else {
-                return Ok(());
-            };
-            let caret = selection(&context, cookie)?;
-            if !can_edit(&runtime.manager, &context, cookie, &caret)
+            Ok(())
+        });
+    }
+
+    fn publish_layout(&self, context: &ITfContext, cookie: u32, epoch: u64, ticket: u64) {
+        let snapshot = self
+            .current
+            .borrow()
+            .as_ref()
+            .filter(|current| current.context.as_raw() == context.as_raw() && current.layout_alive)
+            .map(|current| {
+                (
+                    current.inline.clone(),
+                    current.view.clone(),
+                    current.owner,
+                    current.draft.clone(),
+                    current.selection,
+                    current.candidates.clone(),
+                )
+            });
+        let Some((inline, view, owner, draft, selected, candidates)) = snapshot else {
+            return;
+        };
+        let current = || self.epoch.get() == epoch && self.layout_ticket.get() == ticket;
+        if !current() || self.layout_busy.replace(true) {
+            return;
+        }
+        let _reset = Reset(&self.layout_busy);
+        let result = (|| -> Result<()> {
+            let caret = selection(context, cookie)?;
+            let active = unsafe { context.GetActiveView()? };
+            if active != view
+                || unsafe { active.GetWnd()? } != owner
+                || !can_edit(&self.manager, context, cookie, &caret)
                 || !inline.owns_caret(cookie, &caret, &draft.raw)?
-                || runtime.epoch.get() != epoch
             {
-                candidates.hide();
-                return Ok(());
+                return Err(E_FAIL.into());
             }
-            match anchor(&view, cookie, &caret) {
-                Ok(bounds) => candidates.show(&draft, bounds),
-                Err(_error) => {
-                    #[cfg(feature = "local-diagnostic")]
-                    crate::trace(&format!("Layout read unavailable {:08x}", _error.code().0));
-                    candidates.hide();
-                    Ok(())
+            let bounds = anchor(&view, cookie, &caret)?;
+            if focused(&self.manager, context).is_none() || !inline.is_live() || !current() {
+                return Err(E_FAIL.into());
+            }
+            candidates.show(&draft, selected, bounds, || self.next_id())?;
+            if current() && candidates.view().is_some() {
+                if let Some(state) = self.current.borrow_mut().as_mut() {
+                    state.safe_selection = selected;
                 }
             }
-        });
+            Ok(())
+        })();
+        if result.is_err() || !current() {
+            #[cfg(feature = "local-diagnostic")]
+            if let Err(error) = &result {
+                crate::trace(&format!("Layout read unavailable {:08x}", error.code().0));
+            }
+            candidates.unavailable();
+        }
     }
 
     fn apply(
@@ -363,7 +496,7 @@ impl Runtime {
         context: &ITfContext,
         cookie: u32,
         epoch: u64,
-        key: Key,
+        command: Command,
         attempt: &mut crate::transaction::Attempt,
     ) -> Result<()> {
         #[cfg(feature = "local-diagnostic")]
@@ -380,6 +513,9 @@ impl Runtime {
         let view = unsafe { context.GetActiveView()? };
         let owner = unsafe { view.GetWnd()? };
         if self.current.borrow().is_none() {
+            let Command::Key(key, None) = command else {
+                return Ok(());
+            };
             let mut offline = self.offline.borrow_mut();
             if !offline.admit_new_composition() {
                 return Err(E_FAIL.into());
@@ -415,81 +551,198 @@ impl Runtime {
             }
             self.engine.borrow_mut().configure(options);
         }
-        let (action, current, punctuation_after_commit) = {
+        let (draft, fallback, candidates, current) = {
             let current = self.current.borrow();
-            let offline = self.offline.borrow();
-            let options = offline.options();
-            let draft = current.as_ref().map(|item| &item.draft);
-            let (action, punctuation_after_commit) = match (draft, key.with_options(draft, options))
+            if current
+                .as_ref()
+                .is_some_and(|item| !item.layout_alive || !item.candidates.allowed())
             {
-                (Some(draft), Some(Key::Punctuation(value))) => {
-                    let text = char::from(value).to_string();
-                    let mut state = self.punctuation.borrow().clone();
-                    let raw = std::str::from_utf8(&draft.raw).map_err(|_| E_FAIL)?;
-                    let structured =
-                        state.is_structure_start(&text, raw, options.smart_punctuation);
-                    let word = if structured {
-                        raw
-                    } else {
-                        draft.candidates.get(draft.highlighted).ok_or(E_FAIL)?
-                    };
-                    state.did_commit(word);
-                    let (mark, next) = if structured {
-                        state.did_commit(&text);
-                        (text, state)
-                    } else {
-                        state.punctuation(
-                            &text,
-                            self.punctuation_mode(options),
-                            options.smart_punctuation,
-                        )
-                    };
-                    (Action::Finish(format!("{word}{mark}")), Some(next))
-                }
-                _ => (
-                    keys::plan(draft, key, &mut self.engine.borrow_mut(), options).ok_or(E_FAIL)?,
-                    None,
-                ),
-            };
-            // Clone only what is needed for the range checks, not the UI lease.
+                return Ok(());
+            }
             (
-                action,
+                current.as_ref().map(|item| item.draft.clone()),
+                current
+                    .as_ref()
+                    .map_or(Selection::default(), |item| item.safe_selection),
+                current.as_ref().map(|item| item.candidates.clone()),
                 current.as_ref().map(|item| {
                     (
                         item.inline.clone(),
-                        item.draft.raw.clone(),
                         item.context.clone(),
                         item.view.clone(),
                         item.owner,
                     )
                 }),
-                punctuation_after_commit,
             )
         };
-        if let Some((inline, raw, target, old_view, old_owner)) = &current {
+        if let Some((inline, target, old_view, old_owner)) = &current {
             if *target != *context
                 || *old_view != view
                 || *old_owner != owner
-                || !inline.owns_caret(cookie, &caret, raw)?
+                || !inline.owns_caret(cookie, &caret, &draft.as_ref().ok_or(E_FAIL)?.raw)?
             {
                 return Err(E_FAIL.into());
             }
         }
+        // A host can defer or refuse a layout-read notification. Recheck the
+        // live anchor for geometry-dependent input, without building a view.
+        let needs_anchor = match command {
+            Command::Hit(_) => true,
+            Command::Key(key, _) => {
+                let offline = self.offline.borrow();
+                matches!(
+                    key.with_options(draft.as_deref(), offline.options()),
+                    Some(
+                        Key::Number(_)
+                            | Key::Expand
+                            | Key::Collapse
+                            | Key::PageForward
+                            | Key::PageBackward
+                            | Key::Next
+                            | Key::Previous
+                    )
+                )
+            }
+        };
+        let bounds = needs_anchor
+            .then(|| anchor(&view, cookie, &caret).ok())
+            .flatten();
+        // Authorization and ownership probes can call back into the TIP. Read
+        // the published version only after the last COM focus/ownership probe.
+        if focused(&self.manager, context).is_none()
+            || unsafe { context.GetActiveView()? } != view
+            || unsafe { view.GetWnd()? } != owner
+            || self.epoch.get() != epoch
+        {
+            return Ok(());
+        }
+        let candidate_view = candidates.as_ref().and_then(|candidates| candidates.view());
+        let expected = match command {
+            Command::Key(_, id) => id,
+            Command::Hit(hit) => Some(hit.view_id),
+        };
+        if candidate_view.as_ref().map(|view| view.view_id) != expected
+            || candidates
+                .as_ref()
+                .is_some_and(|candidates| !candidates.allowed())
+            || self
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|item| !item.layout_alive)
+        {
+            return Ok(());
+        }
+        if needs_anchor
+            && !candidate_view
+                .as_ref()
+                .is_some_and(|view| bounds.is_some_and(|bounds| view.at_anchor(bounds)))
+        {
+            if let Some(candidates) = &candidates {
+                candidates.hide();
+            }
+            return Ok(());
+        }
+        let (action, punctuation_after_commit) = match command {
+            Command::Hit(hit) => {
+                let view = candidate_view.as_ref().ok_or(E_FAIL)?;
+                let action = match view.validate_hit(hit).ok_or(E_FAIL)? {
+                    CandidateHitAction::Select(index) => Action::Select(index),
+                    CandidateHitAction::ToggleExpanded => {
+                        Action::Navigate(view.toggle_expanded().ok_or(E_FAIL)?)
+                    }
+                };
+                (action, None)
+            }
+            Command::Key(key, _) => {
+                let offline = self.offline.borrow();
+                let options = offline.options();
+                match (
+                    draft.as_deref(),
+                    key.with_options(draft.as_deref(), options),
+                ) {
+                    (Some(draft), Some(Key::Punctuation(value))) => {
+                        let text = char::from(value).to_string();
+                        let mut state = self.punctuation.borrow().clone();
+                        let raw = std::str::from_utf8(&draft.raw).map_err(|_| E_FAIL)?;
+                        let structured =
+                            state.is_structure_start(&text, raw, options.smart_punctuation);
+                        let word = if structured {
+                            raw
+                        } else {
+                            draft
+                                .candidates
+                                .get(
+                                    candidate_view
+                                        .as_ref()
+                                        .map_or(fallback.index, |view| view.selection.index),
+                                )
+                                .ok_or(E_FAIL)?
+                        };
+                        state.did_commit(word);
+                        let (mark, next) = if structured {
+                            state.did_commit(&text);
+                            (text, state)
+                        } else {
+                            state.punctuation(
+                                &text,
+                                self.punctuation_mode(options),
+                                options.smart_punctuation,
+                            )
+                        };
+                        (Action::Finish(format!("{word}{mark}")), Some(next))
+                    }
+                    _ => (
+                        keys::plan(
+                            draft.as_deref(),
+                            key,
+                            candidate_view.as_deref(),
+                            fallback,
+                            &mut self.engine.borrow_mut(),
+                            options,
+                        )
+                        .ok_or(E_FAIL)?,
+                        None,
+                    ),
+                }
+            }
+        };
+        let action = match action {
+            Action::Select(index) => Action::Finish(
+                draft
+                    .as_ref()
+                    .and_then(|draft| draft.candidates.get(index))
+                    .ok_or(E_FAIL)?
+                    .clone(),
+            ),
+            other => other,
+        };
         match action {
             Action::Finish(text) => {
                 let Some((inline, ..)) = current else {
                     return Err(E_FAIL.into());
                 };
-                if focused(&self.manager, context).is_none()
-                    || attempt.enter_write(self.epoch.get()) != Admission::Write
-                {
-                    return Err(E_FAIL.into());
+                let text_units: Vec<_> = text.encode_utf16().collect();
+                if !inline.replace_if(cookie, &text_units, || {
+                    candidates.as_ref().is_some_and(|candidates| {
+                        candidates.allowed()
+                            && candidates.view().map(|view| view.view_id) == expected
+                    }) && self
+                        .current
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|state| state.layout_alive)
+                        && attempt.enter_write(self.epoch.get()) == Admission::Write
+                })? {
+                    return Ok(());
                 }
-                inline.replace(cookie, &text.encode_utf16().collect::<Vec<_>>())?;
                 attempt.record(Receipt::Applied);
-                // Remove the old draft before crossing the COM boundary again. A closing
-                // failure after a confirmed write must not retry or erase the commit.
+                // Detach the current composition before crossing a COM boundary again.
+                self.layout_ticket.set(self.next_id());
                 let finished = self.current.replace(None);
+                if let Some(finished) = &finished {
+                    finished.candidates.hide();
+                }
                 inline.move_caret_to_end(context, cookie)?;
                 inline.end(cookie)?;
                 if self.epoch.get() == epoch {
@@ -501,22 +754,36 @@ impl Runtime {
                 }
                 drop(finished);
             }
-            action @ (Action::Highlight(_) | Action::Update(_)) => {
-                let (draft, changes_raw) = match action {
-                    Action::Highlight(draft) => (draft, false),
-                    Action::Update(draft) => (draft, true),
-                    Action::Finish(_) => unreachable!(),
-                };
-                let mut state = if let Some((_, ..)) = current {
-                    self.current.replace(None).ok_or(E_FAIL)?
+            Action::Navigate(selected) => {
+                if attempt.enter_write(self.epoch.get()) != Admission::Write {
+                    return Ok(());
+                }
+                self.layout_ticket.set(self.next_id());
+                if let Some(state) = self.current.borrow_mut().as_mut() {
+                    state.selection = selected;
+                }
+                candidates.ok_or(E_FAIL)?.hide();
+                attempt.record(Receipt::Applied);
+            }
+            Action::Update(draft) => {
+                let draft = Rc::new(draft);
+                self.layout_ticket.set(self.next_id());
+                let state = if current.is_some() {
+                    None
                 } else {
                     // Resolve UI permissions and geometry before taking the first key.
                     anchor(&view, cookie, &caret)?;
                     #[cfg(feature = "local-diagnostic")]
                     crate::trace("Anchor obtained");
+                    let id = self.next_id();
+                    let runtime = Rc::downgrade(self);
                     let candidates =
-                        Candidates::start(&self.manager, document, owner, draft.clone())?;
-                    if epoch != self.epoch.get() || focused(&self.manager, context).is_none() {
+                        Candidates::start(&self.manager, document, owner, move |command| {
+                            if let Some(runtime) = runtime.upgrade() {
+                                runtime.popup_command(id, command);
+                            }
+                        })?;
+                    if focused(&self.manager, context).is_none() || epoch != self.epoch.get() {
                         return Err(E_FAIL.into());
                     }
                     #[cfg(feature = "local-diagnostic")]
@@ -529,62 +796,90 @@ impl Runtime {
                     if epoch != self.epoch.get() || focused(&self.manager, context).is_none() {
                         return Err(E_FAIL.into());
                     }
+                    if unsafe { context.GetActiveView()? } != view
+                        || unsafe { view.GetWnd()? } != owner
+                        || !candidates.allowed()
+                        || epoch != self.epoch.get()
+                    {
+                        return Err(E_FAIL.into());
+                    }
                     let inline = Inline::start(context, cookie, &caret)?;
-                    Current {
+                    Some(Current {
                         context: context.clone(),
                         view: view.clone(),
                         owner,
                         inline,
                         draft: draft.clone(),
+                        selection: Selection::default(),
+                        safe_selection: Selection::default(),
+                        id,
+                        layout_alive: true,
                         candidates: Rc::new(candidates),
                         _layout: layout,
-                    }
+                    })
                 };
-                let mut update = || -> Result<()> {
-                    if epoch != self.epoch.get()
-                        || focused(&self.manager, context).is_none()
-                        || attempt.enter_write(self.epoch.get()) != Admission::Write
+                let inline = state
+                    .as_ref()
+                    .map(|state| state.inline.clone())
+                    .or_else(|| current.as_ref().map(|(inline, ..)| inline.clone()))
+                    .ok_or(E_FAIL)?;
+                if let Some(candidates) = &candidates {
+                    candidates.hide();
+                }
+                let update = (|| -> Result<()> {
+                    if focused(&self.manager, context).is_none()
+                        || unsafe { context.GetActiveView()? } != view
+                        || unsafe { view.GetWnd()? } != owner
+                        || epoch != self.epoch.get()
+                        || state
+                            .as_ref()
+                            .or(self.current.borrow().as_ref())
+                            .is_some_and(|state| !state.candidates.allowed())
+                        || self
+                            .current
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|state| !state.layout_alive)
                     {
                         return Err(E_FAIL.into());
                     }
-                    if changes_raw {
-                        state.inline.replace(
-                            cookie,
-                            &draft
-                                .raw
-                                .iter()
-                                .map(|&unit| u16::from(unit))
-                                .collect::<Vec<_>>(),
-                        )?;
-                        attempt.record(Receipt::Applied);
-                        state.inline.move_caret_to_end(context, cookie)?;
-                    }
-                    if epoch != self.epoch.get() {
-                        return Err(E_FAIL.into());
-                    }
-                    // Chromium invalidates its layout on SetText and may not make
-                    // the new caret available until this edit lock is released.
-                    // Keep the composition, never abandon it on transient layout.
-                    match anchor(&view, cookie, &caret) {
-                        Ok(bounds) => state.candidates.show(&draft, bounds)?,
-                        Err(error) if error.code() == TF_E_NOLAYOUT => state.candidates.hide(),
-                        Err(error) => return Err(error),
-                    }
-                    if epoch != self.epoch.get() {
+                    let raw_units: Vec<_> = draft.raw.iter().map(|&unit| u16::from(unit)).collect();
+                    if !inline.replace_if(cookie, &raw_units, || {
+                        state
+                            .as_ref()
+                            .or(self.current.borrow().as_ref())
+                            .is_some_and(|state| state.layout_alive && state.candidates.allowed())
+                            && attempt.enter_write(self.epoch.get()) == Admission::Write
+                    })? {
                         return Err(E_FAIL.into());
                     }
                     attempt.record(Receipt::Applied);
+                    inline.move_caret_to_end(context, cookie)?;
+                    if epoch != self.epoch.get() {
+                        return Err(E_FAIL.into());
+                    }
                     Ok(())
-                };
-                if let Err(error) = (update)() {
-                    // Do not write a second time after an uncertain mutation, or to a new
-                    // target. Release the composition without retrying that key.
-                    let _ = state.inline.end(cookie);
+                })();
+                if let Err(error) = update {
+                    if state.is_some() {
+                        let _ = inline.end(cookie);
+                    }
                     return Err(error);
                 }
-                state.draft = draft;
-                self.current.replace(Some(state));
+                if let Some(state) = state {
+                    self.current.replace(Some(state));
+                } else if let Some(state) = self.current.borrow_mut().as_mut() {
+                    state.draft = draft;
+                    state.selection = Selection::default();
+                    state.safe_selection = Selection::default();
+                }
             }
+            Action::Select(_) => unreachable!(),
+        }
+        // Keep immediate L1 presentation when the host has a layout under this
+        // lock. Chromium may need the follow-up read after SetText invalidates it.
+        if self.epoch.get() == epoch && self.current.borrow().is_some() {
+            self.publish_layout(context, cookie, epoch, self.layout_ticket.get());
         }
         Ok(())
     }
@@ -627,6 +922,9 @@ pub(crate) fn decode(input: WPARAM) -> Option<Key> {
     if [0x11, 0x12, 0x5B, 0x5C].into_iter().any(pressed) {
         return None;
     }
+    if pressed(0x10) && input.0 == 0x09 {
+        return Some(Key::Previous);
+    }
     if pressed(0x10) {
         // Translate only ASCII punctuation, using the active layout. Do not
         // consume dead keys or mutate Windows' keyboard-buffer state.
@@ -647,6 +945,8 @@ pub(crate) fn decode(input: WPARAM) -> Option<Key> {
         0x08 => Key::Backspace,
         0x09 | 0x27 => Key::Next,
         0x25 => Key::Previous,
+        0x26 => Key::Up,
+        0x28 => Key::Down,
         0x22 => Key::PageForward,
         0x21 => Key::PageBackward,
         key => {

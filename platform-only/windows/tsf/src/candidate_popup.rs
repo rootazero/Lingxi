@@ -1,12 +1,12 @@
 use crate::candidate_layout::{
-    layout_candidate_popup, pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout,
-    Presentation,
+    pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout, Presentation,
 };
+use crate::candidate_view::{CandidateHit, CandidateView, Selection};
 use crate::com::Object;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
-use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::{collections::HashMap, ops::Range};
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM,
 };
@@ -16,29 +16,20 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_core::{w, Result};
+use windows_core::{w, Result, PCWSTR};
 
 const SUBCLASS_ID: usize = 1;
+thread_local! {
+    static DISPATCHES: RefCell<HashMap<usize, Weak<WindowState>>> = RefCell::default();
+    static NEXT_TIMER: Cell<usize> = const { Cell::new(0) };
+}
 // DT_END_ELLIPSIS inserts three periods, not U+2026.
 const END_ELLIPSIS: [u16; 3] = [b'.' as u16; 3];
 
-pub(crate) struct PopupItem {
-    pub ordinal: Vec<u16>,
-    pub word: Vec<u16>,
-    pub selected: bool,
-}
-
-pub(crate) fn popup_items(draft: &Draft) -> Vec<PopupItem> {
-    draft
-        .visible()
-        .iter()
-        .enumerate()
-        .map(|(index, word)| PopupItem {
-            ordinal: (index + 1).to_string().encode_utf16().collect(),
-            word: popup_word(draft, index + draft.page_start(), word),
-            selected: index + draft.page_start() == draft.highlighted,
-        })
-        .collect()
+struct PopupItem {
+    ordinal: Vec<u16>,
+    word: Vec<u16>,
+    selected: bool,
 }
 
 fn popup_word(draft: &Draft, index: usize, word: &str) -> Vec<u16> {
@@ -50,20 +41,38 @@ fn popup_word(draft: &Draft, index: usize, word: &str) -> Vec<u16> {
 
 pub(crate) struct CandidatePopup {
     state: Rc<WindowState>,
+    measured: RefCell<Option<Measured>>,
+}
+
+pub(crate) enum PopupCommand {
+    Hit(CandidateHit),
+    Reflow,
+}
+
+struct Measured {
+    draft: Rc<Draft>,
+    prepared: PreparedL1Popup,
+    packed: Option<(i32, Option<Rc<L1Rows>>)>,
 }
 
 struct WindowState {
     hwnd: Cell<HWND>,
     owner: HWND,
     revision: Cell<u64>,
+    moving: Cell<bool>,
     shape: Cell<(i32, i32, i32)>,
     palette: Cell<Palette>,
     frame: RefCell<Option<Frame>>,
+    view: RefCell<Option<Rc<CandidateView>>>,
+    pressed: Cell<Option<CandidateHit>>,
+    pending: Cell<Option<PopupCommand>>,
+    timer: Cell<usize>,
+    dispatch: Box<dyn Fn(PopupCommand)>,
     _object: Object,
 }
 
 impl CandidatePopup {
-    pub(crate) fn new(owner: HWND) -> Result<Self> {
+    pub(crate) fn new(owner: HWND, dispatch: impl Fn(PopupCommand) + 'static) -> Result<Self> {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -84,9 +93,15 @@ impl CandidatePopup {
             hwnd: Cell::new(hwnd),
             owner,
             revision: Cell::new(0),
+            moving: Cell::new(false),
             shape: Cell::new((0, 0, 0)),
             palette: Cell::new(Palette::system()),
             frame: RefCell::new(None),
+            view: RefCell::new(None),
+            pressed: Cell::new(None),
+            pending: Cell::new(None),
+            timer: Cell::new(0),
+            dispatch: Box::new(dispatch),
             _object: Object::new(),
         });
         // The subclass owns one strong reference until it is removed. Both
@@ -101,27 +116,50 @@ impl CandidatePopup {
             }
             return Err(E_FAIL.into());
         }
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            measured: RefCell::new(None),
+        })
     }
 
     pub(crate) fn hide(&self) {
         self.state.hide();
     }
 
-    pub(crate) fn is_shown(&self) -> bool {
-        self.state.frame.borrow().is_some()
-            && unsafe { IsWindowVisible(self.state.hwnd.get()) }.as_bool()
+    pub(crate) fn view(&self) -> Option<Rc<CandidateView>> {
+        self.state.view.borrow().clone()
     }
 
-    pub(crate) fn present(&self, draft: &Draft, anchor: RECT, work: RECT, dpi: u32) -> Result<()> {
-        let result = self.present_frame(draft, anchor, work, dpi);
+    #[cfg(test)]
+    pub(crate) fn set_test_view(&self, view: Rc<CandidateView>) {
+        self.state.view.replace(Some(view));
+    }
+
+    pub(crate) fn present(
+        &self,
+        draft: &Rc<Draft>,
+        selection: Selection,
+        anchor: RECT,
+        work: RECT,
+        initial_dpi: u32,
+        next_id: impl Fn() -> u64,
+    ) -> Result<()> {
+        let result = self.present_frame(draft, selection, anchor, work, initial_dpi, next_id);
         if result.is_err() {
             self.hide();
         }
         result
     }
 
-    fn present_frame(&self, draft: &Draft, anchor: RECT, work: RECT, mut dpi: u32) -> Result<()> {
+    fn present_frame(
+        &self,
+        draft: &Rc<Draft>,
+        selection: Selection,
+        anchor: RECT,
+        work: RECT,
+        initial_dpi: u32,
+        next_id: impl Fn() -> u64,
+    ) -> Result<()> {
         let state = &self.state;
         let hwnd = state.hwnd.get();
         let revision = state.revision.get();
@@ -134,39 +172,107 @@ impl CandidatePopup {
         if !current() {
             return Err(E_INVALIDARG.into());
         }
-
-        // Moving a per-monitor window can change its effective DPI. Verify
-        // it at the destination before publishing any frame; unaware hosts
-        // consistently operate with virtualized 96-DPI dimensions.
-        for _ in 0..2 {
-            let frame = Frame::measure(hwnd, draft, anchor, work, dpi)?;
+        if draft.candidates.is_empty() {
+            self.measured.replace(None);
+            self.hide();
+            return Ok(());
+        }
+        let width = (i64::from(work.right) - i64::from(work.left)).min(i64::from(i32::MAX));
+        let Ok(width) = i32::try_from(width) else {
+            self.hide();
+            return Ok(());
+        };
+        let mut cached = self.measured.take();
+        let monitor = unsafe { MonitorFromRect(&work, MONITOR_DEFAULTTONULL) };
+        if monitor != unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) } {
+            // Probe the destination while hidden, even if nothing would fit at
+            // the source DPI. Never let the source screen veto the destination.
+            state.clear_frame();
+            state.moving.set(true);
+            let result =
+                unsafe { SetWindowPos(hwnd, None, work.left, work.top, 1, 1, SWP_NOACTIVATE) };
+            state.moving.set(false);
+            result?;
             if !current() {
                 return Err(E_INVALIDARG.into());
             }
-            let Some(frame) = frame else {
-                // The edit target is still valid. A work area that cannot fit
-                // any frame must hide only the popup, not end composition.
+        }
+        let mut dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0 {
+            dpi = initial_dpi;
+        }
+        // Do not publish trial geometry; verify the per-monitor DPI at the destination.
+        for _ in 0..2 {
+            let mut measure = match cached.take() {
+                Some(cache) if Rc::ptr_eq(&cache.draft, draft) && cache.prepared.dpi == dpi => {
+                    cache
+                }
+                _ => Measured {
+                    draft: draft.clone(),
+                    prepared: PreparedL1Popup::measure(hwnd, draft, dpi)?,
+                    packed: None,
+                },
+            };
+            let packed = measure
+                .packed
+                .get_or_insert_with(|| (width, measure.prepared.pack(width).map(Rc::new)));
+            if packed.0 != width {
+                *packed = (width, measure.prepared.pack(width).map(Rc::new));
+            }
+            let Some(rows) = packed.1.clone() else {
+                self.measured.replace(Some(measure));
                 self.hide();
                 return Ok(());
             };
+            if self
+                .view()
+                .is_some_and(|view| view.matches(draft, &rows, selection, anchor, work))
+            {
+                self.measured.replace(Some(measure));
+                return Ok(());
+            }
+            let Some(view) =
+                CandidateView::new(next_id(), draft.clone(), rows, selection, anchor, work)
+            else {
+                self.measured.replace(Some(measure));
+                self.hide();
+                return Ok(());
+            };
+            let Some(mut frame) = measure.prepared.frame(
+                view.layout.clone(),
+                view.active_numbers.clone(),
+                selection.index,
+            )?
+            else {
+                self.measured.replace(Some(measure));
+                self.hide();
+                return Ok(());
+            };
+            frame.chevron = view
+                .layout
+                .chevron
+                .map(|bounds| (bounds, selection.expanded));
             let bounds = frame.layout.bounds;
-            let width = bounds.right - bounds.left;
             let height = bounds.bottom - bounds.top;
+            let panel_width = bounds.right - bounds.left;
             let mut previous = RECT::default();
+            state.retire();
             unsafe { GetWindowRect(hwnd, &mut previous)? };
             if previous != bounds {
-                state.frame.replace(None);
-                unsafe {
+                state.moving.set(true);
+                let result = unsafe {
                     SetWindowPos(
                         hwnd,
                         None,
                         bounds.left,
                         bounds.top,
-                        width,
+                        panel_width,
                         height,
                         SWP_NOACTIVATE,
-                    )?
+                    )
                 };
+                state.moving.set(false);
+                result?;
             }
             if !current() {
                 return Err(E_INVALIDARG.into());
@@ -177,12 +283,14 @@ impl CandidatePopup {
             }
             if actual != dpi {
                 dpi = actual;
+                cached = Some(measure);
                 continue;
             }
-            state.update_shape(hwnd, width, height, dpi)?;
+            state.update_shape(hwnd, panel_width, height, dpi)?;
             if !current() {
                 return Err(E_INVALIDARG.into());
             }
+            let name = frame.accessible_name();
             state.frame.replace(Some(frame));
             unsafe {
                 if !InvalidateRect(Some(hwnd), None, false).as_bool() {
@@ -195,8 +303,17 @@ impl CandidatePopup {
                     return Err(E_FAIL.into());
                 }
             }
-            if current() && self.is_shown() {
-                return Ok(());
+            if current()
+                && state.frame.borrow().is_some()
+                && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            {
+                state.view.replace(Some(Rc::new(view)));
+                // Native STATIC accessibility uses this label; TSF strings stay unadorned.
+                unsafe { SetWindowTextW(hwnd, PCWSTR(name.as_ptr()))? };
+                if current() && self.view().is_some() {
+                    self.measured.replace(Some(measure));
+                    return Ok(());
+                }
             }
             return Err(E_FAIL.into());
         }
@@ -223,12 +340,57 @@ impl WindowState {
         self.clear_frame();
     }
 
-    fn clear_frame(&self) {
+    fn retire(&self) {
+        self.view.replace(None);
         self.frame.replace(None);
+        self.pressed.set(None);
+        self.cancel_dispatch();
+    }
+
+    fn clear_frame(&self) {
+        self.retire();
         let hwnd = self.hwnd.get();
         if !hwnd.is_invalid() {
             unsafe {
+                let _ = SetWindowTextW(hwnd, w!(""));
                 let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<CandidateHit> {
+        if unsafe { GetForegroundWindow() } != self.owner {
+            return None;
+        }
+        self.view.borrow().as_ref()?.hit_test(x, y)
+    }
+
+    fn enqueue(self: &Rc<Self>, command: PopupCommand) {
+        let hwnd = self.hwnd.get();
+        if hwnd.is_invalid() {
+            return;
+        }
+        self.cancel_dispatch();
+        let id = NEXT_TIMER.with(|next| {
+            let id = next.get().wrapping_add(1).max(1);
+            next.set(id);
+            id
+        });
+        if unsafe { SetTimer(Some(hwnd), id, 1, Some(dispatch_timer)) } != 0 {
+            self.pending.set(Some(command));
+            self.timer.set(id);
+            DISPATCHES.with(|timers| timers.borrow_mut().insert(id, Rc::downgrade(self)));
+        }
+    }
+
+    fn cancel_dispatch(&self) {
+        self.pending.set(None);
+        let id = self.timer.replace(0);
+        if id != 0 {
+            DISPATCHES.with(|timers| timers.borrow_mut().remove(&id));
+            let hwnd = self.hwnd.get();
+            if !hwnd.is_invalid() {
+                let _ = unsafe { KillTimer(Some(hwnd), id) };
             }
         }
     }
@@ -259,6 +421,25 @@ unsafe fn detach(hwnd: HWND, data: *const WindowState) {
     }
 }
 
+// DispatchMessage calls this outside the input/paint subclass callback, on the
+// owning apartment. The queued value contains no COM reference or edit cookie.
+unsafe extern "system" fn dispatch_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+    let _ = unsafe { KillTimer(Some(hwnd), id) };
+    let state = DISPATCHES
+        .with(|timers| timers.borrow_mut().remove(&id))
+        .and_then(|state| state.upgrade());
+    let Some(state) = state else { return };
+    if state.hwnd.get() == hwnd && state.timer.replace(0) == id {
+        if let Some(command) = state.pending.take() {
+            (state.dispatch)(command);
+        }
+    }
+}
+
+fn mouse_point(value: LPARAM) -> (i32, i32) {
+    (i32::from(value.0 as i16), i32::from((value.0 >> 16) as i16))
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -275,8 +456,8 @@ unsafe extern "system" fn window_proc(
     };
     match message {
         WM_NCDESTROY => {
+            state.retire();
             state.hwnd.set(HWND::default());
-            state.frame.replace(None);
             unsafe {
                 detach(hwnd, data);
             }
@@ -302,10 +483,45 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATEANDEAT as isize),
-        WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
-        WM_DPICHANGED => state.clear_frame(),
-        WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+        WM_SHOWWINDOW if wparam.0 == 0 => state.retire(),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => {
+            let (x, y) = mouse_point(lparam);
+            let mut point = windows::Win32::Foundation::POINT { x, y };
+            let hit = unsafe { ScreenToClient(hwnd, &mut point) }.as_bool()
+                && state.hit(point.x, point.y).is_some();
+            return LRESULT(if hit {
+                HTCLIENT as isize
+            } else {
+                HTTRANSPARENT as isize
+            });
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_point(lparam);
+            state.pressed.set(state.hit(x, y));
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_point(lparam);
+            if let Some(hit) = state
+                .pressed
+                .take()
+                .filter(|&hit| state.hit(x, y) == Some(hit))
+            {
+                state.enqueue(PopupCommand::Hit(hit));
+            }
+            return LRESULT(0);
+        }
+        WM_DPICHANGED if !state.moving.get() => {
+            state.hide();
+            state.enqueue(PopupCommand::Reflow);
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            state.palette.set(Palette::system());
+            state.hide();
+            state.enqueue(PopupCommand::Reflow);
+        }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
             state.palette.set(Palette::system());
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -402,7 +618,6 @@ fn measurement_test_draft() -> Draft {
     Draft {
         raw: b"nihao".to_vec(),
         candidates: vec!["你好".into()],
-        highlighted: 0,
         page_size: 5,
         annotations: Vec::new(),
         auxiliary_trigger: None,
@@ -417,18 +632,15 @@ fn measurement_test_draft() -> Draft {
 #[cfg(test)]
 #[test]
 fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
-    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
     let draft = measurement_test_draft();
     let work = RECT {
         right: 1,
         bottom: 1,
         ..Default::default()
     };
-    assert!(
-        Frame::measure(popup.state.hwnd.get(), &draft, work, work, 96)
-            .unwrap()
-            .is_none()
-    );
+    let prepared = PreparedL1Popup::measure(popup.state.hwnd.get(), &draft, 96).unwrap();
+    assert!(prepared.pack(work.right).is_none());
 }
 
 #[cfg(test)]
@@ -436,7 +648,7 @@ fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
 fn candidate_popup_prepares_all_measures_and_reserves_hidden_ordinals() {
     use crate::candidate_layout::layout_measured_candidate_popup;
 
-    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
     let mut draft = measurement_test_draft();
     draft.candidates = vec!["同".into(), "同".into(), "同".into()];
     draft.annotations = vec![Some("M".repeat(100))];
@@ -451,7 +663,6 @@ fn candidate_popup_prepares_all_measures_and_reserves_hidden_ordinals() {
         ..Default::default()
     };
     let prepared = PreparedL1Popup::measure(popup.state.hwnd.get(), &draft, 96).unwrap();
-    assert_eq!(popup_items(&draft).len(), 2);
     assert_eq!(prepared.measures.len(), 3);
     assert!(prepared.measures[0].word_width > prepared.measures[1].word_width);
     let rows = prepared.pack(800).unwrap();
@@ -487,7 +698,7 @@ fn candidate_popup_paints_the_entire_marker_at_the_exact_ellipsis_threshold() {
         }
     }
 
-    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
     let hwnd = popup.state.hwnd.get();
     let window_dc = MeasureDc::new(hwnd).unwrap();
     let offscreen = OffscreenDc(unsafe { CreateCompatibleDC(Some(window_dc.1)) });
@@ -620,7 +831,6 @@ fn presentation(draft: &Draft, dpi: u32) -> Result<Presentation> {
 }
 
 // Cached for one candidate snapshot and DPI; viewport and selection do not require a new GDI measure.
-#[allow(dead_code)]
 pub(crate) struct PreparedL1Popup {
     dpi: u32,
     item_limit: usize,
@@ -633,7 +843,6 @@ pub(crate) struct PreparedL1Popup {
     pinyin: Vec<u16>,
 }
 
-#[allow(dead_code)]
 impl PreparedL1Popup {
     pub(crate) fn measure(hwnd: HWND, draft: &Draft, dpi: u32) -> Result<Self> {
         let dc = MeasureDc::new(hwnd)?;
@@ -755,49 +964,10 @@ struct Frame {
     fonts: Rc<PopupFonts>,
     panel_diameter: i32,
     selected_diameter: i32,
+    chevron: Option<(RECT, bool)>,
 }
 
 impl Frame {
-    fn measure(
-        hwnd: HWND,
-        draft: &Draft,
-        anchor: RECT,
-        work: RECT,
-        dpi: u32,
-    ) -> Result<Option<Self>> {
-        let items = popup_items(draft);
-        let dc = MeasureDc::new(hwnd)?;
-        let fonts = Rc::new(PopupFonts::new(dpi)?);
-        let ordinals = measure_text(
-            dc.1,
-            &fonts.ordinal,
-            items.iter().map(|item| item.ordinal.as_slice()),
-        )?;
-        let words = measure_text(
-            dc.1,
-            &fonts.word,
-            items.iter().map(|item| item.word.as_slice()),
-        )?;
-        let measures: Vec<_> = ordinals
-            .into_iter()
-            .zip(words)
-            .map(|(ordinal, word)| cell_measure(ordinal, word))
-            .collect();
-        let Some(layout) =
-            layout_candidate_popup(&measures, anchor, work, dpi, presentation(draft, dpi)?)
-        else {
-            return Ok(None);
-        };
-        Self::new(
-            layout,
-            items,
-            draft.pinyin.encode_utf16().collect(),
-            fonts,
-            dpi,
-        )
-        .map(Some)
-    }
-
     fn new(
         layout: PopupLayout,
         items: Vec<PopupItem>,
@@ -813,7 +983,34 @@ impl Frame {
             fonts,
             panel_diameter: scale(12, dpi)?,
             selected_diameter: scale(8, dpi)?,
+            chevron: None,
         })
+    }
+
+    fn accessible_name(&self) -> Vec<u16> {
+        let mut name = Vec::new();
+        for item in &self.items {
+            if !name.is_empty() {
+                name.extend("，".encode_utf16());
+            }
+            if !item.ordinal.is_empty() {
+                name.extend(&item.ordinal);
+                name.push(b' ' as u16);
+            }
+            name.extend(&item.word);
+        }
+        if let Some((_, expanded)) = self.chevron {
+            name.extend(
+                if expanded {
+                    "，收起候选"
+                } else {
+                    "，展开候选"
+                }
+                .encode_utf16(),
+            );
+        }
+        name.push(0);
+        name
     }
 
     fn paint(&mut self, dc: HDC, colors: Palette) -> Result<()> {
@@ -855,6 +1052,38 @@ impl Frame {
                 colors.ordinal,
                 true,
             )?;
+        }
+        if let Some((bounds, expanded)) = self.chevron {
+            let center_x = bounds.left + (bounds.right - bounds.left) / 2;
+            let center_y = bounds.top + (bounds.bottom - bounds.top) / 2;
+            let dx = (bounds.right - bounds.left) / 6;
+            let dy = if expanded { -dx / 2 } else { dx / 2 };
+            let pen = GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.foreground) }.into())?;
+            let _pen = SelectedObject::new(dc, &pen)?;
+            use windows::Win32::Foundation::POINT;
+            if !unsafe {
+                Polyline(
+                    dc,
+                    &[
+                        POINT {
+                            x: center_x - dx,
+                            y: center_y - dy,
+                        },
+                        POINT {
+                            x: center_x,
+                            y: center_y + dy,
+                        },
+                        POINT {
+                            x: center_x + dx,
+                            y: center_y - dy,
+                        },
+                    ],
+                )
+            }
+            .as_bool()
+            {
+                return Err(E_FAIL.into());
+            }
         }
         for (index, (cell, item)) in self.layout.cells.iter().zip(&mut self.items).enumerate() {
             let ordinal = if item.selected {
@@ -1013,4 +1242,117 @@ impl Palette {
             selected_text: rgb(0xffffff),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_dispatches_on_the_apartment_and_cancels_a_retired_hit() {
+    use crate::candidate_view::CandidateHitAction;
+    use std::time::{Duration, Instant};
+
+    let received = Rc::new(Cell::new(None));
+    let callback = received.clone();
+    let thread = std::thread::current().id();
+    let popup = CandidatePopup::new(HWND::default(), move |command| {
+        assert_eq!(std::thread::current().id(), thread);
+        if let PopupCommand::Hit(hit) = command {
+            assert!(callback.replace(Some(hit)).is_none());
+        }
+    })
+    .unwrap();
+    let stale = CandidateHit {
+        view_id: 10,
+        action: CandidateHitAction::Select(1),
+    };
+    popup.state.enqueue(PopupCommand::Hit(stale));
+    let retired = popup.state.timer.get();
+    assert_ne!(retired, 0);
+    assert_eq!(received.get(), None);
+    popup.hide();
+    let fresh = CandidateHit {
+        view_id: 11,
+        action: CandidateHitAction::Select(2),
+    };
+    popup.state.enqueue(PopupCommand::Hit(fresh));
+    let hwnd = popup.state.hwnd.get();
+    // KillTimer does not remove old messages already queued for dispatch.
+    unsafe { dispatch_timer(hwnd, WM_TIMER, retired, 0) };
+    assert_eq!(received.get(), None);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && received.get().is_none() {
+        let mut message = MSG::default();
+        if unsafe { PeekMessageW(&mut message, Some(hwnd), WM_TIMER, WM_TIMER, PM_REMOVE) }
+            .as_bool()
+        {
+            unsafe { DispatchMessageW(&message) };
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert_eq!(received.get(), Some(fresh));
+    assert_eq!(popup.state.timer.get(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_native_accessible_name_numbers_only_the_active_row() {
+    use crate::keys_tests::{candidate_draft, measured_view};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
+    use windows_core::Interface;
+
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    let _apartment = Apartment;
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let mut draft = candidate_draft();
+    draft.candidates[0] = "首词".into();
+    let draft = Rc::new(draft);
+    let view = measured_view(
+        11,
+        &draft,
+        Selection {
+            index: 2,
+            expanded: true,
+        },
+        96,
+        800,
+        100,
+    );
+    let prepared = PreparedL1Popup::measure(hwnd, &draft, 96).unwrap();
+    let mut frame = prepared
+        .frame(
+            view.layout.clone(),
+            view.active_numbers.clone(),
+            view.selection.index,
+        )
+        .unwrap()
+        .unwrap();
+    frame.chevron = view.layout.chevron.map(|bounds| (bounds, true));
+    let name = frame.accessible_name();
+    unsafe { SetWindowTextW(hwnd, PCWSTR(name.as_ptr())).unwrap() };
+    let mut accessible = std::ptr::null_mut();
+    unsafe {
+        AccessibleObjectFromWindow(
+            hwnd,
+            OBJID_CLIENT.0 as u32,
+            &IAccessible::IID,
+            &mut accessible,
+        )
+        .unwrap()
+    };
+    let accessible = unsafe { IAccessible::from_raw(accessible) };
+    assert_eq!(
+        unsafe { accessible.get_accName(&VARIANT::from(0i32)) }
+            .unwrap()
+            .to_string(),
+        "首词，1 同，2 同，收起候选"
+    );
 }

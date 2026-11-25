@@ -1927,7 +1927,7 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
 }
 
 /// 只记录 `insertText`；不接触真实客户端。
-private final class RecordingInsertionClient: NSObject, IMKTextInput {
+final class RecordingInsertionClient: NSObject, IMKTextInput {
     private(set) var inserted: [String] = []
     private(set) var marked: [String] = []
     var onNextMarkedText: (() -> Void)?

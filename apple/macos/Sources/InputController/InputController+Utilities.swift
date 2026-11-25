@@ -71,11 +71,14 @@ extension InputController {
     }
 
     func applyUtilityState(client: (any IMKTextInput)?) {
-        guard !isWubiActive, let snapshot = hostContext.sync({ utilityFrameSnapshot }), let client else { return }
+        guard let snapshot = hostContext.sync({ utilityFrameSnapshot }), let client else { return }
+        let wubiActive = isWubiActive
+        guard !wubiActive || (inputMode == .translation && snapshot.mode == .translation) else { return }
         nonisolated(unsafe) let controller = self
         nonisolated(unsafe) let panelClient = client
         MainActor.assumeIsolated {
             controller.presentTranslation(snapshot, client: panelClient)
+            guard !wubiActive else { return }
             if snapshot.commitPlan == nil {
                 controller.presentUtilitySnapshot(snapshot, client: panelClient)
             } else {

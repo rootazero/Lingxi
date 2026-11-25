@@ -1,40 +1,49 @@
-use crate::{LevelTable, StatisticsStore, Usage, VocabularyEntry};
+use crate::{LevelTable, StatisticsAvailability, StatisticsStore, Usage, VocabularyEntry};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 impl StatisticsStore {
     pub fn open(d: &Path, l: Option<&Path>) -> Self {
-        let mut s = Self::in_memory(
+        if fs::create_dir_all(d).is_err() {
+            return Self::with_levels(l);
+        }
+        let mut s = Self::open_read_only(d, l);
+        s.directory = Some(d.to_path_buf());
+        s
+    }
+
+    fn with_levels(l: Option<&Path>) -> Self {
+        Self::in_memory(
             l.and_then(|p| fs::read_to_string(p).ok())
                 .and_then(|x| LevelTable::parse(&x).ok()),
-        );
-        if fs::create_dir_all(d).is_err() {
-            return s;
-        }
-        s.directory = Some(d.to_path_buf());
-        if let Ok(f) = File::open(d.join("usage-v1.tsv")) {
-            for x in BufReader::new(f).lines().map_while(Result::ok) {
-                let p: Vec<_> = x.split('\t').collect();
-                if p.len() == 5
-                    && let (Ok(day), Ok(a), Ok(b), Ok(c), Ok(e)) = (
-                        p[0].parse(),
-                        p[1].parse(),
-                        p[2].parse(),
-                        p[3].parse(),
-                        p[4].parse(),
-                    )
-                {
-                    s.usage.entry(day).or_default().add_assign(Usage {
-                        hanzi: a,
-                        chinese_words: b,
-                        english_words: c,
-                        commits: e,
-                    })
-                }
+        )
+    }
+
+    /// Loads saved snapshots without creating a directory or enabling writes.
+    pub fn open_read_only(directory: &Path, levels: Option<&Path>) -> Self {
+        let mut s = Self::with_levels(levels);
+        s.availability.usage = read_complete_rows(&directory.join("usage-v1.tsv"), |x| {
+            let p: Vec<_> = x.split('\t').collect();
+            if p.len() == 5
+                && let (Ok(day), Ok(a), Ok(b), Ok(c), Ok(e)) = (
+                    p[0].parse(),
+                    p[1].parse(),
+                    p[2].parse(),
+                    p[3].parse(),
+                    p[4].parse(),
+                )
+            {
+                s.usage.entry(day).or_default().add_assign(Usage {
+                    hanzi: a,
+                    chinese_words: b,
+                    english_words: c,
+                    commits: e,
+                })
             }
-        }
-        if let Ok(f) = File::open(d.join("english-vocabulary-v1.tsv")) {
-            for x in BufReader::new(f).lines().map_while(Result::ok) {
+        })
+        .is_ok();
+        s.availability.vocabulary =
+            read_complete_rows(&directory.join("english-vocabulary-v1.tsv"), |x| {
                 let p: Vec<_> = x.split('\t').collect();
                 if p.len() == 5
                     && let (Ok(a), Ok(b), Ok(c), Ok(day)) =
@@ -51,10 +60,15 @@ impl StatisticsStore {
                         },
                     );
                 }
-            }
-        }
+            })
+            .is_ok();
         s
     }
+
+    pub fn snapshot_availability(&self) -> StatisticsAvailability {
+        self.availability
+    }
+
     pub fn persistence_available(&self) -> bool {
         self.directory.as_ref().is_some_and(|p| p.is_dir())
     }
@@ -66,10 +80,7 @@ impl StatisticsStore {
             .directory
             .clone()
             .ok_or_else(|| io::Error::other("persistence unavailable"))?;
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(d.join("usage-v1.tsv"))?;
+        let mut f = open_append_log(&d.join("usage-v1.tsv"), !self.pending_usage.is_empty())?;
         for (day, u) in &self.pending_usage {
             writeln!(
                 f,
@@ -80,10 +91,10 @@ impl StatisticsStore {
         f.flush()?;
         self.pending_usage.clear();
         compact_usage(&d.join("usage-v1.tsv"))?;
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(d.join("english-vocabulary-v1.tsv"))?;
+        let mut f = open_append_log(
+            &d.join("english-vocabulary-v1.tsv"),
+            !self.dirty_words.is_empty(),
+        )?;
         for w in &self.dirty_words {
             if let Some(v) = self.vocabulary.get(w) {
                 writeln!(
@@ -100,16 +111,69 @@ impl StatisticsStore {
         Ok(())
     }
 }
+fn open_append_log(path: &Path, has_records: bool) -> io::Result<File> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(has_records)
+        .append(true)
+        .open(path)?;
+    if has_records && file.metadata()?.len() != 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            // A bare newline could revive a syntactically valid but unfinished row.
+            // Both formats require exactly five fields with a numeric last field,
+            // so this suffix invalidates any torn row before the following append.
+            file.write_all(b"\t!\n")?;
+        }
+    }
+    Ok(file)
+}
+
+fn read_complete_rows(path: &Path, row: impl FnMut(&str)) -> io::Result<()> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    parse_complete_rows(BufReader::new(file), row)
+}
+
+fn parse_complete_rows(mut reader: impl BufRead, mut row: impl FnMut(&str)) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        reader.read_until(b'\n', &mut bytes)?;
+        let Some(line) = bytes.strip_suffix(b"\n") else {
+            return Ok(());
+        };
+        if let Ok(text) = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)) {
+            row(text);
+        }
+    }
+}
+fn exceeds_compaction_threshold(path: &Path, threshold: usize) -> io::Result<bool> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut count = 0;
+    let mut reader = BufReader::new(file);
+    // Match the previous physical-row threshold, including a torn tail.
+    while reader.skip_until(b'\n')? != 0 {
+        count += 1;
+    }
+    Ok(count > threshold)
+}
 fn compact_usage(path: &Path) -> io::Result<()> {
-    if !path.exists() || BufReader::new(File::open(path)?).lines().count() <= 2000 {
+    if !exceeds_compaction_threshold(path, 2000)? {
         return Ok(());
     }
     let mut rows: std::collections::BTreeMap<crate::DayKey, Usage> =
         std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(path)?)
-        .lines()
-        .map_while(Result::ok)
-    {
+    parse_complete_rows(BufReader::new(File::open(path)?), |line| {
         let p: Vec<_> = line.split('\t').collect();
         if p.len() == 5
             && let (Ok(d), Ok(a), Ok(b), Ok(c), Ok(e)) = (
@@ -127,7 +191,7 @@ fn compact_usage(path: &Path) -> io::Result<()> {
                 commits: e,
             });
         }
-    }
+    })?;
     let tmp = path.with_extension("tsv.tmp");
     let mut f = File::create(&tmp)?;
     for (d, u) in rows {
@@ -141,14 +205,11 @@ fn compact_usage(path: &Path) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 fn compact_vocab(path: &Path) -> io::Result<()> {
-    if !path.exists() || BufReader::new(File::open(path)?).lines().count() <= 4000 {
+    if !exceeds_compaction_threshold(path, 4000)? {
         return Ok(());
     }
     let mut rows = std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(path)?)
-        .lines()
-        .map_while(Result::ok)
-    {
+    parse_complete_rows(BufReader::new(File::open(path)?), |line| {
         let p: Vec<_> = line.split('\t').collect();
         if p.len() == 5
             && let (Ok(a), Ok(b), Ok(c), Ok(d)) =
@@ -165,7 +226,7 @@ fn compact_vocab(path: &Path) -> io::Result<()> {
                 },
             );
         }
-    }
+    })?;
     let tmp = path.with_extension("tsv.tmp");
     let mut f = File::create(&tmp)?;
     for (w, v) in rows {
@@ -203,6 +264,75 @@ mod tests {
         ));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+    fn snapshot(s: &StatisticsStore) -> crate::StatisticsSummary {
+        s.summary(StatisticsDate {
+            today: 20261124,
+            rolling_week_start: 20261118,
+            current_week_start: 20261123,
+        })
+    }
+    #[test]
+    fn read_only_missing_directory_does_not_create_it() {
+        let p = dir();
+        let missing = p.join("missing");
+        let s = StatisticsStore::open_read_only(&missing, None);
+        assert_eq!(
+            s.snapshot_availability(),
+            crate::StatisticsAvailability {
+                usage: true,
+                vocabulary: true
+            }
+        );
+        assert_eq!(snapshot(&s).usage.total.hanzi, 0);
+        assert!(!missing.exists());
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn read_only_partial_and_unterminated_log() {
+        let p = dir();
+        let usage = p.join("usage-v1.tsv");
+        let data = b"20261123\t4\t1\t0\t1\n20261124\t9\t1\t0\t1";
+        fs::write(&usage, data).unwrap();
+        fs::create_dir(p.join("english-vocabulary-v1.tsv")).unwrap();
+        let entries = || {
+            fs::read_dir(&p)
+                .unwrap()
+                .map(|x| x.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = entries();
+        let s = StatisticsStore::open_read_only(&p, None);
+        assert_eq!(
+            s.snapshot_availability(),
+            crate::StatisticsAvailability {
+                usage: true,
+                vocabulary: false
+            }
+        );
+        assert_eq!(snapshot(&s).usage.total.hanzi, 4);
+        assert_eq!(fs::read(usage).unwrap(), data);
+        assert_eq!(entries(), before);
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn live_and_saved_parsers_keep_complete_rows_after_corrupt_rows() {
+        let p = dir();
+        fs::write(
+            p.join("usage-v1.tsv"),
+            b"invalid\n\xff\n20261123\t4\t1\t0\t1\n",
+        )
+        .unwrap();
+        fs::write(
+            p.join("english-vocabulary-v1.tsv"),
+            "alpha\t1\t0\t0\t20261123\ninvalid\nalpha\t3\t0\t0\t20261123\nalpha\t0\t0\t0\t20261124",
+        )
+        .unwrap();
+        let live = snapshot(&StatisticsStore::open(&p, None));
+        assert_eq!(live, snapshot(&StatisticsStore::open_read_only(&p, None)));
+        assert_eq!(live.usage.total.hanzi, 4);
+        assert_eq!(live.vocabulary.familiar, 1);
+        fs::remove_dir_all(p).unwrap();
     }
     #[test]
     fn restart_and_fold() {
@@ -262,6 +392,68 @@ mod tests {
             .commits,
             2
         );
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn append_after_torn_tails_keeps_new_records_without_reviving_old_fragments() {
+        let p = dir();
+        let usage = p.join("usage-v1.tsv");
+        let vocabulary = p.join("english-vocabulary-v1.tsv");
+        let saved_usage = "20261122\t4\t1\t0\t1\n20261123\t99\t0\t0\t99";
+        let saved_vocabulary = "alpha\t1\t0\t0\t20261122\ntorn";
+        fs::write(&usage, saved_usage).unwrap();
+        fs::write(&vocabulary, saved_vocabulary).unwrap();
+        let mut s = StatisticsStore::open(&p, None);
+        assert_eq!(fs::read_to_string(&usage).unwrap(), saved_usage);
+        assert_eq!(fs::read_to_string(&vocabulary).unwrap(), saved_vocabulary);
+        s.record_usage(
+            20261124,
+            UsageDelta::from_text("字", EnglishCommitKind::Direct),
+        );
+        s.record_exposure(20261124, "hello");
+        s.persist().unwrap();
+        s.persist().unwrap();
+
+        let reloaded = StatisticsStore::open_read_only(&p, None);
+        assert_eq!(snapshot(&reloaded).usage.total.hanzi, 5);
+        assert_eq!(snapshot(&reloaded).usage.today.commits, 1);
+        assert_eq!(reloaded.usage.len(), 2);
+        assert_eq!(
+            reloaded
+                .vocabulary
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["alpha", "hello"]
+        );
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn compaction_does_not_promote_torn_rows() {
+        let p = dir();
+        let usage = p.join("usage-v1.tsv");
+        let vocabulary = p.join("english-vocabulary-v1.tsv");
+        fs::write(&usage, "1\t1\t0\t0\t1\n".repeat(2001) + "2\t99\t0\t0\t99").unwrap();
+        fs::write(
+            &vocabulary,
+            "hello\t1\t0\t0\t1\n".repeat(4001) + "torn\t99\t0\t0\t1",
+        )
+        .unwrap();
+        let assert_counts = |s: &StatisticsStore| {
+            assert_eq!(s.usage.len(), 1);
+            assert_eq!(s.usage[&1].commits, 2001);
+            assert_eq!(s.vocabulary.len(), 1);
+            assert_eq!(s.vocabulary["hello"].seen, 1);
+        };
+        let mut s = StatisticsStore::open(&p, None);
+        assert_counts(&s);
+        s.persist().unwrap();
+        assert_counts(&StatisticsStore::open_read_only(&p, None));
+        assert_counts(&StatisticsStore::open(&p, None));
+        assert_eq!(fs::read_to_string(usage).unwrap().lines().count(), 1);
+        assert_eq!(fs::read_to_string(vocabulary).unwrap().lines().count(), 1);
         fs::remove_dir_all(p).unwrap();
     }
 

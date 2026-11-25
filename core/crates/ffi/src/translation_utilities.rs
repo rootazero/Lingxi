@@ -423,3 +423,26 @@ fn project(inner: &mut crate::host::LxHostInner, effects: Vec<SchedulerEffect>) 
     }
     wire
 }
+
+/// Revoke pending translation work without changing provider configuration.
+pub(crate) fn invalidate_mode(inner: &mut crate::host::LxHostInner, now_ms: u64) {
+    // Empty source also revokes a debounce slot that has not emitted a request yet.
+    let _ = inner.ai.runtime.schedule_translation(
+        ai::TranslationInput {
+            source: String::new(),
+            source_revision: 0,
+            target_token: 0,
+            target_language: Language::En,
+            provider_revision: inner.ai.translation.provider_revision,
+            provider_kind: ai::TranslationProviderKind::Local,
+        },
+        Generation::new(inner.generation.wrapping_add(1)),
+        now_ms,
+    );
+    if let Some(request) = inner.ai.translation.request.take() {
+        let _ = inner
+            .ai
+            .runtime
+            .cancel_translation(request.request_id, request.generation);
+    }
+}

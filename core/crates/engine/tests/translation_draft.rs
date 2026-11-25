@@ -193,3 +193,118 @@ fn focus_suspend_restores_explicit_partial_pinyin_selection() {
     assert_eq!(result.utility.translation.unwrap().draft.text, preview);
     assert!(result.frame.commit.is_none());
 }
+
+#[test]
+fn wubi_boundary_drops_real_suspended_partial_selection() {
+    use engine::utilities::{TranslationCommand, UtilityContext, UtilityEvent, UtilitySession};
+    let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::default());
+    let mut session = UtilitySession::new();
+    let context = |target| UtilityContext {
+        target_token: target,
+        ..UtilityContext::default()
+    };
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Enter),
+        context(7),
+    );
+    for key in b"nihao" {
+        session.process(
+            &mut engine,
+            UtilityEvent::Translation(TranslationCommand::ConfirmPinyin(
+                KeyEvent::Char(*key),
+                SelectionIntent::Passive,
+            )),
+            context(7),
+        );
+    }
+    let at = engine
+        .candidates(0, usize::MAX)
+        .iter()
+        .position(|c| c.key_span < 5 && c.key_span > 0)
+        .unwrap();
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::ConfirmPinyin(
+            KeyEvent::Select(at as u32),
+            SelectionIntent::Explicit,
+        )),
+        context(7),
+    );
+    assert!(engine.complete_draft_preview().is_some());
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Enter),
+        context(8),
+    );
+    assert!(engine.keys().is_empty());
+    session.invalidate_input_mode();
+    let row = dict::wubi::Wubi86Row {
+        code: "v".into(),
+        text: "形".into(),
+        weight: 1,
+    };
+    let table =
+        dict::wubi::Wubi86Table::from_bytes(dict::wubi::Wubi86Table::encode(&[row], 1).unwrap())
+            .unwrap();
+    engine.replace_wubi86_table(Some(std::sync::Arc::new(table)));
+    engine.set_wubi86().unwrap();
+    engine.set_scheme(engine::InputScheme::QuanPin);
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Enter),
+        context(7),
+    );
+    assert!(engine.complete_draft_preview().is_none());
+    assert!(!session.translation_snapshot().unwrap().draft.suspended);
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Resume),
+        context(7),
+    );
+    let result = session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::ConfirmPinyin(
+            KeyEvent::Space,
+            SelectionIntent::Explicit,
+        )),
+        context(7),
+    );
+    assert!(result.utility.translation.unwrap().draft.text.is_empty());
+    assert!(engine.keys().is_empty());
+    assert_eq!(engine.segment_count(), 0);
+    assert!(result.commit.is_none());
+    session.process(
+        &mut engine,
+        UtilityEvent::PrivacyChanged(true),
+        UtilityContext {
+            secure: true,
+            ..context(7)
+        },
+    );
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Enter),
+        UtilityContext {
+            secure: true,
+            ..context(7)
+        },
+    );
+    session.process(&mut engine, UtilityEvent::PrivacyChanged(false), context(7));
+    session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Enter),
+        context(7),
+    );
+    let resumed = session.process(
+        &mut engine,
+        UtilityEvent::Translation(TranslationCommand::Resume),
+        context(7),
+    );
+    assert!(engine.keys().is_empty());
+    assert_eq!(engine.segment_count(), 0);
+    assert!(engine.complete_draft_preview().is_none());
+    assert!(resumed.commit.is_none());
+    assert!(resumed.utility.translation.unwrap().draft.text.is_empty());
+    assert!(result.frame.commit.is_none());
+}

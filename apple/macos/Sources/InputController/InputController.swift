@@ -108,7 +108,28 @@ public final class InputController: IMKInputController {
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
     let secureInputProvider: @Sendable () -> Bool
-    var bridge: RustHostBridge?
+    private var effectiveSchemeCode: UInt32 = HostConfig.schemeQuanpin
+    private var lastSuccessfulPhoneticScheme: String?
+    private(set) var wubiFallbackReason: WubiFallbackReason?
+    enum WubiFallbackReason { case tableUnavailable, readinessFailed, schemeRejected }
+
+    func dictionaryAvailabilityStatus(_ note: String) -> String {
+        let reason: String
+        let preferred = config.inputMethod == .wubi
+        switch hostContext.sync({ preferred || isWubiActive ? wubiFallbackReason : nil }) {
+        case .tableUnavailable: reason = "没有可用的五笔 86 码表，请检查词库管理。"
+        case .readinessFailed: reason = "无法检查五笔 86 码表状态。"
+        case .schemeRejected: reason = "引擎拒绝切换输入方案。"
+        case nil: return note
+        }
+        return "\(note) 五笔 86 状态：\(reason)"
+    }
+
+    var utilitySchemeEpoch: UInt64 = 0
+    var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
+    var bridge: RustHostBridge? {
+        didSet { if oldValue !== bridge { statisticsDayCache = nil } }
+    }
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
     var appliedUtilitySettings: (Bool, Bool)?
@@ -333,7 +354,7 @@ public final class InputController: IMKInputController {
         return HostConfig.installedBundle(
             bundle: bundle,
             configurationDirectory: store.directoryURL,
-            scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
+            scheme: initialSchemeCode(for: stored),
             jianpinEnabled: stored.jianpinEnabled,
             // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
             // 写入路径已按 5...8 归一化，这里再夹一次，保证旧配置不能占用 L2 数字槽位。
@@ -392,8 +413,9 @@ public final class InputController: IMKInputController {
 
     @MainActor
     var dictionaryCompositionIsIdle: Bool {
-        panel.currentFrame?.rawComposition.isEmpty != false
-            && shiftASCIIComposition == nil && mixedASCIIComposition == nil
+        // The panel retains its last frame after hiding; only the session tracks live marked text.
+        shiftASCIIComposition == nil && mixedASCIIComposition == nil
+            && hostContext.sync { session?.hasComposition != true }
     }
 
     /// Reload only at an idle boundary, including recovery from an initially missing dictionary.
@@ -403,18 +425,28 @@ public final class InputController: IMKInputController {
             throw NSError(domain: "Lingxi.Dictionary", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "请完成当前输入，词库将在空闲时生效。"])
         }
-        try bridge?.persist()
-        trackB?.deactivate()
+        let wasWubi = isWubiActive
+        let initial = Self.initialHostConfig(store: configStore)
         if let bridge {
-            _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+            try bridge.persist()
+            statisticsDayCache = nil
+            _ = try bridge.reloadDictionaries(initial)
+            // A versioned reload retains Wubi; a replacement handle starts phonetic.
+            if wasWubi, try bridge.isWubi86Ready() {
+                _ = try bridge.setScheme(HostConfig.schemeWubi86)
+            }
         } else {
-            bridge = try RustHostBridge(config: Self.initialHostConfig(store: configStore))
+            bridge = try RustHostBridge(config: initial)
         }
+        trackB?.deactivate()
+        if !wasWubi { effectiveSchemeCode = initial.scheme }
         bridgeError = nil
         navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
         syncPersistedInputSettingsToBridge()
+        reconcileWubiScheme(config, client: nil)
         appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
+        NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: self)
     }
 
     /// 无活动控制器时的持久化入口（偏好窗口 inactive branch 专用）。
@@ -537,12 +569,118 @@ public final class InputController: IMKInputController {
         }
     }
 
+    static func initialSchemeCode(for stored: LingxiConfiguration) -> UInt32 {
+        let scheme = stored.inputMethod == .wubi ? stored.wubiFallbackScheme : stored.inputScheme
+        return schemeCode(for: scheme) ?? HostConfig.schemeQuanpin
+    }
+
+    static func wubiTransitionTarget(preferred: Bool, active: Bool, ready: Bool, idle: Bool,
+                                     phonetic: UInt32) -> UInt32? {
+        if active { return (!ready || (!preferred && idle)) ? phonetic : nil }
+        return preferred && ready && idle ? HostConfig.schemeWubi86 : nil
+    }
+
+    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) {
+        lastSuccessfulPhoneticScheme = scheme
+        guard stored.lastSuccessfulNonWubiScheme != scheme else { return }
+        var updated = stored
+        updated.lastSuccessfulNonWubiScheme = scheme
+        do {
+            try configStore.save(updated)
+            stored = updated
+        } catch {
+            NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+        }
+    }
+
+    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
+        let preferred = stored.inputMethod == .wubi
+        guard preferred || isWubiActive, let bridge else { return }
+        nonisolated(unsafe) let controller = self
+        let idle = MainActor.assumeIsolated { controller.dictionaryCompositionIsIdle }
+        let fallback = preferred
+            ? (lastSuccessfulPhoneticScheme.flatMap(Self.schemeCode(for:)) ?? Self.initialSchemeCode(for: stored))
+            : Self.initialSchemeCode(for: stored)
+        let switched = hostContext.sync { () -> Bool in
+            let ready: Bool
+            do { ready = try bridge.isWubi86Ready() }
+            catch {
+                wubiFallbackReason = .readinessFailed
+                return false
+            }
+            wubiFallbackReason = preferred && !ready ? .tableUnavailable : nil
+            guard let target = Self.wubiTransitionTarget(preferred: preferred, active: isWubiActive,
+                                                         ready: ready, idle: idle, phonetic: fallback) else { return false }
+            do { _ = try bridge.setScheme(target) }
+            catch {
+                wubiFallbackReason = .schemeRejected
+                return false
+            }
+            utilitySchemeEpoch &+= 1
+            utilityFrameSnapshot = nil
+            _ = try? bridge.utilities(.targetChanged(0), context: .init(
+                nowMs: Self.monotonicMilliseconds(), targetToken: 0))
+            effectiveSchemeCode = target
+            resetEngineOnHostQueue(nowMs: Self.monotonicMilliseconds())
+            return true
+        }
+        guard switched else { return }
+        inputEpoch &+= 1
+        l2PendingEdit = nil
+        auxiliaryActive = false
+        l2VerifiedFeedbackReceipt = nil
+        invalidateL3ProducedSpans(reason: 8)
+        let panel = self.panel
+        let trackB = self.trackB
+        MainActor.assumeIsolated {
+            controller.shiftASCIIComposition = nil
+            controller.mixedASCIIComposition = nil
+            trackB?.inputSchemeBoundary()
+            controller.translationExecutor?.cancelAll()
+            controller.translationPanel?.close()
+            controller.translationTarget = nil
+            controller.translationLastEffects = []
+            controller.translationNormalFrame = nil
+            if controller.inputMode == .translation { controller.inputMode = .chinese }
+            controller.utilityRefreshTimer?.invalidate()
+            controller.utilityRefreshTimer = nil
+            controller.dismissUtilityPanel()
+            panel.hide()
+        }
+        if !idle {
+            client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
+                                  replacementRange: NSRange(location: NSNotFound, length: 0))
+            hostContext.sync { session?.updateMarkedRange(NSRange(location: 0, length: 0)) }
+        }
+        if !isWubiActive {
+            if !preferred {
+                var updated = stored
+                recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
+                config = updated
+            }
+            if let client { activatePrediction(client: client) }
+        }
+    }
+
+    func setEffectivePhoneticScheme(_ code: UInt32, bridge: RustHostBridge) throws {
+        try hostContext.sync {
+            _ = try bridge.setScheme(code)
+            effectiveSchemeCode = code
+        }
+    }
+
     private func syncPersistedInputSettingsToBridge() {
         guard let bridge else { return }
-        let stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
-        let schemeCode = Self.schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin
+        var stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
+        let schemeCode = Self.initialSchemeCode(for: stored)
         do {
-            _ = try bridge.setScheme(schemeCode)
+            if !isWubiActive {
+                try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
+                if stored.inputMethod != .wubi {
+                    recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
+                }
+            }
+            config = stored
             _ = try bridge.setJianpin(stored.jianpinEnabled)
             try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
             applyAuxiliarySettings(stored.auxiliary)
@@ -626,6 +764,7 @@ public final class InputController: IMKInputController {
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
     /// `hostContext.sync` 读；写入由 ``process`` / ``apply`` 路径负责。
     var lastAppliedGeneration: UInt64 = 0
+    private var wubiPrivacyPresentationRevision: UInt64 = 0
     /// The common output route shares the event clock; tests inject fixed milliseconds.
     var expressionClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
     private var expressionReceiptID: UInt64 = 0
@@ -782,6 +921,7 @@ public final class InputController: IMKInputController {
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) {
         self.panel = panel
         self.bridge = bridge
+        self.effectiveSchemeCode = bridge.config.scheme
         self.bridgeError = nil
         self.navigation = CandidateNavigationCoordinator(bridge: bridge)
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
@@ -1246,8 +1386,10 @@ public final class InputController: IMKInputController {
         // 上下文来自本会话自产文本 + 当前 token + 候选文本，不读应用文档。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
 
+        if isWubiActive, secureInputProvider() { return true }
+
         let panel = self.panel
-        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let (visible, originatingFrame) = MainActor.assumeIsolated { (panel.visibleSnapshot, panel.currentFrame) }
         let nowMs = Self.monotonicMilliseconds()
 
         // `.english` 只属于显式 Shift ASCII 组合态的旧 overlay：Rust EnglishLayer 产出的
@@ -1258,10 +1400,19 @@ public final class InputController: IMKInputController {
             // 整词精确命中（lead）与完整中文候选共存时仍可提交：身份以面板当前 lead 为准，
             // 不能凭文本反推（前缀兜底与 lead 是两套注入策略，门禁不同）。
             let isLead = MainActor.assumeIsolated { panel.leadSelectionPayload() == payload }
+            if isWubiActive, !isLead {
+                let isVisible = MainActor.assumeIsolated {
+                    (UInt8(0)..<10).contains { panel.visibleSelectionPayload(forSlot: $0) == payload }
+                }
+                guard isVisible else { return true }
+            }
             return selectEnglishCandidate(payload: payload, text: text,
                                           composition: composition, nowMs: nowMs, isLead: isLead)
         }
 
+        if isWubiActive {
+            guard case .l1 = payload.target else { return true }
+        }
         // L2 独立 token 域：绝不折算成 L1 下标，也不按文字反查。
         if case let .l2(tokenID, tokenGeneration, stamp) = payload.target {
             return selectL2Candidate(payload: payload, tokenID: tokenID,
@@ -1301,10 +1452,41 @@ public final class InputController: IMKInputController {
             // V2 publication 尚未接入：拒绝 AI 载荷，绝不能把 display index 交给旧 base Select。
             // 后续只能在 owned publication 的 stamp 校验后调用 selectDisplayCandidate。
             guard !visible.isAIActive, payload.displayRevision == 0, payload.stableID == nil else { return nil }
-            // --- 唯一 L1 bridge.process 调用点 ---
-            guard let frame = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs), selectionIntent: selectionIntent, client: session?.client) else {
-                return nil
+            let selected: FrameSnapshot?
+            if isWubiActive {
+                guard let originatingFrame, originatingFrame.generation == payload.generation else { return nil }
+                // 识别绑定：只从本次点击所基于的原始帧读候选文本，绝不按前 8 条聚合
+                // 上下文或其他缓存推测；窗口外（需要重算/已失效）按 stale 消费，
+                // 绝不复用该 index 猜测敏感性。
+                guard payload.absoluteIndex >= originatingFrame.windowStart else { return nil }
+                let relativeIndex = Int(payload.absoluteIndex - originatingFrame.windowStart)
+                guard relativeIndex < originatingFrame.candidates.count else { return nil }
+                let candidateText = originatingFrame.candidates[relativeIndex].text
+                // 单行检查会错过关键字和数字分属两次提交的切割攻击（先提交含关键字的文本，再在下一轮选只含
+                // 数字的候选行），所以还要把本会话已提交的文本和当前连续 token（都有界，与
+                // `privacyLocalContext()` 同次排序）拼在候选文本前再检一遍；绝不用 `privacyCandidateContext`，
+                // 它聚合了前 8 条互不相关的候选，会把它们拼成假阳性或假阴性的关键字/数字拼接。
+                let ownContext = privacyOwnCommittedContext
+                let activeToken = asciiStructure.token
+                var boundedParts: [String] = []
+                if !ownContext.isEmpty { boundedParts.append(ownContext) }
+                if !activeToken.isEmpty { boundedParts.append(activeToken) }
+                boundedParts.append(candidateText)
+                let boundedCombined = boundedParts.joined()
+                // 复用现有缓存的总门禁结论（包括未知 bundle / 安全输入 / 隐私模式 / 应用级禁用学习 / 暂停学习），
+                // 而不是在这里单独重构一套，避免两处逻辑跑偏。
+                let allowLearning = lastPrivacyDecision?.learningAllowed == true
+                    && InputPrivacyPolicy.sensitiveKinds(in: candidateText).isEmpty
+                    && InputPrivacyPolicy.sensitiveKinds(in: boundedCombined).isEmpty
+                selected = try? bridge?.selectWubiChecked(sessionID: originatingFrame.sessionId,
+                                                         generation: originatingFrame.generation,
+                                                         index: payload.absoluteIndex,
+                                                         allowLearning: allowLearning)
+            } else {
+                selected = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs),
+                                               selectionIntent: selectionIntent, client: session?.client)
             }
+            guard let frame = selected else { return nil }
             // 错误帧：复位引擎，消费但不写客户端。
             guard frame.error == nil else {
                 resetEngineOnHostQueue(nowMs: nowMs)
@@ -1371,6 +1553,7 @@ public final class InputController: IMKInputController {
             panel.setLeadEnglish(nil)
         }
         clearSupplementFocus()
+        shiftASCIIComposition = nil
         commitGeneratedText(text, client: client, kind: .candidate)
         return true
     }
@@ -1797,12 +1980,18 @@ public final class InputController: IMKInputController {
         l2Feedback.reset()
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
+        let controllerChanged = Self.active !== self
         Self.active = self
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             if controller.appliedDictionaryGeneration != DictionaryUpdateCoordinator.shared.generation {
-                do { try controller.reloadDictionaries() }
-                catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
+                do {
+                    try controller.reloadDictionaries()
+                    return // Successful reload already notifies open Preferences.
+                } catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
+            }
+            if controllerChanged {
+                NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: controller)
             }
         }
         let senderClient = sender as? any IMKTextInput
@@ -1851,12 +2040,13 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
         // 未知 bundle / 隐私限制在这里先判定，AI 激活时 facts 已经是收紧后的结果。
         refreshPrivacyPolicy(client: client)
+        reconcileWubiScheme(config, client: client)
         activatePrediction(client: client)
     }
 
     /// AI 激活：身份取自当前会话；配置默认关闭。
     private func activatePrediction(client: any IMKTextInput) {
-        guard trackB != nil else { return }
+        guard !isWubiActive, trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
         let secure = secureInputProvider()
@@ -1877,7 +2067,7 @@ public final class InputController: IMKInputController {
     @MainActor
     func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
         NSLog("[Lingxi DEBUG] activatePrediction called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
-        guard let coordinator = trackB else { 
+        guard !isWubiActive, let coordinator = trackB else {
             NSLog("[Lingxi DEBUG] trackB is nil, returning")
             return 
         }
@@ -2121,6 +2311,9 @@ public final class InputController: IMKInputController {
     }
 
     private func routeInputEvent(_ event: NSEvent, client sender: Any?, probeRoute: ((String) -> Void)?) -> Bool {
+        if event.type == .keyDown, isWubiActive, secureInputProvider() {
+            hideWubiPrivacySelection()
+        }
         // Finish a forwarded native deletion at the first callback, before any new event
         // can mutate the document. A replacement still waits for its verified commit.
         finishL2FeedbackEdit(receipt: nil, client: sender as? any IMKTextInput)
@@ -2153,7 +2346,10 @@ public final class InputController: IMKInputController {
         }
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
-        if auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+        if let senderClient, hostContext.sync({ session?.client === senderClient }) {
+            reconcileWubiScheme(config, client: senderClient)
+        }
+        if !isWubiActive, auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let text = event.characters, text.utf8.count == 1, let key = text.utf8.first,
            (0x21...0x7E).contains(key), !(0x61...0x7A).contains(key), !(0x30...0x39).contains(key),
            key != config.auxiliary.triggerByte {
@@ -2164,9 +2360,9 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let utilityController = self
         nonisolated(unsafe) let utilityEvent = event
         nonisolated(unsafe) let utilityClient = senderClient
-        if let handled = MainActor.assumeIsolated({
+        if (!isWubiActive || inputMode == .translation), let handled = MainActor.assumeIsolated({
             utilityController.handleTranslationKey(utilityEvent, client: utilityClient)
-                ?? utilityController.handleUtilityKey(utilityEvent, client: utilityClient)
+                ?? (isWubiActive ? nil : utilityController.handleUtilityKey(utilityEvent, client: utilityClient))
         }) {
             probeRoute?("translation-or-utility")
             return handled
@@ -2282,11 +2478,13 @@ public final class InputController: IMKInputController {
         let shouldRouteApostropheToRust = hasComposition
             && inputMode == .chinese
             && event.characters == "'"
-            && InputShuangpinScheme(rawValue: config.inputScheme) != nil
+            && !isWubiActive
+            && (1...7).contains(effectiveSchemeCode)
         if hasComposition,
            let characters = event.characters,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            Self.isMixedASCIISeparator(characters),
+           !isWubiActive,
            !shouldRouteApostropheToRust {
             beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
                                        separator: characters,
@@ -2460,7 +2658,8 @@ public final class InputController: IMKInputController {
                 return true
             }
             if hasComposition {
-                guard process(.space(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
+                let semantic = Self.punctuationCommitEvent(wubi: isWubiActive, nowMs: nowMs)
+                guard process(semantic, nowMs: nowMs, client: senderClient) else {
                     return false
                 }
                 // 提交证据：只有 marked text 镜像确实清空才允许写标点。
@@ -2953,6 +3152,14 @@ public final class InputController: IMKInputController {
         }
         let panel = self.panel
         // L2 聚焦时 Space 提交当前补充候选（与 L1 共用 selectCandidate 验证管线）。
+        if isWubiActive, case .space = semantic {
+            let payload = MainActor.assumeIsolated {
+                panel.visibleSnapshot.flatMap { $0.payload(forHighlight: $0.highlight) }
+            }
+            if let payload { return selectCandidate(payload: payload, selectionIntent: selectionIntent) }
+            refreshPrivacyPolicy(client: client)
+            return hostContext.sync { session?.hasComposition == true }
+        }
         // 焦点存在即由 L2 域消费本次 Space：payload 为 nil（overlay 已作废 / 槽位
         // 不再可见 / generation 陈旧）时只清焦点，**绝不**回落到 L1 的 Space 语义。
         if case .space = semantic {
@@ -3049,11 +3256,19 @@ public final class InputController: IMKInputController {
         defer { l2Feedback.cancel(keyboardFeedbackTicket) }
         // 隐私闩门必须在 Rust process 之前完成：本会话自产文本 / 当前 token / 候选文本
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
-        refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+        let previousGeneration = lastAppliedGeneration
+        let privacyRefresh = refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+        if isWubiActive, case .select = semantic {
+            if secureInputProvider() { return true }
+            if case .failure? = privacyRefresh { return true }
+            if previousGeneration != lastAppliedGeneration { return true }
+        }
         updateStatisticsDayIfNeeded()
         updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else {
+            let result = isWubiActive ? bridge?.process(semantic, selectionIntent: selectionIntent)
+                : processUtilityAware(semantic, selectionIntent: selectionIntent, client: client)
+            guard let frame = result else {
                 probeRoute?("engine-no-frame")
                 return nil
             }
@@ -3088,6 +3303,10 @@ public final class InputController: IMKInputController {
         #endif
         guard changed else {
             probeRoute?("engine-generation-rejected")
+            if isWubiActive, case let .char(key, _) = semantic {
+                let raw = frame.rawComposition
+                return !raw.isEmpty && (key == 0x7A || (raw.utf8.count == 4 && (0x61...0x79).contains(key)))
+            }
             return false
         }
         if probeRoute != nil {
@@ -3129,7 +3348,7 @@ public final class InputController: IMKInputController {
                hostContext.sync { session?.hasComposition ?? false } ? 1 : 0)
         #endif
         observeL2Correction(semantic, receipt: receipt, client: hostContext.sync { session?.client })
-        guard let trackB else { return }
+        guard !isWubiActive, let trackB else { return }
         if frame.auxiliaryView?.isActive == true {
             nonisolated(unsafe) let controller = self
             MainActor.assumeIsolated { trackB.reset(); controller.trackBClearL2() }
@@ -3568,7 +3787,9 @@ public final class InputController: IMKInputController {
     /// 2. AI gate：判定收紧时刷新 Cloud 镜像（未知 bundle / 安全输入 / 隐私模式 /
     ///    禁用列表），并取消在途请求、清当前 L2 投影；L1 输入不受影响；
     /// 3. 记住判定结果，供 `currentCloudPolicy()` 直接投影到 facts。
-    func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
+    @discardableResult
+    func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil,
+                              repaint: Bool = true) -> Result<FrameSnapshot?, Error>? {
         let secure = secureInputProvider()
         let effectiveContext = context ?? privacyLocalContext()
         // 热路径（key / selection / apply）只读内存镜像，**不**读盘：
@@ -3585,10 +3806,20 @@ public final class InputController: IMKInputController {
             decision = InputPrivacyDecision(aiAllowed: false, learningAllowed: false)
         }
         let changed = lastPrivacyDecision != decision
+        let learningChanged = lastPrivacyDecision?.learningAllowed != decision.learningAllowed
         lastPrivacyDecision = decision
-        bridge?.setLearningEnabled(decision.learningAllowed
-            && SecureInputPolicy(isSecureEventInput: secure).learningEnabled)
-        guard changed else { return }
+        let enabled = decision.learningAllowed && SecureInputPolicy(isSecureEventInput: secure).learningEnabled
+        let refresh: Result<FrameSnapshot?, Error>?
+        if isWubiActive, learningChanged, let bridge {
+            refresh = Result { try bridge.setLearningEnabledAndReadFrame(enabled) }
+        } else {
+            bridge?.setLearningEnabled(enabled)
+            refresh = nil
+        }
+        if repaint, isWubiActive, secure {
+            hideWubiPrivacySelection()
+        }
+        guard changed else { return refresh }
         l2Feedback.reset()
         // 判定变化才重建 gate 镜像；`updateCloudPolicy` 自身会失效旧登记（取消 AI）。
         nonisolated(unsafe) let controller = self
@@ -3599,6 +3830,46 @@ public final class InputController: IMKInputController {
             hostContext.sync { validatedL2Overlay = nil }
             clearSupplementFocus()
         }
+        if repaint, let client, let refresh {
+            presentPrivacyRefresh(refresh, client: client)
+        }
+        return refresh
+    }
+
+    private func presentPrivacyRefresh(_ refresh: Result<FrameSnapshot?, Error>, client: any IMKTextInput) {
+        switch refresh {
+        case .success(let frame?):
+            let accepted = hostContext.sync {
+                guard frameGate.acceptDisplay(frame) else { return false }
+                // This generation is already accounted for, even if the borrowed
+                // snapshot carries the previous event's commit on a no-op.
+                frameGate.reset(to: frame)
+                wubiPrivacyPresentationRevision &+= 1
+                if lastAppliedGeneration != frame.generation {
+                    navigation?.invalidateCandidates()
+                    selectionIntentTracker.invalidate()
+                }
+                return true
+            }
+            guard accepted else { return }
+            presentAppliedFrame(frame, client: client,
+                                showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
+        case .success(nil):
+            break // Legacy/mock backend without a frame-producing setter.
+        case .failure:
+            hideWubiPrivacySelection()
+        }
+    }
+
+    private func hideWubiPrivacySelection() {
+        hostContext.sync {
+            wubiPrivacyPresentationRevision &+= 1
+            navigation?.hide()
+            selectionIntentTracker.invalidate()
+            hasAcceptedCandidates = false
+        }
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
     }
 
     // MARK: - 隐私本地上下文（P2：敏感 learn gate）
@@ -3708,6 +3979,7 @@ public final class InputController: IMKInputController {
     private func recordL3Commit(_ receipt: OwnCommitReceipt?, expectedStart: Int?, generation: UInt64,
                                 source: AIL3CommitSource = .l1, l1UTF16Length: Int? = nil,
                                 enter: Bool = false, client: any IMKTextInput, secure: Bool) {
+        guard !isWubiActive else { return }
         nonisolated(unsafe) let controller = self
         nonisolated(unsafe) let client = client
         MainActor.assumeIsolated {
@@ -3818,6 +4090,10 @@ public final class InputController: IMKInputController {
     @discardableResult
     func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
+        let (activation, presentationRevision) = hostContext.sync {
+            (currentActivation, wubiPrivacyPresentationRevision)
+        }
+        let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
         if auxiliaryActive { trackBClearL2() }
@@ -3825,11 +4101,23 @@ public final class InputController: IMKInputController {
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         // 候选上下文先收紧后续输入的隐私闩门；实际提交文本在插入后只登记一次。
         updatePrivacyCandidateContext(from: frame)
-        refreshPrivacyPolicy(client: client)
+        var privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false)
 
         guard let client else { clearExpressionChain(); return nil }
         var receipt: OwnCommitReceipt?
 
+        // Called on the host queue, both before and after IMK callbacks.
+        func canPublishWubiFrame() -> Bool {
+            guard wubi else { return true }
+            guard currentActivation == activation, session?.client === client,
+                  wubiPrivacyPresentationRevision == presentationRevision else { return false }
+            let proposed: UInt64
+            if case let .success(refreshed?)? = privacyRefresh { proposed = refreshed.generation }
+            else { proposed = frame.generation }
+            return lastAppliedGeneration <= proposed
+        }
+
+        guard hostContext.sync({ canPublishWubiFrame() }) else { return nil }
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
         }
@@ -3842,8 +4130,9 @@ public final class InputController: IMKInputController {
                 origin: origin, format: enterConfirmed ? .raw : .eligible) else { return nil }
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的实际文本。
             receipt = inserted.receipt
+            guard hostContext.sync({ canPublishWubiFrame() }) else { return receipt }
             recordOwnCommittedText(inserted.text)
-            refreshPrivacyPolicy(client: client)
+            privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false) ?? privacyRefresh
             if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),
                client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
                 l2VerifiedFeedbackReceipt = receipt
@@ -3852,13 +4141,15 @@ public final class InputController: IMKInputController {
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {
-                session?.updateMarkedRange(NSRange(location: 0, length: 0))
+                if canPublishWubiFrame() { session?.updateMarkedRange(NSRange(location: 0, length: 0)) }
             }
             // 引擎提交（L1 中文候选 / 英文原文 / 直输数字）也是 L1 标点状态的事实来源：
             // 例如候选 `“你好”` 或直输数字都必须让引号开关与小数点判定对齐。
             // 只接受 `.l1`：L2 关联 / AI 插入的文本不得污染 L1 输入状态。
             advancePunctuationState(committed: inserted.text, source: source)
         }
+
+        guard hostContext.sync({ canPublishWubiFrame() }) else { return receipt }
 
         // 2) marked text 只允许 Pending / Raw。
         let marked = frame.markedText
@@ -3868,19 +4159,32 @@ public final class InputController: IMKInputController {
             selectionRange: NSRange(location: markedLength, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
-        hostContext.sync {
+        let canPresent = hostContext.sync {
+            guard canPublishWubiFrame() else { return false }
             session?.updateMarkedRange(
                 marked.isEmpty
                     ? NSRange(location: 0, length: 0)
                     : NSRange(location: 0, length: markedLength)
             )
+            return true
         }
+        guard canPresent else { return receipt }
 
         // 3) 最终显示帧可由 setView 推进 generation；不能在显示后以旧帧覆盖它。
-        lastAppliedGeneration = frame.generation
-        lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
-        lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
-        displayCandidates(frame: frame, client: client, showsComposition: policy.panelShowsCompositionText)
+        let showsComposition = wubi
+            ? SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText
+            : policy.panelShowsCompositionText
+        if let privacyRefresh {
+            switch privacyRefresh {
+            case .success(nil):
+                presentAppliedFrame(frame, client: client, showsComposition: showsComposition)
+            default:
+                // Only paint the refreshed snapshot; its commit is not a new document event.
+                presentPrivacyRefresh(privacyRefresh, client: client)
+            }
+        } else {
+            presentAppliedFrame(frame, client: client, showsComposition: showsComposition)
+        }
 
         // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的
         //    Track B frame_generation 过期（复核 M3）。故组成中只记下提示，组成结束（或停用）再落一次。
@@ -3895,12 +4199,23 @@ public final class InputController: IMKInputController {
         return receipt
     }
 
+    private func presentAppliedFrame(_ frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool) {
+        hostContext.sync {
+            hasAcceptedCandidates = showsComposition && !frame.candidates.isEmpty && session?.client === client
+            lastAppliedGeneration = frame.generation
+            lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
+            lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
+        }
+        displayCandidates(frame: frame, client: client, showsComposition: showsComposition)
+    }
+
     internal func updateStatisticsDayIfNeeded(now: Date = Date()) {
         if let cached = statisticsDayCache, now < cached.nextRefresh { return }
+        guard let bridge else { return }
         let day = StatisticsDate.now(date: now).today
+        do { try bridge.setStatisticsDay(day) } catch { return }
         let next = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
         statisticsDayCache = (day, next)
-        try? bridge?.setStatisticsDay(day)
     }
 
     /// Update learning day (UTC ordinal days since Unix epoch) if needed.
@@ -4288,6 +4603,10 @@ extension InputController {
         return key
     }
 
+    static func punctuationCommitEvent(wubi: Bool, nowMs: UInt64) -> SemanticEvent {
+        wubi ? .enter(nowMs: nowMs) : .space(nowMs: nowMs)
+    }
+
     static func isChinesePunctuationKey(
         characters: String,
         keyCode: UInt16,
@@ -4458,9 +4777,7 @@ extension InputController {
                 return nil
             }
             if let selected {
-                if selectCandidate(payload: selected) {
-                    shiftASCIIComposition = nil
-                }
+                _ = selectCandidate(payload: selected)
             } else {
                 finishShiftASCIIComposition(nowMs: nowMs, client: client)
             }
@@ -4474,9 +4791,7 @@ extension InputController {
             let slot = Int(String(characters)) ?? 0
             if slot > 0,
                let payload = MainActor.assumeIsolated({ candidatePanel.visibleSelectionPayload(forSlot: UInt8(slot - 1)) }) {
-                if selectCandidate(payload: payload) {
-                    shiftASCIIComposition = nil
-                }
+                _ = selectCandidate(payload: payload)
                 return true
             }
             return false

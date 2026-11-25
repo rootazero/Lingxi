@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+dict.workspace = true
 engine.workspace = true
 learning.workspace = true
 statistics = { path = "../statistics" }
@@ -27,7 +28,6 @@ sha2 = "0.10"
 [dev-dependencies]
 ai.workspace = true
 format.workspace = true
-dict.workspace = true
 engine = { workspace = true, features = ["testkit"] }
 learning = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

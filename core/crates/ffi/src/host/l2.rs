@@ -53,6 +53,9 @@ impl LxHostInner {
         id: ai::TrackBCIdentity,
         now_ms: u64,
     ) -> Result<Vec<ai::SchedulerEffect>, LxStatus> {
+        if self.is_wubi86() {
+            return Ok(Vec::new());
+        }
         use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
         let config = self
             .ai
@@ -536,7 +539,7 @@ impl LxHostInner {
             }
             engine::CandidateKind::Word => CandidateKind::Word,
             engine::CandidateKind::Char => CandidateKind::Char,
-            engine::CandidateKind::Raw => CandidateKind::Raw,
+            engine::CandidateKind::Raw | engine::CandidateKind::Wubi86 => CandidateKind::Raw,
             // Preserve the full L1 baseline so ranks, page boundaries and promotion indexes stay aligned.
             engine::CandidateKind::English => CandidateKind::Raw,
             // Emoji is never Chinese reading evidence; Raw keeps the baseline index.

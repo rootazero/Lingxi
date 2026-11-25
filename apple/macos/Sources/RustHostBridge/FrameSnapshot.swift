@@ -37,6 +37,7 @@ public struct CandidateItem: Equatable, Sendable {
         case personalExpression = 6
         /// Host-snapshotted date/calculator candidate, never dictionary learning evidence.
         case utility = 7
+        case wubi86 = 8
     }
 
     public enum Source: UInt32, Sendable {

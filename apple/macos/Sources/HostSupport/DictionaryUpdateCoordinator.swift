@@ -29,7 +29,7 @@ public final class DictionaryUpdateCoordinator {
         do {
             service = try DictionaryUpdateService(
                 root: configurationDirectory.appendingPathComponent("dict"), channelURL: channelURL,
-                jitter: Double.random(in: 0...7200), validateResource: validateResource, validate: validate)
+                capabilities: MacDictionaryCapabilities.supported, jitter: Double.random(in: 0...7200), validateResource: validateResource, validate: validate)
         } catch {
             errorMessage = error.localizedDescription
             notify()

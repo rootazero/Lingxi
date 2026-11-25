@@ -328,6 +328,14 @@ public final class TrackBCoordinator {
         if secure { run(.secureChanged(identity: identity(frameGeneration: 0), secure: true), now) }
     }
 
+    private var inputSchemeBoundaryEpoch: UInt64 = 0
+
+    func inputSchemeBoundary() {
+        inputSchemeBoundaryEpoch &+= 1
+        invalidateAutoL3(reason: 8)
+        deactivate()
+    }
+
     public func deactivate() {
         guard let host else { return }
         cloudOwnCommitVerified = false
@@ -916,8 +924,10 @@ public final class TrackBCoordinator {
                 os_log(.info, log: logger,
                        "[Coordinator] L2WAKE_SCHEDULE request_id=%{public}llu generation=%{public}llu deadline=%{public}llu now=%{public}llu",
                        owner.identity.request_id, owner.identity.generation, deadline, clock())
+                let boundaryEpoch = inputSchemeBoundaryEpoch
                 timers.schedule(after: deadline > clock() ? deadline - clock() : 0) { [weak self] in
-                    guard let self, let current = self.idleStamp(),
+                    guard let self, self.inputSchemeBoundaryEpoch == boundaryEpoch,
+                          let current = self.idleStamp(),
                           current.identity.generation == owner.identity.generation,
                           current.identity.activation_token == owner.identity.activation_token else { return }
                     let now = self.clock()
@@ -937,9 +947,11 @@ public final class TrackBCoordinator {
         guard let bridge = bridge as? RustAIHostBridge else { return }
         switch effect {
         case let .wake(id, due, deadline):
+            let boundaryEpoch = inputSchemeBoundaryEpoch
             for time in [due, deadline] {
                 timers.schedule(after: time > clock() ? time - clock() : 0) { [weak self] in
-                    guard let self, let current = self.idleStamp(),
+                    guard let self, self.inputSchemeBoundaryEpoch == boundaryEpoch,
+                          let current = self.idleStamp(),
                           current.identity.session_id == owner.identity.session_id,
                           current.identity.activation_token == owner.identity.activation_token else { return }
                     do { self.handle(try bridge.l3AutoTimer(owner: owner, requestID: id, due: due,

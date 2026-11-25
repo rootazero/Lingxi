@@ -26,6 +26,7 @@ extension RustFFIBackend {
         case "english": kind = UInt32(LX_RESOURCE_KIND_ENGLISH)
         case "emoji": kind = UInt32(LX_RESOURCE_KIND_EMOJI)
         case "emoji_search": kind = UInt32(LX_RESOURCE_KIND_EMOJI_SEARCH)
+        case "wubi86": kind = 6 // LX_RESOURCE_KIND_WUBI86 (appended ABI value).
         case "levels": kind = UInt32(LX_RESOURCE_KIND_LEVELS)
         default: return
         }

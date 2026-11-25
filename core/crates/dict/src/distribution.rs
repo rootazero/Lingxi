@@ -99,7 +99,44 @@ pub struct DistributionAdapter<'a> {
     pub receipts: &'a [VerificationReceipt],
 }
 
+pub struct OfficialWubi86Resource {
+    pub id: String,
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
 impl<'a> DistributionAdapter<'a> {
+    /// Locate an official Wubi table only through the active manifest and its receipt.
+    /// The caller still needs to open and validate the binary table.
+    pub fn wubi86_path(&self) -> Result<Option<PathBuf>, CatalogError> {
+        Ok(self.wubi86_resource()?.map(|resource| resource.path))
+    }
+
+    /// Return the manifest identity and receipt-checked path for native validation.
+    pub fn wubi86_resource(&self) -> Result<Option<OfficialWubi86Resource>, CatalogError> {
+        let Some(active) = self.active_release_id else {
+            return Ok(None);
+        };
+        let manifest = ReleaseManifest::parse(self.manifest_bytes)?;
+        if manifest.release_id != active {
+            return Err(
+                DistributionError::Manifest("active release identity mismatch".into()).into(),
+            );
+        }
+        validate_path_component(active)?;
+        let Some(resource) = manifest.resources.iter().find(|r| r.kind == "wubi86") else {
+            return Ok(None);
+        };
+        let relative = official_path("wubi86", active, &resource.filename)?;
+        let path = confined(self.root, &relative)?;
+        validate_official_receipt(&path, &relative, resource, active, self.receipts)?;
+        Ok(Some(OfficialWubi86Resource {
+            id: resource.id.clone(),
+            path,
+            sha256: resource.sha256.clone(),
+        }))
+    }
+
     pub fn snapshot(self) -> Result<LexiconSnapshot, CatalogError> {
         build_snapshot(
             self.root,
@@ -148,6 +185,28 @@ pub fn build_snapshot_with_diagnostics(
     imported: &[ImportedResource],
     receipts: &[VerificationReceipt],
 ) -> Result<(LexiconSnapshot, Vec<String>), CatalogError> {
+    build_snapshot_with_extension_exclusions(
+        root,
+        manifest_bytes,
+        active_release_id,
+        imported_selection_ids,
+        imported,
+        receipts,
+        &[],
+    )
+}
+
+/// Apply host-owned extension choices without discarding the active release or its sidecars.
+/// Each exclusion must name an official extension at its exact release path.
+pub fn build_snapshot_with_extension_exclusions(
+    root: &Path,
+    manifest_bytes: &[u8],
+    active_release_id: Option<&str>,
+    imported_selection_ids: &[String],
+    imported: &[ImportedResource],
+    receipts: &[VerificationReceipt],
+    excluded_extensions: &[(String, PathBuf)],
+) -> Result<(LexiconSnapshot, Vec<String>), CatalogError> {
     let mut diagnostics = Vec::new();
     let active = active_release_id;
     let manifest = match (manifest_bytes, active) {
@@ -159,6 +218,13 @@ pub fn build_snapshot_with_diagnostics(
         }
         _ => Some(ReleaseManifest::parse(manifest_bytes).map_err(CatalogError::from)?),
     };
+    let mut excluded: BTreeMap<_, _> = excluded_extensions
+        .iter()
+        .map(|(id, path)| (id.as_str(), path.as_path()))
+        .collect();
+    if excluded.len() != excluded_extensions.len() {
+        return Err(DistributionError::Manifest("duplicate extension exclusion".into()).into());
+    }
     let mut entries = Vec::new();
     let mut provenance = BTreeMap::new();
     let mut base_seen = false;
@@ -186,6 +252,18 @@ pub fn build_snapshot_with_diagnostics(
                 return Err(DistributionError::Duplicate(resource.id.clone()).into());
             }
             let resource_id = resource.id.clone();
+            if kind == LexiconKind::Domain
+                && let Some(path) = excluded.remove(resource_id.as_str())
+            {
+                let relative = official_path(&resource.kind, release_id, &resource.filename)?;
+                if root.join(relative) != path {
+                    return Err(DistributionError::Manifest(
+                        "extension exclusion path mismatch".into(),
+                    )
+                    .into());
+                }
+                continue;
+            }
             let result: Result<(LexiconManifest, PayloadFingerprint, PathBuf), CatalogError> =
                 (|| {
                     validate_path_component(&resource.filename)?;
@@ -229,6 +307,11 @@ pub fn build_snapshot_with_diagnostics(
                 Err(error) => return Err(error),
             }
         }
+    }
+    if !excluded.is_empty() {
+        return Err(
+            DistributionError::Manifest("unknown official extension exclusion".into()).into(),
+        );
     }
     let selected: BTreeMap<_, _> = imported_selection_ids
         .iter()
@@ -288,6 +371,7 @@ fn imported_entry(
         &item.receipt,
         None,
     )?;
+    validate_lexicon_payload(&path)?;
     let manifest = local_manifest(id, item.kind, &item.path, item.entry_count)?;
     Ok((manifest, fingerprint, path))
 }
@@ -306,6 +390,7 @@ fn official_path(kind: &str, release: &str, filename: &str) -> Result<PathBuf, D
     let category = match kind {
         "base" => "base",
         "extension" => "extensions",
+        "wubi86" => "wubi86",
         _ => {
             return Err(DistributionError::Resource {
                 id: filename.into(),
@@ -363,6 +448,18 @@ fn confined(root: &Path, relative: &Path) -> Result<PathBuf, DistributionError> 
 }
 
 fn validate_receipt_and_payload(
+    path: &Path,
+    relative: &Path,
+    resource: &Resource,
+    release: &str,
+    receipts: &[VerificationReceipt],
+) -> Result<PayloadFingerprint, CatalogError> {
+    let fingerprint = validate_official_receipt(path, relative, resource, release, receipts)?;
+    validate_lexicon_payload(path)?;
+    Ok(fingerprint)
+}
+
+fn validate_official_receipt(
     path: &Path,
     relative: &Path,
     resource: &Resource,
@@ -460,10 +557,6 @@ fn validate_receipt(
         }
         .into());
     }
-    crate::Dictionary::open(path).map_err(|error| CatalogError::Payload {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    })?;
     Ok(PayloadFingerprint {
         len: meta.len(),
         modified: meta
@@ -472,6 +565,15 @@ fn validate_receipt(
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| (d.as_secs(), d.subsec_nanos())),
     })
+}
+
+fn validate_lexicon_payload(path: &Path) -> Result<(), CatalogError> {
+    crate::Dictionary::open(path)
+        .map(|_| ())
+        .map_err(|error| CatalogError::Payload {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        })
 }
 
 fn release_lexicon_ids(
@@ -706,6 +808,26 @@ impl ReleaseManifest {
             .iter()
             .map(Resource::from_value)
             .collect::<Result<Vec<_>, _>>()?;
+        let wubi_capability = object
+            .get("capabilities")
+            .map(JsonValue::object)
+            .transpose()?
+            .and_then(|caps| caps.get("wubi86"));
+        let mut wubi = resources.iter().filter(|r| r.kind == "wubi86");
+        let valid_wubi = match wubi.next() {
+            None => wubi_capability.is_none(),
+            Some(r) => {
+                wubi.next().is_none()
+                    && wubi_capability.and_then(JsonValue::number_opt) == Some(1)
+                    && r.filename.ends_with(".lx")
+                    && r.version == release_id
+            }
+        };
+        if !valid_wubi {
+            return Err(DistributionError::Manifest(
+                "invalid Wubi 86 resource or capability".into(),
+            ));
+        }
         let mut ids = BTreeMap::new();
         for resource in &resources {
             if resource.filename == "manifest.json" {

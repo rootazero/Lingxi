@@ -107,6 +107,10 @@
 
 #define LX_STATISTICS_VERSION 1
 
+#define LX_STATISTICS_SECTION_USAGE 1
+
+#define LX_STATISTICS_SECTION_VOCABULARY 2
+
 #define LX_MAX_CANDIDATES_LIMIT 64
 
 /**
@@ -334,6 +338,16 @@
 #define LX_CAND_KIND_UTILITY 7
 
 /**
+ * Native Wubi 86 shape-code hit, never a phonetic identity.
+ */
+#define LX_CAND_KIND_WUBI86 8
+
+/**
+ * Native Wubi 86 input scheme.
+ */
+#define LX_SCHEME_WUBI86 9
+
+/**
  * 候选来源（`lx_candidate.source`）。
  *
  * 候选身份由 `flags` 承载，`source` 仍然是所有权 / 生命周期分类。
@@ -414,6 +428,12 @@
  * 维护阶段。
  */
 #define LX_STAGE_MAINTAIN 8
+
+/**
+ * Repeatable distribution sidecar role for opting out of an official extension.
+ * The resource ID and path must match the active manifest; no payload is opened for this role.
+ */
+#define LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION 7
 
 #define CONTRACT_MAGIC 827480140
 
@@ -531,6 +551,8 @@
 #define LX_RESOURCE_KIND_EMOJI_SEARCH 4
 
 #define LX_RESOURCE_KIND_LEVELS 5
+
+#define LX_RESOURCE_KIND_WUBI86 6
 
 #define LX_SELECTION_INTENT_PASSIVE 0
 
@@ -899,10 +921,10 @@ typedef struct LxHostImportedResourceV1 {
 } LxHostImportedResourceV1;
 
 /**
- * Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
- * at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
- * auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
- * sidecars from this array. A selected file that cannot be parsed is also rejected.
+ * Explicitly selected sidecar: 2 (English), 3 (Emoji), or 6 (Wubi 86), at most one of each.
+ * Role 6 must match the Wubi resource ID and path in the active manifest and its verified
+ * receipt. An active manifest declaring Wubi requires this role. Invalid or duplicate files
+ * and platform-owned roles (e.g. levels and auxiliary) return `LxStatus::InvalidArgument`.
  */
 typedef struct LxHostSidecarV1 {
     struct LxBytes resource_id;
@@ -1542,8 +1564,8 @@ LxStatus lx_host_set_first_row_count(struct lx_host *host,
                                      uint32_t first_row_count);
 
 /**
- * `lx_host_display_pinyin`：取当前 generation 的展示拼音（remaining keys 的标准
- * 拼音，UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
+ * `lx_host_display_pinyin`：取当前 generation 的显示文本（标准拼音或五笔原码，
+ * UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
  *
  * `expected_generation` 陈旧 → `STALE_RESULT` 且不返回旧文本；空串返回 `len=0`、
  * `ptr=null` 的 `Ok`。`out->ptr` 有效期与既有借用规范一致（下一次同 host 调用前）。
@@ -1735,7 +1757,8 @@ LxStatus lx_host_set_view(struct lx_host *host,
  * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
  *
  * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
- * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
+ * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`、`9 = wubi86`。
+ * `9` 在未装入码表时返回 [`LxStatus::NotFound`]；未知值返回
  * [`LxStatus::InvalidArgument`]。
  * 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
  * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -1753,6 +1776,15 @@ LxStatus lx_host_set_view(struct lx_host *host,
  */
 LxStatus lx_host_set_scheme(struct lx_host *host,
                             uint32_t scheme);
+
+/**
+ * Reports whether this host has a validated Wubi 86 table (0 or 1).
+ * Like other host calls, this terminates outstanding frame slice and AI borrows.
+ *
+ * # Safety
+ * `host` must be null or a live handle. `out_ready` must be null or writable.
+ */
+LxStatus lx_host_wubi86_ready(struct lx_host *host, uint32_t *out_ready);
 
 /**
  * 切换简拼（settings UI Task 4）。`enabled` 只接受 `0` / `1`；其余值返回
@@ -1808,8 +1840,8 @@ LxStatus lx_host_set_fuzzy_mask(struct lx_host *host,
 /**
  * 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
  *
- * 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
- * [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+ * 拼音系及空合成不改变帧。五笔合成中切换时重排并推进 generation，旧候选身份失效；
+ * 如需重绘，紧接着读取 `lx_host_current_frame`。值不变仍为成功 no-op。null 句柄或非法值返回
  * [`LxStatus::InvalidArgument`] 且不改状态。
  *
  * # Safety
@@ -1973,7 +2005,7 @@ LxStatus lx_host_set_learning_day(struct lx_host *host, uint32_t day);
 LxStatus lx_host_set_statistics_levels_path(struct lx_host *host, struct LxBytes path);
 
 /**
- * Set the local statistics day key used by subsequent recording operations.
+ * Set the local statistics day used for recording; zero pauses collection.
  *
  * # Safety
  * `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.
@@ -2008,6 +2040,32 @@ LxStatus lx_host_record_text_commit(struct lx_host *host, struct LxBytes text, u
  * point to writable storage for [`crate::abi::LxStatisticsSummary`].
  */
 LxStatus lx_host_statistics(struct lx_host *host, struct LxStatisticsSummary *out);
+
+/**
+ * Read live statistics for an explicit date without changing the recording date.
+ *
+ * # Safety
+ * `host` must be a valid, exclusively accessed host. `out` must point to writable
+ * summary storage with initialized size/version; `sections_out` must point to
+ * writable, non-overlapping storage for a `uint32_t`.
+ */
+LxStatus lx_host_statistics_at(struct lx_host *host,
+                               uint32_t day,
+                               struct LxStatisticsSummary *out,
+                               uint32_t *sections_out);
+
+/**
+ * Read saved statistics without opening a host or creating files.
+ *
+ * # Safety
+ * Nonempty byte slices must point to readable storage. `out` and
+ * `sections_out` follow the same requirements as in `lx_host_statistics_at`.
+ */
+LxStatus lx_statistics_read_saved(struct LxBytes learn_dir,
+                                  struct LxBytes levels_path,
+                                  uint32_t day,
+                                  struct LxStatisticsSummary *out,
+                                  uint32_t *sections_out);
 
 /**
  * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。
@@ -2052,6 +2110,47 @@ LxStatus lx_host_utilities_v1(struct lx_host *host,
                               const uint8_t *command,
                               uint32_t command_len,
                               const struct LxUtilitiesFrameV1 **out_frame);
+
+/**
+ * Select a Wubi row only from its originating published frame.
+ *
+ * This entry never feeds the learner: it dispatches through the engine's raw
+ * `Select` path, same as the legacy `LX_EV_SPACE` / `LX_EV_DIGIT` events, none of
+ * which carry a privacy decision for the resolved candidate text. Use
+ * `lx_host_select_wubi_checked_learnable` for a selection that may be learned.
+ * # Safety
+ * `host` must be a live handle and `out_frame` writable.
+ */
+LxStatus lx_host_select_wubi_checked(struct lx_host *host,
+                                     uint64_t session_id,
+                                     uint64_t generation,
+                                     uint32_t index,
+                                     const struct LxFrame **out_frame);
+
+/**
+ * Select a Wubi row only from its originating published frame, with an explicit
+ * per-call learning override.
+ *
+ * `allow_learning == 0` commits the resolved candidate text without feeding the
+ * learner for this single selection, regardless of the engine's global learning
+ * switch (`lx_host_set_learning_enabled`): it never flips that switch and never
+ * republishes a frame for it, so no other session/app observes a pause. Host
+ * callers use this when the identity-bound candidate text at `index` (read from
+ * the same originating frame used for staleness checking) matches the local
+ * privacy policy's sensitive-content rules.
+ *
+ * Staleness / bounds checking is identical to `lx_host_select_wubi_checked`: a
+ * session/generation mismatch or an out-of-range index is rejected rather than
+ * silently reused.
+ * # Safety
+ * `host` must be a live handle and `out_frame` writable.
+ */
+LxStatus lx_host_select_wubi_checked_learnable(struct lx_host *host,
+                                               uint64_t session_id,
+                                               uint64_t generation,
+                                               uint32_t index,
+                                               uint32_t allow_learning,
+                                               const struct LxFrame **out_frame);
 
 /**
  * Apply validated runtime auxiliary settings and publish the resulting frame.

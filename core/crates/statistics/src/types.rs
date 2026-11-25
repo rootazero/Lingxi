@@ -109,11 +109,17 @@ pub(crate) struct VocabularyEntry {
     pub(crate) used: u64,
     pub(crate) first_seen_day: DayKey,
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatisticsAvailability {
+    pub usage: bool,
+    pub vocabulary: bool,
+}
 #[derive(Clone, Debug, Default)]
 pub struct StatisticsStore {
     pub(crate) usage: BTreeMap<DayKey, Usage>,
     pub(crate) vocabulary: BTreeMap<String, VocabularyEntry>,
     levels: Option<LevelTable>,
+    pub(crate) availability: StatisticsAvailability,
     pub(crate) enabled: bool,
     pub(crate) directory: Option<PathBuf>,
     pub(crate) pending_usage: BTreeMap<DayKey, Usage>,
@@ -202,9 +208,10 @@ impl StatisticsStore {
         }
         let mut v = VocabularySummary {
             levels_available: self.levels.is_some(),
+            levels: self.levels.as_ref().map_or_else(Vec::new, LevelTable::rows),
             ..Default::default()
         };
-        for x in self.vocabulary.values() {
+        for (word, x) in &self.vocabulary {
             v.seen = v.seen.saturating_add(u64::from(x.seen > 0));
             v.familiar = v.familiar.saturating_add(u64::from(x.seen >= 3));
             v.committed = v.committed.saturating_add(u64::from(x.committed > 0));
@@ -212,9 +219,9 @@ impl StatisticsStore {
             v.new_this_week = v.new_this_week.saturating_add(u64::from(
                 x.first_seen_day >= d.current_week_start && x.first_seen_day <= d.today,
             ));
-        }
-        if let Some(t) = &self.levels {
-            v.levels = t.summarize(&self.vocabulary)
+            if let Some(table) = &self.levels {
+                table.accumulate(word, x, &mut v.levels);
+            }
         }
         StatisticsSummary {
             usage: u,

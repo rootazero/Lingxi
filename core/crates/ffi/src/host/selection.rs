@@ -306,7 +306,7 @@ impl LxHostInner {
 
     /// 先克隆完整 L1 表，失败不改缓存；V2 mixed view 与旧 Track A 表分开。
     pub(crate) fn prepare_v2_l1(&self, bases: &[u32]) -> Option<Vec<engine::Candidate>> {
-        if self.display_to_base.is_some() {
+        if self.is_wubi86() || self.display_to_base.is_some() {
             return None;
         }
         let all = self.cached_candidate_snapshot.as_ref()?;

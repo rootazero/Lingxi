@@ -31,20 +31,40 @@ pub struct Container {
 
 impl Container {
     pub fn from_vec(bytes: Vec<u8>) -> Result<Container, Error> {
-        Container::build(Bytes::Owned(bytes))
+        Self::from_vec_checked(bytes, |_, _| Ok(()))
+    }
+
+    /// Validate the parsed header and file length before reading the section directory.
+    pub fn from_vec_checked<E: From<Error>>(
+        bytes: Vec<u8>,
+        check: impl FnOnce(&Header, usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        Self::build(Bytes::Owned(bytes), check)
     }
 
     /// 只读映射整个文件。
     pub fn open(path: &Path) -> Result<Container, Error> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: 只读映射。数据文件只会被整体替换（写临时文件再 rename），
-        // 从不就地修改，因此映射期间内容不会变化（spec 6.1）。
-        let map = unsafe { Mmap::map(&file)? };
-        Container::build(Bytes::Mapped(map))
+        Self::open_checked(path, |_, _| Ok(()))
     }
 
-    fn build(bytes: Bytes) -> Result<Container, Error> {
+    /// Like `open`, but checks the header of the same mapping before reading its directory.
+    pub fn open_checked<E: From<Error>>(
+        path: &Path,
+        check: impl FnOnce(&Header, usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let file = std::fs::File::open(path).map_err(Error::from)?;
+        // SAFETY: 只读映射。数据文件只会被整体替换（写临时文件再 rename），
+        // 从不就地修改，因此映射期间内容不会变化（spec 6.1）。
+        let map = unsafe { Mmap::map(&file).map_err(Error::from)? };
+        Self::build(Bytes::Mapped(map), check)
+    }
+
+    fn build<E: From<Error>>(
+        bytes: Bytes,
+        check: impl FnOnce(&Header, usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let header = Header::parse(bytes.as_slice())?;
+        check(&header, bytes.as_slice().len())?;
         let count = usize::try_from(header.section_count.get()).map_err(|_| Error::TooSmall(0))?;
         let sections = parse_sections(bytes.as_slice(), count)?;
         Ok(Container {

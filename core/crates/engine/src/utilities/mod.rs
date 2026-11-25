@@ -227,6 +227,19 @@ pub struct UtilitySession {
 }
 
 impl UtilitySession {
+    /// Drop modal state and suspended drafts without losing installed resources or preferences.
+    pub fn invalidate_input_mode(&mut self) {
+        let mut next = Self::new();
+        next.config = self.config;
+        next.emoji_search = self.emoji_search.take();
+        next.last_catalog_search = self.last_catalog_search;
+        next.phrase_revision = self.phrase_revision;
+        next.clipboard_revision = self.clipboard_revision;
+        next.next_token = self.next_token;
+        next.next_plan = self.next_plan;
+        next.secure = self.secure;
+        *self = next;
+    }
     pub fn new() -> Self {
         Self {
             next_token: 1,
@@ -932,5 +945,37 @@ impl UtilitySession {
         self.next_plan = self.next_plan.wrapping_add(1);
         self.pending_plan = Some(plan.clone());
         Some(plan)
+    }
+}
+
+#[cfg(test)]
+mod mode_boundary_tests {
+    use super::*;
+    #[test]
+    fn invalidation_preserves_preferences_and_drops_modal_drafts_under_secure_gate() {
+        let mut session = UtilitySession::new();
+        session.config = UtilityConfig {
+            dates_enabled: true,
+            v_shortcuts_enabled: true,
+        };
+        session.secure = true;
+        session.mode = UtilityMode::Translation;
+        session.translation = Some(TranslationSnapshot::default());
+        session
+            .suspended_translations
+            .insert(7, TranslationSnapshot::default());
+        session.catalog = Some(catalog::CatalogSearch::new(7, 4, ToolKind::Phrase, "key"));
+        session.last_catalog_search = Some(7);
+        session.phrase_revision = Some(4);
+        session.invalidate_input_mode();
+        assert!(session.config.dates_enabled && session.config.v_shortcuts_enabled);
+        assert!(session.secure);
+        assert!(session.catalog.is_none());
+        assert_eq!(session.last_catalog_search, Some(7));
+        assert_eq!(session.phrase_revision, Some(4));
+        assert_eq!(session.mode, UtilityMode::Closed);
+        assert!(session.translation.is_none());
+        assert!(session.suspended_translations.is_empty());
+        assert!(session.suspended_composition.is_none());
     }
 }

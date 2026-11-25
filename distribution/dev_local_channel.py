@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a development-only dictionary channel from core/data/out.
+"""Serve a development-only dictionary channel from core/data/out and core/data/levels.
 
 This deliberately creates a temporary local release for simulator testing. It is
 not a publication tool and must not be used as the production dictionary channel.
@@ -15,10 +15,12 @@ from pathlib import Path
 
 
 FILES = (
-    ("official-base", "base", "base.lx", ("dev-notice", "official-english", "official-emoji")),
-    ("official-domain", "extension", "domain.lx", ("dev-notice",)),
-    ("official-english", "english", "english-words.tsv", ("dev-notice",)),
-    ("official-emoji", "emoji", "emoji-annotations.tsv", ("dev-notice",)),
+    ("official-base", "base", "out/base.lx", ("dev-notice", "official-english", "official-emoji")),
+    ("official-domain", "extension", "out/domain.lx", ("dev-notice",)),
+    ("official-english", "english", "out/english-words.tsv", ("dev-notice",)),
+    ("official-emoji", "emoji", "out/emoji-annotations.tsv", ("dev-notice",)),
+    ("official-levels", "levels", "levels/levels-en.tsv", ("levels-notice",)),
+    ("levels-notice", "license", "levels/NOTICE-levels-en.txt", ()),
     ("dev-notice", "license", "NOTICE-dev.txt", ()),
 )
 
@@ -40,35 +42,35 @@ def repository_revision(repo: Path) -> str:
 
 
 def make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict:
-    source = repo / "core" / "data" / "out"
+    source = repo / "core" / "data"
     release = root / "releases" / release_id
     release.mkdir(parents=True)
-    notice = release / "NOTICE-dev.txt"
-    notice.write_text(
-        "Development-only local simulator distribution.\n"
-        "Source files are copied from core/data/out and must not be published.\n",
-        encoding="utf-8",
-    )
-    copied = {}
-    for resource_id, kind, filename, dependencies in FILES:
-        destination = release / filename
-        if filename != "NOTICE-dev.txt":
-            source_file = source / filename
-            if not source_file.is_file():
-                raise FileNotFoundError(source_file)
-            shutil.copyfile(source_file, destination)
-        copied[resource_id] = (kind, filename, dependencies, destination)
-
     revision = repository_revision(repo)
     resources = []
-    for resource_id, (kind, filename, dependencies, path) in copied.items():
+    for resource_id, kind, relative_path, dependencies in FILES:
+        source_file = source / relative_path
+        filename = source_file.name
+        path = release / filename
+        if resource_id == "dev-notice":
+            path.write_text(
+                "Development-only local simulator distribution.\n"
+                "Source files are copied from core/data/out and core/data/levels and must not be published.\n",
+                encoding="utf-8",
+            )
+        else:
+            if not source_file.is_file():
+                raise FileNotFoundError(source_file)
+            shutil.copyfile(source_file, path)
+        license_text = "Development-only repository release; see NOTICE-dev.txt."
+        if resource_id == "levels-notice" or "levels-notice" in dependencies:
+            license_text = "CEFR-J and Octanove; see NOTICE-levels-en.txt."
         resources.append({
             "id": resource_id,
             "kind": kind,
             "version": release_id,
             "format_version": 1,
             "dependencies": list(dependencies),
-            "license": "Development-only repository release; see NOTICE-dev.txt.",
+            "license": license_text,
             "filename": filename,
             "byte_length": path.stat().st_size,
             "sha256": sha256(path),
@@ -80,7 +82,9 @@ def make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict
         "tool_revision": revision,
         "source_revision": revision,
         "capabilities": {"lx": 1, "english": 1, "emoji": 1},
-        "default_resource_ids": ["official-base", "official-domain", "official-english", "official-emoji"],
+        "default_resource_ids": [
+            "official-base", "official-domain", "official-english", "official-emoji", "official-levels",
+        ],
         "resources": resources,
     }
     write_json(release / "manifest.json", manifest)

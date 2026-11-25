@@ -74,7 +74,12 @@ impl Engine {
         if !enabled {
             self.clear_expression_memory();
         }
+        let changed = self.learning != enabled;
         self.learning = enabled;
+        if changed && self.is_wubi86() && !self.keys().is_empty() {
+            self.refresh_wubi86();
+            self.advance_revision();
+        }
     }
 
     /// 学习统计快照（settings UI Task 6，2026-10-21）：只读、无副作用、不落盘。
@@ -270,6 +275,9 @@ impl Engine {
     /// 合成刚清空后的收尾：应用 learner 推迟的轻量可见性变更，epoch 变了就重解析末词 id，
     /// 再重放空词图（上下文可能变了）。
     pub(super) fn settle(&mut self) {
+        if self.is_wubi86() && self.composition.is_empty() {
+            self.wubi86.candidates.clear();
+        }
         self.sync_learner();
         self.relattice();
     }

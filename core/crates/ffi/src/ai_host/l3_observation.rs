@@ -33,6 +33,9 @@ pub(super) fn process(
     {
         return Err(LxStatus::StaleResult);
     }
+    if inner.is_wubi86() && !matches!(event.kind, L3_INVALIDATE_EVENT | L3_CONFIG_EVENT) {
+        return Err(LxStatus::StaleResult);
+    }
     match event.kind {
         L3_INVALIDATE_EVENT => {
             decode_l3_invalidation(payload).map_err(|_| LxStatus::InvalidArgument)?;

@@ -43,6 +43,7 @@ pub enum CandidateKind {
     PersonalExpression {
         token_id: u64,
     },
+    Wubi86,
     Sentence,
     Word,
     Char,

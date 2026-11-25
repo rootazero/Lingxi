@@ -5,3 +5,5 @@ pub mod query;
 pub mod synth;
 
 pub type CommandResult = Result<(), Box<dyn std::error::Error>>;
+
+pub mod wubi;

@@ -62,7 +62,7 @@ public final class RustFFIBackend: HostBackend {
     public static func backfillDictionaryReceipts(configurationDirectory: URL) throws {
         let installation = DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict"))
         guard let active = try installation.active(), try installation.needsReceiptBackfill(active) else { return }
-        try installation.backfillReceipts { file, resource in
+        try installation.backfillReceipts(capabilities: MacDictionaryCapabilities.supported) { file, resource in
             try validateDictionaryResource(file, resource: resource, installed: active)
         }
     }
@@ -95,6 +95,18 @@ public final class RustFFIBackend: HostBackend {
         return DictionaryImportValidation(formatVersion: 1, entryCount: info.entry_count)
     }
 
+    /// A release with no Wubi claim (including a valid rollback) is not a failed adoption.
+    private static func hasBrokenOfficialWubi(_ config: HostConfig) -> Bool {
+        guard let resources = config.distribution ?? config.pathOnlyOfficialResources,
+              resources.activeReleaseID != nil,
+              let release = try? DictionaryRelease.decodeManifest(resources.manifest),
+              release.resources.contains(where: { $0.kind == "wubi86" }) else { return false }
+        guard let table = resources.wubi86 else { return true }
+        return Array(table.url.path.utf8).withUnsafeBufferPointer {
+            lx_resource_validate_file(6, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0)) != 0
+        }
+    }
+
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
@@ -118,7 +130,14 @@ public final class RustFFIBackend: HostBackend {
         let english = englishPath.map { Array($0.utf8) } ?? []
         let emoji = emojiPath.map { Array($0.utf8) } ?? []
 
-        let versioned = config.distribution.flatMap { $0.supportsVersionedABI ? $0 : nil }
+        // The V1 contract does not support dropping only its declared Wubi role.
+        // Use the already selected paths (not a new library selection) at startup.
+        // Do not retry generic native create failures as if they were Wubi failures.
+        let phoneticOnly = Self.hasBrokenOfficialWubi(config)
+        if phoneticOnly {
+            NSLog("Official 86 Wubi table unavailable; starting with phonetic dictionaries only")
+        }
+        let versioned = phoneticOnly ? nil : config.distribution.flatMap { $0.supportsVersionedABI ? $0 : nil }
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
@@ -141,7 +160,7 @@ public final class RustFFIBackend: HostBackend {
                                     _pad: 0
                                 ),
                                 page_size: config.pageSize,
-                                scheme: config.scheme,
+                                scheme: phoneticOnly && config.scheme == HostConfig.schemeWubi86 ? HostConfig.schemeQuanpin : config.scheme,
                                 jianpin_enabled: config.jianpinEnabled ? 1 : 0,
                                 // v3 起尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
                                 // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
@@ -167,7 +186,10 @@ public final class RustFFIBackend: HostBackend {
                                 emoji_candidates_enabled: config.emojiCandidatesEnabled ? 1 : 0
                             )
                             if let versioned {
-                                return withDictionaryDistribution(versioned) { UInt32(lx_host_create_v1(&raw, &$0, &handle)) }
+                                return withDictionaryDistribution(versioned, includeWubi86: true,
+                                    excludedOfficialExtensions: config.excludedOfficialExtensions) {
+                                    UInt32(lx_host_create_v1(&raw, &$0, &handle))
+                                }
                             }
                             if domainBuffer.isEmpty {
                                 return UInt32(lx_host_create(&raw, &handle))
@@ -224,11 +246,20 @@ public final class RustFFIBackend: HostBackend {
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
+        guard !config.officialProjectionFailed else {
+            throw DictionaryDistributionError.invalid("官方词库验证失败，继续使用当前词库。")
+        }
+        guard !Self.hasBrokenOfficialWubi(config) else {
+            throw DictionaryDistributionError.invalid("86 五笔词库验证失败，继续使用当前词库。")
+        }
         // V1 reload updates the tables, but candidate enable flags are creation-only.
         if let distribution = config.distribution, distribution.supportsVersionedABI,
            config.englishCandidatesEnabled == englishCandidatesEnabled,
            config.emojiCandidatesEnabled == emojiCandidatesEnabled {
-            let status = withDictionaryDistribution(distribution) { UInt32(lx_host_reload_v1(handle, &$0)) }
+            let status = withDictionaryDistribution(distribution, includeWubi86: true,
+                excludedOfficialExtensions: config.excludedOfficialExtensions) {
+                UInt32(lx_host_reload_v1(handle, &$0))
+            }
             guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: Self.stage(forCreateStatus: status)) }
             try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
             return try Self.currentFrame(handle)
@@ -341,10 +372,38 @@ public final class RustFFIBackend: HostBackend {
 
     public func statistics() throws -> StatisticsSnapshot {
         guard let handle else { throw Self.destroyed() }
+        return try Self.decodeStatistics { raw, _ in UInt32(lx_host_statistics(handle, raw)) }
+    }
+
+    public func statistics(on day: UInt32) throws -> StatisticsSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        return try Self.decodeStatistics { raw, sections in
+            UInt32(lx_host_statistics_at(handle, day, raw, sections))
+        }
+    }
+
+    public static func savedStatistics(learnDirectory: URL, levelsURL: URL?, on day: UInt32) throws -> StatisticsSnapshot {
+        let learn = Array(learnDirectory.path.utf8)
+        let levels = Array((levelsURL?.path ?? "").utf8)
+        return try learn.withUnsafeBufferPointer { directory in
+            try levels.withUnsafeBufferPointer { table in
+                try decodeStatistics { raw, sections in
+                    UInt32(lx_statistics_read_saved(
+                        LxBytes(ptr: directory.baseAddress, len: UInt32(directory.count), _pad: 0),
+                        LxBytes(ptr: table.baseAddress, len: UInt32(table.count), _pad: 0), day, raw, sections))
+                }
+            }
+        }
+    }
+
+    private static func decodeStatistics(
+        _ query: (UnsafeMutablePointer<LxStatisticsSummary>, UnsafeMutablePointer<UInt32>) -> UInt32
+    ) throws -> StatisticsSnapshot {
         let zeroLevel = LxVocabularyLevel(level: (0, 0), total: 0, seen: 0, familiar: 0, committed: 0)
         let zeroCounts = LxUsageCounts(hanzi: 0, chinese_words: 0, english_words: 0, commits: 0)
         var raw = LxStatisticsSummary(size: UInt32(MemoryLayout<LxStatisticsSummary>.size), version: UInt32(LX_STATISTICS_VERSION), available: 0, levels_available: 0, usage: LxUsageSummary(today: zeroCounts, recent_7_days: zeroCounts, total: zeroCounts, active_days: 0, first_day: 0), vocabulary: LxVocabularySummary(seen: 0, familiar: 0, committed: 0, used: 0, new_this_week: 0, levels: (zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel)))
-        let status = UInt32(lx_host_statistics(handle, &raw))
+        var sections = UInt32.max // Sentinel: the legacy entry point does not write a section mask.
+        let status = query(&raw, &sections)
         guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
 
         // Convert usage counts
@@ -383,7 +442,13 @@ public final class RustFFIBackend: HostBackend {
             levels: levels
         )
 
-        return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0, usage: usage, vocabulary: vocabulary)
+        if sections == UInt32.max {
+            return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0,
+                                      usage: usage, vocabulary: vocabulary)
+        }
+        return StatisticsSnapshot(usageAvailable: sections & UInt32(LX_STATISTICS_SECTION_USAGE) != 0,
+                                  vocabularyAvailable: sections & UInt32(LX_STATISTICS_SECTION_VOCABULARY) != 0,
+                                  levelsAvailable: raw.levels_available != 0, usage: usage, vocabulary: vocabulary)
     }
 
     public func persist() throws {
@@ -513,6 +578,42 @@ public final class RustFFIBackend: HostBackend {
     /// ``RustHostBridge`` 的串行 queue 提供；本类型自身不加锁，外部不得绕过 bridge
     /// 在其它线程/队列上并发操作同一 handle，否则两步之间可能插入另一个调用，
     /// 取到的就不是本次 setter 发布的帧。
+    public func isWubi86Ready() throws -> Bool {
+        guard let handle else { throw Self.destroyed() }
+        var ready: UInt32 = 0
+        let status = UInt32(lx_host_wubi86_ready(handle, &ready))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return ready != 0
+    }
+
+    public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_select_wubi_checked(handle, sessionID, generation, index, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.event)
+        }
+        guard let frame else { throw Self.destroyed() }
+        return try Self.snapshot(handle, frame)
+    }
+
+    public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(
+            lx_host_select_wubi_checked_learnable(
+                handle, sessionID, generation, index, allowLearning ? 1 : 0, &frame
+            )
+        )
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.event)
+        }
+        guard let frame else { throw Self.destroyed() }
+        return try Self.snapshot(handle, frame)
+    }
+
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_scheme(handle, scheme))
@@ -572,6 +673,20 @@ public final class RustFFIBackend: HostBackend {
         learningEnabled = enabled
         guard let handle else { return }
         _ = lx_host_set_learning_enabled(handle, enabled ? 1 : 0)
+    }
+
+    public func setLearningEnabledAndReadFrame(_ enabled: Bool) throws -> FrameSnapshot? {
+        learningEnabled = enabled
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_learning_enabled(handle, enabled ? 1 : 0))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        let frame = try Self.currentFrame(handle)
+        guard frame.error == nil else {
+            throw BridgeError.from(status: LXStatusCode.internalError, stage: BridgeStage.config)
+        }
+        return frame
     }
 
     /// 选择一枚已发布 L2 token 上屏（普通候选提交）。

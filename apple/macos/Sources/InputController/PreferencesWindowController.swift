@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import CandidatePanelController
 import CloudAI
 import HostSupport
+import LingxiDictionaryStorage
 import RustHostBridge
 import RustHostBridgeFFI
 
@@ -163,6 +164,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let settingsStore: CloudAISettingsStore
     /// 非敏感配置的唯一事实源（config.json）。
     private let configStore: LingxiConfigurationStore
+    private let dictionaryLibrary: DictionaryLibrary
     private let activeController: () -> InputController?
     private let confirmCleanup: ((String, String) -> Bool)?
     private let content = NSView()
@@ -179,6 +181,79 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 分类 → 内容页；初始化时一次创建，切换只改可见性。
     private var pageViews: [PreferencesCategory: NSView] = [:]
     /// 侧栏选中状态（纯值模型，测试可独立驱动）。
+    let statisticsPage = StatisticsPageView(frame: .zero)
+    private var statisticsWindowShown = false
+    private var statisticsRefreshID: UUID?
+    private var statisticsTask: Task<Void, Never>?
+    // Navigation tests inject a fixed day and queries without opening user files.
+    var statisticsDay: () -> UInt32 = { StatisticsDate.now().today }
+    var liveStatistics: ((UInt32) throws -> StatisticsSnapshot?)?
+    var historicalStatistics: (@MainActor (URL, URL, UInt32) async -> StatisticsSnapshot)?
+
+    private nonisolated static func readSavedStatistics(root: URL, directory: URL, day: UInt32) -> StatisticsSnapshot {
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict", isDirectory: true))
+        let levels = (try? installation.hostResources())?.levels?.url
+        return (try? RustFFIBackend.savedStatistics(learnDirectory: directory, levelsURL: levels, on: day)) ?? .unavailable
+    }
+
+    @discardableResult
+    func setStatisticsWindowShown(_ shown: Bool) -> Task<Void, Never>? {
+        statisticsWindowShown = shown
+        updateStatisticsVisibility()
+        return statisticsTask
+    }
+
+    private func updateStatisticsVisibility() {
+        guard statisticsWindowShown, selectedCategory == .statistics else {
+            statisticsRefreshID = nil
+            statisticsTask?.cancel()
+            statisticsTask = nil
+            return
+        }
+        // Sidebar delegate and programmatic selection can both report the same visit.
+        guard statisticsRefreshID == nil else { return }
+        let id = UUID()
+        statisticsRefreshID = id
+        statisticsPage.showLoading()
+        let root = configStore.configurationDirectoryURL
+        let day = statisticsDay()
+        let queried: StatisticsSnapshot?
+        if let liveStatistics {
+            queried = try? liveStatistics(day)
+        } else {
+            queried = try? activeController()?.bridge?.statistics(on: day)
+        }
+        let live = queried.flatMap { $0.available ? $0 : nil }
+        let historical = historicalStatistics
+        statisticsTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let directory = root.appendingPathComponent("learn", isDirectory: true)
+            let injected: StatisticsSnapshot?
+            if live == nil, let historical {
+                injected = await historical(root, directory, day)
+            } else {
+                injected = nil
+            }
+            guard !Task.isCancelled else { return }
+            // Only value inputs cross to the filesystem worker.
+            let worker = Task.detached { () -> (StatisticsSnapshot, String, String) in
+                guard !Task.isCancelled else { return (.unavailable, directory.path, "") }
+                let snapshot = live ?? injected ?? Self.readSavedStatistics(root: root, directory: directory, day: day)
+                guard !Task.isCancelled else { return (.unavailable, directory.path, "") }
+                let status = Self.learningDataStatus(directory: directory)
+                return (snapshot, status.directory, status.footprint)
+            }
+            let (snapshot, path, footprint) = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled, self.statisticsRefreshID == id else { return }
+            self.statisticsPage.update(snapshot: snapshot, dataDirectory: path, footprint: footprint,
+                                       savedOnly: live == nil && snapshot.available)
+        }
+    }
+
     private var sidebarSelection = PreferencesSidebarSelection()
     /// 输入法类型与双拼方案控件。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -345,7 +420,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let dictionary = Self.dictionaryStatus(configStore: configStore)
         dictionaryPathLabel.stringValue = dictionary.path
         dictionarySourceLabel.stringValue = dictionary.source
-        dictionaryAvailabilityLabel.stringValue = dictionary.note
+        refreshDictionaryAvailabilityLabel(note: dictionary.note)
         refreshDictionaryControls()
 
         // 统计页由 StatisticsPageView 直接承载真实快照与本机数据状态。
@@ -387,10 +462,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshDictionaryControls()
     }
 
+    @objc private func dictionaryHostDidAdopt() {
+        guard window?.isVisible == true else { return }
+        refreshDictionaryControls()
+        refreshWubiAvailability()
+    }
+
     private func refreshDictionaryControls() {
         let snapshot: DictionaryLibrarySnapshot
         do {
-            snapshot = try DictionaryLibrary.shared.snapshot(
+            snapshot = try dictionaryLibrary.snapshot(
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
             )
@@ -465,7 +546,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let id = sender.selectedItem?.representedObject as? String,
               let previous = dictionarySnapshot else { return }
         do {
-            _ = try DictionaryLibrary.shared.selectBase(
+            _ = try dictionaryLibrary.selectBase(
                 id,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
@@ -473,7 +554,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try InputController.active?.reloadDictionaries()
             refreshInformationPages()
         } catch {
-            _ = try? DictionaryLibrary.shared.selectBase(
+            _ = try? dictionaryLibrary.selectBase(
                 previous.activeBaseID,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
@@ -492,7 +573,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let previous = dictionarySnapshot
         do {
-            let imported = try DictionaryLibrary.shared.importBase(
+            let imported = try dictionaryLibrary.importBase(
                 from: url,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL,
@@ -509,7 +590,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
         } catch {
             if let previous {
-                _ = try? DictionaryLibrary.shared.selectBase(
+                _ = try? dictionaryLibrary.selectBase(
                     previous.activeBaseID,
                     bundledSeed: dictionarySeedURL,
                     bundledDomain: dictionaryDomainURL
@@ -527,7 +608,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.nameFieldStringValue = "base.lx"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DictionaryLibrary.shared.exportBase(to: url, bundledSeed: dictionarySeedURL)
+            try dictionaryLibrary.exportBase(to: url, bundledSeed: dictionarySeedURL)
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
             dictionaryManagementStatusLabel.stringValue = "当前基础词库已导出。"
         } catch {
@@ -544,7 +625,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK else { return }
         do {
             for url in panel.urls {
-                _ = try DictionaryLibrary.shared.importExtension(
+                _ = try dictionaryLibrary.importExtension(
                     from: url,
                     bundledSeed: dictionarySeedURL,
                     bundledDomain: dictionaryDomainURL,
@@ -568,7 +649,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DictionaryLibrary.shared.exportExtensions(
+            try dictionaryLibrary.exportExtensions(
                 to: url,
                 bundledSeed: dictionarySeedURL,
                 bundledDomain: dictionaryDomainURL
@@ -585,7 +666,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let id = sender.identifier?.rawValue,
               let previous = dictionarySnapshot else { return }
         do {
-            _ = try DictionaryLibrary.shared.setExtensionEnabled(
+            _ = try dictionaryLibrary.setExtensionEnabled(
                 id,
                 enabled: sender.state == .on,
                 bundledSeed: dictionarySeedURL,
@@ -594,7 +675,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try InputController.active?.reloadDictionaries()
             refreshInformationPages()
         } catch {
-            _ = try? DictionaryLibrary.shared.setExtensionEnabled(
+            _ = try? dictionaryLibrary.setExtensionEnabled(
                 id,
                 enabled: previous.enabledExtensionIDs.contains(id),
                 bundledSeed: dictionarySeedURL,
@@ -634,9 +715,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     /// 学习目录真实占用（只读；不读取或展示任何输入内容）。
-    static func learningDataStatus(configStore: LingxiConfigurationStore,
-                                   fileManager: FileManager = .default) -> (directory: String, footprint: String) {
-        let directory = configStore.configurationDirectoryURL.appendingPathComponent("learn", isDirectory: true)
+    nonisolated static func learningDataStatus(directory: URL,
+                                               fileManager: FileManager = .default) -> (directory: String, footprint: String) {
         guard fileManager.fileExists(atPath: directory.path) else {
             return (directory.path, "尚未创建（还没有已上屏的学习记录）")
         }
@@ -649,6 +729,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var fileCount = 0
         var totalBytes = 0
         for case let url as URL in enumerator {
+            guard !Task.isCancelled else { return (directory.path, "") }
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
             fileCount += 1
@@ -762,8 +843,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
          confirmCleanup: ((String, String) -> Bool)? = nil,
          presentation: PreferencesPresentation = .normal,
          voiceSettingsStore: VoiceSettingsStore = VoiceSettingsStore(),
-         speechModelController: SpeechModelController = SpeechModelController()) {
+         speechModelController: SpeechModelController = SpeechModelController(),
+         dictionaryLibrary: DictionaryLibrary = .shared) {
         self.configStore = configStore
+        self.dictionaryLibrary = dictionaryLibrary
         self.presentsWindows = presentsWindows
         self.settingsStore = CloudAISettingsStore(configStore: configStore)
         self.activeController = activeController
@@ -783,6 +866,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         super.init(window: window)
         NotificationCenter.default.addObserver(self, selector: #selector(dictionaryResourcesActivated),
             name: DictionaryUpdateCoordinator.activated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(dictionaryHostDidAdopt),
+            name: InputController.dictionaryHostDidAdopt, object: nil)
         window?.delegate = self
         window?.contentView = content
 
@@ -882,7 +967,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         privacyStatusLabel.lineBreakMode = .byWordWrapping
         privacyStatusLabel.maximumNumberOfLines = 3
 
-        // 输入法类型 / 双拼方案：五笔只展示为禁用项，不进入运行时配置。
+        // 五笔仅在活动宿主确认已载入验证表时可选。
+        schemePopup.menu?.autoenablesItems = false
         schemePopup.removeAllItems()
         for inputMethod in InputMethodFamily.allCases {
             schemePopup.addItem(withTitle: inputMethod.displayName)
@@ -1210,11 +1296,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ])
 
 
-        let statistics = Self.learningDataStatus(configStore: configStore)
-        let statisticsSection = StatisticsPageView.render(
-            snapshot: (try? activeController()?.bridge?.statistics()) ?? .unavailable,
-            dataDirectory: statistics.directory,
-            footprint: statistics.footprint)
+
 
 
         let advancedSection = PreferencesRowFactory.section(title: "文件位置", rows: [
@@ -1251,7 +1333,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .cloud: Self.makePage(category: .cloud, sections: [aiStack]),
             .voice: Self.makePage(category: .voice, sections: [makeVoiceSection()]),
             .dictionary: Self.makePage(category: .dictionary, sections: [dictionarySection]),
-            .statistics: Self.makePage(category: .statistics, sections: [statisticsSection]),
+            .statistics: Self.makeStatisticsPage(statisticsPage),
             .advanced: Self.makePage(category: .advanced, sections: [advancedStack]),
             .about: Self.makePage(category: .about, sections: [aboutSection])
         ]
@@ -1380,6 +1462,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 切换右侧内容页并推进选中模型。
     private func showPage(for category: PreferencesCategory) {
         sidebarSelection.select(category)
+        updateStatisticsVisibility()
         for (candidate, page) in pageViews {
             page.isHidden = candidate != category
         }
@@ -1649,7 +1732,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Input scheme / jianpin
 
-    /// 输入法类型 / 双拼方案 / 简拼控件：五笔只展示为禁用项。
+    /// 输入法类型 / 双拼方案 / 简拼控件。
     private func makeInputSettingsStack() -> NSStackView {
         let schemeRow = Self.formRow(label: "输入法类型", field: schemePopup)
         shuangpinSchemeRow = Self.formRow(label: "双拼方案", field: shuangpinSchemePopup)
@@ -1665,7 +1748,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             schemeRow,
             shuangpinSchemeRow!,
             jianpinCheckbox,
-            hint
+            hint,
+            wubiResourceButton
         ])
         let candidateSection = PreferencesRowFactory.section(title: "候选类型", rows: [
             englishCandidatesCheckbox,
@@ -1912,7 +1996,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 从 `config.json` 回填输入方案 / 简拼 / 切换键 / 标点控件。
     /// 全部值来自同一份 `PreferencesFieldSnapshot`，未知历史值在快照层回落，但不改写配置。
+    // The public entry stays disabled until synthetic end-to-end acceptance.
+    private var isWubiTableReady: Bool {
+        (try? InputController.active?.bridge?.isWubi86Ready()) == true
+    }
+
+    private lazy var wubiResourceButton = NSButton(
+        title: "86 五笔需要已验证词库，前往词库管理", target: self,
+        action: #selector(openWubiResourceManagement))
+
+    @objc private func openWubiResourceManagement() { select(category: .dictionary) }
+
+    private func refreshWubiAvailability() {
+        schemePopup.itemArray.first { ($0.representedObject as? String) == InputMethodFamily.wubi.rawValue }?.isEnabled = isWubiTableReady
+        wubiResourceButton.isHidden = isWubiTableReady
+    }
+
     private func refreshInputSettingsControls() {
+        refreshWubiAvailability()
         let stored = (try? configStore.load()) ?? .default
         let fieldValues = PreferencesFieldSnapshot(configuration: stored)
         for (identifier, _, keyPath) in utilityToggleDefinitions {
@@ -2068,7 +2169,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
         let inputMethod = selectedInputMethod()
-        guard inputMethod.isSelectable else {
+        guard inputMethod.isSelectable || (inputMethod == .wubi && isWubiTableReady) else {
             refreshInputSettingsControls()
             return
         }
@@ -2084,6 +2185,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 方案校验），下次宿主激活生效，不触碰 FFI。
     @objc private func applyInputSettings(_ sender: NSButton) {
         let scheme = pendingInputScheme
+        if scheme == "wubi", !isWubiTableReady {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("86 五笔词库尚未就绪，请检查词库管理。", isError: true)
+            return
+        }
         let jianpin = jianpinCheckbox.state == .on
 
         guard let controller = InputController.active else {
@@ -2103,12 +2209,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         do {
             try controller.applySettings(scheme: scheme, jianpin: jianpin)
             refreshInputSettingsControls()
-            showInputSettingsStatus("输入设置已应用。", isError: false)
+            refreshDictionaryAvailabilityLabel(note: Self.dictionaryStatus(configStore: configStore).note)
+            let schemePending = scheme != nil && (scheme == "wubi") != controller.isWubiActive
+            showInputSettingsStatus(schemePending ? "已保存，将在当前输入结束后切换。" : "输入设置已应用。", isError: false)
         } catch let error as CloudSettingsApplyError {
             showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
         } catch {
             showInputSettingsStatus("应用失败：\(error.localizedDescription)", isError: true)
         }
+    }
+
+    private func refreshDictionaryAvailabilityLabel(note: String) {
+        dictionaryAvailabilityLabel.stringValue = activeController()?.dictionaryAvailabilityStatus(note) ?? note
     }
 
     private func showInputSettingsStatus(_ message: String, isError: Bool) {
@@ -2127,6 +2239,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     /// 内容页：标题 + 区块，放进可滚动容器（窗口最小高度下也能看到全部项）。
+    private static func makeStatisticsPage(_ content: StatisticsPageView) -> NSView {
+        let page = NSView()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        page.setAccessibilityIdentifier(PreferencesCategory.statistics.pageIdentifier)
+        let title = NSTextField(labelWithString: PreferencesCategory.statistics.displayName)
+        title.font = .boldSystemFont(ofSize: PreferencesLayout.pageTitleSize)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(title)
+        page.addSubview(content)
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: PreferencesLayout.pagePadding),
+            title.topAnchor.constraint(equalTo: page.topAnchor, constant: PreferencesLayout.pagePadding),
+            content.topAnchor.constraint(equalTo: title.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: page.bottomAnchor)
+        ])
+        return page
+    }
+
     private static func makePage(category: PreferencesCategory, sections: [NSView]) -> NSView {
         let title = NSTextField(labelWithString: category.displayName)
         title.font = .boldSystemFont(ofSize: PreferencesLayout.pageTitleSize)
@@ -2201,6 +2334,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         NSApplication.shared.activate(ignoringOtherApps: true)
         super.showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
+        setStatisticsWindowShown(window?.isVisible == true)
     }
 
     /// 测试入口：用临时目录的 L2SettingsStore 覆盖默认路径。
@@ -2217,6 +2351,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     
     /// 窗口关闭时恢复原始激活策略
     public func windowWillClose(_ notification: Notification) {
+        setStatisticsWindowShown(false)
         voiceHotkeyRecorder.cancelRecording()
         voiceRefreshTask?.cancel()
         if originalActivationPolicy == .accessory {

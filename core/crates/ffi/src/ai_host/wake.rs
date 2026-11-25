@@ -101,6 +101,12 @@ pub(crate) fn build_change<'a>(
     candidate_revision: u64,
     ids: &mut StableIds,
 ) -> Result<CandidateChanged, LxStatus> {
+    if candidates
+        .iter()
+        .any(|candidate| candidate.kind == CandidateKind::Wubi86)
+    {
+        return Err(LxStatus::NotFound);
+    }
     let total = u32::try_from(candidates.len()).map_err(|_| LxStatus::Internal)?;
     let parts = Preedit::new(preedit);
     if candidates.len() > MAX_CANDIDATE_ITEMS {
@@ -244,7 +250,7 @@ fn candidate_kind(kind: CandidateKind) -> AiKind {
         CandidateKind::English => AiKind::Word,
         // AI has no Emoji wire kind. Raw keeps the baseline index without making emoji a
         // Chinese word or English learning anchor.
-        CandidateKind::Emoji | CandidateKind::Utility { .. } => AiKind::Raw,
+        CandidateKind::Emoji | CandidateKind::Utility { .. } | CandidateKind::Wubi86 => AiKind::Raw,
         CandidateKind::Completion => AiKind::Completion,
     }
 }
@@ -326,6 +332,9 @@ pub(crate) fn wake(
     cohort: TrackBCIdentity,
     now_ms: u64,
 ) -> Result<Vec<SchedulerEffect>, LxStatus> {
+    if inner.is_wubi86() {
+        return Ok(Vec::new());
+    }
     let Some(revision) = inner.ai.candidate_revision() else {
         return Ok(Vec::new());
     };

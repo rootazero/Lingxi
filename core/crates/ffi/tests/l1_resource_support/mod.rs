@@ -181,6 +181,14 @@ impl Host {
         self.process(LX_EV_RESET, 0, false);
     }
 
+    #[allow(dead_code)] // This helper module is also compiled by the other resource probes.
+    pub fn set_selection_threshold(&self, threshold: u32) {
+        assert_eq!(
+            unsafe { lx_host_set_selection_threshold(self.0, threshold) },
+            LxStatus::Ok
+        );
+    }
+
     pub fn persist(&self) {
         assert_eq!(unsafe { lx_host_persist(self.0) }, LxStatus::Ok);
     }

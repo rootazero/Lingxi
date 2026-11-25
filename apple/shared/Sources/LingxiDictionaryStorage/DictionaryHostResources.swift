@@ -14,6 +14,7 @@ public struct DictionaryHostResources: Equatable, Sendable {
     public let emoji: Resource?
     public let emojiSearch: Resource?
     public let levels: Resource?
+    public let wubi86: Resource?
     public let auxiliary: [Resource]
     public let activeReleaseID: String?
     public let previousReleaseID: String?
@@ -27,29 +28,43 @@ public struct DictionaryHostResources: Equatable, Sendable {
 }
 
 extension DictionaryInstallation {
-    public func hostResources(verifyBaseManifest: Bool = false) throws -> DictionaryHostResources? {
-        var official = try? active()
+    /// Opt into validation errors when a caller must distinguish failed adoption
+    /// from a valid installation with no official release.
+    public func hostResources(verifyBaseManifest: Bool = false,
+                              capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities,
+                              rejectInvalidOfficialRelease: Bool = false) throws -> DictionaryHostResources? {
+        var official: InstalledDictionaryRelease?
+        if rejectInvalidOfficialRelease {
+            official = try active()
+        } else {
+            official = try? active()
+        }
         var hasReceiptIndex = false
         var cachedIndex: ReceiptIndex?
         var verification: [String: DictionaryVerificationReceipt] = [:]
         if let release = official {
             do {
-                try release.release.validate(capabilities: DictionaryCatalog.supportedCapabilities)
+                try release.release.validate(capabilities: capabilities)
                 let index = try receiptIndex()
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
+                let mustVerifyBase = verifyBaseManifest || (rejectInvalidOfficialRelease && index == nil)
                 if let base = release.release.resources.first(where: { $0.kind == "base" }),
                    contained(release.url(resource: base)),
                    readable(release.url(resource: base)),
-                   (!verifyBaseManifest || matchesManifest(base, file: release.url(resource: base))),
+                   (!mustVerifyBase || matchesManifest(base, file: release.url(resource: base))),
                    index == nil || receipts[base.id].map({ receiptMatches($0, resource: base, installed: release) }) == true {
                     hasReceiptIndex = index != nil
                     cachedIndex = index
                     verification = receipts
                 } else {
+                    if rejectInvalidOfficialRelease {
+                        throw DictionaryDistributionError.invalid("Active official dictionary base is not verified")
+                    }
                     official = nil
                 }
             } catch {
+                if rejectInvalidOfficialRelease { throw error }
                 // Neither an incompatible manifest nor an invalid index enables the legacy path.
                 official = nil
             }
@@ -146,11 +161,13 @@ extension DictionaryInstallation {
         let emoji = singleton("emoji")
         let emojiSearch = singleton("emoji_search")
         let levels = singleton("levels")
+        let wubi86 = hasReceiptIndex ? singleton("wubi86") : nil
         let auxiliary = resources("auxiliary")
-        let included = Set(([base] + officialExtensions + auxiliary + [english, emoji, emojiSearch, levels].compactMap { $0 }).map(\.id))
+        let singletons = [english, emoji, emojiSearch, levels, wubi86].compactMap { $0 }
+        let included = Set(([base] + officialExtensions + auxiliary + singletons).map(\.id))
         return DictionaryHostResources(root: root, base: base, extensions: extensions,
             english: english, emoji: emoji, emojiSearch: emojiSearch,
-            levels: levels, auxiliary: auxiliary,
+            levels: levels, wubi86: wubi86, auxiliary: auxiliary,
             activeReleaseID: releaseID, previousReleaseID: (try? previous())?.release.releaseID,
             manifest: official?.manifestBytes ?? Data(),
             imported: imports, conflictingImportIDs: conflictingImportIDs,

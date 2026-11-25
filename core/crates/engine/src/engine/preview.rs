@@ -33,6 +33,9 @@ impl Engine {
     }
 
     pub fn composition_snapshot(&self) -> Result<CompositionSnapshot, CommitPreviewError> {
+        if self.active_scheme() == &crate::EngineScheme::Wubi86 {
+            return Err(CommitPreviewError::InvalidParseProof);
+        }
         if self.ai_commits.instance == 0 {
             return Err(CommitPreviewError::InvalidParseProof);
         }
@@ -50,6 +53,9 @@ impl Engine {
 
     /// Engine, not UI, assigns frame/id and binds proof to the issuing instance.
     pub fn l1_candidate_identity(&self, index: u32) -> Option<CandidateIdentity> {
+        if self.active_scheme() == &crate::EngineScheme::Wubi86 {
+            return None;
+        }
         let candidate = self
             .candidate_list()
             .1

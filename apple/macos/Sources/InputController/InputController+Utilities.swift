@@ -7,7 +7,7 @@ import RustHostBridge
 extension InputController {
     func utilityTargetToken(_ client: any IMKTextInput) -> UInt64 {
         let object = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue))
-        return (object ^ (currentActivation &* 0x9e3779b97f4a7c15)) | 1
+        return (object ^ (currentActivation &* 0x9e3779b97f4a7c15) ^ (utilitySchemeEpoch &* 0x94d049bb133111ea)) | 1
     }
 
     /// Utility input uses the same Rust transaction as ordinary input; old backends
@@ -72,10 +72,13 @@ extension InputController {
 
     func applyUtilityState(client: (any IMKTextInput)?) {
         guard let snapshot = hostContext.sync({ utilityFrameSnapshot }), let client else { return }
+        let wubiActive = isWubiActive
+        guard !wubiActive || (inputMode == .translation && snapshot.mode == .translation) else { return }
         nonisolated(unsafe) let controller = self
         nonisolated(unsafe) let panelClient = client
         MainActor.assumeIsolated {
             controller.presentTranslation(snapshot, client: panelClient)
+            guard !wubiActive else { return }
             if snapshot.commitPlan == nil {
                 controller.presentUtilitySnapshot(snapshot, client: panelClient)
             } else {

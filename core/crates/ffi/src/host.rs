@@ -20,10 +20,13 @@ use core::slice;
 use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use dict::distribution::{FileIdentity, ImportedResource, VerificationReceipt};
+use dict::distribution::{
+    DistributionAdapter, FileIdentity, ImportedResource, VerificationReceipt,
+};
 use dict::manifest::LexiconKind;
+use dict::wubi::Wubi86Table;
 #[cfg(test)]
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
@@ -44,6 +47,13 @@ use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_vie
 use crate::frame::FrameStore;
 use crate::slice::SliceStore;
 
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
+
+struct SavedPanicHook {
+    active: usize,
+    previous: std::sync::Arc<PanicHook>,
+}
+
 /// 串行化 `ffi_guard` 期间的 process-global panic hook swap。
 ///
 /// pgm 约束（Track A）：同一 host handle 由宿主单条串行队列驱动，guard 调用不会重叠；
@@ -51,7 +61,71 @@ use crate::slice::SliceStore;
 /// 恢复旧 hook」这一窗口内不会与其他 guard 交错。锁被 poison（此前持锁的 guard 内
 /// panic——闭包体已被完整捕获，正常不会发生）时取回内部 guard，避免把已 containment 的
 /// panic 升级成二次 panic/UB。
-static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
+/// The same lock serializes saved hook ownership transitions, never the saved read itself.
+static PANIC_HOOK_SERIAL: Mutex<Option<SavedPanicHook>> = Mutex::new(None);
+
+thread_local! {
+    static SUPPRESS_FFI_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn with_thread_panic_suppressed<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    let previous = SUPPRESS_FFI_PANIC.with(|flag| flag.replace(true));
+    let value = catch_unwind(AssertUnwindSafe(f)).unwrap_or(on_panic);
+    SUPPRESS_FFI_PANIC.with(|flag| flag.set(previous));
+    value
+}
+
+fn saved_ffi_guard<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    {
+        let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(saved) = state.as_mut() {
+            saved.active += 1;
+        } else {
+            let previous = std::sync::Arc::new(std::panic::take_hook());
+            let original = previous.clone();
+            std::panic::set_hook(Box::new(move |info| {
+                if !SUPPRESS_FFI_PANIC
+                    .try_with(|flag| flag.get())
+                    .unwrap_or(false)
+                {
+                    original(info);
+                }
+            }));
+            *state = Some(SavedPanicHook {
+                active: 1,
+                previous,
+            });
+        }
+    }
+
+    let value = with_thread_panic_suppressed(f, on_panic);
+
+    let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(saved) = state.as_mut() {
+        saved.active -= 1;
+        if saved.active == 0
+            && let Some(saved) = state.take()
+        {
+            // take_hook waits for in-flight callbacks; dropping the dispatcher releases its Arc.
+            drop(std::panic::take_hook());
+            let previous: PanicHook = match std::sync::Arc::try_unwrap(saved.previous) {
+                Ok(previous) => previous,
+                // Another library could have taken the installed dispatcher and kept it alive.
+                Err(previous) => Box::new(move |info| previous(info)),
+            };
+            std::panic::set_hook(previous);
+        }
+    }
+    value
+}
 
 /// 精确 view 激活后（set_view 换 tuple、AI 安装重排）展示层可见的候选上限；与 Swift 侧
 /// `CandidateLayoutEngine.maximumCandidateWindow` 及契约 §11.3 的 view_limit=45 一致。
@@ -78,10 +152,16 @@ where
     F: FnOnce() -> R,
     R: Copy,
 {
-    let _serial = match PANIC_HOOK_SERIAL.lock() {
+    let serial = match PANIC_HOOK_SERIAL.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
+
+    // A live saved call can panic concurrently. Swapping via take_hook would temporarily
+    // expose the default hook, so keep the dispatcher installed and suppress on this thread.
+    if serial.is_some() {
+        return with_thread_panic_suppressed(f, on_panic);
+    }
 
     // 安装不读取 payload 的 no-op hook；恢复放在捕获之后，Ok/Err 两条路径都恢复。
     let previous_hook = std::panic::take_hook();
@@ -156,6 +236,7 @@ pub(crate) struct LxHostInner {
     /// 当前 active source 的绝对路径（legacy 模式为基础词库文件，catalog 模式为 catalog root）。
     /// CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用。
     source_path: CString,
+    wubi86_identity: Option<Wubi86Identity>,
     /// 创建时是否启用了 learner（只影响查询结果，学习器本身由 engine 持有）。
     has_learner: bool,
     l2_input: Option<l2::L2Input>,
@@ -272,6 +353,10 @@ struct DeferredStatistics {
 }
 
 impl LxHostInner {
+    pub(crate) fn is_wubi86(&self) -> bool {
+        self.engine.active_scheme() == &engine::EngineScheme::Wubi86
+    }
+
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
     /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
@@ -363,6 +448,11 @@ impl LxHostInner {
         is_escape: bool,
         intent: engine::SelectionIntent,
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
+        if self.is_wubi86()
+            && matches!(key, KeyEvent::Char(ch) if !self.engine.keys().is_empty() && (ch == b'z' || self.engine.keys().len() >= 4))
+        {
+            return self.publish().map(|frame| (frame, None));
+        }
         let keys_before = self.engine.keys().to_vec();
         let segments_before = self.engine.segment_count();
         let auxiliary_before = self.engine.auxiliary_snapshot();
@@ -380,7 +470,9 @@ impl LxHostInner {
             target_token: self.utilities.target_token(),
             secure: false,
         };
-        if self.engine.auxiliary_snapshot().code.is_empty() {
+        if self.engine.active_scheme() != &engine::EngineScheme::Wubi86
+            && self.engine.auxiliary_snapshot().code.is_empty()
+        {
             self.utilities.finish_input(&mut self.engine, context);
             self.utilities.apply_inline_candidates(&mut engine_frame);
         }
@@ -430,6 +522,9 @@ impl LxHostInner {
         text: &str,
         key_span: u32,
     ) -> Result<bool, LxStatus> {
+        if self.is_wubi86() {
+            return Ok(false);
+        }
         self.ensure_candidates()?;
         let display = if self.mixed_v2_active {
             self.trusted_targets.iter().position(|target| {
@@ -454,6 +549,9 @@ impl LxHostInner {
 
     /// 4d：以 Engine base 下标做一次正常 Select（含 Learner），返回 owned 实际 commit。
     pub(crate) fn select_base(&mut self, base: u32) -> Result<Option<String>, LxStatus> {
+        if self.is_wubi86() {
+            return Err(LxStatus::StaleResult);
+        }
         self.ensure_candidates()?;
         if self.mixed_v2_active
             && !self.trusted_targets.iter().any(|target| {
@@ -761,11 +859,18 @@ unsafe fn read_text(bytes: LxBytes) -> Result<String, LxStatus> {
     Ok(text.to_owned())
 }
 
+#[derive(PartialEq, Eq)]
+struct Wubi86Identity {
+    id: String,
+    sha256: String,
+}
+
 struct DistributionSnapshot {
     snapshot: dict::catalog::LexiconSnapshot,
     root: PathBuf,
     base_path: PathBuf,
     sidecars: Vec<(u32, PathBuf)>,
+    wubi86: Option<(Wubi86Identity, Arc<Wubi86Table>)>,
 }
 
 unsafe fn distribution_snapshot(
@@ -882,16 +987,26 @@ unsafe fn distribution_snapshot(
         unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
     };
     let mut selected_sidecars = Vec::new();
+    let mut selected_wubi = None;
+    let mut excluded_extensions = Vec::new();
     let mut singleton_roles = std::collections::BTreeSet::new();
     for sidecar in sidecars {
-        if !matches!(sidecar.role, 2 | 3) {
+        let id = unsafe { read_text(sidecar.resource_id) }?;
+        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if sidecar.role == crate::abi::LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION {
+            excluded_extensions.push((id, path));
+            continue;
+        }
+        if !matches!(sidecar.role, 2 | 3 | resources::LX_RESOURCE_KIND_WUBI86) {
             return Err(LxStatus::InvalidArgument);
         }
         if !singleton_roles.insert(sidecar.role) {
             return Err(LxStatus::InvalidArgument);
         }
-        let _ = unsafe { read_text(sidecar.resource_id) }?;
-        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if sidecar.role == resources::LX_RESOURCE_KIND_WUBI86 {
+            selected_wubi = Some((id, path));
+            continue;
+        }
         if !path.is_file() {
             return Err(LxStatus::NotFound);
         }
@@ -906,16 +1021,42 @@ unsafe fn distribution_snapshot(
     {
         return Err(LxStatus::InvalidArgument);
     }
-    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_diagnostics(
+    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_extension_exclusions(
         &root,
         manifest,
         active_ref,
-        previous_ref,
         &selection,
         &imported,
         &receipts,
+        &excluded_extensions,
     )
     .map_err(|_| LxStatus::Internal)?;
+    let official_wubi = DistributionAdapter {
+        root: &root,
+        manifest_bytes: manifest,
+        active_release_id: active_ref,
+        previous_release_id: previous_ref,
+        imported_selection_ids: &selection,
+        imported: &imported,
+        receipts: &receipts,
+    }
+    .wubi86_resource()
+    .map_err(|_| LxStatus::InvalidArgument)?;
+    let wubi86 = match (official_wubi, selected_wubi) {
+        (None, None) => None,
+        (Some(official), Some((id, path))) if id == official.id && path == official.path => {
+            let table = Wubi86Table::open(&path)
+                .ok()
+                .filter(|table| !table.is_empty())
+                .ok_or(LxStatus::InvalidArgument)?;
+            let identity = Wubi86Identity {
+                id,
+                sha256: official.sha256,
+            };
+            Some((identity, Arc::new(table)))
+        }
+        _ => return Err(LxStatus::InvalidArgument),
+    };
     for diagnostic in diagnostics {
         use std::io::Write;
         let _ = writeln!(
@@ -934,6 +1075,7 @@ unsafe fn distribution_snapshot(
         root,
         base_path,
         sidecars: selected_sidecars,
+        wubi86,
     })
 }
 
@@ -1305,6 +1447,9 @@ unsafe fn create_impl_with_domain(
     // v5 emoji is optional decoration: an unusable path (null, non-UTF-8, NUL, relative) only
     // disables emoji and never rejects the Chinese/English host.
     let emoji_path = unsafe { read_optional_path(cfg.emoji_path) }.ok().flatten();
+    if cfg.scheme == crate::abi::LX_SCHEME_WUBI86 {
+        return Err(LxStatus::NotFound);
+    }
     let scheme = scheme_from(cfg.scheme)?;
     let has_learner = learn_dir.is_some();
     // 词库路径在 v2 起已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
@@ -1364,6 +1509,7 @@ unsafe fn create_impl_with_domain(
         },
         engine,
         source_path: dict_path_c,
+        wubi86_identity: None,
         has_learner,
         l2_input: None,
         #[cfg(test)]
@@ -1534,6 +1680,7 @@ unsafe fn reload_distribution_impl(
         root,
         base_path,
         sidecars,
+        wubi86,
     } = unsafe { distribution_snapshot(input) }?;
     let english_path = sidecars
         .iter()
@@ -1546,22 +1693,43 @@ unsafe fn reload_distribution_impl(
     let source_path = CString::new(base_path.to_string_lossy().as_bytes())
         .map_err(|_| LxStatus::InvalidArgument)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    let engine_frame = inner
+    let unchanged_wubi = wubi86.as_ref().is_some_and(|(identity, table)| {
+        inner.wubi86_identity.as_ref() == Some(identity) && inner.engine.has_same_wubi86_rows(table)
+    });
+    let preserve_wubi_frame = inner.is_wubi86() && unchanged_wubi;
+    inner
         .engine
-        .reload_snapshot_with_sidecars(&root, &snapshot, english_path, emoji_path)
+        .reload_snapshot_with_sidecars(
+            &root,
+            &snapshot,
+            english_path,
+            emoji_path,
+            preserve_wubi_frame,
+        )
         .map_err(|error| match error {
             Error::InvalidSidecar(_) => LxStatus::InvalidArgument,
             error if error.is_io() => LxStatus::NotFound,
             _ => LxStatus::Internal,
         })?;
+    inner.source_path = source_path;
+    if preserve_wubi_frame {
+        return Ok(inner.store.current());
+    }
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     inner.window_start = 0;
     inner.highlight = 0;
     inner.view_limit = 0;
+    if inner.is_wubi86() {
+        let _ = inner.ai.runtime.invalidate_l3_auto();
+        crate::translation_utilities::invalidate_mode(inner, inner.last_event_ms);
+        inner.utilities.invalidate_input_mode();
+    }
+    let (identity, table) = wubi86.unzip();
+    inner.wubi86_identity = identity;
+    let engine_frame = inner.engine.replace_wubi86_table(table);
     inner.preedit.clone_from(&engine_frame.preedit);
     inner.truncated = engine_frame.truncated;
-    inner.source_path = source_path;
     inner.publish_frame(&engine_frame, inner.window_limit())
 }
 
@@ -1791,6 +1959,9 @@ fn process_decoded(
                     KeyEvent::Select(inner.base_index(selected))
                 }
                 DecodedEvent::Select { index, .. } => {
+                    if inner.is_wubi86() {
+                        return Err(LxStatus::StaleResult);
+                    }
                     if inner.mixed_v2_active {
                         return Err(LxStatus::StaleResult);
                     }
@@ -1808,6 +1979,18 @@ fn process_decoded(
                     if inner.projection_active() {
                         let target = inner.selection_target(index)?;
                         return inner.commit_target_with_intent(target, intent);
+                    }
+                    KeyEvent::Select(inner.base_index(index))
+                }
+                DecodedEvent::Digit { digit, .. } if inner.is_wubi86() => {
+                    let Some(slot @ 0..=8) = digit.checked_sub(b'1') else {
+                        return inner.publish();
+                    };
+                    let index = inner.window_start + u32::from(slot);
+                    if u32::from(slot) >= inner.window_limit()
+                        || index as usize >= inner.display_total()?
+                    {
+                        return inner.publish();
                     }
                     KeyEvent::Select(inner.base_index(index))
                 }
@@ -2061,15 +2244,36 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
     if host.is_null() {
         return Err(LxStatus::InvalidArgument);
     }
-    let scheme = scheme_from(code)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if inner.engine.config().scheme.same_behavior(&scheme) {
+    let wubi = code == crate::abi::LX_SCHEME_WUBI86;
+    let scheme = if wubi {
+        if !inner.engine.wubi86_ready() {
+            return Err(LxStatus::NotFound);
+        }
+        None
+    } else {
+        Some(scheme_from(code)?)
+    };
+    if match (inner.engine.active_scheme(), &scheme) {
+        (engine::EngineScheme::Wubi86, None) => true,
+        (engine::EngineScheme::Phonetic(current), Some(scheme)) => current.same_behavior(scheme),
+        _ => false,
+    } {
         inner.publish()?;
         return Ok(());
     }
+    if inner.is_wubi86() || wubi {
+        let _ = inner.ai.runtime.invalidate_l3_auto();
+        crate::translation_utilities::invalidate_mode(inner, inner.last_event_ms);
+        inner.utilities.invalidate_input_mode();
+    }
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
-    let engine_frame = inner.engine.set_scheme(scheme);
+    let engine_frame = if let Some(scheme) = scheme {
+        inner.engine.set_scheme(scheme)
+    } else {
+        inner.engine.set_wubi86().map_err(|_| LxStatus::NotFound)?
+    };
     inner.preedit.clone_from(&engine_frame.preedit);
     inner.truncated = engine_frame.truncated;
     inner.window_start = 0;
@@ -2082,7 +2286,8 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
 /// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
 ///
 /// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
-/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`；其余值返回
+/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`、`8 = ninekey`、`9 = wubi86`。
+/// `9` 在未装入码表时返回 [`LxStatus::NotFound`]；未知值返回
 /// [`LxStatus::InvalidArgument`]。
 /// 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
 /// 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
@@ -2105,6 +2310,28 @@ pub unsafe extern "C" fn lx_host_set_scheme(host: *mut LxHost, scheme: u32) -> L
         || match unsafe { set_scheme_impl(host, scheme) } {
             Ok(()) => LxStatus::Ok,
             Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Reports whether this host has a validated Wubi 86 table (0 or 1).
+/// Like other host calls, this terminates outstanding frame slice and AI borrows.
+///
+/// # Safety
+/// `host` must be null or a live handle. `out_ready` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_wubi86_ready(host: *mut LxHost, out_ready: *mut u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() || out_ready.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &*host.cast::<LxHostInner>() };
+            unsafe { out_ready.write(u32::from(inner.engine.wubi86_ready())) };
+            LxStatus::Ok
         },
         LxStatus::Internal,
     )
@@ -2308,8 +2535,8 @@ pub unsafe extern "C" fn lx_host_set_fuzzy_mask(host: *mut LxHost, mask: u32) ->
 
 /// 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
 ///
-/// 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
-/// [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+/// 拼音系及空合成不改变帧。五笔合成中切换时重排并推进 generation，旧候选身份失效；
+/// 如需重绘，紧接着读取 `lx_host_current_frame`。值不变仍为成功 no-op。null 句柄或非法值返回
 /// [`LxStatus::InvalidArgument`] 且不改状态。
 ///
 /// # Safety
@@ -2324,8 +2551,22 @@ pub unsafe extern "C" fn lx_host_set_learning_enabled(host: *mut LxHost, enabled
                 return LxStatus::InvalidArgument;
             }
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            inner.engine.set_learning(enabled == 1);
-            inner.statistics.set_enabled(enabled == 1);
+            let enabled = enabled == 1;
+            let refresh = inner.is_wubi86()
+                && !inner.preedit.is_empty()
+                && inner.engine.learning_enabled() != enabled;
+            inner.engine.set_learning(enabled);
+            inner.statistics.set_enabled(enabled);
+            if refresh {
+                inner.invalidate_candidates();
+                inner.generation = inner.generation.wrapping_add(1);
+                inner.window_start = 0;
+                inner.highlight = 0;
+                inner.view_limit = 0;
+                if let Err(status) = inner.publish() {
+                    return status;
+                }
+            }
             LxStatus::Ok
         },
         LxStatus::Internal,
@@ -2382,7 +2623,10 @@ pub unsafe extern "C" fn lx_host_settings(
             let settings = LxHostSettings {
                 size: expected,
                 version: LX_SETTINGS_VERSION,
-                scheme: scheme_code(config.scheme.clone()),
+                scheme: match inner.engine.active_scheme() {
+                    engine::EngineScheme::Wubi86 => crate::abi::LX_SCHEME_WUBI86,
+                    engine::EngineScheme::Phonetic(scheme) => scheme_code(scheme.clone()),
+                },
                 jianpin_enabled: u32::from(config.jianpin_enabled),
                 page_size: inner.page_size,
                 max_candidates: u32::try_from(config.max_candidates)
@@ -2531,7 +2775,7 @@ pub unsafe extern "C" fn lx_host_scheme_info(
             }
             let index = usize::try_from(code)
                 .ok()
-                .filter(|index| *index < SCHEME_NAMES.len())
+                .filter(|index| *index <= SCHEME_NAMES.len())
                 .ok_or(LxStatus::InvalidArgument);
             let index = match index {
                 Ok(index) => index,
@@ -2543,7 +2787,11 @@ pub unsafe extern "C" fn lx_host_scheme_info(
             } {
                 return status;
             }
-            let name = SCHEME_NAMES[index].as_bytes();
+            let name = SCHEME_NAMES
+                .get(index)
+                .copied()
+                .unwrap_or("wubi86")
+                .as_bytes();
             let info = LxSchemeInfo {
                 size: expected,
                 version: LX_SCHEME_INFO_VERSION,
@@ -2879,10 +3127,8 @@ pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32)
 /// The pointer must refer to a live host exclusively accessed by the caller.
 pub unsafe fn begin_deferred_statistics(host: *mut LxHost, day: u32) {
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    inner.deferred_statistics = valid_statistics_day(day).then_some(DeferredStatistics {
-        day,
-        usage: None,
-    });
+    inner.deferred_statistics =
+        valid_statistics_day(day).then_some(DeferredStatistics { day, usage: None });
 }
 
 /// Consume the staged usage once, recording it only for a verified generation.
@@ -2891,8 +3137,10 @@ pub unsafe fn begin_deferred_statistics(host: *mut LxHost, day: u32) {
 /// The pointer must refer to a live host exclusively accessed by the caller.
 pub unsafe fn finish_deferred_statistics(host: *mut LxHost, verified_generation: Option<u64>) {
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if let Some(DeferredStatistics { day, usage: Some((generation, usage)) }) =
-        inner.deferred_statistics.take()
+    if let Some(DeferredStatistics {
+        day,
+        usage: Some((generation, usage)),
+    }) = inner.deferred_statistics.take()
         && verified_generation == Some(generation)
     {
         inner.statistics.record_usage(day, usage);
@@ -3100,83 +3348,218 @@ pub unsafe extern "C" fn lx_host_statistics(
     host: *mut LxHost,
     out: *mut crate::abi::LxStatisticsSummary,
 ) -> LxStatus {
-    if host.is_null() || out.is_null() {
+    if host.is_null() || !unsafe { valid_statistics_output(out) } {
         return LxStatus::InvalidArgument;
     }
     ffi_guard(
         || {
-            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            let expected = core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32;
-            let header = unsafe { &*out };
-            if header.size != expected || header.version != crate::abi::LX_STATISTICS_VERSION {
-                return LxStatus::InvalidArgument;
-            }
-            // Day 0 means uninitialized; return unavailable summary with zero values
-            if inner.statistics_day == 0 {
-                let mut value = *header;
-                value.available = 0;
-                value.levels_available = 0;
-                unsafe {
-                    ptr::write_unaligned(out, value);
-                }
-                return LxStatus::Ok;
-            }
-            let summary = inner.statistics.summary(StatisticsDate {
-                today: inner.statistics_day,
-                rolling_week_start: statistics_windows(inner.statistics_day).0,
-                current_week_start: statistics_windows(inner.statistics_day).1,
-            });
-            let mut value = *header;
-            value.available = u32::from(inner.statistics.persistence_available());
-            value.levels_available = u32::from(summary.vocabulary.levels_available);
-            value.usage.today = crate::abi::LxUsageCounts {
-                hanzi: summary.usage.today.hanzi,
-                chinese_words: summary.usage.today.chinese_words,
-                english_words: summary.usage.today.english_words,
-                commits: summary.usage.today.commits,
+            let inner = unsafe { &*host.cast::<LxHostInner>() };
+            let value = if inner.statistics_day == 0 {
+                statistics_output()
+            } else {
+                pack_statistics(
+                    &inner.statistics,
+                    inner.statistics_day,
+                    inner.statistics.persistence_available(),
+                    true,
+                    true,
+                )
             };
-            value.usage.recent_7_days = crate::abi::LxUsageCounts {
-                hanzi: summary.usage.recent_7_days.hanzi,
-                chinese_words: summary.usage.recent_7_days.chinese_words,
-                english_words: summary.usage.recent_7_days.english_words,
-                commits: summary.usage.recent_7_days.commits,
-            };
-            value.usage.total = crate::abi::LxUsageCounts {
-                hanzi: summary.usage.total.hanzi,
-                chinese_words: summary.usage.total.chinese_words,
-                english_words: summary.usage.total.english_words,
-                commits: summary.usage.total.commits,
-            };
-            value.usage.active_days = summary.usage.active_days;
-            value.usage.first_day = summary.usage.first_day.unwrap_or(0);
-            value.vocabulary.seen = summary.vocabulary.seen;
-            value.vocabulary.familiar = summary.vocabulary.familiar;
-            value.vocabulary.committed = summary.vocabulary.committed;
-            value.vocabulary.used = summary.vocabulary.used;
-            value.vocabulary.new_this_week = summary.vocabulary.new_this_week;
-            for (dst, src) in value
-                .vocabulary
-                .levels
-                .iter_mut()
-                .zip(summary.vocabulary.levels.iter())
-            {
-                let bytes = src.level.as_bytes();
-                dst.level = [
-                    bytes.first().copied().unwrap_or(0),
-                    bytes.get(1).copied().unwrap_or(0),
-                ];
-                dst.total = src.total;
-                dst.seen = src.seen;
-                dst.familiar = src.familiar;
-                dst.committed = src.committed;
-            }
             unsafe {
-                ptr::write_unaligned(out, value);
+                out.write_unaligned(value);
             }
             LxStatus::Ok
         },
         LxStatus::Internal,
     )
+}
+
+/// Read live statistics for an explicit date without changing the recording date.
+///
+/// # Safety
+/// `host` must be a valid, exclusively accessed host. `out` must point to writable
+/// summary storage with initialized size/version; `sections_out` must point to
+/// writable, non-overlapping storage for a `uint32_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_statistics_at(
+    host: *mut LxHost,
+    day: u32,
+    out: *mut crate::abi::LxStatisticsSummary,
+    sections_out: *mut u32,
+) -> LxStatus {
+    if host.is_null()
+        || sections_out.is_null()
+        || !valid_statistics_day(day)
+        || !unsafe { valid_statistics_output(out) }
+    {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            let inner = unsafe { &*host.cast::<LxHostInner>() };
+            unsafe {
+                write_statistics_sections(&inner.statistics, day, out, sections_out);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_SAVED_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Read saved statistics without opening a host or creating files.
+///
+/// # Safety
+/// Nonempty byte slices must point to readable storage. `out` and
+/// `sections_out` follow the same requirements as in `lx_host_statistics_at`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_statistics_read_saved(
+    learn_dir: LxBytes,
+    levels_path: LxBytes,
+    day: u32,
+    out: *mut crate::abi::LxStatisticsSummary,
+    sections_out: *mut u32,
+) -> LxStatus {
+    if sections_out.is_null()
+        || !valid_statistics_day(day)
+        || !unsafe { valid_statistics_output(out) }
+    {
+        return LxStatus::InvalidArgument;
+    }
+    saved_ffi_guard(
+        || {
+            let directory = match unsafe { read_optional_path(learn_dir) } {
+                Ok(Some(path)) => path,
+                Ok(None) => return LxStatus::InvalidArgument,
+                Err(status) => return status,
+            };
+            let levels = match unsafe { read_optional_path(levels_path) } {
+                Ok(path) => path,
+                Err(status) => return status,
+            };
+            #[cfg(test)]
+            if let Some(before_read) = BEFORE_SAVED_READ.with(|slot| slot.take()) {
+                before_read();
+            }
+            let store = statistics::StatisticsStore::open_read_only(&directory, levels.as_deref());
+            unsafe {
+                write_statistics_sections(&store, day, out, sections_out);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+fn statistics_output() -> crate::abi::LxStatisticsSummary {
+    crate::abi::LxStatisticsSummary {
+        size: core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32,
+        version: crate::abi::LX_STATISTICS_VERSION,
+        ..Default::default()
+    }
+}
+
+unsafe fn valid_statistics_output(out: *mut crate::abi::LxStatisticsSummary) -> bool {
+    !out.is_null()
+        && unsafe {
+            (&raw const (*out).size).read_unaligned()
+                == core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32
+                && (&raw const (*out).version).read_unaligned() == crate::abi::LX_STATISTICS_VERSION
+        }
+}
+
+unsafe fn write_statistics_sections(
+    store: &statistics::StatisticsStore,
+    day: u32,
+    out: *mut crate::abi::LxStatisticsSummary,
+    sections_out: *mut u32,
+) {
+    let availability = store.snapshot_availability();
+    let mask = (u32::from(availability.usage) * crate::abi::LX_STATISTICS_SECTION_USAGE)
+        | (u32::from(availability.vocabulary) * crate::abi::LX_STATISTICS_SECTION_VOCABULARY);
+    let value = pack_statistics(
+        store,
+        day,
+        mask != 0,
+        availability.usage,
+        availability.vocabulary,
+    );
+    unsafe {
+        out.write_unaligned(value);
+        sections_out.write_unaligned(mask);
+    }
+}
+
+fn pack_statistics(
+    store: &statistics::StatisticsStore,
+    day: u32,
+    available: bool,
+    usage: bool,
+    vocabulary: bool,
+) -> crate::abi::LxStatisticsSummary {
+    let mut value = statistics_output();
+    value.available = u32::from(available);
+    if !usage && !vocabulary {
+        return value;
+    }
+    let (rolling_week_start, current_week_start) = statistics_windows(day);
+    let summary = store.summary(StatisticsDate {
+        today: day,
+        rolling_week_start,
+        current_week_start,
+    });
+    if usage {
+        value.usage.today = crate::abi::LxUsageCounts {
+            hanzi: summary.usage.today.hanzi,
+            chinese_words: summary.usage.today.chinese_words,
+            english_words: summary.usage.today.english_words,
+            commits: summary.usage.today.commits,
+        };
+        value.usage.recent_7_days = crate::abi::LxUsageCounts {
+            hanzi: summary.usage.recent_7_days.hanzi,
+            chinese_words: summary.usage.recent_7_days.chinese_words,
+            english_words: summary.usage.recent_7_days.english_words,
+            commits: summary.usage.recent_7_days.commits,
+        };
+        value.usage.total = crate::abi::LxUsageCounts {
+            hanzi: summary.usage.total.hanzi,
+            chinese_words: summary.usage.total.chinese_words,
+            english_words: summary.usage.total.english_words,
+            commits: summary.usage.total.commits,
+        };
+        value.usage.active_days = summary.usage.active_days;
+        value.usage.first_day = summary.usage.first_day.unwrap_or(0);
+    }
+    if vocabulary {
+        value.levels_available = u32::from(summary.vocabulary.levels_available);
+        value.vocabulary.seen = summary.vocabulary.seen;
+        value.vocabulary.familiar = summary.vocabulary.familiar;
+        value.vocabulary.committed = summary.vocabulary.committed;
+        value.vocabulary.used = summary.vocabulary.used;
+        value.vocabulary.new_this_week = summary.vocabulary.new_this_week;
+        for (dst, src) in value
+            .vocabulary
+            .levels
+            .iter_mut()
+            .zip(summary.vocabulary.levels.iter())
+        {
+            let bytes = src.level.as_bytes();
+            dst.level = [
+                bytes.first().copied().unwrap_or(0),
+                bytes.get(1).copied().unwrap_or(0),
+            ];
+            dst.total = src.total;
+            dst.seen = src.seen;
+            dst.familiar = src.familiar;
+            dst.committed = src.committed;
+        }
+    }
+    value
 }
 
 /// 保留，spec §8.3）。
@@ -3331,7 +3714,29 @@ unsafe fn utilities_process_impl(
     let bytes = unsafe { core::slice::from_raw_parts(command, command_len as usize) };
     let decoded = crate::utilities_abi::decode_command(bytes)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if decoded.command.starts_with("translation_") || inner.utilities.translation_active() {
+    use engine::utilities::UtilityEvent;
+    let translation_command = matches!(decoded.event, UtilityEvent::Translation(_));
+    let translation_active = inner.utilities.translation_active();
+    if inner.is_wubi86()
+        && !translation_command
+        && !(translation_active
+            && matches!(
+                decoded.event,
+                UtilityEvent::TargetChanged(_)
+                    | UtilityEvent::PrivacyChanged(_)
+                    | UtilityEvent::CommitApplied { .. }
+            ))
+        && !matches!(
+            decoded.event,
+            UtilityEvent::Input { .. }
+                | UtilityEvent::Move(_)
+                | UtilityEvent::Page(_)
+                | UtilityEvent::FormatCommit { .. }
+        )
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
+    if translation_command || translation_active {
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
         let auxiliary_before = inner.engine.auxiliary_snapshot();
@@ -3382,7 +3787,8 @@ unsafe fn utilities_process_impl(
         engine::utilities::UtilityEvent::Input {
             event,
             selection_intent,
-        } if decoded.secure
+        } if inner.is_wubi86()
+            || decoded.secure
             || (!inner.utilities.is_toolbar_shortcut(&inner.engine, *event)
                 && !inner
                     .utilities
@@ -3401,20 +3807,28 @@ unsafe fn utilities_process_impl(
             };
             Some((event, *selection_intent))
         }
-        engine::utilities::UtilityEvent::Move(delta) if inner.utilities.is_inline() => Some((
-            DecodedEvent::MoveSelection {
-                delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
-                now_ms: decoded.now_ms,
-            },
-            engine::SelectionIntent::Passive,
-        )),
-        engine::utilities::UtilityEvent::Page(delta) if inner.utilities.is_inline() => Some((
-            DecodedEvent::MovePage {
-                delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
-                now_ms: decoded.now_ms,
-            },
-            engine::SelectionIntent::Passive,
-        )),
+        engine::utilities::UtilityEvent::Move(delta)
+            if inner.is_wubi86() || inner.utilities.is_inline() =>
+        {
+            Some((
+                DecodedEvent::MoveSelection {
+                    delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
+                    now_ms: decoded.now_ms,
+                },
+                engine::SelectionIntent::Passive,
+            ))
+        }
+        engine::utilities::UtilityEvent::Page(delta)
+            if inner.is_wubi86() || inner.utilities.is_inline() =>
+        {
+            Some((
+                DecodedEvent::MovePage {
+                    delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
+                    now_ms: decoded.now_ms,
+                },
+                engine::SelectionIntent::Passive,
+            ))
+        }
         _ => None,
     };
     let (utility, commit, frame_ptr) = if let Some((event, intent)) = normal_input {
@@ -3532,6 +3946,7 @@ mod tests {
     mod navigation_regressions;
     mod nine_key;
     mod statistics_tests;
+    mod wubi;
 
     use super::*;
     use crate::abi::{
@@ -5116,4 +5531,135 @@ mod tests {
         );
         unsafe { lx_host_destroy(host) };
     }
+}
+
+/// Shared staleness/bounds check for the checked Wubi select entries: the row must
+/// still belong to the frame the caller originated from (same session + generation)
+/// and the display index must still be in range. Returns the Engine base index.
+fn validated_wubi_select_index(
+    inner: &mut LxHostInner,
+    session_id: u64,
+    generation: u64,
+    index: u32,
+) -> Result<u32, LxStatus> {
+    if !inner.is_wubi86() || inner.session_id != session_id || inner.generation != generation {
+        return Err(LxStatus::StaleResult);
+    }
+    match inner.display_total() {
+        Ok(total) if (index as usize) < total => (),
+        _ => return Err(LxStatus::InvalidArgument),
+    }
+    Ok(inner.base_index(index))
+}
+
+/// Select a Wubi row only from its originating published frame.
+///
+/// This entry never feeds the learner: it dispatches through the engine's raw
+/// `Select` path, same as the legacy `LX_EV_SPACE` / `LX_EV_DIGIT` events, none of
+/// which carry a privacy decision for the resolved candidate text. Use
+/// `lx_host_select_wubi_checked_learnable` for a selection that may be learned.
+/// # Safety
+/// `host` must be a live handle and `out_frame` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_wubi_checked(
+    host: *mut LxHost,
+    session_id: u64,
+    generation: u64,
+    index: u32,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe {
+        clear_slice_borrow(host);
+        clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            if host.is_null() || out_frame.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let base = match validated_wubi_select_index(inner, session_id, generation, index) {
+                Ok(base) => base,
+                Err(status) => return status,
+            };
+            match inner.handle_key(KeyEvent::Select(base), false) {
+                Ok((frame, _)) => {
+                    unsafe {
+                        *out_frame = frame;
+                    }
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Select a Wubi row only from its originating published frame, with an explicit
+/// per-call learning override.
+///
+/// `allow_learning == 0` commits the resolved candidate text without feeding the
+/// learner for this single selection, regardless of the engine's global learning
+/// switch (`lx_host_set_learning_enabled`): it never flips that switch and never
+/// republishes a frame for it, so no other session/app observes a pause. Host
+/// callers use this when the identity-bound candidate text at `index` (read from
+/// the same originating frame used for staleness checking) matches the local
+/// privacy policy's sensitive-content rules.
+///
+/// Staleness / bounds checking is identical to `lx_host_select_wubi_checked`: a
+/// session/generation mismatch or an out-of-range index is rejected rather than
+/// silently reused.
+/// # Safety
+/// `host` must be a live handle and `out_frame` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_wubi_checked_learnable(
+    host: *mut LxHost,
+    session_id: u64,
+    generation: u64,
+    index: u32,
+    allow_learning: u32,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe {
+        clear_slice_borrow(host);
+        clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            if host.is_null() || out_frame.is_null() || allow_learning > 1 {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let base = match validated_wubi_select_index(inner, session_id, generation, index) {
+                Ok(base) => base,
+                Err(status) => return status,
+            };
+            let keys_before = inner.engine.keys().to_vec();
+            let segments_before = inner.engine.segment_count();
+            let auxiliary_before = inner.engine.auxiliary_snapshot();
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+            let engine_frame =
+                inner
+                    .engine
+                    .select_wubi86_checked(base as usize, usize::MAX, allow_learning == 1);
+            match inner.finish_key_transaction(
+                engine_frame,
+                &keys_before,
+                segments_before,
+                &auxiliary_before,
+                false,
+            ) {
+                Ok((frame, _)) => {
+                    unsafe {
+                        *out_frame = frame;
+                    }
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
 }

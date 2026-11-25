@@ -65,6 +65,11 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
     }
 
     public func validate(capabilities supported: [String: Int]) throws {
+        let wubi = resources.filter { $0.kind == "wubi86" }
+        guard wubi.isEmpty ? capabilities["wubi86"] == nil
+                : wubi.count == 1 && capabilities["wubi86"] == 1 && wubi[0].filename.hasSuffix(".lx") else {
+            throw DictionaryDistributionError.invalid("Invalid Wubi 86 resource or capability")
+        }
         try validateLexiconCount(selectedExtensions: 0)
         guard schemaVersion == 1, Self.validReleaseID(releaseID),
               toolRevision.wholeMatch(of: /[0-9a-f]{40}/) != nil,
@@ -83,7 +88,7 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
         for resource in resources {
             guard Self.validName(resource.id), Self.validName(resource.filename), resource.filename != "manifest.json",
                   resource.version == releaseID, resource.formatVersion == 1,
-                  ["base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"].contains(resource.kind),
+                  ["base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license", "wubi86"].contains(resource.kind),
                   resource.byteLength > 0, resource.sha256.wholeMatch(of: /[0-9a-f]{64}/) != nil,
                   !resource.license.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   Set(resource.dependencies).isSubset(of: ids),
@@ -278,7 +283,11 @@ public struct DictionaryCatalog: Codable, Sendable {
             try DictionaryRelease.validateURL(entry.manifestURL)
         }
         return releases.filter { entry in
-            !withdrawnReleaseIDs.contains(entry.releaseID) && entry.capabilities.allSatisfy { capabilities[$0.key, default: 0] >= $0.value }
+            let matchesSeries = entry.series == "wubi86-v1"
+                ? entry.capabilities["wubi86"] == 1
+                : entry.capabilities["wubi86"] == nil
+            return matchesSeries && !withdrawnReleaseIDs.contains(entry.releaseID)
+                && entry.capabilities.allSatisfy { capabilities[$0.key, default: 0] >= $0.value }
         }.max { $0.releaseID.compare($1.releaseID, options: .numeric) == .orderedAscending }
     }
 }

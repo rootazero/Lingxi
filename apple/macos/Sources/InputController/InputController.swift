@@ -333,7 +333,7 @@ public final class InputController: IMKInputController {
         return HostConfig.installedBundle(
             bundle: bundle,
             configurationDirectory: store.directoryURL,
-            scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
+            scheme: initialSchemeCode(for: stored),
             jianpinEnabled: stored.jianpinEnabled,
             // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
             // 写入路径已按 5...8 归一化，这里再夹一次，保证旧配置不能占用 L2 数字槽位。
@@ -537,10 +537,15 @@ public final class InputController: IMKInputController {
         }
     }
 
+    static func initialSchemeCode(for stored: LingxiConfiguration) -> UInt32 {
+        let scheme = stored.inputMethod == .wubi ? stored.wubiFallbackScheme : stored.inputScheme
+        return schemeCode(for: scheme) ?? HostConfig.schemeQuanpin
+    }
+
     private func syncPersistedInputSettingsToBridge() {
         guard let bridge else { return }
         let stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
-        let schemeCode = Self.schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin
+        let schemeCode = Self.initialSchemeCode(for: stored)
         do {
             _ = try bridge.setScheme(schemeCode)
             _ = try bridge.setJianpin(stored.jianpinEnabled)

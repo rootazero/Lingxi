@@ -513,6 +513,16 @@ public final class RustFFIBackend: HostBackend {
     /// ``RustHostBridge`` 的串行 queue 提供；本类型自身不加锁，外部不得绕过 bridge
     /// 在其它线程/队列上并发操作同一 handle，否则两步之间可能插入另一个调用，
     /// 取到的就不是本次 setter 发布的帧。
+    public func isWubi86Ready() throws -> Bool {
+        guard let handle else { throw Self.destroyed() }
+        var ready: UInt32 = 0
+        let status = UInt32(lx_host_wubi86_ready(handle, &ready))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return ready != 0
+    }
+
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_scheme(handle, scheme))

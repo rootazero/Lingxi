@@ -11,6 +11,7 @@ import LingxiDictionaryStorage
 /// 这里只保证宿主不会构造明显越界的值。
 public struct HostConfig: Equatable, Sendable {
     public static let schemeQuanpin: UInt32 = 0
+    public static let schemeWubi86: UInt32 = 9
     public static let schemeXiaohe: UInt32 = 1
 
     /// 词库目录路径。

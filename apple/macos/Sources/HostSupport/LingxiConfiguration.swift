@@ -111,9 +111,20 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             }
         }
     }
+    private var persistedLastSuccessfulNonWubiScheme: String?
+    public var lastSuccessfulNonWubiScheme: String? {
+        get { persistedLastSuccessfulNonWubiScheme }
+        set {
+            persistedLastSuccessfulNonWubiScheme = newValue.flatMap { scheme in
+                scheme == "quanpin" || InputShuangpinScheme(rawValue: scheme) != nil ? scheme : nil
+            }
+        }
+    }
+    public var wubiFallbackScheme: String { lastSuccessfulNonWubiScheme ?? "quanpin" }
     public var inputMethod: InputMethodFamily? {
         switch persistedInputScheme {
         case "quanpin": .quanpin
+        case "wubi": .wubi
         case let raw where InputShuangpinScheme(rawValue: raw) != nil: .shuangpin
         default: nil
         }
@@ -189,6 +200,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var l2Consent: L2ConsentRecord?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
+        case lastSuccessfulNonWubiScheme
         case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
         case schemaVersion, scheme // Read-only iOS migration aliases.
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
@@ -225,13 +237,17 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         }
         showPinyinInCandidates = try c.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
         inputModeSwitchKey = try c.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
+        let fallback = try c.decodeIfPresent(String.self, forKey: .lastSuccessfulNonWubiScheme)
+        persistedLastSuccessfulNonWubiScheme = fallback.flatMap { scheme in
+            scheme == "quanpin" || InputShuangpinScheme(rawValue: scheme) != nil ? scheme : nil
+        }
         persistedInputScheme = try c.decodeIfPresent(String.self, forKey: .inputScheme)
             ?? c.decodeIfPresent(String.self, forKey: .scheme) ?? "quanpin"
         persistedShuangpinScheme = try c.decodeIfPresent(InputShuangpinScheme.self, forKey: .shuangpinScheme)?.rawValue
             ?? InputShuangpinScheme(rawValue: persistedInputScheme)?.rawValue
             ?? "xiaohe"
         if let rawInputMethod = try c.decodeIfPresent(String.self, forKey: .inputMethod) {
-            guard let inputMethod = InputMethodFamily(rawValue: rawInputMethod), inputMethod.isSelectable else {
+            guard let inputMethod = InputMethodFamily(rawValue: rawInputMethod) else {
                 throw InputMethodSelectionError.unsupportedFamily
             }
             if inputMethod == .shuangpin {
@@ -240,6 +256,10 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
                 }
                 persistedInputScheme = scheme.rawValue
             }
+            if inputMethod == .wubi, persistedInputScheme != "wubi" {
+                throw InputMethodSelectionError.unsupportedFamily
+            }
+
             if inputMethod == .quanpin {
                 persistedInputScheme = "quanpin"
             }
@@ -347,6 +367,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(version, forKey: .version)
         try c.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
         try c.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
+        try c.encodeIfPresent(lastSuccessfulNonWubiScheme, forKey: .lastSuccessfulNonWubiScheme)
         try c.encode(persistedInputScheme, forKey: .inputScheme)
         try c.encode(inputMethod?.rawValue, forKey: .inputMethod)
         try c.encode(persistedShuangpinScheme, forKey: .shuangpinScheme)
@@ -435,7 +456,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     ]
 
     private static func normalizedInputScheme(_ raw: String?) -> String {
-        guard let raw, supportedInputSchemes.contains(raw) else { return "quanpin" }
+        guard let raw, raw == "wubi" || supportedInputSchemes.contains(raw) else { return "quanpin" }
         return raw
     }
 

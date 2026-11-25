@@ -10,6 +10,60 @@ import HostSupport
 import TranslationContracts
 
 final class UtilitiesBridgeTests: XCTestCase {
+    func testWubiRoleRequiresVerifiedVersionedProjection() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let installation = DictionaryInstallation(root: directory.appendingPathComponent("dict"))
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
+        let stage = installation.root.appendingPathComponent("staging/wubi")
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: fixture, to: stage)
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.capabilities["wubi86"] = 1
+        var wubi = try XCTUnwrap(release.resources.first { $0.kind == "base" })
+        wubi.id = "official-wubi86"
+        wubi.kind = "wubi86"
+        wubi.filename = "wubi86.lx"
+        let payload = Data("projection-only fixture".utf8)
+        wubi.byteLength = Int64(payload.count)
+        wubi.sha256 = dictionarySHA256(payload)
+        release.resources.append(wubi)
+        try payload.write(to: stage.appendingPathComponent(wubi.filename))
+        let candidate = try installation.prepare(stage: stage, release: release, capabilities: MacDictionaryCapabilities.supported)
+        try installation.finalize(candidate) { _, _ in }
+        try installation.activate(candidate)
+
+        func assertRoles(_ expected: [UInt32]) throws {
+            let distribution = try XCTUnwrap(HostConfig.installedBundle(configurationDirectory: directory).distribution)
+            XCTAssertEqual(distribution.extensions.map(\.id), ["official-domain"])
+            withDictionaryDistribution(distribution, includeWubi86: true) { raw in
+                let sidecars = UnsafeBufferPointer(start: raw.sidecars, count: Int(raw.sidecars_count))
+                XCTAssertEqual(sidecars.map(\.role).filter { $0 == 6 }, expected)
+            }
+            withDictionaryDistribution(distribution) { raw in
+                let sidecars = UnsafeBufferPointer(start: raw.sidecars, count: Int(raw.sidecars_count))
+                XCTAssertFalse(sidecars.contains { $0.role == 6 })
+            }
+        }
+        try assertRoles([6])
+        let active = try XCTUnwrap(installation.active())
+        let table = active.url(resource: wubi)
+        let base = try XCTUnwrap(active.url(for: "official-base"))
+        let library = DictionaryLibrary(root: installation.root)
+        _ = try library.setExtensionEnabled("official-domain", enabled: false, bundledSeed: base)
+        let pathOnly = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertNil(pathOnly.distribution)
+        XCTAssertTrue(pathOnly.hasAuthoritativeOfficialSelection)
+        XCTAssertTrue(pathOnly.domainPaths.isEmpty)
+        _ = try library.setExtensionEnabled("official-domain", enabled: true, bundledSeed: base)
+        try Data("invalid".utf8).write(to: table, options: .atomic)
+        try assertRoles([])
+        try files.removeItem(at: table)
+        try assertRoles([])
+    }
+
     func testTypedCommandsUseRealFFIAndReturnOwnedSnapshots() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

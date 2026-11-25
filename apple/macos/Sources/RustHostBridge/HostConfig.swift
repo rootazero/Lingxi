@@ -86,7 +86,7 @@ public struct HostConfig: Equatable, Sendable {
 
     public static func defaultEmojiSearchURL(configurationDirectory: URL) -> URL? {
         let installation = DictionaryInstallation(root: configurationDirectory.appendingPathComponent("dict"))
-        if let selection = try? installation.hostResources(), selection.activeReleaseID != nil {
+        if let selection = try? installation.hostResources(capabilities: MacDictionaryCapabilities.supported), selection.activeReleaseID != nil {
             return selection.emojiSearch?.url
         }
         return Bundle.main.url(forResource: "emoji-search", withExtension: "tsv")
@@ -153,7 +153,7 @@ public struct HostConfig: Equatable, Sendable {
         let supportRoot = applicationSupportDirectory
             ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         let root = configurationDirectory ?? supportRoot?.appendingPathComponent("Lingxi")
-        if let root, let selection = try? DictionaryInstallation(root: root.appendingPathComponent("dict")).hostResources() {
+        if let root, let selection = try? DictionaryInstallation(root: root.appendingPathComponent("dict")).hostResources(capabilities: MacDictionaryCapabilities.supported) {
             return selection.base.url
         }
         let bundled = bundledBase(bundle: bundle, fileManager: fileManager)
@@ -173,7 +173,7 @@ public struct HostConfig: Equatable, Sendable {
         let supportRoot = applicationSupportDirectory
             ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         let root = configurationDirectory ?? supportRoot?.appendingPathComponent("Lingxi")
-        if let root, (try? DictionaryInstallation(root: root.appendingPathComponent("dict")).hostResources())?.activeReleaseID != nil {
+        if let root, (try? DictionaryInstallation(root: root.appendingPathComponent("dict")).hostResources(capabilities: MacDictionaryCapabilities.supported))?.activeReleaseID != nil {
             // Official extensions are listed individually by the library.
             return nil
         }
@@ -236,7 +236,7 @@ public struct HostConfig: Equatable, Sendable {
             fileManager: fileManager
         )
         let libraryPaths = try? dictionaryLibrary.paths(bundledSeed: defaultBase, bundledDomain: defaultDomain)
-        let selection = base.flatMap { try? DictionaryInstallation(root: $0.appendingPathComponent("dict")).hostResources() }
+        let selection = base.flatMap { try? DictionaryInstallation(root: $0.appendingPathComponent("dict")).hostResources(capabilities: MacDictionaryCapabilities.supported) }
         let dictPath = libraryPaths?.base ?? defaultBase?.path ?? ""
         let domainPaths = libraryPaths?.extensions ?? selection?.extensions.map(\.url.path) ?? defaultDomain.map { [$0.path] } ?? []
         // V1 cannot express disabled official extensions or unregistered flat imports.

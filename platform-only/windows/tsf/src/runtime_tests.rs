@@ -3,7 +3,10 @@ use crate::edit_session_tests::with_document;
 use crate::keys_tests::{candidate_draft, measured_view};
 use engine::Base;
 use lingxi_windows_offline_settings::{OfflineResources, OfflineSettingsSnapshot, VERSION};
-use windows::Win32::UI::{TextServices::ITfDocumentMgr, WindowsAndMessaging::GetForegroundWindow};
+use windows::Win32::UI::{
+    TextServices::{ITfDocumentMgr, TF_ANCHOR_END},
+    WindowsAndMessaging::GetForegroundWindow,
+};
 
 fn write(context: &ITfContext, client: u32, edit: impl FnOnce(u32) -> Result<()> + 'static) {
     let result = Rc::new(Cell::new(None));
@@ -64,8 +67,12 @@ fn active(manager: ITfThreadMgr, doc: ITfDocumentMgr, context: &ITfContext, clie
     let view_copy = view.clone();
     write(context, client, move |cookie| {
         let start = unsafe { edit.GetStart(cookie)? };
-        unsafe { start.SetText(cookie, 0, &[0x58])? };
-        set_caret(&edit, cookie, &start)?;
+        unsafe { start.SetText(cookie, 0, &[0x58, 0x59])? };
+        let between = unsafe { edit.GetStart(cookie)? };
+        let mut moved = 0;
+        unsafe { between.ShiftEnd(cookie, 1, &mut moved, std::ptr::null())? };
+        assert_eq!(moved, 1);
+        set_caret(&edit, cookie, &between)?;
         let inline = Inline::start(&edit, cookie, &selection(&edit, cookie)?)?;
         inline.replace(
             cookie,
@@ -140,7 +147,7 @@ fn matching_layout_change_during_admission_revokes_busy_geometry_and_refuses_wri
 }
 
 #[test]
-fn matching_view_destroy_retires_current_and_recovers_exact_raw_in_same_context() {
+fn matching_view_destroy_cleans_exact_raw_without_redirecting_moved_caret() {
     with_document(|manager, doc, context, client| {
         let Active {
             runtime,
@@ -172,27 +179,34 @@ fn matching_view_destroy_retires_current_and_recovers_exact_raw_in_same_context(
         assert!(runtime.retired.borrow().is_some());
         assert_eq!(runtime.layout_ticket.get(), ticket);
         assert!(inline.is_live());
-        // The same original context can acquire a new write lock. Cleanup must
-        // remove only the retired composition, leaving the host's prefix intact.
+        // The replacement view's caret is now after the host suffix, not at
+        // the old inline range between the two host characters.
+        let edit = context.clone();
+        write(&context, client, move |cookie| {
+            set_caret(&edit, cookie, &unsafe { edit.GetEnd(cookie)? })
+        });
         runtime.try_retired_cleanup();
         assert!(runtime.retired.borrow().is_none());
         let edit = context.clone();
         write(&context, client, move |cookie| unsafe {
+            let caret = selection(&edit, cookie)?;
+            assert!(caret.IsEmpty(cookie)?.as_bool());
+            assert_eq!(
+                caret.CompareStart(cookie, &edit.GetEnd(cookie)?, TF_ANCHOR_END)?,
+                0
+            );
+            let next = Inline::start(&edit, cookie, &caret)?;
+            next.replace(cookie, &[u16::from(b'n')])?;
+            assert!(next.matches_raw(cookie, b"n")?);
+            next.end(cookie)?;
             let range = edit.GetStart(cookie)?;
             let mut moved = 0;
             range.ShiftEnd(cookie, 8, &mut moved, std::ptr::null())?;
             let mut text = [0; 8];
             let mut len = 0;
             range.GetText(cookie, 0, &mut text, &mut len)?;
-            if text.get(..len as usize) != Some(&[0x58]) {
-                return Err(E_FAIL.into());
-            }
-            let next = Inline::start(&edit, cookie, &selection(&edit, cookie)?)?;
-            next.replace(cookie, &[u16::from(b'n')])?;
-            if !next.matches_raw(cookie, b"n")? {
-                return Err(E_FAIL.into());
-            }
-            next.end(cookie)
+            assert_eq!(text.get(..len as usize), Some(&[0x58, 0x59, 0x6e][..]));
+            Ok(())
         });
         runtime.stop();
     });

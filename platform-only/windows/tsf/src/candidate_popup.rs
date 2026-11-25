@@ -57,6 +57,7 @@ struct WindowState {
     hwnd: Cell<HWND>,
     owner: HWND,
     revision: Cell<u64>,
+    clearing: Cell<bool>,
     moving: Cell<bool>,
     shape: Cell<(i32, i32, i32)>,
     palette: Cell<Palette>,
@@ -91,6 +92,7 @@ impl CandidatePopup {
             hwnd: Cell::new(hwnd),
             owner,
             revision: Cell::new(0),
+            clearing: Cell::new(false),
             moving: Cell::new(false),
             shape: Cell::new((0, 0, 0)),
             palette: Cell::new(Palette::system()),
@@ -125,7 +127,7 @@ impl CandidatePopup {
     }
 
     pub(crate) fn revoke_layout(&self) {
-        self.state.revoke_layout();
+        self.state.hide();
         self.state.queue_reflow();
     }
 
@@ -152,6 +154,7 @@ impl CandidatePopup {
         next_id: impl Fn() -> u64,
         layout_current: impl Fn() -> bool,
     ) -> Result<()> {
+        let revision = self.state.revision.get();
         let result = self.present_frame(
             draft,
             selection,
@@ -159,9 +162,9 @@ impl CandidatePopup {
             work,
             initial_dpi,
             next_id,
-            layout_current,
+            &layout_current,
         );
-        if result.is_err() {
+        if result.is_err() && layout_current() && self.state.revision.get() == revision {
             self.hide();
         }
         result
@@ -184,6 +187,7 @@ impl CandidatePopup {
             layout_current()
                 && state.hwnd.get() == hwnd
                 && !hwnd.is_invalid()
+                && !state.clearing.get()
                 && state.revision.get() == revision
                 && unsafe { GetForegroundWindow() } == state.owner
         };
@@ -206,6 +210,9 @@ impl CandidatePopup {
             // Probe the destination while hidden, even if nothing would fit at
             // the source DPI. Never let the source screen veto the destination.
             state.clear_frame();
+            if !current() {
+                return Err(E_INVALIDARG.into());
+            }
             state.moving.set(true);
             let result =
                 unsafe { SetWindowPos(hwnd, None, work.left, work.top, 1, 1, SWP_NOACTIVATE) };
@@ -360,13 +367,8 @@ impl Drop for CandidatePopup {
 
 impl WindowState {
     fn hide(&self) {
-        self.revoke_layout();
-        self.clear_frame();
-    }
-
-    fn revoke_layout(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
-        self.retire();
+        self.clear_frame();
     }
 
     fn retire(&self) {
@@ -381,12 +383,19 @@ impl WindowState {
     fn clear_frame(&self) {
         self.retire();
         let hwnd = self.hwnd.get();
-        if !hwnd.is_invalid() {
-            unsafe {
-                let _ = SetWindowTextW(hwnd, w!(""));
+        if hwnd.is_invalid() || self.clearing.replace(true) {
+            return;
+        }
+        // These native calls can reenter the window. Keep publication and
+        // timer dispatch out until the old surface has finished clearing.
+        unsafe {
+            let _ = SetWindowTextW(hwnd, w!(""));
+            if self.hwnd.get() == hwnd {
+                let _ = InvalidateRect(Some(hwnd), None, true);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
+        self.clearing.set(false);
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<CandidateHit> {
@@ -527,7 +536,7 @@ unsafe extern "system" fn window_proc(
             }
             return LRESULT(0);
         }
-        WM_TIMER if lparam.0 == 0 && state.hwnd.get() == hwnd => {
+        WM_TIMER if lparam.0 == 0 && state.hwnd.get() == hwnd && !state.clearing.get() => {
             if let Some(command) = state.take_timer_command(wparam.0) {
                 (state.dispatch)(command);
                 return LRESULT(0);
@@ -1430,4 +1439,82 @@ fn candidate_popup_native_accessible_name_numbers_only_the_active_row() {
             .to_string(),
         "首词，1 同，2 同，收起候选"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow() {
+    use crate::keys_tests::candidate_draft;
+
+    let reflows = Rc::new(Cell::new(0));
+    let dispatched = reflows.clone();
+    let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, move |command| {
+        if matches!(command, PopupCommand::Reflow) {
+            dispatched.set(dispatched.get() + 1);
+        }
+    })
+    .unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+    let work = info.rcWork;
+    let anchor = RECT {
+        left: work.left + 20,
+        top: work.top + 20,
+        right: work.left + 20,
+        bottom: work.top + 40,
+    };
+    let mut draft = candidate_draft();
+    draft.candidates = vec!["旧词".into()];
+    draft.annotations.clear();
+    let publish = |id, draft| {
+        popup
+            .present(
+                &Rc::new(draft),
+                Selection::default(),
+                anchor,
+                work,
+                96,
+                || id,
+                || true,
+            )
+            .unwrap();
+    };
+    let name = || {
+        let mut text = [0u16; 32];
+        let len = unsafe { GetWindowTextW(hwnd, &mut text) };
+        String::from_utf16_lossy(&text[..len as usize])
+    };
+    publish(10, draft.clone());
+    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert_eq!(name(), "1 旧词");
+
+    popup.revoke_layout();
+    assert!(popup.view().is_none());
+    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert_eq!(name(), "");
+    assert_eq!(reflows.get(), 0);
+    assert_ne!(popup.state.reflow_timer.get(), 0);
+
+    let retired = Rc::new(draft.clone());
+    draft.candidates[0] = "新词".into();
+    publish(11, draft);
+    assert!(popup
+        .present(
+            &retired,
+            Selection::default(),
+            anchor,
+            work,
+            96,
+            || 10,
+            || false
+        )
+        .is_err());
+    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert_eq!(name(), "1 新词");
+    assert_eq!(popup.view().unwrap().view_id, 11);
 }

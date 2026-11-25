@@ -201,8 +201,8 @@ impl Candidates {
         next_id: impl Fn() -> u64,
         current: impl Fn() -> bool,
     ) -> Result<()> {
-        let result = self.update_and_present(draft, selection, bounds, next_id, current);
-        if result.is_err() {
+        let result = self.update_and_present(draft, selection, bounds, next_id, &current);
+        if result.is_err() && current() {
             self.unavailable();
         }
         result

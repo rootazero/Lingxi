@@ -77,8 +77,9 @@ impl RetiredInline {
         if !self.inline.matches_raw(cookie, &self.draft.raw)? {
             return Ok(());
         }
+        // The host may already have moved the selection. Let TSF adjust its
+        // ranges for the deletion; never select the abandoned composition.
         self.inline.replace(cookie, &[])?;
-        self.inline.move_caret_to_end(&self.context, cookie)?;
         self.inline.end(cookie)
     }
 }
@@ -563,12 +564,12 @@ impl Runtime {
             }
             Ok(())
         })();
-        if result.is_err() || !current() {
+        if let Err(_error) = result {
             #[cfg(feature = "local-diagnostic")]
-            if let Err(error) = &result {
-                crate::trace(&format!("Layout read unavailable {:08x}", error.code().0));
+            crate::trace(&format!("Layout read unavailable {:08x}", _error.code().0));
+            if current() {
+                candidates.unavailable();
             }
-            candidates.unavailable();
         }
         if !self.busy.get() {
             self.try_retired_cleanup();

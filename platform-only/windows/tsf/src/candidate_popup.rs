@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{w, Result};
 
 const SUBCLASS_ID: usize = 1;
+// DT_END_ELLIPSIS inserts three periods, not U+2026.
+const END_ELLIPSIS: [u16; 3] = [b'.' as u16; 3];
 
 pub(crate) struct PopupItem {
     pub ordinal: Vec<u16>,
@@ -471,6 +473,64 @@ fn candidate_popup_prepares_all_measures_and_reserves_hidden_ordinals() {
     assert!(Rc::ptr_eq(&first_row.fonts, &second_row.fonts));
 }
 
+#[cfg(test)]
+#[test]
+fn candidate_popup_measures_the_gdi_end_ellipsis_in_the_body_font() {
+    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let dc = MeasureDc::new(hwnd).unwrap();
+    let mut draft = measurement_test_draft();
+    draft.candidates = vec!["W".repeat(32)];
+    for dpi in [96, 144, 192] {
+        let prepared = PreparedL1Popup::measure(hwnd, &draft, dpi).unwrap();
+        let marker_width = prepared.ellipsis_width_px;
+        let chrome = 2 * scale(4, dpi).unwrap()
+            + scale(28, dpi).unwrap()
+            + 2 * scale(6, dpi).unwrap()
+            + scale(4, dpi).unwrap()
+            + prepared.measures[0].ordinal_width;
+        assert!(prepared.pack(chrome + marker_width - 1).is_none());
+        assert!(prepared.pack(chrome + marker_width).is_some());
+
+        // Observe the actual marker returned by GDI on a disposable text buffer.
+        let mut text = [0; 36];
+        text[..32].fill(b'W' as u16);
+        let mut bounds = RECT {
+            right: marker_width,
+            bottom: prepared.measures[0].height,
+            ..Default::default()
+        };
+        {
+            let _font = SelectedObject::new(dc.1, &prepared.fonts.word).unwrap();
+            assert_ne!(
+                unsafe {
+                    DrawTextW(
+                        dc.1,
+                        &mut text,
+                        &mut bounds,
+                        DT_SINGLELINE
+                            | DT_VCENTER
+                            | DT_NOPREFIX
+                            | DT_END_ELLIPSIS
+                            | DT_MODIFYSTRING,
+                    )
+                },
+                0
+            );
+            let rendered = text.split(|&c| c == 0).next().unwrap();
+            assert!(rendered.ends_with(&END_ELLIPSIS), "DPI {dpi}: {rendered:?}");
+            let mut actual = SIZE::default();
+            let marker = &rendered[rendered.len() - END_ELLIPSIS.len()..];
+            assert!(unsafe { GetTextExtentPoint32W(dc.1, marker, &mut actual) }.as_bool());
+            assert!(actual.cx > 0 && actual.cx <= marker_width);
+            eprintln!(
+                "DPI {dpi}: reserved {marker_width} px, GDI marker {} px",
+                actual.cx
+            );
+        }
+    }
+}
+
 struct PopupFonts {
     ordinal: GdiObject,
     word: GdiObject,
@@ -536,6 +596,7 @@ pub(crate) struct PreparedL1Popup {
     presentation: Presentation,
     fonts: Rc<PopupFonts>,
     measures: Vec<CellMeasure>,
+    ellipsis_width_px: i32,
     ordinals: Vec<Vec<u16>>,
     words: Vec<Vec<u16>>,
     pinyin: Vec<u16>,
@@ -569,7 +630,16 @@ impl PreparedL1Popup {
                 .max()
                 .unwrap_or_default(),
         };
-        let measures = measure_text(dc.1, &fonts.word, words.iter().map(Vec::as_slice))?
+        let mut word_sizes = measure_text(
+            dc.1,
+            &fonts.word,
+            words
+                .iter()
+                .map(Vec::as_slice)
+                .chain([END_ELLIPSIS.as_slice()]),
+        )?;
+        let ellipsis_width_px = word_sizes.pop().ok_or(E_FAIL)?.cx;
+        let measures = word_sizes
             .into_iter()
             .map(|word| cell_measure(ordinal, word))
             .collect();
@@ -579,6 +649,7 @@ impl PreparedL1Popup {
             presentation: presentation(draft, dpi)?,
             fonts,
             measures,
+            ellipsis_width_px,
             ordinals,
             words,
             pinyin: draft.pinyin.encode_utf16().collect(),
@@ -592,6 +663,7 @@ impl PreparedL1Popup {
             self.dpi,
             self.presentation,
             self.item_limit,
+            self.ellipsis_width_px,
         )
     }
 

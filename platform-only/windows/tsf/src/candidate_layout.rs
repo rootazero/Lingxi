@@ -254,11 +254,13 @@ pub(crate) fn pack_l1_rows(
     dpi: u32,
     presentation: Presentation,
     item_limit: usize,
+    ellipsis_width_px: i32,
 ) -> Option<L1Rows> {
     if measures.is_empty()
         || work_width_px <= 0
         || dpi == 0
         || item_limit == 0
+        || ellipsis_width_px <= 0
         || measures
             .iter()
             .any(|c| c.ordinal_width <= 0 || c.word_width < 0 || c.height <= 0)
@@ -296,7 +298,9 @@ pub(crate) fn pack_l1_rows(
         let chrome = cell_chrome(measure);
         let word_width = i64::from(measure.word_width);
         let natural = chrome + word_width;
-        if outer + chrome + i64::from(word_width > 0) > content_right {
+        // An overwide singleton must show at least the body-font ellipsis.
+        let min_word_width = word_width.min(i64::from(ellipsis_width_px));
+        if outer + chrome + min_word_width > content_right {
             return None;
         }
         if index > start && (index - start == row_limit || right + gap + natural > content_right) {
@@ -427,6 +431,8 @@ fn rect(left: i64, top: i64, right: i64, bottom: i64) -> RECT {
 mod tests {
     use super::*;
 
+    const ELLIPSIS_WIDTH_PX: i32 = 12;
+
     fn measure(word_width: i32) -> CellMeasure {
         CellMeasure {
             ordinal_width: 8,
@@ -446,7 +452,15 @@ mod tests {
     #[test]
     fn collapsed_packs_a_measured_prefix_and_retains_every_overflow_index() {
         let cells = (0..8).map(|_| measure(45)).collect::<Vec<_>>();
-        let rows = pack_l1_rows(&cells, 900, 96, Presentation::default(), 8).unwrap();
+        let rows = pack_l1_rows(
+            &cells,
+            900,
+            96,
+            Presentation::default(),
+            8,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
         assert_eq!(rows.panel_width_px(), 398);
         assert_eq!(rows.rows(), &[0..5, 5..8]);
         let anchor = work(0, 20);
@@ -468,7 +482,15 @@ mod tests {
             }
         }
         assert!(layout_measured_candidate_popup(&rows, 1..5, anchor, work).is_none());
-        let short = pack_l1_rows(&cells[..1], 900, 96, Presentation::default(), 8).unwrap();
+        let short = pack_l1_rows(
+            &cells[..1],
+            900,
+            96,
+            Presentation::default(),
+            8,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
         assert_eq!(short.panel_width_px(), 398);
         let configured = pack_l1_rows(
             &cells[..1],
@@ -479,10 +501,19 @@ mod tests {
                 ..Default::default()
             },
             8,
+            ELLIPSIS_WIDTH_PX,
         )
         .unwrap();
         assert_eq!(configured.panel_width_px(), 280);
-        let capped = pack_l1_rows(&cells, 900, 96, Presentation::default(), 3).unwrap();
+        let capped = pack_l1_rows(
+            &cells,
+            900,
+            96,
+            Presentation::default(),
+            3,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
         assert_eq!(capped.rows(), &[0..3, 3..6, 6..8]);
     }
 
@@ -497,6 +528,7 @@ mod tests {
             96,
             Presentation::default(),
             8,
+            ELLIPSIS_WIDTH_PX,
         )
         .unwrap();
         assert_eq!(exact.rows(), &[0..2]);
@@ -511,6 +543,7 @@ mod tests {
             96,
             Presentation::default(),
             8,
+            ELLIPSIS_WIDTH_PX,
         )
         .unwrap();
         assert_eq!(extra.rows(), &[0..1, 1..2]);
@@ -526,6 +559,7 @@ mod tests {
             96,
             Presentation::default(),
             8,
+            ELLIPSIS_WIDTH_PX,
         )
         .unwrap();
         assert_eq!(overwide.rows(), &[0..1, 1..3]);
@@ -545,6 +579,7 @@ mod tests {
                     ..Default::default()
                 },
                 3,
+                ELLIPSIS_WIDTH_PX,
             )
             .unwrap();
             assert_eq!(vertical.rows(), &[0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 6..7]);
@@ -561,6 +596,35 @@ mod tests {
     }
 
     #[test]
+    fn clipped_word_needs_ellipsis_room_but_unclipped_word_does_not() {
+        let long_word = [measure(200)];
+        let pack = |cells: &[CellMeasure], width| {
+            pack_l1_rows(
+                cells,
+                width,
+                96,
+                Presentation::default(),
+                8,
+                ELLIPSIS_WIDTH_PX,
+            )
+        };
+        // At 96 DPI, the 8 px ordinal and panel/cell chrome consume 60 px.
+        assert!(pack(&long_word, 61).is_none());
+        assert!(pack(&long_word, 71).is_none());
+        let rows = pack(&long_word, 72).unwrap();
+        let page =
+            layout_measured_candidate_popup(&rows, 0..1, work(0, 20), work(72, 100)).unwrap();
+        let word = page.popup.cells[0].word;
+        assert_eq!(word.right - word.left, 12);
+
+        let rows = pack(&[measure(1)], 61).unwrap();
+        let page =
+            layout_measured_candidate_popup(&rows, 0..1, work(0, 20), work(61, 100)).unwrap();
+        let word = page.popup.cells[0].word;
+        assert_eq!(word.right - word.left, 1);
+    }
+
+    #[test]
     fn measured_rows_scale_at_96_144_192_dpi_and_clamp_to_narrow_work_area() {
         for (dpi, fixed_width, narrow_width, ordinal, word, height) in [
             (96, 398, 176, 8, 45, 20),
@@ -574,7 +638,15 @@ mod tests {
                     height,
                 })
                 .collect::<Vec<_>>();
-            let wide = pack_l1_rows(&cells, 1000, dpi, Presentation::default(), 8).unwrap();
+            let wide = pack_l1_rows(
+                &cells,
+                1000,
+                dpi,
+                Presentation::default(),
+                8,
+                ELLIPSIS_WIDTH_PX,
+            )
+            .unwrap();
             assert_eq!(wide.panel_width_px(), fixed_width);
             assert_eq!(wide.rows(), &[0..5]);
             let narrow = pack_l1_rows(
@@ -586,18 +658,35 @@ mod tests {
                     ..Default::default()
                 },
                 8,
+                ELLIPSIS_WIDTH_PX,
             )
             .unwrap();
             assert_eq!(narrow.panel_width_px(), narrow_width);
             assert_eq!(narrow.rows(), &[0..2, 2..4, 4..5]);
-            assert!(pack_l1_rows(&cells, 1, dpi, Presentation::default(), 8).is_none());
+            assert!(pack_l1_rows(
+                &cells,
+                1,
+                dpi,
+                Presentation::default(),
+                8,
+                ELLIPSIS_WIDTH_PX
+            )
+            .is_none());
         }
     }
 
     #[test]
     fn expanded_pages_use_one_side_and_account_for_the_independent_header() {
         let cells = (0..12).map(|_| measure(900)).collect::<Vec<_>>();
-        let plain = pack_l1_rows(&cells, 900, 96, Presentation::default(), 8).unwrap();
+        let plain = pack_l1_rows(
+            &cells,
+            900,
+            96,
+            Presentation::default(),
+            8,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
         let header = pack_l1_rows(
             &cells,
             900,
@@ -607,6 +696,7 @@ mod tests {
                 ..Default::default()
             },
             8,
+            ELLIPSIS_WIDTH_PX,
         )
         .unwrap();
         let anchor = work(0, 20);

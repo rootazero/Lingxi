@@ -1950,12 +1950,18 @@ public final class InputController: IMKInputController {
         l2Feedback.reset()
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
+        let controllerChanged = Self.active !== self
         Self.active = self
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             if controller.appliedDictionaryGeneration != DictionaryUpdateCoordinator.shared.generation {
-                do { try controller.reloadDictionaries() }
-                catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
+                do {
+                    try controller.reloadDictionaries()
+                    return // Successful reload already notifies open Preferences.
+                } catch { NSLog("[Lingxi] Dictionary adoption failed: %@", error.localizedDescription) }
+            }
+            if controllerChanged {
+                NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: controller)
             }
         }
         let senderClient = sender as? any IMKTextInput

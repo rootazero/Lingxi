@@ -48,10 +48,11 @@ extension DictionaryInstallation {
                 let index = try receiptIndex()
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
+                let mustVerifyBase = verifyBaseManifest || (rejectInvalidOfficialRelease && index == nil)
                 if let base = release.release.resources.first(where: { $0.kind == "base" }),
                    contained(release.url(resource: base)),
                    readable(release.url(resource: base)),
-                   (!verifyBaseManifest || matchesManifest(base, file: release.url(resource: base))),
+                   (!mustVerifyBase || matchesManifest(base, file: release.url(resource: base))),
                    index == nil || receipts[base.id].map({ receiptMatches($0, resource: base, installed: release) }) == true {
                     hasReceiptIndex = index != nil
                     cachedIndex = index

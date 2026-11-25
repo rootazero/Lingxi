@@ -744,6 +744,32 @@ final class UtilitiesBridgeTests: XCTestCase {
         _ = try haoCandidates(fresh)
     }
 
+    func testReceiptlessBaseWithWrongDigestCannotReplaceLiveWubi() throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let table = try XCTUnwrap(Data(base64Encoded: "TElOR1hJAAABAAMAAQAAAAEAAAAAAAAAAAAAAAAAAABXODZUAAAAADgAAAAAAAAAFQAAAAAAAAABAFYAAQAAAAEDAAAAAQAAAGHlt6U="))
+        let installed = try installCandidateRelease(in: directory, wubi: table)
+        let live = try RustFFIBackend(config: HostConfig.installedBundle(configurationDirectory: directory))
+        _ = try live.setScheme(HostConfig.schemeWubi86)
+        let initialFrame = try live.process(.char(97, nowMs: 1))
+
+        let base = try XCTUnwrap(installed.url(for: "official-base"))
+        let root = directory.appendingPathComponent("dict")
+        var changed = try Data(contentsOf: base)
+        changed[16] ^= 1 // Change the LX build ID without invalidating the phonetic table.
+        try changed.write(to: base, options: .atomic)
+        XCTAssertTrue(try haoCandidates(RustFFIBackend(config: HostConfig(dictPath: base.path, learnDir: "", pageSize: 8, scheme: HostConfig.schemeQuanpin))).contains("好"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("receipts.json"))
+
+        let corrupted = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertTrue(corrupted.officialProjectionFailed)
+        XCTAssertThrowsError(try live.reloadDictionaries(corrupted))
+        XCTAssertTrue(try live.isWubi86Ready())
+        let selected = try live.selectWubiChecked(sessionID: initialFrame.sessionId,
+                                                   generation: initialFrame.generation, index: initialFrame.windowStart)
+        XCTAssertEqual(selected.commit, "工")
+    }
+
     func testReceiptMatchingButMalformedOfficialWubiAllowsPhoneticStartup() throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

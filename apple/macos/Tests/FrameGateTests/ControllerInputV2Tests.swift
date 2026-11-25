@@ -542,6 +542,54 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(h.client.inserted.isEmpty)
     }
 
+    func testWubiFirstSecureShortcutHidesCandidatesBeforePassingThrough() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        XCTAssertNotNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+
+        secure.withLock { $0 = true }
+        XCTAssertFalse(h.controller.handle(keyEvent("c", keyCode: 8, modifiers: [.command]), client: h.client))
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+        XCTAssertTrue(h.client.inserted.isEmpty)
+    }
+
+    func testWubiInsertTextReentryCannotRepaintAfterSameGenerationRevocation() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        h.backend.retainsCompositionAfterSelection = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        let old = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        let markedBefore = h.client.marked
+        let readsBefore = h.backend.learningFrameReads
+        h.client.onNextInsertText = {
+            secure.withLock { $0 = true }
+            XCTAssertTrue(h.controller.selectCandidate(payload: old))
+            XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        }
+
+        XCTAssertTrue(h.controller.selectCandidate(payload: old))
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertEqual(h.backend.learningFrameReads, readsBefore)
+        XCTAssertEqual(h.client.marked, markedBefore)
+        XCTAssertEqual(h.client.inserted, ["你"])
+    }
+
     func testWubiReentrantMarkedTextKeepsNewerPrivacyFrameWithoutReplayingCommit() throws {
         let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true)
         h.backend.wubiReady = true
@@ -1823,10 +1871,14 @@ private final class RecordingInsertionClient: NSObject, IMKTextInput {
     private(set) var inserted: [String] = []
     private(set) var marked: [String] = []
     var onNextMarkedText: (() -> Void)?
+    var onNextInsertText: (() -> Void)?
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
         guard let text = string as? String else { return }
         inserted.append(text)
+        let callback = onNextInsertText
+        onNextInsertText = nil
+        callback?()
     }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
         marked.append((string as? String) ?? (string as? NSAttributedString)?.string ?? "")

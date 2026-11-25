@@ -2256,6 +2256,9 @@ public final class InputController: IMKInputController {
     }
 
     private func routeInputEvent(_ event: NSEvent, client sender: Any?, probeRoute: ((String) -> Void)?) -> Bool {
+        if event.type == .keyDown, isWubiActive, secureInputProvider() {
+            hideWubiPrivacySelection()
+        }
         // Finish a forwarded native deletion at the first callback, before any new event
         // can mutate the document. A replacement still waits for its verified commit.
         finishL2FeedbackEdit(receipt: nil, client: sender as? any IMKTextInput)
@@ -4032,7 +4035,9 @@ public final class InputController: IMKInputController {
     @discardableResult
     func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
-        let activation = hostContext.sync { currentActivation }
+        let (activation, presentationRevision) = hostContext.sync {
+            (currentActivation, wubiPrivacyPresentationRevision)
+        }
         let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
@@ -4046,6 +4051,18 @@ public final class InputController: IMKInputController {
         guard let client else { clearExpressionChain(); return nil }
         var receipt: OwnCommitReceipt?
 
+        // Called on the host queue, both before and after IMK callbacks.
+        func canPublishWubiFrame() -> Bool {
+            guard wubi else { return true }
+            guard currentActivation == activation, session?.client === client,
+                  wubiPrivacyPresentationRevision == presentationRevision else { return false }
+            let proposed: UInt64
+            if case let .success(refreshed?)? = privacyRefresh { proposed = refreshed.generation }
+            else { proposed = frame.generation }
+            return lastAppliedGeneration <= proposed
+        }
+
+        guard hostContext.sync({ canPublishWubiFrame() }) else { return nil }
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
         }
@@ -4058,6 +4075,7 @@ public final class InputController: IMKInputController {
                 origin: origin, format: enterConfirmed ? .raw : .eligible) else { return nil }
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的实际文本。
             receipt = inserted.receipt
+            guard hostContext.sync({ canPublishWubiFrame() }) else { return receipt }
             recordOwnCommittedText(inserted.text)
             privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false) ?? privacyRefresh
             if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),
@@ -4068,7 +4086,7 @@ public final class InputController: IMKInputController {
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {
-                session?.updateMarkedRange(NSRange(location: 0, length: 0))
+                if canPublishWubiFrame() { session?.updateMarkedRange(NSRange(location: 0, length: 0)) }
             }
             // 引擎提交（L1 中文候选 / 英文原文 / 直输数字）也是 L1 标点状态的事实来源：
             // 例如候选 `“你好”` 或直输数字都必须让引号开关与小数点判定对齐。
@@ -4076,11 +4094,7 @@ public final class InputController: IMKInputController {
             advancePunctuationState(committed: inserted.text, source: source)
         }
 
-        // A synchronous IMK callback may already have changed the active client.
-        if wubi, !hostContext.sync({ currentActivation == activation && session?.client === client }) {
-            return receipt
-        }
-        let presentationRevision = hostContext.sync { wubiPrivacyPresentationRevision }
+        guard hostContext.sync({ canPublishWubiFrame() }) else { return receipt }
 
         // 2) marked text 只允许 Pending / Raw。
         let marked = frame.markedText
@@ -4091,14 +4105,7 @@ public final class InputController: IMKInputController {
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
         let canPresent = hostContext.sync {
-            if wubi {
-                guard currentActivation == activation, session?.client === client,
-                      wubiPrivacyPresentationRevision == presentationRevision else { return false }
-                let proposed: UInt64
-                if case let .success(refreshed?)? = privacyRefresh { proposed = refreshed.generation }
-                else { proposed = frame.generation }
-                guard lastAppliedGeneration <= proposed else { return false }
-            }
+            guard canPublishWubiFrame() else { return false }
             session?.updateMarkedRange(
                 marked.isEmpty
                     ? NSRange(location: 0, length: 0)
@@ -4109,16 +4116,19 @@ public final class InputController: IMKInputController {
         guard canPresent else { return receipt }
 
         // 3) 最终显示帧可由 setView 推进 generation；不能在显示后以旧帧覆盖它。
+        let showsComposition = wubi
+            ? SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText
+            : policy.panelShowsCompositionText
         if let privacyRefresh {
             switch privacyRefresh {
             case .success(nil):
-                presentAppliedFrame(frame, client: client, showsComposition: policy.panelShowsCompositionText)
+                presentAppliedFrame(frame, client: client, showsComposition: showsComposition)
             default:
                 // Only paint the refreshed snapshot; its commit is not a new document event.
                 presentPrivacyRefresh(privacyRefresh, client: client)
             }
         } else {
-            presentAppliedFrame(frame, client: client, showsComposition: policy.panelShowsCompositionText)
+            presentAppliedFrame(frame, client: client, showsComposition: showsComposition)
         }
 
         // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的

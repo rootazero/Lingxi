@@ -33,6 +33,7 @@ import type {
 } from "./native";
 
 export type WorkbenchHost = {
+  openMicrophoneSettings?(): PreferencesLocationResult;
   voiceState(): VoiceState;
   startVoice(): VoiceState;
   finishVoice(session: string): VoiceState;
@@ -143,7 +144,7 @@ export class WorkbenchController {
     this.state.voice = this.host.startVoice();
     onChange();
     const session = this.state.voice.session;
-    while (!this.disposed && epoch === this.voiceEpoch && voiceActive(this.state.voice)) {
+    while (!this.disposed && epoch === this.voiceEpoch && (voiceActive(this.state.voice) || this.state.voice.ticket)) {
       const generation = this.state.voice.generation;
       try {
         // One native event wait; no render/timer polling or transcript delivery from JS.

@@ -38,7 +38,7 @@ test("settings pages expose only existing capabilities", async () => {
   const before = app.host.posts();
   const controls = app.texts().filter(text => text === "开始本地语音" || text === "确认插入语音");
   await app.press("设置分类：语音输入");
-  expect(app.texts()).toContain("语音输入仅在输入预览中启动、结束和确认插入。");
+  expect(app.texts()).toContain("Windows 尚未提供可验证按下和释放的语音快捷键。请在输入预览中使用「开始本地语音」和「结束录音」。");
   expect(app.texts().filter(text => text === "开始本地语音" || text === "确认插入语音")).toEqual(controls);
   expect(app.host.posts()).toEqual(before);
   await app.press("设置分类：高级");
@@ -48,7 +48,7 @@ test("settings pages expose only existing capabilities", async () => {
   app.dispose();
 });
 
-test("voice page is read only and category navigation preserves the reported state", async () => {
+test("visiting voice settings preserves the reported state without starting recording", async () => {
   for (const state of [
     { stage: "capturing", recording: true, partial: "本地识别中", error: "", expected: "正在录音" },
     { stage: "failed", recording: false, partial: "", error: "fixture 无可用设备", expected: "失败" },
@@ -62,6 +62,22 @@ test("voice page is read only and category navigation preserves the reported sta
     expect(app.host.posts()).toEqual(before);
     app.dispose();
   }
+});
+
+test("voice preferences save controls without starting capture and open permissions explicitly", async () => {
+  const app = await openPreferences({ observeVoice: true });
+  await app.press("设置分类：语音输入");
+  expect(app.texts()).not.toContain("测试：Windows 麦克风设置不可用");
+  await app.press("启用语音输入");
+  await app.press("id:settings-voice-dismiss");
+  await app.press("20 秒");
+  const writes = calls(app, "applySettings");
+  expect(writes.length).toBe(2);
+  expect(JSON.stringify(writes[1])).toContain('"voice":{"enabled":false,"overlayDismissMs":20000}');
+  await app.press("打开 Windows 麦克风设置");
+  expect(app.texts()).toContain("测试：Windows 麦克风设置不可用");
+  expect(JSON.stringify(app.host.posts())).not.toContain("voiceOperation");
+  app.dispose();
 });
 
 test("AI drafts survive navigation without save consent or secret echo", async () => {

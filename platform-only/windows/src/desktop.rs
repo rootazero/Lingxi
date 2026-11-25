@@ -81,6 +81,25 @@ pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), 
     }
 }
 
+/// Opens Windows' own permission page without reading or changing any permission.
+pub fn open_microphone_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::core::{PCWSTR, w};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let status = unsafe {
+            ShellExecuteW(None, w!("open"), w!("ms-settings:privacy-microphone"),
+                PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        };
+        if status.0 as isize > 32 {
+            return Ok(());
+        }
+        Err("无法打开 Windows 麦克风权限设置".into())
+    }
+    #[cfg(not(windows))]
+    Err("当前平台不支持 Windows 麦克风权限设置".into())
+}
+
 /// Creates the user host with the existing Windows config/resource policy.
 /// `app_root` is the NSH crate directory, used only for development resources.
 pub fn create_user_host(app_root: &Path) -> NativeHost {

@@ -37,6 +37,7 @@ pub use resources::{
     OptionalResourcePath, ResourceError, ResourceFileManifest, ResourceManifest, ResourcePaths,
 };
 pub use types::{
+    VoicePreferences,
     AuxiliarySettings,
     CandidateItem, DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
     DictionaryOperationResult, FuzzyConfig, LearningOperationResult, LearningStatistics,

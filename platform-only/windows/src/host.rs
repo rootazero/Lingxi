@@ -697,8 +697,15 @@ impl WindowsHost {
         if self.engine.is_none() {
             return Err(crate::voice::VoiceError::Native);
         }
+        if !self.config.voice.enabled {
+            return Err(crate::voice::VoiceError::Disabled);
+        }
+        if self.config.privacy_mode || privacy != PrivacyFact::KnownNonSensitive {
+            return Err(crate::voice::VoiceError::Privacy);
+        }
+        let dismiss_ms = u64::from(self.config.voice.overlay_dismiss_ms);
         self.voice_owner()
-            .start_microphone(session_id, privacy, deadline, now_ms)
+            .start_microphone(session_id, privacy, deadline, now_ms, dismiss_ms)
     }
 
     #[cfg(windows)]
@@ -727,18 +734,19 @@ impl WindowsHost {
         self.voice
             .as_ref()
             .ok_or(crate::voice::VoiceError::InvalidSession)?
-            .wait_for_event(session, generation)
+            .wait_for_event_at(session, generation, self.ai_now_ms())
     }
 
     #[cfg(windows)]
     pub fn confirm_voice(&mut self, ticket: crate::voice::VoiceTicket) -> bool {
-        if self.engine.is_none() {
+        if self.engine.is_none() || !self.config.voice.enabled || self.config.privacy_mode {
             return false;
         }
+        let now_ms = self.ai_now_ms();
         let Some(final_text) = self
             .voice
             .as_mut()
-            .and_then(|owner| owner.take_final_for_ticket(ticket))
+            .and_then(|owner| owner.take_final_for_ticket_at(ticket, now_ms))
         else {
             return false;
         };
@@ -2324,6 +2332,9 @@ impl WindowsHost {
 
     pub fn apply_settings(&mut self, mut next: DesktopSettings) -> SettingsResult {
         next.clamp_limits();
+        for (key, value) in &self.config.voice.extra {
+            next.voice.extra.entry(key.clone()).or_insert_with(|| value.clone());
+        }
         for (key, value) in &self.config.extra {
             next.extra
                 .entry(key.clone())
@@ -3678,6 +3689,21 @@ mod windows_voice_tests {
             input.decoded_text = character.to_string();
             host.process_verified_workbench_input(input);
         }
+    }
+
+    #[test]
+    fn voice_disabled_denies_start_before_opening_a_device() {
+        let (_guard, root, mut host) = fixture();
+        let mut settings = host.settings();
+        settings.voice.enabled = false;
+        assert!(host.apply_settings(settings).persistence_error.is_empty());
+        assert_eq!(
+            host.start_voice_microphone(1, PrivacyFact::KnownNonSensitive, Instant::now(), 0),
+            Err(VoiceError::Disabled)
+        );
+        assert!(host.voice.is_none());
+        assert!(!ConfigStore::at(root.join("config.json")).load().unwrap().voice.enabled);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

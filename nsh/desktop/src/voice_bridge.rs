@@ -39,6 +39,7 @@ fn empty(stage: &str) -> VoiceStateObject {
 
 fn error_text(error: VoiceError) -> &'static str {
     match error {
+        VoiceError::Disabled => "语音输入已关闭",
         VoiceError::Busy => "已有语音会话、待确认文本或事件等待；请先停止或取消",
         VoiceError::Permission => "系统拒绝访问；请检查麦克风权限",
         VoiceError::RecognizerUnavailable => {
@@ -86,6 +87,10 @@ impl Default for VoiceBridge {
 }
 
 impl VoiceBridge {
+    pub fn has_session(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub fn snapshot(&mut self, host: &mut NativeHost) -> VoiceStateObject {
         let Some(active) = self.active.as_mut() else {
             return self.view.clone();
@@ -121,6 +126,12 @@ impl VoiceBridge {
         if update.stage == "completed" && self.view.ticket.is_empty() {
             self.view.error = "未识别到可插入文本，请重新录音".into();
         }
+        self.view.clone()
+    }
+
+    pub fn without_foreground(&mut self, host: &mut NativeHost) -> VoiceStateObject {
+        self.close(host);
+        self.view.error = "仅可在已验证的灵犀输入预览中录音或插入".into();
         self.view.clone()
     }
 
@@ -226,7 +237,7 @@ impl VoiceBridge {
         if !matches!(
             view.stage.as_str(),
             "preparing" | "capturing" | "finalizing"
-        ) {
+        ) && view.ticket.is_empty() {
             return Err(view);
         }
         let active = self.active.as_mut().expect("active snapshot");
@@ -295,7 +306,12 @@ pub async fn next_event(
     token: String,
     generation: String,
 ) -> VoiceStateObject {
-    let prepared = this.with_mut(|s| s.voice.prepare(&mut s.host, &token, &generation));
+    let prepared = this.with_mut(|s| {
+        if !super::window_input::verified_workbench_target(None) {
+            return Err(s.voice.without_foreground(&mut s.host));
+        }
+        s.voice.prepare(&mut s.host, &token, &generation)
+    });
     let (session, wait) = match prepared {
         Ok(value) => value,
         Err(view) => return view,
@@ -307,7 +323,12 @@ pub async fn next_event(
     if this.is_disposed() {
         return empty("closed");
     }
-    this.with_mut(|s| s.voice.complete(&mut s.host, session, &token, result))
+    this.with_mut(|s| {
+        if !super::window_input::verified_workbench_target(None) {
+            return s.voice.without_foreground(&mut s.host);
+        }
+        s.voice.complete(&mut s.host, session, &token, result)
+    })
 }
 
 #[cfg(test)]

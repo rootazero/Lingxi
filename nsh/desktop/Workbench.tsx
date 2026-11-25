@@ -548,6 +548,7 @@ export function Workbench(props: {
       </If>
       <Preferences
         voice={voice()}
+        onOpenMicrophoneSettings={typeof host.openMicrophoneSettings === "function" ? () => host.openMicrophoneSettings!() : undefined}
         settings={settings()}
         aiPreferences={aiPreferences()}
         aiState={aiState()}
@@ -716,7 +717,7 @@ export function Workbench(props: {
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{voice().availability}</Text>
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
               <Text style={{ fontSize: 12, color: theme().errorText }}>{voice().error}</Text>
-              <Button accessibilityLabel="开始本地语音" disabled={["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
+              <Button accessibilityLabel="开始本地语音" disabled={settings().voice?.enabled === false || settings().privacyMode === true || ["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
                 <Text style={{ fontSize: 13, color: theme().candidateText }}>开始本地语音</Text>
               </Button>
               <Button accessibilityLabel="结束录音" disabled={!["preparing", "capturing"].includes(voice().stage)} onPress={() => { controller.finishVoice(); synchronize(false); }}>

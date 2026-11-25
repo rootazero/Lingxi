@@ -86,6 +86,7 @@ const categories: readonly { id: PreferenceCategory; label: string }[] = [
 export function Preferences(props: {
   settings: DesktopSettings;
   voice: VoiceState;
+  onOpenMicrophoneSettings?: () => { opened: boolean; error: string };
   aiPreferences: AiPreferences;
   aiState: AiState;
   aiDraft: AiSettingsDraft;
@@ -294,7 +295,7 @@ export function Preferences(props: {
     testID: string;
     value: number;
     values: readonly number[];
-    unit: "个" | "次" | "天" | "条" | "MiB";
+    unit: "个" | "次" | "天" | "条" | "MiB" | "秒";
     onPick: (value: number) => void;
   }): JSX.Element {
     return (
@@ -534,14 +535,39 @@ export function Preferences(props: {
     );
   }
 
+  const voiceSettings = () => props.settings.voice ?? { enabled: true, overlayDismissMs: 15_000 };
+  const microphoneSettingsError = signal("");
+
   function voicePage() {
-    return <View style={{ flexDirection: "column", gap: 8 }}>
-      <Text style={textStyle()}>识别语言：{props.voice.language}</Text>
-      <Text style={secondaryStyle()}>{props.voice.availability}</Text>
-      <Text style={textStyle()}>录音状态：{voiceStatus(props.voice)}</Text>
-      <If when={props.voice.error.length > 0}><Text style={{ color: theme().errorText }}>{props.voice.error}</Text></If>
-      <Text style={secondaryStyle()}>语音输入仅在输入预览中启动、结束和确认插入。</Text>
-    </View>;
+    return <>
+      <PreferenceSection title="语音输入">
+        <SettingsSwitch accessibilityLabel="启用语音输入" checked={voiceSettings().enabled}
+          onChange={({ checked }) => applySettings({ ...props.settings, voice: { ...voiceSettings(), enabled: checked } })}>
+          <Text style={textStyle()}>启用语音输入</Text>
+        </SettingsSwitch>
+        <GeneralNumberChoice label="预览关闭延时" testID="settings-voice-dismiss" unit="秒"
+          value={voiceSettings().overlayDismissMs / 1000} values={[10, 15, 20, 30]}
+          onPick={seconds => applySettings({ ...props.settings, voice: { ...voiceSettings(), overlayDismissMs: seconds * 1000 } })} />
+        <Text style={secondaryStyle()}>识别完成后，未确认的文本会在设定时间后清除。</Text>
+      </PreferenceSection>
+      <PreferenceSection title="识别与权限">
+        <Text style={textStyle()}>识别语言：{props.voice.language}</Text>
+        <Text style={secondaryStyle()}>{props.voice.availability}</Text>
+        <Text style={textStyle()}>录音状态：{voiceStatus(props.voice)}</Text>
+        <If when={props.onOpenMicrophoneSettings}>
+          <Button accessibilityLabel="打开 Windows 麦克风设置" onPress={() => {
+            microphoneSettingsError.set(props.onOpenMicrophoneSettings?.().error ?? "");
+          }}><Text style={textStyle()}>打开 Windows 麦克风设置</Text></Button>
+        </If>
+        <If when={microphoneSettingsError() || props.voice.error}>
+          <Text style={{ color: theme().errorText }}>{microphoneSettingsError() || props.voice.error}</Text>
+        </If>
+      </PreferenceSection>
+      <PreferenceSection title="快捷键与润色">
+        <Text style={secondaryStyle()}>Windows 尚未提供可验证按下和释放的语音快捷键。请在输入预览中使用「开始本地语音」和「结束录音」。</Text>
+        <Text style={secondaryStyle()}>当前仅支持简体中文本地识别；语音润色和云端识别不可用，不会发送录音或文本。</Text>
+      </PreferenceSection>
+    </>;
   }
 
   function candidateWindowPage() {

@@ -10,5 +10,5 @@
     "defaultSize": { "width": 820, "height": 600 },
     "minSize": { "width": 780, "height": 540 }
   },
-  "capabilities": { "application": true, "host": ["persist", "applySettings", "reloadConfig", "aiPreferences", "configureAi", "dictionaryUpdates", "dictionaryUpdateCommand"], "windows": true }
+  "capabilities": { "application": true, "host": ["persist", "applySettings", "reloadConfig", "aiPreferences", "configureAi", "dictionaryUpdates", "dictionaryUpdateCommand", "openMicrophoneSettings"], "windows": true }
 }

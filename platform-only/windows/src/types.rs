@@ -139,6 +139,7 @@ pub struct DesktopConfig {
     #[serde(rename = "vShortcutsEnabled")]
     pub v_shortcuts_enabled: bool,
     pub auxiliary: AuxiliarySettings,
+    pub voice: VoicePreferences,
     #[serde(default = "default_selection_threshold")]
     pub selection_threshold: u32,
     pub learning_paused: bool,
@@ -197,6 +198,22 @@ impl Default for AuxiliarySettings {
     }
 }
 
+/// Preferences for local, foreground-only Workbench dictation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoicePreferences {
+    pub enabled: bool,
+    pub overlay_dismiss_ms: u32,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for VoicePreferences {
+    fn default() -> Self {
+        Self { enabled: true, overlay_dismiss_ms: 15_000, extra: BTreeMap::new() }
+    }
+}
+
 impl AuxiliarySettings {
     pub(crate) fn trigger_byte(&self) -> u8 {
         match self.trigger.as_bytes() {
@@ -229,6 +246,7 @@ impl Default for DesktopConfig {
             date_time_candidates_enabled: true,
             v_shortcuts_enabled: true,
             auxiliary: AuxiliarySettings::default(),
+            voice: VoicePreferences::default(),
             selection_threshold: default_selection_threshold(),
             learning_paused: false,
             privacy_mode: false,

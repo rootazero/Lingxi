@@ -227,6 +227,9 @@ impl DesktopConfig {
         }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
         self.workbench_history.normalize();
+        if ![10_000, 15_000, 20_000, 30_000].contains(&self.voice.overlay_dismiss_ms) {
+            self.voice.overlay_dismiss_ms = 15_000;
+        }
     }
 }
 

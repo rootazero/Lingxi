@@ -403,6 +403,12 @@ pub struct AuxiliarySettingsObject {
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct VoicePreferencesObject {
+    pub enabled: bool,
+    pub overlay_dismiss_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopConfigObject {
     pub input_mode_switch_key: String,
     pub chinese_punctuation_mode: String,
@@ -425,6 +431,7 @@ pub struct DesktopConfigObject {
     pub workbench_disable_history: Option<bool>,
     pub workbench_history: Option<WorkbenchHistorySettingsObject>,
     pub auxiliary: Option<AuxiliarySettingsObject>,
+    pub voice: Option<VoicePreferencesObject>,
     pub english_candidates_enabled: bool,
     pub emoji_candidates_enabled: bool,
     pub candidate_orientation: String,
@@ -866,7 +873,9 @@ impl DesktopHost {
         let disable_history = settings.workbench_disable_history.unwrap_or(retained.workbench_disable_history);
         let inherit_history = settings.workbench_history.is_none();
         let inherit_auxiliary = settings.auxiliary.is_none();
+        let inherit_voice = settings.voice.is_none();
         let mut next: DesktopConfig = settings.into();
+        if inherit_voice { next.voice = retained.voice; }
         if inherit_auxiliary {
             next.auxiliary = retained.auxiliary;
         } else {
@@ -1009,16 +1018,34 @@ impl DesktopHost {
         self.ai.snapshot(&self.host)
     }
 
+    /// Opens a fixed system permission page; never requests microphone access.
+    pub fn open_microphone_settings(&self) -> PreferencesLocationResult {
+        let result = platform::open_microphone_settings();
+        PreferencesLocationResult {
+            opened: result.is_ok(),
+            error: result.err().unwrap_or_default(),
+        }
+    }
+
     /// Independent native voice projection; it never modifies L1 or AI.
     pub fn voice_state(&mut self) -> voice_bridge::VoiceStateObject {
+        if self.voice.has_session() && !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.snapshot(&mut self.host)
     }
     /// Explicit user action, never started by navigation or rendering.
     pub fn start_voice(&mut self) -> voice_bridge::VoiceStateObject {
+        if !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.start(&mut self.host)
     }
     /// Stops capture and waits for its final native event.
     pub fn finish_voice(&mut self, session: String) -> voice_bridge::VoiceStateObject {
+        if !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.finish(&mut self.host, &session)
     }
     /// Cancels only the matching native voice session.
@@ -1039,6 +1066,9 @@ impl DesktopHost {
     }
     /// JS supplies an opaque ticket only, never a transcript.
     pub fn confirm_voice(&mut self, ticket: String) -> voice_bridge::VoiceStateObject {
+        if !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.confirm(&mut self.host, &ticket)
     }
 
@@ -1268,6 +1298,11 @@ impl From<DesktopConfigObject> for DesktopConfig {
                 max_records: u16::try_from(history.max_records).unwrap_or(0),
                 max_mib: u8::try_from(history.max_mib).unwrap_or(0),
             }),
+            voice: config.voice.map_or_else(Default::default, |voice| lingxi_windows::VoicePreferences {
+                enabled: voice.enabled,
+                overlay_dismiss_ms: voice.overlay_dismiss_ms,
+                extra: Default::default(),
+            }),
             auxiliary: config.auxiliary.map_or_else(Default::default, |auxiliary| lingxi_windows::AuxiliarySettings {
                 enabled: auxiliary.enabled,
                 trigger: auxiliary.trigger,
@@ -1312,6 +1347,10 @@ impl From<DesktopConfig> for DesktopConfigObject {
                 ttl_days: u32::from(config.workbench_history.ttl_days),
                 max_records: u32::from(config.workbench_history.max_records),
                 max_mib: u32::from(config.workbench_history.max_mib),
+            }),
+            voice: Some(VoicePreferencesObject {
+                enabled: config.voice.enabled,
+                overlay_dismiss_ms: config.voice.overlay_dismiss_ms,
             }),
             auxiliary: Some(AuxiliarySettingsObject {
                 enabled: config.auxiliary.enabled,

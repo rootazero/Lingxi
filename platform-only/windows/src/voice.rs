@@ -61,6 +61,7 @@ impl VoicePreview {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceError {
+    Disabled,
     Busy,
     Privacy,
     Cancelled,
@@ -127,6 +128,7 @@ pub struct VoiceEventWait {
     events: Arc<VoiceEvents>,
     after: u64,
     deadline: Instant,
+    expires_preview: bool,
 }
 
 impl VoiceEventWait {
@@ -141,9 +143,9 @@ impl VoiceEventWait {
             }
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(VoiceError::Deadline);
+                return if self.expires_preview { Ok(self.after) } else { Err(VoiceError::Deadline) };
             }
-            // The actual session deadline, never a periodic wake/poll interval.
+            // The actual session or preview deadline, never a periodic wake/poll interval.
             state = self
                 .events
                 .changed
@@ -211,6 +213,8 @@ pub struct VoiceOwner {
     deadline: Instant,
     last_error: Option<VoiceError>,
     recognizer_ready: bool,
+    dismiss_ms: Option<u64>,
+    pending_until: Option<u64>,
 }
 
 impl Default for VoiceOwner {
@@ -235,6 +239,8 @@ impl Default for VoiceOwner {
             deadline: Instant::now() + std::time::Duration::from_secs(60),
             last_error: None,
             recognizer_ready: false,
+            dismiss_ms: None,
+            pending_until: None,
         }
     }
 }
@@ -271,6 +277,7 @@ impl VoiceOwner {
         privacy: PrivacyFact,
         deadline: Instant,
         now_ms: u64,
+        dismiss_ms: u64,
     ) -> Result<VoiceSession, VoiceError> {
         if deadline <= Instant::now() {
             return Err(VoiceError::Deadline);
@@ -278,6 +285,7 @@ impl VoiceOwner {
         self.poll(now_ms);
         let session = self.admit(session_id, privacy, now_ms)?;
         self.deadline = deadline;
+        self.dismiss_ms = Some(dismiss_ms);
         match sapi::spawn_microphone(session, deadline, self.events.clone()) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
@@ -327,6 +335,8 @@ impl VoiceOwner {
         self.events = Arc::default();
         self.last_error = None;
         self.recognizer_ready = false;
+        self.dismiss_ms = None;
+        self.pending_until = None;
         self.partial.clear();
         self.current = Some(session);
         self.sequence = 1;
@@ -340,7 +350,7 @@ impl VoiceOwner {
             return;
         }
         let frame = self.feed(session, payload, now_ms);
-        self.accept_frame(session, frame);
+        self.accept_frame(session, frame, now_ms);
     }
 
     fn feed(&mut self, session: VoiceSession, payload: VoicePayload, now_ms: u64) -> VoiceFrame {
@@ -353,7 +363,7 @@ impl VoiceOwner {
         ))
     }
 
-    fn accept_frame(&mut self, session: VoiceSession, mut frame: VoiceFrame) {
+    fn accept_frame(&mut self, session: VoiceSession, mut frame: VoiceFrame, now_ms: u64) {
         if frame.is_terminal() && frame.session_id == Some(session.session_id.into()) {
             if let Some(final_text) = frame.final_text.take() {
                 if final_text.origin == FinalOrigin::Recognized {
@@ -368,6 +378,7 @@ impl VoiceOwner {
                             ticket,
                         });
                         self.next_ticket = next_ticket;
+                        self.pending_until = self.dismiss_ms.map(|delay| now_ms.saturating_add(delay));
                     }
                 }
             }
@@ -406,6 +417,10 @@ impl VoiceOwner {
 
     /// Nonblocking drain; the native worker waits on events, never on a poll timer.
     pub fn poll(&mut self, now_ms: u64) -> VoiceState {
+        if self.pending_until.is_some_and(|expiry| now_ms >= expiry) {
+            self.pending = None;
+            self.pending_until = None;
+        }
         loop {
             let message = match self
                 .worker
@@ -522,6 +537,19 @@ impl VoiceOwner {
         if self.current != Some(session) || session.epoch != self.epoch {
             return Err(VoiceError::InvalidSession);
         }
+        self.wait_for_event_at(session, after, 0)
+    }
+
+    pub(crate) fn wait_for_event_at(
+        &self,
+        session: VoiceSession,
+        after: u64,
+        now_ms: u64,
+    ) -> Result<VoiceEventWait, VoiceError> {
+        if self.current != Some(session) || session.epoch != self.epoch {
+            return Err(VoiceError::InvalidSession);
+        }
+        let preview_deadline = self.pending_until.filter(|_| self.pending.is_some());
         let mut state = self.events.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed || after > state.generation {
             return Err(VoiceError::InvalidSession);
@@ -529,14 +557,17 @@ impl VoiceOwner {
         if state.waiting {
             return Err(VoiceError::Busy);
         }
-        if self.state.is_terminal() && state.generation <= after {
+        if self.state.is_terminal() && state.generation <= after && preview_deadline.is_none() {
             return Err(VoiceError::InvalidSession);
         }
         state.waiting = true;
         Ok(VoiceEventWait {
             events: self.events.clone(),
             after,
-            deadline: self.deadline,
+            deadline: preview_deadline.map_or(self.deadline, |end| {
+                Instant::now() + std::time::Duration::from_millis(end.saturating_sub(now_ms))
+            }),
+            expires_preview: preview_deadline.is_some(),
         })
     }
 
@@ -553,6 +584,19 @@ impl VoiceOwner {
     }
 
     pub fn take_final_for_ticket(&mut self, ticket: VoiceTicket) -> Option<RecognizedFinal> {
+        self.take_final_for_ticket_at(ticket, 0)
+    }
+
+    pub(crate) fn take_final_for_ticket_at(
+        &mut self,
+        ticket: VoiceTicket,
+        now_ms: u64,
+    ) -> Option<RecognizedFinal> {
+        if self.pending_until.is_some_and(|expiry| now_ms >= expiry) {
+            self.pending = None;
+            self.pending_until = None;
+            return None;
+        }
         if self.current != Some(ticket.session) || ticket.session.epoch != self.epoch {
             return None;
         }
@@ -604,6 +648,7 @@ impl VoiceOwner {
         self.events.close();
         let old = self.current.take();
         self.pending = None;
+        self.pending_until = None;
         self.partial.clear();
         // Invalidate delivery before the worker can be signaled, including already queued results.
         match self.epoch.checked_add(1) {
@@ -879,10 +924,26 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        owner.accept_frame(session, frame);
+        owner.accept_frame(session, frame, 0);
         owner.apply(session, VoicePayload::TimerFired { generation }, deadline);
         assert_eq!(owner.state, VoiceState::Completed);
         assert!(owner.take_final(session).is_none());
+    }
+
+    #[test]
+    fn preview_expiry_removes_native_text_and_invalidates_ticket() {
+        let mut owner = VoiceOwner::default();
+        let session = ready(&mut owner, 1);
+        owner.dismiss_ms = Some(10_000);
+        result(&mut owner, session, "pending");
+        let update = owner.event_update(session, 3).unwrap();
+        let ticket = update.preview.ticket().unwrap();
+        let deadline = owner.pending_until.unwrap();
+        let wait = owner.wait_for_event_at(session, update.generation, deadline).unwrap();
+        assert_eq!(wait.wait(), Ok(update.generation));
+        let expired = owner.event_update(session, deadline).unwrap();
+        assert!(expired.preview.final_text().is_none());
+        assert!(owner.take_final_for_ticket_at(ticket, deadline).is_none());
     }
 
     #[test]

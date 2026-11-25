@@ -269,6 +269,10 @@ function fixtureVoiceState() {
   return { ...fixtureVoice };
 }
 const fakeHost: WorkbenchHost = {
+  openMicrophoneSettings: () => ({
+    opened: false,
+    error: "测试：Windows 麦克风设置不可用",
+  }),
   voiceState: fixtureVoiceState,
   startVoice: () => {
     if (host.params.observeVoice === true) host.post("persist", { voiceOperation: "start" });

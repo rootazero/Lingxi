@@ -19,7 +19,7 @@
 ## 已安装 Windows 实测
 
 - 本机全用户更新退出 `0`，安装器 `verify`、`activate-tsf`、`commit` 均为 `0`。注册版本 `c9c39ef8439f45239f8561e5c38a22df`，安装后的桌面、TIP DLL 和注册助手均匹配构建哈希。安装退出后已移除精确指纹的临时用户根；当前用户和机器根均无该证书。输入法列表和默认覆盖未变，无需重启。收据：`%TEMP%/lingxi-local-qa-preferences-2e910d5c/authorized-install-receipt-v3.log`、`setup-authorized.log`。
-- 打开已安装桌面，发布版本 `1`、代次 `1`、全拼、每页 8 个候选。独立 Notepad（PID 2592）和 Edge（PID 8796）均映射该新 DLL。系统输入法切换后核对到字面预编辑 `nihao`、所属测试窗口的不激活候选框与空格上屏 `你好`。Edge 第一次试验实际是另一个输入法的预编辑，第二次切到灵犀才通过；没有把 DLL 映射单独当作当前输入法凭证。收据 `native-parity-apps-v2.log`，同目录 `Notepad-candidate.png`、`Edge-candidate.png`，两幅候选框均为 696×142 物理像素。Edge 密码目标保留原始输入，无候选框。
+- 打开已安装桌面，发布版本 `1`、代次 `1`、全拼、每页 8 个候选。独立 Notepad（PID 2592）和 Edge（PID 8796）均映射该新 DLL。系统输入法切换后核对到字面预编辑 `nihao`、所属测试窗口的不激活候选框与空格上屏 `你好`。Edge 第一次试验实际是另一个输入法的预编辑，第二次切到灵犀才通过；没有把 DLL 映射单独当作当前输入法凭证。收据 `native-parity-apps-v2.log`，同目录 `Notepad-candidate.png`、`Edge-candidate.png`，两幅候选框均为 696×142 物理像素。Edge 密码目标保留原始输入，无候选框。另一轮从普通文本框的活动组合切换到已由 UIA 确认为只读的文本框，旧候选关闭；继续输入时只读值不变，也没有新候选（`native-parity-focus.log`）。
 
 - 在隔离的 `%APPDATA%` 中，已安装的设置窗口实际保存竖排与显示拼音，快照由代次 1 增至 3；UI Automation 操作会切走 Edge 焦点，所以此轮只证明设置保存和快照发布。另一次让同一个 Edge 测试窗口保持前台、不切换输入法，并原子替换隔离快照（代次 1→2）。已安装的 TIP 在下一次组合将候选框从 696×142 转为 126×572，截图含 `nihao` 拼音栏；回车只提交原始 `nihao`。两轮证据分别记录在 `native-parity-refresh.log` 和 `native-parity-refresh-v3.log`，截图为 `Edge-refresh-vertical.png`；未改真实用户设置。此项不代表所有设置和资源的热刷新均得到实机验证。
 

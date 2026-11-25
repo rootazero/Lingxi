@@ -324,10 +324,10 @@ pub struct LxHostByteArrayV1 {
     pub _pad: u32,
 }
 
-/// Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
-/// at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
-/// auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
-/// sidecars from this array. A selected file that cannot be parsed is also rejected.
+/// Explicitly selected sidecar: 2 (English), 3 (Emoji), or 6 (Wubi 86), at most one of each.
+/// Role 6 must match the Wubi resource ID and path in the active manifest and its verified
+/// receipt. An active manifest declaring Wubi requires this role. Invalid or duplicate files
+/// and platform-owned roles (e.g. levels and auxiliary) return `LxStatus::InvalidArgument`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxHostSidecarV1 {
@@ -362,6 +362,10 @@ pub struct LxHostImportedResourceV1 {
     pub _pad2: u32,
     pub receipt: LxHostVerificationReceiptV1,
 }
+
+/// Repeatable distribution sidecar role for opting out of an official extension.
+/// The resource ID and path must match the active manifest; no payload is opened for this role.
+pub const LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION: u32 = 7;
 
 /// Borrowed distribution metadata. All pointed-to data is consumed during the call only.
 #[repr(C)]

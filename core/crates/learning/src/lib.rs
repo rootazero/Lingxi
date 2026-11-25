@@ -16,6 +16,7 @@ pub mod preferences;
 pub mod tables;
 pub mod tsv;
 pub mod words;
+mod wubi;
 
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;

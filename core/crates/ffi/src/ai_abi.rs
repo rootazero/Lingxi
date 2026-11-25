@@ -408,8 +408,8 @@ pub unsafe extern "C" fn lx_host_set_first_row_count(
     )
 }
 
-/// `lx_host_display_pinyin`：取当前 generation 的展示拼音（remaining keys 的标准
-/// 拼音，UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
+/// `lx_host_display_pinyin`：取当前 generation 的显示文本（标准拼音或五笔原码，
+/// UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
 ///
 /// `expected_generation` 陈旧 → `STALE_RESULT` 且不返回旧文本；空串返回 `len=0`、
 /// `ptr=null` 的 `Ok`。`out->ptr` 有效期与既有借用规范一致（下一次同 host 调用前）。

@@ -74,7 +74,12 @@ impl Engine {
         if !enabled {
             self.clear_expression_memory();
         }
+        let changed = self.learning != enabled;
         self.learning = enabled;
+        if changed && self.is_wubi86() && !self.keys().is_empty() {
+            self.refresh_wubi86();
+            self.advance_revision();
+        }
     }
 
     /// 学习统计快照（settings UI Task 6，2026-10-21）：只读、无副作用、不落盘。

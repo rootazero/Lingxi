@@ -24,9 +24,16 @@ fn wubi_track_a_frame_and_selection() {
         unsafe { (*(*frame).candidates_ptr).kind },
         crate::abi::LX_CAND_KIND_WUBI86
     );
+    let generation_before = unsafe { (*frame).generation };
+    let mut display = empty_bytes();
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_display_pinyin(host, generation_before, &mut display) },
+        LxStatus::Ok
+    );
+    assert_eq!(display.len, 2);
+    assert_eq!(unsafe { std::slice::from_raw_parts(display.ptr, 2) }, b"ni");
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     assert!(inner.prepare_v2_l1(&[0]).is_none());
-    let generation_before = unsafe { (*frame).generation };
     let frame = unsafe { feed(host, "z") };
     assert_eq!(unsafe { (*frame).generation }, generation_before);
     assert!(inner.engine.l1_candidate_identity(0).is_none());
@@ -50,6 +57,69 @@ fn wubi_track_a_frame_and_selection() {
     let generation = unsafe { (*frame).generation };
     let frame = unsafe { feed(host, "e") };
     assert_eq!(unsafe { (*frame).generation }, generation);
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn wubi_learning_toggle_revokes_displayed_candidate_identity() {
+    let (dir, path) = sample_dict();
+    let host = unsafe { create_host(&config(&path, Some(dir.path()))) };
+    let rows = [
+        Wubi86Row {
+            code: "aa".into(),
+            text: "攻".into(),
+            weight: 2,
+        },
+        Wubi86Row {
+            code: "aa".into(),
+            text: "戒".into(),
+            weight: 1,
+        },
+    ];
+    let table = Wubi86Table::from_bytes(Wubi86Table::encode(&rows, 1).unwrap()).unwrap();
+    unsafe { &mut *host.cast::<LxHostInner>() }
+        .engine
+        .replace_wubi86_table(Some(std::sync::Arc::new(table)));
+    assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
+    let first_text = |frame: *const LxFrame| {
+        let text = unsafe { (*(*frame).candidates_ptr).text };
+        let bytes = unsafe { std::slice::from_raw_parts(text.ptr, text.len as usize) };
+        std::str::from_utf8(bytes).unwrap().to_owned()
+    };
+    let frame = unsafe { feed(host, "aa") };
+    assert_eq!(first_text(frame), "攻");
+    let (session, generation) = unsafe { ((*frame).session_id, (*frame).generation) };
+    let mut output = std::ptr::null();
+    assert_eq!(
+        unsafe { lx_host_select_wubi_checked(host, session, generation, 1, &mut output) },
+        LxStatus::Ok
+    );
+    let frame = unsafe { feed(host, "aa") };
+    assert_eq!(first_text(frame), "戒");
+    let old_generation = unsafe { (*frame).generation };
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(host, 0) },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_current_frame(host, &mut output) },
+        LxStatus::Ok
+    );
+    assert_ne!(unsafe { (*output).generation }, old_generation);
+    assert_eq!(first_text(output), "攻");
+    assert_eq!(
+        unsafe { lx_host_select_wubi_checked(host, session, old_generation, 0, &mut output) },
+        LxStatus::StaleResult
+    );
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(host, 1) },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { lx_host_current_frame(host, &mut output) },
+        LxStatus::Ok
+    );
+    assert_eq!(first_text(output), "戒");
     unsafe { lx_host_destroy(host) };
 }
 

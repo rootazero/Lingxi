@@ -51,6 +51,13 @@ impl Engine {
         Ok(self.frame())
     }
 
+    pub fn has_same_wubi86_rows(&self, table: &Wubi86Table) -> bool {
+        self.wubi86
+            .table
+            .as_ref()
+            .is_some_and(|current| current.same_rows(table))
+    }
+
     pub fn replace_wubi86_table(&mut self, table: Option<Arc<Wubi86Table>>) -> Frame {
         let same = match (&self.wubi86.table, &table) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
@@ -76,7 +83,7 @@ impl Engine {
         self.pending_usage = None;
     }
 
-    fn refresh_wubi86(&mut self) {
+    pub(super) fn refresh_wubi86(&mut self) {
         self.wubi86.candidates.clear();
         let code = std::str::from_utf8(self.keys()).unwrap_or_default();
         let Some(table) = self.wubi86.table.as_ref().filter(|_| !code.is_empty()) else {
@@ -89,16 +96,27 @@ impl Engine {
         let exact: Box<dyn Iterator<Item = _>> = if code.len() == 1 {
             Box::new(exact.iter())
         } else {
-            ranked.extend(exact.iter().enumerate());
-            let order = |(index, row): &(usize, &dict::wubi::Wubi86Row)| {
-                (std::cmp::Reverse(row.weight), *index)
+            let learner = self
+                .learner
+                .as_deref()
+                .filter(|_| self.learning && !self.draft_destination);
+            ranked.extend(exact.iter().enumerate().map(|(index, row)| {
+                let personal = learner.map_or(0, |learner| learner.wubi86_weight(code, &row.text));
+                (index, row, personal)
+            }));
+            let order = |(index, row, personal): &(usize, &dict::wubi::Wubi86Row, u32)| {
+                (
+                    std::cmp::Reverse(*personal),
+                    std::cmp::Reverse(row.weight),
+                    *index,
+                )
             };
             if ranked.len() > cap {
                 ranked.select_nth_unstable_by_key(cap, order);
                 ranked.truncate(cap);
             }
             ranked.sort_unstable_by_key(order);
-            Box::new(ranked.into_iter().map(|(_, row)| row))
+            Box::new(ranked.into_iter().map(|(_, row, _)| row))
         };
         self.wubi86.candidates = exact
             .chain(table.prefix(code))
@@ -166,9 +184,17 @@ impl Engine {
     }
 
     fn finish_wubi86_commit(&mut self, commit: Commit) -> String {
-        // Reserved for shape-only learning; never manufacture a phonetic segment or proof.
         debug_assert!(commit.matched_code.starts_with(&commit.typed_code));
         debug_assert!(!commit.learnable || commit.matched_code == commit.typed_code);
+        // Do not create a phonetic segment or feed the phonetic learner.
+        if commit.learnable
+            && let Some(learner) = self.learner.as_mut()
+            && learner
+                .record_wubi86(&commit.matched_code, &commit.text)
+                .is_ok()
+        {
+            self.dirty = true;
+        }
         self.advance_revision();
         self.wubi86.candidates.clear();
         self.finish_commit_gated(Vec::new(), None, false, None);

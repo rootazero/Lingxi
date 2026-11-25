@@ -32,7 +32,7 @@ pub struct FileLearner {
 }
 
 impl FileLearner {
-    /// 加载入口：读 `dir` 下五个 TSV（不存在即空表）；坏行、坏文件、超容量都只记进 `load_report`。
+    /// 加载入口：读活动代（兼容旧版根目录 TSV）；坏行、坏文件、超容量都只记进 `load_report`。
     /// `persist_every_commits` 夹到 ≥ 1：为 0 时打开即提示落盘、每次上屏都提示，没有意义。
     pub fn open(dir: &Path, config: LearnerConfig) -> FileLearner {
         let config = LearnerConfig {
@@ -185,6 +185,18 @@ impl Learner for FileLearner {
         self.tables.weight(text, &self.config)
     }
 
+    fn wubi86_weight(&self, code: &str, text: &str) -> u32 {
+        self.tables.wubi86.get(code, text)
+    }
+
+    fn record_wubi86(&mut self, code: &str, text: &str) -> Result<(), LearnError> {
+        if self.tables.wubi86.record(code, text) {
+            self.needs_persist = true;
+            self.since_persist = self.since_persist.saturating_add(1);
+        }
+        Ok(())
+    }
+
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)> {
         self.tables.personal_log_prob(context, word, &self.config)
     }
@@ -223,7 +235,7 @@ impl Learner for FileLearner {
         FileLearner::clear_statistics(self)
     }
 
-    /// 加载保护预检 → 标记待可见性变更（不合并快照）→ 原子发布完整五表代。
+    /// 加载保护预检 → 标记待可见性变更（不合并快照）→ 原子发布完整学习代。
     /// 无未保存变更时复用成功发布；失败保留待保存状态。上屏计数不论成败清零（spec §8.3）。
     fn persist(&mut self) -> Result<(), LearnError> {
         self.since_persist = 0;

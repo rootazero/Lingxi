@@ -99,6 +99,12 @@ impl Wubi86Table {
         Self::from_container(&Container::open_checked(path, check_header)?)
     }
 
+    /// Compare the decoded payload on the adoption path, never during key handling.
+    pub fn same_rows(&self, other: &Self) -> bool {
+        // Prefix indices are deterministic derivatives of the same grouped rows.
+        self.rows == other.rows
+    }
+
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, Wubi86Error> {
         Self::from_container(&Container::from_vec_checked(bytes, check_header)?)
     }
@@ -156,6 +162,10 @@ impl Wubi86Table {
             prefix_ranges,
             prefix_indices,
         })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
     }
 
     pub fn exact(&self, code: &str) -> &[Wubi86Row] {

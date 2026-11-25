@@ -425,6 +425,12 @@
  */
 #define LX_STAGE_MAINTAIN 8
 
+/**
+ * Repeatable distribution sidecar role for opting out of an official extension.
+ * The resource ID and path must match the active manifest; no payload is opened for this role.
+ */
+#define LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION 7
+
 #define CONTRACT_MAGIC 827480140
 
 #define L3_CONFIG_EVENT 72
@@ -541,6 +547,8 @@
 #define LX_RESOURCE_KIND_EMOJI_SEARCH 4
 
 #define LX_RESOURCE_KIND_LEVELS 5
+
+#define LX_RESOURCE_KIND_WUBI86 6
 
 #define LX_SELECTION_INTENT_PASSIVE 0
 
@@ -909,10 +917,10 @@ typedef struct LxHostImportedResourceV1 {
 } LxHostImportedResourceV1;
 
 /**
- * Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
- * at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
- * auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
- * sidecars from this array. A selected file that cannot be parsed is also rejected.
+ * Explicitly selected sidecar: 2 (English), 3 (Emoji), or 6 (Wubi 86), at most one of each.
+ * Role 6 must match the Wubi resource ID and path in the active manifest and its verified
+ * receipt. An active manifest declaring Wubi requires this role. Invalid or duplicate files
+ * and platform-owned roles (e.g. levels and auxiliary) return `LxStatus::InvalidArgument`.
  */
 typedef struct LxHostSidecarV1 {
     struct LxBytes resource_id;
@@ -1552,8 +1560,8 @@ LxStatus lx_host_set_first_row_count(struct lx_host *host,
                                      uint32_t first_row_count);
 
 /**
- * `lx_host_display_pinyin`：取当前 generation 的展示拼音（remaining keys 的标准
- * 拼音，UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
+ * `lx_host_display_pinyin`：取当前 generation 的显示文本（标准拼音或五笔原码，
+ * UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
  *
  * `expected_generation` 陈旧 → `STALE_RESULT` 且不返回旧文本；空串返回 `len=0`、
  * `ptr=null` 的 `Ok`。`out->ptr` 有效期与既有借用规范一致（下一次同 host 调用前）。
@@ -1828,8 +1836,8 @@ LxStatus lx_host_set_fuzzy_mask(struct lx_host *host,
 /**
  * 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
  *
- * 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
- * [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+ * 拼音系及空合成不改变帧。五笔合成中切换时重排并推进 generation，旧候选身份失效；
+ * 如需重绘，紧接着读取 `lx_host_current_frame`。值不变仍为成功 no-op。null 句柄或非法值返回
  * [`LxStatus::InvalidArgument`] 且不改状态。
  *
  * # Safety

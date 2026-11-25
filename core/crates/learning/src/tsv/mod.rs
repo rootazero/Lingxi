@@ -80,6 +80,13 @@ pub struct DatedPreferenceRow {
     pub last_day: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wubi86Row {
+    pub code: String,
+    pub text: String,
+    pub count: u32,
+}
+
 #[derive(Clone, Debug)]
 pub enum LoadRow {
     Expression(engine::PersonalExpression),
@@ -93,6 +100,7 @@ pub enum LoadRow {
     DatedCount(DatedCountRow),
     Ngram(NgramRow),
     DatedNgram(DatedNgramRow),
+    Wubi86(Wubi86Row),
 }
 
 /// 全部学习表的行与逻辑 tick。`dated_*` 是 v2 的精确证据投影；v1 字段保留给旧格式。
@@ -109,6 +117,7 @@ pub struct Rows {
     pub dated_counts: Vec<DatedCountRow>,
     pub ngrams: Vec<NgramRow>,
     pub dated_ngrams: Vec<DatedNgramRow>,
+    pub wubi86: Vec<Wubi86Row>,
 }
 
 impl Rows {
@@ -118,6 +127,12 @@ impl Rows {
             MAX_SELECTION_PREFERENCE_KEYS, MAX_TRANSITIONS, MAX_USER_WORDS,
         };
         match row {
+            LoadRow::Wubi86(row) => {
+                if self.wubi86.len() >= crate::wubi::MAX_ENTRIES {
+                    return false;
+                }
+                self.wubi86.push(row);
+            }
             LoadRow::Tick(tick) => self.tick = self.tick.max(tick),
             LoadRow::Day(day) => self.day = Some(self.day.map_or(day, |old| old.max(day))),
             LoadRow::Word(row) => {

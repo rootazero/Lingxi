@@ -176,6 +176,7 @@ impl Engine {
         self.clear_expression_memory();
         self.clear_auxiliary();
         self.base = base;
+        self.wubi86.candidates.clear();
         self.composition.clear();
         self.lattice = Lattice::new(Context::Start);
         self.last_commit = None;

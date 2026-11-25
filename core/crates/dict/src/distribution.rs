@@ -103,6 +103,11 @@ impl<'a> DistributionAdapter<'a> {
     /// Locate an official Wubi table only through the active manifest and its receipt.
     /// The caller still needs to open and validate the binary table.
     pub fn wubi86_path(&self) -> Result<Option<PathBuf>, CatalogError> {
+        Ok(self.wubi86_resource()?.map(|(_, path)| path))
+    }
+
+    /// Return the manifest's resource ID and the verified official payload path.
+    pub fn wubi86_resource(&self) -> Result<Option<(String, PathBuf)>, CatalogError> {
         let Some(active) = self.active_release_id else {
             return Ok(None);
         };
@@ -119,7 +124,7 @@ impl<'a> DistributionAdapter<'a> {
         let relative = official_path("wubi86", active, &resource.filename)?;
         let path = confined(self.root, &relative)?;
         validate_official_receipt(&path, &relative, resource, active, self.receipts)?;
-        Ok(Some(path))
+        Ok(Some((resource.id.clone(), path)))
     }
 
     pub fn snapshot(self) -> Result<LexiconSnapshot, CatalogError> {

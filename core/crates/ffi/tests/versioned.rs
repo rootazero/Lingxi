@@ -487,6 +487,150 @@ fn v1_create_preserves_case_sensitive_official_ids_and_skips_bad_extension() {
 }
 
 #[test]
+fn wubi_release_reload_validates_before_adoption() {
+    use dict::wubi::{Wubi86Row, Wubi86Table};
+    use ffi::host::resources::{LX_RESOURCE_KIND_WUBI86, lx_resource_validate_file};
+    use ffi::host::{lx_host_select_wubi_checked, lx_host_set_scheme, lx_host_wubi86_ready};
+
+    let root = tempfile::tempdir().unwrap();
+    let legacy = root.path().join("legacy.lx");
+    write_dictionary(&legacy);
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create(&config(&legacy), &mut host) },
+        LxStatus::Ok
+    );
+    assert_eq!(unsafe { lx_host_set_scheme(host, 1) }, LxStatus::Ok);
+    let mut output = ptr::null();
+    let mut old_identity = None;
+    for (release, shape, expected) in [
+        ("2026.11.25.1", Some("甲"), LxStatus::Ok),
+        ("2026.11.25.2", Some(""), LxStatus::InvalidArgument),
+        ("2026.11.25.3", Some("乙"), LxStatus::Ok),
+        ("2026.11.25.4", None, LxStatus::Ok),
+    ] {
+        let base_rel = format!("base/official/{release}/base.lx");
+        let base = root.path().join(&base_rel);
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        write_dictionary(&base);
+        let receipt = |path: &Path, id: &str, relative: &str| {
+            let mut receipt = imported(path, id, relative, 0).receipt;
+            receipt.release_id = bytes(release);
+            receipt
+        };
+        let mut receipts = vec![receipt(&base, "Base", &base_rel)];
+        let mut resources = vec![serde_json::json!({
+            "id":"Base", "kind":"base", "filename":"base.lx", "version":release,
+            "byte_length": receipts[0].byte_length, "sha256":SHA256_ZERO
+        })];
+        let shape_rel = format!("wubi86/official/{release}/shape.lx");
+        let path = root.path().join(&shape_rel);
+        let mut sidecars = Vec::new();
+        if let Some(shape) = shape {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let payload = if shape.is_empty() {
+                b"invalid table".to_vec()
+            } else {
+                Wubi86Table::encode(
+                    &[Wubi86Row {
+                        code: "a".into(),
+                        text: shape.into(),
+                        weight: 1,
+                    }],
+                    1,
+                )
+                .unwrap()
+            };
+            std::fs::write(&path, payload).unwrap();
+            let item = receipt(&path, "Shape", &shape_rel);
+            resources.push(serde_json::json!({
+                "id":"Shape", "kind":"wubi86", "filename":"shape.lx", "version":release,
+                "byte_length":item.byte_length, "sha256":SHA256_ZERO
+            }));
+            receipts.push(item);
+            sidecars.push(sidecar("Shape", &path, LX_RESOURCE_KIND_WUBI86));
+            assert_eq!(
+                unsafe {
+                    lx_resource_validate_file(
+                        LX_RESOURCE_KIND_WUBI86,
+                        bytes(path.to_str().unwrap()),
+                    )
+                },
+                expected
+            );
+        }
+        let mut manifest =
+            serde_json::json!({"schema_version":1,"release_id":release,"resources":resources});
+        if shape.is_some() {
+            manifest["capabilities"] = serde_json::json!({"wubi86":1});
+        }
+        let manifest = manifest.to_string();
+        let mut input = distribution(root.path(), &[], &[], &sidecars);
+        input.manifest_bytes = bytes(&manifest);
+        input.active_release_id = bytes(release);
+        input.receipts = receipts.as_ptr();
+        input.receipts_count = receipts.len() as u32;
+        let before = frame_content(host);
+        if shape.is_some_and(|text| !text.is_empty()) {
+            let mut wrong = input;
+            let wrong_sidecar = [sidecar("wrong", &path, LX_RESOURCE_KIND_WUBI86)];
+            wrong.sidecars = wrong_sidecar.as_ptr();
+            assert_eq!(
+                unsafe { lx_host_reload_v1(host, &wrong) },
+                LxStatus::InvalidArgument
+            );
+            assert_eq!(frame_content(host), before);
+        }
+        assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, expected);
+        let mut ready = 0;
+        assert_eq!(
+            unsafe { lx_host_wubi86_ready(host, &mut ready) },
+            LxStatus::Ok
+        );
+        assert_eq!(ready, u32::from(shape.is_some()));
+        if expected != LxStatus::Ok {
+            assert_eq!(frame_content(host), before);
+            continue;
+        }
+        let frame = frame_content(host);
+        assert!(frame.preedit.is_empty());
+        assert!(frame.candidates.is_empty());
+        if let Some(shape) = shape {
+            assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
+            feed(host, "a");
+            let frame = frame_content(host);
+            assert_eq!(frame.candidates[0].0, shape);
+            assert_eq!(
+                unsafe { lx_host_current_frame(host, &mut output) },
+                LxStatus::Ok
+            );
+            let session = unsafe { (*output).session_id };
+            if let Some((old_session, old_generation)) = old_identity {
+                assert_eq!(
+                    unsafe {
+                        lx_host_select_wubi_checked(
+                            host,
+                            old_session,
+                            old_generation,
+                            0,
+                            &mut output,
+                        )
+                    },
+                    LxStatus::StaleResult
+                );
+                assert_eq!(frame_content(host), frame);
+            }
+            old_identity = Some((session, frame.generation));
+        } else {
+            assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::NotFound);
+            assert_eq!(unsafe { lx_host_set_scheme(host, 1) }, LxStatus::Ok);
+            assert_eq!(frame_content(host), frame);
+        }
+    }
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn active_official_release_without_manifest_rejects_create_and_reload() {
     let fixture = ReloadFixture::new();
     let records = [fixture.replacement_record()];

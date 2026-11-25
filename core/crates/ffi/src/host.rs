@@ -20,10 +20,13 @@ use core::slice;
 use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use dict::distribution::{FileIdentity, ImportedResource, VerificationReceipt};
+use dict::distribution::{
+    DistributionAdapter, FileIdentity, ImportedResource, VerificationReceipt,
+};
 use dict::manifest::LexiconKind;
+use dict::wubi::Wubi86Table;
 #[cfg(test)]
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
@@ -775,6 +778,7 @@ struct DistributionSnapshot {
     root: PathBuf,
     base_path: PathBuf,
     sidecars: Vec<(u32, PathBuf)>,
+    wubi86: Option<Arc<Wubi86Table>>,
 }
 
 unsafe fn distribution_snapshot(
@@ -890,21 +894,50 @@ unsafe fn distribution_snapshot(
         }
         unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
     };
+    let wubi_resource = DistributionAdapter {
+        root: &root,
+        manifest_bytes: manifest,
+        active_release_id: active_ref,
+        previous_release_id: previous_ref,
+        imported_selection_ids: &selection,
+        imported: &imported,
+        receipts: &receipts,
+    }
+    .wubi86_resource()
+    .map_err(|_| LxStatus::InvalidArgument)?;
     let mut selected_sidecars = Vec::new();
+    let mut wubi86 = None;
     let mut singleton_roles = std::collections::BTreeSet::new();
     for sidecar in sidecars {
-        if !matches!(sidecar.role, 2 | 3) {
+        if !matches!(sidecar.role, 2 | 3 | resources::LX_RESOURCE_KIND_WUBI86) {
             return Err(LxStatus::InvalidArgument);
         }
         if !singleton_roles.insert(sidecar.role) {
             return Err(LxStatus::InvalidArgument);
         }
-        let _ = unsafe { read_text(sidecar.resource_id) }?;
+        let id = unsafe { read_text(sidecar.resource_id) }?;
         let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if sidecar.role == resources::LX_RESOURCE_KIND_WUBI86 {
+            let (official_id, official_path) =
+                wubi_resource.as_ref().ok_or(LxStatus::InvalidArgument)?;
+            if &id != official_id || &path != official_path {
+                return Err(LxStatus::InvalidArgument);
+            }
+            wubi86 = Some(Arc::new(
+                Wubi86Table::open(official_path)
+                    .ok()
+                    .filter(|table| !table.is_empty())
+                    .ok_or(LxStatus::InvalidArgument)?,
+            ));
+            continue;
+        }
         if !path.is_file() {
             return Err(LxStatus::NotFound);
         }
         selected_sidecars.push((sidecar.role, path));
+    }
+    if wubi_resource.is_some() && wubi86.is_none() {
+        return Err(LxStatus::InvalidArgument);
     }
     let selected_ids: std::collections::BTreeSet<_> =
         selection.iter().map(String::as_str).collect();
@@ -943,6 +976,7 @@ unsafe fn distribution_snapshot(
         root,
         base_path,
         sidecars: selected_sidecars,
+        wubi86,
     })
 }
 
@@ -1545,6 +1579,7 @@ unsafe fn reload_distribution_impl(
         root,
         base_path,
         sidecars,
+        wubi86,
     } = unsafe { distribution_snapshot(input) }?;
     let english_path = sidecars
         .iter()
@@ -1557,7 +1592,7 @@ unsafe fn reload_distribution_impl(
     let source_path = CString::new(base_path.to_string_lossy().as_bytes())
         .map_err(|_| LxStatus::InvalidArgument)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    let engine_frame = inner
+    inner
         .engine
         .reload_snapshot_with_sidecars(&root, &snapshot, english_path, emoji_path)
         .map_err(|error| match error {
@@ -1570,6 +1605,12 @@ unsafe fn reload_distribution_impl(
     inner.window_start = 0;
     inner.highlight = 0;
     inner.view_limit = 0;
+    if inner.is_wubi86() {
+        let _ = inner.ai.runtime.invalidate_l3_auto();
+        crate::translation_utilities::invalidate_mode(inner, inner.last_event_ms);
+        inner.utilities.invalidate_input_mode();
+    }
+    let engine_frame = inner.engine.replace_wubi86_table(wubi86);
     inner.preedit.clone_from(&engine_frame.preedit);
     inner.truncated = engine_frame.truncated;
     inner.source_path = source_path;

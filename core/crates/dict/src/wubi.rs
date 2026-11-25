@@ -158,6 +158,10 @@ impl Wubi86Table {
         })
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     pub fn exact(&self, code: &str) -> &[Wubi86Row] {
         let start = self.rows.partition_point(|row| row.code.as_str() < code);
         let end = self.rows.partition_point(|row| row.code.as_str() <= code);

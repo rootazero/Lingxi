@@ -1,6 +1,8 @@
 # Windows 系统候选框：固定 L1 宽度与本地 L2
 
-**状态：待用户审批。** 已选系统 TSF 本地 L2 路线；本文获批后，只在明确列出的范围内修订[原 TSF 设计](2026-11-22-windows-tsf-ime-design.md)的候选布局与「不做跨 App L2」条款。其余隐私、编辑、安装与实机验收边界仍有效。产品行为以[键盘 v2.0 规范](../plans/2026-10-20-keyboard-input-v2-spec.md)为准。
+**状态：用户已确认设计；尚未实施或验收。** 本文只在明确列出的范围内修订[原 TSF 设计](2026-11-22-windows-tsf-ime-design.md)的候选布局与「不做跨 App L2」条款。其余隐私、编辑、安装与实机验收边界仍有效。产品行为以[键盘 v2.0 规范](../plans/2026-10-20-keyboard-input-v2-spec.md)为准。
+
+实施拆分：[系统 L1](../plans/2026-11-25-windows-tsf-candidate-l1.md)、[工作台 L2 布局](../plans/2026-11-25-windows-workbench-l2-presentation.md)、[系统本地 L2](../plans/2026-11-25-windows-tsf-local-l2.md)。
 
 ## 用户目标与事实依据
 

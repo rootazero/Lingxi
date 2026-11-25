@@ -100,6 +100,28 @@ pub struct DistributionAdapter<'a> {
 }
 
 impl<'a> DistributionAdapter<'a> {
+    /// Locate an official Wubi table only through the active manifest and its receipt.
+    /// The caller still needs to open and validate the binary table.
+    pub fn wubi86_path(&self) -> Result<Option<PathBuf>, CatalogError> {
+        let Some(active) = self.active_release_id else {
+            return Ok(None);
+        };
+        let manifest = ReleaseManifest::parse(self.manifest_bytes)?;
+        if manifest.release_id != active {
+            return Err(
+                DistributionError::Manifest("active release identity mismatch".into()).into(),
+            );
+        }
+        validate_path_component(active)?;
+        let Some(resource) = manifest.resources.iter().find(|r| r.kind == "wubi86") else {
+            return Ok(None);
+        };
+        let relative = official_path("wubi86", active, &resource.filename)?;
+        let path = confined(self.root, &relative)?;
+        validate_official_receipt(&path, &relative, resource, active, self.receipts)?;
+        Ok(Some(path))
+    }
+
     pub fn snapshot(self) -> Result<LexiconSnapshot, CatalogError> {
         build_snapshot(
             self.root,
@@ -288,6 +310,7 @@ fn imported_entry(
         &item.receipt,
         None,
     )?;
+    validate_lexicon_payload(&path)?;
     let manifest = local_manifest(id, item.kind, &item.path, item.entry_count)?;
     Ok((manifest, fingerprint, path))
 }
@@ -306,6 +329,7 @@ fn official_path(kind: &str, release: &str, filename: &str) -> Result<PathBuf, D
     let category = match kind {
         "base" => "base",
         "extension" => "extensions",
+        "wubi86" => "wubi86",
         _ => {
             return Err(DistributionError::Resource {
                 id: filename.into(),
@@ -363,6 +387,18 @@ fn confined(root: &Path, relative: &Path) -> Result<PathBuf, DistributionError> 
 }
 
 fn validate_receipt_and_payload(
+    path: &Path,
+    relative: &Path,
+    resource: &Resource,
+    release: &str,
+    receipts: &[VerificationReceipt],
+) -> Result<PayloadFingerprint, CatalogError> {
+    let fingerprint = validate_official_receipt(path, relative, resource, release, receipts)?;
+    validate_lexicon_payload(path)?;
+    Ok(fingerprint)
+}
+
+fn validate_official_receipt(
     path: &Path,
     relative: &Path,
     resource: &Resource,
@@ -460,10 +496,6 @@ fn validate_receipt(
         }
         .into());
     }
-    crate::Dictionary::open(path).map_err(|error| CatalogError::Payload {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    })?;
     Ok(PayloadFingerprint {
         len: meta.len(),
         modified: meta
@@ -472,6 +504,15 @@ fn validate_receipt(
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| (d.as_secs(), d.subsec_nanos())),
     })
+}
+
+fn validate_lexicon_payload(path: &Path) -> Result<(), CatalogError> {
+    crate::Dictionary::open(path)
+        .map(|_| ())
+        .map_err(|error| CatalogError::Payload {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        })
 }
 
 fn release_lexicon_ids(
@@ -706,6 +747,26 @@ impl ReleaseManifest {
             .iter()
             .map(Resource::from_value)
             .collect::<Result<Vec<_>, _>>()?;
+        let wubi_capability = object
+            .get("capabilities")
+            .map(JsonValue::object)
+            .transpose()?
+            .and_then(|caps| caps.get("wubi86"));
+        let mut wubi = resources.iter().filter(|r| r.kind == "wubi86");
+        let valid_wubi = match wubi.next() {
+            None => wubi_capability.is_none(),
+            Some(r) => {
+                wubi.next().is_none()
+                    && wubi_capability.and_then(JsonValue::number_opt) == Some(1)
+                    && r.filename.ends_with(".lx")
+                    && r.version == release_id
+            }
+        };
+        if !valid_wubi {
+            return Err(DistributionError::Manifest(
+                "invalid Wubi 86 resource or capability".into(),
+            ));
+        }
         let mut ids = BTreeMap::new();
         for resource in &resources {
             if resource.filename == "manifest.json" {

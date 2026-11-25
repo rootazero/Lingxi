@@ -43,6 +43,28 @@ class ReleaseTests(unittest.TestCase):
         self.save_recipe()
         self.output = self.root / "release"
 
+    def testWubiChannelPreservesLegacySeries(self):
+        legacy = self.build()
+        channel = {"schema_version": 1, "releases": []}
+        url = "https://example.com/manifest.json"
+        channel = release.promote_channel(channel, self.output, "legacy", url)
+        wubi = dict(legacy["resources"][0], id="official-wubi86", kind="wubi86", filename="wubi86.lx")
+        manifest = dict(legacy, resources=[*legacy["resources"], wubi])
+        with self.assertRaises(ValueError):
+            release.validate_manifest(manifest)
+        manifest["capabilities"] = dict(legacy["capabilities"], wubi86=1)
+        with self.assertRaises(ValueError):
+            release.validate_manifest(dict(manifest, resources=[*manifest["resources"], dict(wubi, id="duplicate", filename="duplicate.lx")]))
+        with self.assertRaises(ValueError):
+            release.validate_manifest(dict(manifest, resources=[*legacy["resources"], dict(wubi, filename="../wubi86.lx")]))
+        (self.output / "wubi86.lx").write_bytes((self.output / "base.lx").read_bytes())
+        release.write_json(self.output / "manifest.json", manifest)
+        with self.assertRaises(ValueError):
+            release.promote_channel(channel, self.output, "legacy", url)
+        promoted = release.promote_channel(channel, self.output, "wubi86-v1", url)
+        self.assertEqual(promoted["releases"][:-1], channel["releases"])
+        self.assertEqual([r for r in promoted["releases"] if r["capabilities"] == legacy["capabilities"]], channel["releases"])
+
     def test_golden_lexical_companions_share_the_release_contract(self):
         manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")
         self.assertEqual(manifest["capabilities"]["lexical_tables"], 1)

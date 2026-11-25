@@ -12,7 +12,8 @@ from urllib.request import Request, urlopen
 
 MAX_RELEASE_MANIFEST_BYTES = 256 * 1024
 MAX_LEXICONS = 256  # native distribution adapter, excluding sidecars
-KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license"}
+KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license", "wubi86"}
+WUBI_SERIES = "wubi86-v1"
 
 
 def safe_name(value):
@@ -49,6 +50,13 @@ def validate_manifest(manifest):
     if not isinstance(capabilities, dict) or not capabilities or any(type(v) is not int or v < 1 for v in capabilities.values()):
         raise ValueError("invalid capabilities")
     resources = manifest["resources"]
+    wubi = [r for r in resources if r["kind"] == "wubi86"]
+    valid_wubi = (
+        len(wubi) == 1 and capabilities.get("wubi86") == 1 and wubi[0]["filename"].endswith(".lx")
+        if wubi else "wubi86" not in capabilities
+    )
+    if not valid_wubi:
+        raise ValueError("wubi86 requires one .lx resource and capability wubi86:1")
     ids = [safe_name(x["id"]) for x in resources]
     names = [safe_name(x["filename"]) for x in resources]
     if not ids or len(ids) != len(set(ids)) or len(names) != len(set(names)) or "manifest.json" in names:
@@ -148,6 +156,8 @@ def promote_channel(channel: dict, directory: Path, series: str, manifest_url: s
     safe_name(series)
     require_url(manifest_url)
     manifest = verify_release(directory)
+    if (series == WUBI_SERIES) != (manifest["capabilities"].get("wubi86") == 1):
+        raise ValueError("wubi86 releases require the wubi86-v1 series")
     if manifest["release_id"] in channel.get("withdrawn_release_ids", []):
         raise ValueError("cannot promote withdrawn release")
     entry = dict(series=series, release_id=manifest["release_id"], manifest_url=manifest_url,

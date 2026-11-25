@@ -425,6 +425,12 @@
  */
 #define LX_STAGE_MAINTAIN 8
 
+/**
+ * Repeatable distribution sidecar role for opting out of an official extension.
+ * The resource ID and path must match the active manifest; no payload is opened for this role.
+ */
+#define LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION 7
+
 #define CONTRACT_MAGIC 827480140
 
 #define L3_CONFIG_EVENT 72

@@ -903,16 +903,21 @@ unsafe fn distribution_snapshot(
     };
     let mut selected_sidecars = Vec::new();
     let mut selected_wubi = None;
+    let mut excluded_extensions = Vec::new();
     let mut singleton_roles = std::collections::BTreeSet::new();
     for sidecar in sidecars {
+        let id = unsafe { read_text(sidecar.resource_id) }?;
+        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if sidecar.role == crate::abi::LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION {
+            excluded_extensions.push((id, path));
+            continue;
+        }
         if !matches!(sidecar.role, 2 | 3 | resources::LX_RESOURCE_KIND_WUBI86) {
             return Err(LxStatus::InvalidArgument);
         }
         if !singleton_roles.insert(sidecar.role) {
             return Err(LxStatus::InvalidArgument);
         }
-        let id = unsafe { read_text(sidecar.resource_id) }?;
-        let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
         if sidecar.role == resources::LX_RESOURCE_KIND_WUBI86 {
             selected_wubi = Some((id, path));
             continue;
@@ -931,14 +936,14 @@ unsafe fn distribution_snapshot(
     {
         return Err(LxStatus::InvalidArgument);
     }
-    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_diagnostics(
+    let (snapshot, diagnostics) = dict::distribution::build_snapshot_with_extension_exclusions(
         &root,
         manifest,
         active_ref,
-        previous_ref,
         &selection,
         &imported,
         &receipts,
+        &excluded_extensions,
     )
     .map_err(|_| LxStatus::Internal)?;
     let official_wubi = DistributionAdapter {

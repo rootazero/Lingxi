@@ -483,6 +483,29 @@ fn v1_create_preserves_case_sensitive_official_ids_and_skips_bad_extension() {
     let frame = frame_content(host);
     assert!(frame.candidates.iter().any(|(text, ..)| text == "好"));
     assert!(frame.candidates.iter().any(|(text, ..)| text == "郝"));
+
+    let role = ffi::abi::LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION;
+    for exclusions in [
+        vec![sidecar("Base", &base, role)],
+        vec![sidecar("base", &base, role)],
+        vec![
+            sidecar("base", &extension, role),
+            sidecar("base", &extension, role),
+        ],
+    ] {
+        input.sidecars = exclusions.as_ptr();
+        input.sidecars_count = exclusions.len() as u32;
+        assert_ne!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+        assert_eq!(frame_content(host), frame);
+    }
+    let exclusions = [sidecar("base", &extension, role)];
+    input.sidecars = exclusions.as_ptr();
+    input.sidecars_count = exclusions.len() as u32;
+    assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+    feed(host, "hao");
+    let frame = frame_content(host);
+    assert!(frame.candidates.iter().any(|(text, ..)| text == "好"));
+    assert!(!frame.candidates.iter().any(|(text, ..)| text == "郝"));
     unsafe { lx_host_destroy(host) };
 }
 

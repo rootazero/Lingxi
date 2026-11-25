@@ -363,6 +363,10 @@ pub struct LxHostImportedResourceV1 {
     pub receipt: LxHostVerificationReceiptV1,
 }
 
+/// Repeatable distribution sidecar role for opting out of an official extension.
+/// The resource ID and path must match the active manifest; no payload is opened for this role.
+pub const LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION: u32 = 7;
+
 /// Borrowed distribution metadata. All pointed-to data is consumed during the call only.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

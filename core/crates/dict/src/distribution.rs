@@ -185,6 +185,28 @@ pub fn build_snapshot_with_diagnostics(
     imported: &[ImportedResource],
     receipts: &[VerificationReceipt],
 ) -> Result<(LexiconSnapshot, Vec<String>), CatalogError> {
+    build_snapshot_with_extension_exclusions(
+        root,
+        manifest_bytes,
+        active_release_id,
+        imported_selection_ids,
+        imported,
+        receipts,
+        &[],
+    )
+}
+
+/// Apply host-owned extension choices without discarding the active release or its sidecars.
+/// Each exclusion must name an official extension at its exact release path.
+pub fn build_snapshot_with_extension_exclusions(
+    root: &Path,
+    manifest_bytes: &[u8],
+    active_release_id: Option<&str>,
+    imported_selection_ids: &[String],
+    imported: &[ImportedResource],
+    receipts: &[VerificationReceipt],
+    excluded_extensions: &[(String, PathBuf)],
+) -> Result<(LexiconSnapshot, Vec<String>), CatalogError> {
     let mut diagnostics = Vec::new();
     let active = active_release_id;
     let manifest = match (manifest_bytes, active) {
@@ -196,6 +218,13 @@ pub fn build_snapshot_with_diagnostics(
         }
         _ => Some(ReleaseManifest::parse(manifest_bytes).map_err(CatalogError::from)?),
     };
+    let mut excluded: BTreeMap<_, _> = excluded_extensions
+        .iter()
+        .map(|(id, path)| (id.as_str(), path.as_path()))
+        .collect();
+    if excluded.len() != excluded_extensions.len() {
+        return Err(DistributionError::Manifest("duplicate extension exclusion".into()).into());
+    }
     let mut entries = Vec::new();
     let mut provenance = BTreeMap::new();
     let mut base_seen = false;
@@ -223,6 +252,18 @@ pub fn build_snapshot_with_diagnostics(
                 return Err(DistributionError::Duplicate(resource.id.clone()).into());
             }
             let resource_id = resource.id.clone();
+            if kind == LexiconKind::Domain
+                && let Some(path) = excluded.remove(resource_id.as_str())
+            {
+                let relative = official_path(&resource.kind, release_id, &resource.filename)?;
+                if root.join(relative) != path {
+                    return Err(DistributionError::Manifest(
+                        "extension exclusion path mismatch".into(),
+                    )
+                    .into());
+                }
+                continue;
+            }
             let result: Result<(LexiconManifest, PayloadFingerprint, PathBuf), CatalogError> =
                 (|| {
                     validate_path_component(&resource.filename)?;
@@ -266,6 +307,11 @@ pub fn build_snapshot_with_diagnostics(
                 Err(error) => return Err(error),
             }
         }
+    }
+    if !excluded.is_empty() {
+        return Err(
+            DistributionError::Manifest("unknown official extension exclusion".into()).into(),
+        );
     }
     let selected: BTreeMap<_, _> = imported_selection_ids
         .iter()

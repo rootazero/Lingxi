@@ -2378,8 +2378,8 @@ pub unsafe extern "C" fn lx_host_set_fuzzy_mask(host: *mut LxHost, mask: u32) ->
 
 /// 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
 ///
-/// 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
-/// [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+/// 拼音系及空合成不改变帧。五笔合成中切换时重排并推进 generation，旧候选身份失效；
+/// 如需重绘，紧接着读取 `lx_host_current_frame`。值不变仍为成功 no-op。null 句柄或非法值返回
 /// [`LxStatus::InvalidArgument`] 且不改状态。
 ///
 /// # Safety
@@ -2394,8 +2394,22 @@ pub unsafe extern "C" fn lx_host_set_learning_enabled(host: *mut LxHost, enabled
                 return LxStatus::InvalidArgument;
             }
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            inner.engine.set_learning(enabled == 1);
-            inner.statistics.set_enabled(enabled == 1);
+            let enabled = enabled == 1;
+            let refresh = inner.is_wubi86()
+                && !inner.preedit.is_empty()
+                && inner.engine.learning_enabled() != enabled;
+            inner.engine.set_learning(enabled);
+            inner.statistics.set_enabled(enabled);
+            if refresh {
+                inner.invalidate_candidates();
+                inner.generation = inner.generation.wrapping_add(1);
+                inner.window_start = 0;
+                inner.highlight = 0;
+                inner.view_limit = 0;
+                if let Err(status) = inner.publish() {
+                    return status;
+                }
+            }
             LxStatus::Ok
         },
         LxStatus::Internal,

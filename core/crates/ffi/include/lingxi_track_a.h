@@ -1828,8 +1828,8 @@ LxStatus lx_host_set_fuzzy_mask(struct lx_host *host,
 /**
  * 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
  *
- * 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
- * [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+ * 拼音系及空合成不改变帧。五笔合成中切换时重排并推进 generation，旧候选身份失效；
+ * 如需重绘，紧接着读取 `lx_host_current_frame`。值不变仍为成功 no-op。null 句柄或非法值返回
  * [`LxStatus::InvalidArgument`] 且不改状态。
  *
  * # Safety

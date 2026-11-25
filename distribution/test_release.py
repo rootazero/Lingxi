@@ -2,6 +2,8 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -72,6 +74,17 @@ class ReleaseTests(unittest.TestCase):
         promoted = release.promote_channel(channel, self.output, "wubi86-v1", url)
         self.assertEqual(promoted["releases"][:-1], channel["releases"])
         self.assertEqual([r for r in promoted["releases"] if r["capabilities"] == legacy["capabilities"]], channel["releases"])
+
+    def test_workflow_verifier_accepts_legacy_release_without_recipe_tools(self):
+        self.build()
+        script = Path(__file__).parent / "repository/verify_release_series.py"
+        verifier = self.root / script.name
+        verifier.write_bytes(script.read_bytes())
+        command = [sys.executable, str(verifier), str(self.output / "manifest.json"), "--series"]
+        subprocess.run(command + ["lx1"], cwd=self.root, check=True, capture_output=True, text=True)
+        mismatch = subprocess.run(command + ["wubi86-v1"], cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn("wubi86-v1", mismatch.stderr)
 
     def test_golden_lexical_companions_share_the_release_contract(self):
         manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")

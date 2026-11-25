@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
           python3 tools/distribution/release.py build --source output --output release --release-id "$RELEASE_ID" --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_ID"
-          python3 tools/distribution/release.py verify release --series "$SERIES"
+          python3 verify_release_series.py release/manifest.json --series "$SERIES"
           gh release create "$RELEASE_ID" release/* --draft --title "$RELEASE_ID" --notes-file CHANGELOG.md
           gh release download "$RELEASE_ID" --dir draft-verification
           cmp release/manifest.json draft-verification/manifest.json
@@ -119,7 +119,7 @@ jobs:
       - name: Verify release series before publication or promotion
         env:
           SERIES: ${{ inputs.series }}
-        run: python3 tools/distribution/release.py verify release --series "$SERIES"
+        run: python3 verify_release_series.py release/manifest.json --series "$SERIES"
       - name: Publish draft
         if: ${{ !inputs.promote_existing }}
         env:

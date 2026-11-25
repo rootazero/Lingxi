@@ -10,16 +10,13 @@ import tempfile
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-MAX_RELEASE_MANIFEST_BYTES = 256 * 1024
+if __package__:
+    from .repository.verify_release_series import MAX_RELEASE_MANIFEST_BYTES, safe_name, validate_release_series
+else:
+    from repository.verify_release_series import MAX_RELEASE_MANIFEST_BYTES, safe_name, validate_release_series
+
 MAX_LEXICONS = 256  # native distribution adapter, excluding sidecars
 KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license", "wubi86"}
-WUBI_SERIES = "wubi86-v1"
-
-
-def safe_name(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or value in {".", ".."}:
-        raise ValueError(f"unsafe name: {value!r}")
-    return value
 
 
 def require_url(value):
@@ -144,10 +141,7 @@ def read_manifest(directory: Path) -> dict:
 def verify_release(directory: Path, *, series: str | None = None) -> dict:
     manifest = read_manifest(directory)
     if series is not None:
-        safe_name(series)
-        has_wubi = manifest["capabilities"].get("wubi86") == 1
-        if (series == WUBI_SERIES) != has_wubi:
-            raise ValueError("the wubi86-v1 series and wubi86 capability must be used together")
+        validate_release_series(manifest, series)
     for resource in manifest["resources"]:
         path = directory / resource["filename"]
         if path.is_symlink() or not path.is_file() or path.stat().st_size != resource["byte_length"] or digest(path) != resource["sha256"]:

@@ -1452,9 +1452,33 @@ public final class InputController: IMKInputController {
             let selected: FrameSnapshot?
             if isWubiActive {
                 guard let originatingFrame, originatingFrame.generation == payload.generation else { return nil }
+                // 识别绑定：只从本次点击所基于的原始帧读候选文本，绝不按前 8 条聚合
+                // 上下文或其他缓存推测；窗口外（需要重算/已失效）按 stale 消费，
+                // 绝不复用该 index 猜测敏感性。
+                guard payload.absoluteIndex >= originatingFrame.windowStart else { return nil }
+                let relativeIndex = Int(payload.absoluteIndex - originatingFrame.windowStart)
+                guard relativeIndex < originatingFrame.candidates.count else { return nil }
+                let candidateText = originatingFrame.candidates[relativeIndex].text
+                // 单行检查会错过关键字和数字分属两次提交的切割攻击（先提交含关键字的文本，再在下一轮选只含
+                // 数字的候选行），所以还要把本会话已提交的文本和当前连续 token（都有界，与
+                // `privacyLocalContext()` 同次排序）拼在候选文本前再检一遍；绝不用 `privacyCandidateContext`，
+                // 它聚合了前 8 条互不相关的候选，会把它们拼成假阳性或假阴性的关键字/数字拼接。
+                let ownContext = privacyOwnCommittedContext
+                let activeToken = asciiStructure.token
+                var boundedParts: [String] = []
+                if !ownContext.isEmpty { boundedParts.append(ownContext) }
+                if !activeToken.isEmpty { boundedParts.append(activeToken) }
+                boundedParts.append(candidateText)
+                let boundedCombined = boundedParts.joined()
+                // 复用现有缓存的总门禁结论（包括未知 bundle / 安全输入 / 隐私模式 / 应用级禁用学习 / 暂停学习），
+                // 而不是在这里单独重构一套，避免两处逻辑跑偏。
+                let allowLearning = lastPrivacyDecision?.learningAllowed == true
+                    && InputPrivacyPolicy.sensitiveKinds(in: candidateText).isEmpty
+                    && InputPrivacyPolicy.sensitiveKinds(in: boundedCombined).isEmpty
                 selected = try? bridge?.selectWubiChecked(sessionID: originatingFrame.sessionId,
                                                          generation: originatingFrame.generation,
-                                                         index: payload.absoluteIndex)
+                                                         index: payload.absoluteIndex,
+                                                         allowLearning: allowLearning)
             } else {
                 selected = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs),
                                                selectionIntent: selectionIntent, client: session?.client)

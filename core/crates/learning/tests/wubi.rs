@@ -60,8 +60,14 @@ fn wubi_learning_is_exact_private_and_persistent() {
     let a_order = first(&type_code(&mut engine, "a")).to_string();
     assert!(matches!(a_order.as_str(), "工" | "式"));
     assert_eq!(first(&type_code(&mut engine, "aa")), "攻");
+    // Raw `KeyEvent::Select` never learns (it has no privacy decision for the resolved
+    // text); `select_wubi86_checked` with `allow_learning = true` is the sole path that
+    // can make this selection learnable.
     assert_eq!(
-        engine.handle(KeyEvent::Select(1)).commit.as_deref(),
+        engine
+            .select_wubi86_checked(1, usize::MAX, true)
+            .commit
+            .as_deref(),
         Some("戒")
     );
     assert_eq!(first(&type_code(&mut engine, "aa")), "戒");

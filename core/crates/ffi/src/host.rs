@@ -5280,7 +5280,31 @@ mod tests {
     }
 }
 
+/// Shared staleness/bounds check for the checked Wubi select entries: the row must
+/// still belong to the frame the caller originated from (same session + generation)
+/// and the display index must still be in range. Returns the Engine base index.
+fn validated_wubi_select_index(
+    inner: &mut LxHostInner,
+    session_id: u64,
+    generation: u64,
+    index: u32,
+) -> Result<u32, LxStatus> {
+    if !inner.is_wubi86() || inner.session_id != session_id || inner.generation != generation {
+        return Err(LxStatus::StaleResult);
+    }
+    match inner.display_total() {
+        Ok(total) if (index as usize) < total => (),
+        _ => return Err(LxStatus::InvalidArgument),
+    }
+    Ok(inner.base_index(index))
+}
+
 /// Select a Wubi row only from its originating published frame.
+///
+/// This entry never feeds the learner: it dispatches through the engine's raw
+/// `Select` path, same as the legacy `LX_EV_SPACE` / `LX_EV_DIGIT` events, none of
+/// which carry a privacy decision for the resolved candidate text. Use
+/// `lx_host_select_wubi_checked_learnable` for a selection that may be learned.
 /// # Safety
 /// `host` must be a live handle and `out_frame` writable.
 #[unsafe(no_mangle)]
@@ -5301,17 +5325,79 @@ pub unsafe extern "C" fn lx_host_select_wubi_checked(
                 return LxStatus::InvalidArgument;
             }
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            if !inner.is_wubi86()
-                || inner.session_id != session_id
-                || inner.generation != generation
-            {
-                return LxStatus::StaleResult;
+            let base = match validated_wubi_select_index(inner, session_id, generation, index) {
+                Ok(base) => base,
+                Err(status) => return status,
+            };
+            match inner.handle_key(KeyEvent::Select(base), false) {
+                Ok((frame, _)) => {
+                    unsafe {
+                        *out_frame = frame;
+                    }
+                    LxStatus::Ok
+                }
+                Err(status) => status,
             }
-            match inner.display_total() {
-                Ok(total) if (index as usize) < total => (),
-                _ => return LxStatus::InvalidArgument,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Select a Wubi row only from its originating published frame, with an explicit
+/// per-call learning override.
+///
+/// `allow_learning == 0` commits the resolved candidate text without feeding the
+/// learner for this single selection, regardless of the engine's global learning
+/// switch (`lx_host_set_learning_enabled`): it never flips that switch and never
+/// republishes a frame for it, so no other session/app observes a pause. Host
+/// callers use this when the identity-bound candidate text at `index` (read from
+/// the same originating frame used for staleness checking) matches the local
+/// privacy policy's sensitive-content rules.
+///
+/// Staleness / bounds checking is identical to `lx_host_select_wubi_checked`: a
+/// session/generation mismatch or an out-of-range index is rejected rather than
+/// silently reused.
+/// # Safety
+/// `host` must be a live handle and `out_frame` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_wubi_checked_learnable(
+    host: *mut LxHost,
+    session_id: u64,
+    generation: u64,
+    index: u32,
+    allow_learning: u32,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe {
+        clear_slice_borrow(host);
+        clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            if host.is_null() || out_frame.is_null() || allow_learning > 1 {
+                return LxStatus::InvalidArgument;
             }
-            match inner.handle_key(KeyEvent::Select(inner.base_index(index)), false) {
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let base = match validated_wubi_select_index(inner, session_id, generation, index) {
+                Ok(base) => base,
+                Err(status) => return status,
+            };
+            let keys_before = inner.engine.keys().to_vec();
+            let segments_before = inner.engine.segment_count();
+            let auxiliary_before = inner.engine.auxiliary_snapshot();
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+            let engine_frame =
+                inner
+                    .engine
+                    .select_wubi86_checked(base as usize, usize::MAX, allow_learning == 1);
+            match inner.finish_key_transaction(
+                engine_frame,
+                &keys_before,
+                segments_before,
+                &auxiliary_before,
+                false,
+            ) {
                 Ok((frame, _)) => {
                     unsafe {
                         *out_frame = frame;

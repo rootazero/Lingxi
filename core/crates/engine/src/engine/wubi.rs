@@ -157,9 +157,16 @@ impl Engine {
                 self.wubi86.candidates.clear();
                 self.enter()
             }
-            KeyEvent::Space => self.select_wubi86(0),
-            KeyEvent::Select(index) => self.select_wubi86(index as usize),
-            KeyEvent::Digit(digit @ b'1'..=b'9') => self.select_wubi86(usize::from(digit - b'1')),
+            // Raw Space/Select/Digit and the legacy `lx_host_select_wubi_checked` FFI entry
+            // (which forwards here via `KeyEvent::Select`) never see a privacy decision for
+            // the resolved candidate text, so they must always commit without learning.
+            // `lx_host_select_wubi_checked_learnable` is the sole ABI path that can set
+            // `allow_learning = true`.
+            KeyEvent::Space => self.select_wubi86(0, false),
+            KeyEvent::Select(index) => self.select_wubi86(index as usize, false),
+            KeyEvent::Digit(digit @ b'1'..=b'9') => {
+                self.select_wubi86(usize::from(digit - b'1'), false)
+            }
             _ => None,
         };
         let mut frame = self.frame_with_candidate_limit(limit);
@@ -168,12 +175,32 @@ impl Engine {
         frame
     }
 
-    fn select_wubi86(&mut self, index: usize) -> Option<String> {
+    /// Host-only entry for a select whose resolved candidate text has already been
+    /// identity-bound and privacy-checked (`lx_host_select_wubi_checked_learnable`).
+    /// `allow_learning == false` forces this single commit to skip the learner
+    /// regardless of the engine's global learning switch; it never mutates
+    /// `self.learning` and never reorders `self.wubi86.candidates`, so the index the
+    /// caller validated still names the same candidate.
+    pub fn select_wubi86_checked(
+        &mut self,
+        index: usize,
+        limit: usize,
+        allow_learning: bool,
+    ) -> Frame {
+        let commit = self.select_wubi86(index, allow_learning);
+        let mut frame = self.frame_with_candidate_limit(limit);
+        frame.commit = commit;
+        frame.usage = self.pending_usage.take();
+        frame
+    }
+
+    fn select_wubi86(&mut self, index: usize, allow_learning: bool) -> Option<String> {
         let hit = self.wubi86.candidates.get(index)?;
         let typed_code = std::str::from_utf8(self.keys()).ok()?.to_owned();
         let commit = Commit {
             text: self.resolve(&hit.candidate.text).to_owned(),
             learnable: self.learning
+                && allow_learning
                 && !self.draft_destination
                 && typed_code.len() > 1
                 && typed_code == hit.code,

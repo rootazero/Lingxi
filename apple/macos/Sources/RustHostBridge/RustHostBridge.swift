@@ -85,6 +85,11 @@ public protocol HostBackend: AnyObject {
     func setScheme(_ scheme: UInt32) throws -> FrameSnapshot
     func isWubi86Ready() throws -> Bool
     func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot
+    /// 与 `selectWubiChecked` 相同的 staleness / bounds 校验，额外要求调用方显式声明
+    /// 本次提交是否可进入学习（`allowLearning == false` 时后端绝不调用 learner，
+    /// 也绝不触碰全局学习开关、绝不为此额外发帧）。调用方在选中的候选文本命中本地
+    /// 隐私敏感规则时传 `false`。
+    func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot
     /// 切换简拼（settings UI Task 6）。成功时返回刚发布的帧（已深拷贝）。
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot
     /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
@@ -288,6 +293,18 @@ public extension HostBackend {
         throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
     }
 
+    /// `allowLearning == true` 转发到旧 3 参重载：未重实现新入口的后端（测试 mock 等）对这种请求保持原有行为。
+    ///
+    /// `allowLearning == false` 必须 fail-closed（抛错）：旧 3 参重载没有不学习语义，若静静转发就会
+    /// 丢弃调用方的不学习要求。真实后端（`RustFFIBackend`）自己重写本方法把 `allowLearning` 传到
+    /// Rust；需要验证可学习选择的测试 mock 必须同样显式重写本方法并记录该参数。
+    func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot {
+        guard allowLearning else {
+            throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
+        }
+        return try selectWubiChecked(sessionID: sessionID, generation: generation, index: index)
+    }
+
     func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
@@ -487,6 +504,14 @@ public final class RustHostBridge {
     public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
         try performOnQueue {
             try backend.selectWubiChecked(sessionID: sessionID, generation: generation, index: index)
+        }
+    }
+
+    /// 与 ``selectWubiChecked(sessionID:generation:index:)`` 一样在串行 queue 上完成，
+    /// 额外带学习门禁覆盖（见协议文档）。
+    public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot {
+        try performOnQueue {
+            try backend.selectWubiChecked(sessionID: sessionID, generation: generation, index: index, allowLearning: allowLearning)
         }
     }
 

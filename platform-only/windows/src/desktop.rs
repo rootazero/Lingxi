@@ -282,6 +282,7 @@ pub fn create_host(
             },
             emoji_search: None,
             statistics_levels: None,
+            auxiliary: Vec::new(),
             emoji: OptionalResourcePath {
                 path: None,
                 error: "not provided by explicit host constructor".to_owned(),

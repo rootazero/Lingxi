@@ -13,6 +13,8 @@ import type {
   AiState,
   AiSettingsDraft,
   DictionaryEntry,
+  AuxiliarySettings,
+  AuxiliaryImportOptions,
   DictionaryLibrarySnapshot,
   DictionaryOperationStatus,
   DictionaryRole,
@@ -87,7 +89,7 @@ export function Preferences(props: {
   aiPreferences: AiPreferences;
   aiState: AiState;
   aiDraft: AiSettingsDraft;
-  aiSaveStatus: { saved: boolean; message: string };
+  aiSaveStatus: { saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" };
   dictionary: DesktopInfo | null;
   supplementalSources: SupplementalSources;
   dictionaryLibrary: DictionaryLibrarySnapshot;
@@ -103,6 +105,9 @@ export function Preferences(props: {
   pendingExport: { token: number; id: string; destination: string } | null;
   onImport: (role: DictionaryRole) => void;
   onSelectBase: (id: string) => void;
+  onImportAuxiliary?: (options: AuxiliaryImportOptions) => void;
+  onSelectAuxiliary?: (id: string) => void;
+  onRemoveAuxiliary?: (id: string) => void;
   onToggleExtension: (id: string, enabled: boolean) => void;
   onExport: (id: string) => void;
   onConfirmExport: () => void;
@@ -114,7 +119,7 @@ export function Preferences(props: {
   onApply: (settings: DesktopSettings) => SettingsResult;
   onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
-  onSaveAi: () => void;
+  onSaveAi: (scope: "l2" | "all") => void;
   onCloudConsent: (scope: string, granted: boolean) => void;
 }) {
   const theme = computed(activeTheme);
@@ -133,6 +138,8 @@ export function Preferences(props: {
   const confirmStatistics = signal<ConfirmationRequest | null>(null);
   const confirmExpressions = signal<ConfirmationRequest | null>(null);
   const confirmHistory = signal<ConfirmationRequest | null>(null);
+  const confirmAuxiliary = signal<string | null>(null);
+  const auxiliaryImport = signal<AuxiliaryImportOptions>({ rule: "none", compatibility: "none" });
   const textStyle = () => ({ fontSize: 13, color: theme().settingsText });
   const secondaryStyle = () => ({ fontSize: 13, color: theme().settingsSecondaryText });
 
@@ -177,6 +184,7 @@ export function Preferences(props: {
     confirmStatistics.set(null);
     confirmExpressions.set(null);
     confirmHistory.set(null);
+    confirmAuxiliary.set(null);
   }
 
   // A returned host state change expires the intent, even without navigation.
@@ -639,29 +647,44 @@ export function Preferences(props: {
     const draft = () => props.aiDraft;
     const cloudConsent = () => props.aiPreferences.cloudConsent;
     return (
-      <View style={{ flexDirection: "column", gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: theme().divider }}>
-        <Text style={{ fontSize: preferenceLayout.sectionTitleSize, fontWeight: "bold", color: theme().settingsText }}>AI 与云服务</Text>
+      <View style={{ gap: preferenceLayout.sectionGap }}>
+        <PreferenceSection title="AI 与云服务">
         <Text style={secondaryStyle()}>{props.aiState.availability}</Text>
         {aiToggle("启用 AI", draft().masterEnabled, (masterEnabled) => props.onAiDraftChange({ masterEnabled }))}
-        <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
-          <Text style={{ color: theme().settingsText }}>候选增强（L2）</Text>
+        <PreferenceFormRow label="AI 响应速度">
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {([["fast", "极速"], ["balanced", "平衡"], ["deep", "深度"]] as const).map(([responseSpeed, label]) =>
+              choiceButton(label, `AI 响应速度：${label}`, draft().responseSpeed === responseSpeed,
+                () => props.onAiDraftChange({ responseSpeed })))}
+          </View>
+        </PreferenceFormRow>
+        <Text style={secondaryStyle()}>仅影响云端候选增强。极速减少输出预算，并在模型支持时减少或关闭思考。</Text>
+          <AiSaveFeedback scope="master" />
+        </PreferenceSection>
+        <PreferenceSection title="候选增强（L2）">
           {aiToggle("启用 AI 候选增强", draft().l2Enabled, (l2Enabled) => props.onAiDraftChange({ l2Enabled }))}
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             <Text style={secondaryStyle()}>替换槽位</Text>
             {([1, 2] as const).map((slots) => choiceButton(String(slots), `AI 替换槽位 ${slots}`, draft().replacementSlots === slots, () => props.onAiDraftChange({ replacementSlots: slots })))}
           </View>
-        </View>
-        <View style={{ flexDirection: "column", gap: 8, paddingLeft: 12 }}>
-          <Text style={{ color: theme().settingsText }}>AI 模式</Text>
+          <PreferenceFormRow label="AI 模式">
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {choiceButton("本地（不上云）", "AI 模式：本地", draft().provider === "local", () => props.onAiDraftChange({ provider: "local" }))}
             {choiceButton("云端 API", "AI 模式：云端", draft().provider === "cloud", () => props.onAiDraftChange({ provider: "cloud" }))}
           </View>
+          </PreferenceFormRow>
           <If when={draft().provider === "local"}>
             <AiInputRow label="本地 Endpoint" value={draft().localEndpoint} onChange={localEndpoint => props.onAiDraftChange({ localEndpoint })} />
             <AiInputRow label="本地 Model" value={draft().localModel} onChange={localModel => props.onAiDraftChange({ localModel })} />
           </If>
-          <If when={draft().provider === "cloud"}>
+          <AiSaveActions label="保存候选增强设置" scope="l2" />
+        </PreferenceSection>
+        <PreferenceSection title="自动句界纠错（L3）">
+          {aiToggle("启用自动句界纠错", draft().l3AutoConsent, (l3AutoConsent) => props.onAiDraftChange({ l3AutoConsent }))}
+          <Text style={secondaryStyle()}>此开关保存单独的自动纠错许可；原生证明与云端授权不满足时不会执行。</Text>
+          <AiSaveFeedback scope="l3" />
+        </PreferenceSection>
+        <PreferenceSection title="云端 AI（第三方服务）">
             <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
             <Text style={secondaryStyle()}>支持 HTTPS Base URL（例如 https://api.example.com/v1）或完整的 Chat Completions 地址。</Text>
             <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
@@ -698,28 +721,27 @@ export function Preferences(props: {
             <Button accessibilityLabel="撤销云端授权" onPress={() => {
               pendingConsent.set(null); props.onCloudConsent(cloudConsent()?.fieldScope ?? cloudScopes.l2, false);
             }}><Text style={textStyle()}>撤销云端授权</Text></Button>
-          </If>
-        </View>
-        <View style={{ flexDirection: "column", gap: 6, paddingLeft: 12 }}>
-          <Text style={{ color: theme().settingsText }}>自动句界纠错（L3）</Text>
-          {aiToggle("启用自动句界纠错", draft().l3AutoConsent, (l3AutoConsent) => props.onAiDraftChange({ l3AutoConsent }))}
-          <Text style={secondaryStyle()}>此开关保存单独的自动纠错许可；原生证明与云端授权不满足时不会执行。</Text>
-        </View>
+          <AiSaveActions label="保存 AI 设置" scope="all" />
+        </PreferenceSection>
       </View>
     );
   }
 
-  function AiSaveActions() {
+  function AiSaveFeedback(action: { scope: "master" | "l2" | "l3" | "all" }) {
+    return <If when={props.aiSaveStatus.message && (props.aiSaveStatus.scope ?? "all") === action.scope}>
+      <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
+    </If>;
+  }
+
+  function AiSaveActions(action: { label: string; scope: "l2" | "all" }) {
     return (
       <View style={{ gap: preferenceLayout.rowGap }}>
-          <If when={props.aiSaveStatus.message}>
-            <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
-          </If>
-          <Button accessibilityLabel="保存 AI 设置" onPress={props.onSaveAi}
+          <AiSaveFeedback scope={action.scope} />
+          <Button accessibilityLabel={action.label} onPress={() => props.onSaveAi(action.scope)}
             style={{ alignSelf: "flex-start", minHeight: 40, paddingHorizontal: 16, borderRadius: 6, borderWidth: 2,
               borderColor: "transparent", backgroundColor: theme().selectionBackground, justifyContent: "center" }}
             focusStyle={{ borderColor: theme().selectionText }}>
-            <Text style={{ fontSize: 14, fontWeight: "bold", color: theme().selectionText }}>保存 AI 设置</Text>
+            <Text style={{ fontSize: 14, fontWeight: "bold", color: theme().selectionText }}>{action.label}</Text>
           </Button>
       </View>
     );
@@ -792,6 +814,7 @@ export function Preferences(props: {
           props.supplementalSources.emoji,
           (checked) => applySettings({ ...props.settings, emojiCandidatesEnabled: checked }),
         )}
+        {auxiliaryInputSection()}
         <PreferenceSection title="输入工具与空格">
           {([
             { key: "spacingHanLatin", label: "汉字与拉丁字母之间自动加空格", defaultValue: false },
@@ -810,6 +833,92 @@ export function Preferences(props: {
         </PreferenceSection>
       </View>
     );
+  }
+
+  function auxiliaryInputSection() {
+    const auxiliary = props.settings.auxiliary ?? {
+      enabled: false, trigger: ";", showAnnotations: false, keepEmpty: true,
+    };
+    function apply(patch: Partial<AuxiliarySettings>) {
+      applySettings({ ...props.settings, auxiliary: { ...auxiliary, ...patch } });
+    }
+    return <PreferenceSection title="辅助码">
+      <SettingsSwitch checked={auxiliary.enabled} accessibilityLabel="启用辅助码"
+        onChange={({ checked }) => apply({ enabled: checked })}><Text style={textStyle()}>启用辅助码</Text></SettingsSwitch>
+      <SettingsSwitch checked={auxiliary.showAnnotations} accessibilityLabel="显示辅助码注释"
+        onChange={({ checked }) => apply({ showAnnotations: checked })}><Text style={textStyle()}>显示辅助码注释</Text></SettingsSwitch>
+      <SettingsSwitch checked={auxiliary.keepEmpty} accessibilityLabel="无匹配时保留候选"
+        onChange={({ checked }) => apply({ keepEmpty: checked })}><Text style={textStyle()}>无匹配时保留候选</Text></SettingsSwitch>
+      <PreferenceFormRow label="触发键">
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+          {[";", ",", "/", ":", "?", "\\", "-", "="].map(trigger =>
+            choiceButton(trigger, `辅助码触发键 ${trigger}`, auxiliary.trigger === trigger, () => apply({ trigger })))}
+        </View>
+      </PreferenceFormRow>
+      <Button onPress={() => selectCategory("dictionary")}><Text style={textStyle()}>管理辅助词库…</Text></Button>
+      <Text style={secondaryStyle()}>{props.dictionaryLibrary.effectiveAuxiliaryId
+        ? "已选择辅助词库。" : "没有可用的已选辅助词库。"}</Text>
+    </PreferenceSection>;
+  }
+
+  function auxiliaryDictionarySection() {
+    const activeId = props.dictionaryLibrary.effectiveAuxiliaryId;
+    const options = auxiliaryImport();
+    const entries = props.dictionaryLibrary.entries.filter(entry => entry.role === "auxiliary");
+    const rules = [["none", "无"], ["firstLast", "首尾码"], ["stroke", "笔画"]] as const;
+    const compatibilities = [["none", "通用"], ["ziranma", "自然码"], ["xiaohe", "小鹤"]] as const;
+    return <PreferenceSection title="辅助词库">
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {choiceButton("不使用", "不使用辅助词库", !activeId, () => {
+          invalidateConfirmations();
+          props.onSelectAuxiliary?.("");
+        })}
+        {entries.filter(entry => entry.available).map(entry =>
+          choiceButton(entry.displayName, `选择辅助词库 ${entry.displayName}`, activeId === entry.id, () => {
+            invalidateConfirmations();
+            props.onSelectAuxiliary?.(entry.id);
+          }))}
+      </View>
+      <PreferenceFormRow label="组词规则">
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {rules.map(([rule, label]) => choiceButton(label, `辅助码组词规则：${label}`, options.rule === rule,
+            () => { invalidateConfirmations(); auxiliaryImport.set({ ...options, rule }); }))}
+        </View>
+      </PreferenceFormRow>
+      <PreferenceFormRow label="导入兼容性">
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {compatibilities.map(([compatibility, label]) => choiceButton(label, `辅助词库兼容性：${label}`,
+            options.compatibility === compatibility,
+            () => { invalidateConfirmations(); auxiliaryImport.set({ ...options, compatibility }); }))}
+        </View>
+      </PreferenceFormRow>
+      <Button onPress={() => {
+        invalidateConfirmations();
+        props.onImportAuxiliary?.(options);
+      }}><Text style={textStyle()}>导入辅助词库</Text></Button>
+      <Each of={entries} key={entry => entry.id}>{(entry) => <View style={{ flexDirection: "column", gap: 4 }}>
+        <Text style={secondaryStyle()}>{entry().displayName} · {entry().available
+          ? (entry().id === activeId ? "已生效" : "未启用") : "不可用"}</Text>
+        <If when={Boolean(entry().error)}><Text style={secondaryStyle()}>{entry().error ?? ""}</Text></If>
+        <If when={!entry().bundled && Boolean(props.onRemoveAuxiliary)}>
+          <Button accessibilityLabel={`移除辅助词库 ${entry().displayName}`} onPress={() => {
+            invalidateConfirmations();
+            confirmAuxiliary.set(entry().id);
+          }}><Text style={textStyle()}>移除</Text></Button>
+          <If when={confirmAuxiliary() === entry().id}>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <Button onPress={() => {
+                if (confirmAuxiliary() !== entry().id) return;
+                invalidateConfirmations();
+                props.onRemoveAuxiliary?.(entry().id);
+              }}><Text style={textStyle()}>确认移除辅助词库</Text></Button>
+              <Button onPress={() => confirmAuxiliary.set(null)}><Text style={textStyle()}>取消</Text></Button>
+            </View>
+          </If>
+        </If>
+      </View>}</Each>
+      <Text style={secondaryStyle()}>辅助词库只允许一个生效。没有明确再分发授权的自然码、小鹤等数据，请自行导入。</Text>
+    </PreferenceSection>;
   }
 
   function fuzzyPage() {
@@ -888,9 +997,10 @@ export function Preferences(props: {
           <Button accessibilityLabel="导入基础词库" onPress={() => importDictionary("base")}><Text style={textStyle()}>导入基础词库</Text></Button>
           <Button accessibilityLabel="导入扩展词库" onPress={() => importDictionary("extension")}><Text style={textStyle()}>导入扩展词库</Text></Button>
         </View>
-        <Each of={props.dictionaryLibrary.entries} key={(entry) => entry.id}>
+        <Each of={props.dictionaryLibrary.entries.filter(entry => entry.role !== "auxiliary")} key={(entry) => entry.id}>
           {(entry) => entryLine(entry())}
         </Each>
+        <If when={Boolean(props.onImportAuxiliary && props.onSelectAuxiliary)}>{auxiliaryDictionarySection()}</If>
         <If when={props.dictionary === null}>
           <Text style={secondaryStyle()}>词库信息不可用</Text>
         </If>
@@ -898,12 +1008,21 @@ export function Preferences(props: {
     );
   }
 
+  function selectCategory(next: PreferenceCategory) {
+    if (category() === next) return;
+    invalidateConfirmations();
+    pendingConsent.set(null);
+    if (props.pendingExport) props.onCancelExport();
+    if (next === "statistics") props.onRefreshStatistics?.();
+    category.set(next);
+  }
+
   function activePage(page: PreferenceCategory) {
     switch (page) {
       case "candidateWindow": return candidateWindowPage();
       case "chineseInput": return chineseInputPage();
       case "fuzzy": return fuzzyPage();
-      case "cloud": return <><AiSettingsSection /><AiSaveActions /></>;
+      case "cloud": return <AiSettingsSection />;
       case "voice": return voicePage();
       case "statistics": return statisticsPage();
       case "dictionary": return dictionaryPage();
@@ -947,14 +1066,7 @@ export function Preferences(props: {
                   borderRadius: 4, borderLeftWidth: 3, borderLeftColor: "transparent", justifyContent: "flex-start",
                   backgroundColor: category() === item().id ? theme().navigationSelectedBackground : "transparent",
                 }}
-                onPress={() => {
-                  if (category() === item().id) return;
-                  invalidateConfirmations();
-                  pendingConsent.set(null);
-                  if (props.pendingExport) props.onCancelExport();
-                  if (item().id === "statistics") props.onRefreshStatistics?.();
-                  category.set(item().id);
-                }}
+                onPress={() => selectCategory(item().id)}
               >
                 <Text style={{ fontSize: 13, color: category() === item().id ? theme().navigationSelectedText : theme().settingsText }}>{item().label}</Text>
               </Button>

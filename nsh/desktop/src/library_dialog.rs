@@ -9,6 +9,7 @@ use nsh_core::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
 pub enum LibraryDialogOperation {
     Import,
+    ImportAuxiliary,
     Export,
 }
 
@@ -112,7 +113,7 @@ fn result_for_response(request: DialogRequest, response: DialogResponse) -> Libr
         DialogResponse::Cancelled => result.cancelled = true,
         DialogResponse::Error(error) => result.error = error,
         DialogResponse::Paths(paths) => match request.operation {
-            LibraryDialogOperation::Import => match paths.as_slice() {
+            LibraryDialogOperation::Import | LibraryDialogOperation::ImportAuxiliary => match paths.as_slice() {
                 [] => result.cancelled = true,
                 [path] => set_path_or_error(&mut result, path),
                 _ => result.error = "import dialog returned multiple paths".into(),
@@ -123,7 +124,7 @@ fn result_for_response(request: DialogRequest, response: DialogResponse) -> Libr
         },
         DialogResponse::Path(path) => match request.operation {
             LibraryDialogOperation::Export => set_path_or_error(&mut result, &path),
-            LibraryDialogOperation::Import => {
+            LibraryDialogOperation::Import | LibraryDialogOperation::ImportAuxiliary => {
                 result.error = "import dialog returned a save path".into();
             }
         },
@@ -138,7 +139,14 @@ fn set_path_or_error(result: &mut LibraryDialogResult, path: &PathBuf) {
     }
 }
 
-fn import_dialog() -> OpenDialog {
+fn import_dialog(operation: LibraryDialogOperation) -> OpenDialog {
+    if operation == LibraryDialogOperation::ImportAuxiliary {
+        return OpenDialog::files()
+            .multiple(false)
+            .filter(FileFilter::new("辅助码表", ["tsv", "txt"]))
+            .title("导入辅助词库")
+            .button_label("导入");
+    }
     OpenDialog::files()
         .multiple(false)
         .filter(FileFilter::new("Lingxi dictionary", ["lx"]))
@@ -172,7 +180,7 @@ pub fn LibraryDialog(props: LibraryDialogProps, cx: Scope<LibraryDialogEvent>) -
         let task_scope = cx.clone();
         spawn(async move {
             let response = match request.operation {
-                LibraryDialogOperation::Import => match pick_paths(import_dialog()).await {
+                LibraryDialogOperation::Import | LibraryDialogOperation::ImportAuxiliary => match pick_paths(import_dialog(request.operation)).await {
                     Ok(Some(paths)) => DialogResponse::Paths(paths),
                     Ok(None) => DialogResponse::Cancelled,
                     Err(error) => DialogResponse::Error(error),

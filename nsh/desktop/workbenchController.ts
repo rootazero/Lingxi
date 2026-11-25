@@ -71,6 +71,9 @@ export type WorkbenchHost = {
   dictionaryLibrary(): DictionaryLibrarySnapshot;
   importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;
   selectBaseDictionary(id: string): DictionaryOperationResult;
+  importAuxiliaryDictionary?(source: string, options: import("./native").AuxiliaryImportOptions): DictionaryOperationResult;
+  selectAuxiliaryDictionary?(id: string): DictionaryOperationResult;
+  removeAuxiliaryDictionary?(id: string): DictionaryOperationResult;
   setExtensionEnabled(id: string, enabled: boolean): DictionaryOperationResult;
   exportDictionary(id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult;
   workbenchStatistics?(): WorkbenchStatistics | null;

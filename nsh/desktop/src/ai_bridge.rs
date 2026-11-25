@@ -132,6 +132,7 @@ fn update_from(v: AiPreferencesView) -> AiSettingsUpdate {
         local_model: v.local_model,
         cloud_endpoint: v.cloud_endpoint,
         cloud_model: v.cloud_model,
+        response_speed: v.response_speed,
         cloud_consent: v.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     }

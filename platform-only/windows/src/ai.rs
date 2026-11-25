@@ -21,6 +21,15 @@ pub enum ProviderPreference {
     Cloud,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiResponseSpeed {
+    #[default]
+    Fast,
+    Balanced,
+    Deep,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct AiPreferences {
     pub master_enabled: bool,
@@ -32,6 +41,7 @@ pub struct AiPreferences {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: AiResponseSpeed,
     pub cloud_consent: Option<CloudConsentRecord>,
     cloud_api_key: Option<String>,
 }
@@ -49,6 +59,7 @@ impl fmt::Debug for AiPreferences {
             .field("local_model", &self.local_model)
             .field("cloud_endpoint", &self.cloud_endpoint)
             .field("cloud_model", &self.cloud_model)
+            .field("response_speed", &self.response_speed)
             .field("has_cloud_key", &self.has_cloud_key())
             .field("cloud_consent", &self.cloud_consent)
             .finish()
@@ -67,6 +78,7 @@ impl Default for AiPreferences {
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             cloud_endpoint: DEFAULT_CLOUD_ENDPOINT.to_owned(),
             cloud_model: DEFAULT_CLOUD_MODEL.to_owned(),
+            response_speed: AiResponseSpeed::default(),
             cloud_consent: None,
             cloud_api_key: None,
         }
@@ -96,6 +108,10 @@ impl AiPreferences {
         result.local_model = optional_string(object, "localModel", &result.local_model)?;
         result.cloud_endpoint = optional_string(object, "cloudEndpoint", &result.cloud_endpoint)?;
         result.cloud_model = optional_string(object, "cloudModel", &result.cloud_model)?;
+        if let Some(value) = object.get("ai_response_speed").filter(|value| !value.is_null()) {
+            result.response_speed = serde_json::from_value(value.clone())
+                .map_err(|_| AiConfigError::InvalidResponseSpeed)?;
+        }
         result.cloud_api_key = optional_secret(object, "cloudApiKey")?;
         result.cloud_consent = object
             .get("l2Consent")
@@ -183,6 +199,7 @@ impl AiPreferences {
             local_model: self.local_model.clone(),
             cloud_endpoint: self.cloud_endpoint.clone(),
             cloud_model: self.cloud_model.clone(),
+            response_speed: self.response_speed,
             has_cloud_key: self.has_cloud_key(),
             cloud_consent: self.cloud_consent.clone(),
         }
@@ -297,6 +314,10 @@ impl AiPreferences {
             Value::String(self.cloud_model.clone()),
         );
         object.insert(
+            "ai_response_speed".to_owned(),
+            serde_json::to_value(self.response_speed).expect("response speed serializes"),
+        );
+        object.insert(
             "cloudApiKey".to_owned(),
             self.cloud_api_key
                 .clone()
@@ -324,6 +345,7 @@ impl AiPreferences {
                 | "localModel"
                 | "cloudEndpoint"
                 | "cloudModel"
+                | "ai_response_speed"
                 | "cloudApiKey"
                 | "l2Consent"
         )
@@ -346,6 +368,7 @@ pub struct AiPreferencesView {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: AiResponseSpeed,
     pub has_cloud_key: bool,
     pub cloud_consent: Option<CloudConsentRecord>,
 }
@@ -387,6 +410,7 @@ pub struct AiSettingsUpdate {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: AiResponseSpeed,
     pub cloud_consent: Option<CloudConsentRecord>,
     pub cloud_key: SecretUpdate,
 }
@@ -402,6 +426,7 @@ impl AiSettingsUpdate {
         preferences.local_model = self.local_model.trim().to_owned();
         preferences.cloud_endpoint = cloud_completion_endpoint(&self.cloud_endpoint);
         preferences.cloud_model = self.cloud_model.trim().to_owned();
+        preferences.response_speed = self.response_speed;
         preferences.cloud_consent = self.cloud_consent;
         let cloud_key = match self.cloud_key {
             SecretUpdate::Replace(value) => {
@@ -422,6 +447,7 @@ impl AiSettingsUpdate {
 pub enum AiConfigError {
     InvalidShape,
     InvalidProvider,
+    InvalidResponseSpeed,
     InvalidSlots,
     InvalidEndpoint,
     InvalidLocalEndpoint,
@@ -447,6 +473,7 @@ impl AiConfigError {
                 "API 密钥格式无效；请粘贴原始密钥，不要加 Bearer 前缀或在密钥中插入空格。"
             }
             Self::InvalidSlots => "AI 替换槽位只能设为 1 或 2。",
+            Self::InvalidResponseSpeed => "AI 响应速度无效。",
             _ => "AI 设置无效。",
         }
     }
@@ -740,6 +767,7 @@ mod tests {
                 local_model: preferences.local_model.clone(),
                 cloud_endpoint: input.into(),
                 cloud_model: "  example-chat  ".into(),
+                response_speed: AiResponseSpeed::Fast,
                 cloud_consent: None,
                 cloud_key: SecretUpdate::Replace(" synthetic-canary\r\n".into()),
             }

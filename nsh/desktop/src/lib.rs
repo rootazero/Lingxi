@@ -10,7 +10,7 @@ use lingxi_windows::desktop as platform;
 compile_error!("the NSH desktop platform adapter is currently implemented only for Windows");
 
 use lingxi_windows::ai::{
-    AiPreferencesView, AiSettingsUpdate, CloudConsentRecord, ProviderPreference, SecretUpdate,
+    AiPreferencesView, AiResponseSpeed, AiSettingsUpdate, CloudConsentRecord, ProviderPreference, SecretUpdate,
 };
 use lingxi_windows::input::{InputMode, InputState};
 use lingxi_windows::types::{
@@ -89,6 +89,7 @@ pub struct DictionaryPathsObject {
 pub enum DictionaryRoleObject {
     Base,
     Extension,
+    Auxiliary,
 }
 
 impl From<DictionaryRoleObject> for DictionaryRole {
@@ -96,6 +97,7 @@ impl From<DictionaryRoleObject> for DictionaryRole {
         match role {
             DictionaryRoleObject::Base => Self::Base,
             DictionaryRoleObject::Extension => Self::Extension,
+            DictionaryRoleObject::Auxiliary => Self::Auxiliary,
         }
     }
 }
@@ -105,6 +107,7 @@ impl From<DictionaryRole> for DictionaryRoleObject {
         match role {
             DictionaryRole::Base => Self::Base,
             DictionaryRole::Extension => Self::Extension,
+            DictionaryRole::Auxiliary => Self::Auxiliary,
         }
     }
 }
@@ -119,6 +122,7 @@ pub struct DictionaryEntryObject {
     pub sha256: String,
     pub entry_count: u64,
     pub key_count: u64,
+    pub auxiliary_options: Option<AuxiliaryImportOptionsObject>,
     pub bundled: bool,
     pub available: bool,
     pub error: Option<String>,
@@ -135,6 +139,7 @@ impl From<DictionaryEntry> for DictionaryEntryObject {
             sha256: entry.sha256,
             entry_count: entry.entry_count as u64,
             key_count: entry.key_count as u64,
+            auxiliary_options: entry.auxiliary_options.map(Into::into),
             bundled: entry.bundled,
             available: entry.available,
             error: entry.error,
@@ -147,6 +152,7 @@ pub struct DictionaryLibrarySnapshotObject {
     pub entries: Vec<DictionaryEntryObject>,
     pub effective_base_id: String,
     pub enabled_extension_ids: Vec<String>,
+    pub effective_auxiliary_id: Option<String>,
     pub pending_desired_base_id: Option<String>,
     pub pending_enabled_extension_ids: Vec<String>,
     pub pending_message: Option<String>,
@@ -159,6 +165,7 @@ impl From<DictionaryLibrarySnapshot> for DictionaryLibrarySnapshotObject {
             entries: snapshot.entries.into_iter().map(Into::into).collect(),
             effective_base_id: snapshot.effective_base_id,
             enabled_extension_ids: snapshot.enabled_extension_ids,
+            effective_auxiliary_id: snapshot.effective_auxiliary_id,
             pending_desired_base_id: snapshot.pending_desired_base_id,
             pending_enabled_extension_ids: snapshot.pending_enabled_extension_ids,
             pending_message: snapshot.pending_message,
@@ -349,6 +356,52 @@ fn output_proof_status(host: &NativeHost) -> OutputProofStatusObject {
         source: output_proof_source(proof.source()),
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AuxiliaryRuleObject {
+    None,
+    FirstLast,
+    Stroke,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AuxiliaryCompatibilityObject {
+    None,
+    Ziranma,
+    Xiaohe,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AuxiliaryImportOptionsObject {
+    pub rule: AuxiliaryRuleObject,
+    pub compatibility: AuxiliaryCompatibilityObject,
+}
+
+impl From<lingxi_windows::AuxiliaryImportOptions> for AuxiliaryImportOptionsObject {
+    fn from(options: lingxi_windows::AuxiliaryImportOptions) -> Self {
+        use lingxi_windows::{AuxiliaryCompatibility, AuxiliaryRule};
+        Self {
+            rule: match options.rule {
+                AuxiliaryRule::None => AuxiliaryRuleObject::None,
+                AuxiliaryRule::FirstLast => AuxiliaryRuleObject::FirstLast,
+                AuxiliaryRule::Stroke => AuxiliaryRuleObject::Stroke,
+            },
+            compatibility: match options.compatibility {
+                AuxiliaryCompatibility::None => AuxiliaryCompatibilityObject::None,
+                AuxiliaryCompatibility::Ziranma => AuxiliaryCompatibilityObject::Ziranma,
+                AuxiliaryCompatibility::Xiaohe => AuxiliaryCompatibilityObject::Xiaohe,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AuxiliarySettingsObject {
+    pub enabled: bool,
+    pub trigger: String,
+    pub show_annotations: bool,
+    pub keep_empty: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopConfigObject {
     pub input_mode_switch_key: String,
@@ -371,6 +424,7 @@ pub struct DesktopConfigObject {
     pub workbench_disable_learning: Option<bool>,
     pub workbench_disable_history: Option<bool>,
     pub workbench_history: Option<WorkbenchHistorySettingsObject>,
+    pub auxiliary: Option<AuxiliarySettingsObject>,
     pub english_candidates_enabled: bool,
     pub emoji_candidates_enabled: bool,
     pub candidate_orientation: String,
@@ -515,6 +569,7 @@ pub struct PreeditObject {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct CandidateObject {
     pub text: String,
+    pub auxiliary_annotation: String,
     pub key_span: u32,
     pub kind: u32,
     pub source: u32,
@@ -557,6 +612,9 @@ pub struct DesktopSnapshotObject {
     pub highlight: u32,
     pub has_more: bool,
     pub utility_toolbar: Option<UtilityToolbarObject>,
+    pub auxiliary_code: String,
+    pub auxiliary_active: bool,
+    pub auxiliary_available: bool,
     pub commit: String,
     pub error: String,
 }
@@ -620,6 +678,13 @@ impl From<CloudConsentRecord> for AiCloudConsentObject {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AiResponseSpeedObject {
+    Fast,
+    Balanced,
+    Deep,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct AiPreferencesObject {
     pub master_enabled: bool,
@@ -631,6 +696,7 @@ pub struct AiPreferencesObject {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: AiResponseSpeedObject,
     pub has_cloud_key: bool,
     pub cloud_consent: Option<AiCloudConsentObject>,
 }
@@ -650,6 +716,11 @@ impl From<AiPreferencesView> for AiPreferencesObject {
             local_model: preferences.local_model,
             cloud_endpoint: preferences.cloud_endpoint,
             cloud_model: preferences.cloud_model,
+            response_speed: match preferences.response_speed {
+                AiResponseSpeed::Fast => AiResponseSpeedObject::Fast,
+                AiResponseSpeed::Balanced => AiResponseSpeedObject::Balanced,
+                AiResponseSpeed::Deep => AiResponseSpeedObject::Deep,
+            },
             has_cloud_key: preferences.has_cloud_key,
             cloud_consent: preferences.cloud_consent.map(Into::into),
         }
@@ -667,6 +738,7 @@ pub struct AiSettingsUpdateObject {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: String,
     pub cloud_key_action: String,
     pub cloud_key: String,
 }
@@ -793,7 +865,13 @@ impl DesktopHost {
         let disable_learning = settings.workbench_disable_learning.unwrap_or(retained.workbench_disable_learning);
         let disable_history = settings.workbench_disable_history.unwrap_or(retained.workbench_disable_history);
         let inherit_history = settings.workbench_history.is_none();
+        let inherit_auxiliary = settings.auxiliary.is_none();
         let mut next: DesktopConfig = settings.into();
+        if inherit_auxiliary {
+            next.auxiliary = retained.auxiliary;
+        } else {
+            next.auxiliary.extra = retained.auxiliary.extra;
+        }
         if inherit_privacy { next.privacy_mode = retained.privacy_mode; }
         next.workbench_disable_ai = disable_ai;
         next.workbench_disable_learning = disable_learning;
@@ -860,6 +938,12 @@ impl DesktopHost {
             Ok(value) => value,
             Err(_) => return ai_settings_failure(&self.host, "AI 替换槽位无效"),
         };
+        let response_speed = match update.response_speed.as_str() {
+            "fast" => AiResponseSpeed::Fast,
+            "balanced" => AiResponseSpeed::Balanced,
+            "deep" => AiResponseSpeed::Deep,
+            _ => return ai_settings_failure(&self.host, "AI 响应速度无效"),
+        };
         let current = self.host.ai_preferences();
         let native_update = AiSettingsUpdate {
             master_enabled: update.master_enabled,
@@ -871,6 +955,7 @@ impl DesktopHost {
             local_model: update.local_model,
             cloud_endpoint: update.cloud_endpoint,
             cloud_model: update.cloud_model,
+            response_speed,
             cloud_consent: current.cloud_consent,
             cloud_key,
         };
@@ -990,6 +1075,35 @@ impl DesktopHost {
         self.host
             .import_dictionary(role.into(), Path::new(&source))
             .into()
+    }
+
+    /// Imports one auxiliary table using the selected parser rule and compatibility metadata.
+    pub fn import_auxiliary_dictionary(&mut self, source: String, options: AuxiliaryImportOptionsObject) -> DictionaryOperationResultObject {
+        use lingxi_windows::{AuxiliaryCompatibility, AuxiliaryImportOptions, AuxiliaryRule};
+        let rule = match options.rule {
+            AuxiliaryRuleObject::None => AuxiliaryRule::None,
+            AuxiliaryRuleObject::FirstLast => AuxiliaryRule::FirstLast,
+            AuxiliaryRuleObject::Stroke => AuxiliaryRule::Stroke,
+        };
+        let compatibility = match options.compatibility {
+            AuxiliaryCompatibilityObject::None => AuxiliaryCompatibility::None,
+            AuxiliaryCompatibilityObject::Ziranma => AuxiliaryCompatibility::Ziranma,
+            AuxiliaryCompatibilityObject::Xiaohe => AuxiliaryCompatibility::Xiaohe,
+        };
+        self.host.import_auxiliary_dictionary(
+            Path::new(&source),
+            AuxiliaryImportOptions { rule, compatibility },
+        ).into()
+    }
+
+    /// Selects one verified auxiliary table, or clears the selection when the id is empty.
+    pub fn select_auxiliary_dictionary(&mut self, id: String) -> DictionaryOperationResultObject {
+        self.host.select_auxiliary_dictionary((!id.is_empty()).then_some(id.as_str())).into()
+    }
+
+    /// Removes a user-imported auxiliary table from the managed catalog.
+    pub fn remove_auxiliary_dictionary(&mut self, id: String) -> DictionaryOperationResultObject {
+        self.host.remove_auxiliary_dictionary(&id).into()
     }
 
     /// Requests a new effective base dictionary by stable library id.
@@ -1154,6 +1268,13 @@ impl From<DesktopConfigObject> for DesktopConfig {
                 max_records: u16::try_from(history.max_records).unwrap_or(0),
                 max_mib: u8::try_from(history.max_mib).unwrap_or(0),
             }),
+            auxiliary: config.auxiliary.map_or_else(Default::default, |auxiliary| lingxi_windows::AuxiliarySettings {
+                enabled: auxiliary.enabled,
+                trigger: auxiliary.trigger,
+                show_annotations: auxiliary.show_annotations,
+                keep_empty: auxiliary.keep_empty,
+                ..Default::default()
+            }),
             english_candidates_enabled: config.english_candidates_enabled,
             emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,
@@ -1191,6 +1312,12 @@ impl From<DesktopConfig> for DesktopConfigObject {
                 ttl_days: u32::from(config.workbench_history.ttl_days),
                 max_records: u32::from(config.workbench_history.max_records),
                 max_mib: u32::from(config.workbench_history.max_mib),
+            }),
+            auxiliary: Some(AuxiliarySettingsObject {
+                enabled: config.auxiliary.enabled,
+                trigger: config.auxiliary.trigger,
+                show_annotations: config.auxiliary.show_annotations,
+                keep_empty: config.auxiliary.keep_empty,
             }),
             english_candidates_enabled: config.english_candidates_enabled,
             emoji_candidates_enabled: config.emoji_candidates_enabled,
@@ -1286,6 +1413,7 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
                 .into_iter()
                 .map(|candidate| CandidateObject {
                     text: candidate.text,
+                    auxiliary_annotation: candidate.auxiliary_annotation,
                     key_span: candidate.key_span,
                     kind: candidate.kind,
                     source: candidate.source,
@@ -1306,6 +1434,9 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
                 has_more: toolbar.has_more,
                 notice: toolbar.notice,
             }),
+            auxiliary_code: snapshot.auxiliary_code,
+            auxiliary_active: snapshot.auxiliary_active,
+            auxiliary_available: snapshot.auxiliary_available,
             commit: snapshot.commit,
             error: snapshot.error,
         }

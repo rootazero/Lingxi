@@ -48,6 +48,15 @@ pub struct ResourceManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleasedAuxiliary {
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
+    pub(crate) byte_length: u64,
+    pub(crate) sha256: String,
+    pub(crate) rule: crate::AuxiliaryRule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcePaths {
     pub base: PathBuf,
     pub domain: PathBuf,
@@ -55,6 +64,7 @@ pub struct ResourcePaths {
     pub emoji: OptionalResourcePath,
     pub emoji_search: Option<PathBuf>,
     pub statistics_levels: Option<PathBuf>,
+    pub auxiliary: Vec<ReleasedAuxiliary>,
 }
 
 #[derive(Debug)]
@@ -142,7 +152,18 @@ impl ResourcePaths {
             Some(path) => resolve_optional_file(&path, max, validate),
             None => OptionalResourcePath::unavailable(format!("Installed release has no {kind} resource")),
         };
+        let mut auxiliary = Vec::new();
+        for resource in release.manifest.resources.iter().filter(|resource| resource.kind == "auxiliary") {
+            auxiliary.push(ReleasedAuxiliary {
+                id: format!("released-auxiliary-{}", resource.id),
+                path: release.path(resource),
+                byte_length: resource.byte_length,
+                sha256: resource.sha256.clone(),
+                rule: crate::ffi_host::audited_auxiliary_rule(release, resource)?,
+            });
+        }
         Ok(Self {
+            auxiliary,
             base: release.kind("base").ok_or("Missing base dictionary")?,
             domain: release.kind("extension").ok_or("Missing extension dictionary")?,
             english: optional("english", MAX_ENGLISH_FILE_BYTES, validate_english_resource),
@@ -266,6 +287,7 @@ impl ResourcePaths {
             ),
             emoji_search: None,
             statistics_levels: None,
+            auxiliary: Vec::new(),
             emoji: resolve_optional_file(
                 &dictionary_root.join("emoji-annotations.tsv"),
                 MAX_EMOJI_FILE_BYTES,

@@ -163,6 +163,7 @@ const defaultAiPreferences: AiPreferences = {
   localModel: "local-model",
   cloudEndpoint: "https://api.example.com/v1/chat/completions",
   cloudModel: "cloud-model",
+  responseSpeed: "fast",
   hasCloudKey: false,
   cloudConsent: null,
 };
@@ -332,6 +333,8 @@ const fakeHost: WorkbenchHost = {
       l2Enabled: update.l2Enabled,
       l3AutoConsent: update.l3AutoConsent,
       replacementSlots: update.replacementSlots,
+      responseSpeed: update.responseSpeed,
+      cloudEndpoint: update.cloudEndpoint,
       cloudKeyAction: update.cloudKeyAction,
       cloudKeyProvided: update.cloudKeyAction === "replace",
     });
@@ -348,6 +351,7 @@ const fakeHost: WorkbenchHost = {
       localModel: update.localModel,
       cloudEndpoint: update.cloudEndpoint,
       cloudModel: update.cloudModel,
+      responseSpeed: update.responseSpeed,
       hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : aiPreferencesState.hasCloudKey,
     };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };

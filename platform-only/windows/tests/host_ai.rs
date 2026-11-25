@@ -63,6 +63,7 @@ fn update(view: &lingxi_windows::ai::AiPreferencesView, key: SecretUpdate) -> Ai
         local_model: view.local_model.clone(),
         cloud_endpoint: view.cloud_endpoint.clone(),
         cloud_model: view.cloud_model.clone(),
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent.clone(),
         cloud_key: key,
     }

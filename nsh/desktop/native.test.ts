@@ -24,6 +24,7 @@ test("DesktopHost persists AI preferences without exposing the configured key", 
     localModel: "fixture-local-model",
     cloudEndpoint: current.cloudEndpoint,
     cloudModel: current.cloudModel,
+    responseSpeed: current.responseSpeed,
     cloudKeyAction: "keep",
     cloudKey: "",
   };
@@ -511,6 +512,7 @@ test("DesktopHost round-trips every public settings field through apply, setting
     workbenchDisableLearning: true,
     workbenchDisableHistory: true,
     workbenchHistory: { enabled: true, ttlDays: 60, maxRecords: 500, maxMib: 5 },
+    auxiliary: { enabled: true, trigger: "=", showAnnotations: true, keepEmpty: false },
     learningPaused: true,
     englishCandidatesEnabled: false,
     emojiCandidatesEnabled: false,
@@ -539,8 +541,10 @@ test("native AI key actions and separate grants retain redacted state", async ()
   const name = `native-ai-grants-${Date.now()}.json`;
   const host = contractHost({}, name);
   const p = host.aiPreferences();
-  const update: AiSettingsUpdate = { ...p, provider: "cloud", cloudKeyAction: "replace", cloudKey: "synthetic-write-only-key" };
+  const update: AiSettingsUpdate = { ...p, provider: "cloud", responseSpeed: "balanced",
+    cloudKeyAction: "replace", cloudKey: "synthetic-write-only-key" };
   expect(host.configureAi(update).saved).toBe(true);
+  expect(host.aiPreferences().responseSpeed).toBe("balanced");
   expect(host.aiPreferences().hasCloudKey).toBe(true);
   expect(host.aiPreferences().cloudConsent?.granted ?? false).toBe(false);
   expect(JSON.stringify(host.aiPreferences())).not.toContain("synthetic-write-only-key");

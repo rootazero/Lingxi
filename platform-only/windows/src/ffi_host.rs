@@ -73,7 +73,18 @@ pub(crate) fn validate_dictionary_release(installed: &InstalledRelease) -> Resul
         if resource.kind != "auxiliary" {
             continue;
         }
-        let metadata = resource
+        audited_auxiliary_rule(installed, resource)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn audited_auxiliary_rule(
+    installed: &InstalledRelease,
+    resource: &crate::distribution::Resource,
+) -> Result<crate::AuxiliaryRule, String> {
+    let path = path_text(&installed.path(resource))?;
+    let bytes = borrowed_bytes(&path)?;
+    let metadata = resource
             .dependencies
             .iter()
             .filter_map(|id| {
@@ -111,8 +122,11 @@ pub(crate) fn validate_dictionary_release(installed: &InstalledRelease) -> Resul
         if status != LxStatus::Ok || stats.usable == 0 || stats.skipped != 0 {
             return Err("Invalid auxiliary table content".into());
         }
-    }
-    Ok(())
+        Ok(if metadata.word_rule == ffi::LX_AUXILIARY_RULE_FIRST_LAST {
+            crate::AuxiliaryRule::FirstLast
+        } else {
+            crate::AuxiliaryRule::Stroke
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +147,7 @@ pub(crate) struct FfiHost {
     learning_enabled: bool,
     learning_write_disabled: bool,
     selection_threshold: u32,
+    auxiliary_settings: crate::types::AuxiliarySettings,
     l2: L2Adapter,
     #[cfg(windows)]
     utility_settings: Option<(bool, bool)>,
@@ -308,6 +323,7 @@ impl FfiHost {
             // Rejected temporary handles must never publish learning on Drop.
             learning_write_disabled: true,
             selection_threshold: config.selection_threshold,
+            auxiliary_settings: crate::types::AuxiliarySettings::default(),
             l2: L2Adapter::new(),
             #[cfg(windows)]
             utility_settings: None,
@@ -317,6 +333,7 @@ impl FfiHost {
             utility_toolbar: None,
         };
         host.set_selection_threshold(config.selection_threshold)?;
+        host.configure_auxiliary(&config.auxiliary).map_err(engine_error)?;
         if let Some(path) = resources.statistics_levels.as_ref().and_then(|path| path.to_str()) {
             if let Ok(path) = borrowed_bytes(path) {
                 // SAFETY: Core reads the verified resource path during this call only.
@@ -984,6 +1001,44 @@ impl FfiHost {
             .map_err(|message| FfiHostError::new("configError", message))
     }
 
+    fn configure_auxiliary(&mut self, settings: &crate::types::AuxiliarySettings) -> Result<(), String> {
+        let config = ffi::LxAuxiliaryConfig {
+            size: size_of::<ffi::LxAuxiliaryConfig>() as u32,
+            version: ffi::LX_AUXILIARY_VERSION,
+            enabled: u32::from(settings.enabled),
+            trigger: u32::from(settings.trigger_byte()),
+            show_annotations: u32::from(settings.show_annotations),
+            keep_empty: u32::from(settings.keep_empty),
+            reserved0: 0,
+            reserved1: 0,
+        };
+        let status = unsafe { ffi::lx_host_set_auxiliary_config(self.handle.as_ptr(), &config) };
+        if status != LxStatus::Ok {
+            return Err(format!("辅助码设置无法应用：{status:?}"));
+        }
+        self.auxiliary_settings = settings.clone();
+        Ok(())
+    }
+
+    pub(crate) fn load_auxiliary(&mut self, path: Option<&Path>, rule: u32) -> Result<DesktopSnapshot, String> {
+        let path = path.map(path_text).transpose()?;
+        let path = path.as_deref().map(borrowed_bytes).transpose()?.unwrap_or_else(empty_bytes);
+        let mut stats = std::mem::MaybeUninit::uninit();
+        // SAFETY: exclusive handle, live path bytes, and writable stats storage.
+        let status = unsafe { ffi::lx_host_load_auxiliary_table(self.handle.as_ptr(), path, rule, stats.as_mut_ptr()) };
+        if status != LxStatus::Ok {
+            return Err(format!("辅助词库无法载入：{status:?}"));
+        }
+        self.current_frame()
+    }
+
+    pub(crate) fn accepts_input_key(&self, key: u8) -> bool {
+        let mut accepted = 0;
+        // SAFETY: exclusive adapter owns the live handle; query does not mutate composition.
+        let status = unsafe { ffi::host::lx_host_can_accept_input_key(self.handle.as_ptr(), key, &mut accepted) };
+        status == LxStatus::Ok && accepted != 0
+    }
+
     pub(crate) fn apply_settings(
         &mut self,
         next: &DesktopConfig,
@@ -1002,6 +1057,13 @@ impl FfiHost {
             learning_enabled,
             next.selection_threshold,
         );
+        let result = result.and_then(|frame| {
+            if self.auxiliary_settings == next.auxiliary {
+                return Ok(frame);
+            }
+            self.configure_auxiliary(&next.auxiliary).map_err(engine_error)?;
+            Ok(Some(self.current_frame().map_err(engine_error)?))
+        });
         match result {
             Ok(frame) => {
                 self.learning_enabled = learning_enabled;
@@ -1359,6 +1421,7 @@ fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopS
         for item in items {
             candidates.push(CandidateItem {
                 text: copy_bytes(item.text)?,
+                auxiliary_annotation: String::new(),
                 key_span: item.key_span,
                 kind: item.kind,
                 source: item.source,
@@ -1399,6 +1462,23 @@ fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopS
         unsafe { lx_host_display_pinyin(handle.as_ptr(), generation, &mut display) };
     if display_status == LxStatus::Ok {
         snapshot.display_pinyin = copy_bytes(display)?;
+    }
+
+    let mut auxiliary = std::mem::MaybeUninit::uninit();
+    // SAFETY: this generation is from the owned host; no mutation while copying view.
+    if unsafe { ffi::lx_host_auxiliary_view(handle.as_ptr(), generation, auxiliary.as_mut_ptr()) } == LxStatus::Ok {
+        let view = unsafe { auxiliary.assume_init() };
+        snapshot.auxiliary_available = view.flags & ffi::LX_AUXILIARY_AVAILABLE != 0;
+        snapshot.auxiliary_active = view.flags & ffi::LX_AUXILIARY_ACTIVE != 0;
+        snapshot.auxiliary_code = copy_bytes(view.code)?;
+        if view.window_start == window_start && view.row_count as usize == snapshot.candidates.len()
+            && view.row_count != 0 && !view.annotations.is_null()
+        {
+            let annotations = unsafe { std::slice::from_raw_parts(view.annotations, view.row_count as usize) };
+            for (candidate, value) in snapshot.candidates.iter_mut().zip(annotations) {
+                candidate.auxiliary_annotation = copy_bytes(*value)?;
+            }
+        }
     }
     Ok(snapshot)
 }

@@ -25,9 +25,15 @@ export function CandidateView(props: {
     panelWidth: props.settings.candidateHorizontalWidth,
     firstRowTrailingWidth: candidateMetrics.tailControlWidth,
   });
+  const candidateLabel = (candidate?: DesktopSnapshot["candidates"][number]) => {
+    if (!candidate) return "";
+    return candidate.auxiliaryAnnotation
+      ? `${candidate.text} · ${candidate.auxiliaryAnnotation}`
+      : candidate.text;
+  };
   const baseItems = computed(() => props.snapshot.candidates.map((candidate, offset) => ({
     absoluteIndex: props.snapshot.windowStart + offset,
-    measuredWidth: measureCandidateText(candidate.text),
+    measuredWidth: measureCandidateText(candidateLabel(candidate)),
     highlighted: props.snapshot.windowStart + offset === props.snapshot.highlight,
   })));
   // The native L2 slot baseline never includes AI text or local expansion state.
@@ -83,7 +89,7 @@ export function CandidateView(props: {
       paddingLeft: candidateMetrics.contentInsets.left, paddingRight: candidateMetrics.contentInsets.right,
       borderRadius: candidateMetrics.cornerRadius, backgroundColor: theme().panelBackground, gap: 2 }}>
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 26, gap: 4 }}>
-        <If when={props.settings.showPinyinInCandidates && props.preeditText.length > 0}>
+        <If when={(props.settings.showPinyinInCandidates || props.snapshot.auxiliaryActive) && props.preeditText.length > 0}>
           <View style={{ flex: 1, minWidth: 0, borderBottomWidth: 1, borderBottomColor: theme().candidateSecondaryText }}>
             <Text style={{ numberOfLines: 1, fontSize: 13, color: theme().candidateText }}>{props.preeditText}</Text>
           </View>
@@ -101,7 +107,7 @@ export function CandidateView(props: {
         <View style={{ flexDirection: "row", alignItems: "center", gap: HORIZONTAL_CELL_SPACING, minHeight: candidateMetrics.rowHeight }}>
           <Each of={row().cells} key={cell => cell.absoluteIndex}>{cell =>
             <Button accessibilityLabel={aiWord(cell().absoluteIndex) ? `AI 候选 ${aiWord(cell().absoluteIndex)?.text}`
-                : `候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart]?.text ?? ""}`}
+                : `候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
               selected={selected(cell().absoluteIndex)}
               onPress={() => {
                 const word = aiWord(cell().absoluteIndex);
@@ -118,7 +124,7 @@ export function CandidateView(props: {
                 </Text>
                 <Text style={{ numberOfLines: 1, maxWidth: cell().availableTextWidth, fontSize: candidateMetrics.candidateFontSize,
                   color: selected(cell().absoluteIndex) ? theme().selectionText : theme().candidateText }}>
-                  {props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{aiWord(cell().absoluteIndex)?.text ?? props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart]?.text ?? ""}
+                  {props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{aiWord(cell().absoluteIndex)?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
                 </Text>
               </View>
             </Button>

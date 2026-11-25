@@ -126,6 +126,7 @@ fn update(host: &WindowsHost) -> AiSettingsUpdate {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     }
@@ -216,14 +217,16 @@ fn cloud_saved_grant_privacy_identity_and_secret_fail_closed_without_fallback() 
         .admit_ai_request(&admission(&host, &fixture.origin))
         .is_ok());
     let mut settings = update(&host);
-    settings.cloud_model = "unsaved-model".into();
+    settings.response_speed = crate::ai::AiResponseSpeed::Deep;
     fs::remove_file(fixture.dir.join("config.json")).unwrap();
     fs::create_dir(fixture.dir.join("config.json")).unwrap();
     assert!(host.configure_ai(settings).is_err());
-    assert_eq!(host.ai_preferences().cloud_model, "synthetic-cloud-model");
+    assert_eq!(host.ai_preferences().response_speed, crate::ai::AiResponseSpeed::Fast);
     assert!(host
         .admit_ai_request(&admission(&host, &fixture.origin))
         .is_err());
+    assert!(host.start_cloud_l2_request(admission(&host, &fixture.origin), now).is_err());
+    fixture.no_connection();
 }
 #[test]
 fn cloud_canonical_request_omits_raw_optional_context_keys_and_endpoint() {

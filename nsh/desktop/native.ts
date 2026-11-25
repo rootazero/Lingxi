@@ -37,6 +37,7 @@ export type DesktopKey = {
 };
 export type CandidateItem = {
   text: string;
+  auxiliaryAnnotation?: string;
   keySpan: number;
   kind: number;
   source: number;
@@ -62,6 +63,9 @@ export type DesktopSnapshot = {
   highlight: number;
   hasMore: boolean;
   utilityToolbar?: UtilityToolbar | null;
+  auxiliaryCode?: string;
+  auxiliaryActive?: boolean;
+  auxiliaryAvailable?: boolean;
   commit: string;
   error: string;
 };
@@ -127,6 +131,7 @@ export type DesktopSettings = {
   selectionThreshold: number;
   learningPaused: boolean;
   privacyMode?: boolean | null;
+  auxiliary?: AuxiliarySettings | null;
   workbenchDisableAi?: boolean | null;
   workbenchDisableLearning?: boolean | null;
   workbenchDisableHistory?: boolean | null;
@@ -154,6 +159,7 @@ export type AiPreferences = {
   localModel: string;
   cloudEndpoint: string;
   cloudModel: string;
+  responseSpeed: "fast" | "balanced" | "deep";
   hasCloudKey: boolean;
   cloudConsent?: AiCloudConsent | null;
 };
@@ -200,7 +206,17 @@ export type InfoResult = {
   error: string;
 };
 
-export type DictionaryRole = "base" | "extension";
+export type DictionaryRole = "base" | "extension" | "auxiliary";
+export type AuxiliaryImportOptions = {
+  rule: "none" | "firstLast" | "stroke";
+  compatibility: "none" | "ziranma" | "xiaohe";
+};
+export type AuxiliarySettings = {
+  enabled: boolean;
+  trigger: string;
+  showAnnotations: boolean;
+  keepEmpty: boolean;
+};
 export type DictionaryEntry = {
   id: string;
   role: DictionaryRole;
@@ -210,6 +226,7 @@ export type DictionaryEntry = {
   sha256: string;
   entryCount: number;
   keyCount: number;
+  auxiliaryOptions?: AuxiliaryImportOptions | null;
   bundled: boolean;
   available: boolean;
   error?: string | null;
@@ -218,6 +235,7 @@ export type DictionaryLibrarySnapshot = {
   entries: DictionaryEntry[];
   effectiveBaseId: string;
   enabledExtensionIds: string[];
+  effectiveAuxiliaryId?: string | null;
   pendingDesiredBaseId?: string | null;
   pendingEnabledExtensionIds: string[];
   pendingMessage?: string | null;
@@ -277,7 +295,7 @@ export type LearningOperationResult = LearningOperationStatus & {
 };
 export type LibraryDialogResult = {
   token: number;
-  operation: "import" | "export";
+  operation: LibraryDialogOperation;
   path: string;
   cancelled: boolean;
   error: string;

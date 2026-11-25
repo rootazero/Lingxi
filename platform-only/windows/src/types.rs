@@ -138,6 +138,7 @@ pub struct DesktopConfig {
     pub date_time_candidates_enabled: bool,
     #[serde(rename = "vShortcutsEnabled")]
     pub v_shortcuts_enabled: bool,
+    pub auxiliary: AuxiliarySettings,
     #[serde(default = "default_selection_threshold")]
     pub selection_threshold: u32,
     pub learning_paused: bool,
@@ -173,6 +174,38 @@ pub struct DesktopConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AuxiliarySettings {
+    pub enabled: bool,
+    pub trigger: String,
+    pub show_annotations: bool,
+    pub keep_empty: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for AuxiliarySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trigger: ";".to_owned(),
+            show_annotations: false,
+            keep_empty: true,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+impl AuxiliarySettings {
+    pub(crate) fn trigger_byte(&self) -> u8 {
+        match self.trigger.as_bytes() {
+            [byte] if byte.is_ascii_punctuation() && *byte != b'\'' => *byte,
+            _ => b';',
+        }
+    }
+}
+
 impl DesktopConfig {
     pub(crate) fn workbench_learning_enabled(&self) -> bool {
         !self.learning_paused && !self.privacy_mode && !self.workbench_disable_learning
@@ -195,6 +228,7 @@ impl Default for DesktopConfig {
             spacing_han_digit: false,
             date_time_candidates_enabled: true,
             v_shortcuts_enabled: true,
+            auxiliary: AuxiliarySettings::default(),
             selection_threshold: default_selection_threshold(),
             learning_paused: false,
             privacy_mode: false,
@@ -347,6 +381,7 @@ pub struct OutputSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateItem {
     pub text: String,
+    pub auxiliary_annotation: String,
     pub key_span: u32,
     pub kind: u32,
     pub source: u32,
@@ -371,6 +406,9 @@ pub struct UtilityToolbar {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopSnapshot {
+    pub auxiliary_code: String,
+    pub auxiliary_active: bool,
+    pub auxiliary_available: bool,
     pub status: String,
     pub generation: u64,
     pub preedit: Vec<PreeditItem>,
@@ -398,6 +436,9 @@ impl Default for DesktopSnapshot {
             highlight: 0,
             has_more: false,
             utility_toolbar: None,
+            auxiliary_code: String::new(),
+            auxiliary_active: false,
+            auxiliary_available: false,
             commit: String::new(),
             error: String::new(),
         }

@@ -405,6 +405,27 @@ test("Cloud category exposes the AI form and persists only write-only key action
   expect(app.texts()).toContain("密钥：已配置（不回显）");
 });
 
+test("L2 save uses response speed without saving the cloud draft", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  const savedEndpoint = app.value("Cloud Endpoint");
+  await app.type("Cloud Endpoint", "/unsaved");
+  const draftEndpoint = app.value("Cloud Endpoint");
+  await app.type("API key", "fixture-cloud-draft");
+  await app.press("AI 响应速度：深度");
+  await app.press("保存候选增强设置");
+
+  expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({
+    responseSpeed: "deep", cloudEndpoint: savedEndpoint, cloudKeyAction: "keep", cloudKeyProvided: false,
+  });
+  expect(app.value("Cloud Endpoint")).toBe(draftEndpoint);
+  expect(app.texts()).toContain("候选增强设置已保存。");
+  await app.press("保存 AI 设置");
+  expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({
+    responseSpeed: "deep", cloudEndpoint: draftEndpoint, cloudKeyAction: "replace", cloudKeyProvided: true,
+  });
+});
+
 test("AI settings report native save failures and explicit key clearing", async () => {
   const app = await openPreferences({ aiPreferences: { hasCloudKey: true }, aiSaveError: "磁盘只读" });
   await app.press("设置分类：云服务");

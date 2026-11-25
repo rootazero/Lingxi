@@ -17,6 +17,8 @@ import type {
   AiSettingsDraft,
   AiSettingsUpdate,
   DictionaryRole,
+  AuxiliaryImportOptions,
+  LibraryDialogOperation,
   LibraryDialogResult,
   InputMode,
   SupplementalSources,
@@ -67,7 +69,7 @@ export function Workbench(props: {
   const settings = signal(props.settings);
   const aiPreferences = signal<AiPreferences>(host.aiPreferences());
   const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
-  const aiSaveStatus = signal({ saved: false, message: "" });
+  const aiSaveStatus = signal<{ saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" }>({ saved: false, message: "" });
   const aiState = signal(host.aiState());
   const aiBridgeError = signal("");
   const rewriteBusy = signal(false);
@@ -179,16 +181,33 @@ export function Workbench(props: {
   const history = signal<WorkbenchHistoryResult | null>(null);
   const statistics = signal<WorkbenchStatistics | null>(null);
   const maintenanceError = signal(controller.state.maintenanceError);
-  const picker = signal<{ token: number; operation: "import" | "export"; role?: DictionaryRole; id?: string } | null>(null);
+  type PickerDetails = { role?: DictionaryRole; id?: string; auxiliary?: AuxiliaryImportOptions };
+  const picker = signal<(PickerDetails & { token: number; operation: LibraryDialogOperation }) | null>(null);
   const pendingExport = signal<{ token: number; id: string; destination: string } | null>(null);
   let nextPickerToken = 0;
 
   function updateAiDraft(patch: Partial<AiSettingsDraft>) {
     aiDraft.set({ ...aiDraft(), ...patch });
+    if (patch.masterEnabled !== undefined) saveAiSettings("master");
+    if (patch.l3AutoConsent !== undefined) saveAiSettings("l3");
   }
 
-  function saveAiSettings() {
-    const draft = aiDraft();
+  function saveAiSettings(scope: "master" | "l2" | "l3" | "all") {
+    const currentDraft = aiDraft();
+    const saved = aiPreferences();
+    // Saving L2 must not send unsaved endpoint or credential edits to the native store.
+    const draft = scope === "all" ? currentDraft : scope === "l2" ? {
+      ...currentDraft,
+      l3AutoConsent: saved.l3AutoConsent,
+      cloudEndpoint: saved.cloudEndpoint,
+      cloudModel: saved.cloudModel,
+      cloudKeyAction: "keep" as const,
+      cloudKey: "",
+    } : {
+      ...aiSettingsDraft(saved),
+      masterEnabled: scope === "master" ? currentDraft.masterEnabled : saved.masterEnabled,
+      l3AutoConsent: scope === "l3" ? currentDraft.l3AutoConsent : saved.l3AutoConsent,
+    };
     const update: AiSettingsUpdate = {
       masterEnabled: draft.masterEnabled,
       l2Enabled: draft.l2Enabled,
@@ -199,6 +218,7 @@ export function Workbench(props: {
       localModel: draft.localModel,
       cloudEndpoint: draft.cloudEndpoint,
       cloudModel: draft.cloudModel,
+      responseSpeed: draft.responseSpeed,
       cloudKeyAction: draft.cloudKeyAction,
       cloudKey: draft.cloudKey,
     };
@@ -207,13 +227,43 @@ export function Workbench(props: {
     synchronize();
     aiPreferences.set(result.preferences);
     if (!result.saved) {
-      aiDraft.set({ ...draft, cloudKey: "", cloudKeyAction: "keep", hasCloudKey: result.preferences.hasCloudKey });
+      if (scope === "all") {
+        aiDraft.set({ ...currentDraft, cloudKey: "", cloudKeyAction: "keep", hasCloudKey: result.preferences.hasCloudKey });
+      }
+      if (scope === "master" || scope === "l3") {
+        aiDraft.set({
+          ...currentDraft,
+          masterEnabled: result.preferences.masterEnabled,
+          l3AutoConsent: result.preferences.l3AutoConsent,
+        });
+      }
       const retryKey = draft.cloudKeyAction === "replace" ? " 如需替换密钥，请重新输入。" : "";
-      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}${retryKey}` });
+      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}${retryKey}`, scope });
       return;
     }
-    aiDraft.set(aiSettingsDraft(result.preferences));
-    aiSaveStatus.set({ saved: true, message: "AI 设置已保存。" });
+    const refreshed = aiSettingsDraft(result.preferences);
+    if (scope === "master" || scope === "l3") {
+      aiDraft.set({
+        ...currentDraft,
+        masterEnabled: refreshed.masterEnabled,
+        l3AutoConsent: refreshed.l3AutoConsent,
+      });
+    } else {
+      aiDraft.set(scope === "all" ? refreshed : {
+        ...refreshed,
+        cloudEndpoint: currentDraft.cloudEndpoint,
+        cloudModel: currentDraft.cloudModel,
+        cloudKeyAction: currentDraft.cloudKeyAction,
+        cloudKey: currentDraft.cloudKey,
+      });
+    }
+    const message = {
+      master: "AI 总开关已保存。",
+      l2: "候选增强设置已保存。",
+      l3: "自动句界纠错设置已保存。",
+      all: "AI 设置已保存。",
+    }[scope];
+    aiSaveStatus.set({ saved: true, message, scope });
   }
 
   function synchronize(runAi = true) {
@@ -301,7 +351,7 @@ export function Workbench(props: {
     pendingExport.set(null);
   }
 
-  function startPicker(operation: "import" | "export", details: { role?: DictionaryRole; id?: string } = {}) {
+  function startPicker(operation: LibraryDialogOperation, details: PickerDetails = {}) {
     nextPickerToken += 1;
     pendingExport.set(null);
     picker.set({ token: nextPickerToken, operation, ...details });
@@ -318,6 +368,11 @@ export function Workbench(props: {
     }
     if (request.operation === "import" && request.role) {
       controller.applyDictionaryResult(host.importDictionary(request.role, result.path));
+      synchronize();
+      return;
+    }
+    if (request.operation === "importAuxiliary" && request.auxiliary && host.importAuxiliaryDictionary) {
+      controller.applyDictionaryResult(host.importAuxiliaryDictionary(result.path, request.auxiliary));
       synchronize();
       return;
     }
@@ -515,6 +570,17 @@ export function Workbench(props: {
         pendingExport={pendingExport()}
         onImport={(role) => startPicker("import", { role })}
         onSelectBase={selectBase}
+        onImportAuxiliary={host.importAuxiliaryDictionary && (auxiliary => startPicker("importAuxiliary", { auxiliary }))}
+        onSelectAuxiliary={host.selectAuxiliaryDictionary && (id => {
+          invalidatePickerContext();
+          controller.applyDictionaryResult(host.selectAuxiliaryDictionary!(id));
+          synchronize();
+        })}
+        onRemoveAuxiliary={host.removeAuxiliaryDictionary && (id => {
+          invalidatePickerContext();
+          controller.applyDictionaryResult(host.removeAuxiliaryDictionary!(id));
+          synchronize();
+        })}
         onToggleExtension={toggleExtension}
         onExport={(id) => startPicker("export", { id })}
         onConfirmExport={confirmExport}
@@ -530,7 +596,7 @@ export function Workbench(props: {
       <If when={picker() !== null}>
         <Dialog
           token={picker()?.token ?? 0}
-          operation={picker()?.operation === "export" ? "export" : "import"}
+          operation={picker()?.operation ?? "import"}
           onResult={({ result }) => handleLibraryDialog(result as LibraryDialogResult)}
         />
       </If>
@@ -625,7 +691,9 @@ export function Workbench(props: {
             </View>}
           </If>
           <CandidateView
-            preeditText={snapshot().displayPinyin || editingText(snapshot())}
+            preeditText={snapshot().auxiliaryActive
+              ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
+              : snapshot().displayPinyin || editingText(snapshot())}
             aiWords={aiState().words}
             aiPromoted={aiState().promoted}
             onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}

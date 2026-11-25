@@ -190,6 +190,7 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 domain: dir.0.join("missing-domain.lx"),
                 emoji_search: None,
                 statistics_levels: None,
+                auxiliary: Vec::new(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -216,6 +217,7 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 domain: invalid_domain,
                 emoji_search: None,
                 statistics_levels: None,
+                auxiliary: Vec::new(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -371,6 +373,43 @@ fn workbench_utilities_use_core_and_do_not_prove_l1_output() {
     assert!(type_text(&mut disabled, "riqi").candidates.iter().all(|item| item.kind != ffi::abi::LX_CAND_KIND_UTILITY));
     disabled.process_key(key("Escape", ""));
     assert!(type_text(&mut disabled, "v2+3").candidates.iter().all(|item| item.kind != ffi::abi::LX_CAND_KIND_UTILITY));
+}
+
+#[test]
+fn workbench_auxiliary_settings_use_the_selected_core_table_after_restart() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("workbench-auxiliary");
+    let table = dir.0.join("user-auxiliary.tsv");
+    fs::write(&table, "你\tab\n好\tcd\n").unwrap();
+    let mut config = DesktopConfig::default();
+    config.auxiliary.enabled = true;
+    config.auxiliary.show_annotations = true;
+    config.auxiliary.trigger = "=".to_owned();
+    let mut workbench = host(&dir, config.clone());
+    let imported = workbench.import_auxiliary_dictionary(&table, Default::default());
+    assert!(imported.saved, "{:?}", imported.error);
+    let id = imported.entry.unwrap().id;
+    assert!(workbench.select_auxiliary_dictionary(Some(&id)).saved);
+    drop(workbench);
+
+    let mut workbench = host(&dir, config);
+    let draft = type_text(&mut workbench, "ni");
+    assert!(draft.auxiliary_available);
+    assert!(draft.candidates.iter().any(|candidate| candidate.text == "你"
+        && candidate.auxiliary_annotation == "ab"));
+    let active = workbench.process_key(key("=", "="));
+    assert!(active.auxiliary_active);
+    assert_eq!(active.raw_input, "ni");
+    let filtered = workbench.process_key(key("a", "a"));
+    assert_eq!(filtered.auxiliary_code, "a");
+    assert_eq!(filtered.candidates.first().unwrap().text, "你");
+    assert!(!workbench.remove_auxiliary_dictionary(&id).saved);
+    assert_eq!(workbench.process_key(key("Space", "")).commit, "你");
+    assert!(workbench.remove_auxiliary_dictionary(&id).saved);
+    let draft = type_text(&mut workbench, "ni");
+    assert!(!draft.auxiliary_available);
+    assert!(!workbench.process_key(key("=", "=")).auxiliary_active);
+    assert!(table.exists());
 }
 
 #[test]

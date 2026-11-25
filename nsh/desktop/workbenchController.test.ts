@@ -76,6 +76,7 @@ class FakeHost implements WorkbenchHost {
     masterEnabled: false, l2Enabled: false, l3AutoConsent: false, provider: "local", replacementSlots: 2,
     localEndpoint: "http://127.0.0.1:1234/v1/chat/completions", localModel: "local-model",
     cloudEndpoint: "https://api.example.com/v1/chat/completions", cloudModel: "cloud-model",
+    responseSpeed: "fast",
     hasCloudKey: false, cloudConsent: null,
   };
   settings: DesktopSettings = {
@@ -112,6 +113,7 @@ class FakeHost implements WorkbenchHost {
       localModel: update.localModel,
       cloudEndpoint: update.cloudEndpoint,
       cloudModel: update.cloudModel,
+      responseSpeed: update.responseSpeed,
       hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : this.ai.hasCloudKey,
     };
     return { preferences: { ...this.ai }, saved: true, error: "" };

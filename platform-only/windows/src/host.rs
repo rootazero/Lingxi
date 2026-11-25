@@ -155,6 +155,13 @@ pub struct WindowsHost {
     last_candidate_repeat: Option<String>,
 }
 
+fn load_selected_auxiliary(engine: &mut FfiHost, library: &DictionaryLibrary) -> Result<Option<DesktopSnapshot>, String> {
+    library.selected_auxiliary_path()
+        .map_err(|error| error.to_string())?
+        .map(|path| engine.load_auxiliary(Some(&path), library.selected_auxiliary_rule()))
+        .transpose()
+}
+
 fn history_time() -> Result<u64, String> {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs())
         .map_err(|_| "系统时间不可用".to_owned())
@@ -244,7 +251,7 @@ impl WindowsHost {
         config.emoji_candidates_enabled = sources.emoji.enabled;
         let learning_enabled = config.workbench_learning_enabled();
         let opened_library = DictionaryLibrary::open(&paths.config, paths.resources.clone());
-        let (library, catalog, active_base_id, active_extension_ids, startup_error) =
+        let (library, catalog, active_base_id, active_extension_ids, mut startup_error) =
             match opened_library {
                 Ok(library) => {
                     let state = library.snapshot();
@@ -282,8 +289,15 @@ impl WindowsHost {
                     Some(error.to_string()),
                 ),
             };
-        let opened =
+        let mut opened =
             FfiHost::create_with_catalog(&config, &paths.resources, &paths.learning_dir, &catalog);
+        if let (Ok((engine, frame)), Some(library)) = (&mut opened, &library) {
+            match load_selected_auxiliary(engine, library) {
+                Ok(Some(updated)) => *frame = updated,
+                Ok(None) => {}
+                Err(error) => { startup_error.get_or_insert(error); }
+            }
+        }
         let (ai_preferences, ai_error) = store_ai_preferences(&paths.config);
         let library_startup_error = startup_error;
         let startup_error = ai_error.clone().or(library_startup_error.clone());
@@ -896,6 +910,13 @@ impl WindowsHost {
                 }
             }
         }
+        if self.input_mode == InputMode::Chinese && !input.shift && !input.alt_gr {
+            if let [byte] = input.decoded_text.as_bytes() {
+                if self.accepts_composition_punctuation(*byte) {
+                    return self.process_event(HostEvent::Char(*byte));
+                }
+            }
+        }
         let event = match input.logical_key.as_str() {
             "Backspace" => Some(HostEvent::Backspace),
             " " | "Space" => Some(HostEvent::Space),
@@ -964,8 +985,22 @@ impl WindowsHost {
         }
     }
 
+    fn accepts_composition_punctuation(&self, byte: u8) -> bool {
+        byte.is_ascii_punctuation() && byte != b'\''
+            && (byte == b';' || byte == self.config.auxiliary.trigger_byte())
+            && self.engine.as_ref().is_some_and(|engine| engine.accepts_input_key(byte))
+    }
+
     fn process_decoded_text(&mut self, text: &str, temporary_shift: bool) -> DesktopSnapshot {
         for character in text.chars() {
+            if self.input_mode == InputMode::Chinese && !temporary_shift && character.is_ascii()
+                && self.accepts_composition_punctuation(character as u8)
+            {
+                if self.process_event(HostEvent::Char(character as u8)).status == "engineError" {
+                    return self.current_snapshot();
+                }
+                continue;
+            }
             #[cfg(windows)]
             if self.input_mode == InputMode::Chinese && !temporary_shift && self.calculator_accepts(character) {
                 if self.process_event(HostEvent::Char(character as u8)).status == "engineError" {
@@ -2428,6 +2463,23 @@ impl WindowsHost {
         role: DictionaryRole,
         source: &std::path::Path,
     ) -> DictionaryOperationResult {
+        self.import_dictionary_with_options(role, source, Default::default())
+    }
+
+    pub fn import_auxiliary_dictionary(
+        &mut self,
+        source: &std::path::Path,
+        options: crate::AuxiliaryImportOptions,
+    ) -> DictionaryOperationResult {
+        self.import_dictionary_with_options(DictionaryRole::Auxiliary, source, options)
+    }
+
+    fn import_dictionary_with_options(
+        &mut self,
+        role: DictionaryRole,
+        source: &std::path::Path,
+        options: crate::AuxiliaryImportOptions,
+    ) -> DictionaryOperationResult {
         if self.library_write_disabled {
             return self.dictionary_result(
                 None,
@@ -2437,17 +2489,67 @@ impl WindowsHost {
                 Some("dictionary state is write-protected".to_owned()),
             );
         }
-        let entry = self
-            .dictionary_library
-            .as_mut()
+        let entry = self.dictionary_library.as_mut()
             .ok_or_else(|| "dictionary library is unavailable".to_owned())
             .and_then(|library| {
-                library
-                    .import_dictionary(role, source)
-                    .map_err(|e| e.to_string())
+                let imported = if role == DictionaryRole::Auxiliary {
+                    library.import_auxiliary(source, options)
+                } else {
+                    library.import_dictionary(role, source)
+                };
+                imported.map_err(|error| error.to_string())
             });
         match entry {
             Ok(entry) => self.dictionary_result(Some(entry), true, true, false, None),
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    pub fn select_auxiliary_dictionary(&mut self, id: Option<&str>) -> DictionaryOperationResult {
+        match self.change_auxiliary_selection(id) {
+            Ok(()) => self.dictionary_result(None, true, true, false, None),
+            Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    fn change_auxiliary_selection(&mut self, id: Option<&str>) -> Result<(), String> {
+        if self.library_write_disabled || self.engine.is_none() {
+            return Err("辅助词库当前不可修改".to_owned());
+        }
+        if !self.frame.raw_input.is_empty() {
+            return Err("请结束当前输入组合后再切换辅助词库".to_owned());
+        }
+        let library = self.dictionary_library.as_mut().ok_or("词库管理不可用")?;
+        let old_path = library.selected_auxiliary_path().ok().flatten();
+        let old_rule = library.selected_auxiliary_rule();
+        let path = id.map(|id| library.auxiliary_path(id)).transpose().map_err(|e| e.to_string())?;
+        let rule = id.map_or(0, |id| library.auxiliary_rule(id));
+        let engine = self.engine.as_mut().expect("checked live engine");
+        let frame = engine.load_auxiliary(path.as_deref(), rule)?;
+        if let Err(error) = library.save_auxiliary_selection(id) {
+            self.frame = engine.load_auxiliary(old_path.as_deref(), old_rule)
+                .or_else(|_| engine.load_auxiliary(None, 0))?;
+            return Err(format!("未保存辅助词库：{error}"));
+        }
+        self.frame = frame;
+        self.invalidate_ai_input_context();
+        Ok(())
+    }
+
+    pub fn remove_auxiliary_dictionary(&mut self, id: &str) -> DictionaryOperationResult {
+        let result = (|| -> Result<(), String> {
+            if self.library_write_disabled {
+                return Err("辅助词库当前不可修改".to_owned());
+            }
+            let library = self.dictionary_library.as_ref().ok_or("词库管理不可用")?;
+            if library.selected_auxiliary_id() == Some(id) {
+                self.change_auxiliary_selection(None)?;
+            }
+            self.dictionary_library.as_mut().expect("checked library")
+                .remove_auxiliary_dictionary(id).map_err(|e| e.to_string())
+        })();
+        match result {
+            Ok(()) => self.dictionary_result(None, true, true, false, None),
             Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
         }
     }
@@ -2608,6 +2710,7 @@ impl WindowsHost {
                 entries: Vec::new(),
                 effective_base_id: self.active_base_id.clone(),
                 enabled_extension_ids: self.active_extension_ids.clone(),
+                effective_auxiliary_id: None,
                 pending_desired_base_id: None,
                 pending_enabled_extension_ids: Vec::new(),
                 pending_message: None,
@@ -2747,6 +2850,11 @@ impl WindowsHost {
             FfiHost::create_with_catalog(&next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
+        if let Some(library) = &self.dictionary_library {
+            if let Some(updated) = load_selected_auxiliary(&mut replacement, library)? {
+                frame = updated;
+            }
+        }
         let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
         replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
         let mut old = self
@@ -2955,6 +3063,11 @@ impl WindowsHost {
             FfiHost::create_with_catalog(next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
+        if let Some(library) = &self.dictionary_library {
+            if let Some(updated) = load_selected_auxiliary(&mut replacement, library)? {
+                frame = updated;
+            }
+        }
         let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
         replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
         #[cfg(windows)]
@@ -3312,6 +3425,8 @@ impl WindowsHost {
         );
         #[cfg(windows)]
         let schedule_l2 = schedule_l2 && !calculator && !toolbar_shortcut;
+        let schedule_l2 = schedule_l2 && !self.frame.auxiliary_active
+            && !matches!(event, HostEvent::Char(byte) if byte == self.config.auxiliary.trigger_byte());
         let l2_input = match event {
             HostEvent::Char(_) => Some((KEY_INPUT_KIND, 1)),
             HostEvent::Backspace => Some((DELETE_INPUT_KIND, 1)),
@@ -3962,6 +4077,7 @@ mod windows_voice_tests {
                 local_model: view.local_model,
                 cloud_endpoint: view.cloud_endpoint,
                 cloud_model: view.cloud_model,
+                response_speed: view.response_speed,
                 cloud_consent: None,
                 cloud_key: SecretUpdate::Keep,
             })
@@ -4131,6 +4247,7 @@ mod windows_voice_tests {
                     },
                     emoji_search: None,
                     statistics_levels: None,
+                    auxiliary: Vec::new(),
                     emoji: OptionalResourcePath {
                         path: None,
                         error: String::new(),

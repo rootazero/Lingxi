@@ -250,6 +250,7 @@ fn update(host: &WindowsHost, endpoint: &str) -> AiSettingsUpdate {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     }

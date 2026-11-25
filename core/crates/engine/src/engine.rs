@@ -757,13 +757,15 @@ impl Engine {
         self.settle();
     }
 
-    /// 当前组合键的显示拼音（仅供宿主显示，不参与上屏）。
+    /// 当前组合键的显示文本（仅供宿主显示，不参与上屏）。
     ///
-    /// 全拼返回原始组合键；双拼按方案解码成标准拼音（如小鹤 `uurufa` → `shurufa`）。
-    /// 上屏仍走 `enter` / 选词，始终使用原始按键，**不**读这里的结果。
+    /// 全拼和五笔返回原始组合键；双拼按方案解码成标准拼音（如小鹤 `uurufa` → `shurufa`）。
+    /// 上屏仍走 `enter` / 选词，**不**读这里的结果。
     pub fn display_pinyin(&self) -> String {
         if self.is_wubi86() {
-            return String::new();
+            return std::str::from_utf8(self.keys())
+                .unwrap_or_default()
+                .to_owned();
         }
         if self.config.scheme == InputScheme::NineKey && self.composition.pinyin_pins.is_empty() {
             let (sentences, candidates) = self.candidate_list();

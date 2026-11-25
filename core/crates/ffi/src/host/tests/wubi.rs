@@ -20,6 +20,14 @@ fn wubi_track_a_frame_and_selection() {
     )));
     assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
     let frame = unsafe { feed(host, "ni") };
+    let generation = unsafe { (*frame).generation };
+    let mut display = empty_bytes();
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_display_pinyin(host, generation, &mut display) },
+        LxStatus::Ok
+    );
+    assert_eq!(display.len, 2);
+    assert_eq!(unsafe { std::slice::from_raw_parts(display.ptr, 2) }, b"ni");
     assert_eq!(
         unsafe { (*(*frame).candidates_ptr).kind },
         crate::abi::LX_CAND_KIND_WUBI86

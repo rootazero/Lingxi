@@ -1,4 +1,5 @@
 import AppKit
+import CLingxiTrackA
 import CryptoKit
 import Foundation
 import LingxiDictionaryStorage
@@ -53,10 +54,16 @@ final class UtilitiesBridgeTests: XCTestCase {
         let base = try XCTUnwrap(active.url(for: "official-base"))
         let library = DictionaryLibrary(root: installation.root)
         _ = try library.setExtensionEnabled("official-domain", enabled: false, bundledSeed: base)
-        let pathOnly = HostConfig.installedBundle(configurationDirectory: directory)
-        XCTAssertNil(pathOnly.distribution)
-        XCTAssertTrue(pathOnly.hasAuthoritativeOfficialSelection)
-        XCTAssertTrue(pathOnly.domainPaths.isEmpty)
+        let excluded = HostConfig.installedBundle(configurationDirectory: directory)
+        let projected = try XCTUnwrap(excluded.distribution)
+        XCTAssertTrue(excluded.hasAuthoritativeOfficialSelection)
+        XCTAssertTrue(excluded.domainPaths.isEmpty)
+        withDictionaryDistribution(projected, includeWubi86: true,
+            excludedOfficialExtensions: excluded.excludedOfficialExtensions) { raw in
+            let sidecars = UnsafeBufferPointer(start: raw.sidecars, count: Int(raw.sidecars_count))
+            XCTAssertTrue(sidecars.contains { $0.role == UInt32(LX_RESOURCE_KIND_WUBI86) })
+            XCTAssertTrue(sidecars.contains { $0.role == UInt32(LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION) })
+        }
         _ = try library.setExtensionEnabled("official-domain", enabled: true, bundledSeed: base)
         try Data("invalid".utf8).write(to: table, options: .atomic)
         try assertRoles([])
@@ -686,6 +693,31 @@ final class UtilitiesBridgeTests: XCTestCase {
             validateResource: RustFFIBackend.validateDictionaryResource, validateRelease: RustFFIBackend.validateDictionaryRelease)
         _ = try live.reloadDictionaries(HostConfig.installedBundle(configurationDirectory: directory))
         XCTAssertFalse(try live.isWubi86Ready())
+    }
+
+    func testDisablingOfficialExtensionKeepsVerifiedWubiAcrossReloadAndRestart() throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Synthetic a → 工 table from Wubi86Table.encode.
+        let table = try XCTUnwrap(Data(base64Encoded: "TElOR1hJAAABAAMAAQAAAAEAAAAAAAAAAAAAAAAAAABXODZUAAAAADgAAAAAAAAAFQAAAAAAAAABAFYAAQAAAAEDAAAAAQAAAGHlt6U="))
+        _ = try installCandidateRelease(in: directory, wubi: table)
+        let initial = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertEqual(initial.domainPaths.count, 1)
+        let live = try RustFFIBackend(config: initial)
+        _ = try live.setScheme(HostConfig.schemeWubi86)
+        let before = try live.process(.char(97, nowMs: 1))
+        XCTAssertTrue(before.candidates.contains { $0.text == "工" })
+
+        let library = DictionaryLibrary(root: directory.appendingPathComponent("dict"))
+        try library.setExtensionEnabled("official-domain", enabled: false)
+        let updated = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertTrue(updated.domainPaths.isEmpty)
+        XCTAssertEqual(updated.excludedOfficialExtensions.map(\.id), ["official-domain"])
+        XCTAssertNotNil(updated.distribution?.wubi86)
+        let reloaded = try live.reloadDictionaries(updated)
+        XCTAssertEqual(reloaded.generation, before.generation)
+        XCTAssertEqual(reloaded.candidates.first?.text, "工")
+        XCTAssertTrue(try RustFFIBackend(config: updated).isWubi86Ready())
     }
 
     func testCorruptReceiptIndexDoesNotReplaceLiveWubiWithLegacyBase() throws {

@@ -33,6 +33,7 @@ public struct HostConfig: Equatable, Sendable {
     public var emojiPath: String?
     public var levelsPath: String?
     public var distribution: DictionaryHostResources?
+    public private(set) var excludedOfficialExtensions: [DictionaryHostResources.Resource] = []
     /// Startup can use existing fallback paths, but live adoption must not use them
     /// to replace a host after the active official projection failed verification.
     public private(set) var officialProjectionFailed = false
@@ -251,12 +252,16 @@ public struct HostConfig: Equatable, Sendable {
         }
         let dictPath = libraryPaths?.base ?? defaultBase?.path ?? ""
         let domainPaths = libraryPaths?.extensions ?? selection?.extensions.map(\.url.path) ?? defaultDomain.map { [$0.path] } ?? []
-        // V1 cannot express disabled official extensions or unregistered flat imports.
-        // Keep the explicit legacy paths when that existing selection needs them.
-        let distribution = selection.flatMap { selection in
-            selection.supportsVersionedABI && selection.base.url.path == dictPath
-                && Set(selection.extensions.map(\.url.path)) == Set(domainPaths)
-                ? selection : nil
+        let selectedPaths = Set(domainPaths)
+        var excludedOfficialExtensions: [DictionaryHostResources.Resource] = []
+        let distribution = selection.flatMap { selection -> DictionaryHostResources? in
+            guard selection.supportsVersionedABI, selection.base.url.path == dictPath,
+                  selectedPaths.isSubset(of: Set(selection.extensions.map(\.url.path))) else { return nil }
+            let excluded = selection.extensions.filter { !selectedPaths.contains($0.url.path) }
+            let importedIDs = Set(selection.imported.map(\.id))
+            guard excluded.isEmpty || (selection.wubi86 != nil && excluded.allSatisfy({ !importedIDs.contains($0.id) })) else { return nil }
+            excludedOfficialExtensions = excluded
+            return selection
         }
         var config = HostConfig(
             dictPath: dictPath,
@@ -276,6 +281,7 @@ public struct HostConfig: Equatable, Sendable {
             officialSelection: selection?.activeReleaseID != nil
         )
         config.officialProjectionFailed = officialProjectionFailed
+        config.excludedOfficialExtensions = excludedOfficialExtensions
         if distribution == nil, selection?.activeReleaseID != nil {
             config.pathOnlyOfficialResources = selection
         }

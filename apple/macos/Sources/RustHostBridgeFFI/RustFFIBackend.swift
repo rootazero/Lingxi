@@ -186,7 +186,10 @@ public final class RustFFIBackend: HostBackend {
                                 emoji_candidates_enabled: config.emojiCandidatesEnabled ? 1 : 0
                             )
                             if let versioned {
-                                return withDictionaryDistribution(versioned, includeWubi86: true) { UInt32(lx_host_create_v1(&raw, &$0, &handle)) }
+                                return withDictionaryDistribution(versioned, includeWubi86: true,
+                                    excludedOfficialExtensions: config.excludedOfficialExtensions) {
+                                    UInt32(lx_host_create_v1(&raw, &$0, &handle))
+                                }
                             }
                             if domainBuffer.isEmpty {
                                 return UInt32(lx_host_create(&raw, &handle))
@@ -253,7 +256,10 @@ public final class RustFFIBackend: HostBackend {
         if let distribution = config.distribution, distribution.supportsVersionedABI,
            config.englishCandidatesEnabled == englishCandidatesEnabled,
            config.emojiCandidatesEnabled == emojiCandidatesEnabled {
-            let status = withDictionaryDistribution(distribution, includeWubi86: true) { UInt32(lx_host_reload_v1(handle, &$0)) }
+            let status = withDictionaryDistribution(distribution, includeWubi86: true,
+                excludedOfficialExtensions: config.excludedOfficialExtensions) {
+                UInt32(lx_host_reload_v1(handle, &$0))
+            }
             guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: Self.stage(forCreateStatus: status)) }
             try Self.setStatisticsLevelsPath(config.levelsPath, on: handle)
             return try Self.currentFrame(handle)

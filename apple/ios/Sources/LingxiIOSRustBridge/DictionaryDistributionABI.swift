@@ -37,7 +37,9 @@ func withHostDomainPaths(basePath: String, domainPath: String?, official: Dictio
 
 // All buffers, including the C arrays, are borrowed by Rust only during body.
 func withDictionaryDistribution<Result>(
-    _ resources: DictionaryHostResources, includeWubi86: Bool = false, _ body: (inout LxHostDistributionV1) -> Result
+    _ resources: DictionaryHostResources, includeWubi86: Bool = false,
+    excludedOfficialExtensions: [DictionaryHostResources.Resource] = [],
+    _ body: (inout LxHostDistributionV1) -> Result
 ) -> Result {
     var buffers: [UnsafeMutablePointer<UInt8>] = []
     defer { buffers.forEach { $0.deallocate() } }
@@ -66,7 +68,10 @@ func withDictionaryDistribution<Result>(
     let receipts = resources.receipts.map(receipt)
     var sidecarResources = [(resources.english, UInt32(2)), (resources.emoji, UInt32(3))]
     if includeWubi86 && resources.supportsVersionedABI {
-        sidecarResources.append((resources.wubi86, UInt32(6)))
+        sidecarResources.append((resources.wubi86, UInt32(LX_RESOURCE_KIND_WUBI86)))
+        sidecarResources.append(contentsOf: excludedOfficialExtensions.map {
+            ($0, UInt32(LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION))
+        })
     }
     let sidecars = sidecarResources.compactMap { resource, role in
         resource.map { LxHostSidecarV1(resource_id: text($0.id), path: text($0.url.path), role: role, _pad: 0) }

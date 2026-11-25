@@ -9,6 +9,7 @@ pub const LX_RESOURCE_KIND_ENGLISH: u32 = 2;
 pub const LX_RESOURCE_KIND_EMOJI: u32 = 3;
 pub const LX_RESOURCE_KIND_EMOJI_SEARCH: u32 = 4;
 pub const LX_RESOURCE_KIND_LEVELS: u32 = 5;
+pub const LX_RESOURCE_KIND_WUBI86: u32 = 6;
 
 /// Read the nonempty LX dictionary's entry count without opening its embedded language model.
 ///
@@ -46,7 +47,7 @@ pub unsafe extern "C" fn lx_dictionary_entry_count(path: LxBytes, out_count: *mu
 pub unsafe extern "C" fn lx_resource_validate_file(kind: u32, path: LxBytes) -> LxStatus {
     ffi_guard(
         || {
-            if !(LX_RESOURCE_KIND_LX..=LX_RESOURCE_KIND_LEVELS).contains(&kind) {
+            if !(LX_RESOURCE_KIND_LX..=LX_RESOURCE_KIND_WUBI86).contains(&kind) {
                 return LxStatus::InvalidArgument;
             }
             // SAFETY: caller guarantees readable path bytes for this synchronous call.
@@ -57,6 +58,8 @@ pub unsafe extern "C" fn lx_resource_validate_file(kind: u32, path: LxBytes) -> 
             };
             let valid = if kind == LX_RESOURCE_KIND_LX {
                 Dictionary::open(&path).is_ok_and(|dictionary| !dictionary.is_empty())
+            } else if kind == LX_RESOURCE_KIND_WUBI86 {
+                dict::wubi::Wubi86Table::open(&path).is_ok_and(|table| !table.is_empty())
             } else {
                 std::fs::read(&path).is_ok_and(|bytes| valid_sidecar(kind, &bytes))
             };

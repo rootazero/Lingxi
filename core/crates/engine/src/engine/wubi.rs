@@ -51,6 +51,13 @@ impl Engine {
         Ok(self.frame())
     }
 
+    pub fn has_same_wubi86_rows(&self, table: &Wubi86Table) -> bool {
+        self.wubi86
+            .table
+            .as_ref()
+            .is_some_and(|current| current.same_rows(table))
+    }
+
     pub fn replace_wubi86_table(&mut self, table: Option<Arc<Wubi86Table>>) -> Frame {
         let same = match (&self.wubi86.table, &table) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),

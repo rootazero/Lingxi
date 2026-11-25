@@ -324,10 +324,10 @@ pub struct LxHostByteArrayV1 {
     pub _pad: u32,
 }
 
-/// Explicitly selected sidecar. Supported roles are 2 (English) and 3 (Emoji),
-/// at most one of each. Duplicate roles and platform-owned roles (e.g. levels and
-/// auxiliary) are rejected with `LxStatus::InvalidArgument`; omit platform-owned
-/// sidecars from this array. A selected file that cannot be parsed is also rejected.
+/// Explicitly selected sidecar: 2 (English), 3 (Emoji), or 6 (Wubi 86), at most one of each.
+/// Role 6 must match the Wubi resource ID and path in the active manifest and its verified
+/// receipt. An active manifest declaring Wubi requires this role. Invalid or duplicate files
+/// and platform-owned roles (e.g. levels and auxiliary) return `LxStatus::InvalidArgument`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxHostSidecarV1 {

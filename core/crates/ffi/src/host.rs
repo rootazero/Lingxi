@@ -20,10 +20,13 @@ use core::slice;
 use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use dict::distribution::{FileIdentity, ImportedResource, VerificationReceipt};
+use dict::distribution::{
+    DistributionAdapter, FileIdentity, ImportedResource, VerificationReceipt,
+};
 use dict::manifest::LexiconKind;
+use dict::wubi::Wubi86Table;
 #[cfg(test)]
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
@@ -156,6 +159,7 @@ pub(crate) struct LxHostInner {
     /// 当前 active source 的绝对路径（legacy 模式为基础词库文件，catalog 模式为 catalog root）。
     /// CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用。
     source_path: CString,
+    wubi86_identity: Option<Wubi86Identity>,
     /// 创建时是否启用了 learner（只影响查询结果，学习器本身由 engine 持有）。
     has_learner: bool,
     l2_input: Option<l2::L2Input>,
@@ -770,11 +774,18 @@ unsafe fn read_text(bytes: LxBytes) -> Result<String, LxStatus> {
     Ok(text.to_owned())
 }
 
+#[derive(PartialEq, Eq)]
+struct Wubi86Identity {
+    id: String,
+    sha256: String,
+}
+
 struct DistributionSnapshot {
     snapshot: dict::catalog::LexiconSnapshot,
     root: PathBuf,
     base_path: PathBuf,
     sidecars: Vec<(u32, PathBuf)>,
+    wubi86: Option<(Wubi86Identity, Arc<Wubi86Table>)>,
 }
 
 unsafe fn distribution_snapshot(
@@ -891,16 +902,21 @@ unsafe fn distribution_snapshot(
         unsafe { slice::from_raw_parts(input.sidecars, input.sidecars_count as usize) }
     };
     let mut selected_sidecars = Vec::new();
+    let mut selected_wubi = None;
     let mut singleton_roles = std::collections::BTreeSet::new();
     for sidecar in sidecars {
-        if !matches!(sidecar.role, 2 | 3) {
+        if !matches!(sidecar.role, 2 | 3 | resources::LX_RESOURCE_KIND_WUBI86) {
             return Err(LxStatus::InvalidArgument);
         }
         if !singleton_roles.insert(sidecar.role) {
             return Err(LxStatus::InvalidArgument);
         }
-        let _ = unsafe { read_text(sidecar.resource_id) }?;
+        let id = unsafe { read_text(sidecar.resource_id) }?;
         let path = unsafe { read_optional_path(sidecar.path) }?.ok_or(LxStatus::InvalidArgument)?;
+        if sidecar.role == resources::LX_RESOURCE_KIND_WUBI86 {
+            selected_wubi = Some((id, path));
+            continue;
+        }
         if !path.is_file() {
             return Err(LxStatus::NotFound);
         }
@@ -925,6 +941,32 @@ unsafe fn distribution_snapshot(
         &receipts,
     )
     .map_err(|_| LxStatus::Internal)?;
+    let official_wubi = DistributionAdapter {
+        root: &root,
+        manifest_bytes: manifest,
+        active_release_id: active_ref,
+        previous_release_id: previous_ref,
+        imported_selection_ids: &selection,
+        imported: &imported,
+        receipts: &receipts,
+    }
+    .wubi86_resource()
+    .map_err(|_| LxStatus::InvalidArgument)?;
+    let wubi86 = match (official_wubi, selected_wubi) {
+        (None, None) => None,
+        (Some(official), Some((id, path))) if id == official.id && path == official.path => {
+            let table = Wubi86Table::open(&path)
+                .ok()
+                .filter(|table| !table.is_empty())
+                .ok_or(LxStatus::InvalidArgument)?;
+            let identity = Wubi86Identity {
+                id,
+                sha256: official.sha256,
+            };
+            Some((identity, Arc::new(table)))
+        }
+        _ => return Err(LxStatus::InvalidArgument),
+    };
     for diagnostic in diagnostics {
         use std::io::Write;
         let _ = writeln!(
@@ -943,6 +985,7 @@ unsafe fn distribution_snapshot(
         root,
         base_path,
         sidecars: selected_sidecars,
+        wubi86,
     })
 }
 
@@ -1376,6 +1419,7 @@ unsafe fn create_impl_with_domain(
         },
         engine,
         source_path: dict_path_c,
+        wubi86_identity: None,
         has_learner,
         l2_input: None,
         #[cfg(test)]
@@ -1545,6 +1589,7 @@ unsafe fn reload_distribution_impl(
         root,
         base_path,
         sidecars,
+        wubi86,
     } = unsafe { distribution_snapshot(input) }?;
     let english_path = sidecars
         .iter()
@@ -1557,22 +1602,43 @@ unsafe fn reload_distribution_impl(
     let source_path = CString::new(base_path.to_string_lossy().as_bytes())
         .map_err(|_| LxStatus::InvalidArgument)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    let engine_frame = inner
+    let unchanged_wubi = wubi86.as_ref().is_some_and(|(identity, table)| {
+        inner.wubi86_identity.as_ref() == Some(identity) && inner.engine.has_same_wubi86_rows(table)
+    });
+    let preserve_wubi_frame = inner.is_wubi86() && unchanged_wubi;
+    inner
         .engine
-        .reload_snapshot_with_sidecars(&root, &snapshot, english_path, emoji_path)
+        .reload_snapshot_with_sidecars(
+            &root,
+            &snapshot,
+            english_path,
+            emoji_path,
+            preserve_wubi_frame,
+        )
         .map_err(|error| match error {
             Error::InvalidSidecar(_) => LxStatus::InvalidArgument,
             error if error.is_io() => LxStatus::NotFound,
             _ => LxStatus::Internal,
         })?;
+    inner.source_path = source_path;
+    if preserve_wubi_frame {
+        return Ok(inner.store.current());
+    }
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     inner.window_start = 0;
     inner.highlight = 0;
     inner.view_limit = 0;
+    if inner.is_wubi86() {
+        let _ = inner.ai.runtime.invalidate_l3_auto();
+        crate::translation_utilities::invalidate_mode(inner, inner.last_event_ms);
+        inner.utilities.invalidate_input_mode();
+    }
+    let (identity, table) = wubi86.unzip();
+    inner.wubi86_identity = identity;
+    let engine_frame = inner.engine.replace_wubi86_table(table);
     inner.preedit.clone_from(&engine_frame.preedit);
     inner.truncated = engine_frame.truncated;
-    inner.source_path = source_path;
     inner.publish_frame(&engine_frame, inner.window_limit())
 }
 

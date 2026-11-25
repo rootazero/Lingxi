@@ -21,10 +21,13 @@ def validate_release_series(manifest: dict, series: str) -> None:
     resources = manifest.get("resources")
     if not isinstance(capabilities, dict) or not isinstance(resources, list):
         raise ValueError("invalid dictionary manifest capabilities or resources")
-    has_capability = capabilities.get("wubi86") == 1
-    has_wubi_resource = any(resource["kind"] == "wubi86" for resource in resources)
-    if (series == WUBI_SERIES) != has_capability or has_capability != has_wubi_resource:
-        raise ValueError("the wubi86-v1 series, wubi86 capability, and wubi86 resource must be used together")
+    has_capability = "wubi86" in capabilities
+    wubi_version = capabilities.get("wubi86")
+    if has_capability and (type(wubi_version) is not int or wubi_version != 1):
+        raise ValueError("wubi86 capability must be the integer 1")
+    wubi_resources = sum(resource["kind"] == "wubi86" for resource in resources)
+    if (series == WUBI_SERIES) != has_capability or wubi_resources != int(has_capability):
+        raise ValueError("the wubi86-v1 series, wubi86 capability, and exactly one wubi86 resource must be used together")
 
 
 def main():

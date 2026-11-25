@@ -86,6 +86,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(mismatch.returncode, 0)
         self.assertIn("wubi86-v1", mismatch.stderr)
 
+        manifest_path = self.output / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        for invalid in (0, 2, True, 1.0, "1", None):
+            with self.subTest(capability=repr(invalid)):
+                manifest["capabilities"]["wubi86"] = invalid
+                release.write_json(manifest_path, manifest)
+                for series in ("lx1", "wubi86-v1"):
+                    result = subprocess.run(command + [series], cwd=self.root, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("wubi86", result.stderr)
+
     def test_golden_lexical_companions_share_the_release_contract(self):
         manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")
         self.assertEqual(manifest["capabilities"]["lexical_tables"], 1)

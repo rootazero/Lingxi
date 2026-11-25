@@ -36,7 +36,10 @@ final class WubiReleaseIntegrationTests: XCTestCase {
         _ = try backend.process(.char(97, nowMs: 2))
         let exact = try backend.process(.char(97, nowMs: 3))
         XCTAssertEqual(exact.candidates.map(\.text), ["攻", "戒"])
-        let learned = try backend.selectWubiChecked(sessionID: exact.sessionId, generation: exact.generation, index: exact.windowStart + 1)
+        let learned = try backend.selectWubiChecked(
+            sessionID: exact.sessionId, generation: exact.generation,
+            index: exact.windowStart + 1, allowLearning: true
+        )
         XCTAssertEqual(learned.commit, "戒")
         try backend.persist()
 
@@ -102,7 +105,102 @@ final class WubiReleaseIntegrationTests: XCTestCase {
         XCTAssertEqual(client.marked.last, "a")
     }
 
-    private func install(in installation: DictionaryInstallation, releaseID: String, includeWubi: Bool) throws {
+    @MainActor
+    func testSensitiveWubiCandidateOnLaterRowCommitsWithoutLearning() throws {
+        try assertWubiCandidatePrivacy(text: "验证码123456", precededByOTPLabel: false)
+    }
+
+    @MainActor
+    func testWubiCandidateCompletingLocalOTPContextCommitsWithoutLearning() throws {
+        try assertWubiCandidatePrivacy(text: "123456", precededByOTPLabel: true)
+    }
+
+    @MainActor
+    private func assertWubiCandidatePrivacy(text: String, precededByOTPLabel: Bool) throws {
+        let ordinary = ["攻", "戒", "式", "功", "项", "巧", "贡", "邛"]
+        var rows = ordinary.enumerated().map { (code: "aa", text: $0.element, weight: UInt32(20 - $0.offset)) }
+        rows.append((code: "aa", text: text, weight: 1))
+        if precededByOTPLabel { rows.append((code: "b", text: "验证码", weight: 1)) }
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        try install(in: installation, releaseID: "2026.11.25.2", includeWubi: true,
+                    wubiPayload: wubiFixture(rows: rows))
+        let config = HostConfig.installedBundle(configurationDirectory: root, scheme: HostConfig.schemeXiaohe)
+        let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+                                    backend: try RustFFIBackend(config: config))
+        let store = LingxiConfigurationStore(fileURL: root.appendingPathComponent("config.json"))
+        var settings = LingxiConfiguration.default
+        settings.inputScheme = "wubi"
+        try store.save(settings)
+        let client = RecordingInsertionClient()
+        let panel = CandidatePanelController(
+            readPreferences: { CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 320) },
+            presentation: .offscreen
+        )
+        let controller = InputController(bridge: bridge, panel: panel, client: client, configStore: store,
+                                         secureInputProvider: { false })
+        func key(_ text: String, _ code: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 1, windowNumber: 0, context: nil, characters: text,
+                charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            XCTAssertTrue(controller.handle(event, client: client))
+        }
+        try key("a", 0)
+        try key("a", 0)
+        let control = try XCTUnwrap(panel.visibleSnapshot?.payload(forAbsolute: 1))
+        XCTAssertTrue(controller.selectCandidate(payload: control))
+        XCTAssertEqual(client.inserted.last, ordinary[1])
+        XCTAssertEqual(controller.privacyDecisionForTesting?.learningAllowed, true,
+                       "The normal target must allow learning")
+        try bridge.persist()
+
+        if precededByOTPLabel {
+            try key("b", 11)
+            let label = try XCTUnwrap(panel.visibleSnapshot?.payload(forAbsolute: 0))
+            XCTAssertTrue(controller.selectCandidate(payload: label))
+            XCTAssertEqual(client.inserted.last, "验证码")
+            XCTAssertTrue(controller.privacyOwnCommittedContextForTesting.hasSuffix("验证码"))
+        }
+        try key("a", 0)
+        try key("a", 0)
+        XCTAssertFalse(try XCTUnwrap(panel.visibleSnapshot).absoluteIndices.contains(8))
+        for _ in ordinary {
+            if panel.visibleSnapshot?.absoluteIndices.contains(8) == true { break }
+            try key("=", 24) // Move to the next horizontal candidate row.
+        }
+        let page = try XCTUnwrap(panel.visibleSnapshot)
+        let selection = try XCTUnwrap(page.payload(forAbsolute: 8), "After horizontal navigation: \(page.absoluteIndices)")
+        XCTAssertEqual(controller.privacyDecisionForTesting?.learningAllowed, true,
+                       "Do not rely on a pre-existing global learning veto")
+        XCTAssertTrue(controller.selectCandidate(payload: selection))
+        XCTAssertEqual(client.inserted.last, text)
+        try bridge.persist()
+        let learnDirectory = URL(fileURLWithPath: config.learnDir, isDirectory: true)
+        let tables = try FileManager.default.contentsOfDirectory(at: learnDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("learning-generation-") }
+            .map { $0.appendingPathComponent("wubi86.tsv") }
+        let persistedRows = try tables.filter { FileManager.default.fileExists(atPath: $0.path) }
+            .flatMap { try String(contentsOf: $0, encoding: .utf8).split(separator: "\n") }
+        let learnedTexts = persistedRows.compactMap { row -> Substring? in
+            let fields = row.split(separator: "\t")
+            return fields.count == 3 && fields[0] == "aa" ? fields[1] : nil
+        }
+        XCTAssertTrue(learnedTexts.contains(Substring(ordinary[1])), "The positive control must reach the learning store")
+        XCTAssertFalse(learnedTexts.contains(Substring(text)), "The sensitive candidate must never reach the learning store")
+
+        let restarted = try RustFFIBackend(config: config)
+        try restarted.setLearningDay(UInt32(Date().timeIntervalSince1970 / 86_400))
+        _ = try restarted.setScheme(HostConfig.schemeWubi86)
+        _ = try restarted.process(.char(97, nowMs: 2))
+        let exact = try restarted.process(.char(97, nowMs: 3))
+        XCTAssertEqual(exact.candidates.first?.text, ordinary[1], "The ordinary selection is learned")
+        XCTAssertFalse(exact.candidates.contains { $0.text == text }, "The sensitive selection never moves onto the first page")
+    }
+
+    private func install(in installation: DictionaryInstallation, releaseID: String, includeWubi: Bool,
+                         wubiPayload: Data? = nil) throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let fixture = source.appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
         let stage = installation.root.appendingPathComponent("staging").appendingPathComponent(releaseID)
@@ -128,7 +226,7 @@ final class WubiReleaseIntegrationTests: XCTestCase {
             wubi.kind = "wubi86"
             wubi.filename = "wubi86.lx"
             wubi.url = wubi.url.deletingLastPathComponent().appendingPathComponent(wubi.filename)
-            try bind(wubiFixture(), to: &wubi, in: stage)
+            try bind(wubiPayload ?? wubiFixture(), to: &wubi, in: stage)
             release.resources.append(wubi)
         }
         let candidate = try installation.prepare(stage: stage, release: release, capabilities: MacDictionaryCapabilities.supported)
@@ -144,12 +242,13 @@ final class WubiReleaseIntegrationTests: XCTestCase {
     }
 
     // Handwritten W86T fixture: a → 工 and two exact aa alternatives, no production lexicon.
-    private func wubiFixture() -> Data {
+    private func wubiFixture(rows: [(code: String, text: String, weight: UInt32)] = [
+        ("a", "工", 1), ("aa", "攻", 2), ("aa", "戒", 1),
+    ]) -> Data {
         func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
             var wire = value.littleEndian
             withUnsafeBytes(of: &wire) { data.append(contentsOf: $0) }
         }
-        let rows: [(code: String, text: String, weight: UInt32)] = [("a", "工", 1), ("aa", "攻", 2), ("aa", "戒", 1)]
         var section = Data()
         append(UInt16(1), to: &section) // W86T version
         append(UInt16(86), to: &section)

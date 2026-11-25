@@ -119,11 +119,20 @@ impl Candidates {
         owner: HWND,
         dispatch: impl Fn(PopupCommand) + 'static,
     ) -> Result<Self> {
-        let manager: ITfUIElementMgr = manager.cast()?;
         let owner = unsafe { GetAncestor(owner, GA_ROOT) };
         if owner.is_invalid() || owner != unsafe { GetForegroundWindow() } {
             return Err(E_INVALIDARG.into());
         }
+        Self::begin(manager, document, owner, dispatch)
+    }
+
+    fn begin(
+        manager: &ITfThreadMgr,
+        document: ITfDocumentMgr,
+        owner: HWND,
+        dispatch: impl Fn(PopupCommand) + 'static,
+    ) -> Result<Self> {
+        let manager: ITfUIElementMgr = manager.cast()?;
         let popup = CandidatePopup::new(owner, dispatch)?;
         let list = List {
             document,
@@ -158,6 +167,28 @@ impl Candidates {
         self.list.allowed.get() && self.owner == unsafe { GetForegroundWindow() }
     }
 
+    pub fn revoke_layout(&self) {
+        self.list.popup.revoke_layout();
+    }
+
+    pub fn queue_reflow(&self) {
+        self.list.popup.queue_reflow();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_for_test(
+        manager: &ITfThreadMgr,
+        document: ITfDocumentMgr,
+        owner: HWND,
+    ) -> Result<Self> {
+        Self::begin(manager, document, owner, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_view(&self, view: Rc<CandidateView>) {
+        self.list.popup.set_test_view(view);
+    }
+
     pub fn view(&self) -> Option<Rc<CandidateView>> {
         self.list.popup.view()
     }
@@ -168,8 +199,9 @@ impl Candidates {
         selection: Selection,
         bounds: RECT,
         next_id: impl Fn() -> u64,
+        current: impl Fn() -> bool,
     ) -> Result<()> {
-        let result = self.update_and_present(draft, selection, bounds, next_id);
+        let result = self.update_and_present(draft, selection, bounds, next_id, current);
         if result.is_err() {
             self.unavailable();
         }
@@ -195,8 +227,9 @@ impl Candidates {
         selection: Selection,
         bounds: RECT,
         next_id: impl Fn() -> u64,
+        current: impl Fn() -> bool,
     ) -> Result<()> {
-        if !self.allowed() {
+        if !current() || !self.allowed() {
             return Err(E_INVALIDARG.into());
         }
         if bounds.right < bounds.left || bounds.bottom <= bounds.top {
@@ -211,11 +244,20 @@ impl Candidates {
             return Err(E_INVALIDARG.into());
         }
         let dpi = unsafe { GetDpiForWindow(self.owner) };
-        self.list
-            .popup
-            .present(draft, selection, bounds, info.rcWork, dpi, next_id)?;
+        self.list.popup.present(
+            draft,
+            selection,
+            bounds,
+            info.rcWork,
+            dpi,
+            next_id,
+            &current,
+        )?;
+        if !current() {
+            return Err(E_INVALIDARG.into());
+        }
         self.notify()?;
-        if !self.allowed() {
+        if !current() || !self.allowed() {
             return Err(E_INVALIDARG.into());
         }
         #[cfg(feature = "local-diagnostic")]
@@ -228,7 +270,7 @@ impl Candidates {
 
 impl Drop for Candidates {
     fn drop(&mut self) {
-        self.hide();
+        self.list.popup.close();
         unsafe {
             let _ = self.manager.EndUIElement(self.id);
         }

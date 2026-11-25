@@ -5,8 +5,7 @@ use crate::candidate_view::{CandidateHit, CandidateView, Selection};
 use crate::com::Object;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
-use std::{collections::HashMap, ops::Range};
+use std::{ops::Range, rc::Rc};
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM,
 };
@@ -20,7 +19,6 @@ use windows_core::{w, Result, PCWSTR};
 
 const SUBCLASS_ID: usize = 1;
 thread_local! {
-    static DISPATCHES: RefCell<HashMap<usize, Weak<WindowState>>> = RefCell::default();
     static NEXT_TIMER: Cell<usize> = const { Cell::new(0) };
 }
 // DT_END_ELLIPSIS inserts three periods, not U+2026.
@@ -65,8 +63,8 @@ struct WindowState {
     frame: RefCell<Option<Frame>>,
     view: RefCell<Option<Rc<CandidateView>>>,
     pressed: Cell<Option<CandidateHit>>,
-    pending: Cell<Option<PopupCommand>>,
-    timer: Cell<usize>,
+    pending_hit: Cell<Option<(usize, CandidateHit)>>,
+    reflow_timer: Cell<usize>,
     dispatch: Box<dyn Fn(PopupCommand)>,
     _object: Object,
 }
@@ -99,8 +97,8 @@ impl CandidatePopup {
             frame: RefCell::new(None),
             view: RefCell::new(None),
             pressed: Cell::new(None),
-            pending: Cell::new(None),
-            timer: Cell::new(0),
+            pending_hit: Cell::new(None),
+            reflow_timer: Cell::new(0),
             dispatch: Box::new(dispatch),
             _object: Object::new(),
         });
@@ -126,6 +124,15 @@ impl CandidatePopup {
         self.state.hide();
     }
 
+    pub(crate) fn revoke_layout(&self) {
+        self.state.revoke_layout();
+        self.state.queue_reflow();
+    }
+
+    pub(crate) fn queue_reflow(&self) {
+        self.state.queue_reflow();
+    }
+
     pub(crate) fn view(&self) -> Option<Rc<CandidateView>> {
         self.state.view.borrow().clone()
     }
@@ -143,8 +150,17 @@ impl CandidatePopup {
         work: RECT,
         initial_dpi: u32,
         next_id: impl Fn() -> u64,
+        layout_current: impl Fn() -> bool,
     ) -> Result<()> {
-        let result = self.present_frame(draft, selection, anchor, work, initial_dpi, next_id);
+        let result = self.present_frame(
+            draft,
+            selection,
+            anchor,
+            work,
+            initial_dpi,
+            next_id,
+            layout_current,
+        );
         if result.is_err() {
             self.hide();
         }
@@ -159,12 +175,14 @@ impl CandidatePopup {
         work: RECT,
         initial_dpi: u32,
         next_id: impl Fn() -> u64,
+        layout_current: impl Fn() -> bool,
     ) -> Result<()> {
         let state = &self.state;
         let hwnd = state.hwnd.get();
         let revision = state.revision.get();
         let current = || {
-            state.hwnd.get() == hwnd
+            layout_current()
+                && state.hwnd.get() == hwnd
                 && !hwnd.is_invalid()
                 && state.revision.get() == revision
                 && unsafe { GetForegroundWindow() } == state.owner
@@ -321,30 +339,43 @@ impl CandidatePopup {
     }
 }
 
-impl Drop for CandidatePopup {
-    fn drop(&mut self) {
+impl CandidatePopup {
+    pub(crate) fn close(&self) {
         self.hide();
         let hwnd = self.state.hwnd.get();
         if !hwnd.is_invalid() {
             unsafe {
-                detach(hwnd, Rc::as_ptr(&self.state));
+                // Keep the subclass's counted reference until WM_NCDESTROY.
                 let _ = DestroyWindow(hwnd);
             }
         }
     }
 }
 
+impl Drop for CandidatePopup {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl WindowState {
     fn hide(&self) {
-        self.revision.set(self.revision.get().wrapping_add(1));
+        self.revoke_layout();
         self.clear_frame();
+    }
+
+    fn revoke_layout(&self) {
+        self.revision.set(self.revision.get().wrapping_add(1));
+        self.retire();
     }
 
     fn retire(&self) {
         self.view.replace(None);
         self.frame.replace(None);
         self.pressed.set(None);
-        self.cancel_dispatch();
+        if let Some((id, _)) = self.pending_hit.take() {
+            self.kill_timer(id);
+        }
     }
 
     fn clear_frame(&self) {
@@ -365,34 +396,59 @@ impl WindowState {
         self.view.borrow().as_ref()?.hit_test(x, y)
     }
 
-    fn enqueue(self: &Rc<Self>, command: PopupCommand) {
+    fn arm_timer(&self) -> Option<usize> {
         let hwnd = self.hwnd.get();
         if hwnd.is_invalid() {
-            return;
+            return None;
         }
-        self.cancel_dispatch();
         let id = NEXT_TIMER.with(|next| {
-            let id = next.get().wrapping_add(1).max(1);
+            let id = next.get().checked_add(1)?;
             next.set(id);
-            id
-        });
-        if unsafe { SetTimer(Some(hwnd), id, 1, Some(dispatch_timer)) } != 0 {
-            self.pending.set(Some(command));
-            self.timer.set(id);
-            DISPATCHES.with(|timers| timers.borrow_mut().insert(id, Rc::downgrade(self)));
+            Some(id)
+        })?;
+        // A queued WM_TIMER has no function pointer. Only the live HWND's
+        // counted subclass can enter module code and accept this token.
+        (unsafe { SetTimer(Some(hwnd), id, 1, None) } != 0).then_some(id)
+    }
+
+    fn kill_timer(&self, id: usize) {
+        let hwnd = self.hwnd.get();
+        if !hwnd.is_invalid() {
+            let _ = unsafe { KillTimer(Some(hwnd), id) };
         }
     }
 
-    fn cancel_dispatch(&self) {
-        self.pending.set(None);
-        let id = self.timer.replace(0);
-        if id != 0 {
-            DISPATCHES.with(|timers| timers.borrow_mut().remove(&id));
-            let hwnd = self.hwnd.get();
-            if !hwnd.is_invalid() {
-                let _ = unsafe { KillTimer(Some(hwnd), id) };
+    fn queue_hit(&self, hit: CandidateHit) {
+        if let Some((id, _)) = self.pending_hit.take() {
+            self.kill_timer(id);
+        }
+        if let Some(id) = self.arm_timer() {
+            self.pending_hit.set(Some((id, hit)));
+        }
+    }
+
+    fn queue_reflow(&self) {
+        if self.reflow_timer.get() == 0 {
+            if let Some(id) = self.arm_timer() {
+                self.reflow_timer.set(id);
             }
         }
+    }
+
+    fn take_timer_command(&self, id: usize) -> Option<PopupCommand> {
+        if id == 0 {
+            return None;
+        }
+        if self.reflow_timer.get() == id {
+            self.reflow_timer.set(0);
+            self.kill_timer(id);
+            return Some(PopupCommand::Reflow);
+        }
+        let (_, hit) = self.pending_hit.get().filter(|&(token, _)| token == id)?;
+        self.pending_hit.set(None);
+        self.kill_timer(id);
+        self.view.borrow().as_ref()?.validate_hit(hit)?;
+        Some(PopupCommand::Hit(hit))
     }
 
     fn update_shape(&self, hwnd: HWND, width: i32, height: i32, dpi: u32) -> Result<()> {
@@ -421,21 +477,6 @@ unsafe fn detach(hwnd: HWND, data: *const WindowState) {
     }
 }
 
-// DispatchMessage calls this outside the input/paint subclass callback, on the
-// owning apartment. The queued value contains no COM reference or edit cookie.
-unsafe extern "system" fn dispatch_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
-    let _ = unsafe { KillTimer(Some(hwnd), id) };
-    let state = DISPATCHES
-        .with(|timers| timers.borrow_mut().remove(&id))
-        .and_then(|state| state.upgrade());
-    let Some(state) = state else { return };
-    if state.hwnd.get() == hwnd && state.timer.replace(0) == id {
-        if let Some(command) = state.pending.take() {
-            (state.dispatch)(command);
-        }
-    }
-}
-
 fn mouse_point(value: LPARAM) -> (i32, i32) {
     (i32::from(value.0 as i16), i32::from((value.0 >> 16) as i16))
 }
@@ -457,6 +498,10 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_NCDESTROY => {
             state.retire();
+            let timer = state.reflow_timer.replace(0);
+            if timer != 0 {
+                state.kill_timer(timer);
+            }
             state.hwnd.set(HWND::default());
             unsafe {
                 detach(hwnd, data);
@@ -481,6 +526,12 @@ unsafe extern "system" fn window_proc(
                 state.clear_frame();
             }
             return LRESULT(0);
+        }
+        WM_TIMER if lparam.0 == 0 && state.hwnd.get() == hwnd => {
+            if let Some(command) = state.take_timer_command(wparam.0) {
+                (state.dispatch)(command);
+                return LRESULT(0);
+            }
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_SHOWWINDOW if wparam.0 == 0 => state.retire(),
@@ -508,18 +559,18 @@ unsafe extern "system" fn window_proc(
                 .take()
                 .filter(|&hit| state.hit(x, y) == Some(hit))
             {
-                state.enqueue(PopupCommand::Hit(hit));
+                state.queue_hit(hit);
             }
             return LRESULT(0);
         }
         WM_DPICHANGED if !state.moving.get() => {
             state.hide();
-            state.enqueue(PopupCommand::Reflow);
+            state.queue_reflow();
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             state.palette.set(Palette::system());
             state.hide();
-            state.enqueue(PopupCommand::Reflow);
+            state.queue_reflow();
         }
         WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
             state.palette.set(Palette::system());
@@ -1252,45 +1303,69 @@ fn candidate_popup_dispatches_on_the_apartment_and_cancels_a_retired_hit() {
 
     let received = Rc::new(Cell::new(None));
     let callback = received.clone();
+    let reflows = Rc::new(Cell::new(0));
+    let reflow_count = reflows.clone();
     let thread = std::thread::current().id();
+    use crate::keys_tests::{candidate_draft, measured_view};
     let popup = CandidatePopup::new(HWND::default(), move |command| {
         assert_eq!(std::thread::current().id(), thread);
-        if let PopupCommand::Hit(hit) = command {
-            assert!(callback.replace(Some(hit)).is_none());
+        match command {
+            PopupCommand::Hit(hit) => assert!(callback.replace(Some(hit)).is_none()),
+            PopupCommand::Reflow => reflow_count.set(reflow_count.get() + 1),
         }
     })
     .unwrap();
+    let draft = Rc::new(candidate_draft());
+    let selection = Selection {
+        index: 1,
+        expanded: false,
+    };
+    let view = |id| Rc::new(measured_view(id, &draft, selection, 96, 800, 600));
     let stale = CandidateHit {
         view_id: 10,
         action: CandidateHitAction::Select(1),
     };
-    popup.state.enqueue(PopupCommand::Hit(stale));
-    let retired = popup.state.timer.get();
-    assert_ne!(retired, 0);
-    assert_eq!(received.get(), None);
-    popup.hide();
+    popup.set_test_view(view(10));
+    popup.state.queue_hit(stale);
+    let retired = popup.state.pending_hit.get().unwrap().0;
+    popup.revoke_layout();
+    let reflow = popup.state.reflow_timer.get();
+    popup.revoke_layout();
+    assert_ne!(reflow, 0);
+    assert_eq!(popup.state.reflow_timer.get(), reflow);
     let fresh = CandidateHit {
         view_id: 11,
         action: CandidateHitAction::Select(2),
     };
-    popup.state.enqueue(PopupCommand::Hit(fresh));
+    popup.set_test_view(view(11));
+    popup.state.queue_hit(fresh);
     let hwnd = popup.state.hwnd.get();
-    // KillTimer does not remove old messages already queued for dispatch.
-    unsafe { dispatch_timer(hwnd, WM_TIMER, retired, 0) };
+    // Deliver an old, data-only WM_TIMER to the still-live HWND. It must
+    // not mutate the newer token or call the command handler.
+    unsafe { SendMessageW(hwnd, WM_TIMER, Some(WPARAM(retired)), Some(LPARAM(0))) };
     assert_eq!(received.get(), None);
+    assert_eq!(popup.state.pending_hit.get().unwrap().1, fresh);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && received.get().is_none() {
+    while Instant::now() < deadline && (received.get().is_none() || reflows.get() == 0) {
         let mut message = MSG::default();
         if unsafe { PeekMessageW(&mut message, Some(hwnd), WM_TIMER, WM_TIMER, PM_REMOVE) }
             .as_bool()
         {
+            assert_eq!(message.lParam, LPARAM(0));
             unsafe { DispatchMessageW(&message) };
         } else {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
     assert_eq!(received.get(), Some(fresh));
-    assert_eq!(popup.state.timer.get(), 0);
+    assert_eq!(reflows.get(), 1);
+    assert!(popup.state.pending_hit.get().is_none());
+    assert_eq!(popup.state.reflow_timer.get(), 0);
+    popup.state.queue_reflow();
+    popup.close();
+    assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    assert!(popup.state.hwnd.get().is_invalid());
+    assert_eq!(popup.state.reflow_timer.get(), 0);
 }
 
 #[cfg(test)]

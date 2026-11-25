@@ -39,6 +39,7 @@ pub(crate) struct Runtime {
     engine: RefCell<LocalPinyin>,
     offline: RefCell<Refresh>,
     current: RefCell<Option<Current>>,
+    retired: RefCell<Option<RetiredInline>>,
     epoch: Cell<u64>,
     serial: Cell<u64>,
     layout_ticket: Cell<u64>,
@@ -59,9 +60,27 @@ struct Current {
     selection: Selection,
     safe_selection: Selection,
     id: u64,
-    layout_alive: bool,
+    layout_alive: Rc<Cell<bool>>,
     candidates: Rc<Candidates>,
     _layout: LayoutSubscription,
+}
+
+struct RetiredInline {
+    id: u64,
+    context: ITfContext,
+    inline: Inline,
+    draft: Rc<Draft>,
+}
+
+impl RetiredInline {
+    fn clean(self, cookie: u32) -> Result<()> {
+        if !self.inline.matches_raw(cookie, &self.draft.raw)? {
+            return Ok(());
+        }
+        self.inline.replace(cookie, &[])?;
+        self.inline.move_caret_to_end(&self.context, cookie)?;
+        self.inline.end(cookie)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -87,7 +106,14 @@ impl Drop for LayoutSubscription {
 }
 
 #[implement(ITfTextLayoutSink)]
-struct Layout(Weak<Runtime>, crate::com::Object);
+struct Layout {
+    runtime: Weak<Runtime>,
+    id: u64,
+    context_identity: usize,
+    view_identity: usize,
+    alive: Rc<Cell<bool>>,
+    _object: crate::com::Object,
+}
 
 impl ITfTextLayoutSink_Impl for Layout_Impl {
     fn OnLayoutChange(
@@ -96,32 +122,21 @@ impl ITfTextLayoutSink_Impl for Layout_Impl {
         code: TfLayoutCode,
         view: Ref<ITfContextView>,
     ) -> Result<()> {
-        let (Some(runtime), Some(context), Some(view)) =
-            (self.0.upgrade(), context.as_ref(), view.as_ref())
-        else {
+        if !self.alive.get()
+            || !context
+                .as_ref()
+                .is_some_and(|context| context.as_raw() as usize == self.context_identity)
+            || !view
+                .as_ref()
+                .is_some_and(|view| view.as_raw() as usize == self.view_identity)
+        {
             return Ok(());
-        };
-        let candidates = runtime
-            .current
-            .borrow_mut()
-            .as_mut()
-            .filter(|current| {
-                current.context.as_raw() == context.as_raw()
-                    && current.view.as_raw() == view.as_raw()
-            })
-            .map(|current| {
-                if code == TF_LC_DESTROY {
-                    current.layout_alive = false;
-                }
-                current.candidates.clone()
-            });
-        if let Some(candidates) = candidates {
-            if code == TF_LC_DESTROY {
-                runtime.layout_ticket.set(runtime.next_id());
-                candidates.unavailable();
-            } else if code == TF_LC_CHANGE {
-                runtime.refresh_layout(context, runtime.epoch.get());
-            }
+        }
+        if code == TF_LC_DESTROY {
+            self.alive.set(false);
+        }
+        if let Some(runtime) = self.runtime.upgrade() {
+            runtime.layout_changed(self.id, code);
         }
         Ok(())
     }
@@ -133,12 +148,17 @@ impl Runtime {
         let initial = lingxi_windows_offline_settings::load(&root).ok()?;
         let engine = dictionary::load(&root, &initial)?;
         let offline = Refresh::start(root, initial).ok()?;
-        Some(Rc::new(Self {
+        Some(Self::new(manager, client, engine, offline))
+    }
+
+    fn new(manager: ITfThreadMgr, client: u32, engine: LocalPinyin, offline: Refresh) -> Rc<Self> {
+        Rc::new(Self {
             manager,
             client,
             engine: RefCell::new(engine),
             offline: RefCell::new(offline),
             current: RefCell::new(None),
+            retired: RefCell::new(None),
             epoch: Cell::new(0),
             serial: Cell::new(0),
             layout_ticket: Cell::new(0),
@@ -148,7 +168,7 @@ impl Runtime {
             english_mode: Cell::new(false),
             switch_press: Cell::new(None),
             punctuation: RefCell::default(),
-        }))
+        })
     }
 
     fn next_id(&self) -> u64 {
@@ -157,34 +177,85 @@ impl Runtime {
         id
     }
 
-    pub fn invalidate(&self) {
+    fn layout_changed(&self, id: u64, code: TfLayoutCode) {
+        let candidates = self
+            .current
+            .borrow()
+            .as_ref()
+            .filter(|current| current.id == id)
+            .map(|current| current.candidates.clone());
+        let Some(candidates) = candidates else { return };
+        if code == TF_LC_DESTROY {
+            self.retire_current();
+            if !self.busy.get() && !self.layout_busy.get() {
+                self.try_retired_cleanup();
+            }
+        } else if code == TF_LC_CHANGE {
+            self.layout_ticket.set(self.next_id());
+            candidates.revoke_layout();
+        }
+    }
+
+    fn retire_current(&self) {
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.layout_ticket.set(self.next_id());
         self.switch_press.set(None);
         self.punctuation.borrow_mut().reset_session();
-        let previous = self.current.replace(None);
-        if let Some(previous) = previous {
-            // Drop UI immediately. Only remove text if the live original range and its
-            // exact raw composition still match within a synchronous original-context lock.
+        if let Some(previous) = self.current.replace(None) {
             let Current {
+                id,
                 context,
                 inline,
                 draft,
                 candidates,
                 ..
             } = previous;
+            self.retired.replace(Some(RetiredInline {
+                id,
+                context,
+                inline,
+                draft,
+            }));
             candidates.hide();
-            drop(candidates);
-            let edit = context.clone();
-            request_write(&context, self.client, self.epoch.get(), move |cookie, _| {
-                if !inline.matches_raw(cookie, &draft.raw)? {
-                    return Ok(());
-                }
-                inline.replace(cookie, &[])?;
-                inline.move_caret_to_end(&edit, cookie)?;
-                inline.end(cookie)
-            });
         }
+    }
+
+    fn try_retired_cleanup(&self) {
+        let Some(retired) = self.retired.replace(None) else {
+            return;
+        };
+        let _reset = (!self.busy.replace(true)).then(|| Reset(&self.busy));
+        let epoch = self.epoch.get();
+        let edit = retired.context.clone();
+        let pending = Rc::new(Cell::new(Some(retired)));
+        let request = pending.clone();
+        request_write(&edit, self.client, epoch, move |cookie, _| {
+            if let Some(retired) = request.take() {
+                retired.clean(cookie)?;
+            }
+            Ok(())
+        });
+        if self.epoch.get() == epoch && self.retired.borrow().is_none() {
+            self.retired.replace(pending.take());
+        }
+    }
+
+    fn take_retired(&self, context: &ITfContext) -> Option<RetiredInline> {
+        let mut slot = self.retired.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|retired| retired.context.as_raw() == context.as_raw())
+        {
+            slot.take()
+        } else {
+            None
+        }
+    }
+
+    pub fn invalidate(&self) {
+        self.retire_current();
+        self.try_retired_cleanup();
+        self.retired.replace(None);
     }
 
     pub fn stop(&self) {
@@ -303,7 +374,7 @@ impl Runtime {
         if epoch != self.epoch.get()
             || current.as_ref().is_some_and(|current| {
                 current.context.as_raw() != context.as_raw()
-                    || !current.layout_alive
+                    || !current.layout_alive.get()
                     || !current.candidates.allowed()
             })
         {
@@ -359,15 +430,22 @@ impl Runtime {
             .borrow()
             .as_ref()
             .filter(|current| {
-                current.id == id && current.layout_alive && current.candidates.allowed()
+                current.id == id && current.layout_alive.get() && current.candidates.allowed()
             })
-            .map(|current| (current.context.clone(), current.candidates.view()));
-        let Some((context, view)) = target else {
+            .map(|current| (current.context.clone(), current.candidates.clone()));
+        let Some((context, candidates)) = target else {
             return;
         };
         match command {
-            PopupCommand::Hit(hit) if view.is_some_and(|view| view.validate_hit(hit).is_some()) => {
+            PopupCommand::Hit(hit)
+                if candidates
+                    .view()
+                    .is_some_and(|view| view.validate_hit(hit).is_some()) =>
+            {
                 self.execute(&context, Command::Hit(hit));
+            }
+            PopupCommand::Reflow if self.layout_busy.get() || self.busy.get() => {
+                candidates.queue_reflow()
             }
             PopupCommand::Reflow => self.refresh_layout(&context, self.epoch.get()),
             _ => {}
@@ -387,7 +465,7 @@ impl Runtime {
             if let Err(_error) = &status {
                 #[cfg(feature = "local-diagnostic")]
                 crate::trace(&format!("Edit error {:08x}", _error.code().0));
-                if matches!(command, Command::Key(..)) {
+                if matches!(command, Command::Key(..)) && runtime.epoch.get() == epoch {
                     runtime.invalidate();
                 }
             }
@@ -395,6 +473,7 @@ impl Runtime {
         });
         #[cfg(feature = "local-diagnostic")]
         crate::trace(&format!("Edit result {result:?}"));
+        self.try_retired_cleanup();
         match result {
             Completion::Forward => {
                 // A layout-dependent command may have retired the frame without
@@ -441,7 +520,9 @@ impl Runtime {
             .current
             .borrow()
             .as_ref()
-            .filter(|current| current.context.as_raw() == context.as_raw() && current.layout_alive)
+            .filter(|current| {
+                current.context.as_raw() == context.as_raw() && current.layout_alive.get()
+            })
             .map(|current| {
                 (
                     current.inline.clone(),
@@ -474,7 +555,7 @@ impl Runtime {
             if focused(&self.manager, context).is_none() || !inline.is_live() || !current() {
                 return Err(E_FAIL.into());
             }
-            candidates.show(&draft, selected, bounds, || self.next_id())?;
+            candidates.show(&draft, selected, bounds, || self.next_id(), current)?;
             if current() && candidates.view().is_some() {
                 if let Some(state) = self.current.borrow_mut().as_mut() {
                     state.safe_selection = selected;
@@ -489,6 +570,26 @@ impl Runtime {
             }
             candidates.unavailable();
         }
+        if !self.busy.get() {
+            self.try_retired_cleanup();
+        }
+    }
+
+    fn finish_is_current(
+        &self,
+        lease_id: u64,
+        epoch: u64,
+        expected: Option<u64>,
+        layout_ticket: u64,
+    ) -> bool {
+        self.epoch.get() == epoch
+            && (expected.is_none() || self.layout_ticket.get() == layout_ticket)
+            && self.current.borrow().as_ref().is_some_and(|state| {
+                state.id == lease_id
+                    && state.layout_alive.get()
+                    && state.candidates.allowed()
+                    && state.candidates.view().map(|view| view.view_id) == expected
+            })
     }
 
     fn apply(
@@ -508,6 +609,20 @@ impl Runtime {
         if !can_edit(&self.manager, context, cookie, &caret) || epoch != self.epoch.get() {
             return Err(E_FAIL.into());
         }
+        let caret = if self.current.borrow().is_none() && matches!(command, Command::Key(_, None)) {
+            if let Some(retired) = self.take_retired(context) {
+                retired.clean(cookie)?;
+                let caret = selection(context, cookie)?;
+                if !can_edit(&self.manager, context, cookie, &caret) || epoch != self.epoch.get() {
+                    return Err(E_FAIL.into());
+                }
+                caret
+            } else {
+                caret
+            }
+        } else {
+            caret
+        };
         #[cfg(feature = "local-diagnostic")]
         crate::trace("Writable target");
         let view = unsafe { context.GetActiveView()? };
@@ -555,7 +670,7 @@ impl Runtime {
             let current = self.current.borrow();
             if current
                 .as_ref()
-                .is_some_and(|item| !item.layout_alive || !item.candidates.allowed())
+                .is_some_and(|item| !item.layout_alive.get() || !item.candidates.allowed())
             {
                 return Ok(());
             }
@@ -571,11 +686,12 @@ impl Runtime {
                         item.context.clone(),
                         item.view.clone(),
                         item.owner,
+                        item.id,
                     )
                 }),
             )
         };
-        if let Some((inline, target, old_view, old_owner)) = &current {
+        if let Some((inline, target, old_view, old_owner, _)) = &current {
             if *target != *context
                 || *old_view != view
                 || *old_owner != owner
@@ -621,6 +737,7 @@ impl Runtime {
             Command::Key(_, id) => id,
             Command::Hit(hit) => Some(hit.view_id),
         };
+        let write_layout_ticket = self.layout_ticket.get();
         if candidate_view.as_ref().map(|view| view.view_id) != expected
             || candidates
                 .as_ref()
@@ -629,7 +746,7 @@ impl Runtime {
                 .current
                 .borrow()
                 .as_ref()
-                .is_some_and(|item| !item.layout_alive)
+                .is_some_and(|item| !item.layout_alive.get())
         {
             return Ok(());
         }
@@ -719,19 +836,12 @@ impl Runtime {
         };
         match action {
             Action::Finish(text) => {
-                let Some((inline, ..)) = current else {
+                let Some((inline, _, _, _, id)) = current else {
                     return Err(E_FAIL.into());
                 };
                 let text_units: Vec<_> = text.encode_utf16().collect();
                 if !inline.replace_if(cookie, &text_units, || {
-                    candidates.as_ref().is_some_and(|candidates| {
-                        candidates.allowed()
-                            && candidates.view().map(|view| view.view_id) == expected
-                    }) && self
-                        .current
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|state| state.layout_alive)
+                    self.finish_is_current(id, epoch, expected, write_layout_ticket)
                         && attempt.enter_write(self.epoch.get()) == Admission::Write
                 })? {
                     return Ok(());
@@ -740,6 +850,13 @@ impl Runtime {
                 // Detach the current composition before crossing a COM boundary again.
                 self.layout_ticket.set(self.next_id());
                 let finished = self.current.replace(None);
+                // SetText can retire this view reentrantly. Its accepted finish
+                // is not abandoned raw, even when Enter kept the raw text.
+                let mut retired = self.retired.borrow_mut();
+                if retired.as_ref().is_some_and(|retired| retired.id == id) {
+                    retired.take();
+                }
+                drop(retired);
                 if let Some(finished) = &finished {
                     finished.candidates.hide();
                 }
@@ -789,8 +906,16 @@ impl Runtime {
                     #[cfg(feature = "local-diagnostic")]
                     crate::trace("Candidates registered");
                     let source: ITfSource = context.cast()?;
-                    let sink: ITfTextLayoutSink =
-                        Layout(Rc::downgrade(self), crate::com::Object::new()).into();
+                    let layout_alive = Rc::new(Cell::new(true));
+                    let sink: ITfTextLayoutSink = Layout {
+                        runtime: Rc::downgrade(self),
+                        id,
+                        context_identity: context.as_raw() as usize,
+                        view_identity: view.as_raw() as usize,
+                        alive: layout_alive.clone(),
+                        _object: crate::com::Object::new(),
+                    }
+                    .into();
                     let listener = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink)? };
                     let layout = LayoutSubscription(source, listener);
                     if epoch != self.epoch.get() || focused(&self.manager, context).is_none() {
@@ -813,7 +938,7 @@ impl Runtime {
                         selection: Selection::default(),
                         safe_selection: Selection::default(),
                         id,
-                        layout_alive: true,
+                        layout_alive,
                         candidates: Rc::new(candidates),
                         _layout: layout,
                     })
@@ -839,7 +964,7 @@ impl Runtime {
                             .current
                             .borrow()
                             .as_ref()
-                            .is_some_and(|state| !state.layout_alive)
+                            .is_some_and(|state| !state.layout_alive.get())
                     {
                         return Err(E_FAIL.into());
                     }
@@ -848,15 +973,52 @@ impl Runtime {
                         state
                             .as_ref()
                             .or(self.current.borrow().as_ref())
-                            .is_some_and(|state| state.layout_alive && state.candidates.allowed())
+                            .is_some_and(|state| {
+                                state.layout_alive.get() && state.candidates.allowed()
+                            })
                             && attempt.enter_write(self.epoch.get()) == Admission::Write
                     })? {
                         return Err(E_FAIL.into());
                     }
+                    // A matching destroy can happen inside SetText. Only an
+                    // accepted write supplies a new exact raw for old-range cleanup.
+                    if let Some(retired) = self.retired.borrow_mut().as_mut() {
+                        if current
+                            .as_ref()
+                            .is_some_and(|(_, _, _, _, id)| *id == retired.id)
+                        {
+                            retired.draft = draft.clone();
+                        }
+                    }
+                    if let Some((_, _, _, _, id)) = &current {
+                        if let Some(current) = self
+                            .current
+                            .borrow_mut()
+                            .as_mut()
+                            .filter(|current| current.id == *id)
+                        {
+                            current.draft = draft.clone();
+                            current.selection = Selection::default();
+                            current.safe_selection = Selection::default();
+                        }
+                    }
                     attempt.record(Receipt::Applied);
-                    inline.move_caret_to_end(context, cookie)?;
-                    if epoch != self.epoch.get() {
-                        return Err(E_FAIL.into());
+                    if epoch == self.epoch.get()
+                        && state.as_ref().is_none_or(|state| state.layout_alive.get())
+                    {
+                        inline.move_caret_to_end(context, cookie)?;
+                    }
+                    if let Some(state) = state
+                        .as_ref()
+                        .filter(|state| !state.layout_alive.get() || epoch != self.epoch.get())
+                    {
+                        RetiredInline {
+                            id: state.id,
+                            context: context.clone(),
+                            inline: inline.clone(),
+                            draft: draft.clone(),
+                        }
+                        .clean(cookie)?;
                     }
                     Ok(())
                 })();
@@ -867,11 +1029,9 @@ impl Runtime {
                     return Err(error);
                 }
                 if let Some(state) = state {
-                    self.current.replace(Some(state));
-                } else if let Some(state) = self.current.borrow_mut().as_mut() {
-                    state.draft = draft;
-                    state.selection = Selection::default();
-                    state.safe_selection = Selection::default();
+                    if state.layout_alive.get() && epoch == self.epoch.get() {
+                        self.current.replace(Some(state));
+                    }
                 }
             }
             Action::Select(_) => unreachable!(),
@@ -971,3 +1131,7 @@ pub(crate) fn decode(input: WPARAM) -> Option<Key> {
         }
     })
 }
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod tests;

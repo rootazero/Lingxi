@@ -58,6 +58,7 @@ struct WindowState {
     owner: HWND,
     revision: Cell<u64>,
     clearing: Cell<bool>,
+    setting_title: Cell<bool>,
     moving: Cell<bool>,
     shape: Cell<(i32, i32, i32)>,
     palette: Cell<Palette>,
@@ -93,6 +94,7 @@ impl CandidatePopup {
             owner,
             revision: Cell::new(0),
             clearing: Cell::new(false),
+            setting_title: Cell::new(false),
             moving: Cell::new(false),
             shape: Cell::new((0, 0, 0)),
             palette: Cell::new(Palette::system()),
@@ -127,8 +129,7 @@ impl CandidatePopup {
     }
 
     pub(crate) fn revoke_layout(&self) {
-        self.state.hide();
-        self.state.queue_reflow();
+        self.state.revoke_layout();
     }
 
     pub(crate) fn queue_reflow(&self) {
@@ -154,6 +155,10 @@ impl CandidatePopup {
         next_id: impl Fn() -> u64,
         layout_current: impl Fn() -> bool,
     ) -> Result<()> {
+        // An older WM_SETTEXT could otherwise resume and replace a newer title.
+        if self.state.setting_title.get() {
+            return Err(E_FAIL.into());
+        }
         let revision = self.state.revision.get();
         let result = self.present_frame(
             draft,
@@ -334,10 +339,21 @@ impl CandidatePopup {
             {
                 state.view.replace(Some(Rc::new(view)));
                 // Native STATIC accessibility uses this label; TSF strings stay unadorned.
-                unsafe { SetWindowTextW(hwnd, PCWSTR(name.as_ptr()))? };
+                state.setting_title.set(true);
+                let title_result = unsafe { SetWindowTextW(hwnd, PCWSTR(name.as_ptr())) };
+                state.setting_title.set(false);
                 if current() && self.view().is_some() {
+                    title_result?;
                     self.measured.replace(Some(measure));
                     return Ok(());
+                }
+                // Revocation can clear the surface before STATIC consumes the
+                // original title. Remove any late write, without queuing a reflow.
+                if state.hwnd.get() == hwnd
+                    && state.view.borrow().is_none()
+                    && state.frame.borrow().is_none()
+                {
+                    state.clear_frame();
                 }
             }
             return Err(E_FAIL.into());
@@ -366,6 +382,11 @@ impl Drop for CandidatePopup {
 }
 
 impl WindowState {
+    fn revoke_layout(&self) {
+        self.hide();
+        self.queue_reflow();
+    }
+
     fn hide(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
         self.clear_frame();
@@ -536,7 +557,12 @@ unsafe extern "system" fn window_proc(
             }
             return LRESULT(0);
         }
-        WM_TIMER if lparam.0 == 0 && state.hwnd.get() == hwnd && !state.clearing.get() => {
+        WM_TIMER
+            if lparam.0 == 0
+                && state.hwnd.get() == hwnd
+                && !state.clearing.get()
+                && !state.setting_title.get() =>
+        {
             if let Some(command) = state.take_timer_command(wparam.0) {
                 (state.dispatch)(command);
                 return LRESULT(0);
@@ -1446,6 +1472,32 @@ fn candidate_popup_native_accessible_name_numbers_only_the_active_row() {
 fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow() {
     use crate::keys_tests::candidate_draft;
 
+    struct TitleDelivery<'a> {
+        state: &'a WindowState,
+        wrote_retired_title: Cell<bool>,
+    }
+
+    unsafe extern "system" fn revoke_before_title_delivery(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        data: usize,
+    ) -> LRESULT {
+        // Only interrupt the nonempty title, not its nested clearing message.
+        if message == WM_SETTEXT && lparam.0 != 0 && unsafe { *(lparam.0 as *const u16) } != 0 {
+            let delivery = unsafe { &*(data as *const TitleDelivery<'_>) };
+            delivery.state.revoke_layout();
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            delivery
+                .wrote_retired_title
+                .set(unsafe { GetWindowTextLengthW(hwnd) } > 0);
+            return result;
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
     let reflows = Rc::new(Cell::new(0));
     let dispatched = reflows.clone();
     let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, move |command| {
@@ -1517,4 +1569,43 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
     assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
     assert_eq!(name(), "1 新词");
     assert_eq!(popup.view().unwrap().view_id, 11);
+
+    let reflow = popup.state.reflow_timer.get();
+    let delivery = TitleDelivery {
+        state: &popup.state,
+        wrote_retired_title: Cell::new(false),
+    };
+    assert!(unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(revoke_before_title_delivery),
+            1,
+            &delivery as *const _ as usize,
+        )
+    }
+    .as_bool());
+    let interrupted = popup.present(
+        &retired,
+        Selection::default(),
+        anchor,
+        work,
+        96,
+        || 12,
+        || true,
+    );
+    assert!(unsafe { RemoveWindowSubclass(hwnd, Some(revoke_before_title_delivery), 1) }.as_bool());
+    assert!(delivery.wrote_retired_title.get());
+    assert!(interrupted.is_err());
+    assert!(popup.view().is_none());
+    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert_eq!(name(), "");
+    assert_eq!(reflows.get(), 0);
+    assert_eq!(popup.state.reflow_timer.get(), reflow);
+
+    let mut fresh = (*retired).clone();
+    fresh.candidates[0] = "再发布".into();
+    publish(13, fresh);
+    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert_eq!(name(), "1 再发布");
+    assert_eq!(popup.view().unwrap().view_id, 13);
 }

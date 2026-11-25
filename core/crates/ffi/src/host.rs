@@ -47,6 +47,13 @@ use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_vie
 use crate::frame::FrameStore;
 use crate::slice::SliceStore;
 
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
+
+struct SavedPanicHook {
+    active: usize,
+    previous: std::sync::Arc<PanicHook>,
+}
+
 /// 串行化 `ffi_guard` 期间的 process-global panic hook swap。
 ///
 /// pgm 约束（Track A）：同一 host handle 由宿主单条串行队列驱动，guard 调用不会重叠；
@@ -54,7 +61,71 @@ use crate::slice::SliceStore;
 /// 恢复旧 hook」这一窗口内不会与其他 guard 交错。锁被 poison（此前持锁的 guard 内
 /// panic——闭包体已被完整捕获，正常不会发生）时取回内部 guard，避免把已 containment 的
 /// panic 升级成二次 panic/UB。
-static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
+/// The same lock serializes saved hook ownership transitions, never the saved read itself.
+static PANIC_HOOK_SERIAL: Mutex<Option<SavedPanicHook>> = Mutex::new(None);
+
+thread_local! {
+    static SUPPRESS_FFI_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn with_thread_panic_suppressed<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    let previous = SUPPRESS_FFI_PANIC.with(|flag| flag.replace(true));
+    let value = catch_unwind(AssertUnwindSafe(f)).unwrap_or(on_panic);
+    SUPPRESS_FFI_PANIC.with(|flag| flag.set(previous));
+    value
+}
+
+fn saved_ffi_guard<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    {
+        let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(saved) = state.as_mut() {
+            saved.active += 1;
+        } else {
+            let previous = std::sync::Arc::new(std::panic::take_hook());
+            let original = previous.clone();
+            std::panic::set_hook(Box::new(move |info| {
+                if !SUPPRESS_FFI_PANIC
+                    .try_with(|flag| flag.get())
+                    .unwrap_or(false)
+                {
+                    original(info);
+                }
+            }));
+            *state = Some(SavedPanicHook {
+                active: 1,
+                previous,
+            });
+        }
+    }
+
+    let value = with_thread_panic_suppressed(f, on_panic);
+
+    let mut state = PANIC_HOOK_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(saved) = state.as_mut() {
+        saved.active -= 1;
+        if saved.active == 0
+            && let Some(saved) = state.take()
+        {
+            // take_hook waits for in-flight callbacks; dropping the dispatcher releases its Arc.
+            drop(std::panic::take_hook());
+            let previous: PanicHook = match std::sync::Arc::try_unwrap(saved.previous) {
+                Ok(previous) => previous,
+                // Another library could have taken the installed dispatcher and kept it alive.
+                Err(previous) => Box::new(move |info| previous(info)),
+            };
+            std::panic::set_hook(previous);
+        }
+    }
+    value
+}
 
 /// 精确 view 激活后（set_view 换 tuple、AI 安装重排）展示层可见的候选上限；与 Swift 侧
 /// `CandidateLayoutEngine.maximumCandidateWindow` 及契约 §11.3 的 view_limit=45 一致。
@@ -81,10 +152,16 @@ where
     F: FnOnce() -> R,
     R: Copy,
 {
-    let _serial = match PANIC_HOOK_SERIAL.lock() {
+    let serial = match PANIC_HOOK_SERIAL.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
+
+    // A live saved call can panic concurrently. Swapping via take_hook would temporarily
+    // expose the default hook, so keep the dispatcher installed and suppress on this thread.
+    if serial.is_some() {
+        return with_thread_panic_suppressed(f, on_panic);
+    }
 
     // 安装不读取 payload 的 no-op hook；恢复放在捕获之后，Ok/Err 两条路径都恢复。
     let previous_hook = std::panic::take_hook();
@@ -3230,83 +3307,218 @@ pub unsafe extern "C" fn lx_host_statistics(
     host: *mut LxHost,
     out: *mut crate::abi::LxStatisticsSummary,
 ) -> LxStatus {
-    if host.is_null() || out.is_null() {
+    if host.is_null() || !unsafe { valid_statistics_output(out) } {
         return LxStatus::InvalidArgument;
     }
     ffi_guard(
         || {
-            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            let expected = core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32;
-            let header = unsafe { &*out };
-            if header.size != expected || header.version != crate::abi::LX_STATISTICS_VERSION {
-                return LxStatus::InvalidArgument;
-            }
-            // Day 0 means uninitialized; return unavailable summary with zero values
-            if inner.statistics_day == 0 {
-                let mut value = *header;
-                value.available = 0;
-                value.levels_available = 0;
-                unsafe {
-                    ptr::write_unaligned(out, value);
-                }
-                return LxStatus::Ok;
-            }
-            let summary = inner.statistics.summary(StatisticsDate {
-                today: inner.statistics_day,
-                rolling_week_start: statistics_windows(inner.statistics_day).0,
-                current_week_start: statistics_windows(inner.statistics_day).1,
-            });
-            let mut value = *header;
-            value.available = u32::from(inner.statistics.persistence_available());
-            value.levels_available = u32::from(summary.vocabulary.levels_available);
-            value.usage.today = crate::abi::LxUsageCounts {
-                hanzi: summary.usage.today.hanzi,
-                chinese_words: summary.usage.today.chinese_words,
-                english_words: summary.usage.today.english_words,
-                commits: summary.usage.today.commits,
+            let inner = unsafe { &*host.cast::<LxHostInner>() };
+            let value = if inner.statistics_day == 0 {
+                statistics_output()
+            } else {
+                pack_statistics(
+                    &inner.statistics,
+                    inner.statistics_day,
+                    inner.statistics.persistence_available(),
+                    true,
+                    true,
+                )
             };
-            value.usage.recent_7_days = crate::abi::LxUsageCounts {
-                hanzi: summary.usage.recent_7_days.hanzi,
-                chinese_words: summary.usage.recent_7_days.chinese_words,
-                english_words: summary.usage.recent_7_days.english_words,
-                commits: summary.usage.recent_7_days.commits,
-            };
-            value.usage.total = crate::abi::LxUsageCounts {
-                hanzi: summary.usage.total.hanzi,
-                chinese_words: summary.usage.total.chinese_words,
-                english_words: summary.usage.total.english_words,
-                commits: summary.usage.total.commits,
-            };
-            value.usage.active_days = summary.usage.active_days;
-            value.usage.first_day = summary.usage.first_day.unwrap_or(0);
-            value.vocabulary.seen = summary.vocabulary.seen;
-            value.vocabulary.familiar = summary.vocabulary.familiar;
-            value.vocabulary.committed = summary.vocabulary.committed;
-            value.vocabulary.used = summary.vocabulary.used;
-            value.vocabulary.new_this_week = summary.vocabulary.new_this_week;
-            for (dst, src) in value
-                .vocabulary
-                .levels
-                .iter_mut()
-                .zip(summary.vocabulary.levels.iter())
-            {
-                let bytes = src.level.as_bytes();
-                dst.level = [
-                    bytes.first().copied().unwrap_or(0),
-                    bytes.get(1).copied().unwrap_or(0),
-                ];
-                dst.total = src.total;
-                dst.seen = src.seen;
-                dst.familiar = src.familiar;
-                dst.committed = src.committed;
-            }
             unsafe {
-                ptr::write_unaligned(out, value);
+                out.write_unaligned(value);
             }
             LxStatus::Ok
         },
         LxStatus::Internal,
     )
+}
+
+/// Read live statistics for an explicit date without changing the recording date.
+///
+/// # Safety
+/// `host` must be a valid, exclusively accessed host. `out` must point to writable
+/// summary storage with initialized size/version; `sections_out` must point to
+/// writable, non-overlapping storage for a `uint32_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_statistics_at(
+    host: *mut LxHost,
+    day: u32,
+    out: *mut crate::abi::LxStatisticsSummary,
+    sections_out: *mut u32,
+) -> LxStatus {
+    if host.is_null()
+        || sections_out.is_null()
+        || !valid_statistics_day(day)
+        || !unsafe { valid_statistics_output(out) }
+    {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            let inner = unsafe { &*host.cast::<LxHostInner>() };
+            unsafe {
+                write_statistics_sections(&inner.statistics, day, out, sections_out);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_SAVED_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Read saved statistics without opening a host or creating files.
+///
+/// # Safety
+/// Nonempty byte slices must point to readable storage. `out` and
+/// `sections_out` follow the same requirements as in `lx_host_statistics_at`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_statistics_read_saved(
+    learn_dir: LxBytes,
+    levels_path: LxBytes,
+    day: u32,
+    out: *mut crate::abi::LxStatisticsSummary,
+    sections_out: *mut u32,
+) -> LxStatus {
+    if sections_out.is_null()
+        || !valid_statistics_day(day)
+        || !unsafe { valid_statistics_output(out) }
+    {
+        return LxStatus::InvalidArgument;
+    }
+    saved_ffi_guard(
+        || {
+            let directory = match unsafe { read_optional_path(learn_dir) } {
+                Ok(Some(path)) => path,
+                Ok(None) => return LxStatus::InvalidArgument,
+                Err(status) => return status,
+            };
+            let levels = match unsafe { read_optional_path(levels_path) } {
+                Ok(path) => path,
+                Err(status) => return status,
+            };
+            #[cfg(test)]
+            if let Some(before_read) = BEFORE_SAVED_READ.with(|slot| slot.take()) {
+                before_read();
+            }
+            let store = statistics::StatisticsStore::open_read_only(&directory, levels.as_deref());
+            unsafe {
+                write_statistics_sections(&store, day, out, sections_out);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+fn statistics_output() -> crate::abi::LxStatisticsSummary {
+    crate::abi::LxStatisticsSummary {
+        size: core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32,
+        version: crate::abi::LX_STATISTICS_VERSION,
+        ..Default::default()
+    }
+}
+
+unsafe fn valid_statistics_output(out: *mut crate::abi::LxStatisticsSummary) -> bool {
+    !out.is_null()
+        && unsafe {
+            (&raw const (*out).size).read_unaligned()
+                == core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32
+                && (&raw const (*out).version).read_unaligned() == crate::abi::LX_STATISTICS_VERSION
+        }
+}
+
+unsafe fn write_statistics_sections(
+    store: &statistics::StatisticsStore,
+    day: u32,
+    out: *mut crate::abi::LxStatisticsSummary,
+    sections_out: *mut u32,
+) {
+    let availability = store.snapshot_availability();
+    let mask = (u32::from(availability.usage) * crate::abi::LX_STATISTICS_SECTION_USAGE)
+        | (u32::from(availability.vocabulary) * crate::abi::LX_STATISTICS_SECTION_VOCABULARY);
+    let value = pack_statistics(
+        store,
+        day,
+        mask != 0,
+        availability.usage,
+        availability.vocabulary,
+    );
+    unsafe {
+        out.write_unaligned(value);
+        sections_out.write_unaligned(mask);
+    }
+}
+
+fn pack_statistics(
+    store: &statistics::StatisticsStore,
+    day: u32,
+    available: bool,
+    usage: bool,
+    vocabulary: bool,
+) -> crate::abi::LxStatisticsSummary {
+    let mut value = statistics_output();
+    value.available = u32::from(available);
+    if !usage && !vocabulary {
+        return value;
+    }
+    let (rolling_week_start, current_week_start) = statistics_windows(day);
+    let summary = store.summary(StatisticsDate {
+        today: day,
+        rolling_week_start,
+        current_week_start,
+    });
+    if usage {
+        value.usage.today = crate::abi::LxUsageCounts {
+            hanzi: summary.usage.today.hanzi,
+            chinese_words: summary.usage.today.chinese_words,
+            english_words: summary.usage.today.english_words,
+            commits: summary.usage.today.commits,
+        };
+        value.usage.recent_7_days = crate::abi::LxUsageCounts {
+            hanzi: summary.usage.recent_7_days.hanzi,
+            chinese_words: summary.usage.recent_7_days.chinese_words,
+            english_words: summary.usage.recent_7_days.english_words,
+            commits: summary.usage.recent_7_days.commits,
+        };
+        value.usage.total = crate::abi::LxUsageCounts {
+            hanzi: summary.usage.total.hanzi,
+            chinese_words: summary.usage.total.chinese_words,
+            english_words: summary.usage.total.english_words,
+            commits: summary.usage.total.commits,
+        };
+        value.usage.active_days = summary.usage.active_days;
+        value.usage.first_day = summary.usage.first_day.unwrap_or(0);
+    }
+    if vocabulary {
+        value.levels_available = u32::from(summary.vocabulary.levels_available);
+        value.vocabulary.seen = summary.vocabulary.seen;
+        value.vocabulary.familiar = summary.vocabulary.familiar;
+        value.vocabulary.committed = summary.vocabulary.committed;
+        value.vocabulary.used = summary.vocabulary.used;
+        value.vocabulary.new_this_week = summary.vocabulary.new_this_week;
+        for (dst, src) in value
+            .vocabulary
+            .levels
+            .iter_mut()
+            .zip(summary.vocabulary.levels.iter())
+        {
+            let bytes = src.level.as_bytes();
+            dst.level = [
+                bytes.first().copied().unwrap_or(0),
+                bytes.get(1).copied().unwrap_or(0),
+            ];
+            dst.total = src.total;
+            dst.seen = src.seen;
+            dst.familiar = src.familiar;
+            dst.committed = src.committed;
+        }
+    }
+    value
 }
 
 /// 保留，spec §8.3）。

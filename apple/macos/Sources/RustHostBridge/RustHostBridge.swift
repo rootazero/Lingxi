@@ -75,6 +75,7 @@ public protocol HostBackend: AnyObject {
     func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64, nowMs: UInt64, verified: Bool) throws
     func clearExpressionMemory() throws
     func statistics() throws -> StatisticsSnapshot
+    func statistics(on day: UInt32) throws -> StatisticsSnapshot
     /// 空闲维护。
     func maintain(nowMs: UInt64) throws -> FrameSnapshot
     /// 查询候选切片；返回值已经复制全部 Rust borrowed memory。
@@ -258,6 +259,7 @@ public extension HostBackend {
     func setLearningDay(_ day: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func recordEnglishExposure(generation: UInt64, word: String) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func recordTextCommit(_ text: String, kind: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+    func statistics(on day: UInt32) throws -> StatisticsSnapshot { try statistics() }
     func statistics() throws -> StatisticsSnapshot { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
 
     func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
@@ -478,6 +480,10 @@ public final class RustHostBridge {
 
     public func clearExpressionMemory() throws {
         try performOnQueue { try backend.clearExpressionMemory() }
+    }
+
+    public func statistics(on day: UInt32) throws -> StatisticsSnapshot {
+        try performOnQueue { try backend.statistics(on: day) }
     }
 
     public func statistics() throws -> StatisticsSnapshot {

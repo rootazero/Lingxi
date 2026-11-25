@@ -66,6 +66,8 @@ pub const LX_LEARNING_STATISTICS_VERSION: u32 = 1;
 pub const LX_SCHEME_INFO_VERSION: u32 = 1;
 
 pub const LX_STATISTICS_VERSION: u32 = 1;
+pub const LX_STATISTICS_SECTION_USAGE: u32 = 1;
+pub const LX_STATISTICS_SECTION_VOCABULARY: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

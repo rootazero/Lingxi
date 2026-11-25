@@ -714,3 +714,178 @@ fn statistics_abi_rejects_bad_size_and_version_with_valid_host() {
 
     unsafe { lx_host_destroy(host) };
 }
+
+fn statistics_path(path: &Path) -> LxBytes {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    LxBytes {
+        ptr: bytes.as_ptr(),
+        len: bytes.len() as u32,
+        _pad: 0,
+    }
+}
+
+#[test]
+fn statistics_at_reads_cold_and_unsaved_without_changing_input_day() {
+    let (_dir, dict) = sample_dict();
+    let learn = tempfile::tempdir().unwrap();
+    std::fs::write(learn.path().join("usage-v1.tsv"), "20261122\t4\t1\t0\t1\n").unwrap();
+    let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
+    let mut out = statistics_output();
+    let mut sections = 0;
+    let mut query = |day| {
+        assert_eq!(
+            unsafe { lx_host_statistics_at(host, day, &mut out, &mut sections) },
+            LxStatus::Ok
+        );
+        assert_eq!(
+            sections,
+            LX_STATISTICS_SECTION_USAGE | crate::abi::LX_STATISTICS_SECTION_VOCABULARY
+        );
+        out.usage
+    };
+    assert_eq!(query(20261122).today.hanzi, 4);
+    assert_eq!(
+        unsafe { lx_host_set_statistics_day(host, 20261122) },
+        LxStatus::Ok
+    );
+    let record = || {
+        let _ = unsafe { feed(host, "nihao") };
+        let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
+    };
+    record();
+    let usage = query(20261123);
+    assert_eq!(usage.today.commits, 0);
+    assert_eq!(usage.total.commits, 2);
+    record();
+    assert_eq!(query(20261122).today.commits, 3);
+    assert_eq!(
+        unsafe {
+            lx_statistics_read_saved(
+                statistics_path(learn.path()),
+                statistics_path(Path::new("")),
+                20261122,
+                &mut out,
+                &mut sections,
+            )
+        },
+        LxStatus::Ok
+    );
+    assert_eq!(out.usage.today.commits, 1);
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn saved_statistics_reports_sections_and_rejects_invalid_arguments() {
+    let learn = tempfile::tempdir().unwrap();
+    let path = statistics_path(learn.path());
+    let missing = learn.path().join("missing-levels.tsv");
+    let levels = statistics_path(&missing);
+    std::fs::write(learn.path().join("usage-v1.tsv"), "20261124\t4\t1\t0\t1\n").unwrap();
+    std::fs::create_dir(learn.path().join("english-vocabulary-v1.tsv")).unwrap();
+    let mut out = statistics_output();
+    let mut sections = 0;
+    assert_eq!(
+        unsafe { lx_statistics_read_saved(path, levels, 20261124, &mut out, &mut sections) },
+        LxStatus::Ok
+    );
+    assert_eq!(sections, LX_STATISTICS_SECTION_USAGE);
+    assert_eq!(out.available, 1);
+    assert_eq!(out.usage.total.hanzi, 4);
+    assert_eq!(out.vocabulary.seen, 0);
+    assert_eq!(out.levels_available, 0);
+    let invalid = |learn, day, out, sections| {
+        assert_eq!(
+            unsafe { lx_statistics_read_saved(learn, levels, day, out, sections) },
+            LxStatus::InvalidArgument
+        );
+    };
+    invalid(
+        statistics_path(Path::new("")),
+        20261124,
+        &mut out,
+        &mut sections,
+    );
+    invalid(path, 20260230, &mut out, &mut sections);
+    invalid(path, 20261124, ptr::null_mut(), &mut sections);
+    invalid(path, 20261124, &mut out, ptr::null_mut());
+    out.size -= 1;
+    invalid(path, 20261124, &mut out, &mut sections);
+    out = statistics_output();
+    out.version += 1;
+    invalid(path, 20261124, &mut out, &mut sections);
+}
+
+#[test]
+fn saved_statistics_empty_cefr_preserves_overall_sections() {
+    let learn = tempfile::tempdir().unwrap();
+    let path = statistics_path(learn.path());
+    let levels = learn.path().join("levels.tsv");
+    std::fs::write(learn.path().join("usage-v1.tsv"), "20261124\t4\t1\t0\t1\n").unwrap();
+    std::fs::write(
+        learn.path().join("english-vocabulary-v1.tsv"),
+        "hello\t1\t2\t3\t1\n",
+    )
+    .unwrap();
+    for content in ["", " \n# comment\n"] {
+        std::fs::write(&levels, content).unwrap();
+        let mut out = statistics_output();
+        let mut sections = 0;
+        assert_eq!(
+            unsafe {
+                lx_statistics_read_saved(
+                    path,
+                    statistics_path(&levels),
+                    20261124,
+                    &mut out,
+                    &mut sections,
+                )
+            },
+            LxStatus::Ok
+        );
+        assert_eq!(
+            sections,
+            LX_STATISTICS_SECTION_USAGE | crate::abi::LX_STATISTICS_SECTION_VOCABULARY
+        );
+        assert_eq!(out.usage.total.hanzi, 4);
+        assert_eq!(out.vocabulary.seen, 1);
+        assert_eq!(out.levels_available, 0);
+    }
+}
+
+#[test]
+fn saved_statistics_stalled_read_does_not_block_ordinary_guard() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let learn = tempfile::tempdir().unwrap();
+        BEFORE_SAVED_READ.with(|slot| {
+            slot.replace(Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                panic!("saved-history-private-test-marker");
+            })));
+        });
+        unsafe {
+            lx_statistics_read_saved(
+                statistics_path(learn.path()),
+                statistics_path(Path::new("")),
+                20261124,
+                &mut statistics_output(),
+                &mut 0,
+            )
+        }
+    });
+    let timeout = Duration::from_secs(5);
+    entered_rx.recv_timeout(timeout).unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let ordinary = thread::spawn(move || {
+        done_tx.send(ffi_guard(|| 42, 0)).unwrap();
+    });
+    let before_release = done_rx.recv_timeout(timeout);
+    release_tx.send(()).unwrap();
+    assert_eq!(reader.join().unwrap(), LxStatus::Internal);
+    ordinary.join().unwrap();
+    assert_eq!(before_release, Ok(42));
+}

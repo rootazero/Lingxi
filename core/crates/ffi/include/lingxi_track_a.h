@@ -107,6 +107,10 @@
 
 #define LX_STATISTICS_VERSION 1
 
+#define LX_STATISTICS_SECTION_USAGE 1
+
+#define LX_STATISTICS_SECTION_VOCABULARY 2
+
 #define LX_MAX_CANDIDATES_LIMIT 64
 
 /**
@@ -2036,6 +2040,32 @@ LxStatus lx_host_record_text_commit(struct lx_host *host, struct LxBytes text, u
  * point to writable storage for [`crate::abi::LxStatisticsSummary`].
  */
 LxStatus lx_host_statistics(struct lx_host *host, struct LxStatisticsSummary *out);
+
+/**
+ * Read live statistics for an explicit date without changing the recording date.
+ *
+ * # Safety
+ * `host` must be a valid, exclusively accessed host. `out` must point to writable
+ * summary storage with initialized size/version; `sections_out` must point to
+ * writable, non-overlapping storage for a `uint32_t`.
+ */
+LxStatus lx_host_statistics_at(struct lx_host *host,
+                               uint32_t day,
+                               struct LxStatisticsSummary *out,
+                               uint32_t *sections_out);
+
+/**
+ * Read saved statistics without opening a host or creating files.
+ *
+ * # Safety
+ * Nonempty byte slices must point to readable storage. `out` and
+ * `sections_out` follow the same requirements as in `lx_host_statistics_at`.
+ */
+LxStatus lx_statistics_read_saved(struct LxBytes learn_dir,
+                                  struct LxBytes levels_path,
+                                  uint32_t day,
+                                  struct LxStatisticsSummary *out,
+                                  uint32_t *sections_out);
 
 /**
  * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。

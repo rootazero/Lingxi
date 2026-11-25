@@ -57,7 +57,7 @@ fn production_resources_incremental_and_cold_frequency_probes_both_schemes() {
                     .iter()
                     .take(5)
                     .find(|candidate| candidate.text == *expected)
-                    .unwrap();
+                    .unwrap_or_else(|| panic!("scheme={scheme}, keys={keys}: {candidates:?}"));
                 assert_eq!(found.kind, LX_CAND_KIND_COMPLETION);
             } else {
                 assert_eq!(
@@ -85,7 +85,9 @@ fn production_resources_active_rounds_reverse_and_reopen_share_canonical_identit
         return;
     };
     let dir = tempfile::tempdir().unwrap();
+    // Exercise two-vote hysteresis explicitly; the product default is one vote.
     let host = Host::new(&resources, dir.path(), 0);
+    host.set_selection_threshold(2);
     for _ in 0..2 {
         let items = host.feed("chuandao");
         host.choose(&items, "传道", true);
@@ -102,6 +104,7 @@ fn production_resources_active_rounds_reverse_and_reopen_share_canonical_identit
     host.persist();
     drop(host);
     let host = Host::new(&resources, dir.path(), 1);
+    host.set_selection_threshold(2);
     let items = host.feed("irdc");
     assert_eq!(
         items[0].text, "传到",
@@ -111,6 +114,7 @@ fn production_resources_active_rounds_reverse_and_reopen_share_canonical_identit
     host.persist();
     drop(host);
     let host = Host::new(&resources, dir.path(), 0);
+    host.set_selection_threshold(2);
     let items = host.feed("chuandao");
     assert_eq!(
         items[0].text, "传到",

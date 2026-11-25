@@ -34,9 +34,12 @@ pub struct VocabularyLevel {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LevelTable {
     words: BTreeMap<String, L>,
+    totals: [u64; 6],
 }
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum StatisticsError {
+    #[error("empty CEFR table")]
+    EmptyTable,
     #[error("invalid CEFR row: {0}")]
     InvalidRow(String),
     #[error("invalid CEFR level: {0}")]
@@ -57,14 +60,10 @@ impl LevelTable {
                 .next()
                 .ok_or_else(|| StatisticsError::InvalidRow(line.into()))?;
             if p.next().is_some()
-                || w.is_empty()
-                || !w.is_ascii()
-                || !w.chars().any(|c| c.is_ascii_alphabetic())
-                || !w
-                    .chars()
-                    .all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-')
-                || !w.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                || !w.chars().last().is_some_and(|c| c.is_ascii_alphabetic())
+                || !w.chars().any(char::is_alphabetic)
+                || !w.chars().all(|c| {
+                    c.is_alphabetic() || c.is_ascii_digit() || matches!(c, ' ' | '.' | '\'' | '-')
+                })
             {
                 return Err(StatisticsError::InvalidRow(line.into()));
             }
@@ -87,7 +86,14 @@ impl LevelTable {
                 })
                 .or_insert(l);
         }
-        Ok(Self { words })
+        if words.is_empty() {
+            return Err(StatisticsError::EmptyTable);
+        }
+        let mut totals = [0; 6];
+        for &level in words.values() {
+            totals[level as usize] += 1;
+        }
+        Ok(Self { words, totals })
     }
     pub fn level(&self, w: &str) -> Option<String> {
         self.words
@@ -99,29 +105,23 @@ impl LevelTable {
             .into_iter()
             .map(|l| VocabularyLevel {
                 level: l.s().into(),
+                total: self.totals[l as usize],
                 ..Default::default()
             })
             .collect()
     }
-    pub(crate) fn summarize(&self, e: &BTreeMap<String, VocabularyEntry>) -> Vec<VocabularyLevel> {
-        L::ALL
-            .into_iter()
-            .map(|l| {
-                let mut r = VocabularyLevel {
-                    level: l.s().into(),
-                    ..Default::default()
-                };
-                for (w, x) in e {
-                    if self.words.get(w) == Some(&l) {
-                        r.total = r.total.saturating_add(1);
-                        r.seen = r.seen.saturating_add(u64::from(x.seen > 0));
-                        r.familiar = r.familiar.saturating_add(u64::from(x.seen >= 3));
-                        r.committed = r.committed.saturating_add(u64::from(x.committed > 0))
-                    }
-                }
-                r
-            })
-            .collect()
+    pub(crate) fn accumulate(
+        &self,
+        word: &str,
+        entry: &VocabularyEntry,
+        rows: &mut [VocabularyLevel],
+    ) {
+        if let Some(&level) = self.words.get(word) {
+            let row = &mut rows[level as usize];
+            row.seen += u64::from(entry.seen > 0);
+            row.familiar += u64::from(entry.seen >= 3);
+            row.committed += u64::from(entry.committed > 0);
+        }
     }
 }
 #[cfg(test)]
@@ -159,7 +159,15 @@ mod remediation_levels {
     #[test]
     fn boundaries() {
         assert!(LevelTable::parse("A1\t---\n").is_err());
-        assert!(LevelTable::parse("A1\two!rd\n").is_err());
+        for invalid in ["wo!rd", "   ", "12.", "a\u{00a0}b", "a\u{0000}b", "a\rb"] {
+            assert!(LevelTable::parse(&format!("A1\t{invalid}\n")).is_err());
+        }
+        let reference =
+            LevelTable::parse("A1\t'm\nA2\tcafé au lait\nB1\ta.m.\nB2\twell-known\nC1\t3D\n")
+                .unwrap();
+        for term in ["'m", "café au lait", "a.m.", "well-known", "3D"] {
+            assert!(reference.level(term).is_some());
+        }
         let t = LevelTable::parse("A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
         assert_eq!(t.rows().len(), 6);
     }
@@ -210,7 +218,32 @@ mod summary_coverage_round2 {
         );
         assert_eq!(
             rows.iter().skip(2).map(|r| r.total).collect::<Vec<_>>(),
-            vec![0, 0, 0, 0]
+            vec![1, 1, 1, 1]
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reference_totals_are_deduplicated_without_exposure() {
+    let table = LevelTable::parse("A1\talpha\nA1\tapple\nC2\talpha\nB2\tpear\n").unwrap();
+    let mut store = crate::StatisticsStore::in_memory(Some(table));
+    for _ in 0..3 {
+        store.record_exposure(20261124, "alpha");
+    }
+    store.record_exposure(20261124, "unlisted");
+    let v = store
+        .summary(crate::StatisticsDate {
+            today: 20261124,
+            rolling_week_start: 20261118,
+            current_week_start: 20261123,
+        })
+        .vocabulary;
+    assert_eq!(
+        (v.levels[0].total, v.levels[0].seen, v.levels[0].familiar),
+        (2, 1, 1)
+    );
+    assert_eq!((v.levels[3].total, v.levels[3].seen), (1, 0));
+    assert_eq!(v.levels[5].total, 0);
+    assert_eq!(v.seen, 2);
 }

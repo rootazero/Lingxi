@@ -127,7 +127,9 @@ public final class InputController: IMKInputController {
 
     var utilitySchemeEpoch: UInt64 = 0
     var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
-    var bridge: RustHostBridge?
+    var bridge: RustHostBridge? {
+        didSet { if oldValue !== bridge { statisticsDayCache = nil } }
+    }
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
     var appliedUtilitySettings: (Bool, Bool)?
@@ -427,6 +429,7 @@ public final class InputController: IMKInputController {
         let initial = Self.initialHostConfig(store: configStore)
         if let bridge {
             try bridge.persist()
+            statisticsDayCache = nil
             _ = try bridge.reloadDictionaries(initial)
             // A versioned reload retains Wubi; a replacement handle starts phonetic.
             if wasWubi, try bridge.isWubi86Ready() {
@@ -4208,10 +4211,11 @@ public final class InputController: IMKInputController {
 
     internal func updateStatisticsDayIfNeeded(now: Date = Date()) {
         if let cached = statisticsDayCache, now < cached.nextRefresh { return }
+        guard let bridge else { return }
         let day = StatisticsDate.now(date: now).today
+        do { try bridge.setStatisticsDay(day) } catch { return }
         let next = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
         statisticsDayCache = (day, next)
-        try? bridge?.setStatisticsDay(day)
     }
 
     /// Update learning day (UTC ordinal days since Unix epoch) if needed.

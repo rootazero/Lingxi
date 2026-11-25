@@ -220,6 +220,20 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(client.inserted.isEmpty)
     }
 
+    func testSelectingXiaoheSuppressesOldWubiFallbackWarning() throws {
+        let (controller, client, _, directory) = try makeRealFFIHarness(prefersWubi: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let note = "Dictionary status"
+        XCTAssertTrue(controller.handle(keyEvent("n", keyCode: 45), client: client))
+        XCTAssertEqual(controller.wubiFallbackReason, .tableUnavailable)
+        XCTAssertTrue(controller.dictionaryAvailabilityStatus(note).contains("没有可用的五笔 86 码表"))
+
+        try controller.applySettings(scheme: "xiaohe", jianpin: false)
+        XCTAssertEqual(controller.config.inputScheme, "xiaohe")
+        XCTAssertFalse(controller.isWubiActive)
+        XCTAssertEqual(controller.dictionaryAvailabilityStatus(note), note)
+    }
+
     func testXiaoheApostropheRouteWorksAfterEscape() throws {
         let (controller, client, panel, directory) = try makeRealFFIHarness(inputScheme: "xiaohe")
         defer { try? FileManager.default.removeItem(at: directory) }

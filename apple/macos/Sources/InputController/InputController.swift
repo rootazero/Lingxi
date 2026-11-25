@@ -115,7 +115,8 @@ public final class InputController: IMKInputController {
 
     func dictionaryAvailabilityStatus(_ note: String) -> String {
         let reason: String
-        switch hostContext.sync({ wubiFallbackReason }) {
+        let preferred = config.inputMethod == .wubi
+        switch hostContext.sync({ preferred || isWubiActive ? wubiFallbackReason : nil }) {
         case .tableUnavailable: reason = "没有可用的五笔 86 码表，请检查词库管理。"
         case .readinessFailed: reason = "无法检查五笔 86 码表状态。"
         case .schemeRejected: reason = "引擎拒绝切换输入方案。"

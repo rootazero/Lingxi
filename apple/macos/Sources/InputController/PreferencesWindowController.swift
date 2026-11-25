@@ -345,8 +345,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let dictionary = Self.dictionaryStatus(configStore: configStore)
         dictionaryPathLabel.stringValue = dictionary.path
         dictionarySourceLabel.stringValue = dictionary.source
-        dictionaryAvailabilityLabel.stringValue = activeController()?.dictionaryAvailabilityStatus(dictionary.note)
-            ?? dictionary.note
+        refreshDictionaryAvailabilityLabel(note: dictionary.note)
         refreshDictionaryControls()
 
         // 统计页由 StatisticsPageView 直接承载真实快照与本机数据状态。
@@ -2104,12 +2103,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         do {
             try controller.applySettings(scheme: scheme, jianpin: jianpin)
             refreshInputSettingsControls()
+            refreshDictionaryAvailabilityLabel(note: Self.dictionaryStatus(configStore: configStore).note)
             showInputSettingsStatus("输入设置已应用。", isError: false)
         } catch let error as CloudSettingsApplyError {
             showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
         } catch {
             showInputSettingsStatus("应用失败：\(error.localizedDescription)", isError: true)
         }
+    }
+
+    private func refreshDictionaryAvailabilityLabel(note: String) {
+        dictionaryAvailabilityLabel.stringValue = activeController()?.dictionaryAvailabilityStatus(note) ?? note
     }
 
     private func showInputSettingsStatus(_ message: String, isError: Bool) {

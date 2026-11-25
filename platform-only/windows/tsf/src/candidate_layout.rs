@@ -15,6 +15,14 @@ pub(crate) struct CellLayout {
 pub(crate) struct PopupLayout {
     pub bounds: RECT,
     pub cells: Vec<CellLayout>,
+    pub header: Option<RECT>,
+}
+
+#[derive(Default)]
+pub(crate) struct Presentation {
+    pub vertical: bool,
+    pub max_width_dip: Option<u32>,
+    pub header_height: i32,
 }
 
 pub(crate) fn layout_candidate_popup(
@@ -22,6 +30,7 @@ pub(crate) fn layout_candidate_popup(
     anchor: RECT,
     work: RECT,
     dpi: u32,
+    presentation: Presentation,
 ) -> Option<PopupLayout> {
     if cells.is_empty()
         || dpi == 0
@@ -41,7 +50,17 @@ pub(crate) fn layout_candidate_popup(
     let label_gap = scaled(4);
     let available_width = (i64::from(work.right) - i64::from(work.left)).min(i32::MAX.into());
     let available_height = (i64::from(work.bottom) - i64::from(work.top)).min(i32::MAX.into());
+    let available_width = match presentation.max_width_dip {
+        Some(width) => available_width.min(scaled(i64::from(width))),
+        None => available_width,
+    };
     let inner_width = available_width - 2 * outer;
+    let header_height = i64::from(presentation.header_height.max(0));
+    let header_space = if header_height > 0 {
+        header_height + gap
+    } else {
+        0
+    };
     let row_height = i64::from(cells.iter().map(|cell| cell.height).max()?) + 2 * scaled(4);
     let min_width = |cell: &CellMeasure| 2 * inset + i64::from(cell.ordinal_width) + label_gap;
     let row_fixed_width =
@@ -56,9 +75,14 @@ pub(crate) fn layout_candidate_popup(
     // fit, keep every ordinal and maximize the worst row's retained text share.
     let mut columns = None;
     let mut best_share = -1;
-    for count in (1..=cells.len()).rev() {
+    let maximum_columns = if presentation.vertical {
+        1
+    } else {
+        cells.len()
+    };
+    for count in (1..=maximum_columns).rev() {
         let rows = cells.len().div_ceil(count) as i64;
-        if 2 * outer + rows * row_height + (rows - 1) * gap > available_height {
+        if 2 * outer + header_space + rows * row_height + (rows - 1) * gap > available_height {
             break;
         }
         const FULL_SHARE: i64 = 1_000_000;
@@ -92,7 +116,7 @@ pub(crate) fn layout_candidate_popup(
     };
     let mut positions = Vec::with_capacity(cells.len());
     let mut width = 0;
-    let mut top = outer;
+    let mut top = outer + header_space;
     for row in cells.chunks(columns) {
         let mut natural_words = row_word_width(row);
         let mut allocated_words = natural_words.min(inner_width - row_fixed_width(row));
@@ -138,5 +162,13 @@ pub(crate) fn layout_candidate_popup(
     Some(PopupLayout {
         bounds: local_rect(left, y, left + width, y + height),
         cells: positions,
+        header: (header_height > 0).then(|| {
+            local_rect(
+                outer + inset,
+                outer,
+                (width - outer - inset).max(outer + inset),
+                outer + header_height,
+            )
+        }),
     })
 }

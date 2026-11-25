@@ -1,5 +1,16 @@
+use lingxi_windows_offline_settings::{
+    AuxiliaryResource, AuxiliaryRule, OfflineSettingsSnapshot, ResourceIdentity,
+};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_DICTIONARY_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -29,20 +40,42 @@ fn valid_release(id: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+#[cfg(test)]
 pub(crate) fn base_path(root: &Path, active: &str, json: &str) -> Option<PathBuf> {
+    official_path(root, active, json, "base", None)
+}
+
+fn official_path(
+    root: &Path,
+    active: &str,
+    json: &str,
+    kind: &str,
+    id: Option<&str>,
+) -> Option<PathBuf> {
     let manifest: Manifest = serde_json::from_str(json).ok()?;
     if manifest.schema_version != 1 || manifest.release_id != active || !valid_release(active) {
         return None;
     }
-    let mut bases = manifest.resources.iter().filter(|r| r.kind == "base");
-    let base = bases.next()?;
-    if bases.next().is_some()
-        || base.format_version != 1
-        || !manifest.default_resource_ids.contains(&base.id)
+    let mut resources = manifest
+        .resources
+        .iter()
+        .filter(|r| r.kind == kind && id.is_none_or(|id| r.id == id));
+    let resource = resources.next()?;
+    if resources.next().is_some()
+        || resource.format_version != 1
+        || (matches!(kind, "base" | "extension")
+            && !manifest.default_resource_ids.contains(&resource.id))
     {
         return None;
     }
-    let name = base.filename.strip_suffix(".lx")?;
+    let (category, suffix) = match kind {
+        "base" => ("base", ".lx"),
+        "extension" => ("extensions", ".lx"),
+        "english" | "emoji" => ("base", ".tsv"),
+        "auxiliary" => ("auxiliary", ".tsv"),
+        _ => return None,
+    };
+    let name = resource.filename.strip_suffix(suffix)?;
     let first = name.split('.').next()?.to_ascii_uppercase();
     if name.is_empty()
         || name.starts_with('.')
@@ -59,36 +92,183 @@ pub(crate) fn base_path(root: &Path, active: &str, json: &str) -> Option<PathBuf
         return None;
     }
     Some(
-        root.join("base")
+        root.join(category)
             .join("official")
             .join(active)
-            .join(&base.filename),
+            .join(&resource.filename),
     )
 }
 
-#[cfg(windows)]
-pub(crate) fn load() -> Option<crate::l1::LocalPinyin> {
+pub(crate) fn user_root() -> Option<PathBuf> {
+    let root = PathBuf::from(std::env::var_os("APPDATA")?).join("Lingxi");
+    root.is_absolute().then_some(root)
+}
+
+fn bounded_text(path: &Path) -> Option<String> {
+    let mut buffer = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut buffer)
+        .ok()?;
+    ((buffer.len() as u64) <= MAX_MANIFEST_BYTES).then_some(buffer)
+}
+
+fn resolve_dictionary(
+    root: &Path,
+    identity: &ResourceIdentity,
+    is_base: bool,
+) -> Option<(PathBuf, fs::File)> {
+    let (built_in, kind) = if is_base {
+        ("bundled-base", "base")
+    } else {
+        ("bundled-domain", "extension")
+    };
+    let path = if identity.id == built_in {
+        active_resource(root, kind, None)?
+    } else {
+        private_resource(root, identity, kind, "lx")?
+    };
+    let file = open_verified(root, &path, &identity.sha256)?;
+    Some((path, file))
+}
+
+fn active_resource(root: &Path, kind: &str, id: Option<&str>) -> Option<PathBuf> {
     #[derive(Deserialize)]
     struct Active {
         active: String,
     }
-    let root = PathBuf::from(std::env::var_os("APPDATA")?)
-        .join("Lingxi")
-        .join("dict");
-    if !root.is_absolute() {
-        return None;
-    }
-    let active: Active =
-        serde_json::from_slice(&std::fs::read(root.join("active.json")).ok()?).ok()?;
+    let dict = root.join("dict");
+    let active: Active = serde_json::from_str(&bounded_text(&dict.join("active.json"))?).ok()?;
     if !valid_release(&active.active) {
         return None;
     }
-    let manifest = std::fs::read_to_string(
-        root.join("releases")
+    let manifest = bounded_text(
+        &dict
+            .join("releases")
             .join(&active.active)
             .join("manifest.json"),
+    )?;
+    official_path(&dict, &active.active, &manifest, kind, id)
+}
+
+fn private_resource(
+    root: &Path,
+    identity: &ResourceIdentity,
+    kind: &str,
+    extension: &str,
+) -> Option<PathBuf> {
+    let digest = identity.id.strip_prefix(kind)?.strip_prefix('-')?;
+    if !digest.eq_ignore_ascii_case(&identity.sha256) {
+        return None;
+    }
+    Some(
+        root.join("dictionaries")
+            .join("files")
+            .join(format!("{}.{extension}", identity.id)),
     )
-    .ok()?;
-    let base = base_path(&root, &active.active, &manifest)?;
-    Some(crate::l1::LocalPinyin::new(engine::Base::open(&base).ok()?))
+}
+
+fn load_auxiliary(root: &Path, resource: &AuxiliaryResource) -> Option<engine::AuxiliaryIndex> {
+    use std::io::{Seek, SeekFrom};
+    let identity = &resource.identity;
+    let path = if let Some(id) = identity.id.strip_prefix("released-auxiliary-") {
+        active_resource(root, "auxiliary", Some(id))?
+    } else {
+        private_resource(root, identity, "auxiliary", "tsv")?
+    };
+    let mut lease = open_verified(root, &path, &identity.sha256)?;
+    lease.seek(SeekFrom::Start(0)).ok()?;
+    let mut input = String::new();
+    lease
+        .take(MAX_DICTIONARY_BYTES + 1)
+        .read_to_string(&mut input)
+        .ok()?;
+    let rule = match resource.rule {
+        AuxiliaryRule::None => engine::AuxiliaryWordRule::None,
+        AuxiliaryRule::FirstLast => engine::AuxiliaryWordRule::FirstLast,
+        AuxiliaryRule::Stroke => engine::AuxiliaryWordRule::Stroke,
+    };
+    engine::AuxiliaryIndex::parse(&input, rule).ok()
+}
+
+fn open_verified(root: &Path, path: &Path, digest: &str) -> Option<fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    const REPARSE_POINT: u32 = 0x400;
+    let relative = path.strip_prefix(root).ok()?;
+    let mut checked = root.to_owned();
+    for component in relative.components() {
+        checked.push(component);
+        let metadata = fs::symlink_metadata(&checked).ok()?;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+    // Keep the file read-only and non-deletable across Core's path-based open.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_DICTIONARY_BYTES {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut file.by_ref().take(MAX_DICTIONARY_BYTES + 1), &mut hash).ok()?;
+    (bytes == metadata.len() && format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest))
+        .then_some(file)
+}
+
+fn read_verified(root: &Path, path: &Path, digest: &str) -> Option<Vec<u8>> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = open_verified(root, path, digest)?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_DICTIONARY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    ((bytes.len() as u64) <= MAX_DICTIONARY_BYTES).then_some(bytes)
+}
+
+pub(crate) fn load(
+    root: &Path,
+    snapshot: &OfflineSettingsSnapshot,
+) -> Option<crate::l1::LocalPinyin> {
+    let resources = &snapshot.resources;
+    let (base, _base_lease) = resolve_dictionary(root, resources.base.as_ref()?, true)?;
+    let extensions = resources
+        .extensions
+        .iter()
+        .map(|entry| resolve_dictionary(root, entry, false))
+        .collect::<Option<Vec<_>>>()?;
+    let domains = extensions
+        .iter()
+        .map(|(path, _lease)| path.as_path())
+        .collect::<Vec<_>>();
+    let mut base = engine::Base::open_with_domains(&base, &domains).ok()?;
+    if let Some(identity) = resources
+        .english
+        .as_ref()
+        .filter(|_| snapshot.options.english)
+    {
+        let path = active_resource(root, "english", None)?;
+        let bytes = read_verified(root, &path, &identity.sha256)?;
+        base = base.with_english(engine::EnglishIndex::from_bytes(&bytes).ok()?);
+    }
+    if let Some(identity) = resources.emoji.as_ref().filter(|_| snapshot.options.emoji) {
+        let path = active_resource(root, "emoji", None)?;
+        let bytes = read_verified(root, &path, &identity.sha256)?;
+        base = base.with_emoji(engine::EmojiIndex::parse_bytes(&bytes).ok()?);
+    }
+    let mut engine = crate::l1::LocalPinyin::new(base);
+    if let Some(resource) = resources
+        .auxiliary
+        .as_ref()
+        .filter(|_| snapshot.options.auxiliary.enabled)
+    {
+        engine.load_auxiliary(load_auxiliary(root, resource)?);
+    }
+    Some(engine)
 }

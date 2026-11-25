@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
+import type { WorkbenchHistoryResult, WorkbenchStatistics } from "./native";
 import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
@@ -16,10 +17,13 @@ import type {
   AiSettingsDraft,
   AiSettingsUpdate,
   DictionaryRole,
+  AuxiliaryImportOptions,
+  LibraryDialogOperation,
   LibraryDialogResult,
   InputMode,
   SupplementalSources,
   WindowInput,
+  UtilityToolbarAction,
 } from "./native";
 
 function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
@@ -55,7 +59,7 @@ export function Workbench(props: {
   settings: DesktopSettings;
   initialPersistenceError?: string;
   initialPreviewOpen?: boolean;
-  preserveInitialWindowBounds?: boolean;
+  resizeSettingsForMenu?: boolean;
   /** Test-controlled capture seam; production defaults to the native owned component. */
   capture?: typeof OwnedWindowInput;
   /** Test-controlled dialog seam; production defaults to the native owned component. */
@@ -65,7 +69,7 @@ export function Workbench(props: {
   const settings = signal(props.settings);
   const aiPreferences = signal<AiPreferences>(host.aiPreferences());
   const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
-  const aiSaveStatus = signal({ saved: false, message: "" });
+  const aiSaveStatus = signal<{ saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" }>({ saved: false, message: "" });
   const aiState = signal(host.aiState());
   const aiBridgeError = signal("");
   const rewriteBusy = signal(false);
@@ -74,6 +78,11 @@ export function Workbench(props: {
   const committedText = signal("");
   const persistenceError = signal("");
   const settingsError = signal(props.initialPersistenceError ?? "");
+  const offlinePublication = signal(host.offlinePublication?.().status ?? "unavailable");
+
+  function retryOfflinePublication() {
+    offlinePublication.set(host.retryOfflinePublication?.().status ?? "unavailable");
+  }
   const inputPreviewOpen = signal(props.initialPreviewOpen ?? false);
   const inputPreviewFocused = signal(false);
   const captureEnabled = signal(false);
@@ -106,6 +115,13 @@ export function Workbench(props: {
     captureEnabled.set(false);
     captureRequested.set(false);
     controller.focusLost();
+  }
+
+  function focusPreviewInput() {
+    focusCompositionInput();
+    // An explicit click can arrive after Win32 has completed a foreground change
+    // that raced the first capture installation. The native proof still applies.
+    if (captureError() === "owned_window_not_foreground") requestNativeCapture();
   }
 
   function setPreviewFocused(focused: boolean) {
@@ -163,26 +179,40 @@ export function Workbench(props: {
   const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   let focusCompositionInput = () => {};
   const windowRef = currentWindow();
-  windowRef.set({ title: "灵犀偏好设置", minSize: { width: 640, height: 540 } });
-  if (!props.preserveInitialWindowBounds) {
-    windowRef.setBounds({ size: { width: 820, height: 600 } });
-    windowRef.center();
-  }
   const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
   const dictionaryOperation = signal(controller.state.dictionaryOperation);
   const learning = signal(controller.state.learning);
   const learningOperation = signal(controller.state.learningOperation);
+  const history = signal<WorkbenchHistoryResult | null>(null);
+  const statistics = signal<WorkbenchStatistics | null>(null);
   const maintenanceError = signal(controller.state.maintenanceError);
-  const picker = signal<{ token: number; operation: "import" | "export"; role?: DictionaryRole; id?: string } | null>(null);
+  type PickerDetails = { role?: DictionaryRole; id?: string; auxiliary?: AuxiliaryImportOptions };
+  const picker = signal<(PickerDetails & { token: number; operation: LibraryDialogOperation }) | null>(null);
   const pendingExport = signal<{ token: number; id: string; destination: string } | null>(null);
   let nextPickerToken = 0;
 
   function updateAiDraft(patch: Partial<AiSettingsDraft>) {
     aiDraft.set({ ...aiDraft(), ...patch });
+    if (patch.masterEnabled !== undefined) saveAiSettings("master");
+    if (patch.l3AutoConsent !== undefined) saveAiSettings("l3");
   }
 
-  function saveAiSettings() {
-    const draft = aiDraft();
+  function saveAiSettings(scope: "master" | "l2" | "l3" | "all") {
+    const currentDraft = aiDraft();
+    const saved = aiPreferences();
+    // Saving L2 must not send unsaved endpoint or credential edits to the native store.
+    const draft = scope === "all" ? currentDraft : scope === "l2" ? {
+      ...currentDraft,
+      l3AutoConsent: saved.l3AutoConsent,
+      cloudEndpoint: saved.cloudEndpoint,
+      cloudModel: saved.cloudModel,
+      cloudKeyAction: "keep" as const,
+      cloudKey: "",
+    } : {
+      ...aiSettingsDraft(saved),
+      masterEnabled: scope === "master" ? currentDraft.masterEnabled : saved.masterEnabled,
+      l3AutoConsent: scope === "l3" ? currentDraft.l3AutoConsent : saved.l3AutoConsent,
+    };
     const update: AiSettingsUpdate = {
       masterEnabled: draft.masterEnabled,
       l2Enabled: draft.l2Enabled,
@@ -193,6 +223,7 @@ export function Workbench(props: {
       localModel: draft.localModel,
       cloudEndpoint: draft.cloudEndpoint,
       cloudModel: draft.cloudModel,
+      responseSpeed: draft.responseSpeed,
       cloudKeyAction: draft.cloudKeyAction,
       cloudKey: draft.cloudKey,
     };
@@ -201,13 +232,43 @@ export function Workbench(props: {
     synchronize();
     aiPreferences.set(result.preferences);
     if (!result.saved) {
-      aiDraft.set({ ...draft, cloudKey: "", cloudKeyAction: "keep", hasCloudKey: result.preferences.hasCloudKey });
+      if (scope === "all") {
+        aiDraft.set({ ...currentDraft, cloudKey: "", cloudKeyAction: "keep", hasCloudKey: result.preferences.hasCloudKey });
+      }
+      if (scope === "master" || scope === "l3") {
+        aiDraft.set({
+          ...currentDraft,
+          masterEnabled: result.preferences.masterEnabled,
+          l3AutoConsent: result.preferences.l3AutoConsent,
+        });
+      }
       const retryKey = draft.cloudKeyAction === "replace" ? " 如需替换密钥，请重新输入。" : "";
-      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}${retryKey}` });
+      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}${retryKey}`, scope });
       return;
     }
-    aiDraft.set(aiSettingsDraft(result.preferences));
-    aiSaveStatus.set({ saved: true, message: "AI 设置已保存。" });
+    const refreshed = aiSettingsDraft(result.preferences);
+    if (scope === "master" || scope === "l3") {
+      aiDraft.set({
+        ...currentDraft,
+        masterEnabled: refreshed.masterEnabled,
+        l3AutoConsent: refreshed.l3AutoConsent,
+      });
+    } else {
+      aiDraft.set(scope === "all" ? refreshed : {
+        ...refreshed,
+        cloudEndpoint: currentDraft.cloudEndpoint,
+        cloudModel: currentDraft.cloudModel,
+        cloudKeyAction: currentDraft.cloudKeyAction,
+        cloudKey: currentDraft.cloudKey,
+      });
+    }
+    const message = {
+      master: "AI 总开关已保存。",
+      l2: "候选增强设置已保存。",
+      l3: "自动句界纠错设置已保存。",
+      all: "AI 设置已保存。",
+    }[scope];
+    aiSaveStatus.set({ saved: true, message, scope });
   }
 
   function synchronize(runAi = true) {
@@ -215,6 +276,7 @@ export function Workbench(props: {
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
+    if (host.offlinePublication) offlinePublication.set(host.offlinePublication().status);
     supplementalSources.set(controller.state.supplementalSources);
     dictionaryLibrary.set(controller.state.dictionaryLibrary);
     dictionaryOperation.set(controller.state.dictionaryOperation);
@@ -271,8 +333,15 @@ export function Workbench(props: {
     synchronize();
   }
 
+  function useTool(action: UtilityToolbarAction, value = "") {
+    if (!host.utilityToolbarAction) return;
+    controller.adoptSnapshot(host.utilityToolbarAction(action, value));
+    synchronize(false);
+  }
+
   function refreshMaintenance() {
     controller.refreshMaintenance();
+    history.set(host.workbenchHistoryStatus?.() ?? null);
     synchronize();
   }
 
@@ -288,7 +357,7 @@ export function Workbench(props: {
     pendingExport.set(null);
   }
 
-  function startPicker(operation: "import" | "export", details: { role?: DictionaryRole; id?: string } = {}) {
+  function startPicker(operation: LibraryDialogOperation, details: PickerDetails = {}) {
     nextPickerToken += 1;
     pendingExport.set(null);
     picker.set({ token: nextPickerToken, operation, ...details });
@@ -305,6 +374,11 @@ export function Workbench(props: {
     }
     if (request.operation === "import" && request.role) {
       controller.applyDictionaryResult(host.importDictionary(request.role, result.path));
+      synchronize();
+      return;
+    }
+    if (request.operation === "importAuxiliary" && request.auxiliary && host.importAuxiliaryDictionary) {
+      controller.applyDictionaryResult(host.importAuxiliaryDictionary(result.path, request.auxiliary));
       synchronize();
       return;
     }
@@ -365,6 +439,7 @@ export function Workbench(props: {
     synchronize();
     settingsError.set(result.persistenceError);
     refreshMaintenance();
+    return result;
   }
 
   function reloadConfig() {
@@ -391,6 +466,7 @@ export function Workbench(props: {
   });
 
   windowRef.on("focusChange", (event) => {
+    if (event.focused && offlinePublication() === "failed") retryOfflinePublication();
     // The open preview owns its focus boundary, including transfers from Settings.
     if (!event.focused && !inputPreviewOpen()) {
       controller.focusLost();
@@ -422,6 +498,7 @@ export function Workbench(props: {
   }
 
   function focusSettingsWindow() {
+    if (host.retryOfflinePublication) retryOfflinePublication();
     windowRef.show();
     windowRef.focus();
   }
@@ -441,6 +518,19 @@ export function Workbench(props: {
   ]);
   Menu.setMenuBar("autoHide");
 
+  if (props.resizeSettingsForMenu !== false) {
+    // Win32 attaches its application menu after applying the manifest's client size.
+    // Measure the completed frame once; subsequent resizes belong to the user.
+    const timer = setTimeout(() => {
+      const window = windowRef.state();
+      if (!window?.visible) return;
+      const { width, height } = window.contentBounds.size;
+      if (width !== 820 || height >= 600 || height < 570) return;
+      windowRef.setBounds({ size: { height: window.bounds.size.height + 600 - height } });
+    }, 250);
+    cleanup(() => clearTimeout(timer));
+  }
+
   function dictionaryInfo() {
     const info = dictionary();
     if (!info) return null;
@@ -457,15 +547,16 @@ export function Workbench(props: {
   return (
     <View style={{ flex: 1, backgroundColor: theme().panelBackground }}>
       <CandidateTextMeasurement />
-      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError()}>
+      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError() || offlinePublication() === "failed"}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
           <Text style={{ fontSize: 12, color: theme().errorText }}>
-            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError()].filter((error) => error).join(" · ")}
+            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError(), offlinePublication() === "failed" ? "系统输入法配置未更新；可在高级设置中重试" : ""].filter((error) => error).join(" · ")}
           </Text>
         </View>
       </If>
       <Preferences
         voice={voice()}
+        onOpenMicrophoneSettings={typeof host.openMicrophoneSettings === "function" ? () => host.openMicrophoneSettings!() : undefined}
         settings={settings()}
         aiPreferences={aiPreferences()}
         aiState={aiState()}
@@ -479,10 +570,26 @@ export function Workbench(props: {
         learning={learning()}
         dictionaryOperation={dictionaryOperation()}
         learningOperation={learningOperation()}
+        history={history()}
+        statistics={statistics()}
+        onRefreshStatistics={() => statistics.set(host.workbenchStatistics?.() ?? null)}
+        onRefreshHistory={() => history.set(host.workbenchHistoryStatus?.() ?? null)}
+        onClearHistory={() => history.set(host.clearWorkbenchHistory?.() ?? null)}
         maintenanceError={maintenanceError()}
         pendingExport={pendingExport()}
         onImport={(role) => startPicker("import", { role })}
         onSelectBase={selectBase}
+        onImportAuxiliary={host.importAuxiliaryDictionary && (auxiliary => startPicker("importAuxiliary", { auxiliary }))}
+        onSelectAuxiliary={host.selectAuxiliaryDictionary && (id => {
+          invalidatePickerContext();
+          controller.applyDictionaryResult(host.selectAuxiliaryDictionary!(id));
+          synchronize();
+        })}
+        onRemoveAuxiliary={host.removeAuxiliaryDictionary && (id => {
+          invalidatePickerContext();
+          controller.applyDictionaryResult(host.removeAuxiliaryDictionary!(id));
+          synchronize();
+        })}
         onToggleExtension={toggleExtension}
         onExport={(id) => startPicker("export", { id })}
         onConfirmExport={confirmExport}
@@ -490,6 +597,9 @@ export function Workbench(props: {
         onClearStatistics={clearStatistics}
         onClearPersonalExpressions={clearExpressions}
         onApply={applySettings}
+        offlinePublication={offlinePublication()}
+        onRetryOfflinePublication={host.retryOfflinePublication ? retryOfflinePublication : undefined}
+        onOpenLocation={host.openPreferencesLocation ? (target) => host.openPreferencesLocation!(target) : undefined}
         onAiDraftChange={updateAiDraft}
         onSaveAi={saveAiSettings}
         onCloudConsent={setCloudConsent}
@@ -497,7 +607,7 @@ export function Workbench(props: {
       <If when={picker() !== null}>
         <Dialog
           token={picker()?.token ?? 0}
-          operation={picker()?.operation === "export" ? "export" : "import"}
+          operation={picker()?.operation ?? "import"}
           onResult={({ result }) => handleLibraryDialog(result as LibraryDialogResult)}
         />
       </If>
@@ -509,6 +619,9 @@ export function Workbench(props: {
         minSize={{ width: 560, height: 420 }}
         defaultPosition="center"
         open={inputPreviewOpen()}
+        onFocusChange={({ focused }) => {
+          if (setPreviewFocused(focused) && !focused) synchronize(false);
+        }}
         onOpenChange={(event) => {
           if (!event.open) {
             setPreviewFocused(false);
@@ -538,14 +651,14 @@ export function Workbench(props: {
             />
           </If>
           <View
-            onPress={() => focusCompositionInput()}
+            onPress={focusPreviewInput}
             focusWithinStyle={{ borderColor: theme().selectionBackground }}
             style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 10 }}
           >
             <Input
               ref={(input) => { focusCompositionInput = () => input.focus(); }}
               accessibilityLabel="拼音输入框"
-              onPress={() => focusCompositionInput()}
+              onPress={focusPreviewInput}
               value={editingText(snapshot())}
               placeholder="在这里输入拼音"
               readonly
@@ -564,8 +677,34 @@ export function Workbench(props: {
             <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme().selectionText : theme().candidateText }}>中文</Text></Button>
             <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme().selectionText : theme().candidateText }}>英文</Text></Button>
           </View>
+          <If when={snapshot().utilityToolbar}>
+            {(toolbar) => <View accessibilityLabel="输入工具栏" style={{ flexDirection: "column", gap: 8 }}>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Button selected={toolbar().kind === "emoji"} onPress={() => useTool("open", "emoji")}><Text>Emoji</Text></Button>
+                <Button selected={toolbar().kind === "symbol"} onPress={() => useTool("open", "symbol")}><Text>符号</Text></Button>
+                <Button onPress={() => useTool("close")}><Text>关闭工具栏</Text></Button>
+              </View>
+              <Text style={{ fontSize: 13, color: theme().candidateText }}>搜索：{toolbar().query || "直接键入关键词"}</Text>
+              <If when={toolbar().notice}>
+                <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{toolbar().notice}</Text>
+              </If>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {toolbar().items.map((item) =>
+                  <Button accessibilityLabel={`${item.text} ${item.label}`} onPress={() => useTool("select", item.token)}>
+                    <Text style={{ fontSize: 16, color: theme().candidateText }}>{item.text}</Text>
+                  </Button>
+                )}
+              </View>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Button onPress={() => useTool("previous")}><Text>上一页</Text></Button>
+                <Button disabled={!toolbar().hasMore} onPress={() => useTool("next")}><Text>下一页</Text></Button>
+              </View>
+            </View>}
+          </If>
           <CandidateView
-            preeditText={snapshot().displayPinyin || editingText(snapshot())}
+            preeditText={snapshot().auxiliaryActive
+              ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
+              : snapshot().displayPinyin || editingText(snapshot())}
             aiWords={aiState().words}
             aiPromoted={aiState().promoted}
             onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}
@@ -577,7 +716,7 @@ export function Workbench(props: {
               synchronize();
             }}
             onPage={(delta) => {
-              controller.key(delta < 0 ? "minus" : "plus");
+              controller.key(delta < 0 ? "pageup" : "pagedown");
               synchronize();
             }}
           />
@@ -588,7 +727,7 @@ export function Workbench(props: {
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{voice().availability}</Text>
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
               <Text style={{ fontSize: 12, color: theme().errorText }}>{voice().error}</Text>
-              <Button accessibilityLabel="开始本地语音" disabled={["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
+              <Button accessibilityLabel="开始本地语音" disabled={settings().voice?.enabled === false || settings().privacyMode === true || ["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
                 <Text style={{ fontSize: 13, color: theme().candidateText }}>开始本地语音</Text>
               </Button>
               <Button accessibilityLabel="结束录音" disabled={!["preparing", "capturing"].includes(voice().stage)} onPress={() => { controller.finishVoice(); synchronize(false); }}>

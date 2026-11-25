@@ -141,8 +141,13 @@ impl ITfKeyEventSink_Impl for Processor_Impl {
         Ok(())
     }
 
-    fn OnTestKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, flags: LPARAM) -> Result<BOOL> {
         let runtime = self.runtime.borrow().clone();
+        if self.foreground.get() {
+            if let Some((runtime, context)) = runtime.as_ref().zip(context.as_ref()) {
+                runtime.observe_key_down(context, key, flags.0);
+            }
+        }
         Ok((self.foreground.get()
             && context
                 .as_ref()
@@ -166,10 +171,22 @@ impl ITfKeyEventSink_Impl for Processor_Impl {
         Ok(false.into())
     }
 
-    fn OnTestKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-        Ok(false.into())
+    fn OnTestKeyUp(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let runtime = self.runtime.borrow().clone();
+        Ok((self.foreground.get()
+            && runtime
+                .as_ref()
+                .zip(context.as_ref())
+                .is_some_and(|(runtime, context)| runtime.tests_switch_release(context, key)))
+        .into())
     }
-    fn OnKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+    fn OnKeyUp(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let runtime = self.runtime.borrow().clone();
+        if self.foreground.get() {
+            if let Some((runtime, context)) = runtime.as_ref().zip(context.as_ref()) {
+                return Ok(runtime.switch_release(context, key).into());
+            }
+        }
         Ok(false.into())
     }
     fn OnPreservedKey(&self, _: Ref<ITfContext>, _: *const GUID) -> Result<BOOL> {

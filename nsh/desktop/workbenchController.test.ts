@@ -76,6 +76,7 @@ class FakeHost implements WorkbenchHost {
     masterEnabled: false, l2Enabled: false, l3AutoConsent: false, provider: "local", replacementSlots: 2,
     localEndpoint: "http://127.0.0.1:1234/v1/chat/completions", localModel: "local-model",
     cloudEndpoint: "https://api.example.com/v1/chat/completions", cloudModel: "cloud-model",
+    responseSpeed: "fast",
     hasCloudKey: false, cloudConsent: null,
   };
   settings: DesktopSettings = {
@@ -112,6 +113,7 @@ class FakeHost implements WorkbenchHost {
       localModel: update.localModel,
       cloudEndpoint: update.cloudEndpoint,
       cloudModel: update.cloudModel,
+      responseSpeed: update.responseSpeed,
       hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : this.ai.hasCloudKey,
     };
     return { preferences: { ...this.ai }, saved: true, error: "" };
@@ -577,7 +579,12 @@ test("voice events keep partial/final independent and insert only a native ticke
   const learning = JSON.stringify(host.learning);
   let partialReceived = () => {};
   const partial = new Promise<void>((resolve) => { partialReceived = resolve; });
-  const stream = controller.startVoice(() => { if (controller.state.voice.partial) partialReceived(); });
+  let finalReceived = () => {};
+  const final = new Promise<void>((resolve) => { finalReceived = resolve; });
+  const stream = controller.startVoice(() => {
+    if (controller.state.voice.partial) partialReceived();
+    if (controller.state.voice.ticket) finalReceived();
+  });
   expect(host.voiceWaits).toBe(1);
   host.emitVoice({ partial: "正在识别" });
   await partial;
@@ -586,7 +593,7 @@ test("voice events keep partial/final independent and insert only a native ticke
   expect(controller.state.committedText).toBe("");
   expect(host.voiceWaits).toBe(2);
   host.emitVoice({ stage: "completed", recording: false, partial: "", finalText: "本地语音", ticket: "owner:1:final" });
-  await stream;
+  await final;
   expect(controller.state.voice.finalText).toBe("本地语音");
   expect(controller.state.committedText).toBe("");
   expect(JSON.stringify(controller.state.snapshot)).toBe(frame);
@@ -597,6 +604,8 @@ test("voice events keep partial/final independent and insert only a native ticke
   controller.confirmVoice();
   expect(controller.state.committedText).toBe("本地语音");
   expect(host.voiceConfirms).toEqual(["owner:1:final"]);
+  host.emitVoice({ finalText: "", ticket: "" });
+  await stream;
   controller.dispose();
 });
 
@@ -653,15 +662,21 @@ test("voice rejects wrong native identity and a nonadvancing event without retry
 test("voice refresh discards a final ticket when native settings or output invalidates it", async () => {
   const host = new FakeHost();
   const controller = new WorkbenchController(host, () => () => {});
-  const stream = controller.startVoice();
+  let finalReceived!: () => void;
+  const final = new Promise<void>((resolve) => { finalReceived = resolve; });
+  const stream = controller.startVoice(() => {
+    if (controller.state.voice.ticket) finalReceived();
+  });
   host.emitVoice({ stage: "completed", recording: false, finalText: "过期预览", ticket: "owner:1:final" });
-  await stream;
+  await final;
   host.voice = { ...host.voice, stage: "cancelled", finalText: "", ticket: "" };
   controller.adoptSnapshot(host.snapshot());
   expect(controller.state.voice.ticket).toBe("");
   controller.confirmVoice();
   expect(host.voiceConfirms).toEqual([]);
   expect(controller.state.committedText).toBe("");
+  host.emitVoice({ stage: "cancelled" });
+  await stream;
   controller.dispose();
 });
 

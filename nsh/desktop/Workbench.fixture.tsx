@@ -163,6 +163,7 @@ const defaultAiPreferences: AiPreferences = {
   localModel: "local-model",
   cloudEndpoint: "https://api.example.com/v1/chat/completions",
   cloudModel: "cloud-model",
+  responseSpeed: "fast",
   hasCloudKey: false,
   cloudConsent: null,
 };
@@ -268,6 +269,10 @@ function fixtureVoiceState() {
   return { ...fixtureVoice };
 }
 const fakeHost: WorkbenchHost = {
+  openMicrophoneSettings: () => ({
+    opened: false,
+    error: "测试：Windows 麦克风设置不可用",
+  }),
   voiceState: fixtureVoiceState,
   startVoice: () => {
     if (host.params.observeVoice === true) host.post("persist", { voiceOperation: "start" });
@@ -332,6 +337,8 @@ const fakeHost: WorkbenchHost = {
       l2Enabled: update.l2Enabled,
       l3AutoConsent: update.l3AutoConsent,
       replacementSlots: update.replacementSlots,
+      responseSpeed: update.responseSpeed,
+      cloudEndpoint: update.cloudEndpoint,
       cloudKeyAction: update.cloudKeyAction,
       cloudKeyProvided: update.cloudKeyAction === "replace",
     });
@@ -348,6 +355,7 @@ const fakeHost: WorkbenchHost = {
       localModel: update.localModel,
       cloudEndpoint: update.cloudEndpoint,
       cloudModel: update.cloudModel,
+      responseSpeed: update.responseSpeed,
       hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : aiPreferencesState.hasCloudKey,
     };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
@@ -559,7 +567,7 @@ mount(() => (
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} preserveInitialWindowBounds capture={captureComponent} libraryDialog={dialogComponent} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} resizeSettingsForMenu={false} capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

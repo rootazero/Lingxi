@@ -23,6 +23,10 @@ export {
 };
 export type { LibraryDialogOperation };
 
+export type PreferencesInfo = { version: string; license: string; updateStatus: string };
+export type PreferencesLocation = "file" | "directory";
+export type PreferencesLocationResult = { opened: boolean; error: string };
+
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {
   key: string;
@@ -33,12 +37,21 @@ export type DesktopKey = {
 };
 export type CandidateItem = {
   text: string;
+  auxiliaryAnnotation?: string;
   keySpan: number;
   kind: number;
   source: number;
   flags: number;
 };
 export type PreeditItem = { text: string; kind: number };
+export type UtilityToolbarAction = "open" | "search" | "previous" | "next" | "select" | "close";
+export type UtilityToolbar = {
+  kind: string;
+  query: string;
+  items: { token: string; label: string; text: string }[];
+  hasMore: boolean;
+  notice: string;
+};
 export type DesktopSnapshot = {
   status: DesktopStatus;
   generation: number;
@@ -49,6 +62,10 @@ export type DesktopSnapshot = {
   windowStart: number;
   highlight: number;
   hasMore: boolean;
+  utilityToolbar?: UtilityToolbar | null;
+  auxiliaryCode?: string;
+  auxiliaryActive?: boolean;
+  auxiliaryAvailable?: boolean;
   commit: string;
   error: string;
 };
@@ -95,6 +112,8 @@ export type OutputProofStatus = {
   endUtf16: number;
   source: string;
 };
+export type PagingKeys = "both" | "minusEquals" | "brackets" | "arrowsOnly";
+
 export type DesktopSettings = {
   inputModeSwitchKey: string;
   chinesePunctuationMode: string;
@@ -104,8 +123,20 @@ export type DesktopSettings = {
   jianpinEnabled: boolean;
   fuzzyMask: number;
   pageSize: number;
+  pagingKeys?: PagingKeys | null;
+  spacingHanLatin?: boolean | null;
+  spacingHanDigit?: boolean | null;
+  dateTimeCandidatesEnabled?: boolean | null;
+  vShortcutsEnabled?: boolean | null;
   selectionThreshold: number;
   learningPaused: boolean;
+  privacyMode?: boolean | null;
+  auxiliary?: AuxiliarySettings | null;
+  workbenchDisableAi?: boolean | null;
+  workbenchDisableLearning?: boolean | null;
+  workbenchDisableHistory?: boolean | null;
+  workbenchHistory?: WorkbenchHistorySettings | null;
+  voice?: VoicePreferences | null;
   englishCandidatesEnabled: boolean;
   emojiCandidatesEnabled: boolean;
   candidateOrientation: string;
@@ -129,6 +160,7 @@ export type AiPreferences = {
   localModel: string;
   cloudEndpoint: string;
   cloudModel: string;
+  responseSpeed: "fast" | "balanced" | "deep";
   hasCloudKey: boolean;
   cloudConsent?: AiCloudConsent | null;
 };
@@ -144,10 +176,12 @@ export type AiSettingsResult = {
   error: string;
 };
 
+export type OfflinePublicationStatus = "unavailable" | "published" | "failed";
 export type SettingsResult = {
   settings: DesktopSettings;
   snapshot: DesktopSnapshot;
   persistenceError: string;
+  offlinePublication?: OfflinePublicationStatus;
 };
 export type SupplementalSourceStatus = {
   available: boolean;
@@ -175,7 +209,17 @@ export type InfoResult = {
   error: string;
 };
 
-export type DictionaryRole = "base" | "extension";
+export type DictionaryRole = "base" | "extension" | "auxiliary";
+export type AuxiliaryImportOptions = {
+  rule: "none" | "firstLast" | "stroke";
+  compatibility: "none" | "ziranma" | "xiaohe";
+};
+export type AuxiliarySettings = {
+  enabled: boolean;
+  trigger: string;
+  showAnnotations: boolean;
+  keepEmpty: boolean;
+};
 export type DictionaryEntry = {
   id: string;
   role: DictionaryRole;
@@ -185,6 +229,7 @@ export type DictionaryEntry = {
   sha256: string;
   entryCount: number;
   keyCount: number;
+  auxiliaryOptions?: AuxiliaryImportOptions | null;
   bundled: boolean;
   available: boolean;
   error?: string | null;
@@ -193,6 +238,7 @@ export type DictionaryLibrarySnapshot = {
   entries: DictionaryEntry[];
   effectiveBaseId: string;
   enabledExtensionIds: string[];
+  effectiveAuxiliaryId?: string | null;
   pendingDesiredBaseId?: string | null;
   pendingEnabledExtensionIds: string[];
   pendingMessage?: string | null;
@@ -209,6 +255,28 @@ export type DictionaryOperationResult = DictionaryOperationStatus & {
   snapshot: DesktopSnapshot;
   entry?: DictionaryEntry | null;
 };
+export type VoicePreferences = { enabled: boolean; overlayDismissMs: number };
+export type WorkbenchHistorySettings = { enabled: boolean; ttlDays: number; maxRecords: number; maxMib: number };
+export type WorkbenchHistoryResult = { recordCount: number; byteCount: number; error: string };
+
+type UsageCounts = { hanzi: number; chineseWords: number; englishWords: number; commits: number };
+export type WorkbenchStatistics = {
+  today: UsageCounts;
+  recent7Days: UsageCounts;
+  total: UsageCounts;
+  activeDays: number;
+  firstDay: number;
+  seen: number;
+  familiar: number;
+  committed: number;
+  used: number;
+  newThisWeek: number;
+  levels: { level: string; total: number; seen: number; familiar: number; committed: number }[];
+  dataDirectory?: string | null;
+  dataFiles?: number | null;
+  dataBytes?: number | null;
+};
+
 export type LearningStatistics = {
   learningEnabled: boolean;
   statisticsClearPending: boolean;
@@ -231,7 +299,7 @@ export type LearningOperationResult = LearningOperationStatus & {
 };
 export type LibraryDialogResult = {
   token: number;
-  operation: "import" | "export";
+  operation: LibraryDialogOperation;
   path: string;
   cancelled: boolean;
   error: string;

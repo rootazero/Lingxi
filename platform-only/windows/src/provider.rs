@@ -152,11 +152,42 @@ pub(crate) fn encode_request(
             "context": context,
         })
     };
-    let bytes = serde_json::to_vec(&json!({
+    let mut body = json!({
         "model": if cloud { &preferences.cloud_model } else { &preferences.local_model }, "stream": false, "temperature": 0,
         "max_tokens": 512,
         "messages": [{"role":"system", "content":SYSTEM}, {"role":"user", "content":user.to_string()}],
-    })).map_err(|_| LocalL2Error::RequestTooLarge)?;
+    });
+    if cloud {
+        use crate::ai::AiResponseSpeed::{Balanced, Deep, Fast};
+
+        let candidate_count = user["l1_preview"].as_array().map_or(0, Vec::len);
+        let speed = preferences.response_speed;
+        let max_tokens = match speed {
+            Fast => (candidate_count * 4).clamp(512, 1024),
+            Balanced => (candidate_count * 8).clamp(1024, 2048),
+            Deep => (candidate_count * 16).clamp(2048, 4096),
+        };
+        body["max_tokens"] = json!(max_tokens);
+        let model = preferences.cloud_model.to_ascii_lowercase();
+        if model.starts_with("minimax") {
+            body["enable_thinking"] = json!(speed != Fast && !model.contains("minimax-text-01"));
+        } else if model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
+            || model.contains("reasoning")
+        {
+            body["reasoning_effort"] = json!(match speed {
+                Fast => "low",
+                Balanced => "medium",
+                Deep => "high",
+            });
+        } else if model.contains("deepseek") {
+            body["reasoning_effort"] = json!(match speed {
+                Fast => "none",
+                Balanced => "low",
+                Deep => "medium",
+            });
+        }
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|_| LocalL2Error::RequestTooLarge)?;
     if bytes.len() > REQUEST_LIMIT {
         return Err(LocalL2Error::RequestTooLarge);
     }

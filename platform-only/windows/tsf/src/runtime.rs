@@ -1,12 +1,16 @@
 use crate::{
     candidate::Candidates,
-    composition::{selection, Inline},
+    composition::{selection, set_caret, Inline},
     dictionary,
     edit_session::{request_layout_read, request_write},
     keys::{self, Action, Draft, Key},
     l1::LocalPinyin,
+    offline::Refresh,
     target::{can_edit, focused},
     transaction::{Admission, Completion, Receipt},
+};
+use lingxi_windows_offline_settings::{
+    ChinesePunctuation, EnglishPunctuation, ModeSwitchKey, OfflineOptions, PunctuationState,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +20,8 @@ use windows::Win32::{
     Foundation::{E_FAIL, HWND, RECT, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{
-            GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, MAPVK_VK_TO_CHAR,
+            GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, MAPVK_VK_TO_CHAR,
+            MAPVK_VK_TO_VSC,
         },
         TextServices::{
             ITfContext, ITfContextView, ITfSource, ITfTextLayoutSink, ITfTextLayoutSink_Impl,
@@ -30,10 +35,14 @@ pub(crate) struct Runtime {
     manager: ITfThreadMgr,
     client: u32,
     engine: RefCell<LocalPinyin>,
+    offline: RefCell<Refresh>,
     current: RefCell<Option<Current>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
     enabled: Cell<bool>,
+    english_mode: Cell<bool>,
+    switch_press: Cell<Option<ModeSwitchKey>>,
+    punctuation: RefCell<PunctuationState>,
 }
 
 struct Current {
@@ -89,19 +98,29 @@ impl ITfTextLayoutSink_Impl for Layout_Impl {
 
 impl Runtime {
     pub fn load(manager: ITfThreadMgr, client: u32) -> Option<Rc<Self>> {
+        let root = dictionary::user_root()?;
+        let initial = lingxi_windows_offline_settings::load(&root).ok()?;
+        let engine = dictionary::load(&root, &initial)?;
+        let offline = Refresh::start(root, initial).ok()?;
         Some(Rc::new(Self {
             manager,
             client,
-            engine: RefCell::new(dictionary::load()?),
+            engine: RefCell::new(engine),
+            offline: RefCell::new(offline),
             current: RefCell::new(None),
             epoch: Cell::new(0),
             busy: Cell::new(false),
             enabled: Cell::new(true),
+            english_mode: Cell::new(false),
+            switch_press: Cell::new(None),
+            punctuation: RefCell::default(),
         }))
     }
 
     pub fn invalidate(&self) {
         self.epoch.set(self.epoch.get().wrapping_add(1));
+        self.switch_press.set(None);
+        self.punctuation.borrow_mut().reset_session();
         let previous = self.current.replace(None);
         if let Some(previous) = previous {
             // Drop UI immediately. Only remove text if the live original range and its
@@ -128,7 +147,90 @@ impl Runtime {
 
     pub fn stop(&self) {
         self.enabled.set(false);
+        self.offline.borrow_mut().stop();
         self.invalidate();
+    }
+
+    pub fn observe_key_down(&self, context: &ITfContext, input: WPARAM, flags: isize) {
+        let Some(key) = switch_key(input) else {
+            self.switch_press.set(None);
+            return;
+        };
+        if flags & (1 << 30) == 0
+            && self.switch_press.get().is_none()
+            && self.enabled.get()
+            && self.current.borrow().is_none()
+            && focused(&self.manager, context).is_some()
+            && self
+                .offline
+                .borrow()
+                .preview_options()
+                .is_some_and(|options| options.mode_switch_key == key)
+            && !other_modifier_pressed(key)
+        {
+            self.switch_press.set(Some(key));
+        }
+    }
+
+    pub fn tests_switch_release(&self, context: &ITfContext, input: WPARAM) -> bool {
+        self.switch_press.get().is_some_and(|key| {
+            switch_key(input) == Some(key)
+                && !other_modifier_pressed(key)
+                && self.current.borrow().is_none()
+                && focused(&self.manager, context).is_some()
+        })
+    }
+
+    pub fn switch_release(self: &Rc<Self>, context: &ITfContext, input: WPARAM) -> bool {
+        let allowed = self.tests_switch_release(context, input);
+        let key = self.switch_press.take();
+        if !allowed || self.busy.get() {
+            return false;
+        }
+        let runtime = self.clone();
+        let edit = context.clone();
+        let epoch = self.epoch.get();
+        request_write(context, self.client, epoch, move |cookie, _| {
+            let caret = selection(&edit, cookie)?;
+            if epoch == runtime.epoch.get()
+                && can_edit(&runtime.manager, &edit, cookie, &caret)
+                && runtime
+                    .offline
+                    .borrow()
+                    .preview_options()
+                    .is_some_and(|options| Some(options.mode_switch_key) == key)
+            {
+                runtime.english_mode.set(!runtime.english_mode.get());
+                runtime.punctuation.borrow_mut().reset_session();
+            }
+            Ok(())
+        });
+        // Let Windows receive the modifier release too.
+        false
+    }
+
+    fn accepts_punctuation(&self, value: u8, options: &OfflineOptions) -> bool {
+        if !value.is_ascii_punctuation() || self.punctuation_mode(options) != "fullwidth" {
+            return false;
+        }
+        let text = char::from(value).to_string();
+        self.punctuation
+            .borrow()
+            .punctuation(&text, "fullwidth", options.smart_punctuation)
+            .0
+            != text
+    }
+
+    fn punctuation_mode(&self, options: &OfflineOptions) -> &'static str {
+        if if self.english_mode.get() {
+            options.english_punctuation == EnglishPunctuation::Fullwidth
+        } else {
+            options.chinese_punctuation == ChinesePunctuation::Fullwidth
+        } {
+            "fullwidth"
+        } else {
+            "halfwidth"
+        }
     }
 
     pub fn test(&self, context: &ITfContext, key: Key) -> bool {
@@ -142,7 +244,30 @@ impl Runtime {
         {
             return false;
         }
-        key.accepts(current.as_ref().map(|current| &current.draft))
+        let draft = current.as_ref().map(|current| &current.draft);
+        let offline = self.offline.borrow();
+        let accepts = |options: &OfflineOptions| match key.with_options(draft, options) {
+            Some(Key::Punctuation(value)) => match draft {
+                Some(draft) => {
+                    draft.candidates.get(draft.highlighted).is_some()
+                        || self.punctuation.borrow().is_structure_start(
+                            &char::from(value).to_string(),
+                            std::str::from_utf8(&draft.raw).unwrap_or_default(),
+                            options.smart_punctuation,
+                        )
+                }
+                None => self.accepts_punctuation(value, options),
+            },
+            Some(key) if !self.english_mode.get() => key.accepts(draft),
+            _ => false,
+        };
+        if current.is_some() {
+            accepts(offline.options())
+        } else {
+            offline
+                .preview_options()
+                .is_some_and(|options| accepts(&options))
+        }
     }
 
     pub fn key(self: &Rc<Self>, context: &ITfContext, key: Key) -> bool {
@@ -254,14 +379,78 @@ impl Runtime {
         crate::trace("Writable target");
         let view = unsafe { context.GetActiveView()? };
         let owner = unsafe { view.GetWnd()? };
-        let (action, current) = {
+        if self.current.borrow().is_none() {
+            let mut offline = self.offline.borrow_mut();
+            if !offline.admit_new_composition() {
+                return Err(E_FAIL.into());
+            }
+            let options = offline.options();
+            if let Some(Key::Punctuation(value)) = key.with_options(None, options) {
+                let text = char::from(value).to_string();
+                let (converted, next) = self.punctuation.borrow().punctuation(
+                    &text,
+                    self.punctuation_mode(options),
+                    options.smart_punctuation,
+                );
+                if text == converted || !unsafe { caret.IsEmpty(cookie)? }.as_bool() {
+                    return Err(E_FAIL.into());
+                }
+                drop(offline);
+                if focused(&self.manager, context).is_none()
+                    || attempt.enter_write(self.epoch.get()) != Admission::Write
+                {
+                    return Err(E_FAIL.into());
+                }
+                let inserted = converted.encode_utf16().collect::<Vec<_>>();
+                unsafe { caret.SetText(cookie, 0, &inserted)? };
+                attempt.record(Receipt::Applied);
+                set_caret(context, cookie, &caret)?;
+                if self.epoch.get() == epoch {
+                    self.punctuation.replace(next);
+                }
+                return Ok(());
+            }
+            if self.english_mode.get() {
+                return Err(E_FAIL.into());
+            }
+            self.engine.borrow_mut().configure(options);
+        }
+        let (action, current, punctuation_after_commit) = {
             let current = self.current.borrow();
-            let action = keys::plan(
-                current.as_ref().map(|item| &item.draft),
-                key,
-                &mut self.engine.borrow_mut(),
-            )
-            .ok_or(E_FAIL)?;
+            let offline = self.offline.borrow();
+            let options = offline.options();
+            let draft = current.as_ref().map(|item| &item.draft);
+            let (action, punctuation_after_commit) = match (draft, key.with_options(draft, options))
+            {
+                (Some(draft), Some(Key::Punctuation(value))) => {
+                    let text = char::from(value).to_string();
+                    let mut state = self.punctuation.borrow().clone();
+                    let raw = std::str::from_utf8(&draft.raw).map_err(|_| E_FAIL)?;
+                    let structured =
+                        state.is_structure_start(&text, raw, options.smart_punctuation);
+                    let word = if structured {
+                        raw
+                    } else {
+                        draft.candidates.get(draft.highlighted).ok_or(E_FAIL)?
+                    };
+                    state.did_commit(word);
+                    let (mark, next) = if structured {
+                        state.did_commit(&text);
+                        (text, state)
+                    } else {
+                        state.punctuation(
+                            &text,
+                            self.punctuation_mode(options),
+                            options.smart_punctuation,
+                        )
+                    };
+                    (Action::Finish(format!("{word}{mark}")), Some(next))
+                }
+                _ => (
+                    keys::plan(draft, key, &mut self.engine.borrow_mut(), options).ok_or(E_FAIL)?,
+                    None,
+                ),
+            };
             // Clone only what is needed for the range checks, not the UI lease.
             (
                 action,
@@ -274,6 +463,7 @@ impl Runtime {
                         item.owner,
                     )
                 }),
+                punctuation_after_commit,
             )
         };
         if let Some((inline, raw, target, old_view, old_owner)) = &current {
@@ -302,9 +492,21 @@ impl Runtime {
                 let finished = self.current.replace(None);
                 inline.move_caret_to_end(context, cookie)?;
                 inline.end(cookie)?;
+                if self.epoch.get() == epoch {
+                    if let Some(state) = punctuation_after_commit {
+                        self.punctuation.replace(state);
+                    } else {
+                        self.punctuation.borrow_mut().did_commit(&text);
+                    }
+                }
                 drop(finished);
             }
-            Action::Highlight(draft) | Action::Update(draft) => {
+            action @ (Action::Highlight(_) | Action::Update(_)) => {
+                let (draft, changes_raw) = match action {
+                    Action::Highlight(draft) => (draft, false),
+                    Action::Update(draft) => (draft, true),
+                    Action::Finish(_) => unreachable!(),
+                };
                 let mut state = if let Some((_, ..)) = current {
                     self.current.replace(None).ok_or(E_FAIL)?
                 } else {
@@ -345,7 +547,7 @@ impl Runtime {
                     {
                         return Err(E_FAIL.into());
                     }
-                    if !matches!(key, Key::Next | Key::Previous) {
+                    if changes_raw {
                         state.inline.replace(
                             cookie,
                             &draft
@@ -404,18 +606,49 @@ fn anchor(
     Ok(bounds)
 }
 
+fn switch_key(input: WPARAM) -> Option<ModeSwitchKey> {
+    match input.0 {
+        0x10 | 0xA0 | 0xA1 => Some(ModeSwitchKey::Shift),
+        0x11 | 0xA2 | 0xA3 => Some(ModeSwitchKey::Control),
+        0x14 => Some(ModeSwitchKey::CapsLock),
+        _ => None,
+    }
+}
+
+fn other_modifier_pressed(except: ModeSwitchKey) -> bool {
+    [0x10, 0x11, 0x12, 0x5B, 0x5C]
+        .into_iter()
+        .filter(|key| switch_key(WPARAM(*key as usize)) != Some(except))
+        .any(|key| unsafe { GetKeyState(key) } < 0)
+}
+
 pub(crate) fn decode(input: WPARAM) -> Option<Key> {
     let pressed = |key| unsafe { GetKeyState(key) } < 0;
-    if [0x10, 0x11, 0x12, 0x5B, 0x5C].into_iter().any(pressed) {
+    if [0x11, 0x12, 0x5B, 0x5C].into_iter().any(pressed) {
         return None;
+    }
+    if pressed(0x10) {
+        // Translate only ASCII punctuation, using the active layout. Do not
+        // consume dead keys or mutate Windows' keyboard-buffer state.
+        let vk = u32::try_from(input.0).ok()?;
+        let layout = unsafe { GetKeyboardLayout(0) };
+        let scan = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(layout)) };
+        let mut state = [0; 256];
+        state[0x10] = 0x80;
+        let mut units = [0; 4];
+        let count = unsafe { ToUnicodeEx(vk, scan, &state, &mut units, 0x04, Some(layout)) };
+        let value = u8::try_from(units[0]).ok()?;
+        return (count == 1 && value.is_ascii_punctuation()).then_some(Key::Punctuation(value));
     }
     Some(match input.0 {
         0x20 => Key::Space,
         0x0D => Key::Enter,
         0x1B => Key::Escape,
         0x08 => Key::Backspace,
-        0x09 | 0x27 | 0x22 => Key::Next,
-        0x25 | 0x21 => Key::Previous,
+        0x09 | 0x27 => Key::Next,
+        0x25 => Key::Previous,
+        0x22 => Key::PageForward,
+        0x21 => Key::PageBackward,
         key => {
             let mapped = unsafe {
                 MapVirtualKeyExW(
@@ -430,6 +663,9 @@ pub(crate) fn decode(input: WPARAM) -> Option<Key> {
                 }
                 0x31..=0x39 => Key::Number((mapped - 0x30) as usize),
                 0x27 => Key::Letter(b'\''),
+                _ if u8::try_from(mapped).is_ok_and(|value| value.is_ascii_punctuation()) => {
+                    Key::Punctuation(mapped as u8)
+                }
                 _ => return None,
             }
         }

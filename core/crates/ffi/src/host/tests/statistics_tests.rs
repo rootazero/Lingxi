@@ -64,12 +64,6 @@ fn malformed_dates_rejected() {
     let (_dir, dict) = sample_dict();
     let host = unsafe { create_host(&config(&dict, None)) };
 
-    // Zero day rejected
-    assert_eq!(
-        unsafe { lx_host_set_statistics_day(host, 0) },
-        LxStatus::InvalidArgument
-    );
-
     // Invalid month
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20241399) },
@@ -93,6 +87,21 @@ fn malformed_dates_rejected() {
         unsafe { lx_host_set_statistics_day(host, 20230229) },
         LxStatus::InvalidArgument
     );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn zero_statistics_day_pauses_collection() {
+    let (_dir, dict) = sample_dict();
+    let host = unsafe { create_host(&config(&dict, None)) };
+
+    assert_eq!(
+        unsafe { lx_host_set_statistics_day(host, 20261111) },
+        LxStatus::Ok
+    );
+    assert_eq!(unsafe { lx_host_set_statistics_day(host, 0) }, LxStatus::Ok);
+    assert_eq!(unsafe { (*host.cast::<LxHostInner>()).statistics_day }, 0);
 
     unsafe { lx_host_destroy(host) };
 }

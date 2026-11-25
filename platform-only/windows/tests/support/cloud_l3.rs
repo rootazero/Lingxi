@@ -244,6 +244,7 @@ fn update(host: &WindowsHost) -> AiSettingsUpdate {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     }
@@ -687,8 +688,11 @@ fn cloud_l2_real_loopback_job_still_publishes_shared_candidates_once() {
     let mut host = fixture.host(&server.endpoint, true);
     let mut settings = update(&host);
     settings.l2_enabled = true;
+    settings.response_speed = crate::ai::AiResponseSpeed::Deep;
+    settings.cloud_model = "deepseek-chat".into();
     settings.cloud_consent.as_mut().unwrap().field_scope = crate::ai::CLOUD_L2_FIELD_SCOPE.into();
     host.configure_ai(settings).unwrap();
+    assert_eq!(host.ai_preferences().response_speed, crate::ai::AiResponseSpeed::Deep);
     let frame = host.process_key(key("ni"));
     host.set_l2_first_row_count(frame.generation, 2).unwrap();
     let (_, wake, _) = host.pending_l2_wake().unwrap();
@@ -703,6 +707,8 @@ fn cloud_l2_real_loopback_job_still_publishes_shared_candidates_once() {
     let (headers, body) = server.received();
     assert!(headers.contains(&format!("Authorization: Bearer {CANARY}")));
     assert!(!body.to_string().contains(CANARY));
+    assert_eq!(body["max_tokens"], 2048);
+    assert_eq!(body["reasoning_effort"], "medium");
     server.release();
     let completion = thread::spawn(move || job.wait()).join().unwrap();
     let replay = completion.clone();

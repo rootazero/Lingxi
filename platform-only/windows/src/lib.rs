@@ -9,6 +9,7 @@ pub mod host;
 pub mod input;
 mod l2;
 mod output;
+pub mod offline_settings;
 #[cfg(windows)]
 pub mod provider;
 pub mod resources;
@@ -19,9 +20,12 @@ pub mod transport;
 pub mod types;
 #[cfg(windows)]
 pub mod voice;
+mod workbench_history;
 
+pub use workbench_history::{WorkbenchHistorySettings, WorkbenchHistoryStatus};
 pub use config::{ConfigError, ConfigStore};
 pub use dictionary_library::{
+    AuxiliaryCompatibility, AuxiliaryImportOptions, AuxiliaryRule,
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
     DictionaryLibrarySnapshot, DictionaryRole,
 };
@@ -34,6 +38,8 @@ pub use resources::{
     OptionalResourcePath, ResourceError, ResourceFileManifest, ResourceManifest, ResourcePaths,
 };
 pub use types::{
+    VoicePreferences,
+    AuxiliarySettings,
     CandidateItem, DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
     DictionaryOperationResult, FuzzyConfig, LearningOperationResult, LearningStatistics,
     OutputSnapshot, OutputSource, OutputSpan, PreeditItem, SettingsResult,

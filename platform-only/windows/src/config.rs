@@ -78,6 +78,25 @@ impl ConfigStore {
             .to_path_buf()
     }
 
+    pub fn preferences_location(&self, target: &str) -> Result<PathBuf, ConfigError> {
+        match target {
+            "file" => match self.path.metadata() {
+                Ok(metadata) if metadata.is_file() => Ok(self.path.clone()),
+                Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "配置位置不是文件").into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "配置文件不存在").into())
+                }
+                Err(error) => Err(error.into()),
+            },
+            "directory" => {
+                let directory = self.directory();
+                fs::create_dir_all(&directory)?;
+                Ok(directory)
+            }
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "未知的设置位置").into()),
+        }
+    }
+
     pub fn learning_dir(&self) -> PathBuf {
         self.path.with_file_name("learning")
     }
@@ -103,6 +122,8 @@ impl ConfigStore {
     }
 
     pub fn save(&self, next: &DesktopConfig) -> Result<(), ConfigError> {
+        let root = self.directory();
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(&root)?;
         let existing = self.read_value()?;
         let mut next = next.clone();
         let existing_config = existing
@@ -143,6 +164,8 @@ impl ConfigStore {
     }
 
     pub fn save_ai(&self, preferences: &AiPreferences) -> Result<(), ConfigError> {
+        let root = self.directory();
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(&root)?;
         preferences.validate().map_err(|_| {
             ConfigError::Json(serde_json::Error::custom("AI configuration is invalid"))
         })?;
@@ -207,6 +230,10 @@ impl DesktopConfig {
             self.selection_threshold = 1;
         }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
+        self.workbench_history.normalize();
+        if ![10_000, 15_000, 20_000, 30_000].contains(&self.voice.overlay_dismiss_ms) {
+            self.voice.overlay_dismiss_ms = 15_000;
+        }
     }
 }
 

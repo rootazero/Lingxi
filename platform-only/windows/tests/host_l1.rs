@@ -188,6 +188,9 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
             ResourcePaths {
                 base: dir.0.join("missing-base.lx"),
                 domain: dir.0.join("missing-domain.lx"),
+                emoji_search: None,
+                statistics_levels: None,
+                auxiliary: Vec::new(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -212,6 +215,9 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
             ResourcePaths {
                 base: invalid_base,
                 domain: invalid_domain,
+                emoji_search: None,
+                statistics_levels: None,
+                auxiliary: Vec::new(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -340,6 +346,171 @@ fn page_keys_selection_moves_and_absolute_select_share_engine_state() {
     let expected = before_click.candidates[1].text.clone();
     let selected = host.select(absolute_index);
     assert_eq!(selected.commit, expected);
+}
+
+#[test]
+#[cfg(windows)]
+fn workbench_utilities_use_core_and_do_not_prove_l1_output() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("utilities");
+    let mut enabled = host(&dir, DesktopConfig::default());
+    let date = type_text(&mut enabled, "riqi");
+    let index = date.candidates.iter().position(|item| item.kind == ffi::abi::LX_CAND_KIND_UTILITY).unwrap_or_else(|| panic!("date candidate absent: {date:?}"));
+    let text = date.candidates[index].text.clone();
+    assert_eq!(enabled.select(date.window_start + index as u32).commit, text);
+    assert!(enabled.output_proof().is_none());
+    let calc = type_text(&mut enabled, "v2+3");
+    let index = calc.candidates.iter().position(|item| item.text == "5").unwrap_or_else(|| panic!("calculator candidate absent: {calc:?}"));
+    assert_eq!(enabled.select(calc.window_start + index as u32).commit, "5");
+    assert_eq!(enabled.output_snapshot().text, format!("{text}5"));
+    assert!(enabled.output_proof().is_none());
+
+    let mut disabled = host(&dir, DesktopConfig {
+        date_time_candidates_enabled: false,
+        v_shortcuts_enabled: false,
+        ..DesktopConfig::default()
+    });
+    assert!(type_text(&mut disabled, "riqi").candidates.iter().all(|item| item.kind != ffi::abi::LX_CAND_KIND_UTILITY));
+    disabled.process_key(key("Escape", ""));
+    assert!(type_text(&mut disabled, "v2+3").candidates.iter().all(|item| item.kind != ffi::abi::LX_CAND_KIND_UTILITY));
+}
+
+#[test]
+fn workbench_auxiliary_settings_use_the_selected_core_table_after_restart() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("workbench-auxiliary");
+    let table = dir.0.join("user-auxiliary.tsv");
+    fs::write(&table, "你\tab\n好\tcd\n").unwrap();
+    let mut config = DesktopConfig::default();
+    config.auxiliary.enabled = true;
+    config.auxiliary.show_annotations = true;
+    config.auxiliary.trigger = "=".to_owned();
+    let mut workbench = host(&dir, config.clone());
+    let imported = workbench.import_auxiliary_dictionary(&table, Default::default());
+    assert!(imported.saved, "{:?}", imported.error);
+    let id = imported.entry.unwrap().id;
+    assert!(workbench.select_auxiliary_dictionary(Some(&id)).saved);
+    drop(workbench);
+
+    let mut workbench = host(&dir, config);
+    let draft = type_text(&mut workbench, "ni");
+    assert!(draft.auxiliary_available);
+    assert!(draft.candidates.iter().any(|candidate| candidate.text == "你"
+        && candidate.auxiliary_annotation == "ab"));
+    let active = workbench.process_key(key("=", "="));
+    assert!(active.auxiliary_active);
+    assert_eq!(active.raw_input, "ni");
+    let filtered = workbench.process_key(key("a", "a"));
+    assert_eq!(filtered.auxiliary_code, "a");
+    assert_eq!(filtered.candidates.first().unwrap().text, "你");
+    assert!(!workbench.remove_auxiliary_dictionary(&id).saved);
+    assert_eq!(workbench.process_key(key("Space", "")).commit, "你");
+    assert!(workbench.remove_auxiliary_dictionary(&id).saved);
+    let draft = type_text(&mut workbench, "ni");
+    assert!(!draft.auxiliary_available);
+    assert!(!workbench.process_key(key("=", "=")).auxiliary_active);
+    assert!(table.exists());
+}
+
+#[test]
+#[cfg(windows)]
+fn workbench_utilities_toolbar_search_and_focus_boundary() {
+    use lingxi_windows::{InputPhase, WindowInput};
+
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("utility-toolbar");
+    let catalog = dir.0.join("emoji-search.tsv");
+    fs::write(&catalog, concat!(
+        "# lingxi-emoji-search-resource-v1 id category zh en aliases text\n",
+        "01\temoji\t笑脸\tsmile\tgrin\t😀\n",
+        "02\tsymbol\t箭头\tarrow\tright\t→\n",
+    )).unwrap();
+    let mut resources = development_resources();
+    resources.emoji_search = Some(catalog);
+    let mut host = WindowsHost::create(DesktopConfig::default(), paths(&dir, resources, dir.config_path()));
+    let input = |phase, decoded_text: &str| WindowInput {
+        phase, logical_key: "Unidentified".to_owned(), decoded_text: decoded_text.to_owned(),
+        shift: false, ctrl: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+    };
+    type_text(&mut host, "v");
+    let opened = host.process_input(input(InputPhase::Text, " "));
+    assert!(opened.commit.is_empty() && opened.raw_input.is_empty());
+    let emoji = opened.utility_toolbar.expect("v Space opens emoji");
+    assert_eq!(emoji.items[0].text, "😀");
+    let symbols = host.utility_toolbar_action("open", "symbol").utility_toolbar.unwrap();
+    assert_eq!(symbols.items[0].text, "→");
+    let searched = host.process_input(input(InputPhase::Text, "arrow")).utility_toolbar.unwrap();
+    assert_eq!(searched.query, "arrow");
+    let token = &searched.items[0].token;
+    assert_ne!(token, &emoji.items[0].token);
+    assert!(host.utility_toolbar_action("select", &emoji.items[0].token).commit.is_empty());
+    let committed = host.utility_toolbar_action("select", token);
+    assert_eq!(committed.commit, "→");
+    assert!(committed.utility_toolbar.is_none() && host.output_proof().is_none());
+    type_text(&mut host, "v");
+    let reopened = host.process_key(key("Space", "")).utility_toolbar.unwrap();
+    assert!(host.process_input(input(InputPhase::FocusLost, "")).utility_toolbar.is_none());
+    assert!(host.utility_toolbar_action("select", &reopened.items[0].token).commit.is_empty());
+    assert_eq!(host.output_snapshot().text, "→");
+
+    let mut resources = development_resources();
+    resources.emoji_search = None;
+    let mut without_catalog = WindowsHost::create(
+        DesktopConfig::default(),
+        paths(&dir, resources, dir.config_path()),
+    );
+    type_text(&mut without_catalog, "v");
+    let missing = without_catalog.process_key(key("Space", "")).utility_toolbar.unwrap();
+    assert!(missing.items.is_empty());
+    assert_eq!(missing.notice, "Emoji／符号资源不可用");
+    assert!(without_catalog.process_key(key("Escape", "")).utility_toolbar.is_none());
+    assert!(without_catalog.output_snapshot().text.is_empty());
+}
+
+#[test]
+fn workbench_spacing_preserves_raw_and_formats_owned_boundaries() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("spacing");
+    let mut host = host(&dir, DesktopConfig {
+        spacing_han_latin: true,
+        spacing_han_digit: true,
+        ..DesktopConfig::default()
+    });
+    type_text(&mut host, "nihao");
+    assert_eq!(host.process_key(key("Space", "")).commit, "你好");
+    type_text(&mut host, "2");
+    assert_eq!(host.output_snapshot().text, "你好 2");
+    type_text(&mut host, "nihao");
+    assert_eq!(host.process_key(key("Space", "")).commit, " 你好");
+    type_text(&mut host, "nihao");
+    assert_eq!(host.process_key(key("Enter", "")).commit, "nihao");
+    assert_eq!(host.output_snapshot().text, "你好 2 你好nihao");
+}
+
+#[test]
+fn page_keys_use_active_choice_without_changing_raw_enter() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    let dir = TestDir::new("configured-navigation");
+    let store = ConfigStore::at(dir.0.join("config.json"));
+    let config = DesktopConfig {
+        page_size: 3,
+        input_scheme: "xiaohe".into(),
+        paging_keys: lingxi_windows::types::PagingKeys::Brackets,
+        ..DesktopConfig::default()
+    };
+    store.save(&config).unwrap();
+    let mut host = host(&dir, store.load().unwrap());
+    let initial = type_text(&mut host, "nihk");
+    assert_eq!(initial.raw_input, "nihk");
+    assert!(initial.has_more);
+    assert!(host.process_key(key("]", "]")).window_start > 0);
+    assert_eq!(host.process_key(key("[", "[")).window_start, 0);
+    assert_eq!(host.process_key(key("Enter", "")).commit, "nihk");
+
+    let initial = type_text(&mut host, "nihk");
+    let result = host.process_key(key("=", "="));
+    assert_eq!(result.window_start, 0);
+    assert_ne!(result.raw_input, initial.raw_input, "inactive key is routed as punctuation");
 }
 
 #[test]

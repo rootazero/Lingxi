@@ -10,11 +10,11 @@ use lingxi_windows::desktop as platform;
 compile_error!("the NSH desktop platform adapter is currently implemented only for Windows");
 
 use lingxi_windows::ai::{
-    AiPreferencesView, AiSettingsUpdate, CloudConsentRecord, ProviderPreference, SecretUpdate,
+    AiPreferencesView, AiResponseSpeed, AiSettingsUpdate, CloudConsentRecord, ProviderPreference, SecretUpdate,
 };
 use lingxi_windows::input::{InputMode, InputState};
 use lingxi_windows::types::{
-    OutputSnapshot, OutputSource, OutputSpan, SupplementalSourceStatus, SupplementalSources,
+    OutputSnapshot, OutputSource, OutputSpan, PagingKeys, SupplementalSourceStatus, SupplementalSources,
 };
 use lingxi_windows::{
     DictionaryEntry, DictionaryLibrarySnapshot, DictionaryOperationResult, DictionaryRole,
@@ -89,6 +89,7 @@ pub struct DictionaryPathsObject {
 pub enum DictionaryRoleObject {
     Base,
     Extension,
+    Auxiliary,
 }
 
 impl From<DictionaryRoleObject> for DictionaryRole {
@@ -96,6 +97,7 @@ impl From<DictionaryRoleObject> for DictionaryRole {
         match role {
             DictionaryRoleObject::Base => Self::Base,
             DictionaryRoleObject::Extension => Self::Extension,
+            DictionaryRoleObject::Auxiliary => Self::Auxiliary,
         }
     }
 }
@@ -105,6 +107,7 @@ impl From<DictionaryRole> for DictionaryRoleObject {
         match role {
             DictionaryRole::Base => Self::Base,
             DictionaryRole::Extension => Self::Extension,
+            DictionaryRole::Auxiliary => Self::Auxiliary,
         }
     }
 }
@@ -119,6 +122,7 @@ pub struct DictionaryEntryObject {
     pub sha256: String,
     pub entry_count: u64,
     pub key_count: u64,
+    pub auxiliary_options: Option<AuxiliaryImportOptionsObject>,
     pub bundled: bool,
     pub available: bool,
     pub error: Option<String>,
@@ -135,6 +139,7 @@ impl From<DictionaryEntry> for DictionaryEntryObject {
             sha256: entry.sha256,
             entry_count: entry.entry_count as u64,
             key_count: entry.key_count as u64,
+            auxiliary_options: entry.auxiliary_options.map(Into::into),
             bundled: entry.bundled,
             available: entry.available,
             error: entry.error,
@@ -147,6 +152,7 @@ pub struct DictionaryLibrarySnapshotObject {
     pub entries: Vec<DictionaryEntryObject>,
     pub effective_base_id: String,
     pub enabled_extension_ids: Vec<String>,
+    pub effective_auxiliary_id: Option<String>,
     pub pending_desired_base_id: Option<String>,
     pub pending_enabled_extension_ids: Vec<String>,
     pub pending_message: Option<String>,
@@ -159,6 +165,7 @@ impl From<DictionaryLibrarySnapshot> for DictionaryLibrarySnapshotObject {
             entries: snapshot.entries.into_iter().map(Into::into).collect(),
             effective_base_id: snapshot.effective_base_id,
             enabled_extension_ids: snapshot.enabled_extension_ids,
+            effective_auxiliary_id: snapshot.effective_auxiliary_id,
             pending_desired_base_id: snapshot.pending_desired_base_id,
             pending_enabled_extension_ids: snapshot.pending_enabled_extension_ids,
             pending_message: snapshot.pending_message,
@@ -349,6 +356,58 @@ fn output_proof_status(host: &NativeHost) -> OutputProofStatusObject {
         source: output_proof_source(proof.source()),
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AuxiliaryRuleObject {
+    None,
+    FirstLast,
+    Stroke,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AuxiliaryCompatibilityObject {
+    None,
+    Ziranma,
+    Xiaohe,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AuxiliaryImportOptionsObject {
+    pub rule: AuxiliaryRuleObject,
+    pub compatibility: AuxiliaryCompatibilityObject,
+}
+
+impl From<lingxi_windows::AuxiliaryImportOptions> for AuxiliaryImportOptionsObject {
+    fn from(options: lingxi_windows::AuxiliaryImportOptions) -> Self {
+        use lingxi_windows::{AuxiliaryCompatibility, AuxiliaryRule};
+        Self {
+            rule: match options.rule {
+                AuxiliaryRule::None => AuxiliaryRuleObject::None,
+                AuxiliaryRule::FirstLast => AuxiliaryRuleObject::FirstLast,
+                AuxiliaryRule::Stroke => AuxiliaryRuleObject::Stroke,
+            },
+            compatibility: match options.compatibility {
+                AuxiliaryCompatibility::None => AuxiliaryCompatibilityObject::None,
+                AuxiliaryCompatibility::Ziranma => AuxiliaryCompatibilityObject::Ziranma,
+                AuxiliaryCompatibility::Xiaohe => AuxiliaryCompatibilityObject::Xiaohe,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AuxiliarySettingsObject {
+    pub enabled: bool,
+    pub trigger: String,
+    pub show_annotations: bool,
+    pub keep_empty: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct VoicePreferencesObject {
+    pub enabled: bool,
+    pub overlay_dismiss_ms: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopConfigObject {
     pub input_mode_switch_key: String,
@@ -359,13 +418,105 @@ pub struct DesktopConfigObject {
     pub jianpin_enabled: bool,
     pub fuzzy_mask: u32,
     pub page_size: u32,
+    pub paging_keys: Option<PagingKeysObject>,
+    pub spacing_han_latin: Option<bool>,
+    pub spacing_han_digit: Option<bool>,
+    pub date_time_candidates_enabled: Option<bool>,
+    pub v_shortcuts_enabled: Option<bool>,
     pub selection_threshold: u32,
     pub learning_paused: bool,
+    pub privacy_mode: Option<bool>,
+    pub workbench_disable_ai: Option<bool>,
+    pub workbench_disable_learning: Option<bool>,
+    pub workbench_disable_history: Option<bool>,
+    pub workbench_history: Option<WorkbenchHistorySettingsObject>,
+    pub auxiliary: Option<AuxiliarySettingsObject>,
+    pub voice: Option<VoicePreferencesObject>,
     pub english_candidates_enabled: bool,
     pub emoji_candidates_enabled: bool,
     pub candidate_orientation: String,
     pub candidate_horizontal_width: u32,
     pub show_pinyin_in_candidates: bool,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct UsageCountsObject {
+    pub hanzi: u64,
+    pub chinese_words: u64,
+    pub english_words: u64,
+    pub commits: u64,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct VocabularyLevelObject {
+    pub level: String,
+    pub total: u64,
+    pub seen: u64,
+    pub familiar: u64,
+    pub committed: u64,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct WorkbenchStatisticsObject {
+    pub today: UsageCountsObject,
+    pub recent7_days: UsageCountsObject,
+    pub total: UsageCountsObject,
+    pub active_days: u64,
+    pub first_day: u32,
+    pub seen: u64,
+    pub familiar: u64,
+    pub committed: u64,
+    pub used: u64,
+    pub new_this_week: u64,
+    pub levels: Vec<VocabularyLevelObject>,
+    pub data_directory: Option<String>,
+    pub data_files: Option<u64>,
+    pub data_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct WorkbenchHistoryResultObject {
+    pub record_count: u32,
+    pub byte_count: u32,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+pub struct WorkbenchHistorySettingsObject {
+    pub enabled: bool,
+    pub ttl_days: u32,
+    pub max_records: u32,
+    pub max_mib: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum PagingKeysObject {
+    Both,
+    MinusEquals,
+    Brackets,
+    ArrowsOnly,
+}
+
+impl From<PagingKeysObject> for PagingKeys {
+    fn from(keys: PagingKeysObject) -> Self {
+        match keys {
+            PagingKeysObject::Both => Self::Both,
+            PagingKeysObject::MinusEquals => Self::MinusEquals,
+            PagingKeysObject::Brackets => Self::Brackets,
+            PagingKeysObject::ArrowsOnly => Self::ArrowsOnly,
+        }
+    }
+}
+
+impl From<PagingKeys> for PagingKeysObject {
+    fn from(keys: PagingKeys) -> Self {
+        match keys {
+            PagingKeys::Both => Self::Both,
+            PagingKeys::MinusEquals => Self::MinusEquals,
+            PagingKeys::Brackets => Self::Brackets,
+            PagingKeys::ArrowsOnly => Self::ArrowsOnly,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
@@ -425,6 +576,7 @@ pub struct PreeditObject {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct CandidateObject {
     pub text: String,
+    pub auxiliary_annotation: String,
     pub key_span: u32,
     pub kind: u32,
     pub source: u32,
@@ -440,6 +592,22 @@ pub enum DesktopStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct UtilityToolItemObject {
+    pub token: String,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct UtilityToolbarObject {
+    pub kind: String,
+    pub query: String,
+    pub items: Vec<UtilityToolItemObject>,
+    pub has_more: bool,
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopSnapshotObject {
     pub status: DesktopStatus,
     pub generation: u64,
@@ -450,8 +618,41 @@ pub struct DesktopSnapshotObject {
     pub window_start: u32,
     pub highlight: u32,
     pub has_more: bool,
+    pub utility_toolbar: Option<UtilityToolbarObject>,
+    pub auxiliary_code: String,
+    pub auxiliary_active: bool,
+    pub auxiliary_available: bool,
     pub commit: String,
     pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PreferencesLocationResult {
+    pub opened: bool,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum OfflinePublicationStatus {
+    Unavailable,
+    Published,
+    Failed,
+}
+
+impl From<lingxi_windows::offline_settings::OfflinePublication> for OfflinePublicationStatus {
+    fn from(value: lingxi_windows::offline_settings::OfflinePublication) -> Self {
+        use lingxi_windows::offline_settings::OfflinePublication;
+        match value {
+            OfflinePublication::Unavailable => Self::Unavailable,
+            OfflinePublication::Published(_) => Self::Published,
+            OfflinePublication::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct OfflinePublicationObject {
+    pub status: OfflinePublicationStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -459,6 +660,7 @@ pub struct SettingsResultObject {
     pub settings: DesktopConfigObject,
     pub snapshot: DesktopSnapshotObject,
     pub persistence_error: String,
+    pub offline_publication: OfflinePublicationStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -507,6 +709,13 @@ impl From<CloudConsentRecord> for AiCloudConsentObject {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AiResponseSpeedObject {
+    Fast,
+    Balanced,
+    Deep,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct AiPreferencesObject {
     pub master_enabled: bool,
@@ -518,6 +727,7 @@ pub struct AiPreferencesObject {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: AiResponseSpeedObject,
     pub has_cloud_key: bool,
     pub cloud_consent: Option<AiCloudConsentObject>,
 }
@@ -537,6 +747,11 @@ impl From<AiPreferencesView> for AiPreferencesObject {
             local_model: preferences.local_model,
             cloud_endpoint: preferences.cloud_endpoint,
             cloud_model: preferences.cloud_model,
+            response_speed: match preferences.response_speed {
+                AiResponseSpeed::Fast => AiResponseSpeedObject::Fast,
+                AiResponseSpeed::Balanced => AiResponseSpeedObject::Balanced,
+                AiResponseSpeed::Deep => AiResponseSpeedObject::Deep,
+            },
             has_cloud_key: preferences.has_cloud_key,
             cloud_consent: preferences.cloud_consent.map(Into::into),
         }
@@ -554,6 +769,7 @@ pub struct AiSettingsUpdateObject {
     pub local_model: String,
     pub cloud_endpoint: String,
     pub cloud_model: String,
+    pub response_speed: String,
     pub cloud_key_action: String,
     pub cloud_key: String,
 }
@@ -586,6 +802,14 @@ pub struct DesktopHost {
     ai: ai_bridge::AiBridge,
     voice: voice_bridge::VoiceBridge,
     updates: platform::DictionaryUpdateSession,
+}
+
+impl DesktopHost {
+    fn revalidate_workbench_target(&mut self) {
+        if !window_input::verified_workbench_target(None) {
+            self.host.revoke_unverified_workbench_target();
+        }
+    }
 }
 
 #[class]
@@ -630,7 +854,11 @@ impl DesktopHost {
         &mut self,
         input: window_input::WindowInputObject,
     ) -> DesktopSnapshotObject {
+        let verified = window_input::verified_workbench_target(Some(&input));
         match lingxi_windows::WindowInput::try_from(input) {
+            Ok(input) if verified => {
+                self.host.process_verified_workbench_input(input).into()
+            }
             Ok(input) => self.host.process_input(input).into(),
             Err(_) => self.host.snapshot().into(),
         }
@@ -648,7 +876,11 @@ impl DesktopHost {
 
     /// Selects an absolute candidate index.
     pub fn select(&mut self, index: u32) -> DesktopSnapshotObject {
-        self.host.select(index).into()
+        if window_input::verified_workbench_target(None) {
+            self.host.select_verified_workbench_candidate(index).into()
+        } else {
+            self.host.select(index).into()
+        }
     }
 
     /// Returns an owned snapshot of the last valid frame.
@@ -658,7 +890,28 @@ impl DesktopHost {
 
     /// Applies runtime settings and persists them atomically.
     pub fn apply_settings(&mut self, settings: DesktopConfigObject) -> SettingsResultObject {
-        self.host.apply_settings(settings.into()).into()
+        let retained = self.host.settings();
+        let inherit_privacy = settings.privacy_mode.is_none();
+        let disable_ai = settings.workbench_disable_ai.unwrap_or(retained.workbench_disable_ai);
+        let disable_learning = settings.workbench_disable_learning.unwrap_or(retained.workbench_disable_learning);
+        let disable_history = settings.workbench_disable_history.unwrap_or(retained.workbench_disable_history);
+        let inherit_history = settings.workbench_history.is_none();
+        let inherit_auxiliary = settings.auxiliary.is_none();
+        let inherit_voice = settings.voice.is_none();
+        let mut next: DesktopConfig = settings.into();
+        if inherit_voice { next.voice = retained.voice; }
+        if inherit_auxiliary {
+            next.auxiliary = retained.auxiliary;
+        } else {
+            next.auxiliary.extra = retained.auxiliary.extra;
+        }
+        if inherit_privacy { next.privacy_mode = retained.privacy_mode; }
+        next.workbench_disable_ai = disable_ai;
+        next.workbench_disable_learning = disable_learning;
+        next.workbench_disable_history = disable_history;
+        if inherit_history { next.workbench_history = retained.workbench_history; }
+        let result = self.host.apply_settings(next);
+        self.settings_result(result)
     }
 
     /// Reconciles retained UI settings with actual core settings.
@@ -669,12 +922,50 @@ impl DesktopHost {
             settings: settings.into(),
             snapshot: snapshot.into(),
             persistence_error: String::new(),
+            offline_publication: self.host.offline_publication().into(),
+        }
+    }
+
+    /// Reports publication only; does not attest that a system client adopted the snapshot.
+    pub fn offline_publication(&self) -> OfflinePublicationObject {
+        OfflinePublicationObject { status: self.host.offline_publication().into() }
+    }
+
+    /// Reconciles the latest durable settings without applying the editor's draft.
+    pub fn retry_offline_publication(&mut self) -> OfflinePublicationObject {
+        OfflinePublicationObject { status: self.host.refresh_offline_publication().into() }
+    }
+
+    fn settings_result(&self, result: SettingsResult) -> SettingsResultObject {
+        let mut output: SettingsResultObject = result.into();
+        output.offline_publication = self.host.offline_publication().into();
+        output
+    }
+
+    /// Opens a location owned by the configuration store in the platform shell.
+    pub fn open_preferences_location(&self, target: String) -> PreferencesLocationResult {
+        let result = platform::open_preferences_location(&self.host, &target);
+        PreferencesLocationResult {
+            opened: result.is_ok(),
+            error: result.err().unwrap_or_default(),
+        }
+    }
+
+    /// Operates the local toolbar attached to the current Workbench input target.
+    pub fn utility_toolbar_action(&mut self, action: String, value: String) -> DesktopSnapshotObject {
+        #[cfg(windows)]
+        return self.host.utility_toolbar_action(&action, &value).into();
+        #[cfg(not(windows))]
+        {
+            let _ = (action, value);
+            self.host.snapshot().into()
         }
     }
 
     /// Reloads settings from the configured store without saving them.
     pub fn reload_config(&mut self) -> SettingsResultObject {
-        self.host.reload_config().into()
+        let result = self.host.reload_config();
+        self.settings_result(result)
     }
 
     /// Returns AI settings without exposing the stored API key.
@@ -699,6 +990,12 @@ impl DesktopHost {
             Ok(value) => value,
             Err(_) => return ai_settings_failure(&self.host, "AI 替换槽位无效"),
         };
+        let response_speed = match update.response_speed.as_str() {
+            "fast" => AiResponseSpeed::Fast,
+            "balanced" => AiResponseSpeed::Balanced,
+            "deep" => AiResponseSpeed::Deep,
+            _ => return ai_settings_failure(&self.host, "AI 响应速度无效"),
+        };
         let current = self.host.ai_preferences();
         let native_update = AiSettingsUpdate {
             master_enabled: update.master_enabled,
@@ -710,6 +1007,7 @@ impl DesktopHost {
             local_model: update.local_model,
             cloud_endpoint: update.cloud_endpoint,
             cloud_model: update.cloud_model,
+            response_speed,
             cloud_consent: current.cloud_consent,
             cloud_key,
         };
@@ -741,6 +1039,7 @@ impl DesktopHost {
     }
     /// Selects the current native L2 token once, never a client L1 index.
     pub fn select_ai(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
+        self.revalidate_workbench_target();
         if let Ok(token) = token.parse() {
             let _ = self.host.select_l2_candidate(token, generation);
         }
@@ -752,6 +1051,7 @@ impl DesktopHost {
     }
     /// Applies only a current native proposal following explicit user confirmation.
     pub fn confirm_rewrite(&mut self, field: String, request: String) -> ai_bridge::AiStateObject {
+        self.revalidate_workbench_target();
         ai_bridge::confirm(self, &field, &request);
         self.ai.snapshot(&self.host)
     }
@@ -761,16 +1061,34 @@ impl DesktopHost {
         self.ai.snapshot(&self.host)
     }
 
+    /// Opens a fixed system permission page; never requests microphone access.
+    pub fn open_microphone_settings(&self) -> PreferencesLocationResult {
+        let result = platform::open_microphone_settings();
+        PreferencesLocationResult {
+            opened: result.is_ok(),
+            error: result.err().unwrap_or_default(),
+        }
+    }
+
     /// Independent native voice projection; it never modifies L1 or AI.
     pub fn voice_state(&mut self) -> voice_bridge::VoiceStateObject {
+        if self.voice.has_session() && !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.snapshot(&mut self.host)
     }
     /// Explicit user action, never started by navigation or rendering.
     pub fn start_voice(&mut self) -> voice_bridge::VoiceStateObject {
+        if !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.start(&mut self.host)
     }
     /// Stops capture and waits for its final native event.
     pub fn finish_voice(&mut self, session: String) -> voice_bridge::VoiceStateObject {
+        if !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.finish(&mut self.host, &session)
     }
     /// Cancels only the matching native voice session.
@@ -791,6 +1109,9 @@ impl DesktopHost {
     }
     /// JS supplies an opaque ticket only, never a transcript.
     pub fn confirm_voice(&mut self, ticket: String) -> voice_bridge::VoiceStateObject {
+        if !window_input::verified_workbench_target(None) {
+            return self.voice.without_foreground(&mut self.host);
+        }
         self.voice.confirm(&mut self.host, &ticket)
     }
 
@@ -829,6 +1150,35 @@ impl DesktopHost {
             .into()
     }
 
+    /// Imports one auxiliary table using the selected parser rule and compatibility metadata.
+    pub fn import_auxiliary_dictionary(&mut self, source: String, options: AuxiliaryImportOptionsObject) -> DictionaryOperationResultObject {
+        use lingxi_windows::{AuxiliaryCompatibility, AuxiliaryImportOptions, AuxiliaryRule};
+        let rule = match options.rule {
+            AuxiliaryRuleObject::None => AuxiliaryRule::None,
+            AuxiliaryRuleObject::FirstLast => AuxiliaryRule::FirstLast,
+            AuxiliaryRuleObject::Stroke => AuxiliaryRule::Stroke,
+        };
+        let compatibility = match options.compatibility {
+            AuxiliaryCompatibilityObject::None => AuxiliaryCompatibility::None,
+            AuxiliaryCompatibilityObject::Ziranma => AuxiliaryCompatibility::Ziranma,
+            AuxiliaryCompatibilityObject::Xiaohe => AuxiliaryCompatibility::Xiaohe,
+        };
+        self.host.import_auxiliary_dictionary(
+            Path::new(&source),
+            AuxiliaryImportOptions { rule, compatibility },
+        ).into()
+    }
+
+    /// Selects one verified auxiliary table, or clears the selection when the id is empty.
+    pub fn select_auxiliary_dictionary(&mut self, id: String) -> DictionaryOperationResultObject {
+        self.host.select_auxiliary_dictionary((!id.is_empty()).then_some(id.as_str())).into()
+    }
+
+    /// Removes a user-imported auxiliary table from the managed catalog.
+    pub fn remove_auxiliary_dictionary(&mut self, id: String) -> DictionaryOperationResultObject {
+        self.host.remove_auxiliary_dictionary(&id).into()
+    }
+
     /// Requests a new effective base dictionary by stable library id.
     pub fn select_base_dictionary(&mut self, id: String) -> DictionaryOperationResultObject {
         self.host.select_base_dictionary(&id).into()
@@ -853,6 +1203,65 @@ impl DesktopHost {
         self.host
             .export_dictionary(&id, Path::new(&destination), overwrite_confirmed)
             .into()
+    }
+
+    /// Returns only aggregate history counts, never the text of past commits.
+    pub fn workbench_statistics(&mut self) -> Option<WorkbenchStatisticsObject> {
+        let summary = self.host.detailed_statistics()?;
+        let usage = |hanzi, chinese_words, english_words, commits| UsageCountsObject {
+            hanzi, chinese_words, english_words, commits,
+        };
+        let today = summary.usage.today;
+        let recent = summary.usage.recent_7_days;
+        let total = summary.usage.total;
+        let vocabulary = summary.vocabulary;
+        let levels = if summary.levels_available != 0 {
+            vocabulary.levels.into_iter().map(|item| VocabularyLevelObject {
+                level: String::from_utf8_lossy(&item.level).into_owned(),
+                total: item.total,
+                seen: item.seen,
+                familiar: item.familiar,
+                committed: item.committed,
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        let footprint = self.host.statistics_data_footprint().ok();
+        Some(WorkbenchStatisticsObject {
+            today: usage(today.hanzi, today.chinese_words, today.english_words, today.commits),
+            recent7_days: usage(recent.hanzi, recent.chinese_words, recent.english_words, recent.commits),
+            total: usage(total.hanzi, total.chinese_words, total.english_words, total.commits),
+            active_days: summary.usage.active_days,
+            first_day: summary.usage.first_day,
+            seen: vocabulary.seen,
+            familiar: vocabulary.familiar,
+            committed: vocabulary.committed,
+            used: vocabulary.used,
+            new_this_week: vocabulary.new_this_week,
+            levels,
+            data_directory: self.host.statistics_data_directory().map(|path| path.display().to_string()),
+            data_files: footprint.map(|(files, _)| files),
+            data_bytes: footprint.map(|(_, bytes)| bytes),
+        })
+    }
+
+    /// Returns the size and record count of Workbench history without reading its text into UI.
+    pub fn workbench_history_status(&mut self) -> WorkbenchHistoryResultObject {
+        match self.host.workbench_history_status() {
+            Ok(status) => WorkbenchHistoryResultObject {
+                record_count: status.record_count, byte_count: status.byte_count, error: String::new(),
+            },
+            Err(error) => WorkbenchHistoryResultObject { record_count: 0, byte_count: 0, error },
+        }
+    }
+
+    /// Removes the local Workbench history independently of learning data.
+    /// Clears the local Workbench history without modifying learning or usage statistics.
+    pub fn clear_workbench_history(&mut self) -> WorkbenchHistoryResultObject {
+        match self.host.clear_workbench_history() {
+            Ok(()) => self.workbench_history_status(),
+            Err(error) => WorkbenchHistoryResultObject { record_count: 0, byte_count: 0, error },
+        }
     }
 
     /// Returns typed learning statistics and the current desktop snapshot.
@@ -915,8 +1324,35 @@ impl From<DesktopConfigObject> for DesktopConfig {
             jianpin_enabled: config.jianpin_enabled,
             fuzzy: fuzzy_config(config.fuzzy_mask),
             page_size: u8::try_from(config.page_size).unwrap_or(u8::MAX),
+            paging_keys: config.paging_keys.map(PagingKeys::from).unwrap_or_default(),
+            spacing_han_latin: config.spacing_han_latin.unwrap_or(false),
+            spacing_han_digit: config.spacing_han_digit.unwrap_or(false),
+            date_time_candidates_enabled: config.date_time_candidates_enabled.unwrap_or(true),
+            v_shortcuts_enabled: config.v_shortcuts_enabled.unwrap_or(true),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
+            privacy_mode: config.privacy_mode.unwrap_or(false),
+            workbench_disable_ai: config.workbench_disable_ai.unwrap_or(false),
+            workbench_disable_learning: config.workbench_disable_learning.unwrap_or(false),
+            workbench_disable_history: config.workbench_disable_history.unwrap_or(false),
+            workbench_history: config.workbench_history.map_or_else(Default::default, |history| lingxi_windows::WorkbenchHistorySettings {
+                enabled: history.enabled,
+                ttl_days: u16::try_from(history.ttl_days).unwrap_or(0),
+                max_records: u16::try_from(history.max_records).unwrap_or(0),
+                max_mib: u8::try_from(history.max_mib).unwrap_or(0),
+            }),
+            voice: config.voice.map_or_else(Default::default, |voice| lingxi_windows::VoicePreferences {
+                enabled: voice.enabled,
+                overlay_dismiss_ms: voice.overlay_dismiss_ms,
+                extra: Default::default(),
+            }),
+            auxiliary: config.auxiliary.map_or_else(Default::default, |auxiliary| lingxi_windows::AuxiliarySettings {
+                enabled: auxiliary.enabled,
+                trigger: auxiliary.trigger,
+                show_annotations: auxiliary.show_annotations,
+                keep_empty: auxiliary.keep_empty,
+                ..Default::default()
+            }),
             english_candidates_enabled: config.english_candidates_enabled,
             emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,
@@ -938,8 +1374,33 @@ impl From<DesktopConfig> for DesktopConfigObject {
             jianpin_enabled: config.jianpin_enabled,
             fuzzy_mask: fuzzy_mask(&config.fuzzy),
             page_size: u32::from(config.page_size),
+            paging_keys: Some(config.paging_keys.into()),
+            spacing_han_latin: Some(config.spacing_han_latin),
+            spacing_han_digit: Some(config.spacing_han_digit),
+            date_time_candidates_enabled: Some(config.date_time_candidates_enabled),
+            v_shortcuts_enabled: Some(config.v_shortcuts_enabled),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
+            privacy_mode: Some(config.privacy_mode),
+            workbench_disable_ai: Some(config.workbench_disable_ai),
+            workbench_disable_learning: Some(config.workbench_disable_learning),
+            workbench_disable_history: Some(config.workbench_disable_history),
+            workbench_history: Some(WorkbenchHistorySettingsObject {
+                enabled: config.workbench_history.enabled,
+                ttl_days: u32::from(config.workbench_history.ttl_days),
+                max_records: u32::from(config.workbench_history.max_records),
+                max_mib: u32::from(config.workbench_history.max_mib),
+            }),
+            voice: Some(VoicePreferencesObject {
+                enabled: config.voice.enabled,
+                overlay_dismiss_ms: config.voice.overlay_dismiss_ms,
+            }),
+            auxiliary: Some(AuxiliarySettingsObject {
+                enabled: config.auxiliary.enabled,
+                trigger: config.auxiliary.trigger,
+                show_annotations: config.auxiliary.show_annotations,
+                keep_empty: config.auxiliary.keep_empty,
+            }),
             english_candidates_enabled: config.english_candidates_enabled,
             emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,
@@ -1034,6 +1495,7 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
                 .into_iter()
                 .map(|candidate| CandidateObject {
                     text: candidate.text,
+                    auxiliary_annotation: candidate.auxiliary_annotation,
                     key_span: candidate.key_span,
                     kind: candidate.kind,
                     source: candidate.source,
@@ -1043,6 +1505,20 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
             window_start: snapshot.window_start,
             highlight: snapshot.highlight,
             has_more: snapshot.has_more,
+            utility_toolbar: snapshot.utility_toolbar.map(|toolbar| UtilityToolbarObject {
+                kind: toolbar.kind,
+                query: toolbar.query,
+                items: toolbar.items.into_iter().map(|item| UtilityToolItemObject {
+                    token: item.token,
+                    label: item.label,
+                    text: item.text,
+                }).collect(),
+                has_more: toolbar.has_more,
+                notice: toolbar.notice,
+            }),
+            auxiliary_code: snapshot.auxiliary_code,
+            auxiliary_active: snapshot.auxiliary_active,
+            auxiliary_available: snapshot.auxiliary_available,
             commit: snapshot.commit,
             error: snapshot.error,
         }
@@ -1077,6 +1553,7 @@ impl From<SettingsResult> for SettingsResultObject {
             settings: result.settings.into(),
             snapshot: result.snapshot.into(),
             persistence_error: result.persistence_error,
+            offline_publication: OfflinePublicationStatus::Unavailable,
         }
     }
 }

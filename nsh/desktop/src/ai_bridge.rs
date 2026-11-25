@@ -132,6 +132,7 @@ fn update_from(v: AiPreferencesView) -> AiSettingsUpdate {
         local_model: v.local_model,
         cloud_endpoint: v.cloud_endpoint,
         cloud_model: v.cloud_model,
+        response_speed: v.response_speed,
         cloud_consent: v.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     }
@@ -212,6 +213,7 @@ fn disposed() -> AiStateObject {
 /// Follow one canonical Scheduler wake, never a second debounce/polling loop.
 pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
     let wake = this.with_mut(|s| {
+        s.revalidate_workbench_target();
         let wake = s
             .host
             .pending_l2_wake()
@@ -230,6 +232,7 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
             return disposed();
         }
         let job = this.with_mut(|s| {
+            s.revalidate_workbench_target();
             if identity(&s.host) != id || s.host.pending_l2_wake() != Some(wake) {
                 return None;
             }
@@ -265,6 +268,7 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
                     s.ai.l2_status = "L2：服务任务失败".into();
                     return;
                 };
+                s.revalidate_workbench_target();
                 let now = s.host.ai_now_ms();
                 let result = s.host.complete_local_l2_request(c, now);
                 if identity(&s.host) != id {
@@ -281,7 +285,9 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
     if this.is_disposed() {
         return disposed();
     }
-    let job = this.with_mut(|s| match s.host.start_sentence_l3_request() {
+    let job = this.with_mut(|s| {
+        s.revalidate_workbench_target();
+        match s.host.start_sentence_l3_request() {
         Ok(Some(job)) => {
             s.ai.l3_identity = Some(identity(&s.host));
             s.ai.l3_status = "L3：已证明句界，请求中".into();
@@ -291,6 +297,7 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
         Err(e) => {
             s.ai.l3_status = format!("L3：未发送（{e:?}）");
             None
+        }
         }
     });
     if let Some((job, id)) = job {
@@ -303,6 +310,7 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
                 s.ai.l3_status = "L3：服务任务失败".into();
                 return;
             };
+            s.revalidate_workbench_target();
             let result = s
                 .host
                 .complete_cloud_l3_request(c, PrivacyFact::KnownNonSensitive);
@@ -321,6 +329,7 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
 }
 pub async fn rewrite(this: Instance<DesktopHost>) -> AiStateObject {
     let pending = this.with_mut(|s| {
+        s.revalidate_workbench_target();
         cancel(s);
         let request = admission(&s.host, CLOUD_REWRITE_SCOPE);
         match s.host.start_rewrite_request(RewriteIntent::Polish, request) {
@@ -346,6 +355,7 @@ pub async fn rewrite(this: Instance<DesktopHost>) -> AiStateObject {
                 s.ai.rewrite_status = "改写：服务任务失败".into();
                 return;
             };
+            s.revalidate_workbench_target();
             let result = s
                 .host
                 .complete_rewrite_request(c, PrivacyFact::KnownNonSensitive);

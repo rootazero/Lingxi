@@ -61,6 +61,9 @@ fn isolated_resources(dir: &TestDir) -> ResourcePaths {
             path: None,
             error: String::new(),
         },
+        emoji_search: None,
+        statistics_levels: None,
+        auxiliary: Vec::new(),
         emoji: lingxi_windows::OptionalResourcePath {
             path: None,
             error: String::new(),
@@ -87,6 +90,33 @@ fn opens_bundled_entries_with_real_counts_and_stable_default_selection() {
     assert!(snapshot.entries[0].key_count > 0);
     assert_eq!(snapshot.entries[0].id, "bundled-base");
     assert_eq!(snapshot.entries[1].id, "bundled-domain");
+}
+
+#[test]
+fn auxiliary_import_selection_and_removal_share_the_managed_catalog() {
+    let dir = TestDir::new("auxiliary");
+    let first = dir.source("strokes.tsv", "你\tab\n好\tcd\n".as_bytes());
+    let second = dir.source("other.txt", "你\txy\n".as_bytes());
+    let invalid = dir.source("invalid.tsv", b"invalid\n");
+    let mut library = open_library(&dir);
+    assert!(library.import_dictionary(DictionaryRole::Auxiliary, &invalid).is_err());
+    let first = library.import_dictionary(DictionaryRole::Auxiliary, &first).unwrap();
+    let second = library.import_dictionary(DictionaryRole::Auxiliary, &second).unwrap();
+    assert_eq!((first.entry_count, second.entry_count), (2, 1));
+    assert!(library.snapshot().effective_auxiliary_id.is_none());
+    library.save_auxiliary_selection(Some(&first.id)).unwrap();
+    library.save_auxiliary_selection(Some(&second.id)).unwrap();
+    let mut reopened = open_library(&dir);
+    assert_eq!(reopened.snapshot().effective_auxiliary_id.as_deref(), Some(second.id.as_str()));
+    assert_eq!(reopened.selected_auxiliary_path().unwrap(), Some(second.path.clone()));
+    fs::write(&second.path, "你\tzz\n").unwrap();
+    assert!(reopened.selected_auxiliary_path().is_err());
+    assert!(reopened.snapshot().effective_auxiliary_id.is_none());
+    reopened.remove_auxiliary_dictionary(&second.id).unwrap();
+    assert!(!second.path.exists());
+    assert!(first.path.exists());
+    assert!(dir.0.join("other.txt").exists());
+    assert!(open_library(&dir).selected_auxiliary_path().unwrap().is_none());
 }
 
 #[test]

@@ -42,6 +42,24 @@ fn store_with_json(dir: &TestDir, json: &str) -> (ConfigStore, PathBuf) {
     (ConfigStore::at(path.clone()), path)
 }
 
+#[test]
+fn preferences_location_accepts_only_owned_targets() {
+    let dir = TestDir::new("preferences-location");
+    let path = dir.config_path();
+    let store = ConfigStore::at(path.clone());
+    let directory = path.parent().unwrap();
+
+    assert!(store.preferences_location("../unrelated").is_err());
+    assert!(store.preferences_location(path.to_str().unwrap()).is_err());
+    assert!(store.preferences_location("file").is_err());
+    assert!(!directory.exists());
+    assert_eq!(store.preferences_location("directory").unwrap(), directory);
+    assert!(directory.is_dir());
+    assert!(!path.exists());
+    store.save(&DesktopConfig::default()).unwrap();
+    assert_eq!(store.preferences_location("file").unwrap(), path);
+}
+
 struct AppDataGuard(Option<OsString>);
 
 impl AppDataGuard {
@@ -522,11 +540,17 @@ fn atomic_replace_failure_preserves_old_content_and_removes_temp_file() {
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), old_contents);
-    let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+    let mut leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(leftovers, vec![path.file_name().unwrap()]);
+    leftovers.sort();
+    // The root-scoped lock must remain stable across successive publishers.
+    assert_eq!(
+        leftovers,
+        [path.file_name().unwrap(), std::ffi::OsStr::new("offline-settings-v1.lock")]
+    );
+    assert!(!path.with_file_name("offline-settings-v1.json").exists());
 }
 
 #[test]

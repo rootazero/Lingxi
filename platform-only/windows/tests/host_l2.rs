@@ -173,6 +173,7 @@ fn enable_l2(host: &mut WindowsHost, slots: u8) {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     })
@@ -452,6 +453,7 @@ fn configure_ai_preserves_cloud_selection_without_local_fallback() {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     })

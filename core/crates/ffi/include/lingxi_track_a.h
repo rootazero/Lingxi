@@ -2005,7 +2005,7 @@ LxStatus lx_host_set_learning_day(struct lx_host *host, uint32_t day);
 LxStatus lx_host_set_statistics_levels_path(struct lx_host *host, struct LxBytes path);
 
 /**
- * Set the local statistics day key used by subsequent recording operations.
+ * Set the local statistics day used for recording; zero pauses collection.
  *
  * # Safety
  * `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.

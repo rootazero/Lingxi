@@ -22,6 +22,7 @@ static NEXT_LIBRARY_TEMP: AtomicU64 = AtomicU64::new(0);
 pub enum DictionaryRole {
     Base,
     Extension,
+    Auxiliary,
 }
 
 impl DictionaryRole {
@@ -29,8 +30,55 @@ impl DictionaryRole {
         match self {
             Self::Base => "base",
             Self::Extension => "extension",
+            Self::Auxiliary => "auxiliary",
         }
     }
+
+    fn owned_extension(self) -> &'static str {
+        match self {
+            Self::Base | Self::Extension => "lx",
+            Self::Auxiliary => "tsv",
+        }
+    }
+
+    fn accepts_extension(self, extension: &str) -> bool {
+        extension.eq_ignore_ascii_case(self.owned_extension())
+            || (self == Self::Auxiliary && extension.eq_ignore_ascii_case("txt"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuxiliaryRule {
+    #[default]
+    None,
+    FirstLast,
+    Stroke,
+}
+
+impl AuxiliaryRule {
+    pub(crate) fn core_code(self) -> u32 {
+        match self {
+            Self::None => ffi::LX_AUXILIARY_RULE_NONE,
+            Self::FirstLast => ffi::LX_AUXILIARY_RULE_FIRST_LAST,
+            Self::Stroke => ffi::LX_AUXILIARY_RULE_STROKE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuxiliaryCompatibility {
+    #[default]
+    None,
+    Ziranma,
+    Xiaohe,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AuxiliaryImportOptions {
+    pub rule: AuxiliaryRule,
+    pub compatibility: AuxiliaryCompatibility,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +97,7 @@ pub struct DictionaryEntry {
     pub sha256: String,
     pub entry_count: usize,
     pub key_count: usize,
+    pub auxiliary_options: Option<AuxiliaryImportOptions>,
     pub bundled: bool,
     pub available: bool,
     pub error: Option<String>,
@@ -59,6 +108,7 @@ pub struct DictionaryLibrarySnapshot {
     pub entries: Vec<DictionaryEntry>,
     pub effective_base_id: String,
     pub enabled_extension_ids: Vec<String>,
+    pub effective_auxiliary_id: Option<String>,
     pub pending_desired_base_id: Option<String>,
     pub pending_enabled_extension_ids: Vec<String>,
     pub pending_message: Option<String>,
@@ -121,6 +171,8 @@ struct DiskState {
     version: u32,
     base: String,
     extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auxiliary: Option<String>,
     entries: Vec<DiskEntry>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
@@ -140,6 +192,8 @@ struct DiskEntry {
     entry_count: usize,
     #[serde(rename = "keyCount")]
     key_count: usize,
+    #[serde(default, rename = "auxiliaryOptions", skip_serializing_if = "Option::is_none")]
+    auxiliary_options: Option<AuxiliaryImportOptions>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -197,20 +251,65 @@ impl DictionaryLibrary {
         Ok(library)
     }
 
+    pub(crate) fn offline_resources(
+        &self,
+    ) -> Result<lingxi_windows_offline_settings::OfflineResources, String> {
+        use crate::offline_settings::identity;
+        use lingxi_windows_offline_settings::{AuxiliaryResource, OfflineResources};
+        if let Some(error) = &self.state_error {
+            return Err(error.clone());
+        }
+        let state = self.state.as_ref().ok_or("词库选择不可用")?;
+        let entry_id = |id: &str, role| self.available_entry(id, role)
+            .map(|entry| identity(&entry.id, &entry.sha256))
+            .map_err(|error| error.to_string());
+        let supplemental_id = |id: &str, source: &crate::resources::OptionalResourcePath| {
+            source.path.as_ref().map(|path| {
+                bounded_hash(path).map(|(_, hash)| identity(id, &hash)).map_err(|error| error.to_string())
+            }).transpose()
+        };
+        Ok(OfflineResources {
+            base: Some(entry_id(&state.base, DictionaryRole::Base)?),
+            extensions: state.extensions.iter()
+                .map(|id| entry_id(id, DictionaryRole::Extension))
+                .collect::<Result<_, _>>()?,
+            auxiliary: state.auxiliary.as_ref().map(|id| {
+                self.available_entry(id, DictionaryRole::Auxiliary).map(|entry| AuxiliaryResource {
+                    identity: identity(&entry.id, &entry.sha256),
+                    rule: match entry.auxiliary_options.unwrap_or_default().rule {
+                        AuxiliaryRule::None => lingxi_windows_offline_settings::AuxiliaryRule::None,
+                        AuxiliaryRule::FirstLast => lingxi_windows_offline_settings::AuxiliaryRule::FirstLast,
+                        AuxiliaryRule::Stroke => lingxi_windows_offline_settings::AuxiliaryRule::Stroke,
+                    },
+                }).map_err(|error| error.to_string())
+            }).transpose()?,
+            english: supplemental_id("supplemental-english", &self.bundled.english)?,
+            emoji: supplemental_id("supplemental-emoji", &self.bundled.emoji)?,
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
 
     pub fn snapshot(&self) -> DictionaryLibrarySnapshot {
         let (base, extensions, selection_error) = self.effective_ids();
+        let (effective_auxiliary_id, auxiliary_error) = match self.selected_auxiliary_id() {
+            Some(id) => match self.available_entry(id, DictionaryRole::Auxiliary) {
+                Ok(_) => (Some(id.to_owned()), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+            None => (None, None),
+        };
         DictionaryLibrarySnapshot {
             entries: self.entries.clone(),
             effective_base_id: base,
             enabled_extension_ids: extensions,
+            effective_auxiliary_id,
             pending_desired_base_id: None,
             pending_enabled_extension_ids: Vec::new(),
             pending_message: None,
-            library_error: self.state_error.clone().or(selection_error),
+            library_error: self.state_error.clone().or(selection_error).or(auxiliary_error),
         }
     }
 
@@ -219,8 +318,25 @@ impl DictionaryLibrary {
         role: DictionaryRole,
         source: &Path,
     ) -> Result<DictionaryEntry, DictionaryLibraryError> {
+        self.import_with_options(role, source, AuxiliaryImportOptions::default())
+    }
+
+    pub fn import_auxiliary(
+        &mut self,
+        source: &Path,
+        options: AuxiliaryImportOptions,
+    ) -> Result<DictionaryEntry, DictionaryLibraryError> {
+        self.import_with_options(DictionaryRole::Auxiliary, source, options)
+    }
+
+    fn import_with_options(
+        &mut self,
+        role: DictionaryRole,
+        source: &Path,
+        options: AuxiliaryImportOptions,
+    ) -> Result<DictionaryEntry, DictionaryLibraryError> {
         self.ensure_writable_state()?;
-        validate_source_path(source)?;
+        validate_source_path(source, role)?;
         let files_dir = self.root.join("files");
         fs::create_dir_all(&files_dir)?;
         let temp = unique_temp_path(&files_dir, "import");
@@ -231,7 +347,7 @@ impl DictionaryLibrary {
                 return Err(error);
             }
         };
-        let parsed = match validate_dictionary(&temp, role) {
+        let parsed = match validate_dictionary_with_rule(&temp, role, options.rule) {
             Ok(value) => value,
             Err(error) => {
                 let _ = fs::remove_file(&temp);
@@ -247,13 +363,22 @@ impl DictionaryLibrary {
         if let Some(existing) = self.entries.iter().find(|entry| entry.id == id) {
             if let Some(existing_state) = &existing_state {
                 if self.private_entry_is_current(existing_state) {
+                    if role == DictionaryRole::Auxiliary
+                        && existing_state.auxiliary_options.unwrap_or_default() != options
+                    {
+                        let _ = fs::remove_file(&temp);
+                        return Err(DictionaryLibraryError::InvalidInput(
+                            "此辅助词库已使用其他导入选项；请先移除，再重新导入。".to_owned(),
+                        ));
+                    }
                     let existing = existing.clone();
                     let _ = fs::remove_file(&temp);
                     return Ok(existing);
                 }
             }
         }
-        let destination = files_dir.join(format!("{id}.lx"));
+        let filename = format!("{id}.{}", role.owned_extension());
+        let destination = files_dir.join(&filename);
         if destination.exists() {
             let _ = fs::remove_file(&temp);
             return Err(DictionaryLibraryError::InvalidInput(format!(
@@ -283,11 +408,12 @@ impl DictionaryLibrary {
             id: id.clone(),
             role,
             display_name: display_name.clone(),
-            path: format!("files/{id}.lx"),
+            path: format!("files/{filename}"),
             byte_length: length,
             sha256: sha256.clone(),
             entry_count: parsed.0,
             key_count: parsed.1,
+            auxiliary_options: (role == DictionaryRole::Auxiliary).then_some(options),
             extra: BTreeMap::new(),
         };
         let mut state = self.state.clone().expect("state checked above");
@@ -347,6 +473,65 @@ impl DictionaryLibrary {
         self.state = Some(state);
         self.entries = self.build_entries();
         Ok(())
+    }
+
+    pub(crate) fn selected_auxiliary_id(&self) -> Option<&str> {
+        if self.state_error.is_some() {
+            return None;
+        }
+        self.state.as_ref()?.auxiliary.as_deref()
+    }
+
+    pub fn auxiliary_path(&self, id: &str) -> Result<PathBuf, DictionaryLibraryError> {
+        Ok(self.available_entry(id, DictionaryRole::Auxiliary)?.path.clone())
+    }
+
+    pub fn selected_auxiliary_path(&self) -> Result<Option<PathBuf>, DictionaryLibraryError> {
+        self.selected_auxiliary_id().map(|id| self.auxiliary_path(id)).transpose()
+    }
+
+    pub(crate) fn auxiliary_rule(&self, id: &str) -> u32 {
+        self.entries.iter().find(|entry| entry.id == id && entry.role == DictionaryRole::Auxiliary)
+            .and_then(|entry| entry.auxiliary_options)
+            .unwrap_or_default().rule.core_code()
+    }
+
+    pub(crate) fn selected_auxiliary_rule(&self) -> u32 {
+        self.selected_auxiliary_id().map_or(ffi::LX_AUXILIARY_RULE_NONE, |id| self.auxiliary_rule(id))
+    }
+
+    pub fn save_auxiliary_selection(&mut self, id: Option<&str>) -> Result<(), DictionaryLibraryError> {
+        self.ensure_writable_state()?;
+        if let Some(id) = id {
+            self.auxiliary_path(id)?;
+        }
+        let mut state = self.state.clone().expect("state checked above");
+        state.auxiliary = id.map(str::to_owned);
+        self.write_state(&state)?;
+        self.state = Some(state);
+        Ok(())
+    }
+
+    pub fn remove_auxiliary_dictionary(&mut self, id: &str) -> Result<(), DictionaryLibraryError> {
+        self.ensure_writable_state()?;
+        let mut state = self.state.clone().expect("state checked above");
+        let index = state.entries.iter()
+            .position(|entry| entry.id == id && entry.role == DictionaryRole::Auxiliary)
+            .ok_or_else(|| DictionaryLibraryError::InvalidInput(format!("unknown auxiliary dictionary: {id}")))?;
+        let entry = state.entries.remove(index);
+        validate_private_path(&self.root, &entry.path)?;
+        if state.auxiliary.as_deref() == Some(id) {
+            state.auxiliary = None;
+        }
+        // Revoke the catalog entry first: a cleanup failure cannot restore selection.
+        self.write_state(&state)?;
+        self.state = Some(state);
+        self.entries.retain(|entry| entry.id != id);
+        match fs::remove_file(self.root.join(entry.path)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn export_dictionary(
@@ -455,6 +640,10 @@ impl DictionaryLibrary {
     }
 
     fn write_state(&self, state: &DiskState) -> Result<(), DictionaryLibraryError> {
+        let user_root = self.root.parent().ok_or_else(|| {
+            DictionaryLibraryError::InvalidInput("dictionary library has no user root".into())
+        })?;
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(user_root)?;
         let mut bytes = serde_json::to_vec_pretty(state)?;
         bytes.push(b'\n');
         if bytes.len() > MAX_STATE_BYTES {
@@ -495,6 +684,30 @@ impl DictionaryLibrary {
             "Bundled domain",
             &self.bundled.domain,
         ));
+        for released in &self.bundled.auxiliary {
+            let options = AuxiliaryImportOptions { rule: released.rule, ..Default::default() };
+            let result = metadata_for_file_with_rule(&released.path, DictionaryRole::Auxiliary, released.rule);
+            let (entry_count, key_count, error) = match result {
+                Ok((length, sha256, entries, keys)) if length == released.byte_length
+                    && sha256.eq_ignore_ascii_case(&released.sha256) => (entries, keys, None),
+                Ok(_) => (0, 0, Some("发布辅助词库的校验值不匹配".to_owned())),
+                Err(error) => (0, 0, Some(error.to_string())),
+            };
+            entries.push(DictionaryEntry {
+                id: released.id.clone(),
+                role: DictionaryRole::Auxiliary,
+                display_name: released.id.trim_start_matches("released-auxiliary-").to_owned(),
+                path: released.path.clone(),
+                byte_length: released.byte_length,
+                sha256: released.sha256.clone(),
+                entry_count,
+                key_count,
+                auxiliary_options: Some(options),
+                bundled: true,
+                available: error.is_none(),
+                error,
+            });
+        }
         if let Some(state) = &self.state {
             let mut private = state
                 .entries
@@ -524,6 +737,7 @@ impl DictionaryLibrary {
                 sha256,
                 entry_count,
                 key_count,
+                auxiliary_options: None,
                 bundled: true,
                 available: true,
                 error: None,
@@ -537,6 +751,7 @@ impl DictionaryLibrary {
                 sha256: String::new(),
                 entry_count: 0,
                 key_count: 0,
+                auxiliary_options: None,
                 bundled: true,
                 available: false,
                 error: Some(error.to_string()),
@@ -566,6 +781,7 @@ impl DictionaryLibrary {
             sha256: entry.sha256.clone(),
             entry_count: entry.entry_count,
             key_count: entry.key_count,
+            auxiliary_options: (entry.role == DictionaryRole::Auxiliary).then(|| entry.auxiliary_options.unwrap_or_default()),
             bundled: false,
             available,
             error,
@@ -600,7 +816,11 @@ impl DictionaryLibrary {
                 "dictionary {id} has an invalid stable identity"
             )));
         }
-        let metadata = metadata_for_file(&entry.path, role)?;
+        if !entry.available {
+            return Err(DictionaryLibraryError::InvalidDictionary(format!("dictionary is unavailable: {id}")));
+        }
+        let rule = entry.auxiliary_options.unwrap_or_default().rule;
+        let metadata = metadata_for_file_with_rule(&entry.path, role, rule)?;
         if metadata.0 != entry.byte_length
             || !metadata.1.eq_ignore_ascii_case(&entry.sha256)
             || metadata.2 != entry.entry_count
@@ -733,6 +953,7 @@ fn default_state() -> DiskState {
         version: 1,
         base: "bundled-base".to_owned(),
         extensions: vec!["bundled-domain".to_owned()],
+        auxiliary: None,
         entries: Vec::new(),
         extra: BTreeMap::new(),
     }
@@ -744,7 +965,10 @@ fn validate_state(state: &DiskState) -> Result<(), DictionaryLibraryError> {
             "state exceeds {MAX_STATE_ENTRIES} entries"
         )));
     }
-    if state.base.is_empty() || state.extensions.iter().any(String::is_empty) {
+    if state.base.is_empty()
+        || state.extensions.iter().any(String::is_empty)
+        || state.auxiliary.as_ref().is_some_and(String::is_empty)
+    {
         return Err(DictionaryLibraryError::InvalidInput(
             "state contains an empty dictionary id".to_owned(),
         ));
@@ -780,7 +1004,7 @@ fn validate_state(state: &DiskState) -> Result<(), DictionaryLibraryError> {
             ));
         }
         validate_private_path(Path::new("."), &entry.path)?;
-        if entry.path != format!("files/{}.lx", entry.id) {
+        if entry.path != format!("files/{}.{}", entry.id, entry.role.owned_extension()) {
             return Err(DictionaryLibraryError::InvalidInput(
                 "state private path does not match its id".to_owned(),
             ));
@@ -805,13 +1029,6 @@ fn validate_private_path(root: &Path, relative: &str) -> Result<(), DictionaryLi
             "private path escapes the dictionary library".to_owned(),
         ));
     }
-    if components[1].as_os_str().to_str().is_none()
-        || !components[1].as_os_str().to_string_lossy().ends_with(".lx")
-    {
-        return Err(DictionaryLibraryError::InvalidInput(
-            "private path is not an .lx file".to_owned(),
-        ));
-    }
     let joined = root.join(path);
     if let Ok(canonical_root) = fs::canonicalize(root) {
         if let Ok(canonical_joined) = fs::canonicalize(&joined) {
@@ -825,7 +1042,7 @@ fn validate_private_path(root: &Path, relative: &str) -> Result<(), DictionaryLi
     Ok(())
 }
 
-fn validate_source_path(path: &Path) -> Result<(), DictionaryLibraryError> {
+fn validate_source_path(path: &Path, role: DictionaryRole) -> Result<(), DictionaryLibraryError> {
     validate_framed_path(path)?;
     if path
         .components()
@@ -841,10 +1058,14 @@ fn validate_source_path(path: &Path) -> Result<(), DictionaryLibraryError> {
             "dictionary source is not a regular file".to_owned(),
         ));
     }
-    if path.extension().and_then(|extension| extension.to_str()) != Some("lx") {
-        return Err(DictionaryLibraryError::InvalidInput(
-            "dictionary source must have a .lx extension".to_owned(),
-        ));
+    if !path.extension().and_then(|extension| extension.to_str())
+        .is_some_and(|extension| role.accepts_extension(extension))
+    {
+        return Err(DictionaryLibraryError::InvalidInput(format!(
+            "dictionary source must have a .{} extension{}",
+            role.owned_extension(),
+            if role == DictionaryRole::Auxiliary { " or .txt" } else { "" },
+        )));
     }
     Ok(())
 }
@@ -908,6 +1129,14 @@ fn validate_dictionary(
     path: &Path,
     role: DictionaryRole,
 ) -> Result<(usize, usize), DictionaryLibraryError> {
+    validate_dictionary_with_rule(path, role, AuxiliaryRule::None)
+}
+
+fn validate_dictionary_with_rule(
+    path: &Path,
+    role: DictionaryRole,
+    rule: AuxiliaryRule,
+) -> Result<(usize, usize), DictionaryLibraryError> {
     match role {
         DictionaryRole::Base => {
             let base = Base::open(path)
@@ -919,6 +1148,26 @@ fn validate_dictionary(
                 .map_err(|error| DictionaryLibraryError::InvalidDictionary(error.to_string()))?;
             Ok((dictionary.len(), dictionary.key_count()))
         }
+        DictionaryRole::Auxiliary => {
+            let path = path.to_str().ok_or_else(|| {
+                DictionaryLibraryError::InvalidInput("辅助词库路径不是 UTF-8".to_owned())
+            })?;
+            let bytes = ffi::LxBytes {
+                ptr: path.as_ptr(),
+                len: u32::try_from(path.len()).map_err(|_| {
+                    DictionaryLibraryError::InvalidInput("辅助词库路径过长".to_owned())
+                })?,
+                _pad: 0,
+            };
+            let mut stats = std::mem::MaybeUninit::uninit();
+            // SAFETY: path is borrowed and Core initializes stats on success.
+            let status = unsafe { ffi::lx_auxiliary_inspect_table(bytes, rule.core_code(), stats.as_mut_ptr()) };
+            if status != ffi::LxStatus::Ok {
+                return Err(DictionaryLibraryError::InvalidDictionary(format!("辅助码表无法读取：{status:?}")));
+            }
+            let stats = unsafe { stats.assume_init() };
+            Ok((stats.usable as usize, stats.read as usize))
+        }
     }
 }
 
@@ -926,9 +1175,17 @@ fn metadata_for_file(
     path: &Path,
     role: DictionaryRole,
 ) -> Result<(u64, String, usize, usize), DictionaryLibraryError> {
-    validate_source_path(path)?;
+    metadata_for_file_with_rule(path, role, AuxiliaryRule::None)
+}
+
+fn metadata_for_file_with_rule(
+    path: &Path,
+    role: DictionaryRole,
+    rule: AuxiliaryRule,
+) -> Result<(u64, String, usize, usize), DictionaryLibraryError> {
+    validate_source_path(path, role)?;
     let (length, sha256) = bounded_hash(path)?;
-    let (entry_count, key_count) = validate_dictionary(path, role)?;
+    let (entry_count, key_count) = validate_dictionary_with_rule(path, role, rule)?;
     Ok((length, sha256, entry_count, key_count))
 }
 

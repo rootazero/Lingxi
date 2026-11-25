@@ -1,4 +1,13 @@
-use crate::candidate_layout::{layout_candidate_popup, CellMeasure};
+use crate::candidate_layout::{self, CellMeasure, PopupLayout, Presentation};
+
+fn layout_candidate_popup(
+    cells: &[CellMeasure],
+    anchor: RECT,
+    work: RECT,
+    dpi: u32,
+) -> Option<PopupLayout> {
+    candidate_layout::layout_candidate_popup(cells, anchor, work, dpi, Presentation::default())
+}
 use crate::keys::Draft;
 use windows::Win32::Foundation::RECT;
 
@@ -10,6 +19,14 @@ fn candidate_popup_keeps_highlight_and_ordinal_from_draft() {
             .map(|i| format!("候选{i}𠮷{}", "你好".repeat(i)))
             .collect(),
         highlighted: 8,
+        page_size: 9,
+        annotations: Vec::new(),
+        auxiliary_trigger: None,
+        auxiliary_active: false,
+        accepts_semicolon: false,
+        pinyin: String::new(),
+        vertical: false,
+        width_dip: 520,
     };
     let items = crate::candidate_popup::popup_items(&draft);
     assert_eq!(items.len(), 9);
@@ -33,6 +50,57 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         right,
         bottom,
     }
+}
+
+#[test]
+fn popup_presentation_reserves_pinyin_header_and_honors_orientation_and_width_at_150_percent() {
+    let cells: Vec<_> = (0..5)
+        .map(|_| CellMeasure {
+            ordinal_width: 12,
+            word_width: 120,
+            height: 24,
+        })
+        .collect();
+    let anchor = rect(20, 30, 22, 53);
+    let work = rect(0, 0, 1920, 1080);
+    let horizontal = candidate_layout::layout_candidate_popup(
+        &cells,
+        anchor,
+        work,
+        144,
+        Presentation {
+            vertical: false,
+            max_width_dip: Some(280),
+            header_height: 22,
+        },
+    )
+    .unwrap();
+    assert!(horizontal.bounds.right - horizontal.bounds.left <= 420);
+    assert_eq!(
+        horizontal.cells[0].bounds.top,
+        horizontal.cells[1].bounds.top
+    );
+    assert!(horizontal.header.unwrap().bottom < horizontal.cells[0].bounds.top);
+    assert_eq!(horizontal.cells.len(), cells.len());
+
+    let vertical = candidate_layout::layout_candidate_popup(
+        &cells,
+        anchor,
+        work,
+        144,
+        Presentation {
+            vertical: true,
+            max_width_dip: None,
+            header_height: 0,
+        },
+    )
+    .unwrap();
+    assert!(vertical.header.is_none());
+    assert!(vertical
+        .cells
+        .windows(2)
+        .all(|pair| pair[0].bounds.bottom < pair[1].bounds.top));
+    assert_eq!(vertical.cells.len(), cells.len());
 }
 
 #[test]

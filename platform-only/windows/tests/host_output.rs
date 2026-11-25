@@ -153,6 +153,7 @@ fn configure_l3(host: &mut WindowsHost, master: bool, consent: bool, provider: P
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint.clone(),
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: Some(lingxi_windows::ai::CloudConsentRecord {
             origin: view
                 .cloud_endpoint
@@ -359,6 +360,7 @@ fn failed_l3_config_save_preserves_previous_runtime_gate() {
             local_model: view.local_model,
             cloud_endpoint: view.cloud_endpoint,
             cloud_model: view.cloud_model,
+            response_speed: view.response_speed,
             cloud_consent: view.cloud_consent,
             cloud_key: SecretUpdate::Keep,
         })
@@ -393,6 +395,7 @@ fn failed_l3_config_save_preserves_previous_runtime_gate() {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: SecretUpdate::Keep,
     });
@@ -746,6 +749,7 @@ fn correction_preview_is_invalidated_by_config_provider_and_catalog_transitions(
             local_model: view.local_model,
             cloud_endpoint: view.cloud_endpoint,
             cloud_model: view.cloud_model,
+            response_speed: view.response_speed,
             cloud_consent: view.cloud_consent,
             cloud_key: lingxi_windows::ai::SecretUpdate::Keep,
         })
@@ -1520,6 +1524,7 @@ fn config_provider_reload_and_real_catalog_adoption_revoke_proof() {
         local_model: view.local_model,
         cloud_endpoint: view.cloud_endpoint,
         cloud_model: view.cloud_model,
+        response_speed: view.response_speed,
         cloud_consent: view.cloud_consent,
         cloud_key: lingxi_windows::ai::SecretUpdate::Keep,
     })

@@ -2,24 +2,125 @@
 // AiWorkbench.fixture owns an isolated native config under the ignored test tree.
 import { expect, open, test } from "nsh/test";
 
-test("native preferences smoke keeps eight pages and scheme choices usable", async () => {
-  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 1000, height: 800 });
+test("native preferences smoke keeps ten pages and scheme choices usable", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
   await app.press("加载真实原生宿主");
   await app.waitFor("设置分类：中文输入", { timeout: 20000 });
-  for (const width of [1000, 640]) {
-    await app.setViewport(width, 800);
-    for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计"]) {
+  const window = app.window("main");
+  await app.waitUntil(() => window.state()?.contentBounds.size.height === 600, { timeout: 3000 });
+  expect(window.state()?.contentBounds.size).toEqual({ width: 820, height: 600 });
+  for (const [width, height] of [[820, 600], [780, 540]]) {
+    if (width === 780) await app.setViewport(width, height);
+    expect(window.state()?.contentBounds.size).toEqual({ width, height });
+    for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计", "高级", "关于"]) {
       await app.press(`设置分类：${category}`);
       expect(app.shows(`设置分类：${category}`)).toBe(true);
     }
+    await app.press("设置分类：云服务");
+    await app.press("AI 模式：云端");
+    await app.scroll("preferences-page-scroll", 800);
+    expect(app.shows("保存 AI 设置")).toBe(true);
     await app.press("设置分类：中文输入");
-    await app.press("全拼 · quanpin");
+    await app.press("输入方式：全拼");
+    await app.press("应用输入设置");
     expect(app.texts()).toContain("输入方案：quanpin");
+    await app.press("输入方式：双拼");
     await app.press("小鹤双拼 · xiaohe");
+    expect(app.texts()).toContain("输入方案：quanpin");
+    await app.press("应用输入设置");
     expect(app.texts()).toContain("输入方案：xiaohe");
     await app.keyboard.press("Escape");
   }
   app.dispose();
+});
+
+test("native preferences reveals only its isolated configuration in Explorer", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：高级", { timeout: 20000 });
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("无法打开位置：配置文件不存在");
+    await app.press("设置分类：中文输入");
+    await app.press("输入方式：双拼");
+    await app.press("小鹤双拼 · xiaohe");
+    await app.press("应用输入设置");
+    await app.waitFor("输入设置已应用并保存。");
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("已在资源管理器中定位配置文件。");
+  } finally {
+    app.dispose();
+  }
+});
+
+test("native preferences opens its isolated data directory in Explorer", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：高级", { timeout: 20000 });
+    await app.press("设置分类：高级");
+    await app.press("打开数据目录");
+    await app.waitFor("已打开数据目录。");
+  } finally {
+    app.dispose();
+  }
+});
+
+test("native input preview opens the v toolbar and reports a missing catalog", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    await app.press("拼音输入框");
+    await app.keyboard.press("v");
+    await app.keyboard.press("space");
+    await app.waitFor("Emoji／符号资源不可用");
+    await app.press("关闭工具栏");
+    expect(app.shows("关闭工具栏")).toBe(false);
+  } finally {
+    app.dispose();
+  }
+});
+
+// Run with --target windows --foreground to exercise the verified branch.
+// In background or headless tests, L1 works without recording private data.
+test("native L1 history and Core statistics require an owned foreground target", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", {
+    platform: "windows", width: 820, height: 600, host: { params: { verifiedHistory: true } },
+  });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：统计", { timeout: 20000 });
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    await app.press("拼音输入框");
+    for (const letter of "nihao") await app.keyboard.press(letter);
+    await app.waitFor("候选 1 你好");
+    await app.keyboard.press("space");
+    await app.waitFor("已提交：你好");
+    const fallback = app.texts().some((text) => text.includes("已回退到基础 L1 输入"));
+    await app.press("设置");
+    await app.press("设置分类：统计");
+    await app.waitFor("累计约等于 0 本中文书（按每本 500 字估算）。");
+    expect(app.texts().some((text) => text.includes(`活跃输入：${fallback ? 0 : 1} 天。`))).toBe(true);
+    await app.press("设置分类：通用");
+    await app.scroll("preferences-page-scroll", 1000);
+    await app.press("刷新历史计数");
+    if (fallback) {
+      await app.waitFor("0 条 · 0 字节");
+    } else {
+      await app.waitUntil(() => app.texts().some((text) => /^1 条 · [1-9]/.test(text)), { timeout: 5000 });
+    }
+    await app.press("清空输入历史");
+    await app.press("确认清空输入历史");
+    await app.waitFor("0 条 · 0 字节");
+  } finally {
+    app.dispose();
+  }
 });
 
 test("native candidate disclosure keeps original words reachable", async () => {

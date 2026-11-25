@@ -13,6 +13,8 @@ import type {
   InputMode,
   InputState,
   WindowInput,
+  WorkbenchHistoryResult,
+  WorkbenchStatistics,
   LearningOperationResult,
   LearningOperationStatus,
   LearningStatistics,
@@ -22,12 +24,17 @@ import type {
   DictionaryRole,
   InfoResult,
   SettingsResult,
+  OfflinePublicationStatus,
   SupplementalSources,
   OutputProofStatus,
   OutputSnapshot,
+  PreferencesLocation,
+  PreferencesLocationResult,
+  UtilityToolbarAction,
 } from "./native";
 
 export type WorkbenchHost = {
+  openMicrophoneSettings?(): PreferencesLocationResult;
   voiceState(): VoiceState;
   startVoice(): VoiceState;
   finishVoice(session: string): VoiceState;
@@ -38,6 +45,7 @@ export type WorkbenchHost = {
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
+  utilityToolbarAction?(action: UtilityToolbarAction, value: string): DesktopSnapshot;
   outputSnapshot(): OutputSnapshot;
   outputProof(): OutputProofStatus;
   aiPreferences(): AiPreferences;
@@ -60,12 +68,21 @@ export type WorkbenchHost = {
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
+  offlinePublication?(): { status: OfflinePublicationStatus };
+  retryOfflinePublication?(): { status: OfflinePublicationStatus };
+  openPreferencesLocation?(target: PreferencesLocation): PreferencesLocationResult;
   supplementalSources(): SupplementalSources;
   dictionaryLibrary(): DictionaryLibrarySnapshot;
   importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;
   selectBaseDictionary(id: string): DictionaryOperationResult;
+  importAuxiliaryDictionary?(source: string, options: import("./native").AuxiliaryImportOptions): DictionaryOperationResult;
+  selectAuxiliaryDictionary?(id: string): DictionaryOperationResult;
+  removeAuxiliaryDictionary?(id: string): DictionaryOperationResult;
   setExtensionEnabled(id: string, enabled: boolean): DictionaryOperationResult;
   exportDictionary(id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult;
+  workbenchStatistics?(): WorkbenchStatistics | null;
+  workbenchHistoryStatus?(): WorkbenchHistoryResult;
+  clearWorkbenchHistory?(): WorkbenchHistoryResult;
   learningStatistics(): LearningOperationResult;
   clearLearningStatistics(): LearningOperationResult;
   clearPersonalExpressions(): LearningOperationResult;
@@ -130,7 +147,7 @@ export class WorkbenchController {
     this.state.voice = this.host.startVoice();
     onChange();
     const session = this.state.voice.session;
-    while (!this.disposed && epoch === this.voiceEpoch && voiceActive(this.state.voice)) {
+    while (!this.disposed && epoch === this.voiceEpoch && (voiceActive(this.state.voice) || this.state.voice.ticket)) {
       const generation = this.state.voice.generation;
       try {
         // One native event wait; no render/timer polling or transcript delivery from JS.

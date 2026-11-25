@@ -77,6 +77,26 @@ fn default_candidate_horizontal_width() -> u32 {
     398
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PagingKeys {
+    #[default]
+    Both,
+    MinusEquals,
+    Brackets,
+    ArrowsOnly,
+}
+
+impl PagingKeys {
+    pub fn punctuation_delta(self, key: &str) -> Option<i16> {
+        match (self, key) {
+            (Self::Both | Self::MinusEquals, "-") | (Self::Both | Self::Brackets, "[") => Some(-1),
+            (Self::Both | Self::MinusEquals, "=") | (Self::Both | Self::Brackets, "]") => Some(1),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopConfig {
@@ -108,9 +128,31 @@ pub struct DesktopConfig {
     pub smart_punctuation_enabled: bool,
     #[serde(default = "default_page_size")]
     pub page_size: u8,
+    #[serde(rename = "pagingKeys")]
+    pub paging_keys: PagingKeys,
+    #[serde(rename = "spacingHanLatin")]
+    pub spacing_han_latin: bool,
+    #[serde(rename = "spacingHanDigit")]
+    pub spacing_han_digit: bool,
+    #[serde(rename = "dateTimeCandidatesEnabled")]
+    pub date_time_candidates_enabled: bool,
+    #[serde(rename = "vShortcutsEnabled")]
+    pub v_shortcuts_enabled: bool,
+    pub auxiliary: AuxiliarySettings,
+    pub voice: VoicePreferences,
     #[serde(default = "default_selection_threshold")]
     pub selection_threshold: u32,
     pub learning_paused: bool,
+    #[serde(rename = "privacyMode")]
+    pub privacy_mode: bool,
+    #[serde(rename = "workbenchDisableAI")]
+    pub workbench_disable_ai: bool,
+    #[serde(rename = "workbenchDisableLearning")]
+    pub workbench_disable_learning: bool,
+    #[serde(rename = "workbenchDisableHistory")]
+    pub workbench_disable_history: bool,
+    #[serde(rename = "workbenchHistory")]
+    pub workbench_history: crate::WorkbenchHistorySettings,
     #[serde(default = "default_true")]
     pub english_candidates_enabled: bool,
     #[serde(default = "default_true")]
@@ -133,6 +175,60 @@ pub struct DesktopConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AuxiliarySettings {
+    pub enabled: bool,
+    pub trigger: String,
+    pub show_annotations: bool,
+    pub keep_empty: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for AuxiliarySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trigger: ";".to_owned(),
+            show_annotations: false,
+            keep_empty: true,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Preferences for local, foreground-only Workbench dictation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoicePreferences {
+    pub enabled: bool,
+    pub overlay_dismiss_ms: u32,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for VoicePreferences {
+    fn default() -> Self {
+        Self { enabled: true, overlay_dismiss_ms: 15_000, extra: BTreeMap::new() }
+    }
+}
+
+impl AuxiliarySettings {
+    pub(crate) fn trigger_byte(&self) -> u8 {
+        match self.trigger.as_bytes() {
+            [byte] if byte.is_ascii_punctuation() && *byte != b'\'' => *byte,
+            _ => b';',
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub(crate) fn workbench_learning_enabled(&self) -> bool {
+        !self.learning_paused && !self.privacy_mode && !self.workbench_disable_learning
+    }
+}
+
 impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
@@ -144,8 +240,20 @@ impl Default for DesktopConfig {
             smart_punctuation_enabled: true,
             jianpin_enabled: true,
             page_size: default_page_size(),
+            paging_keys: PagingKeys::default(),
+            spacing_han_latin: false,
+            spacing_han_digit: false,
+            date_time_candidates_enabled: true,
+            v_shortcuts_enabled: true,
+            auxiliary: AuxiliarySettings::default(),
+            voice: VoicePreferences::default(),
             selection_threshold: default_selection_threshold(),
             learning_paused: false,
+            privacy_mode: false,
+            workbench_disable_ai: false,
+            workbench_disable_learning: false,
+            workbench_disable_history: false,
+            workbench_history: crate::WorkbenchHistorySettings::default(),
             english_candidates_enabled: true,
             emoji_candidates_enabled: true,
             show_pinyin_in_candidates: false,
@@ -291,6 +399,7 @@ pub struct OutputSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateItem {
     pub text: String,
+    pub auxiliary_annotation: String,
     pub key_span: u32,
     pub kind: u32,
     pub source: u32,
@@ -298,7 +407,26 @@ pub struct CandidateItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UtilityToolItem {
+    pub token: String,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UtilityToolbar {
+    pub kind: String,
+    pub query: String,
+    pub items: Vec<UtilityToolItem>,
+    pub has_more: bool,
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopSnapshot {
+    pub auxiliary_code: String,
+    pub auxiliary_active: bool,
+    pub auxiliary_available: bool,
     pub status: String,
     pub generation: u64,
     pub preedit: Vec<PreeditItem>,
@@ -308,6 +436,7 @@ pub struct DesktopSnapshot {
     pub window_start: u32,
     pub highlight: u32,
     pub has_more: bool,
+    pub utility_toolbar: Option<UtilityToolbar>,
     pub commit: String,
     pub error: String,
 }
@@ -324,6 +453,10 @@ impl Default for DesktopSnapshot {
             window_start: 0,
             highlight: 0,
             has_more: false,
+            utility_toolbar: None,
+            auxiliary_code: String::new(),
+            auxiliary_active: false,
+            auxiliary_available: false,
             commit: String::new(),
             error: String::new(),
         }

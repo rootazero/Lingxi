@@ -11,6 +11,7 @@ ai = { path = "../../core/crates/ai" }
 engine = { path = "../../core/crates/engine" }
 ffi = { path = "../../core/crates/ffi" }
 format = { path = "../../core/crates/format" }
+lingxi-windows-offline-settings = { path = "offline-settings" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -18,6 +19,7 @@ ureq = "3"
 httpdate = "1"
 
 [workspace]
+exclude = ["offline-settings"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", default-features = false, features = [
@@ -28,5 +30,9 @@ windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
+    "Win32_System_SystemInformation",
     "Win32_Networking_WinHttp",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }

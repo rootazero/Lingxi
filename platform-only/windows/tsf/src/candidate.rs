@@ -73,10 +73,12 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
         if count.is_null() || (capacity > 0 && indexes.is_null()) {
             return Err(E_INVALIDARG.into());
         }
+        let draft = self.draft.borrow();
+        let pages = draft.candidates.len().div_ceil(draft.page_size);
         unsafe {
-            count.write(1);
-            if capacity > 0 {
-                indexes.write(0);
+            count.write(pages as u32);
+            for index in 0..pages.min(capacity as usize) {
+                indexes.add(index).write((index * draft.page_size) as u32);
             }
         }
         Ok(())
@@ -85,7 +87,8 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
         Err(E_NOTIMPL.into())
     }
     fn GetCurrentPage(&self) -> Result<u32> {
-        Ok(0)
+        let draft = self.draft.borrow();
+        Ok((draft.page_start() / draft.page_size) as u32)
     }
 }
 

@@ -475,12 +475,37 @@ fn candidate_popup_prepares_all_measures_and_reserves_hidden_ordinals() {
 
 #[cfg(test)]
 #[test]
-fn candidate_popup_measures_the_gdi_end_ellipsis_in_the_body_font() {
+fn candidate_popup_paints_the_entire_marker_at_the_exact_ellipsis_threshold() {
+    use crate::candidate_layout::layout_measured_candidate_popup;
+
+    struct OffscreenDc(HDC);
+    impl Drop for OffscreenDc {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+
     let popup = CandidatePopup::new(HWND::default()).unwrap();
     let hwnd = popup.state.hwnd.get();
-    let dc = MeasureDc::new(hwnd).unwrap();
+    let window_dc = MeasureDc::new(hwnd).unwrap();
+    let offscreen = OffscreenDc(unsafe { CreateCompatibleDC(Some(window_dc.1)) });
+    let dc = offscreen.0;
+    assert!(!dc.is_invalid());
     let mut draft = measurement_test_draft();
     draft.candidates = vec!["W".repeat(32)];
+    let white = COLORREF(0x00ff_ffff);
+    let black = COLORREF(0);
+    let colors = Palette {
+        background: white,
+        outline: white,
+        foreground: black,
+        ordinal: black,
+        selected: white,
+        selected_text: black,
+    };
+    let background = GdiObject::new(unsafe { CreateSolidBrush(white) }.into()).unwrap();
     for dpi in [96, 144, 192] {
         let prepared = PreparedL1Popup::measure(hwnd, &draft, dpi).unwrap();
         let marker_width = prepared.ellipsis_width_px;
@@ -490,44 +515,50 @@ fn candidate_popup_measures_the_gdi_end_ellipsis_in_the_body_font() {
             + scale(4, dpi).unwrap()
             + prepared.measures[0].ordinal_width;
         assert!(prepared.pack(chrome + marker_width - 1).is_none());
-        assert!(prepared.pack(chrome + marker_width).is_some());
-
-        // Observe the actual marker returned by GDI on a disposable text buffer.
-        let mut text = [0; 36];
-        text[..32].fill(b'W' as u16);
-        let mut bounds = RECT {
-            right: marker_width,
-            bottom: prepared.measures[0].height,
+        let rows = prepared.pack(chrome + marker_width).unwrap();
+        let work = RECT {
+            right: chrome + marker_width,
+            bottom: 300,
             ..Default::default()
         };
-        {
-            let _font = SelectedObject::new(dc.1, &prepared.fonts.word).unwrap();
-            assert_ne!(
-                unsafe {
-                    DrawTextW(
-                        dc.1,
-                        &mut text,
-                        &mut bounds,
-                        DT_SINGLELINE
-                            | DT_VCENTER
-                            | DT_NOPREFIX
-                            | DT_END_ELLIPSIS
-                            | DT_MODIFYSTRING,
-                    )
-                },
-                0
-            );
-            let rendered = text.split(|&c| c == 0).next().unwrap();
-            assert!(rendered.ends_with(&END_ELLIPSIS), "DPI {dpi}: {rendered:?}");
-            let mut actual = SIZE::default();
-            let marker = &rendered[rendered.len() - END_ELLIPSIS.len()..];
-            assert!(unsafe { GetTextExtentPoint32W(dc.1, marker, &mut actual) }.as_bool());
-            assert!(actual.cx > 0 && actual.cx <= marker_width);
-            eprintln!(
-                "DPI {dpi}: reserved {marker_width} px, GDI marker {} px",
-                actual.cx
-            );
-        }
+        let page = layout_measured_candidate_popup(&rows, 0..1, RECT::default(), work).unwrap();
+        let mut frame = prepared.frame(page, 0..1, 0).unwrap().unwrap();
+        let bounds = frame.layout.bounds;
+        let bitmap = GdiObject::new(
+            unsafe {
+                CreateCompatibleBitmap(
+                    window_dc.1,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                )
+            }
+            .into(),
+        )
+        .unwrap();
+        let _bitmap = SelectedObject::new(dc, &bitmap).unwrap();
+        let word = frame.layout.cells[0].word;
+        assert_eq!(word.right - word.left, marker_width);
+        let pixels = || {
+            (word.top..word.bottom)
+                .flat_map(|y| (word.left..word.right).map(move |x| unsafe { GetPixel(dc, x, y).0 }))
+                .collect::<Vec<_>>()
+        };
+
+        frame.paint(dc, colors).unwrap();
+        assert_eq!(frame.items[0].word, prepared.words[0]);
+        let actual = pixels();
+        // Compare to a marker alone drawn with the same font and rectangle.
+        assert_ne!(unsafe { FillRect(dc, &word, HBRUSH(background.0 .0)) }, 0);
+        let mut marker = END_ELLIPSIS;
+        draw_text(dc, &prepared.fonts.word, &mut marker, word, black, false).unwrap();
+        let expected = pixels();
+        assert!(expected.iter().all(|&pixel| pixel != CLR_INVALID));
+        assert!(expected.iter().any(|&pixel| pixel != white.0));
+        assert!(
+            actual == expected,
+            "DPI {dpi}: painted word is not the standalone ellipsis at {marker_width} px"
+        );
+        eprintln!("DPI {dpi}: rendered standalone marker at {marker_width} px");
     }
 }
 
@@ -682,6 +713,16 @@ impl PreparedL1Popup {
         {
             return Ok(None);
         }
+        let word_ellipses = self.measures[page.page.clone()]
+            .iter()
+            .zip(&page.popup.cells)
+            .map(|(measure, cell)| {
+                (measure.word_width > cell.word.right - cell.word.left).then(|| RECT {
+                    left: cell.word.right - self.ellipsis_width_px,
+                    ..cell.word
+                })
+            })
+            .collect();
         let items = page
             .page
             .map(|index| PopupItem {
@@ -694,20 +735,22 @@ impl PreparedL1Popup {
                 selected: index == selected,
             })
             .collect();
-        Frame::new(
+        let mut frame = Frame::new(
             page.popup,
             items,
             self.pinyin.clone(),
             Rc::clone(&self.fonts),
             self.dpi,
-        )
-        .map(Some)
+        )?;
+        frame.word_ellipses = word_ellipses;
+        Ok(Some(frame))
     }
 }
 
 struct Frame {
     layout: PopupLayout,
     items: Vec<PopupItem>,
+    word_ellipses: Vec<Option<RECT>>,
     pinyin: Vec<u16>,
     fonts: Rc<PopupFonts>,
     panel_diameter: i32,
@@ -765,6 +808,7 @@ impl Frame {
         Ok(Self {
             layout,
             items,
+            word_ellipses: Vec::new(),
             pinyin,
             fonts,
             panel_diameter: scale(12, dpi)?,
@@ -812,7 +856,7 @@ impl Frame {
                 true,
             )?;
         }
-        for (cell, item) in self.layout.cells.iter().zip(&mut self.items) {
+        for (index, (cell, item)) in self.layout.cells.iter().zip(&mut self.items).enumerate() {
             let ordinal = if item.selected {
                 colors.selected_text
             } else {
@@ -831,7 +875,18 @@ impl Frame {
                 ordinal,
                 false,
             )?;
-            draw_text(dc, &self.fonts.word, &mut item.word, cell.word, word, true)?;
+            if let Some(marker) = self.word_ellipses.get(index).copied().flatten() {
+                // GDI's automatic ellipsis can put a prefix in the marker's space.
+                let prefix = RECT {
+                    right: marker.left,
+                    ..cell.word
+                };
+                draw_text(dc, &self.fonts.word, &mut item.word, prefix, word, false)?;
+                let mut text = END_ELLIPSIS;
+                draw_text(dc, &self.fonts.word, &mut text, marker, word, false)?;
+            } else {
+                draw_text(dc, &self.fonts.word, &mut item.word, cell.word, word, true)?;
+            }
         }
         Ok(())
     }

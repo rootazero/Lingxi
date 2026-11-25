@@ -53,6 +53,57 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 }
 
 #[test]
+fn popup_presentation_reserves_pinyin_header_and_honors_orientation_and_width_at_150_percent() {
+    let cells: Vec<_> = (0..5)
+        .map(|_| CellMeasure {
+            ordinal_width: 12,
+            word_width: 120,
+            height: 24,
+        })
+        .collect();
+    let anchor = rect(20, 30, 22, 53);
+    let work = rect(0, 0, 1920, 1080);
+    let horizontal = candidate_layout::layout_candidate_popup(
+        &cells,
+        anchor,
+        work,
+        144,
+        Presentation {
+            vertical: false,
+            max_width_dip: Some(280),
+            header_height: 22,
+        },
+    )
+    .unwrap();
+    assert!(horizontal.bounds.right - horizontal.bounds.left <= 420);
+    assert_eq!(
+        horizontal.cells[0].bounds.top,
+        horizontal.cells[1].bounds.top
+    );
+    assert!(horizontal.header.unwrap().bottom < horizontal.cells[0].bounds.top);
+    assert_eq!(horizontal.cells.len(), cells.len());
+
+    let vertical = candidate_layout::layout_candidate_popup(
+        &cells,
+        anchor,
+        work,
+        144,
+        Presentation {
+            vertical: true,
+            max_width_dip: None,
+            header_height: 0,
+        },
+    )
+    .unwrap();
+    assert!(vertical.header.is_none());
+    assert!(vertical
+        .cells
+        .windows(2)
+        .all(|pair| pair[0].bounds.bottom < pair[1].bounds.top));
+    assert_eq!(vertical.cells.len(), cells.len());
+}
+
+#[test]
 fn popup_layout_fits_only_measured_content() {
     let measures = (0..6)
         .map(|i| CellMeasure {

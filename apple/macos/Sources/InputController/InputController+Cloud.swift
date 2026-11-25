@@ -290,7 +290,7 @@ extension InputController {
             // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
             if let schemeCode, let scheme, !isWubiActive {
                 try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
-                try recordSuccessfulPhoneticScheme(scheme, in: &updated)
+                recordSuccessfulPhoneticScheme(scheme, in: &updated)
             }
             _ = try bridge.setJianpin(jianpin)
         }

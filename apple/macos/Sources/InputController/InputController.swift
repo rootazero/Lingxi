@@ -110,6 +110,9 @@ public final class InputController: IMKInputController {
     let secureInputProvider: @Sendable () -> Bool
     private var effectiveSchemeCode: UInt32 = HostConfig.schemeQuanpin
     private var lastSuccessfulPhoneticScheme: String?
+    private(set) var wubiFallbackReason: WubiFallbackReason?
+    enum WubiFallbackReason { case tableUnavailable, readinessFailed, schemeRejected }
+    var utilitySchemeEpoch: UInt64 = 0
     var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
     var bridge: RustHostBridge?
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
@@ -553,13 +556,17 @@ public final class InputController: IMKInputController {
         return preferred && ready && idle ? HostConfig.schemeWubi86 : nil
     }
 
-    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) throws {
+    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) {
         lastSuccessfulPhoneticScheme = scheme
         guard stored.lastSuccessfulNonWubiScheme != scheme else { return }
         var updated = stored
         updated.lastSuccessfulNonWubiScheme = scheme
-        try configStore.save(updated)
-        stored = updated
+        do {
+            try configStore.save(updated)
+            stored = updated
+        } catch {
+            NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+        }
     }
 
     private func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
@@ -572,10 +579,24 @@ public final class InputController: IMKInputController {
             ? (lastSuccessfulPhoneticScheme.flatMap(Self.schemeCode(for:)) ?? Self.initialSchemeCode(for: stored))
             : Self.initialSchemeCode(for: stored)
         let switched = hostContext.sync { () -> Bool in
-            guard let ready = try? bridge.isWubi86Ready(),
-                  let target = Self.wubiTransitionTarget(preferred: preferred, active: isWubiActive,
-                                                        ready: ready, idle: idle, phonetic: fallback),
-                  (try? bridge.setScheme(target)) != nil else { return false }
+            let ready: Bool
+            do { ready = try bridge.isWubi86Ready() }
+            catch {
+                wubiFallbackReason = .readinessFailed
+                return false
+            }
+            wubiFallbackReason = preferred && !ready ? .tableUnavailable : nil
+            guard let target = Self.wubiTransitionTarget(preferred: preferred, active: isWubiActive,
+                                                         ready: ready, idle: idle, phonetic: fallback) else { return false }
+            do { _ = try bridge.setScheme(target) }
+            catch {
+                wubiFallbackReason = .schemeRejected
+                return false
+            }
+            utilitySchemeEpoch &+= 1
+            utilityFrameSnapshot = nil
+            _ = try? bridge.utilities(.targetChanged(0), context: .init(
+                nowMs: Self.monotonicMilliseconds(), targetToken: 0))
             effectiveSchemeCode = target
             resetEngineOnHostQueue(nowMs: Self.monotonicMilliseconds())
             return true
@@ -590,6 +611,15 @@ public final class InputController: IMKInputController {
         let trackB = self.trackB
         MainActor.assumeIsolated {
             trackB?.inputSchemeBoundary()
+            controller.translationExecutor?.cancelAll()
+            controller.translationPanel?.close()
+            controller.translationTarget = nil
+            controller.translationLastEffects = []
+            controller.translationNormalFrame = nil
+            if controller.inputMode == .translation { controller.inputMode = .chinese }
+            controller.utilityRefreshTimer?.invalidate()
+            controller.utilityRefreshTimer = nil
+            controller.dismissUtilityPanel()
             panel.hide()
         }
         if !idle {
@@ -600,12 +630,8 @@ public final class InputController: IMKInputController {
         if !isWubiActive {
             if !preferred {
                 var updated = stored
-                do {
-                    try recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
-                    config = updated
-                } catch {
-                    NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
-                }
+                recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
+                config = updated
             }
             if let client { activatePrediction(client: client) }
         }
@@ -626,7 +652,7 @@ public final class InputController: IMKInputController {
             if !isWubiActive {
                 try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
                 if stored.inputMethod != .wubi {
-                    try recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
+                    recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
                 }
             }
             config = stored
@@ -869,6 +895,7 @@ public final class InputController: IMKInputController {
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) {
         self.panel = panel
         self.bridge = bridge
+        self.effectiveSchemeCode = bridge.config.scheme
         self.bridgeError = nil
         self.navigation = CandidateNavigationCoordinator(bridge: bridge)
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
@@ -1337,9 +1364,6 @@ public final class InputController: IMKInputController {
         let (visible, originatingFrame) = MainActor.assumeIsolated { (panel.visibleSnapshot, panel.currentFrame) }
         let nowMs = Self.monotonicMilliseconds()
 
-        if isWubiActive {
-            guard case .l1 = payload.target else { return true }
-        }
         // `.english` 只属于显式 Shift ASCII 组合态的旧 overlay：Rust EnglishLayer 产出的
         // 英语是普通 L1 候选（`.l1` + 绝对下标），走下方统一 L1 `Select` 管线。
         // 非显式模式下出现的英文载荷一律按 stale 消费，绝不 `commitGeneratedText`。
@@ -1348,10 +1372,19 @@ public final class InputController: IMKInputController {
             // 整词精确命中（lead）与完整中文候选共存时仍可提交：身份以面板当前 lead 为准，
             // 不能凭文本反推（前缀兜底与 lead 是两套注入策略，门禁不同）。
             let isLead = MainActor.assumeIsolated { panel.leadSelectionPayload() == payload }
+            if isWubiActive, !isLead {
+                let isVisible = MainActor.assumeIsolated {
+                    (UInt8(0)..<10).contains { panel.visibleSelectionPayload(forSlot: $0) == payload }
+                }
+                guard isVisible else { return true }
+            }
             return selectEnglishCandidate(payload: payload, text: text,
                                           composition: composition, nowMs: nowMs, isLead: isLead)
         }
 
+        if isWubiActive {
+            guard case .l1 = payload.target else { return true }
+        }
         // L2 独立 token 域：绝不折算成 L1 下标，也不按文字反查。
         if case let .l2(tokenID, tokenGeneration, stamp) = payload.target {
             return selectL2Candidate(payload: payload, tokenID: tokenID,
@@ -1468,6 +1501,7 @@ public final class InputController: IMKInputController {
             panel.setLeadEnglish(nil)
         }
         clearSupplementFocus()
+        shiftASCIIComposition = nil
         commitGeneratedText(text, client: client, kind: .candidate)
         return true
     }
@@ -2384,7 +2418,7 @@ public final class InputController: IMKInputController {
             && inputMode == .chinese
             && event.characters == "'"
             && !isWubiActive
-            && InputShuangpinScheme(rawValue: config.inputScheme) != nil
+            && (1...7).contains(effectiveSchemeCode)
         if hasComposition,
            let characters = event.characters,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
@@ -3057,6 +3091,13 @@ public final class InputController: IMKInputController {
         }
         let panel = self.panel
         // L2 聚焦时 Space 提交当前补充候选（与 L1 共用 selectCandidate 验证管线）。
+        if isWubiActive, case .space = semantic {
+            let payload = MainActor.assumeIsolated {
+                panel.visibleSnapshot.flatMap { $0.payload(forHighlight: $0.highlight) }
+            }
+            if let payload { return selectCandidate(payload: payload, selectionIntent: selectionIntent) }
+            return hostContext.sync { session?.hasComposition == true }
+        }
         // 焦点存在即由 L2 域消费本次 Space：payload 为 nil（overlay 已作废 / 槽位
         // 不再可见 / generation 陈旧）时只清焦点，**绝不**回落到 L1 的 Space 语义。
         if case .space = semantic {
@@ -3194,6 +3235,10 @@ public final class InputController: IMKInputController {
         #endif
         guard changed else {
             probeRoute?("engine-generation-rejected")
+            if isWubiActive, case let .char(key, _) = semantic {
+                let raw = frame.rawComposition
+                return !raw.isEmpty && (key == 0x7A || (raw.utf8.count == 4 && (0x61...0x79).contains(key)))
+            }
             return false
         }
         if probeRoute != nil {
@@ -4569,9 +4614,7 @@ extension InputController {
                 return nil
             }
             if let selected {
-                if selectCandidate(payload: selected) {
-                    shiftASCIIComposition = nil
-                }
+                _ = selectCandidate(payload: selected)
             } else {
                 finishShiftASCIIComposition(nowMs: nowMs, client: client)
             }
@@ -4585,9 +4628,7 @@ extension InputController {
             let slot = Int(String(characters)) ?? 0
             if slot > 0,
                let payload = MainActor.assumeIsolated({ candidatePanel.visibleSelectionPayload(forSlot: UInt8(slot - 1)) }) {
-                if selectCandidate(payload: payload) {
-                    shiftASCIIComposition = nil
-                }
+                _ = selectCandidate(payload: payload)
                 return true
             }
             return false

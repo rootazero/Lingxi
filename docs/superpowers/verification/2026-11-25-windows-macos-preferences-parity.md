@@ -12,7 +12,11 @@
 
 实现提交：`82481913`。150% 布局专项：`2e910d5c`。验收日志在 `.superpowers/sdd/2026-11-25-windows-macos-preferences-parity/` 下：`resume-macos-ax.log`、`resume-nsh-smoke.log`、`task9-host-all-v2.log`、`task9-durable-latest.log`、`task7-snapshot-final.log`、`resume-tsf-final.log`、`resume-tsf-payload.log`。
 
+## 本机 QA 包
+
+`%TEMP%/lingxi-local-qa-preferences-2e910d5c/lingxi-local-qa-setup.exe` SHA-256 `4E54C876A342F2D48C0CCE8777A0B07A0BAB55AE7C16DFCE0F8B447CEC4FB6E3`。外层、TIP DLL 和注册助手均使用同一临时签名证书 `93789742B69418CB525E9A754A2B0FDCEB52AA2F`（至 `2026-11-27T09:21:06Z`）；独立解包确认内嵌桌面、DLL 和注册助手与暂存文件哈希一致。`resume-desktop-package.log`、`resume-local-qa.log` 均为 `EXIT=0`。证书未导入信任库，未保留私钥，未启动安装。此包不具备公开信任签名。
+
 ## 未关闭的验收门槛
 
-- Windows：先核对本轮 QA 包签名证书、有效期及内嵌桌面与 TIP 哈希；只有得到对此证书及安装范围的明确授权，才可临时导入当前用户信任、运行安装及验证 Notepad/Edge。期间不改系统默认输入法，不将 QA 签名当正式签名。
+- Windows：只有得到对此证书及既有全用户安装范围的明确授权，才可临时导入当前用户信任、运行安装及验证 Notepad/Edge。期间不改系统默认输入法，不将 QA 签名当正式签名。
 - macOS：需可捕获窗口的授权会话，提供可回溯版本的真实参考截图，补齐主题、尺寸、比例、键盘和读屏对照。此轮只完成实机 Accessibility 布局和导航取证。

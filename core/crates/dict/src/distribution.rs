@@ -99,15 +99,21 @@ pub struct DistributionAdapter<'a> {
     pub receipts: &'a [VerificationReceipt],
 }
 
+pub struct OfficialWubi86Resource {
+    pub id: String,
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
 impl<'a> DistributionAdapter<'a> {
     /// Locate an official Wubi table only through the active manifest and its receipt.
     /// The caller still needs to open and validate the binary table.
     pub fn wubi86_path(&self) -> Result<Option<PathBuf>, CatalogError> {
-        Ok(self.wubi86_resource()?.map(|(_, path)| path))
+        Ok(self.wubi86_resource()?.map(|resource| resource.path))
     }
 
-    /// Return the manifest's resource ID and the verified official payload path.
-    pub fn wubi86_resource(&self) -> Result<Option<(String, PathBuf)>, CatalogError> {
+    /// Return the manifest identity and receipt-checked path for native validation.
+    pub fn wubi86_resource(&self) -> Result<Option<OfficialWubi86Resource>, CatalogError> {
         let Some(active) = self.active_release_id else {
             return Ok(None);
         };
@@ -124,7 +130,11 @@ impl<'a> DistributionAdapter<'a> {
         let relative = official_path("wubi86", active, &resource.filename)?;
         let path = confined(self.root, &relative)?;
         validate_official_receipt(&path, &relative, resource, active, self.receipts)?;
-        Ok(Some((resource.id.clone(), path)))
+        Ok(Some(OfficialWubi86Resource {
+            id: resource.id.clone(),
+            path,
+            sha256: resource.sha256.clone(),
+        }))
     }
 
     pub fn snapshot(self) -> Result<LexiconSnapshot, CatalogError> {

@@ -506,8 +506,9 @@ fn wubi_release_reload_validates_before_adoption() {
     for (release, shape, expected) in [
         ("2026.11.25.1", Some("甲"), LxStatus::Ok),
         ("2026.11.25.2", Some(""), LxStatus::InvalidArgument),
-        ("2026.11.25.3", Some("乙"), LxStatus::Ok),
-        ("2026.11.25.4", None, LxStatus::Ok),
+        ("2026.11.25.3", Some("甲"), LxStatus::Ok),
+        ("2026.11.25.4", Some("乙"), LxStatus::Ok),
+        ("2026.11.25.5", None, LxStatus::Ok),
     ] {
         let base_rel = format!("base/official/{release}/base.lx");
         let base = root.path().join(&base_rel);
@@ -593,6 +594,10 @@ fn wubi_release_reload_validates_before_adoption() {
             continue;
         }
         let frame = frame_content(host);
+        if release == "2026.11.25.3" {
+            assert_eq!(frame, before, "unchanged Wubi payload keeps the live frame");
+            continue;
+        }
         assert!(frame.preedit.is_empty());
         assert!(frame.candidates.is_empty());
         if let Some(shape) = shape {

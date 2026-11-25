@@ -173,11 +173,18 @@ impl Engine {
     /// Commit targets are cleared with AI registrations because their document anchor belongs to
     /// the replaced frame; the host must set a fresh target before requesting L2 preview again.
     pub fn reload_base(&mut self, base: Base) -> Frame {
+        self.adopt_base(base, false);
+        self.frame()
+    }
+
+    fn adopt_base(&mut self, base: Base, preserve_wubi_frame: bool) {
         self.clear_expression_memory();
         self.clear_auxiliary();
         self.base = base;
-        self.wubi86.candidates.clear();
-        self.composition.clear();
+        if !preserve_wubi_frame {
+            self.wubi86.candidates.clear();
+            self.composition.clear();
+        }
         self.lattice = Lattice::new(Context::Start);
         self.last_commit = None;
         self.corrections.clear();
@@ -185,9 +192,10 @@ impl Engine {
         self.ai_commits.associations.clear();
         self.ai_commits.target = None;
         self.adopted_snapshot = None;
-        self.advance_revision();
-        self.settle();
-        self.frame()
+        if !preserve_wubi_frame {
+            self.advance_revision();
+            self.settle();
+        }
     }
 
     pub fn reload_snapshot(
@@ -231,12 +239,14 @@ impl Engine {
         snapshot: &LexiconSnapshot,
         english_path: Option<&Path>,
         emoji_path: Option<&Path>,
+        preserve_wubi_frame: bool,
     ) -> Result<Frame, Error> {
         let (frame, diagnostics) = self.reload_snapshot_with_sidecars_with_diagnostics(
             root,
             snapshot,
             english_path,
             emoji_path,
+            preserve_wubi_frame,
         )?;
         for diagnostic in diagnostics {
             eprintln!("Skipping dictionary extension {diagnostic}");
@@ -250,6 +260,7 @@ impl Engine {
         snapshot: &LexiconSnapshot,
         english_path: Option<&Path>,
         emoji_path: Option<&Path>,
+        preserve_wubi_frame: bool,
     ) -> Result<(Frame, Vec<String>), Error> {
         if english_path.is_none()
             && emoji_path.is_none()
@@ -281,9 +292,9 @@ impl Engine {
                 return Err(Error::InvalidSidecar("Emoji"));
             }
         }
-        let frame = self.reload_base(next);
+        self.adopt_base(next, preserve_wubi_frame && self.is_wubi86());
         self.adopted_snapshot = Some(snapshot.clone());
-        Ok((frame, diagnostics))
+        Ok((self.frame(), diagnostics))
     }
     pub fn reload_catalog(&mut self, root: &Path) -> Result<Frame, Error> {
         let catalog = LexiconCatalog::new(root)?;

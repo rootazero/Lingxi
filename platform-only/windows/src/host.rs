@@ -26,8 +26,9 @@ use format::constants::AI_CONTRACT_SCHEMA;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use crate::workbench_history::{WorkbenchHistory, WorkbenchHistoryStatus};
 
 #[derive(Debug, Clone)]
 pub struct HostPaths {
@@ -137,6 +138,12 @@ pub struct WindowsHost {
     frame: DesktopSnapshot,
     pending_commit: String,
     output: OutputDocument,
+    history: Option<WorkbenchHistory>,
+    require_verified_workbench: bool,
+    verified_workbench_event: bool,
+    workbench_target_verified: bool,
+    composition_verified: bool,
+    history_composition_verified: bool,
     partial_output_trusted: bool,
     partial_expression_admitted: bool,
     selection_navigated: bool,
@@ -146,6 +153,11 @@ pub struct WindowsHost {
     modifier_presses: BTreeMap<String, ModifierPress>,
     punctuation: PunctuationState,
     last_candidate_repeat: Option<String>,
+}
+
+fn history_time() -> Result<u64, String> {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs())
+        .map_err(|_| "系统时间不可用".to_owned())
 }
 
 impl WindowsHost {
@@ -230,7 +242,7 @@ impl WindowsHost {
         let sources = FfiHost::supplemental_sources(&config, &paths.resources);
         config.english_candidates_enabled = sources.english.enabled;
         config.emoji_candidates_enabled = sources.emoji.enabled;
-        let learning_enabled = !config.learning_paused;
+        let learning_enabled = config.workbench_learning_enabled();
         let opened_library = DictionaryLibrary::open(&paths.config, paths.resources.clone());
         let (library, catalog, active_base_id, active_extension_ids, startup_error) =
             match opened_library {
@@ -315,6 +327,12 @@ impl WindowsHost {
                     frame,
                     pending_commit: String::new(),
                     output: OutputDocument::default(),
+                    history: Some(WorkbenchHistory::new(paths.config.directory())),
+                    require_verified_workbench: false,
+                    verified_workbench_event: false,
+                    workbench_target_verified: false,
+                    composition_verified: false,
+                    history_composition_verified: false,
                     partial_output_trusted: true,
                     partial_expression_admitted: true,
                     selection_navigated: false,
@@ -357,6 +375,12 @@ impl WindowsHost {
                 frame: DesktopSnapshot::default(),
                 pending_commit: String::new(),
                 output: OutputDocument::default(),
+                history: Some(WorkbenchHistory::new(paths.config.directory())),
+                require_verified_workbench: false,
+                verified_workbench_event: false,
+                workbench_target_verified: false,
+                composition_verified: false,
+                history_composition_verified: false,
                 partial_output_trusted: true,
                 partial_expression_admitted: true,
                 selection_navigated: false,
@@ -432,12 +456,18 @@ impl WindowsHost {
             local_provider: crate::provider::LocalProviderState::default(),
             #[cfg(windows)]
             voice: None,
-            learning_enabled: !config.learning_paused,
+            learning_enabled: config.workbench_learning_enabled(),
             learning_write_disabled: true,
             config,
             frame: DesktopSnapshot::default(),
             pending_commit: String::new(),
             output: OutputDocument::default(),
+            history: config_store.map(|store| WorkbenchHistory::new(store.directory())),
+            require_verified_workbench: false,
+            verified_workbench_event: false,
+            workbench_target_verified: false,
+            composition_verified: false,
+            history_composition_verified: false,
             partial_output_trusted: true,
             partial_expression_admitted: true,
             selection_navigated: false,
@@ -465,9 +495,47 @@ impl WindowsHost {
         })
     }
 
+    pub(crate) fn require_verified_workbench(mut self) -> Self {
+        self.require_verified_workbench = true;
+        self
+    }
+
+    /// A live target check can revoke authority, but cannot grant it. Only a
+    /// captured input event or an admitted selection can establish provenance.
+    pub fn revoke_unverified_workbench_target(&mut self) {
+        if self.require_verified_workbench && self.workbench_target_verified {
+            self.workbench_target_verified = false;
+            self.composition_verified = false;
+            self.history_composition_verified = false;
+            self.invalidate_output_context();
+            if let Some(engine) = self.engine.as_mut() {
+                engine.invalidate_l2();
+            }
+        }
+    }
+
+    fn ai_workbench_allowed(&self) -> bool {
+        !self.config.privacy_mode && !self.config.workbench_disable_ai
+            && (!self.require_verified_workbench || self.workbench_target_verified)
+    }
+
+    /// The native platform adapter verifies target identity before entering this path.
+    pub fn process_verified_workbench_input(&mut self, input: WindowInput) -> DesktopSnapshot {
+        self.verified_workbench_event = true;
+        let result = self.process_input(input);
+        self.verified_workbench_event = false;
+        result
+    }
+
     pub fn process_input(&mut self, input: WindowInput) -> DesktopSnapshot {
+        if self.verified_workbench_event && input.phase != InputPhase::FocusLost {
+            self.workbench_target_verified = true;
+        } else {
+            self.revoke_unverified_workbench_target();
+        }
         match input.phase {
             InputPhase::FocusLost => {
+                self.history_composition_verified = false;
                 self.invalidate_output_context();
                 #[cfg(windows)]
                 self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
@@ -988,6 +1056,7 @@ impl WindowsHost {
             )
         };
         let trusted = !raw_structure_start
+            && (!self.require_verified_workbench || self.verified_workbench_event)
             && self.input_mode == InputMode::Chinese
             && self.output.can_extend_l1(self.engine_epoch)
             && converted
@@ -1042,21 +1111,22 @@ impl WindowsHost {
         if !trusted {
             self.invalidate_output_context();
         }
-        if self
-            .output
-            .append(
-                text,
-                source,
-                trusted,
-                self.engine_epoch,
-                None,
-                self.ai_output_epoch,
-            )
-            .is_none()
-        {
+        let Some(receipt) = self.output.append(
+            text,
+            source,
+            trusted,
+            self.engine_epoch,
+            None,
+            self.ai_output_epoch,
+        ) else {
             self.error = Some("native output capacity exhausted".to_owned());
             self.error_status = "engineError";
             return false;
+        };
+        if self.verified_workbench_event && self.learning_enabled && self.output.readback(&receipt, text) {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.record_direct_statistics(FfiHost::local_statistics_day(), text);
+            }
         }
         #[cfg(windows)]
         if trusted {
@@ -1081,7 +1151,17 @@ impl WindowsHost {
         }
     }
 
+    pub fn select_verified_workbench_candidate(&mut self, index: u32) -> DesktopSnapshot {
+        self.verified_workbench_event = true;
+        let result = self.select(index);
+        self.verified_workbench_event = false;
+        result
+    }
+
     pub fn select(&mut self, index: u32) -> DesktopSnapshot {
+        if !self.verified_workbench_event {
+            self.revoke_unverified_workbench_target();
+        }
         self.last_candidate_repeat = None;
         self.process_event(HostEvent::Select(index))
     }
@@ -1121,7 +1201,7 @@ impl WindowsHost {
         if request.provider_scope != CLOUD_L3_AUTO_SCOPE {
             return Err(L3AutomaticDenialReason::WrongProviderScope);
         }
-        if !self.ai_admission_open {
+        if !self.ai_admission_open || !self.ai_workbench_allowed() {
             return Err(L3AutomaticDenialReason::AdmissionClosed);
         }
         if Instant::now() >= request.deadline {
@@ -1187,7 +1267,7 @@ impl WindowsHost {
         {
             return Err(L3ProviderRequestError::StaleIdentity);
         }
-        if !self.ai_admission_open {
+        if !self.ai_admission_open || !self.ai_workbench_allowed() {
             return Err(L3ProviderRequestError::AdmissionClosed);
         }
         let current_proof = self
@@ -1313,8 +1393,69 @@ impl WindowsHost {
         std::mem::take(&mut self.pending_commit)
     }
 
+    pub fn detailed_statistics(&mut self) -> Option<ffi::abi::LxStatisticsSummary> {
+        self.engine.as_mut()?.detailed_statistics(FfiHost::local_statistics_day())
+    }
+
+    pub fn statistics_data_directory(&self) -> Option<&Path> {
+        self.paths.as_ref().map(|paths| paths.learning_dir.as_path())
+    }
+
+    pub fn statistics_data_footprint(&self) -> std::io::Result<(u64, u64)> {
+        let directory = self.statistics_data_directory().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "统计存储不可用")
+        })?;
+        let mut file_count = 0u64;
+        let mut bytes = 0u64;
+        let mut directories = vec![std::fs::read_dir(directory)?];
+        while let Some(entries) = directories.last_mut() {
+            let Some(entry) = entries.next() else {
+                directories.pop();
+                continue;
+            };
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let metadata = entry.metadata()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const REPARSE_POINT: u32 = 0x400;
+                if metadata.file_attributes() & REPARSE_POINT != 0 {
+                    continue;
+                }
+            }
+            if metadata.is_dir() {
+                directories.push(std::fs::read_dir(entry.path())?);
+            } else if metadata.is_file() {
+                file_count = file_count.saturating_add(1);
+                bytes = bytes.saturating_add(metadata.len());
+            }
+        }
+        Ok((file_count, bytes))
+    }
+
+    pub fn workbench_history_status(&mut self) -> Result<WorkbenchHistoryStatus, String> {
+        self.history.as_mut().ok_or_else(|| "输入历史存储不可用".to_owned())?
+            .flush(history_time()?, self.config.workbench_history)
+            .map_err(|error| format!("无法读取或保存输入历史：{error}"))
+    }
+
+    pub fn clear_workbench_history(&mut self) -> Result<(), String> {
+        self.history.as_mut().ok_or_else(|| "输入历史存储不可用".to_owned())?
+            .clear().map_err(|error| format!("无法清空输入历史：{error}"))
+    }
+
     pub fn persist(&mut self) -> Result<(), HostError> {
-        match self.engine.as_mut() {
+        let history = if self.config.workbench_history.enabled
+            && self.history.as_ref().is_some_and(WorkbenchHistory::has_pending)
+        {
+            self.workbench_history_status().map(|_| ()).map_err(host_error)
+        } else {
+            Ok(())
+        };
+        let engine = match self.engine.as_mut() {
             Some(engine)
                 if self.learning_enabled
                     && !self.learning_write_disabled
@@ -1323,7 +1464,8 @@ impl WindowsHost {
                 engine.persist().map_err(host_error)
             }
             _ => Ok(()),
-        }
+        };
+        history.and(engine)
     }
 
     pub fn ai_preferences(&self) -> AiPreferencesView {
@@ -1423,6 +1565,7 @@ impl WindowsHost {
     }
 
     pub fn pending_l2_wake(&self) -> Option<(u64, u64, u64)> {
+        if !self.ai_workbench_allowed() { return None; }
         self.engine
             .as_ref()
             .and_then(FfiHost::pending_l2_wake)
@@ -1430,10 +1573,12 @@ impl WindowsHost {
     }
 
     pub fn pending_l2_request(&self) -> Option<ffi::ai_wire::L2RequestEnvelope> {
+        if !self.ai_workbench_allowed() { return None; }
         self.engine.as_ref().and_then(FfiHost::pending_l2_request)
     }
 
     pub fn fire_l2_wake(&mut self, now_ms: u64) -> Result<DesktopSnapshot, String> {
+        if !self.ai_workbench_allowed() { return Err("此目标不允许 AI".into()); }
         let engine = self
             .engine
             .as_mut()
@@ -1447,6 +1592,7 @@ impl WindowsHost {
         payload: &[u8],
         now_ms: u64,
     ) -> Result<DesktopSnapshot, String> {
+        if !self.ai_workbench_allowed() { return Err("此目标不允许 AI".into()); }
         let engine = self
             .engine
             .as_mut()
@@ -1477,6 +1623,7 @@ impl WindowsHost {
         token_id: u64,
         generation: u64,
     ) -> Result<DesktopSnapshot, String> {
+        if !self.ai_workbench_allowed() { return Err("此目标不允许 AI".into()); }
         let frame = self
             .engine
             .as_mut()
@@ -1516,7 +1663,7 @@ impl WindowsHost {
         &self,
         request: &AdmissionRequest,
     ) -> Result<AdmissionPermit, DenialReason> {
-        if !self.ai_admission_open {
+        if !self.ai_admission_open || !self.ai_workbench_allowed() {
             return Err(DenialReason::AdmissionClosed);
         }
         let identity = self.ai_admission_identity();
@@ -1870,7 +2017,7 @@ impl WindowsHost {
         if !self.ai_preferences.master_enabled {
             return Err(RewriteError::MasterDisabled);
         }
-        if !self.ai_admission_open {
+        if !self.ai_admission_open || !self.ai_workbench_allowed() {
             return Err(RewriteError::AdmissionClosed);
         }
         if admission.field_scope != CLOUD_REWRITE_SCOPE {
@@ -2737,8 +2884,7 @@ impl WindowsHost {
             }
             self.frame.utility_toolbar = None;
         }
-        self.config = next;
-        self.learning_enabled = !self.config.learning_paused;
+        self.adopt_runtime_options(next);
         self.error = None;
         if let Some(message) = pending_failure {
             self.error = Some(message);
@@ -2831,6 +2977,30 @@ impl WindowsHost {
         Ok(())
     }
 
+    fn adopt_runtime_options(&mut self, next: DesktopConfig) {
+        let privacy_changed = next.privacy_mode != self.config.privacy_mode;
+        let history_changed = next.workbench_history.enabled != self.config.workbench_history.enabled
+            || next.workbench_disable_history != self.config.workbench_disable_history;
+        let ai_changed = next.workbench_disable_ai != self.config.workbench_disable_ai;
+        if next.privacy_mode || next.workbench_disable_history || !next.workbench_history.enabled {
+            if let Some(history) = self.history.as_mut() {
+                history.discard_pending();
+            }
+        }
+        if privacy_changed || history_changed {
+            self.history_composition_verified = false;
+        }
+        if privacy_changed || ai_changed {
+            self.composition_verified = false;
+            self.invalidate_output_context();
+            if let Some(engine) = self.engine.as_mut() {
+                engine.invalidate_l2();
+            }
+        }
+        self.learning_enabled = next.workbench_learning_enabled();
+        self.config = next;
+    }
+
     fn save_settings(&mut self) -> String {
         let result = match self.config_store.as_ref() {
             Some(store) => store.save(&self.config).map_err(|error| error.to_string()),
@@ -2889,7 +3059,7 @@ impl WindowsHost {
         });
         match result {
             Ok(()) => {
-                self.config = next;
+                self.adopt_runtime_options(next);
                 self.pending_catalog = None;
                 self.pending_sources = None;
                 self.pending_adoption_failed = false;
@@ -3006,6 +3176,26 @@ impl WindowsHost {
             }
         }
         self.frame.commit.clear();
+        let history_event_verified = self.verified_workbench_event
+            && self.config.workbench_history.enabled
+            && !self.config.privacy_mode
+            && !self.config.workbench_disable_history;
+        if self.frame.raw_input.is_empty() {
+            self.composition_verified = self.verified_workbench_event;
+            self.history_composition_verified = history_event_verified;
+        } else {
+            self.composition_verified &= self.verified_workbench_event;
+            self.history_composition_verified &= history_event_verified;
+        }
+        let composition_allowed = !self.require_verified_workbench || self.composition_verified;
+        let learning_allowed = self.learning_enabled && composition_allowed;
+        if let Some(engine) = self.engine.as_mut() {
+            if let Err(error) = engine.set_learning(learning_allowed) {
+                self.error = Some(error.message);
+                self.error_status = "engineError";
+                return self.current_snapshot();
+            }
+        }
         let selected_index = match event {
             HostEvent::Space => Some(self.frame.highlight),
             HostEvent::Select(index) => Some(index),
@@ -3083,7 +3273,19 @@ impl WindowsHost {
                 && (date_query || calculator || has_utilities || is_date_query(raw) || toolbar_shortcut);
             (use_utilities, date_query, calculator, toolbar_shortcut)
         };
+        // Stage Core's segmented counters; consume only after exact output readback.
+        let statistics_day = if self.composition_verified && learning_allowed {
+            FfiHost::local_statistics_day()
+        } else {
+            0
+        };
+        if statistics_day != 0 {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.begin_statistics_commit(statistics_day);
+            }
+        }
         let mut utility_commit = None;
+        let mut statistics_generation = None;
         let result = match self.engine.as_mut() {
             #[cfg(windows)]
             Some(engine) if use_utilities => engine.process_utility(
@@ -3133,7 +3335,7 @@ impl WindowsHost {
                         frame.commit = formatted;
                     }
                     self.pending_commit = frame.commit.clone();
-                    let trusted = unchanged && candidate_trusted && self.partial_output_trusted;
+                    let trusted = unchanged && candidate_trusted && self.partial_output_trusted && composition_allowed;
                     let source = if trusted {
                         OutputSource::L1Candidate
                     } else if selected_index.is_some() {
@@ -3157,8 +3359,16 @@ impl WindowsHost {
                     let verified = receipt.as_ref().is_some_and(|receipt| {
                         receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
                     });
-                    if unchanged && candidate_admitted && self.partial_expression_admitted && verified {
-                        if let (Some(engine), Some(receipt)) = (self.engine.as_mut(), receipt) {
+                    if verified {
+                        statistics_generation = Some(frame.generation);
+                    }
+                    if trusted && verified && self.history_composition_verified && !self.learning_write_disabled {
+                        if let (Some(history), Ok(now)) = (self.history.as_mut(), history_time()) {
+                            history.enqueue(&frame.commit, now, self.config.workbench_history);
+                        }
+                    }
+                    if unchanged && candidate_admitted && composition_allowed && self.partial_expression_admitted && verified {
+                        if let (true, Some(engine), Some(receipt)) = (learning_allowed, self.engine.as_mut(), receipt) {
                             if let Err(message) = engine.observe_expression_output(
                                 receipt.id,
                                 frame.generation,
@@ -3194,7 +3404,7 @@ impl WindowsHost {
                     self.partial_expression_admitted = true;
                 }
                 self.frame = frame;
-                if schedule_l2 {
+                if schedule_l2 && composition_allowed && self.ai_workbench_allowed() {
                     if let Some((kind, arg0)) = l2_input {
                         if let Some(engine) = self.engine.as_mut() {
                             if let Err(message) = engine.refresh_l2_input_scope() {
@@ -3217,6 +3427,14 @@ impl WindowsHost {
                 }
                 self.error = Some(message);
                 self.error_status = "engineError";
+            }
+        }
+        if statistics_day != 0 {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.finish_statistics_commit(statistics_generation);
+                if !self.frame.raw_input.is_empty() {
+                    engine.record_visible_english(statistics_day, &self.frame);
+                }
             }
         }
         self.drain_pending_sources();
@@ -3335,6 +3553,92 @@ mod windows_voice_tests {
         fs::create_dir_all(&root).unwrap();
         let host = host(&root);
         (guard, root, host)
+    }
+
+    fn verified_type(host: &mut WindowsHost, text: &str) {
+        for character in text.chars() {
+            let mut input = focus_lost();
+            input.phase = InputPhase::Text;
+            input.logical_key = character.to_string();
+            input.decoded_text = character.to_string();
+            host.process_verified_workbench_input(input);
+        }
+    }
+
+    #[test]
+    fn history_only_records_enabled_verified_l1_acceptance() {
+        let (_guard, root, mut host) = fixture();
+        assert!(!host.settings().workbench_history.enabled);
+        verified_type(&mut host, "nihao");
+        assert_eq!(host.select_verified_workbench_candidate(0).commit, "你好");
+        assert_eq!(host.workbench_history_status().unwrap().record_count, 0);
+
+        let mut settings = host.settings();
+        settings.workbench_history.enabled = true;
+        assert!(host.apply_settings(settings).persistence_error.is_empty());
+        verified_type(&mut host, "nihao");
+        assert_eq!(host.select_verified_workbench_candidate(0).commit, "你好");
+        assert_eq!(host.workbench_history_status().unwrap().record_count, 1);
+
+        verified_type(&mut host, "nihao");
+        let mut enter = focus_lost();
+        enter.phase = InputPhase::KeyDown;
+        enter.logical_key = "Enter".into();
+        assert_eq!(host.process_verified_workbench_input(enter).commit, "nihao");
+        assert_eq!(host.workbench_history_status().unwrap().record_count, 1);
+        drop(host);
+        let mut reopened = self::host(&root);
+        assert_eq!(reopened.workbench_history_status().unwrap().record_count, 1);
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unknown_identity_denies_history_learning_and_ai() {
+        let (_guard, root, mut host) = fixture();
+        host = host.require_verified_workbench();
+        let mut settings = host.settings();
+        settings.workbench_history.enabled = true;
+        assert!(host.apply_settings(settings).persistence_error.is_empty());
+        press(&mut host, "n");
+        verified_type(&mut host, "ihao");
+        assert_eq!(host.select_verified_workbench_candidate(0).commit, "你好");
+        assert!(!host.composition_verified);
+        assert_eq!(host.output_snapshot().text, "你好");
+        assert_eq!(host.workbench_history_status().unwrap().record_count, 0);
+        assert!(host.pending_l2_wake().is_none());
+        assert!(!host.engine.as_mut().unwrap().learning_statistics().unwrap().learning_enabled);
+
+        let mut settings = host.settings();
+        settings.privacy_mode = true;
+        assert!(host.apply_settings(settings).persistence_error.is_empty());
+        verified_type(&mut host, "nihao");
+        assert!(host.select_verified_workbench_candidate(0).commit.contains("你好"));
+        assert!(!host.ai_workbench_allowed());
+        assert_eq!(host.workbench_history_status().unwrap().record_count, 0);
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn detailed_statistics_distinguishes_empty_and_unavailable() {
+        let (_guard, root, mut host) = fixture();
+        let failure = WindowsHost::failed(DesktopConfig::default(), None, "resourceError", "missing".into());
+        let mut failure = failure;
+        assert!(failure.detailed_statistics().is_none());
+        assert_eq!(host.detailed_statistics().unwrap().usage.total.commits, 0);
+        verified_type(&mut host, "nihao");
+        assert_eq!(host.select_verified_workbench_candidate(0).commit, "你好");
+        let stats = host.detailed_statistics().unwrap();
+        assert_eq!(stats.usage.total.commits, 1);
+        assert_eq!(stats.usage.total.hanzi, 2);
+        host.persist().unwrap();
+        assert!(host.statistics_data_footprint().unwrap().1 > 0);
+        drop(host);
+        let mut again = self::host(&root);
+        assert_eq!(again.detailed_statistics().unwrap().usage.total.commits, 1);
+        drop(again);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn pcm() -> SyntheticPcm {
@@ -3826,6 +4130,7 @@ mod windows_voice_tests {
                         error: String::new(),
                     },
                     emoji_search: None,
+                    statistics_levels: None,
                     emoji: OptionalResourcePath {
                         path: None,
                         error: String::new(),

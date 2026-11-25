@@ -189,6 +189,7 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 base: dir.0.join("missing-base.lx"),
                 domain: dir.0.join("missing-domain.lx"),
                 emoji_search: None,
+                statistics_levels: None,
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -214,6 +215,7 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 base: invalid_base,
                 domain: invalid_domain,
                 emoji_search: None,
+                statistics_levels: None,
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),

@@ -86,6 +86,43 @@ test("native input preview opens the v toolbar and reports a missing catalog", a
   }
 });
 
+// Run with --target windows --foreground to exercise the verified branch.
+// In background or headless tests, L1 works without recording private data.
+test("native L1 history and Core statistics require an owned foreground target", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", {
+    platform: "windows", width: 820, height: 600, host: { params: { verifiedHistory: true } },
+  });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：统计", { timeout: 20000 });
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    await app.press("拼音输入框");
+    for (const letter of "nihao") await app.keyboard.press(letter);
+    await app.waitFor("候选 1 你好");
+    await app.keyboard.press("space");
+    await app.waitFor("已提交：你好");
+    const fallback = app.texts().some((text) => text.includes("已回退到基础 L1 输入"));
+    await app.press("设置");
+    await app.press("设置分类：统计");
+    await app.waitFor("累计约等于 0 本中文书（按每本 500 字估算）。");
+    expect(app.texts().some((text) => text.includes(`活跃输入：${fallback ? 0 : 1} 天。`))).toBe(true);
+    await app.press("设置分类：通用");
+    await app.scroll("preferences-page-scroll", 1000);
+    await app.press("刷新历史计数");
+    if (fallback) {
+      await app.waitFor("0 条 · 0 字节");
+    } else {
+      await app.waitUntil(() => app.texts().some((text) => /^1 条 · [1-9]/.test(text)), { timeout: 5000 });
+    }
+    await app.press("清空输入历史");
+    await app.press("确认清空输入历史");
+    await app.waitFor("0 条 · 0 字节");
+  } finally {
+    app.dispose();
+  }
+});
+
 test("native candidate disclosure keeps original words reachable", async () => {
   const app = await open("./CandidateView.fixture.tsx", {
     platform: "windows", width: 640, height: 800,

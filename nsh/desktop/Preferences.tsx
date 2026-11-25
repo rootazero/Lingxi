@@ -18,6 +18,9 @@ import type {
   DictionaryRole,
   LearningOperationStatus,
   LearningStatistics,
+  WorkbenchHistorySettings,
+  WorkbenchHistoryResult,
+  WorkbenchStatistics,
   SupplementalSources,
   PreferencesInfo,
   PreferencesLocation,
@@ -57,7 +60,7 @@ const finalFuzzy = [
 
 export type PreferenceCategory = "general" | "candidateWindow" | "chineseInput" | "fuzzy" | "cloud" | "voice" | "dictionary" | "statistics" | "advanced" | "about";
 
-type ConfirmationKind = "statistics" | "expressions";
+type ConfirmationKind = "statistics" | "expressions" | "history";
 type ConfirmationRequest = {
   kind: ConfirmationKind;
   category: PreferenceCategory;
@@ -91,6 +94,11 @@ export function Preferences(props: {
   learning: LearningStatistics;
   dictionaryOperation: DictionaryOperationStatus | null;
   learningOperation: LearningOperationStatus | null;
+  history?: WorkbenchHistoryResult | null;
+  statistics?: WorkbenchStatistics | null;
+  onRefreshStatistics?: () => void;
+  onRefreshHistory?: () => void;
+  onClearHistory?: () => void;
   maintenanceError: string;
   pendingExport: { token: number; id: string; destination: string } | null;
   onImport: (role: DictionaryRole) => void;
@@ -124,6 +132,7 @@ export function Preferences(props: {
   };
   const confirmStatistics = signal<ConfirmationRequest | null>(null);
   const confirmExpressions = signal<ConfirmationRequest | null>(null);
+  const confirmHistory = signal<ConfirmationRequest | null>(null);
   const textStyle = () => ({ fontSize: 13, color: theme().settingsText });
   const secondaryStyle = () => ({ fontSize: 13, color: theme().settingsSecondaryText });
 
@@ -158,6 +167,7 @@ export function Preferences(props: {
       learning: props.learning,
       dictionaryOperation: props.dictionaryOperation,
       learningOperation: props.learningOperation,
+      history: props.history,
       maintenanceError: props.maintenanceError,
     });
   }
@@ -166,6 +176,7 @@ export function Preferences(props: {
     confirmationEpoch.update((epoch) => epoch + 1);
     confirmStatistics.set(null);
     confirmExpressions.set(null);
+    confirmHistory.set(null);
   }
 
   // A returned host state change expires the intent, even without navigation.
@@ -174,7 +185,8 @@ export function Preferences(props: {
   function requestConfirmation(kind: ConfirmationKind) {
     const request = { kind, category: category(), epoch: confirmationEpoch(), stateKey: maintenanceStateKey() };
     if (kind === "statistics") confirmStatistics.set(request);
-    else confirmExpressions.set(request);
+    else if (kind === "expressions") confirmExpressions.set(request);
+    else confirmHistory.set(request);
   }
 
   function isCurrentConfirmation(request: ConfirmationRequest | null, kind: ConfirmationKind) {
@@ -274,7 +286,7 @@ export function Preferences(props: {
     testID: string;
     value: number;
     values: readonly number[];
-    unit: "个" | "次";
+    unit: "个" | "次" | "天" | "条" | "MiB";
     onPick: (value: number) => void;
   }): JSX.Element {
     return (
@@ -319,6 +331,12 @@ export function Preferences(props: {
   ] as const;
 
   function generalPage() {
+    const historySettings = (): WorkbenchHistorySettings => props.settings.workbenchHistory ?? {
+      enabled: false, ttlDays: 30, maxRecords: 1000, maxMib: 10,
+    };
+    function applyHistory(patch: Partial<WorkbenchHistorySettings>) {
+      applySettings({ ...props.settings, workbenchHistory: { ...historySettings(), ...patch } });
+    }
     return (
       <>
         <PreferenceSection title="候选">
@@ -342,6 +360,11 @@ export function Preferences(props: {
           </PreferenceFormRow>
         </PreferenceSection>
         <PreferenceSection title="隐私与按应用控制">
+          <Text style={secondaryStyle()}>以下设置只适用于灵犀输入预览。Windows 系统输入法不使用 AI、不学习、不记录历史。</Text>
+          <SettingsSwitch checked={props.settings.privacyMode === true} accessibilityLabel="隐私模式"
+            onChange={({ checked }) => applySettings({ ...props.settings, privacyMode: checked })}>
+            <Text style={textStyle()}>隐私模式</Text>
+          </SettingsSwitch>
           <SettingsSwitch checked={props.settings.learningPaused} accessibilityLabel="暂停学习"
             onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}>
             <Text style={textStyle()}>暂停学习</Text>
@@ -349,13 +372,110 @@ export function Preferences(props: {
           <GeneralNumberChoice label="主动选词调频次数" testID="settings-selection-threshold" value={props.settings.selectionThreshold} values={[1, 2, 3, 4]} unit="次"
             onPick={(selectionThreshold) => applySettings({ ...props.settings, selectionThreshold })} />
           <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
+          <PreferenceFormRow label="灵犀输入预览">
+            <View style={{ gap: 8 }}>
+              {([
+                { key: "workbenchDisableAi", label: "禁用 AI" },
+                { key: "workbenchDisableLearning", label: "禁用学习" },
+                { key: "workbenchDisableHistory", label: "禁用输入历史" },
+              ] as const).map(({ key, label }) => (
+                <SettingsSwitch checked={props.settings[key] === true} accessibilityLabel={label}
+                  onChange={({ checked }) => applySettings({ ...props.settings, [key]: checked })}>
+                  <Text style={textStyle()}>{label}</Text>
+                </SettingsSwitch>
+              ))}
+            </View>
+          </PreferenceFormRow>
         </PreferenceSection>
+        <PreferenceSection title="历史记录">
+          <SettingsSwitch checked={historySettings().enabled} accessibilityLabel="记录输入历史"
+            onChange={({ checked }) => applyHistory({ enabled: checked })}>
+            <Text style={textStyle()}>记录输入历史</Text>
+          </SettingsSwitch>
+          <Text style={secondaryStyle()}>只记录开启后在灵犀输入预览中接受的原始候选。记录仅保存在本机，不发送给 AI。</Text>
+          <If when={historySettings().enabled && props.settings.privacyMode === true}>
+            <Text style={secondaryStyle()}>隐私模式开启，已停止记录。</Text>
+          </If>
+          <GeneralNumberChoice label="保留期限" testID="settings-history-days" value={historySettings().ttlDays}
+            values={[7, 14, 30, 60, 90]} unit="天" onPick={(ttlDays) => applyHistory({ ttlDays })} />
+          <GeneralNumberChoice label="条数上限" testID="settings-history-records" value={historySettings().maxRecords}
+            values={[100, 500, 1000, 2000, 5000]} unit="条" onPick={(maxRecords) => applyHistory({ maxRecords })} />
+          <GeneralNumberChoice label="容量上限" testID="settings-history-mib" value={historySettings().maxMib}
+            values={[1, 5, 10, 25, 50]} unit="MiB" onPick={(maxMib) => applyHistory({ maxMib })} />
+          <Text style={secondaryStyle()}>
+            {props.history ? (props.history.error || `${props.history.recordCount} 条 · ${props.history.byteCount} 字节`) : "尚未读取本机历史"}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button onPress={() => props.onRefreshHistory?.()}><Text style={textStyle()}>刷新历史计数</Text></Button>
+            <Button onPress={() => requestConfirmation("history")}><Text style={textStyle()}>清空输入历史</Text></Button>
+          </View>
+          <If when={confirmHistory() !== null}>
+            <Text style={secondaryStyle()}>此操作不可撤销，不会删除个人表达或使用统计。</Text>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <Button onPress={() => {
+                const confirmed = isCurrentConfirmation(confirmHistory(), "history");
+                confirmHistory.set(null);
+                if (confirmed) props.onClearHistory?.();
+              }}><Text style={textStyle()}>确认清空输入历史</Text></Button>
+              <Button onPress={() => confirmHistory.set(null)}><Text style={textStyle()}>取消清空输入历史</Text></Button>
+            </View>
+          </If>
+        </PreferenceSection>
+        {learningMaintenance()}
       </>
     );
   }
 
   function statisticsPage() {
-    return <PreferenceSection title="学习维护">
+    const stats = props.statistics;
+    const count = (value: number | null | undefined) => value == null ? "不可用" : value.toLocaleString("zh-CN");
+    const row = (label: string, values: readonly string[], heading = false) => (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24 }}>
+        <Text style={{ ...textStyle(), width: 86, fontWeight: "bold" }}>{label}</Text>
+        {values.map((value) => <Text style={{ ...textStyle(), flex: 1, fontWeight: heading ? "bold" : "normal" }}>{value}</Text>)}
+      </View>
+    );
+    const usageRows = [["今天", stats?.today], ["最近7天", stats?.recent7Days], ["累计", stats?.total]] as const;
+    const date = stats?.firstDay ? String(stats.firstDay) : null;
+    return <>
+      <PreferenceSection title="使用统计">
+        {row("", ["汉字", "中文词", "英文词", "上屏次数"], true)}
+        {usageRows.map(([label, usage]) => row(label, [count(usage?.hanzi), count(usage?.chineseWords), count(usage?.englishWords), count(usage?.commits)]))}
+      </PreferenceSection>
+      <PreferenceSection title="累计概览">
+        {stats ? <>
+          <Text style={secondaryStyle()}>累计约等于 {count(Math.floor(stats.total.hanzi / 500))} 本中文书（按每本 500 字估算）。</Text>
+          <Text style={secondaryStyle()}>首次记录：{date ? `${date.slice(0, 4)}年${date.slice(4, 6)}月${date.slice(6)}日` : "尚未记录"}；活跃输入：{count(stats.activeDays)} 天。</Text>
+          <Text style={secondaryStyle()}>仅记录已验证的工作台输入，不统计系统输入法或隐私模式下的输入。</Text>
+        </> : <Text style={secondaryStyle()}>统计暂不可用：本机统计存储当前无法读取。</Text>}
+      </PreferenceSection>
+      <PreferenceSection title="英语词汇">
+        {row("见过", [count(stats?.seen)])}
+        {row("看熟", [count(stats?.familiar)])}
+        {row("上屏过", [count(stats?.committed)])}
+        {row("直接打出", [count(stats?.used)])}
+        {row("本周新见", [count(stats?.newThisWeek)])}
+        <Text style={secondaryStyle()}>熟悉阈值为 3</Text>
+      </PreferenceSection>
+      <PreferenceSection title="CEFR 等级">
+        {row("等级", ["词表", "见过", "看熟", "上屏过"], true)}
+        {!(stats?.levels.length) && <Text style={secondaryStyle()}>等级词表不可用</Text>}
+        {["A1", "A2", "B1", "B2", "C1", "C2"].map((level) => {
+          const item = stats?.levels.find((entry) => entry.level === level);
+          return row(level, [count(item?.total), count(item?.seen), count(item?.familiar), count(item?.committed)]);
+        })}
+      </PreferenceSection>
+      <PreferenceSection title="本机数据">
+        <Text style={secondaryStyle()}>学习目录：{stats?.dataDirectory ?? "不可用"}</Text>
+        <Text style={secondaryStyle()}>占用：{stats?.dataFiles == null || stats.dataBytes == null ? "不可用" : stats.dataFiles === 0 ? "目录为空" : `${count(stats.dataFiles)} 个文件，共 ${count(stats.dataBytes)} B（文件大小）`}</Text>
+        <If when={props.onRefreshStatistics}><Button onPress={() => props.onRefreshStatistics?.()}><Text style={textStyle()}>刷新统计</Text></Button></If>
+      </PreferenceSection>
+    </>;
+  }
+
+  function learningMaintenance() {
+    return (
+      <PreferenceSection title="学习维护">
         <Text style={secondaryStyle()}>学习状态：{props.learning.learningEnabled ? "已启用" : "已停用"}</Text>
         <Text style={secondaryStyle()}>用户词：{props.learning.userWords} · 计数：{props.learning.counts} · n-gram：{props.learning.ngrams} · tick：{props.learning.tick}</Text>
         <Text style={secondaryStyle()}>丢弃：{props.learning.droppedEntries} · 跳过：{props.learning.skippedLines} · 阻止文件：{props.learning.blockedFiles} · 损坏文件：{props.learning.corruptFiles}</Text>
@@ -402,7 +522,8 @@ export function Preferences(props: {
         <If when={props.maintenanceError.length > 0}>
           <Text style={secondaryStyle()}>{props.maintenanceError}</Text>
         </If>
-    </PreferenceSection>;
+      </PreferenceSection>
+    );
   }
 
   function voicePage() {
@@ -831,6 +952,7 @@ export function Preferences(props: {
                   invalidateConfirmations();
                   pendingConsent.set(null);
                   if (props.pendingExport) props.onCancelExport();
+                  if (item().id === "statistics") props.onRefreshStatistics?.();
                   category.set(item().id);
                 }}
               >

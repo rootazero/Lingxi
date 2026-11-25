@@ -366,11 +366,66 @@ pub struct DesktopConfigObject {
     pub v_shortcuts_enabled: Option<bool>,
     pub selection_threshold: u32,
     pub learning_paused: bool,
+    pub privacy_mode: Option<bool>,
+    pub workbench_disable_ai: Option<bool>,
+    pub workbench_disable_learning: Option<bool>,
+    pub workbench_disable_history: Option<bool>,
+    pub workbench_history: Option<WorkbenchHistorySettingsObject>,
     pub english_candidates_enabled: bool,
     pub emoji_candidates_enabled: bool,
     pub candidate_orientation: String,
     pub candidate_horizontal_width: u32,
     pub show_pinyin_in_candidates: bool,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct UsageCountsObject {
+    pub hanzi: u64,
+    pub chinese_words: u64,
+    pub english_words: u64,
+    pub commits: u64,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct VocabularyLevelObject {
+    pub level: String,
+    pub total: u64,
+    pub seen: u64,
+    pub familiar: u64,
+    pub committed: u64,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct WorkbenchStatisticsObject {
+    pub today: UsageCountsObject,
+    pub recent7_days: UsageCountsObject,
+    pub total: UsageCountsObject,
+    pub active_days: u64,
+    pub first_day: u32,
+    pub seen: u64,
+    pub familiar: u64,
+    pub committed: u64,
+    pub used: u64,
+    pub new_this_week: u64,
+    pub levels: Vec<VocabularyLevelObject>,
+    pub data_directory: Option<String>,
+    pub data_files: Option<u64>,
+    pub data_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct WorkbenchHistoryResultObject {
+    pub record_count: u32,
+    pub byte_count: u32,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+pub struct WorkbenchHistorySettingsObject {
+    pub enabled: bool,
+    pub ttl_days: u32,
+    pub max_records: u32,
+    pub max_mib: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
@@ -646,6 +701,14 @@ pub struct DesktopHost {
     updates: platform::DictionaryUpdateSession,
 }
 
+impl DesktopHost {
+    fn revalidate_workbench_target(&mut self) {
+        if !window_input::verified_workbench_target(None) {
+            self.host.revoke_unverified_workbench_target();
+        }
+    }
+}
+
 #[class]
 impl DesktopHost {
     /// Creates a host; failures are returned through its snapshot status.
@@ -688,7 +751,11 @@ impl DesktopHost {
         &mut self,
         input: window_input::WindowInputObject,
     ) -> DesktopSnapshotObject {
+        let verified = window_input::verified_workbench_target(Some(&input));
         match lingxi_windows::WindowInput::try_from(input) {
+            Ok(input) if verified => {
+                self.host.process_verified_workbench_input(input).into()
+            }
             Ok(input) => self.host.process_input(input).into(),
             Err(_) => self.host.snapshot().into(),
         }
@@ -706,7 +773,11 @@ impl DesktopHost {
 
     /// Selects an absolute candidate index.
     pub fn select(&mut self, index: u32) -> DesktopSnapshotObject {
-        self.host.select(index).into()
+        if window_input::verified_workbench_target(None) {
+            self.host.select_verified_workbench_candidate(index).into()
+        } else {
+            self.host.select(index).into()
+        }
     }
 
     /// Returns an owned snapshot of the last valid frame.
@@ -716,7 +787,19 @@ impl DesktopHost {
 
     /// Applies runtime settings and persists them atomically.
     pub fn apply_settings(&mut self, settings: DesktopConfigObject) -> SettingsResultObject {
-        self.host.apply_settings(settings.into()).into()
+        let retained = self.host.settings();
+        let inherit_privacy = settings.privacy_mode.is_none();
+        let disable_ai = settings.workbench_disable_ai.unwrap_or(retained.workbench_disable_ai);
+        let disable_learning = settings.workbench_disable_learning.unwrap_or(retained.workbench_disable_learning);
+        let disable_history = settings.workbench_disable_history.unwrap_or(retained.workbench_disable_history);
+        let inherit_history = settings.workbench_history.is_none();
+        let mut next: DesktopConfig = settings.into();
+        if inherit_privacy { next.privacy_mode = retained.privacy_mode; }
+        next.workbench_disable_ai = disable_ai;
+        next.workbench_disable_learning = disable_learning;
+        next.workbench_disable_history = disable_history;
+        if inherit_history { next.workbench_history = retained.workbench_history; }
+        self.host.apply_settings(next).into()
     }
 
     /// Reconciles retained UI settings with actual core settings.
@@ -819,6 +902,7 @@ impl DesktopHost {
     }
     /// Selects the current native L2 token once, never a client L1 index.
     pub fn select_ai(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
+        self.revalidate_workbench_target();
         if let Ok(token) = token.parse() {
             let _ = self.host.select_l2_candidate(token, generation);
         }
@@ -830,6 +914,7 @@ impl DesktopHost {
     }
     /// Applies only a current native proposal following explicit user confirmation.
     pub fn confirm_rewrite(&mut self, field: String, request: String) -> ai_bridge::AiStateObject {
+        self.revalidate_workbench_target();
         ai_bridge::confirm(self, &field, &request);
         self.ai.snapshot(&self.host)
     }
@@ -933,6 +1018,65 @@ impl DesktopHost {
             .into()
     }
 
+    /// Returns only aggregate history counts, never the text of past commits.
+    pub fn workbench_statistics(&mut self) -> Option<WorkbenchStatisticsObject> {
+        let summary = self.host.detailed_statistics()?;
+        let usage = |hanzi, chinese_words, english_words, commits| UsageCountsObject {
+            hanzi, chinese_words, english_words, commits,
+        };
+        let today = summary.usage.today;
+        let recent = summary.usage.recent_7_days;
+        let total = summary.usage.total;
+        let vocabulary = summary.vocabulary;
+        let levels = if summary.levels_available != 0 {
+            vocabulary.levels.into_iter().map(|item| VocabularyLevelObject {
+                level: String::from_utf8_lossy(&item.level).into_owned(),
+                total: item.total,
+                seen: item.seen,
+                familiar: item.familiar,
+                committed: item.committed,
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        let footprint = self.host.statistics_data_footprint().ok();
+        Some(WorkbenchStatisticsObject {
+            today: usage(today.hanzi, today.chinese_words, today.english_words, today.commits),
+            recent7_days: usage(recent.hanzi, recent.chinese_words, recent.english_words, recent.commits),
+            total: usage(total.hanzi, total.chinese_words, total.english_words, total.commits),
+            active_days: summary.usage.active_days,
+            first_day: summary.usage.first_day,
+            seen: vocabulary.seen,
+            familiar: vocabulary.familiar,
+            committed: vocabulary.committed,
+            used: vocabulary.used,
+            new_this_week: vocabulary.new_this_week,
+            levels,
+            data_directory: self.host.statistics_data_directory().map(|path| path.display().to_string()),
+            data_files: footprint.map(|(files, _)| files),
+            data_bytes: footprint.map(|(_, bytes)| bytes),
+        })
+    }
+
+    /// Returns the size and record count of Workbench history without reading its text into UI.
+    pub fn workbench_history_status(&mut self) -> WorkbenchHistoryResultObject {
+        match self.host.workbench_history_status() {
+            Ok(status) => WorkbenchHistoryResultObject {
+                record_count: status.record_count, byte_count: status.byte_count, error: String::new(),
+            },
+            Err(error) => WorkbenchHistoryResultObject { record_count: 0, byte_count: 0, error },
+        }
+    }
+
+    /// Removes the local Workbench history independently of learning data.
+    /// Clears the local Workbench history without modifying learning or usage statistics.
+    pub fn clear_workbench_history(&mut self) -> WorkbenchHistoryResultObject {
+        match self.host.clear_workbench_history() {
+            Ok(()) => self.workbench_history_status(),
+            Err(error) => WorkbenchHistoryResultObject { record_count: 0, byte_count: 0, error },
+        }
+    }
+
     /// Returns typed learning statistics and the current desktop snapshot.
     pub fn learning_statistics(&mut self) -> LearningOperationResultObject {
         self.host.learning_statistics().into()
@@ -1000,6 +1144,16 @@ impl From<DesktopConfigObject> for DesktopConfig {
             v_shortcuts_enabled: config.v_shortcuts_enabled.unwrap_or(true),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
+            privacy_mode: config.privacy_mode.unwrap_or(false),
+            workbench_disable_ai: config.workbench_disable_ai.unwrap_or(false),
+            workbench_disable_learning: config.workbench_disable_learning.unwrap_or(false),
+            workbench_disable_history: config.workbench_disable_history.unwrap_or(false),
+            workbench_history: config.workbench_history.map_or_else(Default::default, |history| lingxi_windows::WorkbenchHistorySettings {
+                enabled: history.enabled,
+                ttl_days: u16::try_from(history.ttl_days).unwrap_or(0),
+                max_records: u16::try_from(history.max_records).unwrap_or(0),
+                max_mib: u8::try_from(history.max_mib).unwrap_or(0),
+            }),
             english_candidates_enabled: config.english_candidates_enabled,
             emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,
@@ -1028,6 +1182,16 @@ impl From<DesktopConfig> for DesktopConfigObject {
             v_shortcuts_enabled: Some(config.v_shortcuts_enabled),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
+            privacy_mode: Some(config.privacy_mode),
+            workbench_disable_ai: Some(config.workbench_disable_ai),
+            workbench_disable_learning: Some(config.workbench_disable_learning),
+            workbench_disable_history: Some(config.workbench_disable_history),
+            workbench_history: Some(WorkbenchHistorySettingsObject {
+                enabled: config.workbench_history.enabled,
+                ttl_days: u32::from(config.workbench_history.ttl_days),
+                max_records: u32::from(config.workbench_history.max_records),
+                max_mib: u32::from(config.workbench_history.max_mib),
+            }),
             english_candidates_enabled: config.english_candidates_enabled,
             emoji_candidates_enabled: config.emoji_candidates_enabled,
             candidate_orientation: config.candidate_orientation,

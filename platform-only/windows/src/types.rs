@@ -141,6 +141,16 @@ pub struct DesktopConfig {
     #[serde(default = "default_selection_threshold")]
     pub selection_threshold: u32,
     pub learning_paused: bool,
+    #[serde(rename = "privacyMode")]
+    pub privacy_mode: bool,
+    #[serde(rename = "workbenchDisableAI")]
+    pub workbench_disable_ai: bool,
+    #[serde(rename = "workbenchDisableLearning")]
+    pub workbench_disable_learning: bool,
+    #[serde(rename = "workbenchDisableHistory")]
+    pub workbench_disable_history: bool,
+    #[serde(rename = "workbenchHistory")]
+    pub workbench_history: crate::WorkbenchHistorySettings,
     #[serde(default = "default_true")]
     pub english_candidates_enabled: bool,
     #[serde(default = "default_true")]
@@ -163,6 +173,12 @@ pub struct DesktopConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+impl DesktopConfig {
+    pub(crate) fn workbench_learning_enabled(&self) -> bool {
+        !self.learning_paused && !self.privacy_mode && !self.workbench_disable_learning
+    }
+}
+
 impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
@@ -181,6 +197,11 @@ impl Default for DesktopConfig {
             v_shortcuts_enabled: true,
             selection_threshold: default_selection_threshold(),
             learning_paused: false,
+            privacy_mode: false,
+            workbench_disable_ai: false,
+            workbench_disable_learning: false,
+            workbench_disable_history: false,
+            workbench_history: crate::WorkbenchHistorySettings::default(),
             english_candidates_enabled: true,
             emoji_candidates_enabled: true,
             show_pinyin_in_candidates: false,

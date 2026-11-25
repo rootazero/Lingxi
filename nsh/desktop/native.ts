@@ -126,6 +126,11 @@ export type DesktopSettings = {
   vShortcutsEnabled?: boolean | null;
   selectionThreshold: number;
   learningPaused: boolean;
+  privacyMode?: boolean | null;
+  workbenchDisableAi?: boolean | null;
+  workbenchDisableLearning?: boolean | null;
+  workbenchDisableHistory?: boolean | null;
+  workbenchHistory?: WorkbenchHistorySettings | null;
   englishCandidatesEnabled: boolean;
   emojiCandidatesEnabled: boolean;
   candidateOrientation: string;
@@ -229,6 +234,27 @@ export type DictionaryOperationResult = DictionaryOperationStatus & {
   snapshot: DesktopSnapshot;
   entry?: DictionaryEntry | null;
 };
+export type WorkbenchHistorySettings = { enabled: boolean; ttlDays: number; maxRecords: number; maxMib: number };
+export type WorkbenchHistoryResult = { recordCount: number; byteCount: number; error: string };
+
+type UsageCounts = { hanzi: number; chineseWords: number; englishWords: number; commits: number };
+export type WorkbenchStatistics = {
+  today: UsageCounts;
+  recent7Days: UsageCounts;
+  total: UsageCounts;
+  activeDays: number;
+  firstDay: number;
+  seen: number;
+  familiar: number;
+  committed: number;
+  used: number;
+  newThisWeek: number;
+  levels: { level: string; total: number; seen: number; familiar: number; committed: number }[];
+  dataDirectory?: string | null;
+  dataFiles?: number | null;
+  dataBytes?: number | null;
+};
+
 export type LearningStatistics = {
   learningEnabled: boolean;
   statisticsClearPending: boolean;

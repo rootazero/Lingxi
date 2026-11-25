@@ -226,6 +226,7 @@ impl DesktopConfig {
             self.selection_threshold = 1;
         }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
+        self.workbench_history.normalize();
     }
 }
 

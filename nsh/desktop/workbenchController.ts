@@ -13,6 +13,8 @@ import type {
   InputMode,
   InputState,
   WindowInput,
+  WorkbenchHistoryResult,
+  WorkbenchStatistics,
   LearningOperationResult,
   LearningOperationStatus,
   LearningStatistics,
@@ -71,6 +73,9 @@ export type WorkbenchHost = {
   selectBaseDictionary(id: string): DictionaryOperationResult;
   setExtensionEnabled(id: string, enabled: boolean): DictionaryOperationResult;
   exportDictionary(id: string, destination: string, overwriteConfirmed: boolean): DictionaryOperationResult;
+  workbenchStatistics?(): WorkbenchStatistics | null;
+  workbenchHistoryStatus?(): WorkbenchHistoryResult;
+  clearWorkbenchHistory?(): WorkbenchHistoryResult;
   learningStatistics(): LearningOperationResult;
   clearLearningStatistics(): LearningOperationResult;
   clearPersonalExpressions(): LearningOperationResult;

@@ -182,6 +182,7 @@ pub(crate) struct LxHostInner {
     promotion_rules: Vec<ai::DisambiguationRule>,
     pub(crate) statistics: statistics::StatisticsStore,
     pub(crate) statistics_day: statistics::DayKey,
+    deferred_statistics: Option<DeferredStatistics>,
     pub(crate) exposure_generation: u64,
     pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
@@ -264,6 +265,11 @@ mod mixed_navigation;
 mod selection;
 pub(crate) use selection::PreparedV2View;
 use selection::{TrustedTarget, TrustedTargetKind};
+
+struct DeferredStatistics {
+    day: statistics::DayKey,
+    usage: Option<(u64, UsageDelta)>,
+}
 
 impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
@@ -598,10 +604,12 @@ impl LxHostInner {
                 .map(|_| self.generation);
         }
         let mut frame = engine_frame.clone();
-        if let Some(usage) = frame.usage.take()
-            && self.statistics_day != 0
-        {
-            self.statistics.record_usage(self.statistics_day, usage);
+        if let Some(usage) = frame.usage.take() {
+            if let Some(transaction) = self.deferred_statistics.as_mut() {
+                transaction.usage = Some((self.generation, usage));
+            } else if self.statistics_day != 0 {
+                self.statistics.record_usage(self.statistics_day, usage);
+            }
         }
         frame.candidates = self.display_window(0, total)?;
         self.auxiliary.freeze(
@@ -1382,6 +1390,7 @@ unsafe fn create_impl_with_domain(
             },
         ),
         statistics_day: 0,
+        deferred_statistics: None,
         exposure_generation: u64::MAX,
         exposed_words: std::collections::BTreeSet::new(),
         store: FrameStore::new(),
@@ -2843,13 +2852,13 @@ pub unsafe extern "C" fn lx_host_set_statistics_levels_path(
     )
 }
 
-/// Set the local statistics day key used by subsequent recording operations.
+/// Set the local statistics day used for recording; zero pauses collection.
 ///
 /// # Safety
 /// `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32) -> LxStatus {
-    if host.is_null() || !valid_statistics_day(day) {
+    if host.is_null() || (day != 0 && !valid_statistics_day(day)) {
         return LxStatus::InvalidArgument;
     }
     ffi_guard(
@@ -2861,6 +2870,33 @@ pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32)
         },
         LxStatus::Internal,
     )
+}
+
+/// Stage Core's segmented usage until a Rust host verifies its owned output receipt.
+/// Existing C hosts keep their automatic per-frame accounting.
+///
+/// # Safety
+/// The pointer must refer to a live host exclusively accessed by the caller.
+pub unsafe fn begin_deferred_statistics(host: *mut LxHost, day: u32) {
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    inner.deferred_statistics = valid_statistics_day(day).then_some(DeferredStatistics {
+        day,
+        usage: None,
+    });
+}
+
+/// Consume the staged usage once, recording it only for a verified generation.
+///
+/// # Safety
+/// The pointer must refer to a live host exclusively accessed by the caller.
+pub unsafe fn finish_deferred_statistics(host: *mut LxHost, verified_generation: Option<u64>) {
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if let Some(DeferredStatistics { day, usage: Some((generation, usage)) }) =
+        inner.deferred_statistics.take()
+        && verified_generation == Some(generation)
+    {
+        inner.statistics.record_usage(day, usage);
+    }
 }
 
 fn valid_statistics_day(day: u32) -> bool {
@@ -2942,6 +2978,9 @@ pub unsafe extern "C" fn lx_host_record_english_exposure(
     ffi_guard(
         || {
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            if inner.statistics_day == 0 {
+                return LxStatus::Ok;
+            }
             if inner.exposure_generation != generation {
                 inner.exposure_generation = generation;
                 inner.exposed_words.clear();
@@ -3039,10 +3078,12 @@ pub unsafe extern "C" fn lx_host_record_text_commit(
                 Ok(x) => x,
                 Err(e) => return e,
             };
-            inner.statistics.record_usage(
-                inner.statistics_day,
-                UsageDelta::from_text(text, commit_kind),
-            );
+            if inner.statistics_day != 0 {
+                inner.statistics.record_usage(
+                    inner.statistics_day,
+                    UsageDelta::from_text(text, commit_kind),
+                );
+            }
             LxStatus::Ok
         },
         LxStatus::Internal,

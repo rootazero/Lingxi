@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
+import type { WorkbenchHistoryResult, WorkbenchStatistics } from "./native";
 import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
 import { WorkbenchController } from "./workbenchController";
@@ -109,6 +110,13 @@ export function Workbench(props: {
     controller.focusLost();
   }
 
+  function focusPreviewInput() {
+    focusCompositionInput();
+    // An explicit click can arrive after Win32 has completed a foreground change
+    // that raced the first capture installation. The native proof still applies.
+    if (captureError() === "owned_window_not_foreground") requestNativeCapture();
+  }
+
   function setPreviewFocused(focused: boolean) {
     if (inputPreviewFocused() === focused) return false;
     inputPreviewFocused.set(focused);
@@ -168,6 +176,8 @@ export function Workbench(props: {
   const dictionaryOperation = signal(controller.state.dictionaryOperation);
   const learning = signal(controller.state.learning);
   const learningOperation = signal(controller.state.learningOperation);
+  const history = signal<WorkbenchHistoryResult | null>(null);
+  const statistics = signal<WorkbenchStatistics | null>(null);
   const maintenanceError = signal(controller.state.maintenanceError);
   const picker = signal<{ token: number; operation: "import" | "export"; role?: DictionaryRole; id?: string } | null>(null);
   const pendingExport = signal<{ token: number; id: string; destination: string } | null>(null);
@@ -275,6 +285,7 @@ export function Workbench(props: {
 
   function refreshMaintenance() {
     controller.refreshMaintenance();
+    history.set(host.workbenchHistoryStatus?.() ?? null);
     synchronize();
   }
 
@@ -495,6 +506,11 @@ export function Workbench(props: {
         learning={learning()}
         dictionaryOperation={dictionaryOperation()}
         learningOperation={learningOperation()}
+        history={history()}
+        statistics={statistics()}
+        onRefreshStatistics={() => statistics.set(host.workbenchStatistics?.() ?? null)}
+        onRefreshHistory={() => history.set(host.workbenchHistoryStatus?.() ?? null)}
+        onClearHistory={() => history.set(host.clearWorkbenchHistory?.() ?? null)}
         maintenanceError={maintenanceError()}
         pendingExport={pendingExport()}
         onImport={(role) => startPicker("import", { role })}
@@ -526,6 +542,9 @@ export function Workbench(props: {
         minSize={{ width: 560, height: 420 }}
         defaultPosition="center"
         open={inputPreviewOpen()}
+        onFocusChange={({ focused }) => {
+          if (setPreviewFocused(focused) && !focused) synchronize(false);
+        }}
         onOpenChange={(event) => {
           if (!event.open) {
             setPreviewFocused(false);
@@ -555,14 +574,14 @@ export function Workbench(props: {
             />
           </If>
           <View
-            onPress={() => focusCompositionInput()}
+            onPress={focusPreviewInput}
             focusWithinStyle={{ borderColor: theme().selectionBackground }}
             style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 10 }}
           >
             <Input
               ref={(input) => { focusCompositionInput = () => input.focus(); }}
               accessibilityLabel="拼音输入框"
-              onPress={() => focusCompositionInput()}
+              onPress={focusPreviewInput}
               value={editingText(snapshot())}
               placeholder="在这里输入拼音"
               readonly

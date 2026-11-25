@@ -244,7 +244,10 @@ impl FfiHost {
                 .map(|bytes| bytes.unwrap_or_else(empty_bytes))
                 .map_err(|message| FfiHostError::new("resourceError", message))
         };
-        let learning_enabled = !config.learning_paused;
+        let learning_enabled = config.workbench_learning_enabled();
+        // Core only attaches persistent statistics if the owned directory exists at
+        // startup. Failure keeps L1 usable and statistics report unavailable.
+        let _ = std::fs::create_dir_all(learning_dir);
         let learning =
             path_text(learning_dir).map_err(|message| FfiHostError::new("engineError", message))?;
         let raw = LxHostConfig {
@@ -314,6 +317,12 @@ impl FfiHost {
             utility_toolbar: None,
         };
         host.set_selection_threshold(config.selection_threshold)?;
+        if let Some(path) = resources.statistics_levels.as_ref().and_then(|path| path.to_str()) {
+            if let Ok(path) = borrowed_bytes(path) {
+                // SAFETY: Core reads the verified resource path during this call only.
+                let _ = unsafe { ffi::host::lx_host_set_statistics_levels_path(host.handle.as_ptr(), path) };
+            }
+        }
         #[cfg(windows)]
         {
             host.configure_utilities((config.date_time_candidates_enabled, config.v_shortcuts_enabled))
@@ -832,6 +841,73 @@ impl FfiHost {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn local_statistics_day() -> u32 {
+        // SAFETY: GetLocalTime returns an owned system-time value.
+        let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        u32::from(time.wYear) * 10_000 + u32::from(time.wMonth) * 100 + u32::from(time.wDay)
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn local_statistics_day() -> u32 {
+        0
+    }
+
+    pub(crate) fn set_statistics_day(&mut self, day: u32) -> bool {
+        // SAFETY: this adapter owns the live handle and has exclusive access.
+        unsafe { ffi::lx_host_set_statistics_day(self.handle.as_ptr(), day) == LxStatus::Ok }
+    }
+
+    pub(crate) fn begin_statistics_commit(&mut self, day: u32) {
+        // SAFETY: the host is exclusively owned by this adapter.
+        unsafe { ffi::host::begin_deferred_statistics(self.handle.as_ptr(), day) };
+    }
+
+    pub(crate) fn finish_statistics_commit(&mut self, verified_generation: Option<u64>) {
+        // SAFETY: the host is exclusively owned by this adapter.
+        unsafe { ffi::host::finish_deferred_statistics(self.handle.as_ptr(), verified_generation) };
+    }
+
+    pub(crate) fn record_direct_statistics(&mut self, day: u32, text: &str) {
+        let Ok(len) = u32::try_from(text.len()) else { return };
+        if day == 0 || !self.set_statistics_day(day) { return; }
+        let text = ffi::abi::LxBytes { ptr: text.as_ptr(), len, _pad: 0 };
+        // SAFETY: the bytes remain live for the duration of the owned host call.
+        unsafe { ffi::lx_host_record_text_commit(self.handle.as_ptr(), text, 1) };
+        self.set_statistics_day(0);
+    }
+
+    pub(crate) fn record_visible_english(&mut self, day: u32, frame: &DesktopSnapshot) {
+        if day == 0 || !frame.candidates.iter().any(|item| item.flags & ffi::abi::LX_CAND_FLAG_ENGLISH != 0)
+            || !self.set_statistics_day(day)
+        {
+            return;
+        }
+        for item in &frame.candidates {
+            if item.flags & ffi::abi::LX_CAND_FLAG_ENGLISH == 0 { continue; }
+            let Ok(len) = u32::try_from(item.text.len()) else { continue };
+            let word = ffi::abi::LxBytes { ptr: item.text.as_ptr(), len, _pad: 0 };
+            // SAFETY: the word is live and drawn from this host's visible frame.
+            unsafe { ffi::lx_host_record_english_exposure(self.handle.as_ptr(), frame.generation, word) };
+        }
+        self.set_statistics_day(0);
+    }
+
+    pub(crate) fn detailed_statistics(&mut self, day: u32) -> Option<ffi::abi::LxStatisticsSummary> {
+        let mut summary = ffi::abi::LxStatisticsSummary {
+            size: size_of::<ffi::abi::LxStatisticsSummary>() as u32,
+            version: ffi::abi::LX_STATISTICS_VERSION,
+            ..Default::default()
+        };
+        if !self.set_statistics_day(day) {
+            return None;
+        }
+        // SAFETY: summary is writable, initialized, and uses the required ABI version.
+        let status = unsafe { ffi::lx_host_statistics(self.handle.as_ptr(), &mut summary) };
+        let _ = self.set_statistics_day(0);
+        (status == LxStatus::Ok && summary.available != 0).then_some(summary)
+    }
+
     pub(crate) fn learning_statistics(&mut self) -> Result<LearningStatistics, String> {
         let mut raw = LxLearningStatistics {
             size: size_of::<LxLearningStatistics>() as u32,
@@ -916,7 +992,7 @@ impl FfiHost {
         let old = self.raw_settings().map_err(engine_error)?;
         let old_threshold = self.selection_threshold;
         let fuzzy_mask = fuzzy_mask(next);
-        let learning_enabled = !next.learning_paused;
+        let learning_enabled = next.workbench_learning_enabled();
         let result = self.apply_changed_settings(
             &old,
             scheme,
@@ -1039,7 +1115,10 @@ impl FfiHost {
         self.current_frame().map_err(engine_error)
     }
 
-    fn set_learning(&mut self, enabled: bool) -> Result<(), FfiHostError> {
+    pub(crate) fn set_learning(&mut self, enabled: bool) -> Result<(), FfiHostError> {
+        if self.learning_enabled == enabled {
+            return Ok(());
+        }
         // SAFETY: the handle is live and exclusively accessed through this adapter.
         let status =
             unsafe { lx_host_set_learning_enabled(self.handle.as_ptr(), u32::from(enabled)) };
@@ -1089,7 +1168,9 @@ impl FfiHost {
         reconciled.page_size = u8::try_from(settings.page_size)
             .map_err(|_| "lx_host_settings returned an invalid page size".to_owned())?;
         reconciled.fuzzy = config_fuzzy(settings.fuzzy_mask);
-        reconciled.learning_paused = settings.learning_enabled == 0;
+        if !retained.privacy_mode {
+            reconciled.learning_paused = settings.learning_enabled == 0;
+        }
         reconciled.selection_threshold = self.selection_threshold;
         Ok(reconciled)
     }

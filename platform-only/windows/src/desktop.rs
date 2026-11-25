@@ -139,7 +139,7 @@ pub fn create_user_host(app_root: &Path) -> NativeHost {
             learning_dir,
             config: config_store,
         },
-    )
+    ).require_verified_workbench()
 }
 
 /// One update worker per configuration root, shared by all desktop windows.
@@ -281,6 +281,7 @@ pub fn create_host(
                 error: "not provided by explicit host constructor".to_owned(),
             },
             emoji_search: None,
+            statistics_levels: None,
             emoji: OptionalResourcePath {
                 path: None,
                 error: "not provided by explicit host constructor".to_owned(),

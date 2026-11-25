@@ -27,14 +27,14 @@ function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
 
 test("settings pages expose only existing capabilities", async () => {
   const app = await openPreferences();
-  expect(app.shows("清除学习统计")).toBe(false);
+  expect(app.shows("清除学习统计")).toBe(true);
   await app.press("设置分类：云服务");
   expect(app.texts()).toContain("AI 与云服务");
   expect(app.shows("保存 AI 设置")).toBe(true);
   await app.press("设置分类：中文输入");
   expect(app.shows("保存 AI 设置")).toBe(false);
   await app.press("设置分类：统计");
-  expect(app.shows("清除学习统计")).toBe(true);
+  expect(app.shows("清除学习统计")).toBe(false);
   const before = app.host.posts();
   const controls = app.texts().filter(text => text === "开始本地语音" || text === "确认插入语音");
   await app.press("设置分类：语音输入");
@@ -87,7 +87,8 @@ test("AI drafts survive navigation without save consent or secret echo", async (
 test("statistics confirmations reject external returned settings changes without navigation", async () => {
   for (const action of ["清除学习统计", "清除个人表达"]) {
     const app = await openPreferences({ reloadSettings: { pageSize: 7 } });
-    await app.press("设置分类：统计");
+    await app.press("设置分类：通用");
+    await app.scroll("preferences-page-scroll", 1000);
     await app.press(action);
     expect(app.shows(`确认${action}`)).toBe(true);
     await app.keyboard.press("ctrl+r");
@@ -111,7 +112,7 @@ test("ten_categories_keep_the_left_sidebar_at_minimum_width", async () => {
       await app.press(`设置分类：${category}`);
       expect(app.viewStyle(`settings-category-${category}`)?.backgroundColor).toBe("#e2eaf5ff");
       expect(app.shows("保存 AI 设置")).toBe(category === "云服务");
-      expect(app.shows("清除学习统计")).toBe(category === "统计");
+      expect(app.shows("清除学习统计")).toBe(category === "通用");
       if (category === "云服务") {
         await app.scroll("preferences-page-scroll", 1200);
         expect(app.shows("保存 AI 设置")).toBe(true);
@@ -128,11 +129,12 @@ test("category_switch_preserves_ai_draft_and_expires_maintenance_confirmation", 
   await app.press("AI 模式：云端");
   await app.type("Cloud Model", "unsaved-model");
   const model = app.value("Cloud Model");
-  await app.press("设置分类：统计");
+  await app.press("设置分类：通用");
+  await app.scroll("preferences-page-scroll", 1000);
   await app.press("清除学习统计");
   expect(app.shows("确认清除学习统计")).toBe(true);
   await app.press("设置分类：关于");
-  await app.press("设置分类：统计");
+  await app.press("设置分类：通用");
   expect(app.shows("确认清除学习统计")).toBe(false);
   await app.press("设置分类：云服务");
   expect(app.value("Cloud Model")).toBe(model);
@@ -264,7 +266,8 @@ test("dictionary maintenance controls use actual library values and separate lea
   expect(app.texts()).toContain("当前扩展词库：无");
   expect(app.texts()).toContain("导出");
 
-  await app.press("设置分类：统计");
+  await app.press("设置分类：通用");
+  await app.scroll("preferences-page-scroll", 1000);
   expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
   await app.press("清除学习统计");
   expect(app.texts().join("\n")).toContain("确认清除学习统计？");
@@ -290,18 +293,18 @@ test("dictionary save retry reports success without reapplying the active base",
 
 test("statistics confirmations expire on navigation and state changes", async () => {
   const app = await openPreferences();
-  await app.press("设置分类：统计");
+  await app.scroll("preferences-page-scroll", 1000);
   await app.press("清除学习统计");
   expect(app.texts().join("\n")).toContain("确认清除学习统计？");
-  await app.press("设置分类：通用");
+  await app.scroll("preferences-page-scroll", -1000);
   await app.press("id:settings-page-size");
   await app.press("6 个");
   expect(app.texts().join("\n")).not.toContain("确认清除学习统计？");
 
-  await app.press("设置分类：统计");
+  await app.scroll("preferences-page-scroll", 1000);
   await app.press("清除个人表达");
   await app.press("设置分类：词库");
-  await app.press("设置分类：统计");
+  await app.press("设置分类：通用");
   expect(app.texts().join("\n")).not.toContain("确认清除个人表达？");
   expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
 });

@@ -9,7 +9,8 @@ const id = `ai-component-${Date.now()}`;
 function createNative() { return new DesktopHost({
   inputModeSwitchKey: "shift", chinesePunctuationMode: "fullwidth", englishPunctuationMode: "halfwidth",
   smartPunctuationEnabled: true, inputScheme: "quanpin", jianpinEnabled: true, fuzzyMask: 0,
-  pageSize: 8, selectionThreshold: 1, learningPaused: true, englishCandidatesEnabled: false,
+  pageSize: 8, selectionThreshold: 1, learningPaused: host.params.verifiedHistory !== true, englishCandidatesEnabled: false,
+  workbenchHistory: host.params.verifiedHistory === true ? { enabled: true, ttlDays: 30, maxRecords: 1000, maxMib: 10 } : null,
   emojiCandidatesEnabled: false, candidateOrientation: "horizontal", candidateHorizontalWidth: 398,
   showPinyinInCandidates: false,
 }, paths.basePath, paths.domainPath, `${paths.appPath}/.nsh/test-data/${id}/learning`,

@@ -19,7 +19,9 @@ pub mod transport;
 pub mod types;
 #[cfg(windows)]
 pub mod voice;
+mod workbench_history;
 
+pub use workbench_history::{WorkbenchHistorySettings, WorkbenchHistoryStatus};
 pub use config::{ConfigError, ConfigStore};
 pub use dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,

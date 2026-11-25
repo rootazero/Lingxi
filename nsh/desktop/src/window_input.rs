@@ -211,6 +211,7 @@ struct InboxState {
     closed: bool,
     focused: bool,
     queue: VecDeque<WindowInputObject>,
+    emitted: VecDeque<WindowInputObject>,
     waker: Option<Waker>,
     normalizer: Normalizer,
 }
@@ -236,6 +237,7 @@ impl Inbox {
         if !state.closed && state.active != active {
             state.active = active;
             state.queue.clear();
+            state.emitted.clear();
             state.normalizer.clear();
         }
     }
@@ -245,6 +247,7 @@ impl Inbox {
             state.closed = true;
             state.active = false;
             state.queue.clear();
+            state.emitted.clear();
             state.normalizer.clear();
             state.waker.take()
         };
@@ -279,6 +282,7 @@ impl Inbox {
                 return;
             }
             state.focused = focused;
+            state.emitted.clear();
             if focused {
                 // A quick loss/return must still reset the host's modifier/quote state.
                 state.queue.retain(|event| event.phase == "focus_lost");
@@ -401,6 +405,13 @@ pub fn OwnedWindowInput(
                 return;
             }
             while let Some(event) = inbox.next().await {
+                if event.phase != "focus_lost" {
+                    let mut state = inbox.lock();
+                    if state.focused && state.active && !state.closed {
+                        if state.emitted.len() == 128 { state.emitted.pop_front(); }
+                        state.emitted.push_back(event.clone());
+                    }
+                }
                 cx.emit(OwnedWindowInputEvent::Input(OwnedWindowInputPayload {
                     session,
                     input: event,
@@ -510,6 +521,13 @@ mod native {
     pub(super) fn remove(_: &Arc<Inbox>) -> Result<(), String> {
         Ok(())
     }
+}
+
+pub(crate) fn verified_workbench_target(event: Option<&WindowInputObject>) -> bool {
+    #[cfg(target_os = "windows")]
+    { native::verified_capture(event) }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = event; false }
 }
 
 #[cfg(target_os = "windows")]
@@ -625,11 +643,28 @@ mod native {
         BOOL(i32::from(result.is_ok()))
     }
 
-    pub(super) fn install(inbox: Arc<Inbox>, window_id: &str) -> Result<(), String> {
+    // The NSH bridge executes on the engine thread, not the UI thread which owns
+    // CAPTURES. Publish only the HWND verified at install and a weak lifetime.
+    static PROVEN_CAPTURE: Mutex<Option<(usize, std::sync::Weak<Inbox>)>> = Mutex::new(None);
+
+    pub(super) fn verified_capture(event: Option<&WindowInputObject>) -> bool {
+        let proof = PROVEN_CAPTURE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let Some((hwnd, inbox)) = proof else { return false };
+        if unsafe { GetForegroundWindow() }.0 as usize != hwnd { return false; }
+        let Some(inbox) = inbox.upgrade() else { return false };
         let mut state = inbox.lock();
-        if state.closed {
-            return Err("capture_disposed_before_install".into());
+        if state.closed || !state.active || !state.focused { return false; }
+        match event {
+            None => true,
+            Some(event) if state.emitted.front() == Some(event) => {
+                state.emitted.pop_front();
+                true
+            }
+            Some(_) => false,
         }
+    }
+
+    fn resolve_target(window_id: &str) -> Result<HWND, String> {
         let thread = unsafe { GetCurrentThreadId() };
         let process = unsafe { GetCurrentProcessId() };
         let mut candidates = Vec::<WindowIdentity>::new();
@@ -644,13 +679,21 @@ mod native {
         {
             return Err("enumerate_owned_window_failed".into());
         }
-        let hwnd = HWND(select_target(
+        Ok(HWND(select_target(
             window_id,
             &candidates,
             process,
             thread,
             unsafe { GetForegroundWindow() }.0 as usize,
-        )? as *mut _);
+        )? as *mut _))
+    }
+
+    pub(super) fn install(inbox: Arc<Inbox>, window_id: &str) -> Result<(), String> {
+        let mut state = inbox.lock();
+        if state.closed {
+            return Err("capture_disposed_before_install".into());
+        }
+        let hwnd = resolve_target(window_id)?;
         let id = Arc::as_ptr(&inbox) as usize;
         let installed = CAPTURES.with(|captures| {
             if captures
@@ -676,6 +719,8 @@ mod native {
             return Err("owned_window_subclass_install_failed_or_already_owned".into());
         }
         state.focused = unsafe { GetFocus() } == hwnd;
+        *PROVEN_CAPTURE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((hwnd.0 as usize, Arc::downgrade(&inbox)));
         Ok(())
     }
 

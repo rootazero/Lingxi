@@ -54,6 +54,7 @@ pub struct ResourcePaths {
     pub english: OptionalResourcePath,
     pub emoji: OptionalResourcePath,
     pub emoji_search: Option<PathBuf>,
+    pub statistics_levels: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -147,6 +148,7 @@ impl ResourcePaths {
             english: optional("english", MAX_ENGLISH_FILE_BYTES, validate_english_resource),
             emoji: optional("emoji", MAX_EMOJI_FILE_BYTES, validate_emoji_resource),
             emoji_search: release.kind("emoji_search"),
+            statistics_levels: release.kind("levels"),
         })
     }
     pub fn resolve_runtime(
@@ -176,6 +178,8 @@ impl ResourcePaths {
         let mut paths = Self::resolve(&root)?;
         let search = root.join("emoji-search.tsv");
         paths.emoji_search = search.is_file().then_some(search);
+        let levels = repository_root.join("core/data/levels/levels-en.tsv");
+        paths.statistics_levels = levels.is_file().then_some(levels);
         Ok(paths)
     }
 
@@ -261,6 +265,7 @@ impl ResourcePaths {
                 validate_english_resource,
             ),
             emoji_search: None,
+            statistics_levels: None,
             emoji: resolve_optional_file(
                 &dictionary_root.join("emoji-annotations.tsv"),
                 MAX_EMOJI_FILE_BYTES,

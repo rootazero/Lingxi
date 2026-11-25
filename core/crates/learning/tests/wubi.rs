@@ -71,8 +71,9 @@ fn wubi_learning_is_exact_private_and_persistent() {
     assert_eq!(engine.handle(KeyEvent::Space).commit.as_deref(), Some("友"));
     assert_eq!(first(&type_code(&mut engine, "a")), a_order);
     assert!(engine.handle(KeyEvent::Select(1)).commit.is_some());
+    assert_eq!(first(&type_code(&mut engine, "aa")), "戒");
     engine.set_learning(false);
-    assert_eq!(first(&type_code(&mut engine, "aa")), "攻");
+    assert_eq!(first(&engine.frame()), "攻");
     assert_eq!(
         engine.handle(KeyEvent::Select(1)).commit.as_deref(),
         Some("戒")
@@ -127,6 +128,47 @@ fn old_generations_load_and_declared_wubi_data_fails_closed() {
     assert!(learner.persist().is_err());
     assert!(learner.clear_statistics().is_err());
     assert_eq!(active_generation(dir.path()), active);
+}
+
+#[test]
+fn invalid_wubi_body_blocks_every_table_before_admission() {
+    use engine::{Commit, CommittedSegment, SegmentSource, syllable_id};
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || FileLearner::open(dir.path(), LearnerConfig::default());
+    let mut learner = open();
+    learner.on_commit(&Commit {
+        segments: vec![CommittedSegment {
+            text: "好".into(),
+            syllables: vec![syllable_id("hao").unwrap()],
+            source: SegmentSource::Static(0),
+            selected: true,
+        }],
+        context: None,
+        joined: None,
+        confirmed: None,
+    });
+    learner.record_wubi86("aa", "戒").unwrap();
+    learner.record_wubi86("ab", "邛").unwrap();
+    learner.persist().unwrap();
+    let previous = open();
+    assert_eq!(previous.tick(), 1);
+    assert!(previous.weight("好") > 0.0);
+    assert_eq!(previous.wubi86_weight("aa", "戒"), 1);
+    let table = active_generation(dir.path()).join("wubi86.tsv");
+    let mut contents = std::fs::read(&table).unwrap();
+    let last_row = contents[..contents.len() - 1]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .unwrap()
+        + 1;
+    contents[last_row] = 0xff;
+    std::fs::write(table, contents).unwrap();
+    let broken = open();
+    assert_eq!(broken.load_report().blocked_files[0].file, "wubi86.tsv");
+    assert_eq!(broken.tick(), 0);
+    assert_eq!(broken.weight("好"), 0.0);
+    assert_eq!(broken.wubi86_weight("aa", "戒"), 0);
 }
 
 #[test]

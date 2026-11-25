@@ -9,7 +9,7 @@ use super::{
     WordRow,
 };
 use engine::{LearnError, syllable_id};
-use std::io::{self, BufRead, BufReader, ErrorKind};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::Path;
 
 pub const CURRENT_MANIFEST: &str = "learning-current";
@@ -108,7 +108,23 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
                     "learning table metadata mismatch",
                 ));
             }
-            Ok(reader)
+            let mut body = Vec::new();
+            if name == WUBI86_FILE {
+                reader
+                    .take(crate::wubi::MAX_FILE_BYTES + 1)
+                    .read_to_end(&mut body)?;
+                if body.len() as u64 > crate::wubi::MAX_FILE_BYTES
+                    || std::str::from_utf8(&body).is_err()
+                {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "invalid Wubi table body",
+                    ));
+                }
+                Ok(Box::new(io::Cursor::new(body)) as Box<dyn BufRead>)
+            } else {
+                Ok(Box::new(reader) as Box<dyn BufRead>)
+            }
         })();
         match opened {
             Ok(reader) => readers.push((name, reader)),

@@ -76,7 +76,7 @@ impl Engine {
         self.pending_usage = None;
     }
 
-    fn refresh_wubi86(&mut self) {
+    pub(super) fn refresh_wubi86(&mut self) {
         self.wubi86.candidates.clear();
         let code = std::str::from_utf8(self.keys()).unwrap_or_default();
         let Some(table) = self.wubi86.table.as_ref().filter(|_| !code.is_empty()) else {

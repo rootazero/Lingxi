@@ -202,7 +202,8 @@ export function Workbench(props: {
     aiPreferences.set(result.preferences);
     if (!result.saved) {
       aiDraft.set({ ...draft, cloudKey: "", cloudKeyAction: "keep", hasCloudKey: result.preferences.hasCloudKey });
-      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}；发送门保持关闭，替换密钥请重新输入` });
+      const retryKey = draft.cloudKeyAction === "replace" ? " 如需替换密钥，请重新输入。" : "";
+      aiSaveStatus.set({ saved: false, message: `保存失败：${result.error}${retryKey}` });
       return;
     }
     aiDraft.set(aiSettingsDraft(result.preferences));

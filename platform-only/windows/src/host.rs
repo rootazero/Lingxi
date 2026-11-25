@@ -1218,9 +1218,17 @@ impl WindowsHost {
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         let previous_admission_open = self.ai_admission_open;
         let mut next = self.ai_preferences.clone();
-        update
-            .apply(&mut next)
-            .map_err(|_| "AI settings are invalid".to_owned())?;
+        let involves_cloud = self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud
+            || update.provider == crate::ai::ProviderPreference::Cloud;
+        if let Err(error) = update.apply(&mut next) {
+            if involves_cloud {
+                self.ai_cloud_save_failed = true;
+                self.output.revoke_proof();
+                self.close_ai_admission();
+                self.cancel_ai_requests_and_wait()?;
+            }
+            return Err(error.settings_message().to_owned());
+        }
         let next_config_revision = self
             .ai_config_revision
             .checked_add(1)
@@ -1240,9 +1248,7 @@ impl WindowsHost {
             return Err("AI output revision exhausted".to_owned());
         }
         if let Err(error) = store.save_ai(&next) {
-            self.ai_cloud_save_failed |= self.ai_preferences.provider
-                == crate::ai::ProviderPreference::Cloud
-                || next.provider == crate::ai::ProviderPreference::Cloud;
+            self.ai_cloud_save_failed |= involves_cloud;
             self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
             return Err(format!("AI settings were not saved: {error}"));
         }

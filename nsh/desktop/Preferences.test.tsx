@@ -321,6 +321,7 @@ test("Cloud category exposes the AI form and persists only write-only key action
   await app.press("AI 模式：云端");
   expect(app.shows("Cloud Endpoint")).toBe(true);
   expect(app.texts().join("\n")).toContain("密钥：已配置（不回显）");
+  expect(app.viewStyle("保存 AI 设置")?.backgroundColor).toBeTruthy();
   await app.type("API key", "fixture-secret-value");
   await app.press("AI 替换槽位 1");
   await app.press("启用自动句界纠错");
@@ -779,9 +780,19 @@ test("production AI Preferences save and grant use the real generated native hos
   await app.waitFor("设置分类：云服务", { timeout: 20000 });
   await app.press("设置分类：云服务");
   await app.press("AI 模式：云端");
+  await app.clear("Cloud Endpoint");
+  await app.type("Cloud Endpoint", "http://api.example.com/v1");
+  await app.type("API key", "synthetic-ui-only-key");
+  await app.press("保存 AI 设置");
+  expect(app.texts().join(" · ")).toContain("保存失败：云端 URL 无效");
+  expect(app.texts().join(" · ")).toContain("请重新输入");
+  expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
+  await app.clear("Cloud Endpoint");
+  await app.type("Cloud Endpoint", "https://api.example.com/v1");
   await app.type("API key", "synthetic-ui-only-key");
   await app.press("保存 AI 设置");
   expect(app.texts()).toContain("AI 设置已保存。");
+  expect(app.value("Cloud Endpoint")).toBe("https://api.example.com/v1/chat/completions");
   expect(app.texts().join(" · ")).toContain("密钥：已配置（不回显）");
   expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
   await app.press("授权云端显式改写");

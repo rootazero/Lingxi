@@ -340,6 +340,30 @@ fn cloud_parser_boundary_rejects_cross_host_expired_revoked_and_changed_input() 
 }
 
 #[test]
+fn invalid_cloud_edit_closes_admission_without_saving_or_echoing_the_draft() {
+    use crate::ai::DenialReason::AdmissionClosed;
+
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut host = fixture.host(&fixture.preferences());
+    assert!(host
+        .admit_ai_request(&admission(&host, &fixture.origin))
+        .is_ok());
+    let before = fs::read(fixture.dir.join("config.json")).unwrap();
+    let mut invalid = update(&host);
+    invalid.cloud_endpoint = "https://api.example.com/?token=synthetic-canary".into();
+    let error = host.configure_ai(invalid).unwrap_err();
+    assert_eq!(
+        host.admit_ai_request(&admission(&host, &fixture.origin)),
+        Err(AdmissionClosed)
+    );
+    assert!(error.contains("云端 URL"));
+    assert!(!error.contains("synthetic-canary"));
+    assert!(fs::read(fixture.dir.join("config.json")).unwrap() == before);
+    fixture.no_connection();
+}
+
+#[test]
 fn failed_cloud_consent_save_stays_closed_through_input_and_source_replacement() {
     use crate::ai::DenialReason::AdmissionClosed;
 
@@ -388,10 +412,7 @@ fn failed_cloud_consent_save_stays_closed_through_input_and_source_replacement()
 
     let mut invalid = update(&host);
     invalid.cloud_endpoint = "not a valid endpoint".into();
-    assert_eq!(
-        host.configure_ai(invalid).unwrap_err(),
-        "AI settings are invalid"
-    );
+    assert!(host.configure_ai(invalid).unwrap_err().contains("云端 URL"));
     host.process_key(key("Escape"));
     let old_epoch = host.engine_epoch();
     let mut desktop = host.settings();

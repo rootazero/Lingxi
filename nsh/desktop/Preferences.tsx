@@ -490,6 +490,7 @@ export function Preferences(props: {
           </If>
           <If when={draft().provider === "cloud"}>
             <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
+            <Text style={secondaryStyle()}>支持 HTTPS Base URL（例如 https://api.example.com/v1）或完整的 Chat Completions 地址。</Text>
             <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
             <AiInputRow label="API key" value={draft().cloudKey} onChange={cloudKey => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" })}
               masked placeholder={draft().hasCloudKey ? "已配置 · 留空保持不变" : "未配置"} />
@@ -531,8 +532,24 @@ export function Preferences(props: {
           {aiToggle("启用自动句界纠错", draft().l3AutoConsent, (l3AutoConsent) => props.onAiDraftChange({ l3AutoConsent }))}
           <Text style={secondaryStyle()}>此开关保存单独的自动纠错许可；原生证明与云端授权不满足时不会执行。</Text>
         </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-          <Button accessibilityLabel="保存 AI 设置" onPress={props.onSaveAi}><Text style={textStyle()}>保存 AI 设置</Text></Button>
+      </View>
+    );
+  }
+
+  function AiSaveFooter() {
+    return (
+      <View style={{ alignItems: "center", paddingHorizontal: compactLayout() ? 16 : 24, paddingVertical: 12,
+        borderTopWidth: 1, borderTopColor: theme().divider }}>
+        <View style={{ width: "100%", maxWidth: 640, gap: 8 }}>
+          <If when={props.aiSaveStatus.message}>
+            <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
+          </If>
+          <Button accessibilityLabel="保存 AI 设置" onPress={props.onSaveAi}
+            style={{ alignSelf: "flex-start", minHeight: 40, paddingHorizontal: 16, borderRadius: 6, borderWidth: 2,
+              borderColor: "transparent", backgroundColor: theme().selectionBackground, justifyContent: "center" }}
+            focusStyle={{ borderColor: theme().selectionText }}>
+            <Text style={{ fontSize: 14, fontWeight: "bold", color: theme().selectionText }}>保存 AI 设置</Text>
+          </Button>
         </View>
       </View>
     );
@@ -726,21 +743,24 @@ export function Preferences(props: {
             )}
           </Each>
         </View>
-        <Scroll
-          style={{ flex: 1, minWidth: 0, minHeight: 0 }}
-          contentStyle={{ alignItems: "center", padding: compactLayout() ? 16 : 24 }}
-        >
-          <View style={{ width: "100%", maxWidth: 640, flexDirection: "column", gap: 24 }}>
-            <Text style={{ fontSize: 22, fontWeight: "bold", color: theme().settingsText }}>
-              {categories.find((item) => item.id === category())?.label ?? "通用"}
-            </Text>
-            <If when={props.aiSaveStatus.message}>
-              <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
-            </If>
-            <Text style={secondaryStyle()}>{props.aiState.availability}</Text>
-            {activePage()}
-          </View>
-        </Scroll>
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <Scroll
+            style={{ flex: 1, minWidth: 0, minHeight: 0 }}
+            contentStyle={{ alignItems: "center", padding: compactLayout() ? 16 : 24 }}
+          >
+            <View style={{ width: "100%", maxWidth: 640, flexDirection: "column", gap: 24 }}>
+              <Text style={{ fontSize: 22, fontWeight: "bold", color: theme().settingsText }}>
+                {categories.find((item) => item.id === category())?.label ?? "通用"}
+              </Text>
+              <If when={category() !== "cloud" && props.aiSaveStatus.message}>
+                <Text style={{ color: props.aiSaveStatus.saved ? theme().settingsSecondaryText : theme().errorText }}>{props.aiSaveStatus.message}</Text>
+              </If>
+              <Text style={secondaryStyle()}>{props.aiState.availability}</Text>
+              {activePage()}
+            </View>
+          </Scroll>
+          <If when={category() === "cloud"}><AiSaveFooter /></If>
+        </View>
     </View>
   );
 }

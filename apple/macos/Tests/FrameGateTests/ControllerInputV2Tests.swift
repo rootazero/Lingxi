@@ -468,6 +468,169 @@ final class ControllerInputV2Tests: XCTestCase {
         }
     }
 
+    func testWubiLearningToggleRepaintsBeforeNextKeyAndRejectsOldPayload() throws {
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true)
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        let old = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        XCTAssertEqual(h.backend.learningFrameReads, 0)
+        let markedBefore = h.client.marked
+
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        let fresh = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        XCTAssertNotEqual(fresh.generation, old.generation)
+        XCTAssertEqual(h.backend.learningFrameReads, 1)
+        XCTAssertEqual(h.client.marked, markedBefore)
+        XCTAssertTrue(h.controller.selectCandidate(payload: old))
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+        XCTAssertTrue(h.controller.selectCandidate(payload: fresh))
+        XCTAssertEqual(h.backend.checkedSelectionGeneration, fresh.generation)
+        XCTAssertEqual(h.client.inserted, ["你"])
+        XCTAssertEqual(h.backend.learningFrameReads, 1)
+    }
+
+    func testWubiSpaceConsumesIdentityRevokedByPreSelectionPrivacyRefresh() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        XCTAssertNotNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+
+        secure.withLock { $0 = true }
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.backend.learningFrameReads, 1)
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        XCTAssertEqual(h.backend.raw, "a")
+    }
+
+    func testWubiPrivacyRefreshInsideApplyOnlyPaintsRefreshedFrame() throws {
+        let h = try makeHarness(backendCandidates: ["password"], backendEmitsSlices: true)
+        h.backend.wubiReady = true
+        h.backend.learningRefreshCommit = "must not be inserted"
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        XCTAssertEqual(h.backend.learningFrameReads, 1)
+        XCTAssertEqual(h.backend.learningFlags.last, false)
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        let displayed = try XCTUnwrap(MainActor.assumeIsolated { h.panel.currentFrame })
+        XCTAssertEqual(displayed.generation, h.backend.learningFrameGeneration)
+    }
+
+    func testWubiSecureEntryRevokesSelectionWithLearningAlreadyPaused() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        let old = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        let reads = h.backend.learningFrameReads
+        secure.withLock { $0 = true }
+
+        XCTAssertTrue(h.controller.selectCandidate(payload: old))
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+        XCTAssertEqual(h.backend.learningFrameReads, reads)
+        XCTAssertEqual(h.backend.raw, "a")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+    }
+
+    func testWubiFirstSecureShortcutHidesCandidatesBeforePassingThrough() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        XCTAssertNotNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+
+        secure.withLock { $0 = true }
+        XCTAssertFalse(h.controller.handle(keyEvent("c", keyCode: 8, modifiers: [.command]), client: h.client))
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+        XCTAssertTrue(h.client.inserted.isEmpty)
+    }
+
+    func testWubiInsertTextReentryCannotRepaintAfterSameGenerationRevocation() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        h.backend.retainsCompositionAfterSelection = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        let old = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        let markedBefore = h.client.marked
+        let readsBefore = h.backend.learningFrameReads
+        h.client.onNextInsertText = {
+            secure.withLock { $0 = true }
+            XCTAssertTrue(h.controller.selectCandidate(payload: old))
+            XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        }
+
+        XCTAssertTrue(h.controller.selectCandidate(payload: old))
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertEqual(h.backend.learningFrameReads, readsBefore)
+        XCTAssertEqual(h.client.marked, markedBefore)
+        XCTAssertEqual(h.client.inserted, ["你"])
+    }
+
+    func testWubiReentrantMarkedTextKeepsNewerPrivacyFrameWithoutReplayingCommit() throws {
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true)
+        h.backend.wubiReady = true
+        h.backend.retainsCompositionAfterSelection = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        let old = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.backend.learningRefreshCommit = "你"
+        var refreshedGeneration: UInt64?
+        h.client.onNextMarkedText = {
+            h.controller.reloadConfigurationMirrorFromStore()
+            refreshedGeneration = MainActor.assumeIsolated { h.panel.visibleSnapshot?.generation }
+        }
+
+        XCTAssertTrue(h.controller.selectCandidate(payload: old))
+        let fresh = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0) })
+        XCTAssertEqual(fresh.generation, try XCTUnwrap(refreshedGeneration))
+        XCTAssertEqual(fresh.generation, h.backend.learningFrameGeneration)
+        XCTAssertGreaterThan(fresh.generation, old.generation + 1)
+        XCTAssertEqual(h.client.inserted, ["你"])
+    }
+
     func testIssuedTranslationPlanCannotReplayAfterWubiRoundTrip() throws {
         let h = try makeHarness()
         let target = HostExecutionContext.shared.sync { h.controller.utilityTargetToken(h.client) }
@@ -1545,6 +1708,7 @@ final class ControllerInputV2Tests: XCTestCase {
 /// 否则控制器把数字 / 大写字母喂给引擎的 bug 会被掩盖。
 private final class ASCIIOnlyComposingBackend: HostBackend {
     var wubiReady = false
+    var retainsCompositionAfterSelection = false
     private var activeScheme = HostConfig.schemeQuanpin
     private(set) var checkedSelectionGeneration: UInt64?
     func advanceGeneration() { generation &+= 1 }
@@ -1645,8 +1809,10 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
         case let .select(index, _):
             lastSelectedIndex = Int(index)
             guard composing else { return frame() }
-            rawBytes = ""
-            composing = false
+            if !retainsCompositionAfterSelection {
+                rawBytes = ""
+                composing = false
+            }
             generation &+= 1
             let text = Int(index) < candidateTexts.count ? candidateTexts[Int(index)] : "你"
             return snapshot(commit: text)
@@ -1686,6 +1852,17 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
         return frame()
     }
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot { frame() }
+    private(set) var learningFrameReads = 0
+    private(set) var learningFrameGeneration: UInt64?
+    var learningRefreshCommit: String?
+    func setLearningEnabledAndReadFrame(_ enabled: Bool) throws -> FrameSnapshot? {
+        let changed = learningFlags.last != enabled
+        setLearningEnabled(enabled)
+        learningFrameReads += 1
+        if changed, composing { advanceGeneration() }
+        learningFrameGeneration = generation
+        return snapshot(commit: learningRefreshCommit)
+    }
     private(set) var learningFlags: [Bool] = []
     private(set) var events: [String] = []
     func setLearningEnabled(_ enabled: Bool) {
@@ -1732,13 +1909,21 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
 private final class RecordingInsertionClient: NSObject, IMKTextInput {
     private(set) var inserted: [String] = []
     private(set) var marked: [String] = []
+    var onNextMarkedText: (() -> Void)?
+    var onNextInsertText: (() -> Void)?
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
         guard let text = string as? String else { return }
         inserted.append(text)
+        let callback = onNextInsertText
+        onNextInsertText = nil
+        callback?()
     }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
         marked.append((string as? String) ?? (string as? NSAttributedString)?.string ?? "")
+        let callback = onNextMarkedText
+        onNextMarkedText = nil
+        callback?()
     }
     func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }

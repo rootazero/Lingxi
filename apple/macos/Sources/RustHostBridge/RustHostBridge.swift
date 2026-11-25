@@ -89,6 +89,7 @@ public protocol HostBackend: AnyObject {
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot
     /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
     func setLearningEnabled(_ enabled: Bool)
+    func setLearningEnabledAndReadFrame(_ enabled: Bool) throws -> FrameSnapshot?
     /// 选择一枚已发布 L2 token 并上屏（普通候选提交，不要求 L3 原子替换回执）。
     ///
     /// `generation` 是调用方持有的期望 generation；与 current 不一致、L2 与
@@ -210,6 +211,11 @@ public protocol HostBackend: AnyObject {
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
 public extension HostBackend {
+    func setLearningEnabledAndReadFrame(_ enabled: Bool) throws -> FrameSnapshot? {
+        setLearningEnabled(enabled)
+        return nil
+    }
+
     func utilities(_ command: UtilityCommand, context: UtilityContext) throws -> UtilityUpdateSnapshot {
         throw UtilityBridgeError.unsupportedBackend
     }
@@ -545,6 +551,11 @@ public final class RustHostBridge {
     /// 安全输入下关闭学习（spec §7.3）。
     public func setLearningEnabled(_ enabled: Bool) {
         performOnQueue { backend.setLearningEnabled(enabled) }
+    }
+
+    /// Wubi privacy transitions may revoke the currently displayed candidate identities.
+    public func setLearningEnabledAndReadFrame(_ enabled: Bool) throws -> FrameSnapshot? {
+        try performOnQueue { try backend.setLearningEnabledAndReadFrame(enabled) }
     }
 
     /// 上报真实首行 L1 条数；整个调用在宿主串行 queue 上完成。

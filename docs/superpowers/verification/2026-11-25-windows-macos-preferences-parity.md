@@ -23,8 +23,8 @@
 
 - 在隔离的 `%APPDATA%` 中，已安装的设置窗口实际保存竖排与显示拼音，快照由代次 1 增至 3；UI Automation 操作会切走 Edge 焦点，所以此轮只证明设置保存和快照发布。另一次让同一个 Edge 测试窗口保持前台、不切换输入法，并原子替换隔离快照（代次 1→2）。已安装的 TIP 在下一次组合将候选框从 696×142 转为 126×572，截图含 `nihao` 拼音栏；回车只提交原始 `nihao`。两轮证据分别记录在 `native-parity-refresh.log` 和 `native-parity-refresh-v3.log`，截图为 `Edge-refresh-vertical.png`；未改真实用户设置。此项不代表所有设置和资源的热刷新均得到实机验证。
 
-- 在另一个隔离根中，保持 Edge PID 15256 及其普通文本框前台。已打开组合后模拟撤销已加载的扩展词库（快照代次 1→2），当前组合仍可用回车精确提交原码 `nihao`；下一轮 `nihao` 加空格直接通过，无候选框。仍是同一个已安装 DLL。收据：`native-parity-revocation.log`。此测试不代替桌面词库操作或重新激活后加载新资源的实测。
-- 已安装 Windows 设置窗口在 192 DPI（200%）通过 UI Automation 逐个调用十个分类按钮，每页标题均可读取。收据：`installed-preferences-uia.log`。这是辅助功能树取证，不是 Narrator 读屏测验。
+- 在另一个隔离根中，保持 Edge PID 15256 及其普通文本框前台。已打开组合后模拟撤销已加载的扩展词库（快照代次 1→2），当前组合仍可用回车精确提交原码 `nihao`；下一轮 `nihao` 加空格直接通过，无候选框。仍是同一个已安装 DLL。切出再切回灵犀后，同一 Edge 进程使用代次 2 的仅基础词库配置，恢复候选与空格精确上屏 `你好`。收据：`native-parity-revocation.log`、`native-parity-reactivation.log`。此测试不代替真实桌面词库操作，也不验证新扩展资源的内容。
+- 已安装 Windows 设置窗口在 192 DPI（200%）通过 UI Automation 逐个调用十个分类按钮，每页标题均可读取。收据：`installed-preferences-uia.log`。这是辅助功能树取证，不是 Narrator 读屏测验。Windows 原生开发宿主还通过了紧凑行的键盘及指针操作测试（`final-native-keyboard.log`）。明暗主题在 780×540 和 820×600 的测试只通过了无头夹具（`final-fixture-theme.log`）；该夹具需要模拟宿主处理器，NSH 不支持用原生目标运行该用例，故不计作实拍证据。
 
 ## 首次候选可见延迟
 

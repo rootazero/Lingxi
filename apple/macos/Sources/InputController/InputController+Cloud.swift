@@ -120,7 +120,7 @@ extension InputController {
 
     /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
     var currentLocalAIAllowed: Bool {
-        !cloudSettingsFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
+        !isWubiActive && !cloudSettingsFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
             && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !secureInputProvider()
     }
 
@@ -224,7 +224,7 @@ extension InputController {
     /// 生命周期/配置/许可变化后刷新镜像（内部先同步失效旧登记）。
     @MainActor
     func refreshCloudPolicy() {
-        trackB?.updateCloudPolicy(currentCloudPolicy())
+        trackB?.updateCloudPolicy(isWubiActive ? nil : currentCloudPolicy())
     }
 
     /// 同步关闭 cloud（保存设置开始前）：先失效旧登记，再以 `nil` 镜像关闭 gate。
@@ -288,7 +288,10 @@ extension InputController {
         if let bridge {
             // setter 发布的帧（清空未提交合成）不在此渲染：prefs 前台时没有可保证的
             // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
-            if let schemeCode { _ = try bridge.setScheme(schemeCode) }
+            if let schemeCode, let scheme, !isWubiActive {
+                try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
+                try recordSuccessfulPhoneticScheme(scheme, in: &updated)
+            }
             _ = try bridge.setJianpin(jianpin)
         }
 

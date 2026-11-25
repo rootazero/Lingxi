@@ -109,7 +109,8 @@ public final class InputController: IMKInputController {
     let panel: CandidatePanelController
     let secureInputProvider: @Sendable () -> Bool
     private var effectiveSchemeCode: UInt32 = HostConfig.schemeQuanpin
-    private var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
+    private var lastSuccessfulPhoneticScheme: String?
+    var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
     var bridge: RustHostBridge?
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
@@ -407,11 +408,13 @@ public final class InputController: IMKInputController {
         }
         try bridge?.persist()
         trackB?.deactivate()
+        let initial = Self.initialHostConfig(store: configStore)
         if let bridge {
-            _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+            _ = try bridge.reloadDictionaries(initial)
         } else {
-            bridge = try RustHostBridge(config: Self.initialHostConfig(store: configStore))
+            bridge = try RustHostBridge(config: initial)
         }
+        effectiveSchemeCode = initial.scheme
         bridgeError = nil
         navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
@@ -544,13 +547,89 @@ public final class InputController: IMKInputController {
         return schemeCode(for: scheme) ?? HostConfig.schemeQuanpin
     }
 
+    static func wubiTransitionTarget(preferred: Bool, active: Bool, ready: Bool, idle: Bool,
+                                     phonetic: UInt32) -> UInt32? {
+        if active { return (!ready || (!preferred && idle)) ? phonetic : nil }
+        return preferred && ready && idle ? HostConfig.schemeWubi86 : nil
+    }
+
+    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) throws {
+        lastSuccessfulPhoneticScheme = scheme
+        guard stored.lastSuccessfulNonWubiScheme != scheme else { return }
+        var updated = stored
+        updated.lastSuccessfulNonWubiScheme = scheme
+        try configStore.save(updated)
+        stored = updated
+    }
+
+    private func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
+        let preferred = stored.inputMethod == .wubi
+        guard preferred || isWubiActive, let bridge else { return }
+        nonisolated(unsafe) let controller = self
+        let idle = MainActor.assumeIsolated { controller.dictionaryCompositionIsIdle }
+            && hostContext.sync { session?.hasComposition != true }
+        let fallback = preferred
+            ? (lastSuccessfulPhoneticScheme.flatMap(Self.schemeCode(for:)) ?? Self.initialSchemeCode(for: stored))
+            : Self.initialSchemeCode(for: stored)
+        let switched = hostContext.sync { () -> Bool in
+            guard let ready = try? bridge.isWubi86Ready(),
+                  let target = Self.wubiTransitionTarget(preferred: preferred, active: isWubiActive,
+                                                        ready: ready, idle: idle, phonetic: fallback),
+                  (try? bridge.setScheme(target)) != nil else { return false }
+            effectiveSchemeCode = target
+            resetEngineOnHostQueue(nowMs: Self.monotonicMilliseconds())
+            return true
+        }
+        guard switched else { return }
+        inputEpoch &+= 1
+        l2PendingEdit = nil
+        auxiliaryActive = false
+        l2VerifiedFeedbackReceipt = nil
+        invalidateL3ProducedSpans(reason: 8)
+        let panel = self.panel
+        let trackB = self.trackB
+        MainActor.assumeIsolated {
+            trackB?.inputSchemeBoundary()
+            panel.hide()
+        }
+        if !idle {
+            client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
+                                  replacementRange: NSRange(location: NSNotFound, length: 0))
+            hostContext.sync { session?.updateMarkedRange(NSRange(location: 0, length: 0)) }
+        }
+        if !isWubiActive {
+            if !preferred {
+                var updated = stored
+                do {
+                    try recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
+                    config = updated
+                } catch {
+                    NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+                }
+            }
+            if let client { activatePrediction(client: client) }
+        }
+    }
+
+    func setEffectivePhoneticScheme(_ code: UInt32, bridge: RustHostBridge) throws {
+        try hostContext.sync {
+            _ = try bridge.setScheme(code)
+            effectiveSchemeCode = code
+        }
+    }
+
     private func syncPersistedInputSettingsToBridge() {
         guard let bridge else { return }
-        let stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
+        var stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
         let schemeCode = Self.initialSchemeCode(for: stored)
         do {
-            _ = try bridge.setScheme(schemeCode)
-            effectiveSchemeCode = schemeCode
+            if !isWubiActive {
+                try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
+                if stored.inputMethod != .wubi {
+                    try recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
+                }
+            }
+            config = stored
             _ = try bridge.setJianpin(stored.jianpinEnabled)
             try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
             applyAuxiliarySettings(stored.auxiliary)
@@ -1869,12 +1948,13 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
         // 未知 bundle / 隐私限制在这里先判定，AI 激活时 facts 已经是收紧后的结果。
         refreshPrivacyPolicy(client: client)
+        reconcileWubiScheme(config, client: client)
         activatePrediction(client: client)
     }
 
     /// AI 激活：身份取自当前会话；配置默认关闭。
     private func activatePrediction(client: any IMKTextInput) {
-        guard trackB != nil else { return }
+        guard !isWubiActive, trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
         let secure = secureInputProvider()
@@ -1895,7 +1975,7 @@ public final class InputController: IMKInputController {
     @MainActor
     func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
         NSLog("[Lingxi DEBUG] activatePrediction called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
-        guard let coordinator = trackB else { 
+        guard !isWubiActive, let coordinator = trackB else {
             NSLog("[Lingxi DEBUG] trackB is nil, returning")
             return 
         }
@@ -2171,7 +2251,10 @@ public final class InputController: IMKInputController {
         }
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
-        if auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+        if let senderClient, hostContext.sync({ session?.client === senderClient }) {
+            reconcileWubiScheme(config, client: senderClient)
+        }
+        if !isWubiActive, auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let text = event.characters, text.utf8.count == 1, let key = text.utf8.first,
            (0x21...0x7E).contains(key), !(0x61...0x7A).contains(key), !(0x30...0x39).contains(key),
            key != config.auxiliary.triggerByte {
@@ -3152,7 +3235,7 @@ public final class InputController: IMKInputController {
                hostContext.sync { session?.hasComposition ?? false } ? 1 : 0)
         #endif
         observeL2Correction(semantic, receipt: receipt, client: hostContext.sync { session?.client })
-        guard let trackB else { return }
+        guard !isWubiActive, let trackB else { return }
         if frame.auxiliaryView?.isActive == true {
             nonisolated(unsafe) let controller = self
             MainActor.assumeIsolated { trackB.reset(); controller.trackBClearL2() }
@@ -3731,6 +3814,7 @@ public final class InputController: IMKInputController {
     private func recordL3Commit(_ receipt: OwnCommitReceipt?, expectedStart: Int?, generation: UInt64,
                                 source: AIL3CommitSource = .l1, l1UTF16Length: Int? = nil,
                                 enter: Bool = false, client: any IMKTextInput, secure: Bool) {
+        guard !isWubiActive else { return }
         nonisolated(unsafe) let controller = self
         nonisolated(unsafe) let client = client
         MainActor.assumeIsolated {

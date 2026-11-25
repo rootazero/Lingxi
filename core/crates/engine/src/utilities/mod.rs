@@ -232,7 +232,7 @@ impl UtilitySession {
         let mut next = Self::new();
         next.config = self.config;
         next.emoji_search = self.emoji_search.take();
-        next.catalog = self.catalog.take();
+        next.last_catalog_search = self.last_catalog_search;
         next.phrase_revision = self.phrase_revision;
         next.clipboard_revision = self.clipboard_revision;
         next.next_token = self.next_token;
@@ -964,9 +964,15 @@ mod mode_boundary_tests {
         session
             .suspended_translations
             .insert(7, TranslationSnapshot::default());
+        session.catalog = Some(catalog::CatalogSearch::new(7, 4, ToolKind::Phrase, "key"));
+        session.last_catalog_search = Some(7);
+        session.phrase_revision = Some(4);
         session.invalidate_input_mode();
         assert!(session.config.dates_enabled && session.config.v_shortcuts_enabled);
         assert!(session.secure);
+        assert!(session.catalog.is_none());
+        assert_eq!(session.last_catalog_search, Some(7));
+        assert_eq!(session.phrase_revision, Some(4));
         assert_eq!(session.mode, UtilityMode::Closed);
         assert!(session.translation.is_none());
         assert!(session.suspended_translations.is_empty());

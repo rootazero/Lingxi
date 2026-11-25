@@ -112,3 +112,108 @@ fn wubi_utility_pages_select_actual_text() {
     }
     unsafe { lx_host_destroy(host) };
 }
+
+fn utility(host: *mut LxHost, command: &str, payload: serde_json::Value) -> serde_json::Value {
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({"version":1,"command":command,"payload":payload}))
+            .unwrap();
+    let mut frame = std::ptr::null();
+    assert_eq!(
+        unsafe { lx_host_utilities_v1(host, bytes.as_ptr(), bytes.len() as u32, &mut frame) },
+        LxStatus::Ok
+    );
+    serde_json::from_slice(unsafe {
+        std::slice::from_raw_parts((*frame).payload, (*frame).payload_len as usize)
+    })
+    .unwrap()
+}
+fn install_wubi(host: *mut LxHost) {
+    let row = Wubi86Row {
+        code: "v".into(),
+        text: "形".into(),
+        weight: 1,
+    };
+    let table = Wubi86Table::from_bytes(Wubi86Table::encode(&[row], 1).unwrap()).unwrap();
+    unsafe { &mut *host.cast::<LxHostInner>() }
+        .engine
+        .replace_wubi86_table(Some(std::sync::Arc::new(table)));
+}
+#[test]
+fn wubi_boundary_revokes_catalog_but_keeps_replay_fences() {
+    use serde_json::json;
+    let (_dir, path) = sample_dict();
+    let host = unsafe { create_host(&config(&path, None)) };
+    install_wubi(host);
+    utility(host, "open", json!({"kind":"phrase"}));
+    utility(
+        host,
+        "begin_catalog_search",
+        json!({"search_id":1,"catalog_revision":4,"query":"key"}),
+    );
+    assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
+    assert_eq!(unsafe { lx_host_set_scheme(host, 0) }, LxStatus::Ok);
+    let body = json!({"id":"stable","label":"Display","text":"body","category":"phrase","abbreviation":"key","name":"Name"});
+    let stale = utility(
+        host,
+        "search_catalog_batch",
+        json!({"search_id":1,"items":[body.clone()],"complete":true}),
+    );
+    assert_eq!(stale["requested_item_ids"], json!([]));
+    assert_eq!(stale["items"], json!([]));
+    assert!(stale["commit_plan"].is_null());
+    utility(host, "open", json!({"kind":"phrase"}));
+    utility(
+        host,
+        "begin_catalog_search",
+        json!({"search_id":1,"catalog_revision":4,"query":"key"}),
+    );
+    let replay = utility(
+        host,
+        "search_catalog_batch",
+        json!({"search_id":1,"items":[body.clone()],"complete":true}),
+    );
+    assert_eq!(replay["requested_item_ids"], json!([]));
+    utility(
+        host,
+        "begin_catalog_search",
+        json!({"search_id":2,"catalog_revision":4,"query":"key"}),
+    );
+    let fresh = utility(
+        host,
+        "search_catalog_batch",
+        json!({"search_id":2,"items":[body],"complete":true}),
+    );
+    assert_eq!(fresh["requested_item_ids"], json!(["stable"]));
+    unsafe { lx_host_destroy(host) };
+}
+#[test]
+fn wubi_v_space_bypasses_persistent_shortcut() {
+    use serde_json::json;
+    let (_dir, path) = sample_dict();
+    let host = unsafe { create_host(&config(&path, None)) };
+    install_wubi(host);
+    utility(
+        host,
+        "configure",
+        json!({"dates_enabled":false,"v_shortcuts_enabled":true}),
+    );
+    assert_eq!(unsafe { lx_host_set_scheme(host, 1) }, LxStatus::Ok);
+    assert_eq!(unsafe { lx_host_set_scheme(host, 0) }, LxStatus::Ok);
+    for mode in [0, 9, 0] {
+        assert_eq!(unsafe { lx_host_set_scheme(host, mode) }, LxStatus::Ok);
+        utility(host, "input", json!({"event":"char","value":118}));
+        let result = utility(host, "input", json!({"event":"space"}));
+        if mode == 9 {
+            assert!(result["commit_plan"].is_null());
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            assert_eq!(
+                inner.utilities.frame_snapshot().mode,
+                engine::utilities::UtilityMode::Closed
+            );
+        } else {
+            assert_eq!(result["mode"], "tool");
+            utility(host, "close", json!({}));
+        }
+    }
+    unsafe { lx_host_destroy(host) };
+}

@@ -363,7 +363,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
         try migrateLegacy()
         let state = try loadState()
         let installation = DictionaryInstallation(root: root)
-        let distribution = try? installation.hostResources()
+        let distribution = try? installation.hostResources(capabilities: MacDictionaryCapabilities.supported)
         let records = (try? installation.importedResources()) ?? []
         let selection = (try? installation.selection()) ?? DictionarySelectionState()
         func imported(_ kind: String, in directory: URL) throws -> [DictionaryLibraryItem] {
@@ -550,4 +550,9 @@ private extension NSLock {
         defer { unlock() }
         return try body()
     }
+}
+
+/// Product-specific capabilities; the shared and iOS defaults remain unchanged.
+public enum MacDictionaryCapabilities {
+    public static let supported = DictionaryCatalog.supportedCapabilities.merging(["wubi86": 1]) { _, macOS in macOS }
 }

@@ -82,6 +82,14 @@ struct Wubi86ReleaseTests {
         let rolledBack = try installation.rollback(capabilities: capabilities, validateResource: { _, _, _ in }, validateRelease: { _ in })
         #expect(rolledBack.release.releaseID == wubiRelease.releaseID)
         try expectWubiProjection()
+
+        // A readable replacement at the approved path is not a verified table.
+        try Data("invalid".utf8).write(to: rolledBack.url(resource: wubi), options: .atomic)
+        let invalidResources = try installation.hostResources(capabilities: capabilities)
+        let invalid = try #require(invalidResources)
+        #expect(invalid.activeReleaseID == wubiRelease.releaseID)
+        #expect(invalid.wubi86 == nil)
+        #expect(!invalid.receipts.contains { $0.resourceID == wubi.id })
     }
 
     @Test func testFailedWubiUpdateKeepsActiveRelease() throws {

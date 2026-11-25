@@ -9,7 +9,7 @@ public enum InputMethodFamily: String, Codable, CaseIterable, Sendable {
         switch self {
         case .quanpin: "全拼"
         case .shuangpin: "双拼"
-        case .wubi: "五笔（暂未开放）"
+        case .wubi: "86 五笔"
         }
     }
 

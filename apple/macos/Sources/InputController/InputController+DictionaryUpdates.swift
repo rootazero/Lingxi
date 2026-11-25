@@ -4,6 +4,8 @@ import RustHostBridge
 import RustHostBridgeFFI
 
 extension InputController {
+    static let dictionaryHostDidAdopt = Notification.Name("Lingxi.DictionaryHostDidAdopt")
+
     @MainActor
     public static func startDictionaryUpdates() {
         let updater = DictionaryUpdateCoordinator.shared

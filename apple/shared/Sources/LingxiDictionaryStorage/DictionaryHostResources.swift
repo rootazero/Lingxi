@@ -28,9 +28,17 @@ public struct DictionaryHostResources: Equatable, Sendable {
 }
 
 extension DictionaryInstallation {
+    /// Opt into validation errors when a caller must distinguish failed adoption
+    /// from a valid installation with no official release.
     public func hostResources(verifyBaseManifest: Bool = false,
-                              capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities) throws -> DictionaryHostResources? {
-        var official = try? active()
+                              capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities,
+                              rejectInvalidOfficialRelease: Bool = false) throws -> DictionaryHostResources? {
+        var official: InstalledDictionaryRelease?
+        if rejectInvalidOfficialRelease {
+            official = try active()
+        } else {
+            official = try? active()
+        }
         var hasReceiptIndex = false
         var cachedIndex: ReceiptIndex?
         var verification: [String: DictionaryVerificationReceipt] = [:]
@@ -40,18 +48,23 @@ extension DictionaryInstallation {
                 let index = try receiptIndex()
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
+                let mustVerifyBase = verifyBaseManifest || (rejectInvalidOfficialRelease && index == nil)
                 if let base = release.release.resources.first(where: { $0.kind == "base" }),
                    contained(release.url(resource: base)),
                    readable(release.url(resource: base)),
-                   (!verifyBaseManifest || matchesManifest(base, file: release.url(resource: base))),
+                   (!mustVerifyBase || matchesManifest(base, file: release.url(resource: base))),
                    index == nil || receipts[base.id].map({ receiptMatches($0, resource: base, installed: release) }) == true {
                     hasReceiptIndex = index != nil
                     cachedIndex = index
                     verification = receipts
                 } else {
+                    if rejectInvalidOfficialRelease {
+                        throw DictionaryDistributionError.invalid("Active official dictionary base is not verified")
+                    }
                     official = nil
                 }
             } catch {
+                if rejectInvalidOfficialRelease { throw error }
                 // Neither an incompatible manifest nor an invalid index enables the legacy path.
                 official = nil
             }

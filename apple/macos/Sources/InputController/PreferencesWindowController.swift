@@ -387,6 +387,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshDictionaryControls()
     }
 
+    @objc private func dictionaryHostDidAdopt() {
+        guard window?.isVisible == true else { return }
+        refreshDictionaryControls()
+        refreshWubiAvailability()
+    }
+
     private func refreshDictionaryControls() {
         let snapshot: DictionaryLibrarySnapshot
         do {
@@ -783,6 +789,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         super.init(window: window)
         NotificationCenter.default.addObserver(self, selector: #selector(dictionaryResourcesActivated),
             name: DictionaryUpdateCoordinator.activated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(dictionaryHostDidAdopt),
+            name: InputController.dictionaryHostDidAdopt, object: nil)
         window?.delegate = self
         window?.contentView = content
 
@@ -882,7 +890,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         privacyStatusLabel.lineBreakMode = .byWordWrapping
         privacyStatusLabel.maximumNumberOfLines = 3
 
-        // 输入法类型 / 双拼方案：五笔只展示为禁用项，不进入运行时配置。
+        // 五笔仅在活动宿主确认已载入验证表时可选。
+        schemePopup.menu?.autoenablesItems = false
         schemePopup.removeAllItems()
         for inputMethod in InputMethodFamily.allCases {
             schemePopup.addItem(withTitle: inputMethod.displayName)
@@ -1649,7 +1658,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Input scheme / jianpin
 
-    /// 输入法类型 / 双拼方案 / 简拼控件：五笔只展示为禁用项。
+    /// 输入法类型 / 双拼方案 / 简拼控件。
     private func makeInputSettingsStack() -> NSStackView {
         let schemeRow = Self.formRow(label: "输入法类型", field: schemePopup)
         shuangpinSchemeRow = Self.formRow(label: "双拼方案", field: shuangpinSchemePopup)
@@ -1665,7 +1674,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             schemeRow,
             shuangpinSchemeRow!,
             jianpinCheckbox,
-            hint
+            hint,
+            wubiResourceButton
         ])
         let candidateSection = PreferencesRowFactory.section(title: "候选类型", rows: [
             englishCandidatesCheckbox,
@@ -1912,7 +1922,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 从 `config.json` 回填输入方案 / 简拼 / 切换键 / 标点控件。
     /// 全部值来自同一份 `PreferencesFieldSnapshot`，未知历史值在快照层回落，但不改写配置。
+    // The public entry stays disabled until synthetic end-to-end acceptance.
+    private var isWubiTableReady: Bool {
+        (try? InputController.active?.bridge?.isWubi86Ready()) == true
+    }
+
+    private lazy var wubiResourceButton = NSButton(
+        title: "86 五笔需要已验证词库，前往词库管理", target: self,
+        action: #selector(openWubiResourceManagement))
+
+    @objc private func openWubiResourceManagement() { select(category: .dictionary) }
+
+    private func refreshWubiAvailability() {
+        schemePopup.itemArray.first { ($0.representedObject as? String) == InputMethodFamily.wubi.rawValue }?.isEnabled = isWubiTableReady
+        wubiResourceButton.isHidden = isWubiTableReady
+    }
+
     private func refreshInputSettingsControls() {
+        refreshWubiAvailability()
         let stored = (try? configStore.load()) ?? .default
         let fieldValues = PreferencesFieldSnapshot(configuration: stored)
         for (identifier, _, keyPath) in utilityToggleDefinitions {
@@ -2068,7 +2095,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
         let inputMethod = selectedInputMethod()
-        guard inputMethod.isSelectable else {
+        guard inputMethod.isSelectable || (inputMethod == .wubi && isWubiTableReady) else {
             refreshInputSettingsControls()
             return
         }
@@ -2084,6 +2111,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 方案校验），下次宿主激活生效，不触碰 FFI。
     @objc private func applyInputSettings(_ sender: NSButton) {
         let scheme = pendingInputScheme
+        if scheme == "wubi", !isWubiTableReady {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("86 五笔词库尚未就绪，请检查词库管理。", isError: true)
+            return
+        }
         let jianpin = jianpinCheckbox.state == .on
 
         guard let controller = InputController.active else {
@@ -2104,7 +2136,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try controller.applySettings(scheme: scheme, jianpin: jianpin)
             refreshInputSettingsControls()
             refreshDictionaryAvailabilityLabel(note: Self.dictionaryStatus(configStore: configStore).note)
-            showInputSettingsStatus("输入设置已应用。", isError: false)
+            let schemePending = scheme != nil && (scheme == "wubi") != controller.isWubiActive
+            showInputSettingsStatus(schemePending ? "已保存，将在当前输入结束后切换。" : "输入设置已应用。", isError: false)
         } catch let error as CloudSettingsApplyError {
             showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
         } catch {

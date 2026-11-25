@@ -102,6 +102,43 @@ final class SettingsEndToEndTests: XCTestCase {
         XCTAssertTrue(client.insertedTexts.isEmpty)
     }
 
+    func testFirstControllerGenerationCatchUpNotifiesPreferencesOnce() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-dictionary-catch-up")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let backend = EndToEndBackend(store: store)
+        let (controller, _) = makeController(store: store, backend: backend)
+        let previous = InputController.active
+        defer { InputController.active = previous }
+        InputController.active = nil
+        // Model an updater generation published while there was no active controller.
+        controller.appliedDictionaryGeneration = .max
+        let notification = expectation(forNotification: InputController.dictionaryHostDidAdopt, object: controller)
+        notification.assertForOverFulfill = true
+        controller.activateServer(nil)
+        controller.activateServer(nil)
+        wait(for: [notification], timeout: 0.5)
+        XCTAssertEqual(backend.reloadConfigs.count, 1)
+    }
+
+    func testFirstControllerWithoutGenerationCatchUpNotifiesPreferencesOnce() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-dictionary-first-controller")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let backend = EndToEndBackend(store: store)
+        let (controller, _) = makeController(store: store, backend: backend)
+        let previous = InputController.active
+        defer { InputController.active = previous }
+        InputController.active = nil
+        controller.appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
+        let notification = expectation(forNotification: InputController.dictionaryHostDidAdopt, object: controller)
+        notification.assertForOverFulfill = true
+        controller.activateServer(nil)
+        controller.activateServer(nil)
+        wait(for: [notification], timeout: 0.5)
+        XCTAssertTrue(backend.reloadConfigs.isEmpty)
+    }
+
     func testCandidateSettingsSaveReloadResetAndStayIndependent() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-settings-e2e-candidates")
         defer { try? FileManager.default.removeItem(at: directory) }

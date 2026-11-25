@@ -83,6 +83,8 @@ public protocol HostBackend: AnyObject {
     func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot
     /// 切换输入方案（settings UI Task 6）。成功时返回刚发布的帧（已深拷贝）。
     func setScheme(_ scheme: UInt32) throws -> FrameSnapshot
+    func isWubi86Ready() throws -> Bool
+    func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot
     /// 切换简拼（settings UI Task 6）。成功时返回刚发布的帧（已深拷贝）。
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot
     /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
@@ -274,6 +276,12 @@ public extension HostBackend {
     ///
     /// 设置变更是写操作，不允许伪造成功——没有真实 `lx_host_set_scheme` 实现时
     /// 默认抛 `internalError` + `abi`，调用方保留旧帧与旧 UI 状态。
+    func isWubi86Ready() throws -> Bool { false }
+
+    func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
+    }
+
     func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
@@ -466,6 +474,16 @@ public final class RustHostBridge {
     ///
     /// 整个 setter → `lx_host_current_frame` 序列在本 bridge 的串行 queue 上完成，
     /// 因此满足 ABI 的「同一 handle 连续调用」契约；不要绕过本类型直接持有后端并发调用。
+    public func isWubi86Ready() throws -> Bool {
+        try performOnQueue { try backend.isWubi86Ready() }
+    }
+
+    public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
+        try performOnQueue {
+            try backend.selectWubiChecked(sessionID: sessionID, generation: generation, index: index)
+        }
+    }
+
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         try performOnQueue { try backend.setScheme(scheme) }
     }

@@ -523,6 +523,17 @@ public final class RustFFIBackend: HostBackend {
         return ready != 0
     }
 
+    public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_select_wubi_checked(handle, sessionID, generation, index, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.event)
+        }
+        guard let frame else { throw Self.destroyed() }
+        return try Self.snapshot(handle, frame)
+    }
+
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_scheme(handle, scheme))

@@ -2,6 +2,8 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -42,6 +44,58 @@ class ReleaseTests(unittest.TestCase):
         }
         self.save_recipe()
         self.output = self.root / "release"
+
+    def testWubiChannelPreservesLegacySeries(self):
+        legacy = self.build()
+        channel = {"schema_version": 1, "releases": []}
+        url = "https://example.com/manifest.json"
+        release.verify_release(self.output, series="legacy")
+        with self.assertRaisesRegex(ValueError, "wubi86-v1"):
+            release.verify_release(self.output, series="wubi86-v1")
+        with self.assertRaisesRegex(ValueError, "wubi86-v1"):
+            release.promote_channel(channel, self.output, "wubi86-v1", url)
+        channel = release.promote_channel(channel, self.output, "legacy", url)
+        wubi = dict(legacy["resources"][0], id="official-wubi86", kind="wubi86", filename="wubi86.lx")
+        manifest = dict(legacy, resources=[*legacy["resources"], wubi])
+        with self.assertRaises(ValueError):
+            release.validate_manifest(manifest)
+        manifest["capabilities"] = dict(legacy["capabilities"], wubi86=1)
+        with self.assertRaises(ValueError):
+            release.validate_manifest(dict(manifest, resources=[*manifest["resources"], dict(wubi, id="duplicate", filename="duplicate.lx")]))
+        with self.assertRaises(ValueError):
+            release.validate_manifest(dict(manifest, resources=[*legacy["resources"], dict(wubi, filename="../wubi86.lx")]))
+        (self.output / "wubi86.lx").write_bytes((self.output / "base.lx").read_bytes())
+        release.write_json(self.output / "manifest.json", manifest)
+        release.verify_release(self.output, series="wubi86-v1")
+        with self.assertRaisesRegex(ValueError, "wubi86-v1"):
+            release.verify_release(self.output, series="legacy")
+        with self.assertRaisesRegex(ValueError, "wubi86-v1"):
+            release.promote_channel(channel, self.output, "legacy", url)
+        promoted = release.promote_channel(channel, self.output, "wubi86-v1", url)
+        self.assertEqual(promoted["releases"][:-1], channel["releases"])
+        self.assertEqual([r for r in promoted["releases"] if r["capabilities"] == legacy["capabilities"]], channel["releases"])
+
+    def test_workflow_verifier_accepts_legacy_release_without_recipe_tools(self):
+        self.build()
+        script = Path(__file__).parent / "repository/verify_release_series.py"
+        verifier = self.root / script.name
+        verifier.write_bytes(script.read_bytes())
+        command = [sys.executable, str(verifier), str(self.output / "manifest.json"), "--series"]
+        subprocess.run(command + ["lx1"], cwd=self.root, check=True, capture_output=True, text=True)
+        mismatch = subprocess.run(command + ["wubi86-v1"], cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn("wubi86-v1", mismatch.stderr)
+
+        manifest_path = self.output / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        for invalid in (0, 2, True, 1.0, "1", None):
+            with self.subTest(capability=repr(invalid)):
+                manifest["capabilities"]["wubi86"] = invalid
+                release.write_json(manifest_path, manifest)
+                for series in ("lx1", "wubi86-v1"):
+                    result = subprocess.run(command + [series], cwd=self.root, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("wubi86", result.stderr)
 
     def test_golden_lexical_companions_share_the_release_contract(self):
         manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")

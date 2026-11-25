@@ -14,6 +14,7 @@ public struct DictionaryHostResources: Equatable, Sendable {
     public let emoji: Resource?
     public let emojiSearch: Resource?
     public let levels: Resource?
+    public let wubi86: Resource?
     public let auxiliary: [Resource]
     public let activeReleaseID: String?
     public let previousReleaseID: String?
@@ -27,14 +28,15 @@ public struct DictionaryHostResources: Equatable, Sendable {
 }
 
 extension DictionaryInstallation {
-    public func hostResources(verifyBaseManifest: Bool = false) throws -> DictionaryHostResources? {
+    public func hostResources(verifyBaseManifest: Bool = false,
+                              capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities) throws -> DictionaryHostResources? {
         var official = try? active()
         var hasReceiptIndex = false
         var cachedIndex: ReceiptIndex?
         var verification: [String: DictionaryVerificationReceipt] = [:]
         if let release = official {
             do {
-                try release.release.validate(capabilities: DictionaryCatalog.supportedCapabilities)
+                try release.release.validate(capabilities: capabilities)
                 let index = try receiptIndex()
                 let releaseID = release.release.releaseID
                 let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
@@ -146,11 +148,13 @@ extension DictionaryInstallation {
         let emoji = singleton("emoji")
         let emojiSearch = singleton("emoji_search")
         let levels = singleton("levels")
+        let wubi86 = hasReceiptIndex ? singleton("wubi86") : nil
         let auxiliary = resources("auxiliary")
-        let included = Set(([base] + officialExtensions + auxiliary + [english, emoji, emojiSearch, levels].compactMap { $0 }).map(\.id))
+        let singletons = [english, emoji, emojiSearch, levels, wubi86].compactMap { $0 }
+        let included = Set(([base] + officialExtensions + auxiliary + singletons).map(\.id))
         return DictionaryHostResources(root: root, base: base, extensions: extensions,
             english: english, emoji: emoji, emojiSearch: emojiSearch,
-            levels: levels, auxiliary: auxiliary,
+            levels: levels, wubi86: wubi86, auxiliary: auxiliary,
             activeReleaseID: releaseID, previousReleaseID: (try? previous())?.release.releaseID,
             manifest: official?.manifestBytes ?? Data(),
             imported: imports, conflictingImportIDs: conflictingImportIDs,

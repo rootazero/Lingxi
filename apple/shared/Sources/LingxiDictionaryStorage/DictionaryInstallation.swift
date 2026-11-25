@@ -30,6 +30,7 @@ extension DictionaryResource {
         case "base", "english", "emoji", "emoji_search", "levels": "base"
         case "extension": "extensions"
         case "auxiliary": "auxiliary"
+        case "wubi86": "wubi86"
         default: nil
         }
         if let category { return "\(category)/official/\(releaseID)/\(filename)" }
@@ -297,9 +298,10 @@ public struct DictionaryInstallation: Sendable {
 
     /// Only the foreground validator may renew a manifest-bound receipt for a changed file identity.
     @discardableResult
-    public func backfillReceipts(validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
+    public func backfillReceipts(capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities,
+                                 validate: @Sendable (URL, DictionaryResource) throws -> Void) throws -> [String] {
         guard let installed = try active() else { return [] }
-        try installed.release.validate(capabilities: DictionaryCatalog.supportedCapabilities)
+        try installed.release.validate(capabilities: capabilities)
         let index = try receiptIndex()
         var updates: [String: Any] = [:]
         let diagnostics = try bindReceipts(for: installed, index: index, updates: &updates,
@@ -582,7 +584,7 @@ public struct DictionaryInstallation: Sendable {
         }
         // Category directories may be left by an interrupted prepare, but are never
         // active until the completed manifest and single active record are committed.
-        for category in ["base", "extensions", "auxiliary"] {
+        for category in ["base", "extensions", "auxiliary", "wubi86"] {
             let files = release.resources.filter { $0.installedPath(releaseID: release.releaseID).hasPrefix(category + "/") }
             guard !files.isEmpty else { continue }
             let grouped = stage.appendingPathComponent(category)

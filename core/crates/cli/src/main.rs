@@ -19,6 +19,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    Wubi {
+        #[command(subcommand)]
+        command: WubiCommand,
+    },
     /// 查询按键序列的候选
     Query {
         /// 按键序列，如 hcde 或 nihao
@@ -65,9 +69,29 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum WubiCommand {
+    Build {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        build_id: u64,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Wubi {
+            command:
+                WubiCommand::Build {
+                    input,
+                    output,
+                    build_id,
+                },
+        } => commands::wubi::build(&input, &output, build_id),
         Command::Query {
             keys,
             dict,

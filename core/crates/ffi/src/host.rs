@@ -5289,6 +5289,11 @@ fn validated_wubi_select_index(
 }
 
 /// Select a Wubi row only from its originating published frame.
+///
+/// This entry never feeds the learner: it dispatches through the engine's raw
+/// `Select` path, same as the legacy `LX_EV_SPACE` / `LX_EV_DIGIT` events, none of
+/// which carry a privacy decision for the resolved candidate text. Use
+/// `lx_host_select_wubi_checked_learnable` for a selection that may be learned.
 /// # Safety
 /// `host` must be a live handle and `out_frame` writable.
 #[unsafe(no_mangle)]

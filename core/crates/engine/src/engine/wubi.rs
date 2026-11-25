@@ -157,10 +157,15 @@ impl Engine {
                 self.wubi86.candidates.clear();
                 self.enter()
             }
-            KeyEvent::Space => self.select_wubi86(0, true),
-            KeyEvent::Select(index) => self.select_wubi86(index as usize, true),
+            // Raw Space/Select/Digit and the legacy `lx_host_select_wubi_checked` FFI entry
+            // (which forwards here via `KeyEvent::Select`) never see a privacy decision for
+            // the resolved candidate text, so they must always commit without learning.
+            // `lx_host_select_wubi_checked_learnable` is the sole ABI path that can set
+            // `allow_learning = true`.
+            KeyEvent::Space => self.select_wubi86(0, false),
+            KeyEvent::Select(index) => self.select_wubi86(index as usize, false),
             KeyEvent::Digit(digit @ b'1'..=b'9') => {
-                self.select_wubi86(usize::from(digit - b'1'), true)
+                self.select_wubi86(usize::from(digit - b'1'), false)
             }
             _ => None,
         };

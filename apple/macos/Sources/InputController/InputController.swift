@@ -1459,7 +1459,22 @@ public final class InputController: IMKInputController {
                 let relativeIndex = Int(payload.absoluteIndex - originatingFrame.windowStart)
                 guard relativeIndex < originatingFrame.candidates.count else { return nil }
                 let candidateText = originatingFrame.candidates[relativeIndex].text
-                let allowLearning = InputPrivacyPolicy.sensitiveKinds(in: candidateText).isEmpty
+                // 单行检查会错过关键字和数字分属两次提交的切割攻击（先提交含关键字的文本，再在下一轮选只含
+                // 数字的候选行），所以还要把本会话已提交的文本和当前连续 token（都有界，与
+                // `privacyLocalContext()` 同次排序）拼在候选文本前再检一遍；绝不用 `privacyCandidateContext`，
+                // 它聚合了前 8 条互不相关的候选，会把它们拼成假阳性或假阴性的关键字/数字拼接。
+                let ownContext = privacyOwnCommittedContext
+                let activeToken = asciiStructure.token
+                var boundedParts: [String] = []
+                if !ownContext.isEmpty { boundedParts.append(ownContext) }
+                if !activeToken.isEmpty { boundedParts.append(activeToken) }
+                boundedParts.append(candidateText)
+                let boundedCombined = boundedParts.joined()
+                // 复用现有缓存的总门禁结论（包括未知 bundle / 安全输入 / 隐私模式 / 应用级禁用学习 / 暂停学习），
+                // 而不是在这里单独重构一套，避免两处逻辑跑偏。
+                let allowLearning = lastPrivacyDecision?.learningAllowed == true
+                    && InputPrivacyPolicy.sensitiveKinds(in: candidateText).isEmpty
+                    && InputPrivacyPolicy.sensitiveKinds(in: boundedCombined).isEmpty
                 selected = try? bridge?.selectWubiChecked(sessionID: originatingFrame.sessionId,
                                                          generation: originatingFrame.generation,
                                                          index: payload.absoluteIndex,

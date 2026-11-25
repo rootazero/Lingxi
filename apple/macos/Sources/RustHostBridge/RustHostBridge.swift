@@ -293,11 +293,16 @@ public extension HostBackend {
         throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
     }
 
-    /// 默认转发到旧 3 参重载：未重实现新入口的后端（测试 mock 等）不建模隐私门禁，
-    /// 与它们原有行为保持一致；真实后端（`RustFFIBackend`）自己重写本方法把
-    /// `allowLearning` 传到 Rust。
+    /// `allowLearning == true` 转发到旧 3 参重载：未重实现新入口的后端（测试 mock 等）对这种请求保持原有行为。
+    ///
+    /// `allowLearning == false` 必须 fail-closed（抛错）：旧 3 参重载没有不学习语义，若静静转发就会
+    /// 丢弃调用方的不学习要求。真实后端（`RustFFIBackend`）自己重写本方法把 `allowLearning` 传到
+    /// Rust；需要验证可学习选择的测试 mock 必须同样显式重写本方法并记录该参数。
     func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot {
-        try selectWubiChecked(sessionID: sessionID, generation: generation, index: index)
+        guard allowLearning else {
+            throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
+        }
+        return try selectWubiChecked(sessionID: sessionID, generation: generation, index: index)
     }
 
     func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {

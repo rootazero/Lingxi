@@ -1732,11 +1732,16 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     var retainsCompositionAfterSelection = false
     private var activeScheme = HostConfig.schemeQuanpin
     private(set) var checkedSelectionGeneration: UInt64?
+    private(set) var lastSelectAllowLearning: Bool?
     func advanceGeneration() { generation &+= 1 }
     func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
         checkedSelectionGeneration = generation
         guard sessionID == 1, generation == self.generation else { throw UtilityBridgeError.unsupportedBackend }
         return try process(.select(index: index, nowMs: 0))
+    }
+    func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot {
+        lastSelectAllowLearning = allowLearning
+        return try selectWubiChecked(sessionID: sessionID, generation: generation, index: index)
     }
     func isWubi86Ready() throws -> Bool { wubiReady }
     private var generation: UInt64 = 1

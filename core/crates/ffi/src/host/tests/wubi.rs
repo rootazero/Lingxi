@@ -205,6 +205,15 @@ fn wubi_v_space_bypasses_persistent_shortcut() {
         let result = utility(host, "input", json!({"event":"space"}));
         if mode == 9 {
             assert!(result["commit_plan"].is_null());
+            let mut frame = std::ptr::null();
+            assert_eq!(
+                unsafe { lx_host_current_frame(host, &mut frame) },
+                LxStatus::Ok
+            );
+            let committed = unsafe {
+                std::slice::from_raw_parts((*frame).commit.ptr, (*frame).commit.len as usize)
+            };
+            assert_eq!(std::str::from_utf8(committed).unwrap(), "形");
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
             assert_eq!(
                 inner.utilities.frame_snapshot().mode,
@@ -216,4 +225,364 @@ fn wubi_v_space_bypasses_persistent_shortcut() {
         }
     }
     unsafe { lx_host_destroy(host) };
+}
+
+fn translation(
+    host: *mut LxHost,
+    name: &str,
+    now: u64,
+    payload: serde_json::Value,
+) -> serde_json::Value {
+    let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"command":name,"now_ms":now,"target_token":7,"payload":payload})).unwrap();
+    let mut frame = std::ptr::null();
+    assert_eq!(
+        unsafe { lx_host_utilities_v1(host, bytes.as_ptr(), bytes.len() as u32, &mut frame) },
+        LxStatus::Ok
+    );
+    serde_json::from_slice(unsafe {
+        std::slice::from_raw_parts((*frame).payload, (*frame).payload_len as usize)
+    })
+    .unwrap()
+}
+#[test]
+fn wubi_boundary_revokes_queued_and_issued_translation_without_losing_provider() {
+    use serde_json::json;
+    for issued in [false, true] {
+        let (_dir, path) = sample_dict();
+        let host = unsafe { create_host(&config(&path, None)) };
+        install_wubi(host);
+        translation(host, "translation_enter", 0, json!({}));
+        translation(
+            host,
+            "translation_configure",
+            0,
+            json!({"enabled":true,"configured":true,"provider_kind":"local","provider_revision":2}),
+        );
+        translation(
+            host,
+            "translation_change_source",
+            0,
+            json!({"source_mode":"direct_foreign"}),
+        );
+        let edit = translation(
+            host,
+            "translation_edit",
+            0,
+            json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"can"}),
+        );
+        let generation = edit["translation_effects"][0]["generation"].clone();
+        let old = if issued {
+            let effects = translation(
+                host,
+                "translation_wake",
+                500,
+                json!({"generation":generation}),
+            );
+            effects["translation_effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["type"] == "translation_request")
+                .unwrap()["request"]
+                .clone()
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
+        assert_eq!(unsafe { lx_host_set_scheme(host, 0) }, LxStatus::Ok);
+        let late = translation(
+            host,
+            "translation_wake",
+            600,
+            json!({"generation":generation}),
+        );
+        assert!(late["translation_effects"].as_array().unwrap().is_empty());
+        translation(host, "translation_enter", 600, json!({}));
+        translation(
+            host,
+            "translation_change_source",
+            600,
+            json!({"source_mode":"direct_foreign"}),
+        );
+        let edit = translation(
+            host,
+            "translation_edit",
+            600,
+            json!({"expected_source_revision":1,"start_scalar":0,"end_scalar":0,"replacement":"new"}),
+        );
+        let fresh_generation = edit["translation_effects"][0]["generation"].clone();
+        if issued {
+            let phase = translation(
+                host,
+                "translation_phase",
+                650,
+                json!({"request_id":old["request_id"],"generation":old["generation"],"phase":"loading"}),
+            );
+            assert!(phase["translation_effects"].as_array().unwrap().is_empty());
+            let stale = translation(
+                host,
+                "translation_result",
+                700,
+                json!({"request":old,"text":"旧"}),
+            );
+            assert!(stale["commit_plan"].is_null());
+            assert_ne!(stale["translation"]["status"], "ready");
+        }
+        let fresh = translation(
+            host,
+            "translation_wake",
+            1100,
+            json!({"generation":fresh_generation}),
+        );
+        let request = fresh["translation_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["type"] == "translation_request")
+            .unwrap()["request"]
+            .clone();
+        assert_eq!(request["source"], "new");
+        let ready = translation(
+            host,
+            "translation_result",
+            1200,
+            json!({"request":request,"text":"新"}),
+        );
+        assert_eq!(ready["translation"]["status"], "ready");
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+mod l3_roundtrip {
+    use super::*;
+    use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_ai_process};
+    use ai::l3_contract::*;
+    use ai::l3_host_records::*;
+    use ai::produced_span_ledger::*;
+    use format::ai_contract::{CommitSource, digest};
+    use format::commit_contract::*;
+    fn document(text: &str, revision: u64) -> DocumentAnchor {
+        DocumentAnchor {
+            document_id: digest(b"document"),
+            document_revision: revision,
+            target_prefix_utf8_digest: digest(text.as_bytes()),
+            target_suffix_utf8_digest: digest(text.as_bytes()),
+        }
+    }
+    fn cursor(offset: u64) -> CursorAnchor {
+        CursorAnchor {
+            document_id: digest(b"document"),
+            utf16_offset: offset,
+            selection_empty: true,
+            surrounding_utf8_digest: digest(b"cursor"),
+        }
+    }
+    fn window(text: &str, start: u64) -> HostReadbackWindow {
+        let end = start + text.encode_utf16().count() as u64;
+        HostReadbackWindow {
+            session_id: 1,
+            activation_id: 1,
+            document_anchor: document(text, 99),
+            cursor_anchor: cursor(end),
+            window_range: Utf16Range { start, end },
+            window_text: text.into(),
+            window_utf8_digest: digest(text.as_bytes()),
+            capability_revision: 1,
+        }
+    }
+    fn host(s: &ProducedSentence) -> L3HostSnapshot {
+        L3HostSnapshot {
+            platform_atomic_replace_ready: true,
+            range_proof: HostRangeProof {
+                source_sentence_id: s.sentence_id,
+                utf16_range: s.utf16_range,
+                expected_text: s.expected_text.clone(),
+                expected_utf8_digest: s.expected_utf8_digest,
+                pre_write_cursor_anchor: s.cursor_anchor.clone(),
+                pre_write_document_anchor: s.document_anchor.clone(),
+                capability_revision: 1,
+            },
+        }
+    }
+    fn admission() -> L3Admission {
+        L3Admission {
+            ai_master_enabled: true,
+            l3_auto_enabled: true,
+            independent_consent: true,
+            provider_scope_matches: true,
+            safe_target: true,
+            privacy_allows_exact_text: true,
+            macos_atomic_ready: true,
+            ios_keyboard_v1: false,
+            config_revision: 1,
+            privacy_revision: 1,
+            capability_revision: 1,
+        }
+    }
+    fn observation(seq: u64, text: &str, start: u64, readback: &str) -> ObservedSuccessfulCommit {
+        let range = Utf16Range {
+            start,
+            end: start + text.encode_utf16().count() as u64,
+        };
+        ObservedSuccessfulCommit {
+            session_id: 1,
+            activation_id: 1,
+            generation: seq,
+            commit_id: seq,
+            commit_sequence: seq,
+            source: CommitSource::L1,
+            text: text.into(),
+            committed_range: range,
+            l1_range: range,
+            association_range: None,
+            post_write: window(readback, 0),
+            enter_confirmation: false,
+        }
+    }
+    fn response(s: &ProducedSentence) -> L3ProviderResponse {
+        L3ProviderResponse {
+            schema_version: 1,
+            correction_kind: CorrectionKind::TypoOnly,
+            expected_utf8_digest: s.expected_utf8_digest,
+            replacement_text: "飞翔。".into(),
+            edits: vec![LocalEdit {
+                relative_utf16_start: 1,
+                relative_utf16_end: 2,
+                expected_text: "祥".into(),
+                replacement_text: "翔".into(),
+            }],
+        }
+    }
+    fn base_identity() -> LxAiIdentity {
+        LxAiIdentity {
+            session_id: 1,
+            generation: 1,
+            request_id: 0,
+            cohort_id: 0,
+            client_token: 3,
+            activation_token: 4,
+            input_epoch: 5,
+            composition_revision: 0,
+            context_revision: 0,
+            candidate_revision: 0,
+            publication_revision: 0,
+            anchor_revision: 0,
+            frame_generation: 0,
+            transaction_id: 0,
+            apply_nonce: 0,
+        }
+    }
+
+    fn event(handle: *mut LxHost, kind: u32, now_ms: u64, payload: &[u8]) {
+        let identity = unsafe { &*handle.cast::<LxHostInner>() }.ai.last_identity();
+        let ev = LxAiEvent {
+            size: std::mem::size_of::<LxAiEvent>() as u32,
+            version: 1,
+            identity,
+            kind,
+            flags: 0,
+            now_ms,
+            payload: crate::abi::LxBytes {
+                ptr: payload.as_ptr(),
+                len: payload.len() as u32,
+                _pad: 0,
+            },
+            reserved0: 0,
+            reserved1: 0,
+        };
+        let mut out = std::ptr::null();
+        assert_eq!(
+            unsafe { lx_host_ai_process(handle, &ev, &mut out) },
+            LxStatus::Ok,
+            "event kind {kind}"
+        );
+        if kind == 73 || kind == 74 {
+            assert_eq!(unsafe { (*out).effect_count }, 0);
+        }
+    }
+    #[test]
+    fn queued_and_issued_l3_cannot_cross_wubi_roundtrip() {
+        for issued in [false, true] {
+            let (_dir, path) = sample_dict();
+            let handle = unsafe { create_host(&config(&path, None)) };
+            install_wubi(handle);
+            unsafe { &mut *handle.cast::<LxHostInner>() }
+                .ai
+                .set_last_identity(base_identity());
+            let mut activation = 1u32.to_le_bytes().to_vec();
+            for n in [4u64, 3, 1] {
+                activation.extend(n.to_le_bytes());
+            }
+            event(handle, 9, 0, &activation);
+            let inner = unsafe { &mut *handle.cast::<LxHostInner>() };
+            inner
+                .ai
+                .runtime
+                .configure_l3_auto(admission(), ai::L3AutoProviderMode::Cloud);
+            let mut commit = observation(1, "飞祥。", 0, "飞祥。");
+            commit.activation_id = 4;
+            commit.post_write.activation_id = 4;
+            let effects = inner.ai.runtime.observe_l3_commit(commit, 10).unwrap();
+            let [ai::SchedulerEffect::L3Auto(ai::L3AutoEffect::Wake { request_id, .. })] =
+                effects.as_slice()
+            else {
+                panic!("{effects:?}")
+            };
+            let id = *request_id;
+            let sentence = inner
+                .ai
+                .runtime
+                .produced_spans()
+                .sentence(2)
+                .unwrap()
+                .clone();
+            if issued {
+                assert!(!inner.ai.runtime.fire_l3_auto(id, 310).is_empty());
+            }
+            assert_eq!(unsafe { lx_host_set_scheme(handle, 9) }, LxStatus::Ok);
+            assert_eq!(unsafe { lx_host_set_scheme(handle, 0) }, LxStatus::Ok);
+            let payload = crate::ai_wire::contract::encode_l3_auto_timer(id, 310, 8310).unwrap();
+            event(handle, 73, 400, &payload);
+            let inner = unsafe { &mut *handle.cast::<LxHostInner>() };
+            assert!(inner.ai.runtime.fire_l3_auto(id, 401).is_empty());
+            assert!(
+                inner
+                    .ai
+                    .runtime
+                    .deliver_l3_auto(id, response(&sentence), host(&sentence), 401)
+                    .is_empty()
+            );
+            let mut fresh = observation(2, "飞祥。", 0, "飞祥。");
+            fresh.activation_id = 4;
+            fresh.post_write.activation_id = 4;
+            let effects = inner.ai.runtime.observe_l3_commit(fresh, 500).unwrap();
+            let [ai::SchedulerEffect::L3Auto(ai::L3AutoEffect::Wake { request_id, .. })] =
+                effects.as_slice()
+            else {
+                panic!("{effects:?}")
+            };
+            assert_ne!(*request_id, id);
+            assert!(!inner.ai.runtime.fire_l3_auto(*request_id, 800).is_empty());
+            let fresh_sentence = inner
+                .ai
+                .runtime
+                .produced_spans()
+                .sentence(4)
+                .unwrap()
+                .clone();
+            assert!(
+                !inner
+                    .ai
+                    .runtime
+                    .deliver_l3_auto(
+                        *request_id,
+                        response(&fresh_sentence),
+                        host(&fresh_sentence),
+                        801
+                    )
+                    .is_empty()
+            );
+            unsafe { lx_host_destroy(handle) };
+        }
+    }
 }

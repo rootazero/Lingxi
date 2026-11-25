@@ -26,7 +26,29 @@ fn wubi_track_a_frame_and_selection() {
     );
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     assert!(inner.prepare_v2_l1(&[0]).is_none());
-    let frame = unsafe { process(host, &event(crate::abi::LX_EV_SELECT, 0)) };
+    let generation_before = unsafe { (*frame).generation };
+    let frame = unsafe { feed(host, "z") };
+    assert_eq!(unsafe { (*frame).generation }, generation_before);
+    assert!(inner.engine.l1_candidate_identity(0).is_none());
+    assert!(inner.engine.composition_snapshot().is_err());
+    let session = unsafe { (*frame).session_id };
+    let generation = unsafe { (*frame).generation };
+    let mut frame = frame;
+    assert_eq!(
+        unsafe { lx_host_select_wubi_checked(host, session, generation, 0, &mut frame) },
+        LxStatus::Ok
+    );
     assert_eq!(unsafe { (*frame).commit.len }, "形碼".len() as u32);
+    let stale_generation = generation;
+    let frame = unsafe { feed(host, "ni") };
+    let mut output = frame;
+    assert_eq!(
+        unsafe { lx_host_select_wubi_checked(host, session, stale_generation, 0, &mut output) },
+        LxStatus::StaleResult
+    );
+    let frame = unsafe { feed(host, "ab") };
+    let generation = unsafe { (*frame).generation };
+    let frame = unsafe { feed(host, "e") };
+    assert_eq!(unsafe { (*frame).generation }, generation);
     unsafe { lx_host_destroy(host) };
 }

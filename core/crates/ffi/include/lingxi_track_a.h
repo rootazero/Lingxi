@@ -425,6 +425,12 @@
  */
 #define LX_STAGE_MAINTAIN 8
 
+#define LX_AI_INPUT_VERSION 1
+
+#define LX_AI_INPUT_KEY_INPUT 1
+
+#define LX_AI_INPUT_DELETE 2
+
 #define CONTRACT_MAGIC 827480140
 
 #define L3_CONFIG_EVENT 72
@@ -612,6 +618,28 @@ typedef uint32_t LxStatus;
  * [`lx_host_destroy`] 释放。内部实际类型是私有的 `LxHostInner`。
  */
 typedef struct lx_host lx_host;
+
+/**
+ * Version 1 public L2 input boundary. The host supplies the copied L1 frame context;
+ * Core derives the TrackBC input identity from accepted state and stamps candidate revision.
+ * Empty effects can mean accepted disabled/secure input. Only successful publication
+ * spends the observed frame; refusal leaves it retryable. L1/Engine/TrackBC counters
+ * are independent. This entry does not synthesize legacy-v1 request-only revisions;
+ * a v1-configured wake alone does not guarantee a dispatchable RankRequest. Windows
+ * dispatch uses the existing versioned config (event 21) and Engine registration path.
+ */
+typedef struct LxAiInput {
+    uint32_t size;
+    uint32_t version;
+    uint32_t kind;
+    uint32_t arg0;
+    uint64_t session_id;
+    uint64_t client_token;
+    uint64_t activation_token;
+    uint64_t input_epoch;
+    uint64_t observed_frame_generation;
+    uint64_t now_ms;
+} LxAiInput;
 
 /**
  * 不拥有内存、只在调用期间有效的字节切片。
@@ -1494,6 +1522,17 @@ LxStatus lx_host_observe_expression_output(struct lx_host *host,
 LxStatus lx_host_clear_expression_memory(struct lx_host *host);
 
 /**
+ * `lx_host_ai_process_input`: admit one copied L1 KeyInput/Delete mutation.
+ * Core derives the TrackBC generation and candidate revision, then publishes the
+ * same borrowed batch as `lx_host_ai_process`.
+ * # Safety
+ * `host` is a live handle; `input` is readable for this call; `out_batch` is writable.
+ */
+LxStatus lx_host_ai_process_input(struct lx_host *host,
+                                  const struct LxAiInput *input,
+                                  const LxAiBatch **out_batch);
+
+/**
  * `lx_host_select_l2_candidate`：选择一枚已发布 L2 token 并上屏（普通候选提交，
  * 不要求 L3 原子替换回执，不伪造 receipt）。
  *
@@ -2072,6 +2111,17 @@ LxStatus lx_host_utilities_v1(struct lx_host *host,
                               const uint8_t *command,
                               uint32_t command_len,
                               const struct LxUtilitiesFrameV1 **out_frame);
+
+/**
+ * Select a Wubi row only from its originating published frame.
+ * # Safety
+ * `host` must be a live handle and `out_frame` writable.
+ */
+LxStatus lx_host_select_wubi_checked(struct lx_host *host,
+                                     uint64_t session_id,
+                                     uint64_t generation,
+                                     uint32_t index,
+                                     const struct LxFrame **out_frame);
 
 /**
  * Apply validated runtime auxiliary settings and publish the resulting frame.

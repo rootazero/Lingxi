@@ -361,6 +361,11 @@ impl LxHostInner {
         is_escape: bool,
         intent: engine::SelectionIntent,
     ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
+        if self.is_wubi86()
+            && matches!(key, KeyEvent::Char(ch) if !self.engine.keys().is_empty() && (ch == b'z' || self.engine.keys().len() >= 4))
+        {
+            return self.publish().map(|frame| (frame, None));
+        }
         let keys_before = self.engine.keys().to_vec();
         let segments_before = self.engine.segment_count();
         let auxiliary_before = self.engine.auxiliary_snapshot();
@@ -1797,6 +1802,9 @@ fn process_decoded(
                     KeyEvent::Select(inner.base_index(selected))
                 }
                 DecodedEvent::Select { index, .. } => {
+                    if inner.is_wubi86() {
+                        return Err(LxStatus::StaleResult);
+                    }
                     if inner.mixed_v2_active {
                         return Err(LxStatus::StaleResult);
                     }
@@ -2097,6 +2105,8 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
         inner.publish()?;
         return Ok(());
     }
+    let _ = inner.ai.runtime.invalidate_l3_auto();
+    inner.utilities = engine::utilities::UtilitySession::new();
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     let engine_frame = if let Some(scheme) = scheme {
@@ -3363,6 +3373,16 @@ unsafe fn utilities_process_impl(
     let bytes = unsafe { core::slice::from_raw_parts(command, command_len as usize) };
     let decoded = crate::utilities_abi::decode_command(bytes)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if inner.is_wubi86()
+        && !matches!(
+            decoded.event,
+            engine::utilities::UtilityEvent::Input { .. }
+                | engine::utilities::UtilityEvent::Move(_)
+                | engine::utilities::UtilityEvent::Page(_)
+        )
+    {
+        return Err(LxStatus::InvalidArgument);
+    }
     if decoded.command.starts_with("translation_") || inner.utilities.translation_active() {
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
@@ -3414,7 +3434,8 @@ unsafe fn utilities_process_impl(
         engine::utilities::UtilityEvent::Input {
             event,
             selection_intent,
-        } if decoded.secure
+        } if inner.is_wubi86()
+            || decoded.secure
             || (!inner.utilities.is_toolbar_shortcut(&inner.engine, *event)
                 && !inner
                     .utilities
@@ -5149,4 +5170,49 @@ mod tests {
         );
         unsafe { lx_host_destroy(host) };
     }
+}
+
+/// Select a Wubi row only from its originating published frame.
+/// # Safety
+/// `host` must be a live handle and `out_frame` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_wubi_checked(
+    host: *mut LxHost,
+    session_id: u64,
+    generation: u64,
+    index: u32,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe {
+        clear_slice_borrow(host);
+        clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            if host.is_null() || out_frame.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            if !inner.is_wubi86()
+                || inner.session_id != session_id
+                || inner.generation != generation
+            {
+                return LxStatus::StaleResult;
+            }
+            match inner.display_total() {
+                Ok(total) if (index as usize) < total => (),
+                _ => return LxStatus::InvalidArgument,
+            }
+            match inner.handle_key(KeyEvent::Select(inner.base_index(index)), false) {
+                Ok((frame, _)) => {
+                    unsafe {
+                        *out_frame = frame;
+                    }
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
 }

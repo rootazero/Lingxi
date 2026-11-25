@@ -108,6 +108,8 @@ public final class InputController: IMKInputController {
     let hostContext = HostExecutionContext.shared
     let panel: CandidatePanelController
     let secureInputProvider: @Sendable () -> Bool
+    private var effectiveSchemeCode: UInt32 = HostConfig.schemeQuanpin
+    private var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
     var bridge: RustHostBridge?
     @MainActor var appliedDictionaryGeneration: UInt64 = 0
     var utilityFrameSnapshot: UtilityFrameSnapshot?
@@ -548,6 +550,7 @@ public final class InputController: IMKInputController {
         let schemeCode = Self.initialSchemeCode(for: stored)
         do {
             _ = try bridge.setScheme(schemeCode)
+            effectiveSchemeCode = schemeCode
             _ = try bridge.setJianpin(stored.jianpinEnabled)
             try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
             applyAuxiliarySettings(stored.auxiliary)
@@ -1252,9 +1255,12 @@ public final class InputController: IMKInputController {
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
 
         let panel = self.panel
-        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let (visible, originatingFrame) = MainActor.assumeIsolated { (panel.visibleSnapshot, panel.currentFrame) }
         let nowMs = Self.monotonicMilliseconds()
 
+        if isWubiActive {
+            guard case .l1 = payload.target else { return true }
+        }
         // `.english` 只属于显式 Shift ASCII 组合态的旧 overlay：Rust EnglishLayer 产出的
         // 英语是普通 L1 候选（`.l1` + 绝对下标），走下方统一 L1 `Select` 管线。
         // 非显式模式下出现的英文载荷一律按 stale 消费，绝不 `commitGeneratedText`。
@@ -1306,10 +1312,17 @@ public final class InputController: IMKInputController {
             // V2 publication 尚未接入：拒绝 AI 载荷，绝不能把 display index 交给旧 base Select。
             // 后续只能在 owned publication 的 stamp 校验后调用 selectDisplayCandidate。
             guard !visible.isAIActive, payload.displayRevision == 0, payload.stableID == nil else { return nil }
-            // --- 唯一 L1 bridge.process 调用点 ---
-            guard let frame = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs), selectionIntent: selectionIntent, client: session?.client) else {
-                return nil
+            let selected: FrameSnapshot?
+            if isWubiActive {
+                guard let originatingFrame, originatingFrame.generation == payload.generation else { return nil }
+                selected = try? bridge?.selectWubiChecked(sessionID: originatingFrame.sessionId,
+                                                         generation: originatingFrame.generation,
+                                                         index: payload.absoluteIndex)
+            } else {
+                selected = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs),
+                                               selectionIntent: selectionIntent, client: session?.client)
             }
+            guard let frame = selected else { return nil }
             // 错误帧：复位引擎，消费但不写客户端。
             guard frame.error == nil else {
                 resetEngineOnHostQueue(nowMs: nowMs)
@@ -2169,7 +2182,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let utilityController = self
         nonisolated(unsafe) let utilityEvent = event
         nonisolated(unsafe) let utilityClient = senderClient
-        if let handled = MainActor.assumeIsolated({
+        if !isWubiActive, let handled = MainActor.assumeIsolated({
             utilityController.handleTranslationKey(utilityEvent, client: utilityClient)
                 ?? utilityController.handleUtilityKey(utilityEvent, client: utilityClient)
         }) {
@@ -2287,11 +2300,13 @@ public final class InputController: IMKInputController {
         let shouldRouteApostropheToRust = hasComposition
             && inputMode == .chinese
             && event.characters == "'"
+            && !isWubiActive
             && InputShuangpinScheme(rawValue: config.inputScheme) != nil
         if hasComposition,
            let characters = event.characters,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            Self.isMixedASCIISeparator(characters),
+           !isWubiActive,
            !shouldRouteApostropheToRust {
             beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
                                        separator: characters,
@@ -2465,7 +2480,8 @@ public final class InputController: IMKInputController {
                 return true
             }
             if hasComposition {
-                guard process(.space(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
+                let semantic = Self.punctuationCommitEvent(wubi: isWubiActive, nowMs: nowMs)
+                guard process(semantic, nowMs: nowMs, client: senderClient) else {
                     return false
                 }
                 // 提交证据：只有 marked text 镜像确实清空才允许写标点。
@@ -3058,7 +3074,9 @@ public final class InputController: IMKInputController {
         updateStatisticsDayIfNeeded()
         updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            guard let frame = processUtilityAware(semantic, selectionIntent: selectionIntent, client: client) else {
+            let result = isWubiActive ? bridge?.process(semantic, selectionIntent: selectionIntent)
+                : processUtilityAware(semantic, selectionIntent: selectionIntent, client: client)
+            guard let frame = result else {
                 probeRoute?("engine-no-frame")
                 return nil
             }
@@ -4291,6 +4309,10 @@ extension InputController {
               !modifiers.contains(.shift) || key == configuredTrigger,
               modifiers.isDisjoint(with: handedBackModifiers), accepts(key) else { return nil }
         return key
+    }
+
+    static func punctuationCommitEvent(wubi: Bool, nowMs: UInt64) -> SemanticEvent {
+        wubi ? .enter(nowMs: nowMs) : .space(nowMs: nowMs)
     }
 
     static func isChinesePunctuationKey(

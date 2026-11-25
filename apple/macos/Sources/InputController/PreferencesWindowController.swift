@@ -345,7 +345,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let dictionary = Self.dictionaryStatus(configStore: configStore)
         dictionaryPathLabel.stringValue = dictionary.path
         dictionarySourceLabel.stringValue = dictionary.source
-        dictionaryAvailabilityLabel.stringValue = dictionary.note
+        dictionaryAvailabilityLabel.stringValue = activeController()?.dictionaryAvailabilityStatus(dictionary.note)
+            ?? dictionary.note
         refreshDictionaryControls()
 
         // 统计页由 StatisticsPageView 直接承载真实快照与本机数据状态。

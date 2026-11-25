@@ -112,6 +112,18 @@ public final class InputController: IMKInputController {
     private var lastSuccessfulPhoneticScheme: String?
     private(set) var wubiFallbackReason: WubiFallbackReason?
     enum WubiFallbackReason { case tableUnavailable, readinessFailed, schemeRejected }
+
+    func dictionaryAvailabilityStatus(_ note: String) -> String {
+        let reason: String
+        switch hostContext.sync({ wubiFallbackReason }) {
+        case .tableUnavailable: reason = "没有可用的五笔 86 码表，请检查词库管理。"
+        case .readinessFailed: reason = "无法检查五笔 86 码表状态。"
+        case .schemeRejected: reason = "引擎拒绝切换输入方案。"
+        case nil: return note
+        }
+        return "\(note) 五笔 86 状态：\(reason)"
+    }
+
     var utilitySchemeEpoch: UInt64 = 0
     var isWubiActive: Bool { effectiveSchemeCode == HostConfig.schemeWubi86 }
     var bridge: RustHostBridge?
@@ -610,6 +622,8 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let trackB = self.trackB
         MainActor.assumeIsolated {
+            controller.shiftASCIIComposition = nil
+            controller.mixedASCIIComposition = nil
             trackB?.inputSchemeBoundary()
             controller.translationExecutor?.cancelAll()
             controller.translationPanel?.close()

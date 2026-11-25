@@ -479,6 +479,31 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(h.client.inserted.isEmpty)
     }
 
+    func testWubiReadinessLossDiscardsShiftEnglishAndReportsTableStatus() throws {
+        let h = try makeHarness()
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+
+        XCTAssertTrue(h.controller.handle(keyEvent("A", charactersIgnoringModifiers: "a", keyCode: 0,
+                                                    modifiers: [.shift]), client: h.client))
+        XCTAssertTrue(h.controller.isWubiActive)
+        XCTAssertEqual(h.client.marked.last, "A")
+        XCTAssertEqual(h.controller.dictionaryAvailabilityStatus("词库可用。"), "词库可用。")
+
+        h.backend.wubiReady = false
+        _ = h.controller.handle(keyEvent("b", keyCode: 11), client: h.client)
+        XCTAssertFalse(h.controller.isWubiActive)
+        XCTAssertFalse(h.client.marked.last?.contains("A") ?? false, "Old Shift-English text must not reappear")
+        XCTAssertEqual(h.controller.dictionaryAvailabilityStatus("词库可用。"),
+                       "词库可用。 五笔 86 状态：没有可用的五笔 86 码表，请检查词库管理。")
+        _ = h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client)
+        XCTAssertFalse(h.client.inserted.joined().contains("A"), "Old Shift-English text must not commit")
+        XCTAssertEqual(try h.store.load().inputScheme, "wubi")
+    }
+
     func testWubiShiftEnglishVisibleNumberCommits() throws {
         let h = try makeHarness()
         h.backend.wubiReady = true

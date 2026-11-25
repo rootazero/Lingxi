@@ -688,6 +688,30 @@ final class UtilitiesBridgeTests: XCTestCase {
         XCTAssertFalse(try live.isWubi86Ready())
     }
 
+    func testCorruptReceiptIndexDoesNotReplaceLiveWubiWithLegacyBase() throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Synthetic a → 工 table from Wubi86Table.encode.
+        let table = try XCTUnwrap(Data(base64Encoded: "TElOR1hJAAABAAMAAQAAAAEAAAAAAAAAAAAAAAAAAABXODZUAAAAADgAAAAAAAAAFQAAAAAAAAABAFYAAQAAAAEDAAAAAQAAAGHlt6U="))
+        let installed = try installCandidateRelease(in: directory, wubi: table)
+        let live = try RustFFIBackend(config: HostConfig.installedBundle(configurationDirectory: directory))
+        _ = try live.setScheme(HostConfig.schemeWubi86)
+
+        let dictionaryRoot = directory.appendingPathComponent("dict")
+        let fallbackBase = dictionaryRoot.appendingPathComponent("base.lx")
+        try FileManager.default.copyItem(at: XCTUnwrap(installed.url(for: "official-base")), to: fallbackBase)
+        try Data("not a receipt index".utf8).write(to: dictionaryRoot.appendingPathComponent("receipts.json"), options: .atomic)
+        let corrupt = HostConfig.installedBundle(configurationDirectory: directory)
+        XCTAssertTrue(corrupt.officialProjectionFailed)
+        XCTAssertEqual(corrupt.dictPath, fallbackBase.path)
+        XCTAssertThrowsError(try live.reloadDictionaries(corrupt))
+        XCTAssertTrue(try live.isWubi86Ready())
+        XCTAssertTrue(try live.process(.char(97, nowMs: 1)).candidates.contains { $0.text == "工" })
+        let fresh = try RustFFIBackend(config: corrupt)
+        XCTAssertFalse(try fresh.isWubi86Ready())
+        _ = try haoCandidates(fresh)
+    }
+
     func testReceiptMatchingButMalformedOfficialWubiAllowsPhoneticStartup() throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

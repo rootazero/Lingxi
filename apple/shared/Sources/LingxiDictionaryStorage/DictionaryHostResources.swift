@@ -28,9 +28,17 @@ public struct DictionaryHostResources: Equatable, Sendable {
 }
 
 extension DictionaryInstallation {
+    /// Opt into validation errors when a caller must distinguish failed adoption
+    /// from a valid installation with no official release.
     public func hostResources(verifyBaseManifest: Bool = false,
-                              capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities) throws -> DictionaryHostResources? {
-        var official = try? active()
+                              capabilities: [String: Int] = DictionaryCatalog.supportedCapabilities,
+                              rejectInvalidOfficialRelease: Bool = false) throws -> DictionaryHostResources? {
+        var official: InstalledDictionaryRelease?
+        if rejectInvalidOfficialRelease {
+            official = try active()
+        } else {
+            official = try? active()
+        }
         var hasReceiptIndex = false
         var cachedIndex: ReceiptIndex?
         var verification: [String: DictionaryVerificationReceipt] = [:]
@@ -49,9 +57,13 @@ extension DictionaryInstallation {
                     cachedIndex = index
                     verification = receipts
                 } else {
+                    if rejectInvalidOfficialRelease {
+                        throw DictionaryDistributionError.invalid("Active official dictionary base is not verified")
+                    }
                     official = nil
                 }
             } catch {
+                if rejectInvalidOfficialRelease { throw error }
                 // Neither an incompatible manifest nor an invalid index enables the legacy path.
                 official = nil
             }

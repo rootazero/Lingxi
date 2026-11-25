@@ -243,6 +243,9 @@ public final class RustFFIBackend: HostBackend {
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
+        guard !config.officialProjectionFailed else {
+            throw DictionaryDistributionError.invalid("官方词库验证失败，继续使用当前词库。")
+        }
         guard !Self.hasBrokenOfficialWubi(config) else {
             throw DictionaryDistributionError.invalid("86 五笔词库验证失败，继续使用当前词库。")
         }

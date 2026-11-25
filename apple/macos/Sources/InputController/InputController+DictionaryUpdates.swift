@@ -11,10 +11,7 @@ extension InputController {
         let updater = DictionaryUpdateCoordinator.shared
         updater.canActivate = { InputController.active?.dictionaryCompositionIsIdle ?? true }
         updater.didActivate = {
-            if let controller = InputController.active {
-                try controller.reloadDictionaries()
-                NotificationCenter.default.post(name: InputController.dictionaryHostDidAdopt, object: nil)
-            }
+            try InputController.active?.reloadDictionaries()
             Task.detached {
                 EnglishLexiconProvider.shared.replace(url: EnglishLexiconProvider.defaultURL())
             }

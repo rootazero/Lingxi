@@ -33,6 +33,9 @@ public struct HostConfig: Equatable, Sendable {
     public var emojiPath: String?
     public var levelsPath: String?
     public var distribution: DictionaryHostResources?
+    /// Startup can use existing fallback paths, but live adoption must not use them
+    /// to replace a host after the active official projection failed verification.
+    public private(set) var officialProjectionFailed = false
     /// Official resource IDs for native validation when the selection needs explicit paths.
     public private(set) var pathOnlyOfficialResources: DictionaryHostResources?
     public var learnDir: String
@@ -236,7 +239,16 @@ public struct HostConfig: Equatable, Sendable {
             fileManager: fileManager
         )
         let libraryPaths = try? dictionaryLibrary.paths(bundledSeed: defaultBase, bundledDomain: defaultDomain)
-        let selection = base.flatMap { try? DictionaryInstallation(root: $0.appendingPathComponent("dict")).hostResources(capabilities: MacDictionaryCapabilities.supported) }
+        var selection: DictionaryHostResources?
+        var officialProjectionFailed = false
+        if let base {
+            do {
+                selection = try DictionaryInstallation(root: base.appendingPathComponent("dict"))
+                    .hostResources(capabilities: MacDictionaryCapabilities.supported, rejectInvalidOfficialRelease: true)
+            } catch {
+                officialProjectionFailed = true
+            }
+        }
         let dictPath = libraryPaths?.base ?? defaultBase?.path ?? ""
         let domainPaths = libraryPaths?.extensions ?? selection?.extensions.map(\.url.path) ?? defaultDomain.map { [$0.path] } ?? []
         // V1 cannot express disabled official extensions or unregistered flat imports.
@@ -263,6 +275,7 @@ public struct HostConfig: Equatable, Sendable {
             allowsBundledEnglishFallback: selection?.activeReleaseID == nil,
             officialSelection: selection?.activeReleaseID != nil
         )
+        config.officialProjectionFailed = officialProjectionFailed
         if distribution == nil, selection?.activeReleaseID != nil {
             config.pathOnlyOfficialResources = selection
         }

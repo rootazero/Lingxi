@@ -420,6 +420,7 @@ public final class InputController: IMKInputController {
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
         syncPersistedInputSettingsToBridge()
         appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
+        NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: self)
     }
 
     /// 无活动控制器时的持久化入口（偏好窗口 inactive branch 专用）。

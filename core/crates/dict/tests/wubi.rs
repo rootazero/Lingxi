@@ -20,9 +20,13 @@ fn wubi_exact_and_strict_prefix() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let table = Wubi86Table::from_bytes(Wubi86Table::encode(&rows, 1)?)?;
     assert_eq!(table.exact("a"), &rows[..2]);
-    assert_eq!(table.prefix("a"), &rows[2..5]);
+    assert!(table.prefix("a").eq(&rows[2..5]));
+    assert!(std::ptr::eq(
+        &table.exact("aa")[0],
+        table.prefix("a").next().ok_or("missing row")?
+    ));
     assert!(table.exact("z").is_empty());
-    assert!(table.prefix("aaaa").is_empty());
+    assert!(table.prefix("aaaa").len() == 0);
     Ok(())
 }
 
@@ -39,16 +43,37 @@ fn wubi_normalizes_duplicates_and_breaks_ties_by_code_then_source()
     ];
     let table = Wubi86Table::from_bytes(Wubi86Table::encode(&rows, 1)?)?;
     assert_eq!(table.exact("aa"), &[rows[3].clone(), rows[2].clone()]);
-    assert_eq!(
-        table.prefix("a"),
-        &[
-            rows[5].clone(),
-            rows[3].clone(),
-            rows[2].clone(),
-            rows[0].clone()
-        ]
+    assert!(
+        table
+            .prefix("a")
+            .eq([&rows[5], &rows[3], &rows[2], &rows[0]])
     );
-    assert_eq!(table.prefix("aab"), &rows[5..]);
+    assert!(table.prefix("aab").eq(&rows[5..]));
+    let normalized = [
+        rows[0].clone(),
+        rows[3].clone(),
+        rows[2].clone(),
+        rows[4].clone(),
+        rows[5].clone(),
+    ];
+    assert_eq!(
+        Wubi86Table::encode(&rows, 1)?,
+        Wubi86Table::encode(&normalized, 1)?
+    );
+    // Build an independent duplicate-bearing section from single-row payloads
+    // so loader normalization is covered even after the encoder canonicalizes.
+    let mut body = vec![1, 0, 86, 0];
+    body.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+    for row in &rows {
+        let bytes = Wubi86Table::encode(std::slice::from_ref(row), 1)?;
+        let container = format::Container::from_vec(bytes)?;
+        body.extend_from_slice(&container.require(*b"W86T")?[8..]);
+    }
+    let mut writer = format::Writer::new(format::Kind::Wubi86, 1, 0);
+    writer.add_bytes(*b"W86T", body);
+    let decoded = Wubi86Table::from_bytes(writer.finish())?;
+    assert_eq!(decoded.exact("aa"), table.exact("aa"));
+    assert!(decoded.prefix("a").eq(table.prefix("a")));
     Ok(())
 }
 
@@ -88,6 +113,12 @@ fn wubi_rejects_invalid_sections() -> Result<(), Box<dyn std::error::Error>> {
             40,
             &[0xf8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..],
         ),
+        ("offset inside directory", 40, &32_u64.to_le_bytes()),
+        (
+            "length past EOF",
+            48,
+            &((section.len() as u64) + 1).to_le_bytes(),
+        ),
         ("version", start, &[2]),
         ("scheme", start + 2, &[87]),
         ("row count", start + 4, &[0xff; 4]),
@@ -100,6 +131,15 @@ fn wubi_rejects_invalid_sections() -> Result<(), Box<dyn std::error::Error>> {
         bytes[at..at + patch.len()].copy_from_slice(patch);
         assert!(Wubi86Table::from_bytes(bytes).is_err(), "{label}");
     }
+    let mut misaligned = good;
+    misaligned.insert(start, 0);
+    misaligned[40..48].copy_from_slice(&((start as u64) + 1).to_le_bytes());
+    assert!(matches!(
+        Wubi86Table::from_bytes(misaligned),
+        Err(dict::wubi::Wubi86Error::Format(format::Error::Misaligned(
+            _
+        )))
+    ));
     assert!(Wubi86Table::encode(&[row("abcde", "工", 0)], 1).is_err());
     assert!(Wubi86Table::encode(&[row("a", "", 0)], 1).is_err());
     Ok(())
@@ -118,5 +158,54 @@ fn base_loader_rejects_wubi_kind_even_with_base_sections_and_hash()
         dict::Dictionary::from_container(std::sync::Arc::new(container)),
         Err(dict::Error::Format(format::Error::UnknownKind(3)))
     ));
+    Ok(())
+}
+
+#[test]
+fn rejects_z_in_source_and_independent_wire_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    use format::{Kind, Writer};
+    for code in ["z", "az"] {
+        let mut section = vec![1, 0, 86, 0, 1, 0, 0, 0];
+        section.push(code.len() as u8);
+        section.extend_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
+        section.extend_from_slice(code.as_bytes());
+        section.push(b'X');
+        let mut writer = Writer::new(Kind::Wubi86, 1, 0);
+        writer.add_bytes(*b"W86T", section);
+        assert!(
+            Wubi86Table::from_bytes(writer.finish()).is_err(),
+            "wire {code}"
+        );
+        assert!(
+            Wubi86Table::encode(&[row(code, "X", 1)], 1).is_err(),
+            "source {code}"
+        );
+    }
+    let valid = [row("yyyy", "X", 1)];
+    let table = Wubi86Table::from_bytes(Wubi86Table::encode(&valid, 1)?)?;
+    assert_eq!(table.exact("yyyy"), &valid);
+    assert!(table.prefix("yyy").eq(&valid));
+    Ok(())
+}
+
+#[test]
+fn checks_header_before_invalid_directory_on_both_load_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    use dict::wubi::Wubi86Error;
+    use format::{Kind, Writer};
+    use std::io::Write;
+    let mut bytes = Writer::new(Kind::Wubi86, 1, 0).finish();
+    bytes[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.write_all(&bytes)?;
+    for result in [
+        Wubi86Table::open(file.path()),
+        Wubi86Table::from_bytes(bytes),
+    ] {
+        assert!(matches!(
+            result,
+            Err(Wubi86Error::Invalid("expected exactly one section"))
+        ));
+    }
     Ok(())
 }

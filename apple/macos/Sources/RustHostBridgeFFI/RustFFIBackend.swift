@@ -595,6 +595,20 @@ public final class RustFFIBackend: HostBackend {
         _ = lx_host_set_learning_enabled(handle, enabled ? 1 : 0)
     }
 
+    public func setLearningEnabledAndReadFrame(_ enabled: Bool) throws -> FrameSnapshot? {
+        learningEnabled = enabled
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_learning_enabled(handle, enabled ? 1 : 0))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        let frame = try Self.currentFrame(handle)
+        guard frame.error == nil else {
+            throw BridgeError.from(status: LXStatusCode.internalError, stage: BridgeStage.config)
+        }
+        return frame
+    }
+
     /// 选择一枚已发布 L2 token 上屏（普通候选提交）。
     ///
     /// 只调 `lx_host_select_l2_candidate` 一次，成功后立即深拷贝返回帧（随后取

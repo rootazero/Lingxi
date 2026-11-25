@@ -3096,6 +3096,7 @@ public final class InputController: IMKInputController {
                 panel.visibleSnapshot.flatMap { $0.payload(forHighlight: $0.highlight) }
             }
             if let payload { return selectCandidate(payload: payload, selectionIntent: selectionIntent) }
+            refreshPrivacyPolicy(client: client)
             return hostContext.sync { session?.hasComposition == true }
         }
         // 焦点存在即由 L2 域消费本次 Space：payload 为 nil（overlay 已作废 / 槽位
@@ -3194,7 +3195,12 @@ public final class InputController: IMKInputController {
         defer { l2Feedback.cancel(keyboardFeedbackTicket) }
         // 隐私闩门必须在 Rust process 之前完成：本会话自产文本 / 当前 token / 候选文本
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
-        refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+        let previousGeneration = lastAppliedGeneration
+        let privacyRefresh = refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+        if isWubiActive, case .select = semantic {
+            if case .failure? = privacyRefresh { return true }
+            if previousGeneration != lastAppliedGeneration { return true }
+        }
         updateStatisticsDayIfNeeded()
         updateLearningDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
@@ -3719,7 +3725,9 @@ public final class InputController: IMKInputController {
     /// 2. AI gate：判定收紧时刷新 Cloud 镜像（未知 bundle / 安全输入 / 隐私模式 /
     ///    禁用列表），并取消在途请求、清当前 L2 投影；L1 输入不受影响；
     /// 3. 记住判定结果，供 `currentCloudPolicy()` 直接投影到 facts。
-    func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
+    @discardableResult
+    func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil,
+                              repaint: Bool = true) -> Result<FrameSnapshot?, Error>? {
         let secure = secureInputProvider()
         let effectiveContext = context ?? privacyLocalContext()
         // 热路径（key / selection / apply）只读内存镜像，**不**读盘：
@@ -3736,10 +3744,17 @@ public final class InputController: IMKInputController {
             decision = InputPrivacyDecision(aiAllowed: false, learningAllowed: false)
         }
         let changed = lastPrivacyDecision != decision
+        let learningChanged = lastPrivacyDecision?.learningAllowed != decision.learningAllowed
         lastPrivacyDecision = decision
-        bridge?.setLearningEnabled(decision.learningAllowed
-            && SecureInputPolicy(isSecureEventInput: secure).learningEnabled)
-        guard changed else { return }
+        let enabled = decision.learningAllowed && SecureInputPolicy(isSecureEventInput: secure).learningEnabled
+        let refresh: Result<FrameSnapshot?, Error>?
+        if isWubiActive, learningChanged, let bridge {
+            refresh = Result { try bridge.setLearningEnabledAndReadFrame(enabled) }
+        } else {
+            bridge?.setLearningEnabled(enabled)
+            refresh = nil
+        }
+        guard changed else { return refresh }
         l2Feedback.reset()
         // 判定变化才重建 gate 镜像；`updateCloudPolicy` 自身会失效旧登记（取消 AI）。
         nonisolated(unsafe) let controller = self
@@ -3749,6 +3764,41 @@ public final class InputController: IMKInputController {
             MainActor.assumeIsolated { trackB?.invalidateCloudRequests() }
             hostContext.sync { validatedL2Overlay = nil }
             clearSupplementFocus()
+        }
+        if repaint, let client, let refresh {
+            presentPrivacyRefresh(refresh, client: client)
+        }
+        return refresh
+    }
+
+    private func presentPrivacyRefresh(_ refresh: Result<FrameSnapshot?, Error>, client: any IMKTextInput) {
+        switch refresh {
+        case .success(let frame?):
+            let accepted = hostContext.sync {
+                guard frameGate.acceptDisplay(frame) else { return false }
+                // This generation is already accounted for, even if the borrowed
+                // snapshot carries the previous event's commit on a no-op.
+                frameGate.reset(to: frame)
+                if lastAppliedGeneration != frame.generation {
+                    navigation?.invalidateCandidates()
+                    selectionIntentTracker.invalidate()
+                }
+                return true
+            }
+            guard accepted else { return }
+            presentAppliedFrame(frame, client: client,
+                                showsComposition: SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText)
+        case .success(nil):
+            break // Legacy/mock backend without a frame-producing setter.
+        case .failure:
+            let panel = self.panel
+            MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+            hostContext.sync {
+                navigation?.hide()
+                selectionIntentTracker.invalidate()
+                hasAcceptedCandidates = false
+                lastAppliedGeneration = 0
+            }
         }
     }
 
@@ -3977,7 +4027,7 @@ public final class InputController: IMKInputController {
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         // 候选上下文先收紧后续输入的隐私闩门；实际提交文本在插入后只登记一次。
         updatePrivacyCandidateContext(from: frame)
-        refreshPrivacyPolicy(client: client)
+        var privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false)
 
         guard let client else { clearExpressionChain(); return nil }
         var receipt: OwnCommitReceipt?
@@ -3995,7 +4045,7 @@ public final class InputController: IMKInputController {
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的实际文本。
             receipt = inserted.receipt
             recordOwnCommittedText(inserted.text)
-            refreshPrivacyPolicy(client: client)
+            privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false) ?? privacyRefresh
             if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),
                client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
                 l2VerifiedFeedbackReceipt = receipt
@@ -4029,10 +4079,17 @@ public final class InputController: IMKInputController {
         }
 
         // 3) 最终显示帧可由 setView 推进 generation；不能在显示后以旧帧覆盖它。
-        lastAppliedGeneration = frame.generation
-        lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
-        lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
-        displayCandidates(frame: frame, client: client, showsComposition: policy.panelShowsCompositionText)
+        if let privacyRefresh {
+            switch privacyRefresh {
+            case .success(nil):
+                presentAppliedFrame(frame, client: client, showsComposition: policy.panelShowsCompositionText)
+            default:
+                // Only paint the refreshed snapshot; its commit is not a new document event.
+                presentPrivacyRefresh(privacyRefresh, client: client)
+            }
+        } else {
+            presentAppliedFrame(frame, client: client, showsComposition: policy.panelShowsCompositionText)
+        }
 
         // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的
         //    Track B frame_generation 过期（复核 M3）。故组成中只记下提示，组成结束（或停用）再落一次。
@@ -4045,6 +4102,16 @@ public final class InputController: IMKInputController {
         }
         finishL2FeedbackEdit(receipt: receipt, client: client)
         return receipt
+    }
+
+    private func presentAppliedFrame(_ frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool) {
+        hostContext.sync {
+            hasAcceptedCandidates = showsComposition && !frame.candidates.isEmpty && session?.client === client
+            lastAppliedGeneration = frame.generation
+            lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
+            lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
+        }
+        displayCandidates(frame: frame, client: client, showsComposition: showsComposition)
     }
 
     internal func updateStatisticsDayIfNeeded(now: Date = Date()) {

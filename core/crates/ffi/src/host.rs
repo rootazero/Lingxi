@@ -2105,8 +2105,11 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
         inner.publish()?;
         return Ok(());
     }
-    let _ = inner.ai.runtime.invalidate_l3_auto();
-    inner.utilities = engine::utilities::UtilitySession::new();
+    if inner.is_wubi86() || wubi {
+        let _ = inner.ai.runtime.invalidate_l3_auto();
+        crate::translation_utilities::invalidate_mode(inner, inner.last_event_ms);
+        inner.utilities.invalidate_input_mode();
+    }
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     let engine_frame = if let Some(scheme) = scheme {
@@ -3379,6 +3382,7 @@ unsafe fn utilities_process_impl(
             engine::utilities::UtilityEvent::Input { .. }
                 | engine::utilities::UtilityEvent::Move(_)
                 | engine::utilities::UtilityEvent::Page(_)
+                | engine::utilities::UtilityEvent::FormatCommit { .. }
         )
     {
         return Err(LxStatus::InvalidArgument);
@@ -3454,20 +3458,28 @@ unsafe fn utilities_process_impl(
             };
             Some((event, *selection_intent))
         }
-        engine::utilities::UtilityEvent::Move(delta) if inner.utilities.is_inline() => Some((
-            DecodedEvent::MoveSelection {
-                delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
-                now_ms: decoded.now_ms,
-            },
-            engine::SelectionIntent::Passive,
-        )),
-        engine::utilities::UtilityEvent::Page(delta) if inner.utilities.is_inline() => Some((
-            DecodedEvent::MovePage {
-                delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
-                now_ms: decoded.now_ms,
-            },
-            engine::SelectionIntent::Passive,
-        )),
+        engine::utilities::UtilityEvent::Move(delta)
+            if inner.is_wubi86() || inner.utilities.is_inline() =>
+        {
+            Some((
+                DecodedEvent::MoveSelection {
+                    delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
+                    now_ms: decoded.now_ms,
+                },
+                engine::SelectionIntent::Passive,
+            ))
+        }
+        engine::utilities::UtilityEvent::Page(delta)
+            if inner.is_wubi86() || inner.utilities.is_inline() =>
+        {
+            Some((
+                DecodedEvent::MovePage {
+                    delta: (*delta).try_into().map_err(|_| LxStatus::InvalidArgument)?,
+                    now_ms: decoded.now_ms,
+                },
+                engine::SelectionIntent::Passive,
+            ))
+        }
         _ => None,
     };
     let (utility, commit, frame_ptr) = if let Some((event, intent)) = normal_input {

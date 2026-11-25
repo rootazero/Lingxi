@@ -324,9 +324,27 @@ test("statistics confirmations expire on navigation and state changes", async ()
   expect(app.texts().join("\n")).not.toContain("确认清除个人表达？");
   expect(app.texts()).toContain("用户词：3 · 计数：8 · n-gram：2 · tick：4");
 });
+test("candidate_count_names_the_cap_for_current_orientation", async () => {
+  const app = await openPreferences();
+  expect(app.shows("label:每行候选上限：8 个")).toBe(true);
+  await app.press("id:settings-page-size");
+  await app.press("5 个");
+  expect(calls(app, "applySettings")[0].data).toMatchObject({ settings: { pageSize: 5 } });
+
+  await app.press("设置分类：候选窗口");
+  await app.press("竖排 · vertical");
+  expect(calls(app, "applySettings")[1].data).toMatchObject({ settings: { candidateOrientation: "vertical", pageSize: 5 } });
+  await app.press("设置分类：通用");
+  expect(app.shows("label:每页候选上限：5 个")).toBe(true);
+  await app.press("id:settings-page-size");
+  await app.press("8 个");
+  expect(calls(app, "applySettings")[2].data).toMatchObject({ settings: { pageSize: 8 } });
+  expect(app.shows("label:每页候选上限：8 个")).toBe(true);
+});
+
 test("general settings show compact choices and one learning label", async () => {
   const app = await openPreferences();
-  expect(app.texts()).toContain("每页候选数");
+  expect(app.texts()).toContain("每行候选上限");
   expect(app.texts()).toContain("8 个");
   expect(app.texts()).toContain("主动选词调频次数");
   expect(app.texts()).toContain("1 次");
@@ -334,7 +352,7 @@ test("general settings show compact choices and one learning label", async () =>
   expect(app.texts()).not.toContain("4 次");
   expect(app.texts().filter((value) => value === "暂停学习")).toHaveLength(1);
   expect(app.texts().some((value) => value.startsWith("暂停学习："))).toBe(false);
-  expect(app.shows("label:每页候选数：8 个")).toBe(true);
+  expect(app.shows("label:每行候选上限：8 个")).toBe(true);
   expect(app.shows("label:主动选词调频次数：1 次")).toBe(true);
 
   await app.press("id:settings-page-size");
@@ -371,7 +389,7 @@ test("preferences categories are navigable", async () => {
   ]) expect(app.texts()).toContain(label);
 
   await app.press("设置分类：通用");
-  expect(app.shows("每页候选数")).toBe(true);
+  expect(app.shows("每行候选上限")).toBe(true);
   expect(app.texts()).toContain("暂停学习");
   expect(app.texts()).toContain("1 次");
   expect(app.texts()).toContain("修改后从下一次组合开始生效");
@@ -520,7 +538,7 @@ test("supplemental pending status refreshes after an idle action without changin
 });
 test("only the active category is mounted and navigation has no host side effects", async () => {
   const app = await openPreferences();
-  expect(app.shows("每页候选数")).toBe(true);
+  expect(app.shows("每行候选上限")).toBe(true);
   expect(app.shows("输入方式：全拼")).toBe(false);
   expect(app.shows("z ↔ zh")).toBe(false);
   expect(app.shows("词库路径：fixture.lx")).toBe(false);
@@ -528,7 +546,7 @@ test("only the active category is mounted and navigation has no host side effect
   await app.press("设置分类：候选窗口");
   expect(app.shows("横排 · horizontal")).toBe(true);
   expect(app.shows("横向候选宽度")).toBe(true);
-  expect(app.shows("每页候选数")).toBe(false);
+  expect(app.shows("每行候选上限")).toBe(false);
   await app.press("设置分类：中文输入");
   expect(app.shows("输入方式：全拼")).toBe(true);
   expect(app.shows("横排 · horizontal")).toBe(false);
@@ -559,7 +577,7 @@ test("category selection survives settings operations and resets after reentry",
 
   await app.keyboard.press("ctrl+shift+p");
   await app.keyboard.press("ctrl+,");
-  expect(app.shows("每页候选数")).toBe(true);
+  expect(app.shows("每行候选上限")).toBe(true);
   expect(app.shows("z ↔ zh")).toBe(false);
 });
 
@@ -668,7 +686,7 @@ test("scheme and page size submit once and render returned settings instead of r
   await app.press("设置分类：通用");
   await app.press("id:settings-page-size");
   await app.press("6 个");
-  expect(app.shows("label:每页候选数：5 个")).toBe(true);
+  expect(app.shows("label:每行候选上限：5 个")).toBe(true);
   expect(app.texts()).toContain("5 个");
   expect(app.texts()).not.toContain("6 个");
   expect(calls(app, "applySettings").length).toBe(2);
@@ -806,7 +824,7 @@ test("resource, config and startup errors remain visible while settings stay acc
   await resource.press("设置分类：词库");
   expect(resource.texts()).toContain("词库路径：fixture.lx");
   await resource.press("设置分类：通用");
-  expect(resource.shows("每页候选数")).toBe(true);
+  expect(resource.shows("每行候选上限")).toBe(true);
 
   const config = await openPreferences({ configError: true });
   expect(config.texts()).toContain("fixture config invalid");
@@ -818,7 +836,7 @@ test("resource, config and startup errors remain visible while settings stay acc
   await startup.press("设置分类：词库");
   expect(startup.texts()).toContain("词库信息不可用");
   await startup.press("设置分类：通用");
-  expect(startup.shows("每页候选数")).toBe(true);
+  expect(startup.shows("每行候选上限")).toBe(true);
 });
 
 // Catches losing a failed AI save when navigating away from its form.
@@ -848,7 +866,7 @@ test("cloud consent is a separate origin and exact-purpose action", async () => 
 test("native Preferences accepts keyboard and pointer input on the compact rows", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 640, height: 800 });
   await app.press("加载真实原生宿主");
-  await app.waitFor("label:每页候选数：8 个", { timeout: 20000 });
+  await app.waitFor("label:每行候选上限：8 个", { timeout: 20000 });
   await app.press("id:settings-page-size");
   await app.keyboard.press("ArrowUp");
   await app.keyboard.press("Escape");

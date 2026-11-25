@@ -352,7 +352,8 @@ export function Preferences(props: {
     return (
       <>
         <PreferenceSection title="候选">
-          <GeneralNumberChoice label="每页候选数" testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
+          <GeneralNumberChoice label={props.settings.candidateOrientation === "vertical" ? "每页候选上限" : "每行候选上限"}
+            testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
             onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
           <PreferenceFormRow label="翻页键">
             <Select testID="settings-paging-keys" accessibilityLabel="翻页键"

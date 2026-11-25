@@ -3461,18 +3461,29 @@ unsafe fn utilities_process_impl(
     let bytes = unsafe { core::slice::from_raw_parts(command, command_len as usize) };
     let decoded = crate::utilities_abi::decode_command(bytes)?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    use engine::utilities::UtilityEvent;
+    let translation_command = matches!(decoded.event, UtilityEvent::Translation(_));
+    let translation_active = inner.utilities.translation_active();
     if inner.is_wubi86()
+        && !translation_command
+        && !(translation_active
+            && matches!(
+                decoded.event,
+                UtilityEvent::TargetChanged(_)
+                    | UtilityEvent::PrivacyChanged(_)
+                    | UtilityEvent::CommitApplied { .. }
+            ))
         && !matches!(
             decoded.event,
-            engine::utilities::UtilityEvent::Input { .. }
-                | engine::utilities::UtilityEvent::Move(_)
-                | engine::utilities::UtilityEvent::Page(_)
-                | engine::utilities::UtilityEvent::FormatCommit { .. }
+            UtilityEvent::Input { .. }
+                | UtilityEvent::Move(_)
+                | UtilityEvent::Page(_)
+                | UtilityEvent::FormatCommit { .. }
         )
     {
         return Err(LxStatus::InvalidArgument);
     }
-    if decoded.command.starts_with("translation_") || inner.utilities.translation_active() {
+    if translation_command || translation_active {
         let keys_before = inner.engine.keys().to_vec();
         let segments_before = inner.engine.segment_count();
         let auxiliary_before = inner.engine.auxiliary_snapshot();

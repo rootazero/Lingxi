@@ -1,3 +1,6 @@
+import AppKit
+@testable import CandidatePanelController
+@testable import InputController
 import Foundation
 import HostSupport
 import LingxiDictionaryStorage
@@ -57,6 +60,46 @@ final class WubiReleaseIntegrationTests: XCTestCase {
         let xiaohe = try restarted.process(.char(99, nowMs: 7)) // c; Xiaohe hc → hao
         XCTAssertEqual(xiaohe.markedText, "hao")
         XCTAssertTrue(xiaohe.candidates.contains { $0.text == "好" })
+    }
+
+    @MainActor
+    func testWubiMenuTranslationTypesDismissesAndReturnsToWubi() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        try install(in: installation, releaseID: "2026.11.25.2", includeWubi: true)
+        let config = HostConfig.installedBundle(configurationDirectory: root, scheme: HostConfig.schemeXiaohe)
+        let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+                                    backend: try RustFFIBackend(config: config))
+        let store = LingxiConfigurationStore(fileURL: root.appendingPathComponent("config.json"))
+        var settings = LingxiConfiguration.default
+        settings.inputScheme = "wubi"
+        settings.translationSourceMode = "direct_foreign"
+        try store.save(settings)
+        let client = RecordingInsertionClient()
+        let controller = InputController(bridge: bridge, panel: CandidatePanelController(presentation: .offscreen),
+                                         client: client, configStore: store, secureInputProvider: { false })
+        func key(_ text: String, _ code: UInt16) throws -> Bool {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 1, windowNumber: 0, context: nil, characters: text,
+                charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            return controller.handle(event, client: client)
+        }
+        XCTAssertTrue(try key("a", 0))
+        XCTAssertTrue(controller.isWubiActive)
+        XCTAssertEqual(controller.inputMode, .chinese)
+        XCTAssertTrue(try key("\u{1b}", 53))
+        _ = controller.perform(NSSelectorFromString("selectTranslationMode:"), with: nil)
+        XCTAssertEqual(controller.inputMode, .translation)
+        XCTAssertTrue(try key("a", 0))
+        XCTAssertEqual(controller.utilityFrameSnapshot?.translation?.draft, "a")
+        XCTAssertTrue(client.inserted.isEmpty)
+        XCTAssertTrue(try key("\u{1b}", 53))
+        XCTAssertEqual(controller.inputMode, .chinese)
+        XCTAssertTrue(try key("a", 0))
+        XCTAssertTrue(controller.isWubiActive)
+        XCTAssertEqual(client.marked.last, "a")
     }
 
     private func install(in installation: DictionaryInstallation, releaseID: String, includeWubi: Bool) throws {

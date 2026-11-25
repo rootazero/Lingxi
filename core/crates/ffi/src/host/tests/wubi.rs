@@ -209,6 +209,39 @@ fn install_wubi(host: *mut LxHost) {
         .replace_wubi86_table(Some(std::sync::Arc::new(table)));
 }
 #[test]
+fn wubi_explicit_translation_owns_input_until_dismissal() {
+    use serde_json::json;
+    let (_dir, path) = sample_dict();
+    let host = unsafe { create_host(&config(&path, None)) };
+    install_wubi(host);
+    assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
+
+    let type_key = |now| translation(host, "input", now, json!({"event":"char","value":97}));
+    let ordinary = type_key(1);
+    assert!(ordinary["translation"].is_null());
+    assert!(ordinary["translation_effects"].is_null());
+    translation(host, "input", 2, json!({"event":"escape"}));
+    let entered = translation(host, "translation_enter", 2, json!({}));
+    assert_eq!(entered["mode"], "translation");
+    translation(
+        host,
+        "translation_change_source",
+        3,
+        json!({"source_mode":"direct_foreign"}),
+    );
+    let typed = type_key(4);
+    assert_eq!(typed["translation"]["draft"], "a");
+    let dismissed = translation(host, "input", 5, json!({"event":"escape"}));
+    assert_ne!(dismissed["mode"], "translation");
+    let returned = type_key(6);
+    assert!(returned["translation_effects"].is_null());
+    let inner = unsafe { &*host.cast::<LxHostInner>() };
+    assert!(inner.is_wubi86());
+    assert_eq!(inner.engine.keys(), b"a");
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn wubi_boundary_revokes_catalog_but_keeps_replay_fences() {
     use serde_json::json;
     let (_dir, path) = sample_dict();

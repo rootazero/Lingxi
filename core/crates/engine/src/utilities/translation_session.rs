@@ -74,6 +74,22 @@ impl UtilitySession {
                     };
                 }
             }
+        } else if matches!(command, TranslationCommand::Dismiss)
+            && engine.active_scheme() == &crate::EngineScheme::Wubi86
+        {
+            // A dismissed draft must not retain ownership of ordinary Wubi composition.
+            if let Some(mut snapshot) = self.translation.take() {
+                snapshot.draft.suspended = true;
+                snapshot.status = "suspended".into();
+                snapshot.result = None;
+                snapshot.can_commit = false;
+                self.suspended_translations.clear();
+                self.suspended_translations
+                    .insert(self.target_token, snapshot);
+                self.suspended_composition = Some(engine.draft_composition());
+                engine.handle_for_draft(crate::KeyEvent::Escape, crate::SelectionIntent::Passive);
+                self.close();
+            }
         } else if let Some(snapshot) = &mut self.translation {
             let mut changed = false;
             match command {

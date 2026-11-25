@@ -2333,9 +2333,9 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let utilityController = self
         nonisolated(unsafe) let utilityEvent = event
         nonisolated(unsafe) let utilityClient = senderClient
-        if !isWubiActive, let handled = MainActor.assumeIsolated({
+        if (!isWubiActive || inputMode == .translation), let handled = MainActor.assumeIsolated({
             utilityController.handleTranslationKey(utilityEvent, client: utilityClient)
-                ?? utilityController.handleUtilityKey(utilityEvent, client: utilityClient)
+                ?? (isWubiActive ? nil : utilityController.handleUtilityKey(utilityEvent, client: utilityClient))
         }) {
             probeRoute?("translation-or-utility")
             return handled

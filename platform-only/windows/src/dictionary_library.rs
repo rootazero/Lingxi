@@ -251,6 +251,43 @@ impl DictionaryLibrary {
         Ok(library)
     }
 
+    pub(crate) fn offline_resources(
+        &self,
+    ) -> Result<lingxi_windows_offline_settings::OfflineResources, String> {
+        use crate::offline_settings::identity;
+        use lingxi_windows_offline_settings::{AuxiliaryResource, OfflineResources};
+        if let Some(error) = &self.state_error {
+            return Err(error.clone());
+        }
+        let state = self.state.as_ref().ok_or("词库选择不可用")?;
+        let entry_id = |id: &str, role| self.available_entry(id, role)
+            .map(|entry| identity(&entry.id, &entry.sha256))
+            .map_err(|error| error.to_string());
+        let supplemental_id = |id: &str, source: &crate::resources::OptionalResourcePath| {
+            source.path.as_ref().map(|path| {
+                bounded_hash(path).map(|(_, hash)| identity(id, &hash)).map_err(|error| error.to_string())
+            }).transpose()
+        };
+        Ok(OfflineResources {
+            base: Some(entry_id(&state.base, DictionaryRole::Base)?),
+            extensions: state.extensions.iter()
+                .map(|id| entry_id(id, DictionaryRole::Extension))
+                .collect::<Result<_, _>>()?,
+            auxiliary: state.auxiliary.as_ref().map(|id| {
+                self.available_entry(id, DictionaryRole::Auxiliary).map(|entry| AuxiliaryResource {
+                    identity: identity(&entry.id, &entry.sha256),
+                    rule: match entry.auxiliary_options.unwrap_or_default().rule {
+                        AuxiliaryRule::None => lingxi_windows_offline_settings::AuxiliaryRule::None,
+                        AuxiliaryRule::FirstLast => lingxi_windows_offline_settings::AuxiliaryRule::FirstLast,
+                        AuxiliaryRule::Stroke => lingxi_windows_offline_settings::AuxiliaryRule::Stroke,
+                    },
+                }).map_err(|error| error.to_string())
+            }).transpose()?,
+            english: supplemental_id("supplemental-english", &self.bundled.english)?,
+            emoji: supplemental_id("supplemental-emoji", &self.bundled.emoji)?,
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -603,6 +640,10 @@ impl DictionaryLibrary {
     }
 
     fn write_state(&self, state: &DiskState) -> Result<(), DictionaryLibraryError> {
+        let user_root = self.root.parent().ok_or_else(|| {
+            DictionaryLibraryError::InvalidInput("dictionary library has no user root".into())
+        })?;
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(user_root)?;
         let mut bytes = serde_json::to_vec_pretty(state)?;
         bytes.push(b'\n');
         if bytes.len() > MAX_STATE_BYTES {

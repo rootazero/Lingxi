@@ -28,6 +28,7 @@ import type {
   PreferencesLocation,
   PreferencesLocationResult,
   SettingsResult,
+  OfflinePublicationStatus,
 } from "./native";
 import { DictionaryUpdatesView } from "./DictionaryUpdatesView";
 import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
@@ -118,6 +119,8 @@ export function Preferences(props: {
   dictionaryUpdates?: DictionaryUpdateState | null;
   onDictionaryCommand?: (action: DictionaryUpdateAction, checks?: boolean, install?: boolean) => void;
   onApply: (settings: DesktopSettings) => SettingsResult;
+  offlinePublication?: OfflinePublicationStatus;
+  onRetryOfflinePublication?: () => void;
   onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
   onSaveAi: (scope: "l2" | "all") => void;
@@ -1053,6 +1056,17 @@ export function Preferences(props: {
       case "statistics": return statisticsPage();
       case "dictionary": return dictionaryPage();
       case "advanced": return (
+        <>
+        <If when={props.offlinePublication === "failed" || props.offlinePublication === "published"}>
+          <PreferenceSection title="系统输入法">
+            <Text style={secondaryStyle()}>{props.offlinePublication === "failed"
+              ? "已保存到工作台，系统输入法仍使用上一份配置。"
+              : "离线设置已发布，尚未验证当前应用是否已采用。"}</Text>
+            <If when={props.offlinePublication === "failed" && props.onRetryOfflinePublication}>
+              {choiceButton("重试发布", "重试发布系统输入法设置", false, () => props.onRetryOfflinePublication?.())}
+            </If>
+          </PreferenceSection>
+        </If>
         <PreferenceSection title="文件位置">
           <If when={props.onOpenLocation} else={<Text style={secondaryStyle()}>无法从此宿主打开设置位置。</Text>}>
             <PreferenceFormRow label="配置文件">{choiceButton("打开配置文件", "打开配置文件", false, () => openLocation("file"))}</PreferenceFormRow>
@@ -1060,6 +1074,7 @@ export function Preferences(props: {
           </If>
           <If when={locationStatus()}><Text style={secondaryStyle()}>{locationStatus()}</Text></If>
         </PreferenceSection>
+        </>
       );
       case "about": return (
         <PreferenceSection title="灵犀输入法">

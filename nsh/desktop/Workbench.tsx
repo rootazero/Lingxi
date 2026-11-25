@@ -78,6 +78,11 @@ export function Workbench(props: {
   const committedText = signal("");
   const persistenceError = signal("");
   const settingsError = signal(props.initialPersistenceError ?? "");
+  const offlinePublication = signal(host.offlinePublication?.().status ?? "unavailable");
+
+  function retryOfflinePublication() {
+    offlinePublication.set(host.retryOfflinePublication?.().status ?? "unavailable");
+  }
   const inputPreviewOpen = signal(props.initialPreviewOpen ?? false);
   const inputPreviewFocused = signal(false);
   const captureEnabled = signal(false);
@@ -271,6 +276,7 @@ export function Workbench(props: {
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
+    if (host.offlinePublication) offlinePublication.set(host.offlinePublication().status);
     supplementalSources.set(controller.state.supplementalSources);
     dictionaryLibrary.set(controller.state.dictionaryLibrary);
     dictionaryOperation.set(controller.state.dictionaryOperation);
@@ -460,6 +466,7 @@ export function Workbench(props: {
   });
 
   windowRef.on("focusChange", (event) => {
+    if (event.focused && offlinePublication() === "failed") retryOfflinePublication();
     // The open preview owns its focus boundary, including transfers from Settings.
     if (!event.focused && !inputPreviewOpen()) {
       controller.focusLost();
@@ -491,6 +498,7 @@ export function Workbench(props: {
   }
 
   function focusSettingsWindow() {
+    if (host.retryOfflinePublication) retryOfflinePublication();
     windowRef.show();
     windowRef.focus();
   }
@@ -539,10 +547,10 @@ export function Workbench(props: {
   return (
     <View style={{ flex: 1, backgroundColor: theme().panelBackground }}>
       <CandidateTextMeasurement />
-      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError()}>
+      <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError() || offlinePublication() === "failed"}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
           <Text style={{ fontSize: 12, color: theme().errorText }}>
-            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError()].filter((error) => error).join(" · ")}
+            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError(), offlinePublication() === "failed" ? "系统输入法配置未更新；可在高级设置中重试" : ""].filter((error) => error).join(" · ")}
           </Text>
         </View>
       </If>
@@ -589,6 +597,8 @@ export function Workbench(props: {
         onClearStatistics={clearStatistics}
         onClearPersonalExpressions={clearExpressions}
         onApply={applySettings}
+        offlinePublication={offlinePublication()}
+        onRetryOfflinePublication={host.retryOfflinePublication ? retryOfflinePublication : undefined}
         onOpenLocation={host.openPreferencesLocation ? (target) => host.openPreferencesLocation!(target) : undefined}
         onAiDraftChange={updateAiDraft}
         onSaveAi={saveAiSettings}

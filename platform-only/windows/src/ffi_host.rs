@@ -1575,7 +1575,7 @@ fn scheme_code(scheme: &str) -> Result<u32, String> {
     }
 }
 
-fn fuzzy_mask(config: &DesktopConfig) -> u32 {
+pub(crate) fn fuzzy_mask(config: &DesktopConfig) -> u32 {
     let fuzzy = &config.fuzzy;
     [
         (fuzzy.fuzzy_z_zh, LX_FUZZY_Z_ZH),

@@ -1,4 +1,13 @@
-use crate::candidate_layout::{layout_candidate_popup, CellMeasure};
+use crate::candidate_layout::{self, CellMeasure, PopupLayout, Presentation};
+
+fn layout_candidate_popup(
+    cells: &[CellMeasure],
+    anchor: RECT,
+    work: RECT,
+    dpi: u32,
+) -> Option<PopupLayout> {
+    candidate_layout::layout_candidate_popup(cells, anchor, work, dpi, Presentation::default())
+}
 use crate::keys::Draft;
 use windows::Win32::Foundation::RECT;
 
@@ -10,6 +19,14 @@ fn candidate_popup_keeps_highlight_and_ordinal_from_draft() {
             .map(|i| format!("候选{i}𠮷{}", "你好".repeat(i)))
             .collect(),
         highlighted: 8,
+        page_size: 9,
+        annotations: Vec::new(),
+        auxiliary_trigger: None,
+        auxiliary_active: false,
+        accepts_semicolon: false,
+        pinyin: String::new(),
+        vertical: false,
+        width_dip: 520,
     };
     let items = crate::candidate_popup::popup_items(&draft);
     assert_eq!(items.len(), 9);

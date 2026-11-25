@@ -122,6 +122,8 @@ impl ConfigStore {
     }
 
     pub fn save(&self, next: &DesktopConfig) -> Result<(), ConfigError> {
+        let root = self.directory();
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(&root)?;
         let existing = self.read_value()?;
         let mut next = next.clone();
         let existing_config = existing
@@ -162,6 +164,8 @@ impl ConfigStore {
     }
 
     pub fn save_ai(&self, preferences: &AiPreferences) -> Result<(), ConfigError> {
+        let root = self.directory();
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(&root)?;
         preferences.validate().map_err(|_| {
             ConfigError::Json(serde_json::Error::custom("AI configuration is invalid"))
         })?;

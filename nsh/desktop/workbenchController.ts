@@ -24,6 +24,7 @@ import type {
   DictionaryRole,
   InfoResult,
   SettingsResult,
+  OfflinePublicationStatus,
   SupplementalSources,
   OutputProofStatus,
   OutputSnapshot,
@@ -67,6 +68,8 @@ export type WorkbenchHost = {
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
+  offlinePublication?(): { status: OfflinePublicationStatus };
+  retryOfflinePublication?(): { status: OfflinePublicationStatus };
   openPreferencesLocation?(target: PreferencesLocation): PreferencesLocationResult;
   supplementalSources(): SupplementalSources;
   dictionaryLibrary(): DictionaryLibrarySnapshot;

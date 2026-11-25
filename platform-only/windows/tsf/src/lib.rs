@@ -10,6 +10,7 @@ mod edit_session;
 mod field;
 mod keys;
 mod l1;
+mod offline;
 mod runtime;
 mod target;
 mod transaction;

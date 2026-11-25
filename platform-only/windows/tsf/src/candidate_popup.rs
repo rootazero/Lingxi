@@ -1,4 +1,4 @@
-use crate::candidate_layout::{layout_candidate_popup, CellMeasure, PopupLayout};
+use crate::candidate_layout::{layout_candidate_popup, CellMeasure, PopupLayout, Presentation};
 use crate::com::Object;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
@@ -24,13 +24,20 @@ pub(crate) struct PopupItem {
 
 pub(crate) fn popup_items(draft: &Draft) -> Vec<PopupItem> {
     draft
-        .candidates
+        .visible()
         .iter()
         .enumerate()
         .map(|(index, word)| PopupItem {
             ordinal: (index + 1).to_string().encode_utf16().collect(),
-            word: word.encode_utf16().collect(),
-            selected: index == draft.highlighted,
+            word: match draft
+                .annotations
+                .get(index + draft.page_start())
+                .and_then(Option::as_ref)
+            {
+                Some(annotation) => format!("{word}  {annotation}").encode_utf16().collect(),
+                None => word.encode_utf16().collect(),
+            },
+            selected: index + draft.page_start() == draft.highlighted,
         })
         .collect()
 }
@@ -392,6 +399,14 @@ fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
         raw: b"nihao".to_vec(),
         candidates: vec!["你好".into()],
         highlighted: 0,
+        page_size: 5,
+        annotations: Vec::new(),
+        auxiliary_trigger: None,
+        auxiliary_active: false,
+        accepts_semicolon: false,
+        pinyin: String::new(),
+        vertical: false,
+        width_dip: 520,
     };
     let work = RECT {
         right: 1,
@@ -408,6 +423,7 @@ fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
 struct Frame {
     layout: PopupLayout,
     items: Vec<PopupItem>,
+    pinyin: Vec<u16>,
     word_font: GdiObject,
     ordinal_font: GdiObject,
     panel_diameter: i32,
@@ -458,12 +474,23 @@ impl Frame {
                 height: ordinal.cy.max(word.cy),
             })
             .collect();
-        let Some(layout) = layout_candidate_popup(&measures, anchor, work, dpi) else {
+        let presentation = Presentation {
+            vertical: draft.vertical,
+            max_width_dip: (!draft.vertical).then_some(draft.width_dip),
+            header_height: if draft.pinyin.is_empty() {
+                0
+            } else {
+                scale(18, dpi)?
+            },
+        };
+        let Some(layout) = layout_candidate_popup(&measures, anchor, work, dpi, presentation)
+        else {
             return Ok(None);
         };
         Ok(Some(Self {
             layout,
             items,
+            pinyin: draft.pinyin.encode_utf16().collect(),
             ordinal_font,
             word_font,
             panel_diameter: scale(12, dpi)?,
@@ -500,6 +527,16 @@ impl Frame {
         }
         unsafe {
             SetBkMode(dc, TRANSPARENT);
+        }
+        if let Some(header) = self.layout.header {
+            draw_text(
+                dc,
+                &self.ordinal_font,
+                &mut self.pinyin,
+                header,
+                colors.ordinal,
+                true,
+            )?;
         }
         for (cell, item) in self.layout.cells.iter().zip(&mut self.items) {
             let ordinal = if item.selected {

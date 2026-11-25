@@ -176,10 +176,12 @@ export type AiSettingsResult = {
   error: string;
 };
 
+export type OfflinePublicationStatus = "unavailable" | "published" | "failed";
 export type SettingsResult = {
   settings: DesktopSettings;
   snapshot: DesktopSnapshot;
   persistenceError: string;
+  offlinePublication?: OfflinePublicationStatus;
 };
 export type SupplementalSourceStatus = {
   available: boolean;

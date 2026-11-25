@@ -14,6 +14,7 @@ use crate::ffi_host::{FfiHost, HostEvent, DELETE_INPUT_KIND, KEY_INPUT_KIND};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::output::{OutputDocument, OutputProof};
 use crate::resources::ResourcePaths;
+use crate::offline_settings::OfflinePublication;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
     DictionaryOperationResult, LearningOperationResult, OutputSnapshot, OutputSource,
@@ -120,6 +121,8 @@ pub struct WindowsHost {
     library_save_pending: bool,
     engine: Option<FfiHost>,
     config_store: Option<ConfigStore>,
+    offline_publication: Option<OfflinePublication>,
+    offline_dirty: bool,
     config: DesktopConfig,
     ai_preferences: AiPreferences,
     ai_config_revision: u64,
@@ -240,6 +243,9 @@ impl WindowsHost {
         }
         self.engine_epoch += 1;
         self.set_learning_write_gate();
+        if self.offline_publication.is_some() {
+            self.refresh_offline_publication();
+        }
     }
 
     pub fn create(mut config: DesktopConfig, paths: HostPaths) -> Self {
@@ -322,6 +328,8 @@ impl WindowsHost {
                     engine_epoch: 0,
                     library_write_disabled,
                     library_save_pending: false,
+                    offline_publication: None,
+                    offline_dirty: false,
                     engine: Some(engine),
                     config_store: Some(paths.config.clone()),
                     ai_preferences,
@@ -370,6 +378,8 @@ impl WindowsHost {
                 engine_epoch: 0,
                 library_write_disabled: library_startup_error.is_some(),
                 library_save_pending: false,
+                offline_publication: None,
+                offline_dirty: false,
                 engine: None,
                 config_store: Some(paths.config.clone()),
                 ai_preferences,
@@ -457,6 +467,8 @@ impl WindowsHost {
             engine_epoch: 0,
             library_write_disabled: true,
             library_save_pending: false,
+            offline_publication: None,
+            offline_dirty: false,
             engine: None,
             config_store: config_store.clone(),
             ai_preferences,
@@ -512,6 +524,36 @@ impl WindowsHost {
     pub(crate) fn require_verified_workbench(mut self) -> Self {
         self.require_verified_workbench = true;
         self
+    }
+
+    pub(crate) fn publish_offline_on_start(mut self) -> Self {
+        self.offline_publication = Some(OfflinePublication::Unavailable);
+        if self.paths.is_some() {
+            self.refresh_offline_publication();
+        }
+        self
+    }
+
+    pub fn offline_publication(&self) -> OfflinePublication {
+        self.offline_publication.clone().unwrap_or(OfflinePublication::Unavailable)
+    }
+
+    pub fn refresh_offline_publication(&mut self) -> OfflinePublication {
+        if self.offline_publication.is_none() {
+            return OfflinePublication::Unavailable;
+        }
+        let result = self.paths.as_ref()
+            .ok_or_else(|| "离线词库不可用".to_owned())
+            .and_then(|paths| {
+                let root = paths.config.directory();
+                let publisher = lingxi_windows_offline_settings::Publisher::lock(&root)
+                    .map_err(|error| error.to_string())?;
+                crate::offline_settings::reconcile(&publisher, &paths.config, &paths.resources)
+            });
+        self.offline_dirty = false;
+        let publication = result.map_or(OfflinePublication::Failed, OfflinePublication::Published);
+        self.offline_publication = Some(publication.clone());
+        publication
     }
 
     /// A live target check can revoke authority, but cannot grant it. Only a
@@ -1491,6 +1533,9 @@ impl WindowsHost {
     }
 
     pub fn persist(&mut self) -> Result<(), HostError> {
+        if self.offline_dirty {
+            self.refresh_offline_publication();
+        }
         let history = if self.config.workbench_history.enabled
             && self.history.as_ref().is_some_and(WorkbenchHistory::has_pending)
         {
@@ -2340,7 +2385,11 @@ impl WindowsHost {
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
         }
-        self.apply_settings_inner(next, true)
+        let result = self.apply_settings_inner(next, true);
+        if self.offline_dirty {
+            self.refresh_offline_publication();
+        }
+        result
     }
 
     pub fn settings(&mut self) -> DesktopSettings {
@@ -2544,6 +2593,9 @@ impl WindowsHost {
         }
         self.frame = frame;
         self.invalidate_ai_input_context();
+        if self.offline_publication.is_some() {
+            self.refresh_offline_publication();
+        }
         Ok(())
     }
 
@@ -2832,6 +2884,9 @@ impl WindowsHost {
                 self.library_write_disabled = false;
                 self.library_save_pending = false;
                 self.set_learning_write_gate();
+                if self.offline_publication.is_some() {
+                    self.refresh_offline_publication();
+                }
                 Ok((true, true, None))
             }
             Err(error) => Ok((true, false, Some(format!("已生效但未保存：{error}")))),
@@ -3133,7 +3188,10 @@ impl WindowsHost {
         self.learning_write_disabled = result.is_err();
         self.set_learning_write_gate();
         match result {
-            Ok(()) => String::new(),
+            Ok(()) => {
+                self.offline_dirty = self.offline_publication.is_some();
+                String::new()
+            }
             Err(error) => format!("已生效但未保存：{error}"),
         }
     }
@@ -3199,6 +3257,7 @@ impl WindowsHost {
                         Ok(()) => {
                             self.library_write_disabled = false;
                             self.library_save_pending = false;
+                            self.offline_dirty = self.offline_publication.is_some();
                             self.set_learning_write_gate();
                         }
                         Err(error) => {

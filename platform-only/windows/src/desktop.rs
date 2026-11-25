@@ -147,7 +147,7 @@ pub fn create_user_host(app_root: &Path) -> NativeHost {
                 Some(config_store),
                 "resourceError",
                 format!("词库加载失败：{error}"),
-            );
+            ).require_verified_workbench().publish_offline_on_start();
         }
     };
 
@@ -158,7 +158,7 @@ pub fn create_user_host(app_root: &Path) -> NativeHost {
             learning_dir,
             config: config_store,
         },
-    ).require_verified_workbench()
+    ).require_verified_workbench().publish_offline_on_start()
 }
 
 /// One update worker per configuration root, shared by all desktop windows.

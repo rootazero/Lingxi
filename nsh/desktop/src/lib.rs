@@ -632,11 +632,35 @@ pub struct PreferencesLocationResult {
     pub error: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum OfflinePublicationStatus {
+    Unavailable,
+    Published,
+    Failed,
+}
+
+impl From<lingxi_windows::offline_settings::OfflinePublication> for OfflinePublicationStatus {
+    fn from(value: lingxi_windows::offline_settings::OfflinePublication) -> Self {
+        use lingxi_windows::offline_settings::OfflinePublication;
+        match value {
+            OfflinePublication::Unavailable => Self::Unavailable,
+            OfflinePublication::Published(_) => Self::Published,
+            OfflinePublication::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct OfflinePublicationObject {
+    pub status: OfflinePublicationStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct SettingsResultObject {
     pub settings: DesktopConfigObject,
     pub snapshot: DesktopSnapshotObject,
     pub persistence_error: String,
+    pub offline_publication: OfflinePublicationStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -886,7 +910,8 @@ impl DesktopHost {
         next.workbench_disable_learning = disable_learning;
         next.workbench_disable_history = disable_history;
         if inherit_history { next.workbench_history = retained.workbench_history; }
-        self.host.apply_settings(next).into()
+        let result = self.host.apply_settings(next);
+        self.settings_result(result)
     }
 
     /// Reconciles retained UI settings with actual core settings.
@@ -897,7 +922,24 @@ impl DesktopHost {
             settings: settings.into(),
             snapshot: snapshot.into(),
             persistence_error: String::new(),
+            offline_publication: self.host.offline_publication().into(),
         }
+    }
+
+    /// Reports publication only; does not attest that a system client adopted the snapshot.
+    pub fn offline_publication(&self) -> OfflinePublicationObject {
+        OfflinePublicationObject { status: self.host.offline_publication().into() }
+    }
+
+    /// Reconciles the latest durable settings without applying the editor's draft.
+    pub fn retry_offline_publication(&mut self) -> OfflinePublicationObject {
+        OfflinePublicationObject { status: self.host.refresh_offline_publication().into() }
+    }
+
+    fn settings_result(&self, result: SettingsResult) -> SettingsResultObject {
+        let mut output: SettingsResultObject = result.into();
+        output.offline_publication = self.host.offline_publication().into();
+        output
     }
 
     /// Opens a location owned by the configuration store in the platform shell.
@@ -922,7 +964,8 @@ impl DesktopHost {
 
     /// Reloads settings from the configured store without saving them.
     pub fn reload_config(&mut self) -> SettingsResultObject {
-        self.host.reload_config().into()
+        let result = self.host.reload_config();
+        self.settings_result(result)
     }
 
     /// Returns AI settings without exposing the stored API key.
@@ -1510,6 +1553,7 @@ impl From<SettingsResult> for SettingsResultObject {
             settings: result.settings.into(),
             snapshot: result.snapshot.into(),
             persistence_error: result.persistence_error,
+            offline_publication: OfflinePublicationStatus::Unavailable,
         }
     }
 }

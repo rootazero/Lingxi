@@ -423,6 +423,99 @@ fn wubi_boundary_revokes_queued_and_issued_translation_without_losing_provider()
     }
 }
 
+#[test]
+fn wubi_select_checked_learnable_commits_sensitive_text_without_learning() {
+    let learn_dir = tempfile::tempdir().unwrap();
+    let (_dict_dir, dict_path) = sample_dict();
+    let host = unsafe { create_host(&config(&dict_path, Some(learn_dir.path()))) };
+    let rows: Vec<_> = (0..8)
+        .map(|i| Wubi86Row {
+            code: "aa".into(),
+            text: format!("benign{i}"),
+            weight: 100 - i,
+        })
+        .chain(std::iter::once(Wubi86Row {
+            code: "aa".into(),
+            text: "验证码123456".into(),
+            weight: 1,
+        }))
+        .collect();
+    let table = Wubi86Table::from_bytes(Wubi86Table::encode(&rows, 1).unwrap()).unwrap();
+    unsafe { &mut *host.cast::<LxHostInner>() }
+        .engine
+        .replace_wubi86_table(Some(std::sync::Arc::new(table)));
+    assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::Ok);
+
+    // Ninth row (absolute index 8), reached via the same horizontal navigation the
+    // panel uses once more than 8 candidates are on screen: the host commits the
+    // resolved, identity-bound candidate text without feeding the learner when the
+    // caller passes allow_learning = 0.
+    let frame = unsafe { feed(host, "aa") };
+    let (session, generation) = unsafe { ((*frame).session_id, (*frame).generation) };
+    let mut output: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            lx_host_select_wubi_checked_learnable(host, session, generation, 8, 0, &mut output)
+        },
+        LxStatus::Ok
+    );
+    let commit_bytes =
+        unsafe { std::slice::from_raw_parts((*output).commit.ptr, (*output).commit.len as usize) };
+    assert_eq!(std::str::from_utf8(commit_bytes).unwrap(), "验证码123456");
+    assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+    {
+        use engine::Learner as _;
+        let learner =
+            learning::FileLearner::open(learn_dir.path(), learning::LearnerConfig::default());
+        assert_eq!(learner.wubi86_weight("aa", "验证码123456"), 0);
+    }
+
+    // A benign row selected with learning allowed still records exactly as before.
+    let frame = unsafe { feed(host, "aa") };
+    let (session, generation) = unsafe { ((*frame).session_id, (*frame).generation) };
+    let mut output: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            lx_host_select_wubi_checked_learnable(host, session, generation, 0, 1, &mut output)
+        },
+        LxStatus::Ok
+    );
+    assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+    {
+        use engine::Learner as _;
+        let learner =
+            learning::FileLearner::open(learn_dir.path(), learning::LearnerConfig::default());
+        assert_eq!(learner.wubi86_weight("aa", "benign0"), 1);
+    }
+
+    // A stale generation (an older frame than the one the caller re-read) and an
+    // out-of-range index are rejected rather than silently reused.
+    let stale_generation = generation;
+    let frame = unsafe { feed(host, "aa") };
+    let mut output: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            lx_host_select_wubi_checked_learnable(
+                host,
+                session,
+                stale_generation,
+                0,
+                0,
+                &mut output,
+            )
+        },
+        LxStatus::StaleResult
+    );
+    let (session, generation) = unsafe { ((*frame).session_id, (*frame).generation) };
+    assert_eq!(
+        unsafe {
+            lx_host_select_wubi_checked_learnable(host, session, generation, 9, 0, &mut output)
+        },
+        LxStatus::InvalidArgument
+    );
+    unsafe { lx_host_destroy(host) };
+}
+
 mod l3_roundtrip {
     use super::*;
     use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_ai_process};

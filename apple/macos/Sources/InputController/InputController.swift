@@ -1452,9 +1452,18 @@ public final class InputController: IMKInputController {
             let selected: FrameSnapshot?
             if isWubiActive {
                 guard let originatingFrame, originatingFrame.generation == payload.generation else { return nil }
+                // 识别绑定：只从本次点击所基于的原始帧读候选文本，绝不按前 8 条聚合
+                // 上下文或其他缓存推测；窗口外（需要重算/已失效）按 stale 消费，
+                // 绝不复用该 index 猜测敏感性。
+                guard payload.absoluteIndex >= originatingFrame.windowStart else { return nil }
+                let relativeIndex = Int(payload.absoluteIndex - originatingFrame.windowStart)
+                guard relativeIndex < originatingFrame.candidates.count else { return nil }
+                let candidateText = originatingFrame.candidates[relativeIndex].text
+                let allowLearning = InputPrivacyPolicy.sensitiveKinds(in: candidateText).isEmpty
                 selected = try? bridge?.selectWubiChecked(sessionID: originatingFrame.sessionId,
                                                          generation: originatingFrame.generation,
-                                                         index: payload.absoluteIndex)
+                                                         index: payload.absoluteIndex,
+                                                         allowLearning: allowLearning)
             } else {
                 selected = processUtilityAware(.select(index: payload.absoluteIndex, nowMs: nowMs),
                                                selectionIntent: selectionIntent, client: session?.client)

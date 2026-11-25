@@ -2093,6 +2093,31 @@ LxStatus lx_host_select_wubi_checked(struct lx_host *host,
                                      const struct LxFrame **out_frame);
 
 /**
+ * Select a Wubi row only from its originating published frame, with an explicit
+ * per-call learning override.
+ *
+ * `allow_learning == 0` commits the resolved candidate text without feeding the
+ * learner for this single selection, regardless of the engine's global learning
+ * switch (`lx_host_set_learning_enabled`): it never flips that switch and never
+ * republishes a frame for it, so no other session/app observes a pause. Host
+ * callers use this when the identity-bound candidate text at `index` (read from
+ * the same originating frame used for staleness checking) matches the local
+ * privacy policy's sensitive-content rules.
+ *
+ * Staleness / bounds checking is identical to `lx_host_select_wubi_checked`: a
+ * session/generation mismatch or an out-of-range index is rejected rather than
+ * silently reused.
+ * # Safety
+ * `host` must be a live handle and `out_frame` writable.
+ */
+LxStatus lx_host_select_wubi_checked_learnable(struct lx_host *host,
+                                               uint64_t session_id,
+                                               uint64_t generation,
+                                               uint32_t index,
+                                               uint32_t allow_learning,
+                                               const struct LxFrame **out_frame);
+
+/**
  * Apply validated runtime auxiliary settings and publish the resulting frame.
  *
  * # Safety

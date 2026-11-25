@@ -411,8 +411,9 @@ public final class InputController: IMKInputController {
 
     @MainActor
     var dictionaryCompositionIsIdle: Bool {
-        panel.currentFrame?.rawComposition.isEmpty != false
-            && shiftASCIIComposition == nil && mixedASCIIComposition == nil
+        // The panel retains its last frame after hiding; only the session tracks live marked text.
+        shiftASCIIComposition == nil && mixedASCIIComposition == nil
+            && hostContext.sync { session?.hasComposition != true }
     }
 
     /// Reload only at an idle boundary, including recovery from an initially missing dictionary.
@@ -422,19 +423,25 @@ public final class InputController: IMKInputController {
             throw NSError(domain: "Lingxi.Dictionary", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "请完成当前输入，词库将在空闲时生效。"])
         }
-        try bridge?.persist()
-        trackB?.deactivate()
+        let wasWubi = isWubiActive
         let initial = Self.initialHostConfig(store: configStore)
         if let bridge {
+            try bridge.persist()
             _ = try bridge.reloadDictionaries(initial)
+            // A versioned reload retains Wubi; a replacement handle starts phonetic.
+            if wasWubi, try bridge.isWubi86Ready() {
+                _ = try bridge.setScheme(HostConfig.schemeWubi86)
+            }
         } else {
             bridge = try RustHostBridge(config: initial)
         }
-        effectiveSchemeCode = initial.scheme
+        trackB?.deactivate()
+        if !wasWubi { effectiveSchemeCode = initial.scheme }
         bridgeError = nil
         navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
         syncPersistedInputSettingsToBridge()
+        reconcileWubiScheme(config, client: nil)
         appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
         NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: self)
     }
@@ -583,12 +590,11 @@ public final class InputController: IMKInputController {
         }
     }
 
-    private func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
+    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
         let preferred = stored.inputMethod == .wubi
         guard preferred || isWubiActive, let bridge else { return }
         nonisolated(unsafe) let controller = self
         let idle = MainActor.assumeIsolated { controller.dictionaryCompositionIsIdle }
-            && hostContext.sync { session?.hasComposition != true }
         let fallback = preferred
             ? (lastSuccessfulPhoneticScheme.flatMap(Self.schemeCode(for:)) ?? Self.initialSchemeCode(for: stored))
             : Self.initialSchemeCode(for: stored)

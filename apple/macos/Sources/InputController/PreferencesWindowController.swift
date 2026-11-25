@@ -1923,9 +1923,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 从 `config.json` 回填输入方案 / 简拼 / 切换键 / 标点控件。
     /// 全部值来自同一份 `PreferencesFieldSnapshot`，未知历史值在快照层回落，但不改写配置。
     // The public entry stays disabled until synthetic end-to-end acceptance.
-    private static let exposesWubi86 = false
-    private var isWubiSelectable: Bool { Self.exposesWubi86 && isWubiTableReady }
-
     private var isWubiTableReady: Bool {
         (try? InputController.active?.bridge?.isWubi86Ready()) == true
     }
@@ -1937,7 +1934,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func openWubiResourceManagement() { select(category: .dictionary) }
 
     private func refreshWubiAvailability() {
-        schemePopup.itemArray.first { ($0.representedObject as? String) == InputMethodFamily.wubi.rawValue }?.isEnabled = isWubiSelectable
+        schemePopup.itemArray.first { ($0.representedObject as? String) == InputMethodFamily.wubi.rawValue }?.isEnabled = isWubiTableReady
         wubiResourceButton.isHidden = isWubiTableReady
     }
 
@@ -2098,7 +2095,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
         let inputMethod = selectedInputMethod()
-        guard inputMethod.isSelectable || (inputMethod == .wubi && isWubiSelectable) else {
+        guard inputMethod.isSelectable || (inputMethod == .wubi && isWubiTableReady) else {
             refreshInputSettingsControls()
             return
         }
@@ -2114,7 +2111,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 方案校验），下次宿主激活生效，不触碰 FFI。
     @objc private func applyInputSettings(_ sender: NSButton) {
         let scheme = pendingInputScheme
-        if scheme == "wubi", !isWubiSelectable {
+        if scheme == "wubi", !isWubiTableReady {
             refreshInputSettingsControls()
             showInputSettingsStatus("86 五笔词库尚未就绪，请检查词库管理。", isError: true)
             return
@@ -2139,7 +2136,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try controller.applySettings(scheme: scheme, jianpin: jianpin)
             refreshInputSettingsControls()
             refreshDictionaryAvailabilityLabel(note: Self.dictionaryStatus(configStore: configStore).note)
-            showInputSettingsStatus("输入设置已应用。", isError: false)
+            let schemePending = scheme != nil && (scheme == "wubi") != controller.isWubiActive
+            showInputSettingsStatus(schemePending ? "已保存，将在当前输入结束后切换。" : "输入设置已应用。", isError: false)
         } catch let error as CloudSettingsApplyError {
             showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
         } catch {

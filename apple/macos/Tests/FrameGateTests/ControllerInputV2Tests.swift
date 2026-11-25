@@ -429,7 +429,28 @@ final class ControllerInputV2Tests: XCTestCase {
                        "空组合空格不得进 FFI")
     }
 
-    /// 空组合 Esc 必须交还应用（取消应用内对话框 / 撤销等原生语义）。
+    func testApplyingWubiWaitsForCurrentCompositionAndPreservesFallbackPreference() throws {
+        let h = try makeHarness()
+        h.backend.wubiReady = true
+        try MainActor.assumeIsolated {
+            try h.controller.applySettings(scheme: "xiaohe", jianpin: false)
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        try MainActor.assumeIsolated {
+            try h.controller.applySettings(scheme: "wubi", jianpin: false)
+        }
+        XCTAssertFalse(h.controller.isWubiActive)
+        XCTAssertEqual(h.backend.raw, "n")
+        XCTAssertEqual(try h.store.load().inputScheme, "wubi")
+        XCTAssertEqual(try h.store.load().wubiFallbackScheme, "xiaohe")
+
+        XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["n"])
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        XCTAssertTrue(h.controller.isWubiActive)
+        XCTAssertEqual(h.backend.raw, "a")
+    }
+
     func testWubiOverflowAndZAreConsumedWithoutChangingComposition() throws {
         let h = try makeHarness()
         h.backend.wubiReady = true

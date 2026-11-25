@@ -257,6 +257,7 @@ extension InputController {
 
     /// 写路径的唯一方案解码入口：未知方案抛 `.invalidConfiguration`。
     public static func schemeCodeThrowing(for scheme: String) throws -> UInt32 {
+        if scheme == "wubi" { return HostConfig.schemeWubi86 }
         guard let code = schemeCode(for: scheme) else {
             throw CloudSettingsApplyError.invalidConfiguration
         }
@@ -273,29 +274,40 @@ extension InputController {
     @MainActor
     public func applySettings(scheme: String?, jianpin: Bool) throws {
         let schemeCode = try scheme.map { try Self.schemeCodeThrowing(for: $0) }
+        if schemeCode == HostConfig.schemeWubi86, let bridge, try !bridge.isWubi86Ready() {
+            throw NSError(domain: "Lingxi.InputSettings", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "86 五笔词库尚未就绪，请检查词库管理。"])
+        }
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else {
             throw CloudSettingsApplyError.revisionOverflow
         }
 
-        closeCloud()
         var updated = try configStore.load()
+        let touchesWubi = isWubiActive || schemeCode == HostConfig.schemeWubi86
+        let changesJianpin = updated.jianpinEnabled != jianpin
+        if touchesWubi, changesJianpin, !dictionaryCompositionIsIdle {
+            throw NSError(domain: "Lingxi.InputSettings", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "请完成当前输入后再修改简拼设置。"])
+        }
         if let scheme { updated.inputScheme = scheme }
         updated.jianpinEnabled = jianpin
+        closeCloud()
         try configStore.save(updated)
 
         if let bridge {
             // setter 发布的帧（清空未提交合成）不在此渲染：prefs 前台时没有可保证的
             // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
-            if let schemeCode, let scheme, !isWubiActive {
+            if let schemeCode, let scheme, schemeCode != HostConfig.schemeWubi86, !isWubiActive {
                 try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
                 recordSuccessfulPhoneticScheme(scheme, in: &updated)
             }
-            _ = try bridge.setJianpin(jianpin)
+            if !touchesWubi || changesJianpin { _ = try bridge.setJianpin(jianpin) }
         }
 
         config = updated
+        reconcileWubiScheme(updated, client: nil)
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         if let coordinator = trackB {

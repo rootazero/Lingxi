@@ -739,6 +739,7 @@ public final class InputController: IMKInputController {
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
     /// `hostContext.sync` 读；写入由 ``process`` / ``apply`` 路径负责。
     var lastAppliedGeneration: UInt64 = 0
+    private var wubiPrivacyPresentationRevision: UInt64 = 0
     /// The common output route shares the event clock; tests inject fixed milliseconds.
     var expressionClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
     private var expressionReceiptID: UInt64 = 0
@@ -1359,6 +1360,8 @@ public final class InputController: IMKInputController {
         // 在 bridge.select 之前刷新策略；L1 / 合法 L2 都必须遵守同一学习门禁。
         // 上下文来自本会话自产文本 + 当前 token + 候选文本，不读应用文档。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+
+        if isWubiActive, secureInputProvider() { return true }
 
         let panel = self.panel
         let (visible, originatingFrame) = MainActor.assumeIsolated { (panel.visibleSnapshot, panel.currentFrame) }
@@ -3198,6 +3201,7 @@ public final class InputController: IMKInputController {
         let previousGeneration = lastAppliedGeneration
         let privacyRefresh = refreshPrivacyPolicy(client: hostContext.sync { session?.client })
         if isWubiActive, case .select = semantic {
+            if secureInputProvider() { return true }
             if case .failure? = privacyRefresh { return true }
             if previousGeneration != lastAppliedGeneration { return true }
         }
@@ -3754,6 +3758,9 @@ public final class InputController: IMKInputController {
             bridge?.setLearningEnabled(enabled)
             refresh = nil
         }
+        if repaint, isWubiActive, secure {
+            hideWubiPrivacySelection()
+        }
         guard changed else { return refresh }
         l2Feedback.reset()
         // 判定变化才重建 gate 镜像；`updateCloudPolicy` 自身会失效旧登记（取消 AI）。
@@ -3779,6 +3786,7 @@ public final class InputController: IMKInputController {
                 // This generation is already accounted for, even if the borrowed
                 // snapshot carries the previous event's commit on a no-op.
                 frameGate.reset(to: frame)
+                wubiPrivacyPresentationRevision &+= 1
                 if lastAppliedGeneration != frame.generation {
                     navigation?.invalidateCandidates()
                     selectionIntentTracker.invalidate()
@@ -3791,15 +3799,19 @@ public final class InputController: IMKInputController {
         case .success(nil):
             break // Legacy/mock backend without a frame-producing setter.
         case .failure:
-            let panel = self.panel
-            MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
-            hostContext.sync {
-                navigation?.hide()
-                selectionIntentTracker.invalidate()
-                hasAcceptedCandidates = false
-                lastAppliedGeneration = 0
-            }
+            hideWubiPrivacySelection()
         }
+    }
+
+    private func hideWubiPrivacySelection() {
+        hostContext.sync {
+            wubiPrivacyPresentationRevision &+= 1
+            navigation?.hide()
+            selectionIntentTracker.invalidate()
+            hasAcceptedCandidates = false
+        }
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
     }
 
     // MARK: - 隐私本地上下文（P2：敏感 learn gate）
@@ -4020,6 +4032,8 @@ public final class InputController: IMKInputController {
     @discardableResult
     func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
+        let activation = hostContext.sync { currentActivation }
+        let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
         if auxiliaryActive { trackBClearL2() }
@@ -4062,6 +4076,12 @@ public final class InputController: IMKInputController {
             advancePunctuationState(committed: inserted.text, source: source)
         }
 
+        // A synchronous IMK callback may already have changed the active client.
+        if wubi, !hostContext.sync({ currentActivation == activation && session?.client === client }) {
+            return receipt
+        }
+        let presentationRevision = hostContext.sync { wubiPrivacyPresentationRevision }
+
         // 2) marked text 只允许 Pending / Raw。
         let marked = frame.markedText
         let markedLength = (marked as NSString).length
@@ -4070,13 +4090,23 @@ public final class InputController: IMKInputController {
             selectionRange: NSRange(location: markedLength, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
-        hostContext.sync {
+        let canPresent = hostContext.sync {
+            if wubi {
+                guard currentActivation == activation, session?.client === client,
+                      wubiPrivacyPresentationRevision == presentationRevision else { return false }
+                let proposed: UInt64
+                if case let .success(refreshed?)? = privacyRefresh { proposed = refreshed.generation }
+                else { proposed = frame.generation }
+                guard lastAppliedGeneration <= proposed else { return false }
+            }
             session?.updateMarkedRange(
                 marked.isEmpty
                     ? NSRange(location: 0, length: 0)
                     : NSRange(location: 0, length: markedLength)
             )
+            return true
         }
+        guard canPresent else { return receipt }
 
         // 3) 最终显示帧可由 setView 推进 generation；不能在显示后以旧帧覆盖它。
         if let privacyRefresh {

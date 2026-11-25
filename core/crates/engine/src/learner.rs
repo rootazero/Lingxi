@@ -36,6 +36,16 @@ pub trait Learner {
     fn user_words_epoch(&self) -> u32;
     /// 个人权重 `min(ln(1 + heat_now), WEIGHT_CAP)`；没见过的文本为 0。
     fn weight(&self, text: &str) -> f32;
+
+    /// Personal weight for an exact Wubi 86 code and text, independent of phonetic history.
+    fn wubi86_weight(&self, _code: &str, _text: &str) -> u32 {
+        0
+    }
+
+    /// Record an explicit Wubi 86 selection in memory, never on the input path's disk.
+    fn record_wubi86(&mut self, _code: &str, _text: &str) -> Result<(), LearnError> {
+        Ok(())
+    }
     /// 个人 n-gram 的 (对数概率, 插值系数 μ)；前词从未见过为 `None`。v1 引擎只传一个前词；
     /// 句首时 `context == [SENTENCE_START]`。
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>;

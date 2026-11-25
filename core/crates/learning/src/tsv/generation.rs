@@ -15,6 +15,7 @@ use std::path::Path;
 pub const CURRENT_MANIFEST: &str = "learning-current";
 const GENERATION_PREFIX: &str = "learning-generation-";
 const STAGING_PREFIX: &str = ".learning-staging-";
+const WUBI86_FILE: &str = "wubi86.tsv";
 const FILES: [&str; 5] = [
     COUNTS_FILE,
     WORDS_FILE,
@@ -28,6 +29,7 @@ struct Manifest {
     tick: u32,
     day: Option<u32>,
     lengths: [u64; 5],
+    wubi86_length: Option<u64>,
 }
 
 /// A present but unreadable manifest never falls back to the legacy root files.
@@ -82,9 +84,13 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
     };
     let generation_dir = dir.join(format!("{GENERATION_PREFIX}{}", manifest.generation));
     let expected = header(manifest.tick, manifest.day, manifest.generation);
-    let mut readers = Vec::with_capacity(FILES.len());
+    let mut readers = Vec::with_capacity(FILES.len() + 1);
     // Validate every table before admitting any row from the generation.
-    for (name, length) in FILES.into_iter().zip(manifest.lengths) {
+    let tables = FILES
+        .into_iter()
+        .zip(manifest.lengths)
+        .chain(manifest.wubi86_length.map(|length| (WUBI86_FILE, length)));
+    for (name, length) in tables {
         let opened = (|| -> io::Result<_> {
             let file = std::fs::File::open(generation_dir.join(name))?;
             if file.metadata()?.len() != length {
@@ -118,7 +124,10 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
     }
     for (name, reader) in readers {
         if report.statistics_clear_pending
-            && matches!(name, COUNTS_FILE | NGRAM_FILE | PREFERENCES_FILE)
+            && matches!(
+                name,
+                COUNTS_FILE | NGRAM_FILE | PREFERENCES_FILE | WUBI86_FILE
+            )
         {
             continue;
         }
@@ -148,6 +157,7 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
                 PREFERENCES_FILE => parse_preference(&line)
                     .filter(|row| row.row.last_explicit_tick <= manifest.tick)
                     .map(LoadRow::DatedPreference),
+                WUBI86_FILE => crate::wubi::parse(&line).map(LoadRow::Wubi86),
                 _ => None,
             };
             if let Some(row) = row {
@@ -173,8 +183,22 @@ pub fn persist(dir: &Path, rows: &Rows) -> Result<u32, LearnError> {
     let staging = dir.join(format!("{STAGING_PREFIX}{generation}"));
     let destination = dir.join(format!("{GENERATION_PREFIX}{generation}"));
     std::fs::create_dir(&staging).map_err(|source| failure(&staging, source))?;
-    let (files, dropped) = render(rows, generation);
-    for (name, content) in FILES.into_iter().zip(files.iter()) {
+    let (files, mut dropped) = render(rows, generation);
+    let mut wubi86 = header(rows.tick, rows.day, generation);
+    let header_len = wubi86.len();
+    for (index, row) in rows.wubi86.iter().enumerate() {
+        if index >= crate::wubi::MAX_ENTRIES || !crate::wubi::valid_row(row) {
+            dropped = dropped.saturating_add(1);
+            continue;
+        }
+        use std::fmt::Write as _;
+        let _ = writeln!(wubi86, "{}\t{}\t{}", row.code, row.text, row.count);
+    }
+    let files = FILES
+        .into_iter()
+        .zip(files.iter())
+        .chain((wubi86.len() > header_len).then_some((WUBI86_FILE, &wubi86)));
+    for (name, content) in files.clone() {
         write_atomic(&staging, name, content)?;
     }
     std::fs::rename(&staging, &destination).map_err(|source| failure(&destination, source))?;
@@ -183,7 +207,7 @@ pub fn persist(dir: &Path, rows: &Rows) -> Result<u32, LearnError> {
         rows.tick,
         day_text(rows.day)
     );
-    for (name, content) in FILES.into_iter().zip(files) {
+    for (name, content) in files {
         manifest.push_str(&format!("{name}={}\n", content.len()));
     }
     write_atomic(dir, CURRENT_MANIFEST, &manifest)?;
@@ -274,6 +298,17 @@ fn parse_manifest(content: &str) -> Option<Manifest> {
         .collect::<Option<Vec<_>>>()?
         .try_into()
         .ok()?;
+    let wubi86_length = match lines.next() {
+        None => None,
+        Some(line) => {
+            let (key, value) = line.split_once('=')?;
+            let length = value.parse::<u64>().ok()?;
+            if key != WUBI86_FILE || length > crate::wubi::MAX_FILE_BYTES {
+                return None;
+            }
+            Some(length)
+        }
+    };
     if lines.next().is_some() {
         return None;
     }
@@ -282,6 +317,7 @@ fn parse_manifest(content: &str) -> Option<Manifest> {
         tick,
         day,
         lengths,
+        wubi86_length,
     })
 }
 

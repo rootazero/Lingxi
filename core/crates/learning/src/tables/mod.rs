@@ -36,6 +36,7 @@ pub struct Tables {
     counts: Counts,
     words: UserWords,
     ngram: Ngram,
+    pub(crate) wubi86: crate::wubi::Wubi86Counts,
 }
 
 fn saturate(n: usize) -> u32 {
@@ -60,6 +61,7 @@ impl Tables {
             || !self.ngram.is_empty()
             || self.expressions.has_statistics()
             || !self.preferences.is_empty()
+            || !self.wubi86.is_empty()
     }
 
     pub fn selection_preferences(&self, readings: &[Vec<u16>]) -> Vec<engine::SelectionPreference> {
@@ -120,6 +122,7 @@ impl Tables {
         }
         self.expressions.clear_statistics();
         self.preferences.clear();
+        self.wubi86 = Default::default();
         self.counts = Counts::default();
         self.ngram = Ngram::default();
         self.words.invalidate_for_statistics_clear();
@@ -413,6 +416,7 @@ impl Tables {
             words,
             counts,
             ngrams,
+            wubi86: self.wubi86.rows(),
             ..Rows::default()
         }
     }
@@ -495,12 +499,16 @@ impl Tables {
             dated_ngrams,
             dated_expressions,
             dated_preferences,
+            wubi86,
         } = rows;
         let mut tables = Tables {
             tick,
             ..Tables::default()
         };
         let mut dropped = 0u32;
+        for row in wubi86 {
+            dropped = dropped.saturating_add(u32::from(!tables.wubi86.insert(row)));
+        }
         if let Some(day) = day {
             tables.set_day(day, config.heat_half_life);
         }
@@ -566,6 +574,7 @@ impl Tables {
                 self.set_day(day, crate::constants::HEAT_HALF_LIFE);
                 true
             }
+            LoadRow::Wubi86(row) => self.wubi86.insert(row),
             LoadRow::DatedExpression(row) => self.expressions.insert_dated(row),
             LoadRow::DatedPreference(row) => {
                 self.preferences.load_dated(row);

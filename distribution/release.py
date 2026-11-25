@@ -141,8 +141,13 @@ def read_manifest(directory: Path) -> dict:
     return validate_manifest(json.loads(data.decode("utf-8")))
 
 
-def verify_release(directory: Path) -> dict:
+def verify_release(directory: Path, *, series: str | None = None) -> dict:
     manifest = read_manifest(directory)
+    if series is not None:
+        safe_name(series)
+        has_wubi = manifest["capabilities"].get("wubi86") == 1
+        if (series == WUBI_SERIES) != has_wubi:
+            raise ValueError("the wubi86-v1 series and wubi86 capability must be used together")
     for resource in manifest["resources"]:
         path = directory / resource["filename"]
         if path.is_symlink() or not path.is_file() or path.stat().st_size != resource["byte_length"] or digest(path) != resource["sha256"]:
@@ -153,11 +158,8 @@ def verify_release(directory: Path) -> dict:
 def promote_channel(channel: dict, directory: Path, series: str, manifest_url: str) -> dict:
     if channel.get("schema_version") != 1:
         raise ValueError("unsupported channel schema")
-    safe_name(series)
     require_url(manifest_url)
-    manifest = verify_release(directory)
-    if (series == WUBI_SERIES) != (manifest["capabilities"].get("wubi86") == 1):
-        raise ValueError("wubi86 releases require the wubi86-v1 series")
+    manifest = verify_release(directory, series=series)
     if manifest["release_id"] in channel.get("withdrawn_release_ids", []):
         raise ValueError("cannot promote withdrawn release")
     entry = dict(series=series, release_id=manifest["release_id"], manifest_url=manifest_url,
@@ -195,6 +197,7 @@ def main():
     build.add_argument("--base-url", required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("directory", type=Path)
+    verify.add_argument("--series")
     remote = commands.add_parser("verify-remote")
     remote.add_argument("--manifest-url", required=True)
     remote.add_argument("--sha256", required=True)
@@ -207,7 +210,7 @@ def main():
     if args.command == "build":
         result = build_release(args.source, args.output, args.release_id, args.base_url)
     elif args.command == "verify":
-        result = verify_release(args.directory)
+        result = verify_release(args.directory, series=args.series)
     elif args.command == "verify-remote":
         result = verify_remote(args.manifest_url, args.sha256)
     else:

@@ -23,6 +23,67 @@ struct Wubi86ReleaseTests {
         #expect(try catalog.compatibleRelease(capabilities: capabilities) == legacy)
     }
 
+    @Test func wubiResourceProjectsItsMatchingReceiptAfterActivationAndRollback() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root)
+        let legacyCapabilities = DictionaryCatalog.supportedCapabilities
+        var capabilities = legacyCapabilities
+        capabilities["wubi86"] = 1
+        let fixtureRelease = fixture.appendingPathComponent("release")
+        let legacy = try DictionaryRelease.decodeManifest(Data(contentsOf: fixtureRelease.appendingPathComponent("manifest.json")))
+        var wubiRelease = legacy
+        wubiRelease.releaseID = "2026.11.25.1"
+        wubiRelease.capabilities["wubi86"] = 1
+        for index in wubiRelease.resources.indices { wubiRelease.resources[index].version = wubiRelease.releaseID }
+        var wubi = try #require(wubiRelease.resources.first { $0.kind == "base" })
+        wubi.id = "official-wubi86"
+        wubi.kind = "wubi86"
+        wubi.filename = "wubi86.lx"
+        let tableFixture = Data("Synthetic payload; native format is tested in Rust".utf8)
+        wubi.byteLength = Int64(tableFixture.count)
+        wubi.sha256 = dictionarySHA256(tableFixture)
+        wubiRelease.resources.append(wubi)
+
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        let firstStage = staging.appendingPathComponent("first")
+        try FileManager.default.copyItem(at: fixtureRelease, to: firstStage)
+        try tableFixture.write(to: firstStage.appendingPathComponent(wubi.filename))
+        let first = try installation.prepare(stage: firstStage, release: wubiRelease, capabilities: capabilities)
+        try installation.finalize(first) { _, _ in }
+        try installation.activate(first)
+
+        func expectWubiProjection() throws {
+            let resources = try installation.hostResources(capabilities: capabilities)
+            let projection = try #require(resources)
+            let projectedWubi = try #require(projection.wubi86)
+            let matchingReceipts = projection.receipts.filter { $0.resourceID == projectedWubi.id }
+            #expect(matchingReceipts.count == 1)
+            let receipt = try #require(matchingReceipts.first)
+            #expect(receipt.resourceID == wubi.id)
+            #expect(receipt.releaseID == wubiRelease.releaseID)
+            #expect(receipt.byteLength == UInt64(tableFixture.count))
+            #expect(receipt.sha256 == wubi.sha256)
+            #expect(root.appendingPathComponent(receipt.relativePath) == projectedWubi.url)
+        }
+        try expectWubiProjection()
+
+        let nextStage = staging.appendingPathComponent("next")
+        try FileManager.default.copyItem(at: fixtureRelease, to: nextStage)
+        let next = try installation.prepare(stage: nextStage, release: legacy, capabilities: legacyCapabilities)
+        try installation.finalize(next) { _, _ in }
+        try installation.activate(next)
+        let legacyResources = try installation.hostResources(capabilities: capabilities)
+        let legacyProjection = try #require(legacyResources)
+        #expect(legacyProjection.wubi86 == nil)
+        #expect(!legacyProjection.receipts.contains { $0.resourceID == wubi.id })
+
+        let rolledBack = try installation.rollback(capabilities: capabilities, validateResource: { _, _, _ in }, validateRelease: { _ in })
+        #expect(rolledBack.release.releaseID == wubiRelease.releaseID)
+        try expectWubiProjection()
+    }
+
     @Test func testFailedWubiUpdateKeepsActiveRelease() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

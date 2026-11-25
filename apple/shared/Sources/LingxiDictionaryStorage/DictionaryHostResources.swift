@@ -148,11 +148,13 @@ extension DictionaryInstallation {
         let emoji = singleton("emoji")
         let emojiSearch = singleton("emoji_search")
         let levels = singleton("levels")
+        let wubi86 = hasReceiptIndex ? singleton("wubi86") : nil
         let auxiliary = resources("auxiliary")
-        let included = Set(([base] + officialExtensions + auxiliary + [english, emoji, emojiSearch, levels].compactMap { $0 }).map(\.id))
+        let singletons = [english, emoji, emojiSearch, levels, wubi86].compactMap { $0 }
+        let included = Set(([base] + officialExtensions + auxiliary + singletons).map(\.id))
         return DictionaryHostResources(root: root, base: base, extensions: extensions,
             english: english, emoji: emoji, emojiSearch: emojiSearch,
-            levels: levels, wubi86: hasReceiptIndex ? singleton("wubi86") : nil, auxiliary: auxiliary,
+            levels: levels, wubi86: wubi86, auxiliary: auxiliary,
             activeReleaseID: releaseID, previousReleaseID: (try? previous())?.release.releaseID,
             manifest: official?.manifestBytes ?? Data(),
             imported: imports, conflictingImportIDs: conflictingImportIDs,

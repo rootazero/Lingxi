@@ -1,3 +1,4 @@
+use std::ops::Range;
 use windows::Win32::Foundation::RECT;
 
 pub(crate) struct CellMeasure {
@@ -18,13 +19,14 @@ pub(crate) struct PopupLayout {
     pub header: Option<RECT>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Presentation {
     pub vertical: bool,
     pub max_width_dip: Option<u32>,
     pub header_height: i32,
 }
 
+// Keep the existing renderer and fixed Draft pages in sync until the atomic view switch.
 pub(crate) fn layout_candidate_popup(
     cells: &[CellMeasure],
     anchor: RECT,
@@ -171,4 +173,474 @@ pub(crate) fn layout_candidate_popup(
             )
         }),
     })
+}
+
+// Task 2 will replace the legacy fixed-page caller with this measured path.
+#[allow(dead_code)]
+pub(crate) struct L1Rows {
+    panel_width_px: i32,
+    rows: Vec<Range<usize>>,
+    cells: Vec<CellLayout>,
+    row_height: i64,
+    outer: i64,
+    inset: i64,
+    gap: i64,
+    header_height: i64,
+    chevron_width: i64,
+    vertical_item_limit: Option<usize>,
+}
+
+#[allow(dead_code)]
+impl L1Rows {
+    pub(crate) fn panel_width_px(&self) -> i32 {
+        self.panel_width_px
+    }
+
+    pub(crate) fn rows(&self) -> &[Range<usize>] {
+        &self.rows
+    }
+
+    pub(crate) fn page_ranges(&self, rows_per_page: usize) -> Vec<Range<usize>> {
+        if rows_per_page == 0 {
+            return Vec::new();
+        }
+        self.rows
+            .chunks(rows_per_page)
+            .map(|rows| rows[0].start..rows[rows.len() - 1].end)
+            .collect()
+    }
+
+    pub(crate) fn rows_per_page(&self, anchor: RECT, work: RECT, expanded: bool) -> Option<usize> {
+        let (above, below) = self.side_space(anchor, work)?;
+        let available =
+            above.max(below).min(i64::from(i32::MAX)) - 2 * self.outer - self.header_space();
+        let count = (available + self.gap) / (self.row_height + self.gap);
+        if count < 1 {
+            return None;
+        }
+        let limit = self
+            .vertical_item_limit
+            .unwrap_or(if expanded { 5 } else { 1 });
+        Some((count as usize).min(limit))
+    }
+
+    fn header_space(&self) -> i64 {
+        if self.header_height > 0 {
+            self.header_height + self.gap
+        } else {
+            0
+        }
+    }
+
+    fn side_space(&self, anchor: RECT, work: RECT) -> Option<(i64, i64)> {
+        let top = i64::from(work.top);
+        let bottom = i64::from(work.bottom);
+        if i64::from(work.right) - i64::from(work.left) < i64::from(self.panel_width_px)
+            || bottom <= top
+            || anchor.top > anchor.bottom
+        {
+            return None;
+        }
+        let above = i64::from(anchor.top).clamp(top, bottom) - self.gap - top;
+        let below = bottom - (i64::from(anchor.bottom).clamp(top, bottom) + self.gap);
+        Some((above, below))
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn pack_l1_rows(
+    measures: &[CellMeasure],
+    work_width_px: i32,
+    dpi: u32,
+    presentation: Presentation,
+    item_limit: usize,
+) -> Option<L1Rows> {
+    if measures.is_empty()
+        || work_width_px <= 0
+        || dpi == 0
+        || item_limit == 0
+        || measures
+            .iter()
+            .any(|c| c.ordinal_width <= 0 || c.word_width < 0 || c.height <= 0)
+    {
+        return None;
+    }
+    let scaled = |points| (points * i64::from(dpi) + 48) / 96;
+    let outer = scaled(4);
+    let inset = scaled(6);
+    let gap = scaled(2);
+    let label_gap = scaled(4);
+    // Reserve the control even on pages where it does not need to be drawn.
+    let chevron_width = if presentation.vertical { 0 } else { scaled(28) };
+    let cell_chrome = |cell: &CellMeasure| 2 * inset + i64::from(cell.ordinal_width) + label_gap;
+    let width = if presentation.vertical {
+        let natural = measures
+            .iter()
+            .map(|cell| cell_chrome(cell) + i64::from(cell.word_width))
+            .max()?;
+        (natural + 2 * outer).min(i64::from(work_width_px))
+    } else {
+        scaled(i64::from(presentation.max_width_dip.unwrap_or(398))).min(i64::from(work_width_px))
+    };
+    let row_height = i64::from(measures.iter().map(|cell| cell.height).max()?) + 2 * scaled(4);
+    if row_height > i64::from(i32::MAX) {
+        return None;
+    }
+    let content_right = width - outer - chevron_width;
+    let mut rows = Vec::new();
+    let mut cells = Vec::with_capacity(measures.len());
+    let mut start = 0;
+    let mut right = outer;
+    let row_limit = if presentation.vertical { 1 } else { item_limit };
+    for (index, measure) in measures.iter().enumerate() {
+        let chrome = cell_chrome(measure);
+        let word_width = i64::from(measure.word_width);
+        let natural = chrome + word_width;
+        if outer + chrome + i64::from(word_width > 0) > content_right {
+            return None;
+        }
+        if index > start && (index - start == row_limit || right + gap + natural > content_right) {
+            rows.push(start..index);
+            start = index;
+        }
+        let left = if start == index { outer } else { right + gap };
+        let ordinal_left = left + inset;
+        let ordinal_right = ordinal_left + i64::from(measure.ordinal_width);
+        let word_left = ordinal_right + label_gap;
+        let word_right = (word_left + word_width).min(content_right - inset);
+        right = word_right + inset;
+        cells.push(CellLayout {
+            bounds: rect(left, 0, right, row_height),
+            ordinal: rect(ordinal_left, 0, ordinal_right, row_height),
+            word: rect(word_left, 0, word_right, row_height),
+        });
+    }
+    rows.push(start..measures.len());
+    Some(L1Rows {
+        panel_width_px: width as i32,
+        rows,
+        cells,
+        row_height,
+        outer,
+        inset,
+        gap,
+        header_height: i64::from(presentation.header_height.max(0)),
+        chevron_width,
+        vertical_item_limit: presentation.vertical.then_some(item_limit),
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) struct L1PageLayout {
+    pub(crate) popup: PopupLayout,
+    pub(crate) page: Range<usize>,
+    pub(crate) chevron: Option<RECT>,
+}
+
+#[allow(dead_code)]
+pub(crate) fn layout_measured_candidate_popup(
+    packed: &L1Rows,
+    page: Range<usize>,
+    anchor: RECT,
+    work: RECT,
+) -> Option<L1PageLayout> {
+    let (above, below) = packed.side_space(anchor, work)?;
+    let first = packed
+        .rows
+        .binary_search_by_key(&page.start, |row| row.start)
+        .ok()?;
+    let last = packed
+        .rows
+        .binary_search_by_key(&page.end, |row| row.end)
+        .ok()?;
+    let rows = packed.rows.get(first..=last)?;
+    if rows.is_empty() || rows.len() > packed.vertical_item_limit.unwrap_or(5) {
+        return None;
+    }
+    let first_top = packed.outer + packed.header_space();
+    let stride = packed.row_height + packed.gap;
+    let height = first_top + (rows.len() as i64 - 1) * stride + packed.row_height + packed.outer;
+    if height > above.max(below) || height > i64::from(i32::MAX) {
+        return None;
+    }
+    let width = i64::from(packed.panel_width_px);
+    let left = i64::from(anchor.left).clamp(i64::from(work.left), i64::from(work.right) - width);
+    let y = if below >= height {
+        i64::from(anchor.bottom.max(work.top)) + packed.gap
+    } else {
+        i64::from(anchor.top.min(work.bottom)) - packed.gap - height
+    };
+    let mut cells = Vec::with_capacity(page.len());
+    for (index, row) in rows.iter().enumerate() {
+        let top = first_top + index as i64 * stride;
+        let at_row = |bounds: RECT| {
+            rect(
+                i64::from(bounds.left),
+                top,
+                i64::from(bounds.right),
+                top + packed.row_height,
+            )
+        };
+        cells.extend(packed.cells[row.clone()].iter().map(|cell| CellLayout {
+            bounds: at_row(cell.bounds),
+            ordinal: at_row(cell.ordinal),
+            word: at_row(cell.word),
+        }));
+    }
+    let header = (packed.header_height > 0).then(|| {
+        rect(
+            packed.outer + packed.inset,
+            packed.outer,
+            (width - packed.outer - packed.inset).max(packed.outer + packed.inset),
+            packed.outer + packed.header_height,
+        )
+    });
+    let chevron = (packed.chevron_width > 0).then(|| {
+        rect(
+            width - packed.outer - packed.chevron_width,
+            first_top,
+            width - packed.outer,
+            first_top + packed.row_height,
+        )
+    });
+    Some(L1PageLayout {
+        popup: PopupLayout {
+            bounds: rect(left, y, left + width, y + height),
+            cells,
+            header,
+        },
+        page,
+        chevron,
+    })
+}
+
+fn rect(left: i64, top: i64, right: i64, bottom: i64) -> RECT {
+    RECT {
+        left: left as i32,
+        top: top as i32,
+        right: right as i32,
+        bottom: bottom as i32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measure(word_width: i32) -> CellMeasure {
+        CellMeasure {
+            ordinal_width: 8,
+            word_width,
+            height: 20,
+        }
+    }
+
+    fn work(width: i32, height: i32) -> RECT {
+        RECT {
+            right: width,
+            bottom: height,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn collapsed_packs_a_measured_prefix_and_retains_every_overflow_index() {
+        let cells = (0..8).map(|_| measure(45)).collect::<Vec<_>>();
+        let rows = pack_l1_rows(&cells, 900, 96, Presentation::default(), 8).unwrap();
+        assert_eq!(rows.panel_width_px(), 398);
+        assert_eq!(rows.rows(), &[0..5, 5..8]);
+        let anchor = work(0, 20);
+        let work = work(900, 600);
+        let per_page = rows.rows_per_page(anchor, work, false).unwrap();
+        assert_eq!(per_page, 1);
+        let pages = rows.page_ranges(per_page);
+        assert_eq!(pages, [0..5, 5..8]);
+        for range in pages {
+            let page = layout_measured_candidate_popup(&rows, range.clone(), anchor, work).unwrap();
+            assert_eq!(page.page, range);
+            assert_eq!(page.popup.cells.len(), range.len());
+            assert_eq!(page.popup.bounds.right - page.popup.bounds.left, 398);
+            let chevron = page.chevron.unwrap();
+            for cell in page.popup.cells {
+                assert_eq!(cell.bounds.top, chevron.top);
+                assert!(cell.bounds.right <= chevron.left);
+                assert_eq!(cell.word.right - cell.word.left, 45);
+            }
+        }
+        assert!(layout_measured_candidate_popup(&rows, 1..5, anchor, work).is_none());
+        let short = pack_l1_rows(&cells[..1], 900, 96, Presentation::default(), 8).unwrap();
+        assert_eq!(short.panel_width_px(), 398);
+        let configured = pack_l1_rows(
+            &cells[..1],
+            900,
+            96,
+            Presentation {
+                max_width_dip: Some(280),
+                ..Default::default()
+            },
+            8,
+        )
+        .unwrap();
+        assert_eq!(configured.panel_width_px(), 280);
+        let capped = pack_l1_rows(&cells, 900, 96, Presentation::default(), 3).unwrap();
+        assert_eq!(capped.rows(), &[0..3, 3..6, 6..8]);
+    }
+
+    #[test]
+    fn annotation_exact_fit_overwide_and_vertical_have_stable_boundaries() {
+        let anchor = work(0, 20);
+        let screen = work(900, 600);
+        // 398 = outer(8) + chevron(28) + gap(2) + 2 * cell chrome(24) + 153 + 159.
+        let exact = pack_l1_rows(
+            &[measure(153), measure(159)],
+            900,
+            96,
+            Presentation::default(),
+            8,
+        )
+        .unwrap();
+        assert_eq!(exact.rows(), &[0..2]);
+        let exact_layout = layout_measured_candidate_popup(&exact, 0..2, anchor, screen).unwrap();
+        assert_eq!(
+            exact_layout.popup.cells[1].bounds.right,
+            exact_layout.chevron.unwrap().left
+        );
+        let extra = pack_l1_rows(
+            &[measure(153), measure(160)],
+            900,
+            96,
+            Presentation::default(),
+            8,
+        )
+        .unwrap();
+        assert_eq!(extra.rows(), &[0..1, 1..2]);
+        let extra_layout = layout_measured_candidate_popup(&extra, 1..2, anchor, screen).unwrap();
+        assert_eq!(
+            extra_layout.popup.cells[0].word.right - extra_layout.popup.cells[0].word.left,
+            160
+        );
+
+        let overwide = pack_l1_rows(
+            &[measure(900), measure(10), measure(10)],
+            900,
+            96,
+            Presentation::default(),
+            8,
+        )
+        .unwrap();
+        assert_eq!(overwide.rows(), &[0..1, 1..3]);
+        let page = layout_measured_candidate_popup(&overwide, 0..1, anchor, screen).unwrap();
+        let cell = &page.popup.cells[0];
+        assert_eq!(cell.word.right - cell.word.left, 338);
+        assert_eq!(cell.ordinal.right - cell.ordinal.left, 8);
+
+        for word_width in [10, 900] {
+            let cells = (0..7).map(|_| measure(word_width)).collect::<Vec<_>>();
+            let vertical = pack_l1_rows(
+                &cells,
+                125,
+                96,
+                Presentation {
+                    vertical: true,
+                    ..Default::default()
+                },
+                3,
+            )
+            .unwrap();
+            assert_eq!(vertical.rows(), &[0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 6..7]);
+            let capacity = vertical.rows_per_page(anchor, screen, true).unwrap();
+            assert_eq!(capacity, 3);
+            assert_eq!(vertical.page_ranges(capacity), [0..3, 3..6, 6..7]);
+            assert!(
+                layout_measured_candidate_popup(&vertical, 0..3, anchor, screen)
+                    .unwrap()
+                    .chevron
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn measured_rows_scale_at_96_144_192_dpi_and_clamp_to_narrow_work_area() {
+        for (dpi, fixed_width, narrow_width, ordinal, word, height) in [
+            (96, 398, 176, 8, 45, 20),
+            (144, 597, 265, 12, 68, 30),
+            (192, 796, 352, 16, 90, 40),
+        ] {
+            let cells = (0..5)
+                .map(|_| CellMeasure {
+                    ordinal_width: ordinal,
+                    word_width: word,
+                    height,
+                })
+                .collect::<Vec<_>>();
+            let wide = pack_l1_rows(&cells, 1000, dpi, Presentation::default(), 8).unwrap();
+            assert_eq!(wide.panel_width_px(), fixed_width);
+            assert_eq!(wide.rows(), &[0..5]);
+            let narrow = pack_l1_rows(
+                &cells,
+                narrow_width,
+                dpi,
+                Presentation {
+                    max_width_dip: Some(520),
+                    ..Default::default()
+                },
+                8,
+            )
+            .unwrap();
+            assert_eq!(narrow.panel_width_px(), narrow_width);
+            assert_eq!(narrow.rows(), &[0..2, 2..4, 4..5]);
+            assert!(pack_l1_rows(&cells, 1, dpi, Presentation::default(), 8).is_none());
+        }
+    }
+
+    #[test]
+    fn expanded_pages_use_one_side_and_account_for_the_independent_header() {
+        let cells = (0..12).map(|_| measure(900)).collect::<Vec<_>>();
+        let plain = pack_l1_rows(&cells, 900, 96, Presentation::default(), 8).unwrap();
+        let header = pack_l1_rows(
+            &cells,
+            900,
+            96,
+            Presentation {
+                header_height: 18,
+                ..Default::default()
+            },
+            8,
+        )
+        .unwrap();
+        let anchor = work(0, 20);
+        let screen = work(900, 120);
+        assert_eq!(plain.rows_per_page(anchor, screen, true), Some(3));
+        let capacity = header.rows_per_page(anchor, screen, true).unwrap();
+        assert_eq!(capacity, 2);
+        let pages = header.page_ranges(capacity);
+        assert_eq!(pages, [0..2, 2..4, 4..6, 6..8, 8..10, 10..12]);
+        let page =
+            layout_measured_candidate_popup(&header, pages[0].clone(), anchor, screen).unwrap();
+        assert_eq!(page.popup.bounds.top, 22);
+        assert_eq!(
+            page.popup.header.unwrap().bottom + 2,
+            page.popup.cells[0].bounds.top
+        );
+        assert!(layout_measured_candidate_popup(&header, 0..3, anchor, screen).is_none());
+        assert!(layout_measured_candidate_popup(&header, 0..13, anchor, screen).is_none());
+        assert_eq!(header.rows_per_page(anchor, work(900, 600), true), Some(5));
+        assert_eq!(header.page_ranges(5), [0..5, 5..10, 10..12]);
+
+        let near_bottom = RECT {
+            top: 94,
+            bottom: 120,
+            ..anchor
+        };
+        let above = layout_measured_candidate_popup(&header, 0..2, near_bottom, screen).unwrap();
+        assert_eq!(above.popup.bounds.bottom, 92);
+        let neither = RECT {
+            top: 40,
+            bottom: 80,
+            ..anchor
+        };
+        assert_eq!(header.rows_per_page(neither, screen, true), None);
+        assert!(layout_measured_candidate_popup(&header, 0..1, neither, screen).is_none());
+    }
 }

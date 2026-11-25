@@ -1,7 +1,11 @@
-use crate::candidate_layout::{layout_candidate_popup, CellMeasure, PopupLayout, Presentation};
+use crate::candidate_layout::{
+    layout_candidate_popup, pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout,
+    Presentation,
+};
 use crate::com::Object;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM,
@@ -29,17 +33,17 @@ pub(crate) fn popup_items(draft: &Draft) -> Vec<PopupItem> {
         .enumerate()
         .map(|(index, word)| PopupItem {
             ordinal: (index + 1).to_string().encode_utf16().collect(),
-            word: match draft
-                .annotations
-                .get(index + draft.page_start())
-                .and_then(Option::as_ref)
-            {
-                Some(annotation) => format!("{word}  {annotation}").encode_utf16().collect(),
-                None => word.encode_utf16().collect(),
-            },
+            word: popup_word(draft, index + draft.page_start(), word),
             selected: index + draft.page_start() == draft.highlighted,
         })
         .collect()
+}
+
+fn popup_word(draft: &Draft, index: usize, word: &str) -> Vec<u16> {
+    match draft.annotations.get(index).and_then(Option::as_ref) {
+        Some(annotation) => format!("{word}  {annotation}").encode_utf16().collect(),
+        None => word.encode_utf16().collect(),
+    }
 }
 
 pub(crate) struct CandidatePopup {
@@ -392,10 +396,8 @@ fn scale(points: i32, dpi: u32) -> Result<i32> {
 }
 
 #[cfg(test)]
-#[test]
-fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
-    let popup = CandidatePopup::new(HWND::default()).unwrap();
-    let draft = Draft {
+fn measurement_test_draft() -> Draft {
+    Draft {
         raw: b"nihao".to_vec(),
         candidates: vec!["你好".into()],
         highlighted: 0,
@@ -407,7 +409,14 @@ fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
         pinyin: String::new(),
         vertical: false,
         width_dip: 520,
-    };
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
+    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let draft = measurement_test_draft();
     let work = RECT {
         right: 1,
         bottom: 1,
@@ -420,12 +429,215 @@ fn candidate_measurement_does_not_fail_when_no_popup_can_fit() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn candidate_popup_prepares_all_measures_and_reserves_hidden_ordinals() {
+    use crate::candidate_layout::layout_measured_candidate_popup;
+
+    let popup = CandidatePopup::new(HWND::default()).unwrap();
+    let mut draft = measurement_test_draft();
+    draft.candidates = vec!["同".into(), "同".into(), "同".into()];
+    draft.annotations = vec![Some("M".repeat(100))];
+    draft.page_size = 2;
+    let work = RECT {
+        right: 800,
+        bottom: 600,
+        ..Default::default()
+    };
+    let anchor = RECT {
+        bottom: 20,
+        ..Default::default()
+    };
+    let prepared = PreparedL1Popup::measure(popup.state.hwnd.get(), &draft, 96).unwrap();
+    assert_eq!(popup_items(&draft).len(), 2);
+    assert_eq!(prepared.measures.len(), 3);
+    assert!(prepared.measures[0].word_width > prepared.measures[1].word_width);
+    let rows = prepared.pack(800).unwrap();
+    assert_eq!(rows.rows(), &[0..1, 1..3]);
+    let layout = || layout_measured_candidate_popup(&rows, 0..3, anchor, work).unwrap();
+    let first_row = prepared.frame(layout(), 0..1, 0).unwrap().unwrap();
+    let second_row = prepared.frame(layout(), 1..3, 2).unwrap().unwrap();
+    assert_eq!(second_row.items[0].word, popup_word(&draft, 0, "同"));
+    assert!(second_row.items[0].ordinal.is_empty());
+    assert_eq!(second_row.items[1].ordinal, vec![b'1' as u16]);
+    assert_eq!(second_row.items[2].ordinal, vec![b'2' as u16]);
+    assert!(second_row.items[2].selected);
+    assert!(!second_row.items[1].selected);
+    for (first, second) in first_row.layout.cells.iter().zip(&second_row.layout.cells) {
+        assert_eq!(first.bounds, second.bounds);
+        assert_eq!(first.ordinal, second.ordinal);
+        assert_eq!(first.word, second.word);
+    }
+    assert!(Rc::ptr_eq(&first_row.fonts, &second_row.fonts));
+}
+
+struct PopupFonts {
+    ordinal: GdiObject,
+    word: GdiObject,
+}
+
+impl PopupFonts {
+    fn new(dpi: u32) -> Result<Self> {
+        Ok(Self {
+            ordinal: GdiObject::font(scale(11, dpi)?)?,
+            word: GdiObject::font(scale(16, dpi)?)?,
+        })
+    }
+}
+
+fn measure_text<'a>(
+    dc: HDC,
+    font: &GdiObject,
+    texts: impl Iterator<Item = &'a [u16]>,
+) -> Result<Vec<SIZE>> {
+    let _selection = SelectedObject::new(dc, font)?;
+    let mut metrics = TEXTMETRICW::default();
+    if !unsafe { GetTextMetricsW(dc, &mut metrics) }.as_bool() {
+        return Err(E_FAIL.into());
+    }
+    texts
+        .map(|text| {
+            let mut size = SIZE::default();
+            if !text.is_empty() && !unsafe { GetTextExtentPoint32W(dc, text, &mut size) }.as_bool()
+            {
+                return Err(E_FAIL.into());
+            }
+            size.cy = size.cy.max(metrics.tmHeight);
+            Ok(size)
+        })
+        .collect()
+}
+
+fn cell_measure(ordinal: SIZE, word: SIZE) -> CellMeasure {
+    CellMeasure {
+        ordinal_width: ordinal.cx,
+        word_width: word.cx,
+        height: ordinal.cy.max(word.cy),
+    }
+}
+
+fn presentation(draft: &Draft, dpi: u32) -> Result<Presentation> {
+    Ok(Presentation {
+        vertical: draft.vertical,
+        max_width_dip: (!draft.vertical).then_some(draft.width_dip),
+        header_height: if draft.pinyin.is_empty() {
+            0
+        } else {
+            scale(18, dpi)?
+        },
+    })
+}
+
+// Cached for one candidate snapshot and DPI; viewport and selection do not require a new GDI measure.
+#[allow(dead_code)]
+pub(crate) struct PreparedL1Popup {
+    dpi: u32,
+    item_limit: usize,
+    presentation: Presentation,
+    fonts: Rc<PopupFonts>,
+    measures: Vec<CellMeasure>,
+    ordinals: Vec<Vec<u16>>,
+    words: Vec<Vec<u16>>,
+    pinyin: Vec<u16>,
+}
+
+#[allow(dead_code)]
+impl PreparedL1Popup {
+    pub(crate) fn measure(hwnd: HWND, draft: &Draft, dpi: u32) -> Result<Self> {
+        let dc = MeasureDc::new(hwnd)?;
+        let fonts = Rc::new(PopupFonts::new(dpi)?);
+        let ordinals: Vec<_> = (1..=draft.page_size.min(draft.candidates.len()))
+            .map(|ordinal| ordinal.to_string().encode_utf16().collect())
+            .collect();
+        let words: Vec<_> = draft
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(index, word)| popup_word(draft, index, word))
+            .collect();
+        // Every row uses the same measured ordinal slot, whether numbered or not.
+        let ordinal_sizes = measure_text(dc.1, &fonts.ordinal, ordinals.iter().map(Vec::as_slice))?;
+        let ordinal = SIZE {
+            cx: ordinal_sizes
+                .iter()
+                .map(|size| size.cx)
+                .max()
+                .unwrap_or_default(),
+            cy: ordinal_sizes
+                .iter()
+                .map(|size| size.cy)
+                .max()
+                .unwrap_or_default(),
+        };
+        let measures = measure_text(dc.1, &fonts.word, words.iter().map(Vec::as_slice))?
+            .into_iter()
+            .map(|word| cell_measure(ordinal, word))
+            .collect();
+        Ok(Self {
+            dpi,
+            item_limit: draft.page_size,
+            presentation: presentation(draft, dpi)?,
+            fonts,
+            measures,
+            ordinals,
+            words,
+            pinyin: draft.pinyin.encode_utf16().collect(),
+        })
+    }
+
+    pub(crate) fn pack(&self, work_width_px: i32) -> Option<L1Rows> {
+        pack_l1_rows(
+            &self.measures,
+            work_width_px,
+            self.dpi,
+            self.presentation,
+            self.item_limit,
+        )
+    }
+
+    fn frame(
+        &self,
+        page: L1PageLayout,
+        active_numbers: Range<usize>,
+        selected: usize,
+    ) -> Result<Option<Frame>> {
+        if !page.page.contains(&selected)
+            || !active_numbers.contains(&selected)
+            || active_numbers.start < page.page.start
+            || active_numbers.end > page.page.end
+            || active_numbers.len() > self.ordinals.len()
+            || page.page.end > self.words.len()
+        {
+            return Ok(None);
+        }
+        let items = page
+            .page
+            .map(|index| PopupItem {
+                ordinal: if active_numbers.contains(&index) {
+                    self.ordinals[index - active_numbers.start].clone()
+                } else {
+                    Vec::new()
+                },
+                word: self.words[index].clone(),
+                selected: index == selected,
+            })
+            .collect();
+        Frame::new(
+            page.popup,
+            items,
+            self.pinyin.clone(),
+            Rc::clone(&self.fonts),
+            self.dpi,
+        )
+        .map(Some)
+    }
+}
+
 struct Frame {
     layout: PopupLayout,
     items: Vec<PopupItem>,
     pinyin: Vec<u16>,
-    word_font: GdiObject,
-    ordinal_font: GdiObject,
+    fonts: Rc<PopupFonts>,
     panel_diameter: i32,
     selected_diameter: i32,
 }
@@ -440,62 +652,52 @@ impl Frame {
     ) -> Result<Option<Self>> {
         let items = popup_items(draft);
         let dc = MeasureDc::new(hwnd)?;
-        let ordinal_font = GdiObject::font(scale(11, dpi)?)?;
-        let word_font = GdiObject::font(scale(16, dpi)?)?;
-        let measure = |font, ordinal| -> Result<Vec<SIZE>> {
-            let _selection = SelectedObject::new(dc.1, font)?;
-            let mut metrics = TEXTMETRICW::default();
-            if !unsafe { GetTextMetricsW(dc.1, &mut metrics) }.as_bool() {
-                return Err(E_FAIL.into());
-            }
-            items
-                .iter()
-                .map(|item| {
-                    let text = if ordinal { &item.ordinal } else { &item.word };
-                    let mut size = SIZE::default();
-                    if !text.is_empty()
-                        && !unsafe { GetTextExtentPoint32W(dc.1, text, &mut size) }.as_bool()
-                    {
-                        return Err(E_FAIL.into());
-                    }
-                    size.cy = size.cy.max(metrics.tmHeight);
-                    Ok(size)
-                })
-                .collect()
-        };
-        let ordinals = measure(&ordinal_font, true)?;
-        let words = measure(&word_font, false)?;
+        let fonts = Rc::new(PopupFonts::new(dpi)?);
+        let ordinals = measure_text(
+            dc.1,
+            &fonts.ordinal,
+            items.iter().map(|item| item.ordinal.as_slice()),
+        )?;
+        let words = measure_text(
+            dc.1,
+            &fonts.word,
+            items.iter().map(|item| item.word.as_slice()),
+        )?;
         let measures: Vec<_> = ordinals
             .into_iter()
             .zip(words)
-            .map(|(ordinal, word)| CellMeasure {
-                ordinal_width: ordinal.cx,
-                word_width: word.cx,
-                height: ordinal.cy.max(word.cy),
-            })
+            .map(|(ordinal, word)| cell_measure(ordinal, word))
             .collect();
-        let presentation = Presentation {
-            vertical: draft.vertical,
-            max_width_dip: (!draft.vertical).then_some(draft.width_dip),
-            header_height: if draft.pinyin.is_empty() {
-                0
-            } else {
-                scale(18, dpi)?
-            },
-        };
-        let Some(layout) = layout_candidate_popup(&measures, anchor, work, dpi, presentation)
+        let Some(layout) =
+            layout_candidate_popup(&measures, anchor, work, dpi, presentation(draft, dpi)?)
         else {
             return Ok(None);
         };
-        Ok(Some(Self {
+        Self::new(
             layout,
             items,
-            pinyin: draft.pinyin.encode_utf16().collect(),
-            ordinal_font,
-            word_font,
+            draft.pinyin.encode_utf16().collect(),
+            fonts,
+            dpi,
+        )
+        .map(Some)
+    }
+
+    fn new(
+        layout: PopupLayout,
+        items: Vec<PopupItem>,
+        pinyin: Vec<u16>,
+        fonts: Rc<PopupFonts>,
+        dpi: u32,
+    ) -> Result<Self> {
+        Ok(Self {
+            layout,
+            items,
+            pinyin,
+            fonts,
             panel_diameter: scale(12, dpi)?,
             selected_diameter: scale(8, dpi)?,
-        }))
+        })
     }
 
     fn paint(&mut self, dc: HDC, colors: Palette) -> Result<()> {
@@ -531,7 +733,7 @@ impl Frame {
         if let Some(header) = self.layout.header {
             draw_text(
                 dc,
-                &self.ordinal_font,
+                &self.fonts.ordinal,
                 &mut self.pinyin,
                 header,
                 colors.ordinal,
@@ -551,13 +753,13 @@ impl Frame {
             };
             draw_text(
                 dc,
-                &self.ordinal_font,
+                &self.fonts.ordinal,
                 &mut item.ordinal,
                 cell.ordinal,
                 ordinal,
                 false,
             )?;
-            draw_text(dc, &self.word_font, &mut item.word, cell.word, word, true)?;
+            draw_text(dc, &self.fonts.word, &mut item.word, cell.word, word, true)?;
         }
         Ok(())
     }

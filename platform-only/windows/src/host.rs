@@ -472,6 +472,8 @@ impl WindowsHost {
                 #[cfg(windows)]
                 self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
                 if let Some(engine) = self.engine.as_mut() {
+                    #[cfg(windows)]
+                    engine.close_utility_toolbar();
                     if let Err(error) = engine.deactivate_l2_input_scope() {
                         self.error = Some(error);
                         self.error_status = "aiError";
@@ -504,6 +506,35 @@ impl WindowsHost {
                     self.last_candidate_repeat = None;
                 }
                 self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
+                #[cfg(windows)]
+                if !input.ctrl && !input.alt && !input.meta {
+                    if let Some(toolbar) = self.frame.utility_toolbar.as_ref() {
+                        if input.decoded_text.is_empty() || input.decoded_text.chars().any(char::is_control) {
+                            return self.snapshot();
+                        }
+                        let mut query = toolbar.query.clone();
+                        query.push_str(&input.decoded_text);
+                        if query.len() <= 256 {
+                            return self.utility_toolbar_action("search", &query);
+                        }
+                        return self.snapshot();
+                    }
+                    if !input.alt_gr && input.decoded_text == " " && self.toolbar_shortcut() {
+                        self.last_candidate_repeat = Some(input.decoded_text.clone());
+                        return self.process_event(HostEvent::Space);
+                    }
+                }
+                #[cfg(windows)]
+                if self.input_mode == InputMode::Chinese && !input.alt_gr
+                    && !input.meta && !input.ctrl && !input.alt
+                {
+                    let mut text = input.decoded_text.chars();
+                    if let Some(character) = text.next() {
+                        if text.next().is_none() && self.calculator_accepts(character) {
+                            return self.process_event(HostEvent::Char(character as u8));
+                        }
+                    }
+                }
                 if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
                     self.snapshot()
                 } else if self.input_mode == InputMode::Chinese
@@ -529,17 +560,14 @@ impl WindowsHost {
                                 self.snapshot()
                             }
                         }
-                        "-" => {
-                            let delta = -1;
-                            self.process_event(HostEvent::MovePage(delta))
-                        }
-                        "[" => self.process_event(HostEvent::MovePage(-1)),
-                        "=" | "]" => self.process_event(HostEvent::MovePage(1)),
                         " " => {
                             self.last_candidate_repeat = Some(input.decoded_text.clone());
                             self.process_event(HostEvent::Space)
                         }
-                        _ => self.process_decoded_text(&input.decoded_text, input.shift),
+                        value => match self.config.paging_keys.punctuation_delta(value) {
+                            Some(delta) => self.process_event(HostEvent::MovePage(delta)),
+                            None => self.process_decoded_text(value, input.shift),
+                        },
                     }
                 } else {
                     self.process_decoded_text(&input.decoded_text, input.shift)
@@ -714,8 +742,36 @@ impl WindowsHost {
             None
         };
         self.invalidate_output_context();
+        #[cfg(windows)]
+        if let Some(engine) = self.engine.as_mut() {
+            engine.close_utility_toolbar();
+        }
         self.input_mode = mode;
         committed.unwrap_or_else(|| self.snapshot())
+    }
+
+    #[cfg(windows)]
+    fn toolbar_shortcut(&self) -> bool {
+        self.input_mode == InputMode::Chinese
+            && self.config.v_shortcuts_enabled
+            && self.config.input_scheme == "quanpin"
+            && self.frame.raw_input == "v"
+            && self.frame.preedit.iter().all(|part| part.kind == ffi::abi::LX_PREEDIT_KIND_RAW)
+    }
+
+    #[cfg(windows)]
+    fn calculator_accepts(&self, character: char) -> bool {
+        if !self.config.v_shortcuts_enabled || self.config.input_scheme != "quanpin" {
+            return false;
+        }
+        let raw = self.frame.raw_input.as_bytes();
+        match raw {
+            [b'v'] => character.is_ascii_digit() || matches!(character, '(' | '+' | '-' | '.'),
+            [b'v', first, ..] if first.is_ascii_digit() || matches!(first, b'(' | b'+' | b'-' | b'.') => {
+                character.is_ascii_digit() || "()+-*/%.^".contains(character)
+            }
+            _ => false,
+        }
     }
 
     fn process_key_down(&mut self, input: WindowInput) -> DesktopSnapshot {
@@ -742,8 +798,35 @@ impl WindowsHost {
         if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
             return self.snapshot();
         }
+        #[cfg(windows)]
+        if let Some(toolbar) = self.frame.utility_toolbar.as_ref() {
+            return match input.logical_key.as_str() {
+                "Escape" => self.utility_toolbar_action("close", ""),
+                "Backspace" => {
+                    let mut query = toolbar.query.clone();
+                    query.pop();
+                    self.utility_toolbar_action("search", &query)
+                }
+                "PageUp" => self.utility_toolbar_action("previous", ""),
+                "PageDown" => self.utility_toolbar_action("next", ""),
+                "Enter" => match toolbar.items.first().map(|item| item.token.clone()) {
+                    Some(token) => self.utility_toolbar_action("select", &token),
+                    None => self.snapshot(),
+                },
+                _ => self.snapshot(),
+            };
+        }
         if input.alt_gr && !input.decoded_text.is_empty() {
             return self.process_decoded_text(&input.decoded_text, input.shift);
+        }
+        #[cfg(windows)]
+        if self.input_mode == InputMode::Chinese && !input.shift {
+            let mut text = input.decoded_text.chars();
+            if let Some(character) = text.next() {
+                if text.next().is_none() && self.calculator_accepts(character) {
+                    return self.process_event(HostEvent::Char(character as u8));
+                }
+            }
         }
         let event = match input.logical_key.as_str() {
             "Backspace" => Some(HostEvent::Backspace),
@@ -756,8 +839,7 @@ impl WindowsHost {
             "ArrowDown" | "PageDown" => Some(HostEvent::MovePage(1)),
             "Tab" if input.shift => Some(HostEvent::MoveSelection(-1)),
             "Tab" => Some(HostEvent::MoveSelection(1)),
-            "-" | "[" => Some(HostEvent::MovePage(-1)),
-            "=" | "]" => Some(HostEvent::MovePage(1)),
+
             value
                 if value.len() == 1
                     && value.as_bytes()[0].is_ascii_digit()
@@ -767,6 +849,9 @@ impl WindowsHost {
                     Some(event) => self.process_event(event),
                     None => self.snapshot(),
                 };
+            }
+            value if self.input_mode == InputMode::Chinese && !self.frame.candidates.is_empty() => {
+                self.config.paging_keys.punctuation_delta(value).map(HostEvent::MovePage)
             }
             _ => None,
         };
@@ -813,6 +898,13 @@ impl WindowsHost {
 
     fn process_decoded_text(&mut self, text: &str, temporary_shift: bool) -> DesktopSnapshot {
         for character in text.chars() {
+            #[cfg(windows)]
+            if self.input_mode == InputMode::Chinese && !temporary_shift && self.calculator_accepts(character) {
+                if self.process_event(HostEvent::Char(character as u8)).status == "engineError" {
+                    return self.current_snapshot();
+                }
+                continue;
+            }
             if self.input_mode == InputMode::English || temporary_shift || !character.is_ascii() {
                 if temporary_shift
                     && self.input_mode == InputMode::Chinese
@@ -909,7 +1001,32 @@ impl WindowsHost {
     }
 
     fn append_direct(&mut self, text: &str) -> bool {
-        self.append_host_output(text, OutputSource::Direct, false)
+        if self.punctuation.is_structured_ascii_continuation(self.config.smart_punctuation_enabled) {
+            return self.append_host_output(text, OutputSource::Direct, false);
+        }
+        let formatted = self.format_owned_commit(text);
+        self.append_host_output(formatted.as_deref().unwrap_or(text), OutputSource::Direct, false)
+    }
+
+    fn format_owned_commit(&self, text: &str) -> Option<String> {
+        use engine::commit_format::{format_commit, AdjacentText, SpacingOptions};
+        use engine::utilities::FormatPolicy;
+        if !self.config.spacing_han_latin && !self.config.spacing_han_digit {
+            return None;
+        }
+        let formatted = format_commit(
+            text,
+            SpacingOptions {
+                han_latin: self.config.spacing_han_latin,
+                han_digit: self.config.spacing_han_digit,
+            },
+            &AdjacentText {
+                left: self.output.trailing_character().map(|character| character.to_string()),
+                right: None,
+            },
+            FormatPolicy::Eligible,
+        );
+        (formatted.text != text).then_some(formatted.text)
     }
 
     fn append_host_output(&mut self, text: &str, source: OutputSource, trusted: bool) -> bool {
@@ -2046,6 +2163,13 @@ impl WindowsHost {
         self.config.clone()
     }
 
+    pub fn preferences_location(&self, target: &str) -> Result<std::path::PathBuf, ConfigError> {
+        self.config_store
+            .as_ref()
+            .ok_or(ConfigError::MissingAppData)?
+            .preferences_location(target)
+    }
+
     pub fn reload_config(&mut self) -> SettingsResult {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
@@ -2606,6 +2730,13 @@ impl WindowsHost {
                 persistence_error: self.sources.pending_message.clone(),
             };
         }
+        #[cfg(windows)]
+        if previous.v_shortcuts_enabled != next.v_shortcuts_enabled || previous.input_scheme != next.input_scheme {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.close_utility_toolbar();
+            }
+            self.frame.utility_toolbar = None;
+        }
         self.config = next;
         self.learning_enabled = !self.config.learning_paused;
         self.error = None;
@@ -2821,7 +2952,46 @@ impl WindowsHost {
         self.current_snapshot()
     }
 
+    #[cfg(windows)]
+    pub fn utility_toolbar_action(&mut self, action: &str, value: &str) -> DesktopSnapshot {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.current_snapshot();
+        };
+        if self.input_mode != InputMode::Chinese || !self.config.v_shortcuts_enabled || self.config.input_scheme != "quanpin" {
+            return self.snapshot();
+        }
+        let result = engine.utility_toolbar_action(action, value, |text| {
+            self.output.append(text, OutputSource::Direct, false, self.engine_epoch, None, self.ai_output_epoch).is_some()
+        });
+        match result {
+            Ok(frame) => {
+                if !self.pending_adoption_failed {
+                    self.error = None;
+                }
+                if !frame.commit.is_empty() {
+                    self.pending_commit.clone_from(&frame.commit);
+                    self.punctuation.did_commit(&frame.commit);
+                    self.invalidate_output_context();
+                }
+                self.frame = frame;
+            }
+            Err(message) => {
+                self.frame.commit.clear();
+                self.error = Some(message);
+                self.error_status = "engineError";
+            }
+        }
+        self.current_snapshot()
+    }
+
     fn process_event(&mut self, event: HostEvent) -> DesktopSnapshot {
+        #[cfg(windows)]
+        if self.frame.utility_toolbar.is_some() {
+            if matches!(event, HostEvent::Escape) {
+                return self.utility_toolbar_action("close", "");
+            }
+            self.utility_toolbar_action("close", "");
+        }
         if matches!(event, HostEvent::Space | HostEvent::Select(_)) {
             if let Some(engine) = self.engine.as_mut() {
                 match engine.current_frame() {
@@ -2891,14 +3061,55 @@ impl WindowsHost {
                 engine.invalidate_l2();
             }
         }
+        #[cfg(windows)]
+        let (use_utilities, date_query, calculator, toolbar_shortcut) = {
+            let raw = self.frame.raw_input.as_str();
+            let is_date_query = |value: &str| matches!(value, "rq" | "riqi" | "sj" | "shijian" | "xingqi");
+            let date_query = self.config.date_time_candidates_enabled && match event {
+                HostEvent::Char(ch) if raw.len() < 7 => {
+                    let mut next = String::from(raw);
+                    next.push(char::from(ch));
+                    is_date_query(&next)
+                }
+                HostEvent::Backspace => raw.char_indices().next_back().is_some_and(|(end, _)| is_date_query(&raw[..end])),
+                _ => false,
+            };
+            let calculator = (matches!(event, HostEvent::Char(ch) if self.calculator_accepts(char::from(ch)))
+                || raw.as_bytes().get(1).is_some_and(|first| raw.starts_with('v') && (first.is_ascii_digit() || matches!(first, b'(' | b'+' | b'-' | b'.'))))
+                && self.config.input_scheme == "quanpin";
+            let has_utilities = self.frame.candidates.iter().any(|candidate| candidate.kind == ffi::abi::LX_CAND_KIND_UTILITY);
+            let toolbar_shortcut = matches!(event, HostEvent::Space) && self.toolbar_shortcut();
+            let use_utilities = self.input_mode == InputMode::Chinese
+                && (date_query || calculator || has_utilities || is_date_query(raw) || toolbar_shortcut);
+            (use_utilities, date_query, calculator, toolbar_shortcut)
+        };
+        let mut utility_commit = None;
         let result = match self.engine.as_mut() {
+            #[cfg(windows)]
+            Some(engine) if use_utilities => engine.process_utility(
+                event, selection_intent,
+                (self.config.date_time_candidates_enabled, self.config.v_shortcuts_enabled),
+                date_query,
+                |text| {
+                    let appended = self.output.append(text, OutputSource::Direct, false, self.engine_epoch, None, self.ai_output_epoch).is_some();
+                    if appended { utility_commit = Some(text.to_owned()); }
+                    appended
+                },
+            ),
             Some(engine) => engine.process(event, selection_intent),
             None => return self.current_snapshot(),
         };
+        if let Some(text) = &utility_commit {
+            self.pending_commit.clone_from(text);
+            self.punctuation.did_commit(&self.pending_commit);
+            self.invalidate_output_context();
+        }
         let schedule_l2 = matches!(
             event,
             HostEvent::Char(_) | HostEvent::Backspace | HostEvent::Space
         );
+        #[cfg(windows)]
+        let schedule_l2 = schedule_l2 && !calculator && !toolbar_shortcut;
         let l2_input = match event {
             HostEvent::Char(_) => Some((KEY_INPUT_KIND, 1)),
             HostEvent::Backspace => Some((DELETE_INPUT_KIND, 1)),
@@ -2906,16 +3117,23 @@ impl WindowsHost {
             _ => None,
         };
         match result {
-            Ok(frame) => {
+            Ok(mut frame) => {
                 if !self.pending_adoption_failed {
                     self.error = None;
                 }
                 if is_navigation {
                     self.selection_navigated = had_candidates && !frame.candidates.is_empty();
                 }
-                if !frame.commit.is_empty() {
+                if let Some(text) = utility_commit {
+                    frame.commit = text;
+                } else if !frame.commit.is_empty() {
+                    let formatted = candidate_admitted.then(|| self.format_owned_commit(&frame.commit)).flatten();
+                    let unchanged = formatted.is_none();
+                    if let Some(formatted) = formatted {
+                        frame.commit = formatted;
+                    }
                     self.pending_commit = frame.commit.clone();
-                    let trusted = candidate_trusted && self.partial_output_trusted;
+                    let trusted = unchanged && candidate_trusted && self.partial_output_trusted;
                     let source = if trusted {
                         OutputSource::L1Candidate
                     } else if selected_index.is_some() {
@@ -2939,7 +3157,7 @@ impl WindowsHost {
                     let verified = receipt.as_ref().is_some_and(|receipt| {
                         receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
                     });
-                    if candidate_admitted && self.partial_expression_admitted && verified {
+                    if unchanged && candidate_admitted && self.partial_expression_admitted && verified {
                         if let (Some(engine), Some(receipt)) = (self.engine.as_mut(), receipt) {
                             if let Err(message) = engine.observe_expression_output(
                                 receipt.id,
@@ -3607,6 +3825,7 @@ mod windows_voice_tests {
                         path: None,
                         error: String::new(),
                     },
+                    emoji_search: None,
                     emoji: OptionalResourcePath {
                         path: None,
                         error: String::new(),

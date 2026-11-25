@@ -141,13 +141,49 @@ test("category_switch_preserves_ai_draft_and_expires_maintenance_confirmation", 
   app.dispose();
 });
 
+test("about_reads_build_version", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：关于");
+  expect(app.texts().join("\n")).toContain("1.0.0");
+  expect(app.texts().join("\n")).toContain("MIT OR Apache-2.0");
+  expect(app.shows("检查软件更新")).toBe(false);
+  app.dispose();
+});
+
+test("chinese_input_draft_applies_only_on_apply", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：中文输入");
+  expect(app.shows("双拼方案")).toBe(false);
+  await app.press("输入方式：双拼");
+  expect(app.shows("双拼方案")).toBe(true);
+  await app.press("自然码 · ziranma");
+  await app.press("启用简拼");
+  expect(calls(app, "applySettings")).toEqual([]);
+  await app.press("设置分类：统计");
+  await app.press("设置分类：中文输入");
+  expect(calls(app, "applySettings")).toEqual([]);
+  await app.press("应用输入设置");
+  expect(calls(app, "applySettings").length).toBe(1);
+  expect(calls(app, "applySettings")[0].data).toMatchObject({
+    settings: { inputScheme: "ziranma", jianpinEnabled: false },
+  });
+  app.dispose();
+});
+
 test("scheme choice commits once and displays the host returned scheme", async () => {
   const choices = [["全拼", "quanpin"], ["小鹤双拼", "xiaohe"], ["自然码", "ziranma"], ["微软双拼", "microsoft"], ["搜狗双拼", "sogou"], ["智能 ABC", "abc"], ["拼音加加", "jiajia"], ["紫光双拼", "ziguang"]];
   const app = await openPreferences({ returnedSettings: { inputScheme: "ziranma" } });
   await app.press("设置分类：中文输入");
   for (const [label, code] of choices) {
     const before = calls(app, "applySettings").length;
-    await app.press(`${label} · ${code}`);
+    if (code === "quanpin") {
+      await app.press("输入方式：全拼");
+    } else {
+      await app.press("输入方式：双拼");
+      await app.press(`${label} · ${code}`);
+    }
+    expect(calls(app, "applySettings").length).toBe(before);
+    await app.press("应用输入设置");
     expect(calls(app, "applySettings").length).toBe(before + 1);
     expect(calls(app, "applySettings")[before].data).toMatchObject({ settings: { inputScheme: code } });
     expect(app.texts()).toContain("输入方案：ziranma");
@@ -195,7 +231,8 @@ test("settings switches color only their track and keep visible labels", async (
   await app.press("设置分类：中文输入");
   expect(app.viewStyle("启用简拼")?.backgroundColor).not.toBe("#0a64d8ff");
   await app.press("启用简拼");
-  expect(app.texts()).toContain("简拼：已停用");
+  expect(app.texts()).toContain("启用简拼");
+  expect(calls(app, "applySettings")).toEqual([]);
   app.dispose();
 });
 
@@ -299,8 +336,10 @@ test("preferences categories are navigable", async () => {
     "设置分类：通用", "设置分类：候选窗口", "设置分类：中文输入", "设置分类：模糊音", "设置分类：云服务", "设置分类：语音输入", "设置分类：词库", "设置分类：统计",
   ]) expect(app.shows(category)).toBe(true);
   await app.press("设置分类：中文输入");
+  expect(app.shows("输入方式：全拼")).toBe(true);
+  await app.press("输入方式：双拼");
   for (const label of [
-    "全拼 · quanpin", "小鹤双拼 · xiaohe", "自然码 · ziranma", "微软双拼 · microsoft",
+    "小鹤双拼 · xiaohe", "自然码 · ziranma", "微软双拼 · microsoft",
     "搜狗双拼 · sogou", "智能 ABC · abc", "拼音加加 · jiajia", "紫光双拼 · ziguang",
   ]) expect(app.texts()).toContain(label);
 
@@ -442,7 +481,7 @@ test("supplemental pending status refreshes after an idle action without changin
 test("only the active category is mounted and navigation has no host side effects", async () => {
   const app = await openPreferences();
   expect(app.shows("每页候选数")).toBe(true);
-  expect(app.shows("全拼 · quanpin")).toBe(false);
+  expect(app.shows("输入方式：全拼")).toBe(false);
   expect(app.shows("z ↔ zh")).toBe(false);
   expect(app.shows("词库路径：fixture.lx")).toBe(false);
 
@@ -451,11 +490,11 @@ test("only the active category is mounted and navigation has no host side effect
   expect(app.shows("横向候选宽度")).toBe(true);
   expect(app.shows("每页候选数")).toBe(false);
   await app.press("设置分类：中文输入");
-  expect(app.shows("全拼 · quanpin")).toBe(true);
+  expect(app.shows("输入方式：全拼")).toBe(true);
   expect(app.shows("横排 · horizontal")).toBe(false);
   await app.press("设置分类：模糊音");
   expect(app.shows("z ↔ zh")).toBe(true);
-  expect(app.shows("全拼 · quanpin")).toBe(false);
+  expect(app.shows("输入方式：全拼")).toBe(false);
   await app.press("设置分类：词库");
   expect(app.shows("词库路径：fixture.lx")).toBe(true);
   expect(app.shows("z ↔ zh")).toBe(false);
@@ -574,7 +613,9 @@ test("scheme and page size submit once and render returned settings instead of r
     returnedSettings: { inputScheme: "ziranma", pageSize: 5 },
   });
   await app.press("设置分类：中文输入");
+  await app.press("输入方式：双拼");
   await app.press("小鹤双拼 · xiaohe");
+  await app.press("应用输入设置");
   expect(app.texts()).toContain("输入方案：ziranma");
   expect(app.texts()).not.toContain("输入方案：xiaohe");
   await app.press("设置分类：词库");
@@ -603,7 +644,7 @@ test("boolean and orientation controls each make one typed host call", async () 
   const app = await openPreferences();
   await app.press("设置分类：中文输入");
   await app.press("启用简拼");
-  expect(app.texts()).toContain("简拼：已停用");
+  await app.press("应用输入设置");
   await app.press("设置分类：通用");
   await app.press("暂停学习");
   expect(app.texts().filter((value) => value === "暂停学习")).toHaveLength(1);

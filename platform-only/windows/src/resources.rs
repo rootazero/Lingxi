@@ -53,6 +53,7 @@ pub struct ResourcePaths {
     pub domain: PathBuf,
     pub english: OptionalResourcePath,
     pub emoji: OptionalResourcePath,
+    pub emoji_search: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -145,6 +146,7 @@ impl ResourcePaths {
             domain: release.kind("extension").ok_or("Missing extension dictionary")?,
             english: optional("english", MAX_ENGLISH_FILE_BYTES, validate_english_resource),
             emoji: optional("emoji", MAX_EMOJI_FILE_BYTES, validate_emoji_resource),
+            emoji_search: release.kind("emoji_search"),
         })
     }
     pub fn resolve_runtime(
@@ -170,7 +172,11 @@ impl ResourcePaths {
     }
 
     pub fn resolve_development(repository_root: &Path) -> Result<Self, ResourceError> {
-        Self::resolve(&repository_root.join("core").join("data").join("out"))
+        let root = repository_root.join("core").join("data").join("out");
+        let mut paths = Self::resolve(&root)?;
+        let search = root.join("emoji-search.tsv");
+        paths.emoji_search = search.is_file().then_some(search);
+        Ok(paths)
     }
 
     /// Resolves files only; runtime package admission also requires its manifest.
@@ -254,6 +260,7 @@ impl ResourcePaths {
                 MAX_ENGLISH_FILE_BYTES,
                 validate_english_resource,
             ),
+            emoji_search: None,
             emoji: resolve_optional_file(
                 &dictionary_root.join("emoji-annotations.tsv"),
                 MAX_EMOJI_FILE_BYTES,

@@ -21,13 +21,69 @@ test("native preferences smoke keeps ten pages and scheme choices usable", async
     await app.scroll("preferences-page-scroll", 800);
     expect(app.shows("保存 AI 设置")).toBe(true);
     await app.press("设置分类：中文输入");
-    await app.press("全拼 · quanpin");
+    await app.press("输入方式：全拼");
+    await app.press("应用输入设置");
     expect(app.texts()).toContain("输入方案：quanpin");
+    await app.press("输入方式：双拼");
     await app.press("小鹤双拼 · xiaohe");
+    expect(app.texts()).toContain("输入方案：quanpin");
+    await app.press("应用输入设置");
     expect(app.texts()).toContain("输入方案：xiaohe");
     await app.keyboard.press("Escape");
   }
   app.dispose();
+});
+
+test("native preferences reveals only its isolated configuration in Explorer", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：高级", { timeout: 20000 });
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("无法打开位置：配置文件不存在");
+    await app.press("设置分类：中文输入");
+    await app.press("输入方式：双拼");
+    await app.press("小鹤双拼 · xiaohe");
+    await app.press("应用输入设置");
+    await app.waitFor("输入设置已应用并保存。");
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("已在资源管理器中定位配置文件。");
+  } finally {
+    app.dispose();
+  }
+});
+
+test("native preferences opens its isolated data directory in Explorer", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：高级", { timeout: 20000 });
+    await app.press("设置分类：高级");
+    await app.press("打开数据目录");
+    await app.waitFor("已打开数据目录。");
+  } finally {
+    app.dispose();
+  }
+});
+
+test("native input preview opens the v toolbar and reports a missing catalog", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    await app.press("拼音输入框");
+    await app.keyboard.press("v");
+    await app.keyboard.press("space");
+    await app.waitFor("Emoji／符号资源不可用");
+    await app.press("关闭工具栏");
+    expect(app.shows("关闭工具栏")).toBe(false);
+  } finally {
+    app.dispose();
+  }
 });
 
 test("native candidate disclosure keeps original words reachable", async () => {

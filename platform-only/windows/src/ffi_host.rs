@@ -7,6 +7,8 @@ use crate::types::{
     CandidateItem, DesktopConfig, DesktopInfo, DesktopSnapshot, LearningStatistics, PreeditItem,
     SupplementalSourceStatus, SupplementalSources,
 };
+#[cfg(windows)]
+use crate::types::{UtilityToolItem, UtilityToolbar};
 use ai::L2ProviderMode;
 use engine::{EmojiIndex, EnglishIndex, MAX_EMOJI_FILE_BYTES, MAX_ENGLISH_FILE_BYTES};
 use ffi::abi::{LX_CANDIDATE_ABI_VERSION, LX_LEARNING_STATISTICS_VERSION};
@@ -132,6 +134,12 @@ pub(crate) struct FfiHost {
     learning_write_disabled: bool,
     selection_threshold: u32,
     l2: L2Adapter,
+    #[cfg(windows)]
+    utility_settings: Option<(bool, bool)>,
+    #[cfg(windows)]
+    utility_target: u64,
+    #[cfg(windows)]
+    utility_toolbar: Option<UtilityToolbar>,
 }
 
 pub(crate) struct FfiHostError {
@@ -298,8 +306,26 @@ impl FfiHost {
             learning_write_disabled: true,
             selection_threshold: config.selection_threshold,
             l2: L2Adapter::new(),
+            #[cfg(windows)]
+            utility_settings: None,
+            #[cfg(windows)]
+            utility_target: 1,
+            #[cfg(windows)]
+            utility_toolbar: None,
         };
         host.set_selection_threshold(config.selection_threshold)?;
+        #[cfg(windows)]
+        {
+            host.configure_utilities((config.date_time_candidates_enabled, config.v_shortcuts_enabled))
+                .map_err(|message| FfiHostError::new("engineError", message))?;
+            if let Some(file) = resources.emoji_search.as_ref().and_then(|path| File::open(path).ok()) {
+                let mut resource = String::new();
+                let mut bounded = file.take((MAX_EMOJI_FILE_BYTES + 1) as u64);
+                if bounded.read_to_string(&mut resource).is_ok() && resource.len() <= MAX_EMOJI_FILE_BYTES {
+                    let _ = host.utility_command("load_emoji_search", serde_json::json!({"resource": resource}));
+                }
+            }
+        }
         let snapshot = host
             .current_frame()
             .map_err(|message| FfiHostError::new("engineError", message))?;
@@ -565,6 +591,187 @@ impl FfiHost {
         copy_frame(self.handle, frame)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn close_utility_toolbar(&mut self) {
+        if self.utility_toolbar.take().is_some() {
+            // Close invalidates selection tokens without cancelling a normal L1 draft.
+            let _ = self.utility_command("close", serde_json::json!({}));
+        }
+    }
+
+    #[cfg(windows)]
+    fn configure_utilities(&mut self, settings: (bool, bool)) -> Result<(), String> {
+        if self.utility_settings != Some(settings) {
+            self.utility_command("configure", serde_json::json!({
+                "dates_enabled": settings.0, "v_shortcuts_enabled": settings.1,
+            }))?;
+            self.utility_settings = Some(settings);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn process_utility(
+        &mut self,
+        event: HostEvent,
+        selection_intent: u32,
+        settings: (bool, bool),
+        date_query: bool,
+        append: impl FnOnce(&str) -> bool,
+    ) -> Result<DesktopSnapshot, String> {
+        use serde_json::json;
+        self.configure_utilities(settings)?;
+        if settings.0 && date_query {
+            use windows::Win32::System::SystemInformation::GetLocalTime;
+            // SAFETY: GetLocalTime returns a value and requires no caller-owned pointers.
+            let time = unsafe { GetLocalTime() };
+            self.utility_command("datetime", json!({
+                "year": time.wYear, "month": time.wMonth, "day": time.wDay,
+                "weekday": if time.wDayOfWeek == 0 { 7 } else { time.wDayOfWeek },
+                "hour": time.wHour, "minute": time.wMinute, "second": time.wSecond,
+                "timezone": "local",
+            }))?;
+        }
+        let intent = if selection_intent == ffi::LX_SELECTION_INTENT_EXPLICIT { "explicit" } else { "passive" };
+        let (command, payload) = match event {
+            HostEvent::Char(value) => ("input", json!({"event": "char", "value": value})),
+            HostEvent::Backspace => ("input", json!({"event": "backspace"})),
+            HostEvent::Space => ("input", json!({"event": "space", "selection_intent": intent})),
+            HostEvent::Enter => ("input", json!({"event": "enter"})),
+            HostEvent::Escape => ("input", json!({"event": "escape"})),
+            HostEvent::Select(index) => ("input", json!({"event": "select", "index": index, "selection_intent": intent})),
+            HostEvent::MoveSelection(delta) => ("move", json!({"delta": delta})),
+            HostEvent::MovePage(delta) => ("page", json!({"delta": delta})),
+        };
+        let (frame, payload) = self.utility_command(command, payload)?;
+        if payload["mode"] == "tool" {
+            return self.open_utility_toolbar("emoji");
+        }
+        self.acknowledge_utility_commit(frame, &payload, append)
+    }
+
+    #[cfg(windows)]
+    fn acknowledge_utility_commit(
+        &mut self,
+        mut frame: DesktopSnapshot,
+        payload: &serde_json::Value,
+        append: impl FnOnce(&str) -> bool,
+    ) -> Result<DesktopSnapshot, String> {
+        use serde_json::json;
+        if let Some(plan) = payload.get("commit_plan").filter(|plan| !plan.is_null()) {
+            let plan_id = plan["id"].as_u64().ok_or("utility plan has no ID")?;
+            let valid = plan["target_token"].as_u64() == Some(self.utility_target);
+            let text = plan["text"].as_str().ok_or("utility plan has no text")?;
+            let applied = valid && append(text);
+            self.utility_command("commit_applied", json!({"plan_id": plan_id, "applied": applied}))?;
+            if !applied {
+                return Err("utility output was not applied".to_owned());
+            }
+            frame.commit = text.to_owned();
+        }
+        Ok(frame)
+    }
+
+    #[cfg(windows)]
+    fn open_utility_toolbar(&mut self, kind: &str) -> Result<DesktopSnapshot, String> {
+        let (frame, payload) = self.utility_command("open", serde_json::json!({"kind": kind}))?;
+        Ok(self.install_utility_toolbar(frame, kind, &payload))
+    }
+
+    #[cfg(windows)]
+    fn install_utility_toolbar(&mut self, mut frame: DesktopSnapshot, kind: &str, payload: &serde_json::Value) -> DesktopSnapshot {
+        let items = payload["items"].as_array().into_iter().flatten().filter_map(|item| {
+            Some(UtilityToolItem {
+                token: item["token"].as_u64()?.to_string(),
+                label: item["label"].as_str()?.to_owned(),
+                text: item["text"].as_str()?.to_owned(),
+            })
+        }).collect();
+        let notice = match payload["notice"].as_str() {
+            Some("Emoji resource is unavailable") => "Emoji／符号资源不可用",
+            Some(message) => message,
+            None => "",
+        };
+        self.utility_toolbar = Some(UtilityToolbar {
+            kind: kind.to_owned(), query: payload["query"].as_str().unwrap_or_default().to_owned(),
+            items, has_more: payload["has_more"].as_bool().unwrap_or(false), notice: notice.to_owned(),
+        });
+        frame.utility_toolbar.clone_from(&self.utility_toolbar);
+        frame.commit.clear();
+        frame
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn utility_toolbar_action(
+        &mut self,
+        action: &str,
+        value: &str,
+        append: impl FnOnce(&str) -> bool,
+    ) -> Result<DesktopSnapshot, String> {
+        use serde_json::json;
+        let current = self.utility_toolbar.as_ref().ok_or("输入工具栏未打开")?;
+        let kind = current.kind.clone();
+        match action {
+            "open" if matches!(value, "emoji" | "symbol") => self.open_utility_toolbar(value),
+            "search" if value.len() <= 256 => {
+                let (frame, payload) = self.utility_command("search", json!({"query": value}))?;
+                Ok(self.install_utility_toolbar(frame, &kind, &payload))
+            }
+            "previous" | "next" => {
+                let delta = if action == "previous" { -1 } else { 1 };
+                let (frame, payload) = self.utility_command("page", json!({"delta": delta}))?;
+                Ok(self.install_utility_toolbar(frame, &kind, &payload))
+            }
+            "select" if current.items.iter().any(|item| item.token == value) => {
+                let token = value.parse::<u64>().map_err(|_| "无效的输入工具候选")?;
+                let (frame, payload) = self.utility_command("select", json!({"token": token}))?;
+                let mut frame = self.acknowledge_utility_commit(frame, &payload, append)?;
+                if frame.commit.is_empty() {
+                    return Err("输入工具候选已失效".to_owned());
+                }
+                self.utility_command("close", json!({}))?;
+                self.utility_toolbar = None;
+                frame.utility_toolbar = None;
+                Ok(frame)
+            }
+            "close" => {
+                let (mut frame, _) = self.utility_command("close", json!({}))?;
+                self.utility_toolbar = None;
+                frame.commit.clear();
+                Ok(frame)
+            }
+            _ => Err("无效的输入工具操作".to_owned()),
+        }
+    }
+
+    #[cfg(windows)]
+    fn utility_command(
+        &mut self,
+        command: &str,
+        payload: serde_json::Value,
+    ) -> Result<(DesktopSnapshot, serde_json::Value), String> {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": ffi::LX_UTILITIES_VERSION, "command": command, "payload": payload,
+            "target_token": self.utility_target, "now_ms": self.now_ms(), "secure": false,
+        })).map_err(|error| error.to_string())?;
+        let len = u32::try_from(bytes.len()).map_err(|_| "utility command is too large")?;
+        let mut frame = ptr::null();
+        // SAFETY: the handle and command bytes remain live. The frame is borrowed from Core.
+        let status = unsafe { ffi::host::lx_host_utilities_v1(self.handle.as_ptr(), bytes.as_ptr(), len, &mut frame) };
+        if status != LxStatus::Ok || frame.is_null() {
+            return Err(format!("lx_host_utilities_v1 ({command}) returned {status:?}"));
+        }
+        // SAFETY: the successful ABI result is valid until the next host call. Copy the payload
+        // first since copy_frame also calls back into the ABI.
+        let frame = unsafe { *frame };
+        if frame.payload.is_null() || frame.payload_len == 0 {
+            return Err("utility frame has no payload".to_owned());
+        }
+        let payload = unsafe { std::slice::from_raw_parts(frame.payload, frame.payload_len as usize) };
+        let payload = serde_json::from_slice(payload).map_err(|error| error.to_string())?;
+        Ok((copy_frame(self.handle, frame.frame)?, payload))
+    }
+
     pub(crate) fn current_frame(&self) -> Result<DesktopSnapshot, String> {
         let mut frame = ptr::null();
         // SAFETY: the handle is live and frame is writable.
@@ -572,7 +779,10 @@ impl FfiHost {
         if status != LxStatus::Ok {
             return Err(format!("lx_host_current_frame returned {status:?}"));
         }
-        copy_frame(self.handle, frame)
+        let mut snapshot = copy_frame(self.handle, frame)?;
+        #[cfg(windows)]
+        snapshot.utility_toolbar.clone_from(&self.utility_toolbar);
+        Ok(snapshot)
     }
 
     pub(crate) fn observe_expression_output(

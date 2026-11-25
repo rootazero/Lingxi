@@ -14,7 +14,7 @@ use lingxi_windows::ai::{
 };
 use lingxi_windows::input::{InputMode, InputState};
 use lingxi_windows::types::{
-    OutputSnapshot, OutputSource, OutputSpan, SupplementalSourceStatus, SupplementalSources,
+    OutputSnapshot, OutputSource, OutputSpan, PagingKeys, SupplementalSourceStatus, SupplementalSources,
 };
 use lingxi_windows::{
     DictionaryEntry, DictionaryLibrarySnapshot, DictionaryOperationResult, DictionaryRole,
@@ -359,6 +359,11 @@ pub struct DesktopConfigObject {
     pub jianpin_enabled: bool,
     pub fuzzy_mask: u32,
     pub page_size: u32,
+    pub paging_keys: Option<PagingKeysObject>,
+    pub spacing_han_latin: Option<bool>,
+    pub spacing_han_digit: Option<bool>,
+    pub date_time_candidates_enabled: Option<bool>,
+    pub v_shortcuts_enabled: Option<bool>,
     pub selection_threshold: u32,
     pub learning_paused: bool,
     pub english_candidates_enabled: bool,
@@ -366,6 +371,36 @@ pub struct DesktopConfigObject {
     pub candidate_orientation: String,
     pub candidate_horizontal_width: u32,
     pub show_pinyin_in_candidates: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum PagingKeysObject {
+    Both,
+    MinusEquals,
+    Brackets,
+    ArrowsOnly,
+}
+
+impl From<PagingKeysObject> for PagingKeys {
+    fn from(keys: PagingKeysObject) -> Self {
+        match keys {
+            PagingKeysObject::Both => Self::Both,
+            PagingKeysObject::MinusEquals => Self::MinusEquals,
+            PagingKeysObject::Brackets => Self::Brackets,
+            PagingKeysObject::ArrowsOnly => Self::ArrowsOnly,
+        }
+    }
+}
+
+impl From<PagingKeys> for PagingKeysObject {
+    fn from(keys: PagingKeys) -> Self {
+        match keys {
+            PagingKeys::Both => Self::Both,
+            PagingKeys::MinusEquals => Self::MinusEquals,
+            PagingKeys::Brackets => Self::Brackets,
+            PagingKeys::ArrowsOnly => Self::ArrowsOnly,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
@@ -440,6 +475,22 @@ pub enum DesktopStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct UtilityToolItemObject {
+    pub token: String,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct UtilityToolbarObject {
+    pub kind: String,
+    pub query: String,
+    pub items: Vec<UtilityToolItemObject>,
+    pub has_more: bool,
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DesktopSnapshotObject {
     pub status: DesktopStatus,
     pub generation: u64,
@@ -450,7 +501,14 @@ pub struct DesktopSnapshotObject {
     pub window_start: u32,
     pub highlight: u32,
     pub has_more: bool,
+    pub utility_toolbar: Option<UtilityToolbarObject>,
     pub commit: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PreferencesLocationResult {
+    pub opened: bool,
     pub error: String,
 }
 
@@ -669,6 +727,26 @@ impl DesktopHost {
             settings: settings.into(),
             snapshot: snapshot.into(),
             persistence_error: String::new(),
+        }
+    }
+
+    /// Opens a location owned by the configuration store in the platform shell.
+    pub fn open_preferences_location(&self, target: String) -> PreferencesLocationResult {
+        let result = platform::open_preferences_location(&self.host, &target);
+        PreferencesLocationResult {
+            opened: result.is_ok(),
+            error: result.err().unwrap_or_default(),
+        }
+    }
+
+    /// Operates the local toolbar attached to the current Workbench input target.
+    pub fn utility_toolbar_action(&mut self, action: String, value: String) -> DesktopSnapshotObject {
+        #[cfg(windows)]
+        return self.host.utility_toolbar_action(&action, &value).into();
+        #[cfg(not(windows))]
+        {
+            let _ = (action, value);
+            self.host.snapshot().into()
         }
     }
 
@@ -915,6 +993,11 @@ impl From<DesktopConfigObject> for DesktopConfig {
             jianpin_enabled: config.jianpin_enabled,
             fuzzy: fuzzy_config(config.fuzzy_mask),
             page_size: u8::try_from(config.page_size).unwrap_or(u8::MAX),
+            paging_keys: config.paging_keys.map(PagingKeys::from).unwrap_or_default(),
+            spacing_han_latin: config.spacing_han_latin.unwrap_or(false),
+            spacing_han_digit: config.spacing_han_digit.unwrap_or(false),
+            date_time_candidates_enabled: config.date_time_candidates_enabled.unwrap_or(true),
+            v_shortcuts_enabled: config.v_shortcuts_enabled.unwrap_or(true),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
             english_candidates_enabled: config.english_candidates_enabled,
@@ -938,6 +1021,11 @@ impl From<DesktopConfig> for DesktopConfigObject {
             jianpin_enabled: config.jianpin_enabled,
             fuzzy_mask: fuzzy_mask(&config.fuzzy),
             page_size: u32::from(config.page_size),
+            paging_keys: Some(config.paging_keys.into()),
+            spacing_han_latin: Some(config.spacing_han_latin),
+            spacing_han_digit: Some(config.spacing_han_digit),
+            date_time_candidates_enabled: Some(config.date_time_candidates_enabled),
+            v_shortcuts_enabled: Some(config.v_shortcuts_enabled),
             selection_threshold: config.selection_threshold,
             learning_paused: config.learning_paused,
             english_candidates_enabled: config.english_candidates_enabled,
@@ -1043,6 +1131,17 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
             window_start: snapshot.window_start,
             highlight: snapshot.highlight,
             has_more: snapshot.has_more,
+            utility_toolbar: snapshot.utility_toolbar.map(|toolbar| UtilityToolbarObject {
+                kind: toolbar.kind,
+                query: toolbar.query,
+                items: toolbar.items.into_iter().map(|item| UtilityToolItemObject {
+                    token: item.token,
+                    label: item.label,
+                    text: item.text,
+                }).collect(),
+                has_more: toolbar.has_more,
+                notice: toolbar.notice,
+            }),
             commit: snapshot.commit,
             error: snapshot.error,
         }

@@ -25,6 +25,9 @@ import type {
   SupplementalSources,
   OutputProofStatus,
   OutputSnapshot,
+  PreferencesLocation,
+  PreferencesLocationResult,
+  UtilityToolbarAction,
 } from "./native";
 
 export type WorkbenchHost = {
@@ -38,6 +41,7 @@ export type WorkbenchHost = {
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
+  utilityToolbarAction?(action: UtilityToolbarAction, value: string): DesktopSnapshot;
   outputSnapshot(): OutputSnapshot;
   outputProof(): OutputProofStatus;
   aiPreferences(): AiPreferences;
@@ -60,6 +64,7 @@ export type WorkbenchHost = {
   persist(): string;
   applySettings(settings: DesktopSettings): SettingsResult;
   reloadConfig(): SettingsResult;
+  openPreferencesLocation?(target: PreferencesLocation): PreferencesLocationResult;
   supplementalSources(): SupplementalSources;
   dictionaryLibrary(): DictionaryLibrarySnapshot;
   importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;

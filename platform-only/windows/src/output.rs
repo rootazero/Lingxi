@@ -193,6 +193,10 @@ impl Default for OutputDocument {
 const MAX_SENTENCE_BYTES: usize = 4096;
 
 impl OutputDocument {
+    pub(crate) fn trailing_character(&self) -> Option<char> {
+        self.text.chars().next_back()
+    }
+
     pub(crate) fn snapshot(&self) -> OutputSnapshot {
         OutputSnapshot {
             text: self.text.clone(),

@@ -42,6 +42,24 @@ fn store_with_json(dir: &TestDir, json: &str) -> (ConfigStore, PathBuf) {
     (ConfigStore::at(path.clone()), path)
 }
 
+#[test]
+fn preferences_location_accepts_only_owned_targets() {
+    let dir = TestDir::new("preferences-location");
+    let path = dir.config_path();
+    let store = ConfigStore::at(path.clone());
+    let directory = path.parent().unwrap();
+
+    assert!(store.preferences_location("../unrelated").is_err());
+    assert!(store.preferences_location(path.to_str().unwrap()).is_err());
+    assert!(store.preferences_location("file").is_err());
+    assert!(!directory.exists());
+    assert_eq!(store.preferences_location("directory").unwrap(), directory);
+    assert!(directory.is_dir());
+    assert!(!path.exists());
+    store.save(&DesktopConfig::default()).unwrap();
+    assert_eq!(store.preferences_location("file").unwrap(), path);
+}
+
 struct AppDataGuard(Option<OsString>);
 
 impl AppDataGuard {

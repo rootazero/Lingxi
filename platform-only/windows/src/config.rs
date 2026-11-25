@@ -78,6 +78,25 @@ impl ConfigStore {
             .to_path_buf()
     }
 
+    pub fn preferences_location(&self, target: &str) -> Result<PathBuf, ConfigError> {
+        match target {
+            "file" => match self.path.metadata() {
+                Ok(metadata) if metadata.is_file() => Ok(self.path.clone()),
+                Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "配置位置不是文件").into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "配置文件不存在").into())
+                }
+                Err(error) => Err(error.into()),
+            },
+            "directory" => {
+                let directory = self.directory();
+                fs::create_dir_all(&directory)?;
+                Ok(directory)
+            }
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "未知的设置位置").into()),
+        }
+    }
+
     pub fn learning_dir(&self) -> PathBuf {
         self.path.with_file_name("learning")
     }

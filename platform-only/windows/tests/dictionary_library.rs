@@ -61,6 +61,7 @@ fn isolated_resources(dir: &TestDir) -> ResourcePaths {
             path: None,
             error: String::new(),
         },
+        emoji_search: None,
         emoji: lingxi_windows::OptionalResourcePath {
             path: None,
             error: String::new(),

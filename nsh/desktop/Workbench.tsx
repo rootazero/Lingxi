@@ -20,6 +20,7 @@ import type {
   InputMode,
   SupplementalSources,
   WindowInput,
+  UtilityToolbarAction,
 } from "./native";
 
 function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
@@ -266,6 +267,12 @@ export function Workbench(props: {
     synchronize();
   }
 
+  function useTool(action: UtilityToolbarAction, value = "") {
+    if (!host.utilityToolbarAction) return;
+    controller.adoptSnapshot(host.utilityToolbarAction(action, value));
+    synchronize(false);
+  }
+
   function refreshMaintenance() {
     controller.refreshMaintenance();
     synchronize();
@@ -360,6 +367,7 @@ export function Workbench(props: {
     synchronize();
     settingsError.set(result.persistenceError);
     refreshMaintenance();
+    return result;
   }
 
   function reloadConfig() {
@@ -498,6 +506,7 @@ export function Workbench(props: {
         onClearStatistics={clearStatistics}
         onClearPersonalExpressions={clearExpressions}
         onApply={applySettings}
+        onOpenLocation={host.openPreferencesLocation ? (target) => host.openPreferencesLocation!(target) : undefined}
         onAiDraftChange={updateAiDraft}
         onSaveAi={saveAiSettings}
         onCloudConsent={setCloudConsent}
@@ -572,6 +581,30 @@ export function Workbench(props: {
             <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme().selectionText : theme().candidateText }}>中文</Text></Button>
             <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme().selectionText : theme().candidateText }}>英文</Text></Button>
           </View>
+          <If when={snapshot().utilityToolbar}>
+            {(toolbar) => <View accessibilityLabel="输入工具栏" style={{ flexDirection: "column", gap: 8 }}>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Button selected={toolbar().kind === "emoji"} onPress={() => useTool("open", "emoji")}><Text>Emoji</Text></Button>
+                <Button selected={toolbar().kind === "symbol"} onPress={() => useTool("open", "symbol")}><Text>符号</Text></Button>
+                <Button onPress={() => useTool("close")}><Text>关闭工具栏</Text></Button>
+              </View>
+              <Text style={{ fontSize: 13, color: theme().candidateText }}>搜索：{toolbar().query || "直接键入关键词"}</Text>
+              <If when={toolbar().notice}>
+                <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{toolbar().notice}</Text>
+              </If>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {toolbar().items.map((item) =>
+                  <Button accessibilityLabel={`${item.text} ${item.label}`} onPress={() => useTool("select", item.token)}>
+                    <Text style={{ fontSize: 16, color: theme().candidateText }}>{item.text}</Text>
+                  </Button>
+                )}
+              </View>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Button onPress={() => useTool("previous")}><Text>上一页</Text></Button>
+                <Button disabled={!toolbar().hasMore} onPress={() => useTool("next")}><Text>下一页</Text></Button>
+              </View>
+            </View>}
+          </If>
           <CandidateView
             preeditText={snapshot().displayPinyin || editingText(snapshot())}
             aiWords={aiState().words}
@@ -585,7 +618,7 @@ export function Workbench(props: {
               synchronize();
             }}
             onPage={(delta) => {
-              controller.key(delta < 0 ? "minus" : "plus");
+              controller.key(delta < 0 ? "pageup" : "pagedown");
               synchronize();
             }}
           />

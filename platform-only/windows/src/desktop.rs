@@ -12,6 +12,75 @@ use std::path::{Component, Path, PathBuf};
 #[path = "desktop_tests.rs"]
 mod dictionary_adoption_tests;
 
+#[cfg(windows)]
+pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        ILClone, ILFindLastID, ILRemoveLastID, SHOpenFolderAndSelectItems, SHParseDisplayName,
+        ShellExecuteW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let path = host.preferences_location(target).map_err(|error| match &error {
+        crate::ConfigError::Io(source) if target == "file" && source.kind() == std::io::ErrorKind::NotFound => {
+            "配置文件不存在".to_owned()
+        }
+        _ => error.to_string(),
+    })?;
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // The path comes only from the host's configured store. The wide string remains
+    // alive throughout the shell calls; any shell-owned ID list is freed here.
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if com.is_err() && com != RPC_E_CHANGED_MODE {
+            return Err(windows::core::Error::from_hresult(com).to_string());
+        }
+        let result = if target == "file" {
+            let mut item = std::ptr::null_mut();
+            let parsed = SHParseDisplayName(PCWSTR(path.as_ptr()), None, &mut item, 0, None);
+            let result = match parsed {
+                Ok(()) if !item.is_null() => {
+                    let folder = ILClone(item);
+                    let child = ILFindLastID(item);
+                    let result = if !folder.is_null() && !child.is_null() && ILRemoveLastID(Some(folder)).as_bool() {
+                        SHOpenFolderAndSelectItems(folder, Some(&[child.cast_const()]), 0)
+                            .map_err(|error| format!("无法定位配置文件：{error}"))
+                    } else {
+                        Err("无法解析配置文件所在目录".to_owned())
+                    };
+                    if !folder.is_null() {
+                        CoTaskMemFree(Some(folder.cast()));
+                    }
+                    result
+                }
+                Ok(()) => Err("无法解析配置文件位置".to_owned()),
+                Err(error) => Err(format!("无法解析配置文件位置：{error}")),
+            };
+            if !item.is_null() {
+                CoTaskMemFree(Some(item.cast()));
+            }
+            result
+        } else {
+            let status = ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+            if status.0 as isize > 32 {
+                Ok(())
+            } else {
+                Err(format!("Windows 资源管理器返回错误 {}", status.0 as isize))
+            }
+        };
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
 /// Creates the user host with the existing Windows config/resource policy.
 /// `app_root` is the NSH crate directory, used only for development resources.
 pub fn create_user_host(app_root: &Path) -> NativeHost {
@@ -211,6 +280,7 @@ pub fn create_host(
                 path: None,
                 error: "not provided by explicit host constructor".to_owned(),
             },
+            emoji_search: None,
             emoji: OptionalResourcePath {
                 path: None,
                 error: "not provided by explicit host constructor".to_owned(),

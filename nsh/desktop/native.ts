@@ -23,6 +23,10 @@ export {
 };
 export type { LibraryDialogOperation };
 
+export type PreferencesInfo = { version: string; license: string; updateStatus: string };
+export type PreferencesLocation = "file" | "directory";
+export type PreferencesLocationResult = { opened: boolean; error: string };
+
 export type CandidateOrientation = "horizontal" | "vertical";
 export type DesktopKey = {
   key: string;
@@ -39,6 +43,14 @@ export type CandidateItem = {
   flags: number;
 };
 export type PreeditItem = { text: string; kind: number };
+export type UtilityToolbarAction = "open" | "search" | "previous" | "next" | "select" | "close";
+export type UtilityToolbar = {
+  kind: string;
+  query: string;
+  items: { token: string; label: string; text: string }[];
+  hasMore: boolean;
+  notice: string;
+};
 export type DesktopSnapshot = {
   status: DesktopStatus;
   generation: number;
@@ -49,6 +61,7 @@ export type DesktopSnapshot = {
   windowStart: number;
   highlight: number;
   hasMore: boolean;
+  utilityToolbar?: UtilityToolbar | null;
   commit: string;
   error: string;
 };
@@ -95,6 +108,8 @@ export type OutputProofStatus = {
   endUtf16: number;
   source: string;
 };
+export type PagingKeys = "both" | "minusEquals" | "brackets" | "arrowsOnly";
+
 export type DesktopSettings = {
   inputModeSwitchKey: string;
   chinesePunctuationMode: string;
@@ -104,6 +119,11 @@ export type DesktopSettings = {
   jianpinEnabled: boolean;
   fuzzyMask: number;
   pageSize: number;
+  pagingKeys?: PagingKeys | null;
+  spacingHanLatin?: boolean | null;
+  spacingHanDigit?: boolean | null;
+  dateTimeCandidatesEnabled?: boolean | null;
+  vShortcutsEnabled?: boolean | null;
   selectionThreshold: number;
   learningPaused: boolean;
   englishCandidatesEnabled: boolean;

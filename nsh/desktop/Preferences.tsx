@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { appInfo, computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { PreferenceFormRow, PreferenceSection, preferenceLayout } from "./PreferenceLayout";
@@ -19,6 +19,10 @@ import type {
   LearningOperationStatus,
   LearningStatistics,
   SupplementalSources,
+  PreferencesInfo,
+  PreferencesLocation,
+  PreferencesLocationResult,
+  SettingsResult,
 } from "./native";
 import { DictionaryUpdatesView } from "./DictionaryUpdatesView";
 import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
@@ -99,7 +103,8 @@ export function Preferences(props: {
   onClearPersonalExpressions: () => void;
   dictionaryUpdates?: DictionaryUpdateState | null;
   onDictionaryCommand?: (action: DictionaryUpdateAction, checks?: boolean, install?: boolean) => void;
-  onApply: (settings: DesktopSettings) => void;
+  onApply: (settings: DesktopSettings) => SettingsResult;
+  onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
   onSaveAi: () => void;
   onCloudConsent: (scope: string, granted: boolean) => void;
@@ -108,6 +113,15 @@ export function Preferences(props: {
   const category = signal<PreferenceCategory>("general");
   const pendingConsent = signal<{ scope: string; endpoint: string } | null>(null);
   const confirmationEpoch = signal(0);
+  const inputDraft = signal<Partial<Pick<DesktopSettings, "inputScheme" | "jianpinEnabled">>>({});
+  const inputApplyStatus = signal("");
+  const locationStatus = signal("");
+  const build = appInfo();
+  const about: PreferencesInfo = {
+    version: `${build.version}（构建 ${build.build}）`,
+    license: "灵犀核心：MIT OR Apache-2.0。第三方词库各自适用其许可。CEFR-J 词表版本 1.5，Octanove 词表版本 1.0。",
+    updateStatus: "当前版本不提供自动更新通道。",
+  };
   const confirmStatistics = signal<ConfirmationRequest | null>(null);
   const confirmExpressions = signal<ConfirmationRequest | null>(null);
   const textStyle = () => ({ fontSize: 13, color: theme().settingsText });
@@ -173,7 +187,26 @@ export function Preferences(props: {
   const providedApply = props.onApply;
   function applySettings(next: DesktopSettings) {
     invalidateConfirmations();
-    providedApply(next);
+    return providedApply(next);
+  }
+
+  function editInputDraft(patch: Partial<Pick<DesktopSettings, "inputScheme" | "jianpinEnabled">>) {
+    inputDraft.set({ ...inputDraft(), ...patch });
+    inputApplyStatus.set("");
+  }
+
+  function applyInputDraft() {
+    const result = applySettings({ ...props.settings, ...inputDraft() });
+    inputApplyStatus.set(result.persistenceError || "输入设置已应用并保存。");
+    if (!result.persistenceError) inputDraft.set({});
+  }
+
+  function openLocation(target: PreferencesLocation) {
+    const result = props.onOpenLocation?.(target);
+    if (!result) return;
+    locationStatus.set(result.opened
+      ? target === "file" ? "已在资源管理器中定位配置文件。" : "已打开数据目录。"
+      : `无法打开位置：${result.error}`);
   }
 
   function importDictionary(role: DictionaryRole) {
@@ -278,12 +311,35 @@ export function Preferences(props: {
     );
   }
 
+  const pagingChoices = [
+    { value: "both", title: "- / = 和 [ / ]" },
+    { value: "minusEquals", title: "- / =" },
+    { value: "brackets", title: "[ / ]" },
+    { value: "arrowsOnly", title: "仅方向键和 Page Up / Down" },
+  ] as const;
+
   function generalPage() {
     return (
       <>
         <PreferenceSection title="候选">
           <GeneralNumberChoice label="每页候选数" testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
             onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
+          <PreferenceFormRow label="翻页键">
+            <Select testID="settings-paging-keys" accessibilityLabel="翻页键"
+              items={[...pagingChoices]} value={props.settings.pagingKeys ?? "both"}
+              onChange={({ value }) => {
+                const choice = pagingChoices.find((item) => item.value === value);
+                if (choice) applySettings({ ...props.settings, pagingKeys: choice.value });
+              }}
+              trigger={
+                <View style={{ minHeight: 24, flexDirection: "row", alignItems: "center", gap: 8,
+                  paddingHorizontal: 10, borderRadius: 5, borderWidth: 1, borderColor: theme().controlBorder }}
+                  focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
+                  <Text style={textStyle()}>{pagingChoices.find((item) => item.value === (props.settings.pagingKeys ?? "both"))?.title}</Text>
+                  <Text style={secondaryStyle()}>▾</Text>
+                </View>
+              } />
+          </PreferenceFormRow>
         </PreferenceSection>
         <PreferenceSection title="隐私与按应用控制">
           <SettingsSwitch checked={props.settings.learningPaused} accessibilityLabel="暂停学习"
@@ -549,26 +605,38 @@ export function Preferences(props: {
   }
 
   function chineseInputPage() {
+    const scheme = () => inputDraft().inputScheme ?? props.settings.inputScheme;
+    const jianpin = () => inputDraft().jianpinEnabled ?? props.settings.jianpinEnabled;
     return (
       <View style={{ flexDirection: "column", gap: 8 }}>
-
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>输入方案</Text>
-        <Text style={secondaryStyle()}>输入方案：{props.settings.inputScheme}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={schemes} key={(scheme) => scheme.code}>
-            {(scheme) => choiceButton(`${scheme().label} · ${scheme().code}`, `${scheme().label} · ${scheme().code}`, props.settings.inputScheme === scheme().code, () => applySettings({ ...props.settings, inputScheme: scheme().code }))}
-          </Each>
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <SettingsSwitch
-            checked={props.settings.jianpinEnabled}
-            accessibilityLabel="启用简拼"
-            onChange={(event) => applySettings({ ...props.settings, jianpinEnabled: event.checked })}
-          >
-            <Text style={textStyle()}>启用简拼</Text>
-          </SettingsSwitch>
-          <Text style={secondaryStyle()}>简拼：{props.settings.jianpinEnabled ? "已启用" : "已停用"}</Text>
-        </View>
+        <PreferenceSection title="输入方案">
+          <PreferenceFormRow label="输入方式">
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {choiceButton("全拼", "输入方式：全拼", scheme() === "quanpin", () => editInputDraft({ inputScheme: "quanpin" }))}
+              {choiceButton("双拼", "输入方式：双拼", scheme() !== "quanpin", () => editInputDraft({
+                inputScheme: props.settings.inputScheme === "quanpin" ? "ziranma" : props.settings.inputScheme,
+              }))}
+            </View>
+          </PreferenceFormRow>
+          <If when={scheme() !== "quanpin"}>
+            <PreferenceFormRow label="双拼方案">
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Each of={schemes.filter((item) => item.code !== "quanpin")} key={(item) => item.code}>
+                  {(item) => choiceButton(`${item().label} · ${item().code}`, `${item().label} · ${item().code}`, scheme() === item().code, () => editInputDraft({ inputScheme: item().code }))}
+                </Each>
+              </View>
+            </PreferenceFormRow>
+          </If>
+          <PreferenceFormRow label="简拼">
+            <SettingsSwitch checked={jianpin()} accessibilityLabel="启用简拼"
+              onChange={(event) => editInputDraft({ jianpinEnabled: event.checked })}>
+              <Text style={textStyle()}>启用简拼</Text>
+            </SettingsSwitch>
+          </PreferenceFormRow>
+          {choiceButton("应用输入设置", "应用输入设置", false, applyInputDraft)}
+          <Text style={secondaryStyle()}>输入方案：{props.settings.inputScheme}</Text>
+          <If when={inputApplyStatus()}><Text style={secondaryStyle()}>{inputApplyStatus()}</Text></If>
+        </PreferenceSection>
         <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>模式与标点</Text>
         <Text style={secondaryStyle()}>中英文切换键：{props.settings.inputModeSwitchKey === "shift" ? "Shift" : props.settings.inputModeSwitchKey === "control" ? "Control" : props.settings.inputModeSwitchKey === "capsLock" ? "Caps Lock" : "已禁用"}</Text>
         <Text style={secondaryStyle()}>Caps Lock 选择会同时切换中英文模式；Windows 仍负责 Caps Lock 的字母大小写。禁用后不响应修饰键切换。</Text>
@@ -603,6 +671,22 @@ export function Preferences(props: {
           props.supplementalSources.emoji,
           (checked) => applySettings({ ...props.settings, emojiCandidatesEnabled: checked }),
         )}
+        <PreferenceSection title="输入工具与空格">
+          {([
+            { key: "spacingHanLatin", label: "汉字与拉丁字母之间自动加空格", defaultValue: false },
+            { key: "spacingHanDigit", label: "汉字与数字之间自动加空格", defaultValue: false },
+            { key: "dateTimeCandidatesEnabled", label: "日期与时间候选", defaultValue: true },
+            { key: "vShortcutsEnabled", label: "全拼 v 快捷入口", defaultValue: true },
+          ] as const).map((item) => (
+            <SettingsSwitch checked={props.settings[item.key] ?? item.defaultValue}
+              accessibilityLabel={item.label}
+              onChange={({ checked }) => applySettings({ ...props.settings, [item.key]: checked })}>
+              <Text style={textStyle()}>{item.label}</Text>
+            </SettingsSwitch>
+          ))}
+          <Text style={secondaryStyle()}>v + 空格打开 Emoji／符号工具栏；v + 算式显示计算结果。</Text>
+          <Text style={secondaryStyle()}>自动记录剪贴板历史仅在 macOS 提供。</Text>
+        </PreferenceSection>
       </View>
     );
   }
@@ -702,8 +786,22 @@ export function Preferences(props: {
       case "voice": return voicePage();
       case "statistics": return statisticsPage();
       case "dictionary": return dictionaryPage();
-      case "advanced": return <PreferenceSection title="文件位置"><Text style={secondaryStyle()}>此版本暂不能从设置打开配置文件或数据目录。</Text></PreferenceSection>;
-      case "about": return <PreferenceSection title="灵犀输入法"><Text style={secondaryStyle()}>当前版本不提供自动更新通道。</Text></PreferenceSection>;
+      case "advanced": return (
+        <PreferenceSection title="文件位置">
+          <If when={props.onOpenLocation} else={<Text style={secondaryStyle()}>无法从此宿主打开设置位置。</Text>}>
+            <PreferenceFormRow label="配置文件">{choiceButton("打开配置文件", "打开配置文件", false, () => openLocation("file"))}</PreferenceFormRow>
+            <PreferenceFormRow label="数据目录">{choiceButton("打开数据目录", "打开数据目录", false, () => openLocation("directory"))}</PreferenceFormRow>
+          </If>
+          <If when={locationStatus()}><Text style={secondaryStyle()}>{locationStatus()}</Text></If>
+        </PreferenceSection>
+      );
+      case "about": return (
+        <PreferenceSection title="灵犀输入法">
+          <PreferenceFormRow label="版本"><Text style={textStyle()}>{about.version}</Text></PreferenceFormRow>
+          <PreferenceFormRow label="许可"><Text style={textStyle()}>{about.license}</Text></PreferenceFormRow>
+          <PreferenceFormRow label="更新"><Text style={secondaryStyle()}>{about.updateStatus}</Text></PreferenceFormRow>
+        </PreferenceSection>
+      );
       case "general": return generalPage();
     }
   }

@@ -929,6 +929,40 @@ final class ControllerInputV2Tests: XCTestCase {
     }
 
     /// @#%^&*- 必须在已有中文组合时也直接以 ASCII 半角上屏，不再把 `-` 当候选翻页键。
+    func testWubiOrdinaryPunctuationCommitsRawBeforePunctuation() throws {
+        for candidates in [["甲"], []] {
+            let h = try makeHarness(backendCandidates: candidates, backendEmitsSlices: true)
+            h.backend.wubiReady = true
+            try MainActor.assumeIsolated {
+                try h.controller.applySettings(scheme: "wubi", jianpin: false)
+            }
+            XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent("b", keyCode: 11), client: h.client))
+            let punctuation = keyEvent("!", charactersIgnoringModifiers: "1",
+                                       keyCode: 18, modifiers: [.shift])
+            XCTAssertTrue(h.controller.handle(punctuation, client: h.client))
+            XCTAssertEqual(h.client.inserted, ["ab", "！"])
+            XCTAssertTrue(h.backend.raw.isEmpty)
+            XCTAssertNil(h.backend.checkedSelectionGeneration)
+        }
+    }
+
+    func testWubiPunctuationReturnsKeyWhenRawCommitKeepsComposition() throws {
+        let h = try makeHarness(backendCandidates: ["甲"], backendEmitsSlices: true)
+        h.backend.wubiReady = true
+        h.backend.retainsCompositionAfterEnter = true
+        try MainActor.assumeIsolated {
+            try h.controller.applySettings(scheme: "wubi", jianpin: false)
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        let punctuation = keyEvent("!", charactersIgnoringModifiers: "1",
+                                   keyCode: 18, modifiers: [.shift])
+        XCTAssertFalse(h.controller.handle(punctuation, client: h.client))
+        XCTAssertEqual(h.backend.raw, "a")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+    }
+
     func testKeyboardPunctuationStaysAsciiDuringComposition() throws {
         let cases: [(String, String, UInt16, NSEvent.ModifierFlags)] = [
             ("@", "2", 19, [.shift]),
@@ -1729,6 +1763,7 @@ final class ControllerInputV2Tests: XCTestCase {
 /// 否则控制器把数字 / 大写字母喂给引擎的 bug 会被掩盖。
 private final class ASCIIOnlyComposingBackend: HostBackend {
     var wubiReady = false
+    var retainsCompositionAfterEnter = false
     var retainsCompositionAfterSelection = false
     private var activeScheme = HostConfig.schemeQuanpin
     private(set) var checkedSelectionGeneration: UInt64?
@@ -1810,7 +1845,7 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
             // Like the real FFI, even an empty/no-op key publishes a new generation.
             // 引擎对空组合的 Enter 不提交任何内容，但 FFI 仍推进 generation。
             generation &+= 1
-            guard composing else { return frame() }
+            guard composing, !retainsCompositionAfterEnter else { return frame() }
             let committed = rawBytes
             rawBytes = ""
             composing = false

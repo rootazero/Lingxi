@@ -158,7 +158,7 @@ fn wubi_has_no_phonetic_proof() {
         assert!(engine.register_l2_candidates(&[], &stamp).is_err());
     }
     assert!(engine.l2_request_pinyin().is_none());
-    assert!(engine.display_pinyin().is_empty());
+    assert_eq!(engine.display_pinyin(), "ni"); // Presentation only; not a phonetic proof.
     let selected = engine.handle(KeyEvent::Space);
     assert_eq!(selected.commit.as_deref(), Some("形碼"));
     assert!(selected.confirmed_expression.is_none());

@@ -27,6 +27,10 @@ impl Dictionary {
     }
 
     pub fn from_container(container: Arc<Container>) -> Result<Dictionary, Error> {
+        let kind = container.header().kind();
+        if kind != Kind::Base {
+            return Err(format::Error::UnknownKind(kind.as_u16()).into());
+        }
         let file = container.header().syllable_hash.get();
         if file != TABLE_HASH {
             return Err(Error::SyllableTableMismatch {

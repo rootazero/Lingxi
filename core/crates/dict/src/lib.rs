@@ -15,6 +15,7 @@ pub mod manifest;
 mod payload;
 pub mod record;
 pub mod tsv;
+pub mod wubi;
 
 pub use catalog::{
     CatalogError, Discovery, ENABLED_STATE_FILE, ImportReceipt, LexiconCatalog, LexiconSnapshot,

@@ -95,6 +95,18 @@ public final class RustFFIBackend: HostBackend {
         return DictionaryImportValidation(formatVersion: 1, entryCount: info.entry_count)
     }
 
+    /// A release with no Wubi claim (including a valid rollback) is not a failed adoption.
+    private static func hasBrokenOfficialWubi(_ config: HostConfig) -> Bool {
+        guard let resources = config.distribution ?? config.pathOnlyOfficialResources,
+              resources.activeReleaseID != nil,
+              let release = try? DictionaryRelease.decodeManifest(resources.manifest),
+              release.resources.contains(where: { $0.kind == "wubi86" }) else { return false }
+        guard let table = resources.wubi86 else { return true }
+        return Array(table.url.path.utf8).withUnsafeBufferPointer {
+            lx_resource_validate_file(6, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0)) != 0
+        }
+    }
+
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
     ///
     /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
@@ -118,7 +130,14 @@ public final class RustFFIBackend: HostBackend {
         let english = englishPath.map { Array($0.utf8) } ?? []
         let emoji = emojiPath.map { Array($0.utf8) } ?? []
 
-        let versioned = config.distribution.flatMap { $0.supportsVersionedABI ? $0 : nil }
+        // The V1 contract does not support dropping only its declared Wubi role.
+        // Use the already selected paths (not a new library selection) at startup.
+        // Do not retry generic native create failures as if they were Wubi failures.
+        let phoneticOnly = Self.hasBrokenOfficialWubi(config)
+        if phoneticOnly {
+            NSLog("Official 86 Wubi table unavailable; starting with phonetic dictionaries only")
+        }
+        let versioned = phoneticOnly ? nil : config.distribution.flatMap { $0.supportsVersionedABI ? $0 : nil }
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
@@ -141,7 +160,7 @@ public final class RustFFIBackend: HostBackend {
                                     _pad: 0
                                 ),
                                 page_size: config.pageSize,
-                                scheme: config.scheme,
+                                scheme: phoneticOnly && config.scheme == HostConfig.schemeWubi86 ? HostConfig.schemeQuanpin : config.scheme,
                                 jianpin_enabled: config.jianpinEnabled ? 1 : 0,
                                 // v3 起尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
                                 // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
@@ -224,6 +243,9 @@ public final class RustFFIBackend: HostBackend {
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
+        guard !Self.hasBrokenOfficialWubi(config) else {
+            throw DictionaryDistributionError.invalid("86 五笔词库验证失败，继续使用当前词库。")
+        }
         // V1 reload updates the tables, but candidate enable flags are creation-only.
         if let distribution = config.distribution, distribution.supportsVersionedABI,
            config.englishCandidatesEnabled == englishCandidatesEnabled,

@@ -4,12 +4,17 @@ import RustHostBridge
 import RustHostBridgeFFI
 
 extension InputController {
+    static let dictionaryHostDidAdopt = Notification.Name("Lingxi.DictionaryHostDidAdopt")
+
     @MainActor
     public static func startDictionaryUpdates() {
         let updater = DictionaryUpdateCoordinator.shared
         updater.canActivate = { InputController.active?.dictionaryCompositionIsIdle ?? true }
         updater.didActivate = {
-            try InputController.active?.reloadDictionaries()
+            if let controller = InputController.active {
+                try controller.reloadDictionaries()
+                NotificationCenter.default.post(name: InputController.dictionaryHostDidAdopt, object: nil)
+            }
             Task.detached {
                 EnglishLexiconProvider.shared.replace(url: EnglishLexiconProvider.defaultURL())
             }

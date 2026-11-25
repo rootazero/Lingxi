@@ -387,6 +387,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshDictionaryControls()
     }
 
+    @objc private func dictionaryHostDidAdopt() {
+        guard window?.isVisible == true else { return }
+        refreshDictionaryControls()
+        refreshWubiAvailability()
+    }
+
     private func refreshDictionaryControls() {
         let snapshot: DictionaryLibrarySnapshot
         do {
@@ -783,6 +789,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         super.init(window: window)
         NotificationCenter.default.addObserver(self, selector: #selector(dictionaryResourcesActivated),
             name: DictionaryUpdateCoordinator.activated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(dictionaryHostDidAdopt),
+            name: InputController.dictionaryHostDidAdopt, object: nil)
         window?.delegate = self
         window?.contentView = content
 
@@ -1914,6 +1922,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 从 `config.json` 回填输入方案 / 简拼 / 切换键 / 标点控件。
     /// 全部值来自同一份 `PreferencesFieldSnapshot`，未知历史值在快照层回落，但不改写配置。
+    // The public entry stays disabled until synthetic end-to-end acceptance.
+    private static let exposesWubi86 = false
+    private var isWubiSelectable: Bool { Self.exposesWubi86 && isWubiTableReady }
+
     private var isWubiTableReady: Bool {
         (try? InputController.active?.bridge?.isWubi86Ready()) == true
     }
@@ -1924,10 +1936,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func openWubiResourceManagement() { select(category: .dictionary) }
 
+    private func refreshWubiAvailability() {
+        schemePopup.itemArray.first { ($0.representedObject as? String) == InputMethodFamily.wubi.rawValue }?.isEnabled = isWubiSelectable
+        wubiResourceButton.isHidden = isWubiTableReady
+    }
+
     private func refreshInputSettingsControls() {
-        let wubiReady = isWubiTableReady
-        schemePopup.itemArray.first { ($0.representedObject as? String) == InputMethodFamily.wubi.rawValue }?.isEnabled = wubiReady
-        wubiResourceButton.isHidden = wubiReady
+        refreshWubiAvailability()
         let stored = (try? configStore.load()) ?? .default
         let fieldValues = PreferencesFieldSnapshot(configuration: stored)
         for (identifier, _, keyPath) in utilityToggleDefinitions {
@@ -2083,7 +2098,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func inputSchemeSelected(_ sender: NSPopUpButton) {
         let inputMethod = selectedInputMethod()
-        guard inputMethod.isSelectable || (inputMethod == .wubi && isWubiTableReady) else {
+        guard inputMethod.isSelectable || (inputMethod == .wubi && isWubiSelectable) else {
             refreshInputSettingsControls()
             return
         }
@@ -2099,7 +2114,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 方案校验），下次宿主激活生效，不触碰 FFI。
     @objc private func applyInputSettings(_ sender: NSButton) {
         let scheme = pendingInputScheme
-        if scheme == "wubi", !isWubiTableReady {
+        if scheme == "wubi", !isWubiSelectable {
             refreshInputSettingsControls()
             showInputSettingsStatus("86 五笔词库尚未就绪，请检查词库管理。", isError: true)
             return

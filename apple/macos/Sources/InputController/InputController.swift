@@ -2114,8 +2114,42 @@ public final class InputController: IMKInputController {
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
+        let endpoint = cloudSettingsPersistence.loadSettings().endpoint
+        if let accepted = currentL2Config {
+            // Activation rule once a V2 snapshot was accepted: V2 only, never a legacy
+            // config. `handleIdentity` hashes the bridge object, not the native handle, and
+            // a dictionary reload may retain or replace the native handle. A V2-only replay
+            // is correct either way: a fresh native handle accepts it as its first config;
+            // a retained one skips the identical snapshot or applies a monotonic advance.
+            let candidate = Self.makeL2ConfigV2(settings: loaded, consent: consent,
+                                                configRevision: l2ConfigRevision,
+                                                capabilityRevision: l2CapabilityRevision,
+                                                endpoint: endpoint)
+            var publish = accepted
+            if candidate != accepted {
+                let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
+                let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
+                if !configOverflow, !capabilityOverflow {
+                    publish = Self.makeL2ConfigV2(settings: loaded, consent: consent,
+                                                  configRevision: configRevision,
+                                                  capabilityRevision: capabilityRevision,
+                                                  endpoint: endpoint)
+                    l2ConfigRevision = configRevision
+                    l2CapabilityRevision = capabilityRevision
+                    currentL2Config = publish
+                    currentProviderPolicy = loaded.provider
+                    currentL2Consent = consent
+                }
+            }
+            lastSecureForTrackB = secure
+            coordinator.activate(session: session, activation: activation, client: clientToken,
+                                 legacyConfig: nil, secure: secure)
+            coordinator.updateL2Config(publish, now_ms: coordinator.clock())
+            refreshCloudPolicy()
+            return
+        }
         let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1,
-                                     endpoint: cloudSettingsPersistence.loadSettings().endpoint)
+                                     endpoint: endpoint)
         os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(

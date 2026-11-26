@@ -97,6 +97,84 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         }
     }
 
+    /// Ordinary reactivation on a handle with accepted V2 replays V2 only: unchanged settings
+    /// keep the accepted revisions; disk changes advance them; no legacy config is sent.
+    func testOrdinaryReactivationKeepsRealRustSchedulingAcrossSaveFailureAndRevisionAdvance() throws {
+        for enabled in [false, true] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-real-l2-ordinary")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let fault = ConsentWriteSwitch()
+            let store = L2SettingsStore(configStore: LingxiConfigurationStore(
+                fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+                    if fault.enabled { throw InjectedFailure.write }
+                }))
+            let settings = L2Settings(aiMasterEnabled: true, l2Enabled: enabled, provider: .local)
+            let h = try CloudL2HostHarness(test: self, settings: settings, consent: nil, seed: false)
+            let controller = h.controller
+            controller.replaceL2SettingsStore(store)
+            try controller.applyL2Settings(settings, consent: nil)
+            let accepted = try XCTUnwrap(controller.currentL2Configuration)
+            let handle = try XCTUnwrap(controller.navigation?.handleIdentity)
+            var session: UInt64 = 10
+
+            func reactivate() {
+                XCTAssertNil(h.host.process(.reset(nowMs: h.clock.now))?.error)
+                let mark = h.bridge.events.count
+                session += 1
+                controller.activatePrediction(session: session, activation: session, clientToken: 5, secure: false)
+                XCTAssertTrue(controller.bridge === h.host)
+                XCTAssertEqual(controller.navigation?.handleIdentity, handle)
+                XCTAssertFalse(h.bridge.events.dropFirst(mark).contains {
+                    if case .configChanged = $0 { return true }
+                    return false
+                }, "Reactivation with accepted V2 must not send a legacy config")
+            }
+            func assertScheduling(_ expected: Bool, revision: UInt64, line: UInt = #line) throws {
+                h.timers.cancelAll() // drop timers re-armed by the previous round's wake
+                try h.seedOwnContext()
+                let before = h.bridge.batches.count
+                h.type("ni")
+                XCTAssertEqual(!h.timers.pending.isEmpty, expected, line: line)
+                h.wake()
+                let requests = h.bridge.batches.dropFirst(before).flatMap(\.effects).compactMap { effect in
+                    if case let .l2Request(identity, _, _, request) = effect { return (identity, request) }
+                    return nil
+                }
+                XCTAssertEqual(requests.count, expected ? 1 : 0, line: line)
+                if let (identity, request) = requests.first {
+                    XCTAssertEqual(request.stamp.config_revision, revision, line: line)
+                    XCTAssertEqual(identity.session_id, session, line: line)
+                    XCTAssertEqual(identity.activation_token, session, line: line)
+                }
+            }
+
+            // Ordinary activation after a successful revision advance, unchanged settings.
+            reactivate()
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            try assertScheduling(enabled, revision: accepted.configRevision)
+            // Second ordinary activation, then failed save, then faulted activation.
+            reactivate()
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            fault.enabled = true
+            XCTAssertThrowsError(try controller.applyL2Settings(
+                L2Settings(aiMasterEnabled: true, l2Enabled: !enabled, provider: .local), consent: nil))
+            reactivate()
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            try assertScheduling(enabled, revision: accepted.configRevision)
+            // External disk change: ordinary activation advances checked revisions.
+            fault.enabled = false
+            try controller.applyL2Settings(settings, consent: nil)
+            let reaccepted = try XCTUnwrap(controller.currentL2Configuration)
+            XCTAssertGreaterThan(reaccepted.configRevision, accepted.configRevision)
+            try store.save(L2Settings(aiMasterEnabled: true, l2Enabled: !enabled, provider: .local))
+            reactivate()
+            let changed = try XCTUnwrap(controller.currentL2Configuration)
+            XCTAssertEqual(changed.configRevision, reaccepted.configRevision + 1)
+            XCTAssertEqual(changed.capabilityRevision, reaccepted.capabilityRevision + 1)
+            try assertScheduling(!enabled, revision: changed.configRevision)
+        }
+    }
+
     func testFaultedActivationWithoutAcceptedV2StartsDisabled() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-l2-fault-no-config")
         defer { try? FileManager.default.removeItem(at: directory) }

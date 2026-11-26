@@ -5,7 +5,7 @@
 - [现有字段实机记录](../plans/2026-11-22-windows-tsf-validation.md)在 Edge 158.0.4370.33 对普通单行框和未标注的合成验证码、支付框分别采样 10 次，无法用 TSF 状态、编辑锁或 `IS_DEFAULT` 区分。这只支持既有 L1 决策，不支持 AI 正向资格。
 - `platform-only/windows/tsf/src/target.rs` 的 `can_edit` 与 `input_scopes` 只验证既有编辑条件及输入范围。没有可验证的生产合作宿主、实际运行映像身份绑定或跨进程撤权证据。下面的原生实验只验证 TSF 属性行为，不提供授权正例。
 - `cargo test --locked --manifest-path platform-only/windows/tsf/Cargo.toml`：35 项单元测试及 1 项原生 COM 生命周期测试通过。结果仅验证现有 L1 和 Secure Mode，不含 L2 授权正例。
-- 不发放生产许可。合作方须在当前编辑会话提供与控件范围、context/view/HWND、运行映像和代次绑定的声明；要在真实第二进程验证合法字段与复制声明、换字段、过时代次、宿主撤权等反例。测试身份不能进入产品信任列表。该工作与 [`.lx` 模型前置检查](2026-11-25-windows-tsf-lx-quality.md) 是两个独立的前置门槛。
+- 不发放生产许可。合作方须在当前编辑会话提供与控件范围、context/view/HWND、运行映像和代次绑定的声明；要在真实第二进程验证合法字段与复制声明、换字段、过时代次、宿主撤权等反例。测试身份不能进入产品信任列表。[`.lx` 质量记录](2026-11-25-windows-tsf-lx-quality.md)仅适用于原离线模型方案，不是 [DeepSeek 云端 L2](../specs/2026-11-26-windows-tsf-deepseek-l2.md)的前提。
 
 ## 原生属性探针
 
@@ -17,4 +17,4 @@
 - 旧 edit cookie 返回 `TF_E_NOLOCK (0x80040201)`，结果为空；清掉宿主声明后，同一属性对象在新的同步 edit session 读取为空。另一个 document/context 可独立发布完全相同的 GUID 和代次，证明属性本身不绑定控件或宿主身份。
 - 不使用 `GetAppProperty` 的成功返回作为准入。若继续用这条传输路径，宿主声明仍须明确覆盖范围及代次，覆盖范围不得跨入任何敏感或未知区间；TIP 须与实际自有组合范围的两个端点比较，并在真实合作进程中验证映像、换焦点和撤权。探针只验证单进程原生 TSF 行为，未加载 TIP，未验证跨进程撤权，也未开放生产准入。
 
-TSF 原有回归通过：35 个单元测试和 1 个原生 Secure Mode COM 测试。
+星标补充候选布局接入后，TSF 38 个单元测试及 1 个原生 Secure Mode COM 测试通过。其中原生弹窗测试用测试候选验证星标、L1 编号和过期点击；产品调用仍传空候选，没有发送 DeepSeek 请求，也没有系统 L2 选词路径。

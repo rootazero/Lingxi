@@ -45,7 +45,7 @@ struct SelectionPreferencePerformanceTests {
         var requests = 0
         let ai = RustAIHostBridge(host: host, handleEpoch: 7, clock: { clock.now })
         let port = TrackBProviderPort(rank: { _ in Issue.record("Unexpected legacy rank") },
-            continuation: { _ in Issue.record("Unexpected continuation") }, cancel: { _ in }, revoke: { _ in },
+            cancel: { _ in }, revoke: { _ in },
             invalidate: {}, l2: { requests += 1; pending = ($0, $1) })
         let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: 7, provider: port, timers: timers, clock: { clock.now })
         let publisher = ExpressionPerformancePublisher()

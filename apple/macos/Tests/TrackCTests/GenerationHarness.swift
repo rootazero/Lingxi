@@ -124,7 +124,7 @@ final class TrackCHarness {
         let bridge = RecordingBridge(RustAIHostBridge(host: host, handleEpoch: 7, clock: { clock.now }))
         self.bridge = bridge
         trackB = TrackBCoordinator(bridge: bridge, handleEpoch: 7,
-            provider: TrackBProviderPort(rank: { _ in }, continuation: { _ in }, cancel: { _ in }, revoke: { _ in }),
+            provider: TrackBProviderPort(rank: { _ in }, cancel: { _ in }, revoke: { _ in }),
             timers: timers, clock: { clock.now })
         trackB.activate(session: 1, activation: 4, client: 3,
                         config: TrackBConfig(localEnabled: true, continuationEnabled: false, cloudPolicy: policy),

@@ -193,7 +193,7 @@ final class PersonalExpressionPerformanceTests: XCTestCase {
             var pending: (AIL2Request, AIRequestStamp)?
             var providerRequests = 0
             let bridge = RustAIHostBridge(host: host, handleEpoch: 7, clock: { now })
-            let port = TrackBProviderPort(rank: { _ in XCTFail("legacy rank") }, continuation: { _ in XCTFail("legacy continuation") },
+            let port = TrackBProviderPort(rank: { _ in XCTFail("legacy rank") },
                 cancel: { _ in }, revoke: { _ in }, invalidate: {},
                 l2: { providerRequests += 1; pending = ($0, $1) })
             let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 7, provider: port, timers: timers, clock: { now })

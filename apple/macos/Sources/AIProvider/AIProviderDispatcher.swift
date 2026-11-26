@@ -8,10 +8,10 @@ import HostSupport
 ///    跑到返回，slot 由 Provider 在物理返回时释放，且绝不向已撤销的 handle 投递；
 ///  - `deliver` 在回调时刻采样宿主物理 `now_ms` 后调用 bridge 的 deliver。
 ///
-/// Task 8：依赖 ProviderRouter（V2），通过 V1 入口（``submitRank(_:)`` /
-/// ``submitContinuation(_:)``）走默认 local 路由以保留既有 AIProviderTests 11 个
-/// 用例；新 V2 入口（``submitRankV2`` / ``submitContinuationV2``）走请求里冻结的
-/// mode 路由，cancel / revoke 严格按原 stamp 找原 Provider，绝不读当前模式。
+/// Task 8：依赖 ProviderRouter（V2）。V1 rank 入口（``submitRank(_:)``）走默认
+/// local 路由以保留既有 AIProviderTests 用例；V2 入口（``submitRankV2`` /
+/// ``submitContinuationV2``）走请求里冻结的 mode 路由，cancel / revoke 严格按原
+/// stamp 找原 Provider，绝不读当前模式。
 public actor AIProviderDispatcher {
     public typealias Deliver = @Sendable (AIProviderResult) async -> Void
 
@@ -55,18 +55,8 @@ public actor AIProviderDispatcher {
         submitRankV2(v2)
     }
 
-    public func submitContinuation(_ request: OwnedContinuationRequest) {
-        let v2 = OwnedContinuationRequestV2(
-            stamp: request.stamp,
-            anchor: request.payload.anchor,
-            context: request.payload.context,
-            requestConfig: Self.localOnlyConfig
-        )
-        submitContinuationV2(v2)
-    }
-
-    /// V1 入口的兜底：local 模式、revision=0、不带 ModelIdentity。Production 实际
-    /// 路径只会经 V2 入口进来；V1 入口仅给现有 AIProviderTests 11 个用例使用。
+    /// V1 rank 入口的兜底：local 模式、revision=0、不带 ModelIdentity。Production 实际
+    /// 路径只会经 V2 入口进来；该入口仅保留给既有 AIProviderTests。
     private static let localOnlyConfig = L2RequestConfigV2(
         mode: .local,
         configRevision: 0,

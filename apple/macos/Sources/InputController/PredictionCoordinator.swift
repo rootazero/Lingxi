@@ -28,7 +28,6 @@ public struct TrackBProviderPort: Sendable {
     public let l3Admissible: @MainActor @Sendable () -> Bool
     public let l2: @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void
     public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
-    public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
     public let cancel: @MainActor @Sendable (AIRequestStamp) -> Void
     public let revoke: @MainActor @Sendable (UInt64) -> Void
     public let admit: Admit
@@ -39,7 +38,6 @@ public struct TrackBProviderPort: Sendable {
     /// 后三个 cloud 钩子默认放行/no-op：既有测试 fake 源码兼容；生产 cloud 必须用
     /// ``dispatching(_:gate:)``，不得依赖默认 no-op 准入。
     public init(rank: @escaping @MainActor @Sendable (OwnedRankRequestV2) -> Void,
-                continuation: @escaping @MainActor @Sendable (OwnedContinuationRequestV2) -> Void,
                 cancel: @escaping @MainActor @Sendable (AIRequestStamp) -> Void,
                 revoke: @escaping @MainActor @Sendable (UInt64) -> Void,
                 admit: @escaping Admit = { _, _, _ in true },
@@ -53,7 +51,6 @@ public struct TrackBProviderPort: Sendable {
         self.l3 = l3; self.cancelL3 = cancelL3; self.invalidateL3 = invalidateL3; self.l3Admissible = l3Admissible
         self.l2 = l2
         self.rank = rank
-        self.continuation = continuation
         self.cancel = cancel
         self.revoke = revoke
         self.admit = admit
@@ -66,7 +63,6 @@ public struct TrackBProviderPort: Sendable {
     public static func dispatching(_ dispatcher: AIProviderDispatcher) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
-            continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
             cancel: { stamp in Task { await dispatcher.cancel(stamp) } },
             revoke: { epoch in Task { await dispatcher.revoke(handleEpoch: epoch) } }
         )
@@ -83,7 +79,6 @@ public struct TrackBProviderPort: Sendable {
                                    l3Dispatcher: AIL3ProviderDispatcher? = nil) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
-            continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
             cancel: { stamp in
                 gate.cancel(stamp)
                 l2Dispatcher?.cancel(stamp)

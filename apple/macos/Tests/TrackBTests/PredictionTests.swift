@@ -78,7 +78,7 @@ final class TrackBTests: XCTestCase {
         try h.type("ni")
         let request = try h.wakeRank()
         h.succeed(request, order: h.reversedIds(request))
-        XCTAssertTrue(h.provider.continuations.isEmpty, "续写派发已退役")
+        XCTAssertTrue(h.publisher.displays.isEmpty)
         XCTAssertNil(h.coordinator.ready)
         XCTAssertNil(h.coordinator.visibleContinuationToken)
     }
@@ -90,7 +90,7 @@ final class TrackBTests: XCTestCase {
         let request = try h.wakeRank()
         let base = h.texts(request)
         h.succeed(request, order: h.reversedIds(request))
-        XCTAssertTrue(h.provider.continuations.isEmpty, "发布失败终态关闭 cohort，不派发续写、不重试")
+        XCTAssertTrue(h.publisher.displays.isEmpty)
         let recovered = try XCTUnwrap(h.publisher.recovered.last)
         XCTAssertEqual(recovered.candidates.prefix(base.count).map(\.text), base, "恢复 hook 必须在 Rust Reset 之后")
         XCTAssertEqual(recovered.preedit, composing.preedit, "不清组成、不丢 marked text")
@@ -172,7 +172,7 @@ final class TrackBTests: XCTestCase {
         XCTAssertTrue(h.publisher.published.isEmpty)
         XCTAssertTrue(h.publisher.recovered.isEmpty, "安全输入期间不得重新展示候选")
         XCTAssertEqual(h.publisher.recoveryHides, 1)
-        XCTAssertTrue(h.provider.continuations.isEmpty)
+        XCTAssertTrue(h.publisher.displays.isEmpty)
         let frame = try h.press { .moveSelection(delta: 0, nowMs: $0) }
         XCTAssertEqual(frame.preedit, composing.preedit, "隐藏 UI 不清组成")
         XCTAssertNil(frame.commit)
@@ -184,7 +184,6 @@ final class TrackBTests: XCTestCase {
         let request = try h.wakeRank()
         let base = h.texts(request)
         h.fail(request)
-        XCTAssertTrue(h.provider.continuations.isEmpty, "续写派发已退役")
         XCTAssertTrue(h.publisher.displays.isEmpty)
         XCTAssertNil(h.coordinator.ready)
         let committed = try h.press { .space(nowMs: $0) }
@@ -195,7 +194,7 @@ final class TrackBTests: XCTestCase {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         h.fail(try h.wakeRank())
-        XCTAssertTrue(h.provider.continuations.isEmpty)
+        XCTAssertTrue(h.publisher.displays.isEmpty)
         let hides = h.publisher.hides
         try h.type("h")
         XCTAssertNil(h.coordinator.ready)
@@ -220,7 +219,7 @@ final class TrackBTests: XCTestCase {
         h.clock.now += 200
         h.timers.fireAll()
         XCTAssertTrue(h.provider.ranks.isEmpty)
-        XCTAssertTrue(h.provider.continuations.isEmpty)
+        XCTAssertTrue(h.publisher.displays.isEmpty)
     }
 
     func testEveryEventTheCoordinatorSendsIsAcceptedByRust() throws {
@@ -242,7 +241,7 @@ final class TrackBTests: XCTestCase {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         h.fail(try h.wakeRank())
-        XCTAssertTrue(h.provider.continuations.isEmpty, "续写派发已退役")
+        XCTAssertTrue(h.publisher.displays.isEmpty)
         XCTAssertNil(h.coordinator.ready, "无生产 ready 可接受")
         XCTAssertEqual(h.coordinator.rejectedEvents, 0)
     }

@@ -178,8 +178,8 @@ final class V2PublicationFlowTests: XCTestCase {
             expected_preedit: "ni", expected_commit: "本地甲")
         h.emit(.continuationRequestV2(identity: h.bridge.id, arg0: 0, arg1: 0,
             payload: AIContinuationProviderRequest(anchor: anchor, context: context), requestConfig: frozen))
-        // 续写生产入口退役：兼容 decoder 仍解出 effect，但协调器不得再派发 continuation。
-        XCTAssertTrue(h.provider.continuations.isEmpty, "continuationRequestV2 已退役")
+        // 续写生产入口退役：兼容 decoder 仍解出 effect，但协调器不得发布续写 UI。
+        XCTAssertNil(h.publisher.publication, "continuationRequestV2 不得发布 V2 publication")
     }
 }
 

@@ -361,7 +361,6 @@ private final class CoordinatorFixture {
         let clock = self.clock
         publisher.acceptsL2 = acceptsL2
         let port = TrackBProviderPort(rank: { _ in XCTFail("must not use Rank") },
-            continuation: { _ in XCTFail("must not use Continuation") },
             cancel: { recorder.cancels.append($0) }, revoke: { _ in },
             l2: { recorder.requests.append(($0, $1)) })
         let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 5, provider: port,

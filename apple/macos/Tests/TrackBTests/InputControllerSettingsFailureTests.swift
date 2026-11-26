@@ -29,7 +29,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let bridge = RecordingBridgeForL2()
         let timers = ManualTimers()
         let provider = TrackBProviderPort(
-            rank: { _ in }, continuation: { _ in }, cancel: { _ in }, revoke: { _ in },
+            rank: { _ in }, cancel: { _ in }, revoke: { _ in },
             updateFacts: { facts, configuration in gate?.update(facts: facts, configuration: configuration) })
         let coordinator = TrackBCoordinator(
             bridge: bridge, handleEpoch: 1,

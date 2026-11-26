@@ -91,7 +91,6 @@ private final class ExpressionHarness {
         let clock = clock
         let bridge = RustAIHostBridge(host: host, handleEpoch: 7, clock: { clock.now })
         let port = TrackBProviderPort(rank: { _ in XCTFail("legacy rank") },
-            continuation: { _ in XCTFail("legacy continuation") },
             cancel: { [weak self] in self?.dispatcher.cancel($0) },
             revoke: { [weak self] _ in self?.dispatcher.revoke() },
             invalidate: { [weak self] in self?.dispatcher.invalidate() },

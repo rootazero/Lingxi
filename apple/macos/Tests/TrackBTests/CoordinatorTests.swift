@@ -36,6 +36,61 @@ final class CloudCoordinatorTests: XCTestCase {
                        [f.owner.identity.composition_revision, f.owner.identity.composition_revision])
     }
 
+    func testStaleFailureOrResultCannotEndSameGenerationReplacementRequest() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        try f.dispatchCurrentRequest()
+        XCTAssertEqual(f.recorder.requests.count, 2)
+
+        // A's failure is stale once the same-generation B owns pendingL2.
+        f.coordinator.rejectL2(f.owner)
+        XCTAssertEqual(f.recorder.requests.count, 2)
+        XCTAssertEqual(f.recorder.cancels, [])
+
+        // A's late result is cancelled, not delivered into Rust; B remains live.
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        XCTAssertEqual(f.recorder.cancels, [f.owner])
+        f.coordinator.rejectL2(f.recorder.requests[1].1)
+        XCTAssertEqual(f.recorder.cancels, [f.owner, f.recorder.requests[1].1],
+                       "replacement B remains the current owner after stale A")
+    }
+
+    func testDeferredLocalFollowUpReplaysOnlyAfterAcceptedDelivery() throws {
+        let accepted = try CoordinatorFixture(acceptsL2: true, withCandidate: true, timingEligible: false)
+        try accepted.deferCurrentFollowUp()
+        accepted.queueReplacementRequest()
+        accepted.coordinator.deliverL2(try accepted.delivery(at: 0))
+        XCTAssertEqual(accepted.recorder.requests.count, 2,
+                       "accepted current result is the only replay trigger")
+
+        let refused = try CoordinatorFixture(acceptsL2: true, withCandidate: true, timingEligible: false)
+        try refused.deferCurrentFollowUp()
+        refused.coordinator.rejectL2(refused.owner)
+        XCTAssertEqual(refused.recorder.requests.count, 1)
+
+        let cancelled = try CoordinatorFixture(acceptsL2: true, withCandidate: true, timingEligible: false)
+        try cancelled.deferCurrentFollowUp()
+        cancelled.coordinator.freezePendingL2()
+        XCTAssertEqual(cancelled.recorder.requests.count, 1)
+    }
+
+    func testDeferredLocalFollowUpDoesNotReplayAfterDeadline() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true, timingEligible: false)
+        try f.deferCurrentFollowUp()
+        f.clock.now = 1_000
+        f.coordinator.rejectL2(f.owner)
+        XCTAssertEqual(f.recorder.requests.count, 1,
+                       "an expired request cannot replay its deferred follow-up")
+    }
+
+    func testDeferredLocalFollowUpDoesNotReplayAfterRustRejection() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true, timingEligible: false)
+        try f.deferCurrentFollowUp()
+        f.bridge.rejectL2 = true
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        XCTAssertEqual(f.recorder.requests.count, 1,
+                       "Rust rejection must not replay an unaccepted result")
+    }
+
     func testExpiredHistoryIsPushedOnNextCompositionEvent() throws {
         let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
         let receipt = try XCTUnwrap(
@@ -233,7 +288,7 @@ private final class CoordinatorFixture {
     var clears: Int { publisher.l2Clears - baselineClears }
 
     init(acceptsL2: Bool, withCandidate: Bool, policy: CloudPolicy? = localDispatchPolicy(),
-         expectDispatch: Bool = true, aiEnabled: Bool = true) throws {
+         expectDispatch: Bool = true, aiEnabled: Bool = true, timingEligible: Bool = true) throws {
         let recorder = self.recorder
         let timers = self.timers
         let publisher = self.publisher
@@ -274,7 +329,7 @@ private final class CoordinatorFixture {
             privacy: .local, stamp: stamp,
             payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
                 selected_prefix: "", remaining_key_digest: d, association_mode: .disabledWithoutContext,
-                context: nil, l1_preview: []))
+                context: nil, l1_preview: [], timing_eligible: timingEligible))
         let batch = OwnedAIBatch(identity: identity, effects: [
             .l2Request(identity: identity, arg0: 9, arg1: identity.generation, payload: request)
         ])
@@ -294,6 +349,32 @@ private final class CoordinatorFixture {
         // 与本次 pending stamp 完全匹配的 kind 28 overlay（生产 schema；空/单候选两态）。
         bridge.overlay = try AIL2WireCodec.decodeOverlay(
             Self.overlayPayload(stamp: self.stamp, withCandidate: withCandidate))
+    }
+
+    func delivery(at index: Int) throws -> AIL2ResultDelivery {
+        let (request, owner) = recorder.requests[index]
+        let raw = AIL2ProviderRawResult(stamp: request.stamp, words: self.raw.words, associations: [])
+        return try AIL2WireResultEncoder.delivery(raw, owner: owner)
+    }
+
+    func deferCurrentFollowUp() throws {
+        clock.now = 100
+        coordinator.fire(owner.identity, kind: .debounce, deadline: 100, token: 3)
+    }
+
+    func queueReplacementRequest() {
+        let id = owner.identity
+        let replacement = AIIdentity(session_id: id.session_id, generation: id.generation, request_id: 10,
+            cohort_id: id.cohort_id, client_token: id.client_token, activation_token: id.activation_token,
+            input_epoch: id.input_epoch, composition_revision: id.composition_revision,
+            context_revision: id.context_revision, candidate_revision: id.candidate_revision,
+            publication_revision: id.publication_revision, anchor_revision: id.anchor_revision,
+            frame_generation: id.frame_generation, transaction_id: 0, apply_nonce: 0)
+        let base = recorder.requests[0].0
+        let request = AIL2Request(request_id: 10, generation: id.generation, deadline_ms: 1_000,
+            privacy: .local, stamp: base.stamp, payload: base.payload)
+        bridge.next = .init(identity: replacement, effects: [
+            .l2Request(identity: replacement, arg0: 10, arg1: id.generation, payload: request)])
     }
 
     func dispatchCurrentRequest() throws {
@@ -383,6 +464,7 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
     var next: OwnedAIBatch?
     /// 非 nil 时 `deliverL2` 返回一个真实的 kind 28 overlay effect（模拟 Rust 已校验的投影）。
     var overlay: AIL2ValidatedOverlay?
+    var rejectL2 = false
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
         events.append(event)
         defer { next = nil }
@@ -390,6 +472,7 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
     }
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2.append(result)
+        if rejectL2 { throw CancellationError() }
         guard let overlay else { return .init(identity: result.owner.identity, effects: []) }
         return .init(identity: result.owner.identity,
                      effects: [.l2Overlay(identity: result.owner.identity, payload: overlay)])

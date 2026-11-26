@@ -1052,7 +1052,7 @@ public final class TrackBCoordinator {
     }
 
     /// 平台 Timer 早到则按剩余时间重排；只送已登记的 token 与绝对 deadline。
-    private func fire(_ id: AIIdentity, kind: AITimerKind, deadline: UInt64, token: UInt64) {
+    func fire(_ id: AIIdentity, kind: AITimerKind, deadline: UInt64, token: UInt64) {
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
         let now = clock()
         os_log(.error, log: logger, "[Timer] fire kind=%{public}@ deadline=%{public}llu now=%{public}llu token=%{public}llu",

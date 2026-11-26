@@ -318,6 +318,44 @@ import Testing
         }
     }
 
+    @Test("An old Cloud result cannot cancel replacement work on the real Rust FFI seam")
+    func oldResultCannotCancelReplacementWork() async throws {
+        let rig = try CoordinatorRig(provider: "cloud")
+        defer { try? rig.close() }
+        rig.transport.operation.suspended = true
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.transport.operation.wait != nil }
+        #expect(rig.transport.operation.starts == 1)
+
+        // Reset/retype through the production input and coordinator paths while A is still in flight.
+        rig.transport.suspendNewOperations = true
+        try rig.invalidate("reset")
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.transport.additionalOperations.first?.wait != nil }
+        let replacement = try #require(rig.transport.additionalOperations.first)
+        #expect(rig.engine.requests.count == 2 && replacement.starts == 1)
+        #expect(rig.coordinator.requestDeadlineMs != nil)
+
+        // A's transport callback is deliberately released after B has been admitted and suspended.
+        rig.transport.operation.release()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.coordinator.lastError == nil)
+        #expect(rig.coordinator.requestDeadlineMs != nil)
+        #expect(rig.engine.deliveries.isEmpty)
+
+        replacement.release()
+        await settle { rig.coordinator.publication != nil || rig.coordinator.lastError != nil }
+        #expect(rig.coordinator.lastError == nil)
+        let overlay = try #require(rig.coordinator.publication)
+        #expect(overlay.candidates.map(\.text) == ["浩"])
+        #expect(rig.engine.deliveries.count == 1)
+        #expect(rig.engine.deliveries.first?.identity == rig.engine.requests.last?.identity)
+    }
+
     @Test("Real runtime raw delivery yields Rust tokens and one trusted commit/learning/persistence cycle", arguments: ["local", "cloud"])
     func nativeSelection(provider: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

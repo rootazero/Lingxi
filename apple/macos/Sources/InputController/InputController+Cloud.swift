@@ -180,7 +180,7 @@ extension InputController {
 
     /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。
     func currentCloudPolicy() -> CloudPolicy? {
-        guard !cloudSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
+        guard !cloudSettingsFault, !l2SettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
         let consent = currentL2Consent
         let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
         // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2Configuration
@@ -308,6 +308,7 @@ extension InputController {
 
         config = updated
         reconcileWubiScheme(updated, client: nil)
+        guard !l2SettingsFault else { return }
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         if let coordinator = trackB {
@@ -348,10 +349,13 @@ extension InputController {
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
         try persistCloudSettings(settings)
-        l2ConfigRevision = configRevision
-        l2CapabilityRevision = capabilityRevision
         currentCloudSettings = settings
         cloudSettingsFault = false
+        // Persist the independent provider edits, but defer AI publication until
+        // a successful settings transaction clears the L2 fault.
+        guard !l2SettingsFault else { return }
+        l2ConfigRevision = configRevision
+        l2CapabilityRevision = capabilityRevision
         publishCloudSettingsChange(preserveCloudOwnership: preserveCloudOwnership)
     }
 

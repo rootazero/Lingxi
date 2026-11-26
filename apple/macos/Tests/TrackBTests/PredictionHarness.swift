@@ -33,17 +33,14 @@ final class ManualTimers: TrackBTimerScheduling {
 final class RecordingProvider: @unchecked Sendable {
     private let lock = NSLock()
     private var rankRequests: [OwnedRankRequestV2] = []
-    private var continuationRequests: [OwnedContinuationRequestV2] = []
     private var cancelled: [AIRequestStamp] = []
 
     var ranks: [OwnedRankRequestV2] { lock.withLock { rankRequests } }
-    var continuations: [OwnedContinuationRequestV2] { lock.withLock { continuationRequests } }
     var cancels: [AIRequestStamp] { lock.withLock { cancelled } }
 
     var port: TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in self.lock.withLock { self.rankRequests.append(request) } },
-            continuation: { request in self.lock.withLock { self.continuationRequests.append(request) } },
             cancel: { stamp in self.lock.withLock { self.cancelled.append(stamp) } },
             revoke: { _ in }
         )
@@ -180,13 +177,6 @@ final class TrackBHarness {
         clock.now += 10
         coordinator.deliver(AIProviderResult(stamp: request.stamp, status: .failure, kind: .rank, error_code: 1,
                                              output: .none))
-    }
-
-    func continueWith(_ suffix: String) throws {
-        let request = try XCTUnwrap(provider.continuations.last, "应派发 ContinuationRequest")
-        clock.now += 10
-        coordinator.deliver(AIProviderResult(stamp: request.stamp, status: .success, kind: .continuation,
-                                             error_code: 0, output: .continuation(suffix)))
     }
 
     /// Track A 真实按键（提交或导航），返回帧。

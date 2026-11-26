@@ -267,10 +267,23 @@ final class CloudL2IntegrationTests: XCTestCase {
             consent: CloudL2Fixtures.consent)
         h.type("ni")
         h.wake()
+        let l1Before = try XCTUnwrap(h.panel.currentFrame).candidates.map(\.text)
+        XCTAssertFalse(l1Before.isEmpty)
+        XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains {
+            if case .l2Request = $0 { return true }; return false
+        }, "Rust must issue an L2 request before the clock advances")
+        let eventsBeforeExpiry = h.bridge.events.count
         h.clock.now += 7_700
         await h.quiesce()
+        XCTAssertTrue(h.bridge.events.dropFirst(eventsBeforeExpiry).contains {
+            if case .reset(_, .providerFailure) = $0 { return true }; return false
+        }, "the expired request must reach the host failure handler")
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
         XCTAssertEqual(h.localL2.requests.count, 0)
+        XCTAssertEqual(h.panel.currentFrame?.candidates.map(\.text), l1Before,
+                       "deadline failure must preserve the existing L1 candidates and order")
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+        XCTAssertEqual(h.client.insertions.count, h.baselineInsertions)
     }
 
     func testCompositionChangeDoesNotCancelInFlightCloudTask() async throws {

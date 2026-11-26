@@ -85,14 +85,20 @@ func request(scheme: String = "quanpin", privacy: AIL2Privacy = .cloud,
 
 @MainActor final class OfflineTransport: IOSAICloudTransport {
     let operation: OfflineOperation
+    var additionalOperations: [OfflineOperation] = []
     var preparations = 0
     var suspendPreparation = false
+    var suspendNewOperations = false
     var preparation: CheckedContinuation<Void, Never>?
     init(response: Data) { operation = OfflineOperation(response: response) }
     func makeOperation() async throws(IOSAIProviderError) -> any IOSAICloudOperation {
         preparations += 1
         if suspendPreparation { await withCheckedContinuation { preparation = $0 } }
-        return operation
+        guard preparations > 1 else { return operation }
+        let next = OfflineOperation(response: operation.response)
+        next.suspended = suspendNewOperations
+        additionalOperations.append(next)
+        return next
     }
     func release() { preparation?.resume(); preparation = nil }
 }

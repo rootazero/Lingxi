@@ -176,10 +176,25 @@ final class V2PublicationFlowTests: XCTestCase {
             key_span: 2, kind: .word, text: "本地甲"), phonetic_len: 2,
             marked_range: AIUtf16Span(location: 0, length: 2),
             expected_preedit: "ni", expected_commit: "本地甲")
-        h.emit(.continuationRequestV2(identity: h.bridge.id, arg0: 0, arg1: 0,
-            payload: AIContinuationProviderRequest(anchor: anchor, context: context), requestConfig: frozen))
-        // 续写生产入口退役：兼容 decoder 仍解出 effect，但协调器不得再派发 continuation。
-        XCTAssertTrue(h.provider.continuations.isEmpty, "continuationRequestV2 已退役")
+        let request = AIContinuationProviderRequest(anchor: anchor, context: context)
+
+        // Exercise both compatibility effect kinds, rather than only the V2 decoder path.
+        let retiredEffects: [OwnedAIEffect] = [
+            .continuationRequest(identity: h.bridge.id, arg0: 0, arg1: 0, payload: request),
+            .continuationRequestV2(identity: h.bridge.id, arg0: 0, arg1: 0,
+                                   payload: request, requestConfig: frozen)
+        ]
+        for effect in retiredEffects {
+            h.emit(effect)
+        }
+
+        XCTAssertEqual(h.provider.ranks.count, 1,
+                       "retired continuation effects must not start provider work or route to rank")
+        XCTAssertTrue(h.publisher.continuationDisplays.isEmpty,
+                      "retired continuation effects must not attempt display")
+        XCTAssertNil(h.coordinator.ready)
+        XCTAssertNil(h.coordinator.visibleContinuationToken)
+        XCTAssertNil(h.publisher.publication, "continuation effects must not publish V2 order")
     }
 }
 
@@ -233,7 +248,8 @@ private final class V2FlowPublisher: TrackBPublishing {
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { false }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { nil }
     func resetAfterPublicationFailure() { recoveries += 1 }
-    func showContinuation(_ display: ContinuationDisplay) {}
+    var continuationDisplays: [ContinuationDisplay] = []
+    func showContinuation(_ display: ContinuationDisplay) { continuationDisplays.append(display) }
     func hideContinuation() {}
     func canPublishV2Order(_ prepared: OwnedPreparedOrderV2, geometryRevision: UInt64) -> Bool { allowsV2 }
     func initialV2PageCount() -> UInt32? { initialPage }

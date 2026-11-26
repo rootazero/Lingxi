@@ -37,17 +37,14 @@ final class ManualTimers: TrackBTimerScheduling {
 final class RecordingProvider: @unchecked Sendable {
     private let lock = NSLock()
     private var rankRequests: [OwnedRankRequestV2] = []
-    private var continuationRequests: [OwnedContinuationRequestV2] = []
     private var cancelled: [AIRequestStamp] = []
 
     var ranks: [OwnedRankRequestV2] { lock.withLock { rankRequests } }
-    var continuations: [OwnedContinuationRequestV2] { lock.withLock { continuationRequests } }
     var cancels: [AIRequestStamp] { lock.withLock { cancelled } }
 
     var port: TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in self.lock.withLock { self.rankRequests.append(request) } },
-            continuation: { request in self.lock.withLock { self.continuationRequests.append(request) } },
             cancel: { stamp in self.lock.withLock { self.cancelled.append(stamp) } },
             revoke: { _ in }
         )
@@ -171,11 +168,9 @@ final class TrackBHarness {
                                              output: .none))
     }
 
-    /// 独立续写（association / continuation）生产入口已退役：`provider.continuations` 必须始终为空。
-    /// 保留一个显式断言入口，避免调用方误以为仍可注入续写结果。
+    /// 独立续写（association / continuation）生产入口已退役：不得展示或产生可接受记录。
+    /// 断言真实发布面与协调器状态，而不是不存在的 provider 计数。
     func assertNoContinuationDispatched(file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(provider.continuations.isEmpty, "退役续写不得派发 ContinuationRequestV2",
-                      file: file, line: line)
         XCTAssertTrue(publisher.displays.isEmpty, "退役续写不得展示", file: file, line: line)
         XCTAssertNil(coordinator.ready, "退役续写不得产生可接受记录", file: file, line: line)
     }

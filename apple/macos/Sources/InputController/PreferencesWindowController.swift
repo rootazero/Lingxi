@@ -2381,7 +2381,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                                       apiKey: key,
                                       responseSpeed: selectedResponseSpeed())
         do {
-            if let controller = InputController.active {
+            if let controller = activeController() {
                 try controller.applyCloudSettings(settings)
             } else {
                 try Self.persistWithoutRuntime(settings)
@@ -2734,6 +2734,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 根据当前加载的 L2 设置 + endpoint 推导「当前不可用原因」。
     /// 映射与 `InputController.cloudPolicy(for:consent:endpoint:)` 一致：仅在主线程读写控件。
     private func updateL2Status(settings: L2Settings, endpoint: String) {
+        if activeController()?.l2SettingsFault == true {
+            showAIStatus("AI 运行已暂停：请重新保存 AI 设置。", error: true)
+            return
+        }
         let reason = Self.l2UnavailableReason(settings: settings, endpoint: endpoint)
         showAIStatus(reason, error: false)
     }
@@ -2794,12 +2798,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func aiEnabledChanged(_ sender: NSButton) {
         loadedL2.aiMasterEnabled = sender.state == .on
+        refreshL3Status()
     }
 
     @objc private func l2EnabledChanged(_ sender: NSButton) {
         loadedL2.l2Enabled = sender.state == .on
         // 旧联想开关已下线：不再有任何 UI / 存储路径把它重新拨回 true。
         loadedL2.l2AssociationEnabled = false
+        refreshL3Status()
     }
 
     @objc private func modeChanged(_ sender: NSPopUpButton) {
@@ -2858,9 +2864,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             showL3StatusText("已取消：未启用自动句界纠错。", error: false)
             return
         }
+        grantL3Auto(origin: origin)
+    }
+
+    /// Completes the grant after the user confirms the disclosure.
+    func grantL3Auto(origin: String) {
         loadedL2.l3AutoSentenceCorrection = true
         persistL3Auto(enable: true, origin: origin)
     }
+
+    var l3AutoStatusText: String { l3AutoStatusLabel.stringValue }
 
     private func disableL3Auto() {
         loadedL2.l3AutoSentenceCorrection = false
@@ -2872,61 +2885,44 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         CloudL2Configuration.canonicalOrigin(forEndpoint: settingsStore.load().endpoint)
     }
 
-    /// 落盘顺序：撤回时先删 consent（fail-closed），启用时先写 settings + consent 再下推。
+    /// 设置与授权在同一事务内保存；nil L3 授权明确撤销。
     private func persistL3Auto(enable: Bool, origin: String?) {
-        let store = activeStore()
-        if !enable {
-            loadedL2.l3AutoSentenceCorrection = false
-            loadedL2.l3AutoConsent = nil
-            do {
-                // 先删除授权文件，再落 false：中途失败也不会留下「开关关 + 授权在」之外的窗口。
-                try store.deleteL3AutoConsent()
-                loadedL3Consent = nil
-                if let controller = InputController.active {
-                    try controller.applyL2Settings(loadedL2, consent: nil)
-                } else {
-                    try store.save(loadedL2)
-                }
+        let consent: L3AutoConsent?
+        if enable {
+            guard let origin, let granted = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent,
+                                                                              origin: origin) else {
+                loadedL2.l3AutoSentenceCorrection = false
                 l3AutoCheckbox.state = .off
                 refreshL3Status()
-                showL3StatusText("自动句界纠错已关闭，授权已撤销。", error: false)
-            } catch {
-                // 删除失败就保持关闭意图可见，但状态标注为受限。
-                l3AutoCheckbox.state = .off
-                refreshL3Status()
-                showL3StatusText("关闭失败：授权未删除。\(Self.describe(error))", error: true)
+                showL3StatusText("启用失败：授权版本已耗尽。", error: true)
+                return
             }
-            return
+            consent = granted
+        } else {
+            consent = nil
         }
-        guard let origin, let consent = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent,
-                                                                          origin: origin) else {
-            loadedL2.l3AutoSentenceCorrection = false
-            l3AutoCheckbox.state = .off
-            refreshL3Status()
-            showL3StatusText("启用失败：授权版本已耗尽。", error: true)
-            return
-        }
-        loadedL3Consent = consent
+        loadedL2.l3AutoSentenceCorrection = enable
         loadedL2.l3AutoConsent = consent
+        let controller = activeController()
         do {
-            if let controller = InputController.active {
-                // applyL2Settings 同时落盘 settings 与独立 L3 consent。
+            if let controller {
                 try controller.applyL2Settings(loadedL2, consent: nil)
             } else {
-                try store.save(loadedL2)
-                try store.saveL3AutoConsent(consent)
+                try activeStore().save(loadedL2)
             }
-            l3AutoCheckbox.state = .on
+            loadedL3Consent = consent
+            l3AutoCheckbox.state = enable ? .on : .off
             refreshL3Status()
-            showL3StatusText("自动句界纠错已启用（可随时关闭并撤回授权）。", error: false)
+            if !enable {
+                showL3StatusText("已保存关闭设置，授权已撤销。", error: false)
+            }
         } catch {
-            // 未落盘就不宣称已启用。
-            loadedL2.l3AutoSentenceCorrection = false
-            loadedL2.l3AutoConsent = nil
-            loadedL3Consent = nil
-            l3AutoCheckbox.state = .off
-            refreshL3Status()
-            showL3StatusText("保存失败：L3 设置未落盘，保持关闭。\(Self.describe(error))", error: true)
+            let saved = (controller?.l2SettingsStore ?? activeStore()).load()
+            loadedL2.l3AutoSentenceCorrection = saved.l3AutoSentenceCorrection
+            loadedL2.l3AutoConsent = saved.l3AutoConsent
+            loadedL3Consent = saved.l3AutoConsent
+            l3AutoCheckbox.state = saved.l3AutoSentenceCorrection ? .on : .off
+            showL3StatusText("保存失败：未提交所请求的 L3 设置和授权变更。\(Self.describe(error))", error: true)
         }
     }
 
@@ -2934,16 +2930,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshL3Status() {
         // consent 只对当前选中供应商 origin 有效；Endpoint 无效时为空串（恒不授权）。
         let origin = currentCloudOrigin ?? ""
+        let hostAvailability = L3AutoConsentPolicy.currentHostAvailability()
         let status = L3AutoConsentPolicy.status(
+            aiMasterEnabled: loadedL2.aiMasterEnabled,
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
             consent: loadedL3Consent,
             origin: origin,
-            hostAvailability: L3AutoConsentPolicy.currentHostAvailability())
-        // 展示态统一使用 `l3AutoCorrectionEffective` 口径（开关且有效 consent），
-        // 与配置层 / 门禁层的判定保持同一语义。
-        let effective = PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: loadedL2.l3AutoSentenceCorrection, consent: loadedL3Consent, origin: origin)
+            hostAvailability: hostAvailability)
+        // 展示态使用与运行时相同的完整门槛；未证实宿主和关闭总开关都不能显示已生效。
+        let effective = activeController()?.l2SettingsFault != true && L3AutoConsentPolicy.isEffective(
+            aiMasterEnabled: loadedL2.aiMasterEnabled,
+            enabled: loadedL2.l3AutoSentenceCorrection,
+            provider: loadedL2.provider,
+            consent: loadedL3Consent,
+            origin: origin,
+            hostAvailability: hostAvailability)
         l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否")
         l3AutoStatusLabel.textColor = .secondaryLabelColor
     }
@@ -2954,7 +2956,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func saveL2(_ sender: NSButton) {
-        let store = activeStore()
         // 尾槽只允许 1 / 2：内存值与下拉一致才允许写盘，否则一个字节都不写。
         guard let selectedSlots = PreferencesValidation.replacementSlots(
                 forPopupIndex: tailSlotsPopup.indexOfSelectedItem),
@@ -2963,24 +2964,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return
         }
         do {
-            try store.save(loadedL2)
-        } catch {
-            showAIStatus("保存失败：AI 设置未落盘。\(Self.describe(error))", error: true)
-            return
-        }
-        // 落盘成功 → 推送到当前控制器，让 V2 立即生效。
-        if let controller = InputController.active {
-            do {
+            if let controller = activeController() {
                 try controller.applyL2Settings(loadedL2, consent: nil)
-                showAIStatus("AI 设置已保存并生效。", error: false)
-            } catch {
-                showAIStatus("保存失败：AI 设置未下推。\(Self.describe(error))", error: true)
+                showAIStatus("AI 设置已保存，活动控制器已更新。", error: false)
+            } else {
+                try activeStore().save(loadedL2)
+                showAIStatus("AI 设置已保存。控制器未激活。", error: false)
             }
-        } else {
-            showAIStatus("AI 设置已保存。控制器未激活，下次激活时生效。", error: false)
+        } catch {
+            showAIStatus("保存失败：未提交所请求的 AI 设置。\(Self.describe(error))", error: true)
         }
         refreshL3Status()
     }
+
+    var l2StatusText: String { l2StatusLabel.stringValue }
+    var cloudStatusText: String { cloudStatusLabel.stringValue }
 
     private func showAIStatus(_ text: String, error: Bool) {
         l2StatusLabel.stringValue = text

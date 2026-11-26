@@ -166,11 +166,14 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
-    @Test("Canonical empty generation-zero frame can activate and the first real key arms Rust")
+    @Test("Configured empty frame can activate and the first real key arms Rust")
     func initialEmptyFrame() throws {
         let rig = try CoordinatorRig(initialReset: false)
         defer { try? rig.close() }
-        #expect(rig.frame.generation == 0 && rig.frame.sessionID == 0)
+        // The configured scheme is already active, so lx_host_set_scheme is a
+        // no-op; startup auxiliary unload publishes the empty frame and advances
+        // generation once, while the unstarted session remains at zero.
+        #expect(rig.frame.generation == 1 && rig.frame.sessionID == 0)
         try rig.input(.char(104, nowMs: rig.facts.now + 1))
         #expect(rig.frame.markedText == "h")
         #expect(rig.coordinator.pendingWakes.count == 1 && rig.local.calls == 0)
@@ -313,6 +316,67 @@ import Testing
             #expect(try rig.engine.process(.moveSelection(delta: 0, nowMs: rig.facts.now)) == canonical)
             try rig.assertL1Survives()
         }
+    }
+
+    @Test("An old Cloud result cannot cancel replacement work on the real Rust FFI seam")
+    func oldResultCannotCancelReplacementWork() async throws {
+        let rig = try CoordinatorRig(provider: "cloud")
+        defer {
+            rig.transport.operation.release()
+            rig.transport.additionalOperations.forEach { $0.release() }
+            try? rig.close()
+        }
+        rig.transport.operation.suspended = true
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.transport.operation.wait != nil }
+        try #require(rig.transport.operation.wait != nil)
+        #expect(rig.transport.operation.starts == 1)
+        let oldTask = try #require(rig.coordinator.task)
+
+        // Reset/retype through the production input and coordinator paths while A is still in flight.
+        rig.transport.suspendNewOperations = true
+        try rig.invalidate("reset")
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.transport.additionalOperations.first?.wait != nil }
+        let replacement = try #require(rig.transport.additionalOperations.first)
+        #expect(rig.engine.requests.count == 2 && replacement.starts == 1)
+        try #require(replacement.wait != nil)
+        let replacementTask = try #require(rig.coordinator.task)
+        let replacementDeadline = try #require(rig.coordinator.requestDeadlineMs)
+        let replacementIdentity = try #require(rig.engine.requests.last?.identity)
+        #expect(rig.engine.requests.first?.identity != replacementIdentity)
+
+        // A's transport callback is deliberately released after B has been admitted and suspended.
+        rig.transport.operation.release()
+        try await requireWorkExit(oldTask)
+        #expect(replacement.wait != nil)
+        #expect(rig.coordinator.lastError == nil)
+        #expect(rig.coordinator.requestDeadlineMs == replacementDeadline)
+        #expect(rig.engine.deliveries.isEmpty)
+
+        replacement.release()
+        try await requireWorkExit(replacementTask)
+        #expect(rig.coordinator.lastError == nil)
+        let overlay = try #require(rig.coordinator.publication)
+        #expect(overlay.candidates.map(\.text) == ["浩"])
+        #expect(rig.engine.deliveries.count == 1)
+        #expect(rig.engine.deliveries.first?.identity == replacementIdentity)
+    }
+
+    private func requireWorkExit(_ work: Task<Void, Never>) async throws {
+        // Bound the wait without a task group, which would join a stuck child on timeout.
+        // The flag is only set after the actual coordinator task has returned.
+        var exited = false
+        Task { @MainActor in
+            await work.value
+            exited = true
+        }
+        await settle { exited }
+        try #require(exited, "Coordinator task did not exit after releasing transport")
     }
 
     @Test("Real runtime raw delivery yields Rust tokens and one trusted commit/learning/persistence cycle", arguments: ["local", "cloud"])

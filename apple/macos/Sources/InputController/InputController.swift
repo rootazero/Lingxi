@@ -851,6 +851,8 @@ public final class InputController: IMKInputController {
     var currentCloudSettings: CloudAISettings?
     /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
     var cloudSettingsFault = false
+    /// L2/L3 设置的任一组成写入失败后保持 fail-closed；不能被生命周期刷新或 endpoint 保存绕过。
+    var l2SettingsFault = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
@@ -2085,6 +2087,20 @@ public final class InputController: IMKInputController {
             l2VerifiedFeedbackReceipt = nil
         }
         l2FeedbackOwner = feedbackOwner
+        if l2SettingsFault {
+            // A new activation resets the coordinator. Replay only the accepted
+            // snapshot (if any), without reading disk or advancing AI revisions.
+            // The bridge handle survives host reset. A legacy config would overwrite
+            // Rust's retained settings before an identical V2 replay (a no-op).
+            let accepted = currentL2Config
+            lastSecureForTrackB = secure
+            coordinator.activate(session: session, activation: activation, client: clientToken,
+                                 legacyConfig: accepted == nil ? TrackBConfig.disabled : nil,
+                                 secure: secure)
+            if let accepted { coordinator.updateL2Config(accepted, now_ms: coordinator.clock()) }
+            refreshCloudPolicy()
+            return
+        }
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
@@ -2098,8 +2114,42 @@ public final class InputController: IMKInputController {
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
+        let endpoint = cloudSettingsPersistence.loadSettings().endpoint
+        if let accepted = currentL2Config {
+            // Activation rule once a V2 snapshot was accepted: V2 only, never a legacy
+            // config. `handleIdentity` hashes the bridge object, not the native handle, and
+            // a dictionary reload may retain or replace the native handle. A V2-only replay
+            // is correct either way: a fresh native handle accepts it as its first config;
+            // a retained one skips the identical snapshot or applies a monotonic advance.
+            let candidate = Self.makeL2ConfigV2(settings: loaded, consent: consent,
+                                                configRevision: l2ConfigRevision,
+                                                capabilityRevision: l2CapabilityRevision,
+                                                endpoint: endpoint)
+            var publish = accepted
+            if candidate != accepted {
+                let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
+                let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
+                if !configOverflow, !capabilityOverflow {
+                    publish = Self.makeL2ConfigV2(settings: loaded, consent: consent,
+                                                  configRevision: configRevision,
+                                                  capabilityRevision: capabilityRevision,
+                                                  endpoint: endpoint)
+                    l2ConfigRevision = configRevision
+                    l2CapabilityRevision = capabilityRevision
+                    currentL2Config = publish
+                    currentProviderPolicy = loaded.provider
+                    currentL2Consent = consent
+                }
+            }
+            lastSecureForTrackB = secure
+            coordinator.activate(session: session, activation: activation, client: clientToken,
+                                 legacyConfig: nil, secure: secure)
+            coordinator.updateL2Config(publish, now_ms: coordinator.clock())
+            refreshCloudPolicy()
+            return
+        }
         let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1,
-                                     endpoint: cloudSettingsPersistence.loadSettings().endpoint)
+                                     endpoint: endpoint)
         os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
@@ -4479,24 +4529,18 @@ public final class InputController: IMKInputController {
         (l2SettingsStoreInternal.load(), l2SettingsStoreInternal.loadConsent())
     }
 
-    /// 切换 L2 设置：先 atomic 落盘，失败抛错保留旧文件/旧运行值；成功才推 V2。
-    /// - 若 `consent == nil`：**不**改动现有 consent 文件（独立保存）。
-    /// - 若 `settings.l3AutoConsent == nil`：**不**改动现有 L3 consent 文件（独立保存）。
-    /// - 任一落盘失败（config / L2 consent / L3 consent）抛错，revision 不递增，
-    ///   gate 保持关闭，旧运行快照保留（plan 2026-10-18 Task 5 save-before-publish）。
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
         // 云端 L2：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.closeCloud() }
         try settings.validate()
-        try l2SettingsStoreInternal.save(settings)
-        if let consent {
-            try l2SettingsStoreInternal.saveConsent(consent)
+        do {
+            try l2SettingsStoreInternal.save(settings, consent: consent)
+        } catch {
+            l2SettingsFault = true
+            throw error
         }
-        // L3 auto consent：与 L2 consent 独立文件（plan Task 5 强制独立）。
-        if let l3Consent = settings.l3AutoConsent {
-            try l2SettingsStoreInternal.saveL3AutoConsent(l3Consent)
-        }
+        l2SettingsFault = false
         // 全部落盘成功后才递增 revision 并推 V2。
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1
@@ -4504,7 +4548,8 @@ public final class InputController: IMKInputController {
             settings: settings,
             consent: consent ?? l2SettingsStoreInternal.loadConsent(),
             configRevision: l2ConfigRevision,
-            capabilityRevision: l2CapabilityRevision
+            capabilityRevision: l2CapabilityRevision,
+            endpoint: (currentCloudSettings ?? cloudSettingsPersistence.loadSettings()).endpoint
         )
         currentL2Config = config
         currentProviderPolicy = settings.provider

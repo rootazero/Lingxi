@@ -585,7 +585,15 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     public var directoryURL: URL { fileURL.deletingLastPathComponent() }
     private let lock = NSLock()
 
-    public init(fileURL: URL? = nil) {
+    private let beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?
+
+    public convenience init(fileURL: URL? = nil) {
+        self.init(fileURL: fileURL, beforeWrite: nil)
+    }
+
+    /// Allows tests to fail a specific write without changing filesystem permissions.
+    init(fileURL: URL?, beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?) {
+        self.beforeWrite = beforeWrite
         if let fileURL { self.fileURL = fileURL }
         else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -636,6 +644,7 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         let updates = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
         let merged = object.merging(updates) { _, updated in updated }
         let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+        try beforeWrite?(config)
         try writePrivately(data)
     }
 

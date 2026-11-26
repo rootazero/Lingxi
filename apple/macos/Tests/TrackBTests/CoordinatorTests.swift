@@ -1,4 +1,5 @@
 import AIHostBridge
+import AIProvider
 import Foundation
 import HostSupport
 @testable import InputController
@@ -34,6 +35,126 @@ final class CloudCoordinatorTests: XCTestCase {
         XCTAssertEqual(f.recorder.cancels.map(\.handle_epoch), [5, 5])
         XCTAssertEqual(f.recorder.cancels.map(\.identity.composition_revision),
                        [f.owner.identity.composition_revision, f.owner.identity.composition_revision])
+    }
+
+    func testStaleFailureOrResultCannotEndSameGenerationReplacementRequest() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        try f.dispatchCurrentRequest()
+        XCTAssertEqual(f.recorder.requests.count, 2)
+
+        // A's failure is stale once the same-generation B owns pendingL2.
+        f.coordinator.rejectL2(f.owner)
+        XCTAssertEqual(f.recorder.requests.count, 2)
+        XCTAssertEqual(f.recorder.cancels, [])
+
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        XCTAssertEqual(f.recorder.cancels, [f.owner])
+        XCTAssertTrue(f.bridge.l2.isEmpty)
+        XCTAssertTrue(f.publisher.publishedL2.isEmpty)
+
+        let (requestB, ownerB) = try XCTUnwrap(f.recorder.requests.last)
+        XCTAssertEqual(ownerB.identity.generation, f.owner.identity.generation)
+        XCTAssertNotEqual(requestB.stamp, f.stamp)
+        let resultB = try f.delivery(at: 1, text: "妳")
+        f.bridge.overlay = try f.projection(for: requestB.stamp, text: "妳",
+                                            frameGeneration: ownerB.identity.frame_generation)
+        f.coordinator.deliverL2(resultB)
+        f.coordinator.deliverL2(resultB)
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [ownerB])
+        XCTAssertEqual(f.bridge.l2.map(\.stamp), [requestB.stamp])
+        XCTAssertEqual(f.publisher.publishedL2.map(\.stamp), [requestB.stamp])
+        XCTAssertEqual(f.publisher.publishedL2.flatMap(\.candidates).map(\.text), ["妳"])
+    }
+
+    func testPublishedReplacementSurvivesFreezeAndLateOlderCompletion() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        try f.dispatchCurrentRequest()
+        let (requestB, ownerB) = try XCTUnwrap(f.recorder.requests.last)
+        XCTAssertEqual(ownerB.identity.generation, f.owner.identity.generation)
+        XCTAssertNotEqual(requestB.stamp, f.stamp)
+        f.bridge.overlay = try f.projection(for: requestB.stamp, text: "妳",
+                                            frameGeneration: ownerB.identity.frame_generation)
+        f.coordinator.deliverL2(try f.delivery(at: 1, text: "妳"))
+        let published = try XCTUnwrap(f.coordinator.l2Overlay)
+        XCTAssertEqual(published.stamp, requestB.stamp)
+        let clears = f.clears
+
+        f.coordinator.freezePendingL2()
+        f.coordinator.rejectL2(f.owner)
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [ownerB])
+        XCTAssertEqual(f.publisher.publishedL2.map(\.stamp), [requestB.stamp])
+        XCTAssertEqual(f.clears, clears)
+        XCTAssertEqual(f.coordinator.l2Overlay?.stamp, published.stamp)
+        XCTAssertEqual(f.coordinator.l2Overlay?.tokenIDs, published.tokenIDs)
+        XCTAssertEqual(f.coordinator.l2Overlay?.candidates.map(\.text), published.candidates.map(\.text))
+    }
+
+    func testDeferredLocalFollowUpReplaysOnlyAfterAcceptedEmptyDelivery() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
+        f.armDeferredReplacement()
+        let empty = try f.delivery(at: 0)
+        f.coordinator.deliverL2(empty)
+        f.coordinator.deliverL2(empty)
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [f.owner])
+        XCTAssertEqual(f.publisher.publishedL2.map(\.stamp), [f.stamp])
+        XCTAssertTrue(f.publisher.publishedL2.flatMap(\.candidates).isEmpty)
+        XCTAssertNil(f.coordinator.l2Overlay)
+        XCTAssertEqual(f.bridge.replacementTimerEvents.count, 1)
+        XCTAssertEqual(f.recorder.requests.map { $0.0.request_id }, [9, 10])
+        let (requestB, ownerB) = try XCTUnwrap(f.recorder.requests.last)
+        XCTAssertEqual(requestB.stamp.request_id, ownerB.identity.request_id)
+        f.bridge.overlay = try f.projection(for: requestB.stamp, frameGeneration: ownerB.identity.frame_generation)
+        f.coordinator.deliverL2(try f.delivery(at: 1))
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [f.owner, ownerB])
+        XCTAssertEqual(f.publisher.publishedL2.map(\.stamp), [f.stamp, requestB.stamp])
+        XCTAssertTrue(f.publisher.publishedL2.flatMap(\.candidates).isEmpty)
+        XCTAssertEqual(f.bridge.replacementTimerEvents.count, 1)
+    }
+
+    func testDeferredLocalFollowUpDoesNotReplayAfterRefusalOrRevocation() throws {
+        let refused = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
+        refused.armDeferredReplacement()
+        refused.coordinator.rejectL2(refused.owner)
+        refused.coordinator.deliverL2(try refused.delivery(at: 0))
+        refused.assertNoReplacementReplay()
+        XCTAssertTrue(refused.bridge.l2.isEmpty)
+
+        let revoked = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
+        revoked.armDeferredReplacement()
+        revoked.coordinator.revoke()
+        revoked.coordinator.deliverL2(try revoked.delivery(at: 0))
+        revoked.assertNoReplacementReplay()
+        XCTAssertTrue(revoked.bridge.l2.isEmpty)
+    }
+
+    func testDeferredLocalFollowUpDoesNotReplayAfterDeadline() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
+        f.armDeferredReplacement()
+        let (request, owner) = f.recorder.requests[0]
+        f.clock.now = request.deadline_ms
+        var failures: [AIRequestStamp] = []
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: owner.handle_epoch,
+            clock: { f.clock.now }, deliver: { f.coordinator.deliverL2($0) }, failed: {
+                failures.append($0)
+                f.coordinator.rejectL2($0)
+            })
+        dispatcher.submit(request, owner: owner)
+        XCTAssertEqual(failures, [owner])
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        f.assertNoReplacementReplay()
+        XCTAssertTrue(f.bridge.l2.isEmpty)
+    }
+
+    func testDeferredLocalFollowUpDoesNotReplayAfterRustRejection() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
+        f.armDeferredReplacement()
+        f.bridge.rejectL2 = true
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [f.owner], "the bridge must actually reject delivery")
+        XCTAssertEqual(f.recorder.cancels, [f.owner])
+        f.assertNoReplacementReplay()
     }
 
     func testExpiredHistoryIsPushedOnNextCompositionEvent() throws {
@@ -233,14 +354,13 @@ private final class CoordinatorFixture {
     var clears: Int { publisher.l2Clears - baselineClears }
 
     init(acceptsL2: Bool, withCandidate: Bool, policy: CloudPolicy? = localDispatchPolicy(),
-         expectDispatch: Bool = true, aiEnabled: Bool = true) throws {
+         expectDispatch: Bool = true, aiEnabled: Bool = true, timingEligible: Bool = true) throws {
         let recorder = self.recorder
         let timers = self.timers
         let publisher = self.publisher
         let clock = self.clock
         publisher.acceptsL2 = acceptsL2
         let port = TrackBProviderPort(rank: { _ in XCTFail("must not use Rank") },
-            continuation: { _ in XCTFail("must not use Continuation") },
             cancel: { recorder.cancels.append($0) }, revoke: { _ in },
             l2: { recorder.requests.append(($0, $1)) })
         let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 5, provider: port,
@@ -274,7 +394,7 @@ private final class CoordinatorFixture {
             privacy: .local, stamp: stamp,
             payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
                 selected_prefix: "", remaining_key_digest: d, association_mode: .disabledWithoutContext,
-                context: nil, l1_preview: []))
+                context: nil, l1_preview: [], timing_eligible: timingEligible))
         let batch = OwnedAIBatch(identity: identity, effects: [
             .l2Request(identity: identity, arg0: 9, arg1: identity.generation, payload: request)
         ])
@@ -296,8 +416,44 @@ private final class CoordinatorFixture {
             Self.overlayPayload(stamp: self.stamp, withCandidate: withCandidate))
     }
 
+    func delivery(at index: Int, text: String = "你") throws -> AIL2ResultDelivery {
+        let (request, owner) = try XCTUnwrap(recorder.requests.dropFirst(index).first)
+        let raw = AIL2ProviderRawResult(stamp: request.stamp,
+            words: [.init(text: text, normalized_syllables: ["ni"])], associations: [])
+        return try AIL2WireResultEncoder.delivery(raw, owner: owner)
+    }
+
+    func armDeferredReplacement() {
+        let deadline: UInt64 = 125
+        let id = owner.identity
+        bridge.next = .init(identity: id, effects: [
+            .rankWake(identity: id, arg0: AITimerKind.debounce.rawValue, arg1: deadline,
+                      payload: .init(timer_token: 3))])
+        coordinator.ingestKeyMetadata(.timer(identity: id, timer_kind: .debounce,
+            deadline_ms: 100, timer_token: 2), now_ms: 100)
+        XCTAssertEqual(timers.pending.count, 1, "bridge effect must schedule the follow-up")
+        bridge.replacement = (id, deadline, 3, replacementBatch(identity: id))
+        clock.now = deadline
+        timers.fireAll()
+        XCTAssertTrue(timers.pending.isEmpty)
+        XCTAssertTrue(bridge.replacementTimerEvents.isEmpty, "the due timer must defer before reaching Rust")
+        XCTAssertEqual(recorder.requests.count, 1)
+    }
+
+    func assertNoReplacementReplay(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(bridge.replacementTimerEvents.isEmpty, "deferred debounce must not replay", file: file, line: line)
+        XCTAssertEqual(recorder.requests.map { $0.0.request_id }, [9], file: file, line: line)
+        XCTAssertTrue(publisher.publishedL2.isEmpty, file: file, line: line)
+    }
+
     func dispatchCurrentRequest() throws {
         let id = try #require(coordinator.idleStamp()).identity
+        bridge.next = replacementBatch(identity: id)
+        coordinator.ingestKeyMetadata(.timer(identity: id, timer_kind: .debounce,
+            deadline_ms: 100, timer_token: 2), now_ms: 100)
+    }
+
+    private func replacementBatch(identity id: AIIdentity) -> OwnedAIBatch {
         let owner = AIIdentity(session_id: id.session_id, generation: id.generation, request_id: 10,
             cohort_id: 1, client_token: id.client_token, activation_token: id.activation_token,
             input_epoch: id.input_epoch, composition_revision: id.composition_revision,
@@ -316,25 +472,31 @@ private final class CoordinatorFixture {
             context_revision: id.context_revision, context_digest: s.context_digest)
         let request = AIL2Request(request_id: 10, generation: id.generation, deadline_ms: 1000,
             privacy: .local, stamp: current, payload: recorder.requests[0].0.payload)
-        bridge.next = .init(identity: owner, effects: [
+        return .init(identity: owner, effects: [
             .l2Request(identity: owner, arg0: 10, arg1: id.generation, payload: request)])
-        coordinator.ingestKeyMetadata(.timer(identity: id, timer_kind: .debounce,
-            deadline_ms: 100, timer_token: 2), now_ms: 100)
+    }
+
+    func projection(for stamp: AIL2RequestStamp, text: String? = nil,
+                    frameGeneration: UInt64) throws -> AIL2ValidatedOverlay {
+        try AIL2WireCodec.decodeOverlay(Self.overlayPayload(stamp: stamp, withCandidate: text != nil,
+            text: text ?? "", syllable: "ni", frameGeneration: frameGeneration))
     }
 
     /// kind 28 生产 overlay 字节（布局与 AIOverlayTests 夹具一致，不改 wire）。
-    private static func overlayPayload(stamp: AIL2RequestStamp, withCandidate: Bool) throws -> Data {
+    private static func overlayPayload(stamp: AIL2RequestStamp, withCandidate: Bool,
+                                       text: String = "浩", syllable: String = "hao",
+                                       frameGeneration: UInt64 = 7) throws -> Data {
         var body = AIL2WireResultWriter()
         body.appendTopLevelPrefix()
         try body.appendStamp(stamp)
         if withCandidate {
             try body.appendCount(1)
-            try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
+            try body.appendString(text, cap: AIL2WireResultLimit.textBytes)
             // typed / normalized 各 1 项；continuation 为空，与 provider result
             // 编码器的四个音节列表布局一致。
             for _ in 0..<2 {
                 try body.appendCount(1)
-                try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
+                try body.appendString(syllable, cap: AIL2WireResultLimit.syllableBytes)
                 body.appendListPadding(1)
             }
             try body.appendCount(0)
@@ -368,7 +530,7 @@ private final class CoordinatorFixture {
         w.appendListPadding(prefix.count)
         try w.appendCount(0) // displacedL1
         w.appendU32(UInt32(prefix.count)) // appendIndex == L1 完整长度
-        w.appendU64(7) // frameGeneration（宿主 frame，与 Engine generation 无关）
+        w.appendU64(frameGeneration) // frameGeneration（宿主 frame，与 Engine generation 无关）
         try w.appendCount(0) // associations
         bytes += Data(w.bytes)
         return bytes
@@ -381,15 +543,26 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
     var l2: [AIL2ResultDelivery] = []
     var legacy = 0
     var next: OwnedAIBatch?
+    var replacement: (identity: AIIdentity, deadline: UInt64, token: UInt64, batch: OwnedAIBatch)?
+    private(set) var replacementTimerEvents: [AIEvent] = []
     /// 非 nil 时 `deliverL2` 返回一个真实的 kind 28 overlay effect（模拟 Rust 已校验的投影）。
     var overlay: AIL2ValidatedOverlay?
+    var rejectL2 = false
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
         events.append(event)
+        if let replacement, case let .timer(id, .debounce, deadline, token) = event,
+           token == replacement.token {
+            replacementTimerEvents.append(event)
+            if id == replacement.identity, deadline == replacement.deadline {
+                return replacement.batch
+            }
+        }
         defer { next = nil }
         return next ?? .init(identity: .zero, effects: [])
     }
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2.append(result)
+        if rejectL2 { throw CancellationError() }
         guard let overlay else { return .init(identity: result.owner.identity, effects: []) }
         return .init(identity: result.owner.identity,
                      effects: [.l2Overlay(identity: result.owner.identity, payload: overlay)])

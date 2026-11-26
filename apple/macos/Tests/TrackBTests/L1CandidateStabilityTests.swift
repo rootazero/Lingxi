@@ -74,14 +74,69 @@ struct L1CandidateStabilityTests {
         #expect(h.client.insertions.isEmpty)
     }
 
-    @Test(arguments: ["typing", "escape"])
+    @Test(arguments: ["typing", "escape", "focusLoss"])
     func actualInputChangesStillInvalidatePublishedTargets(action: String) async throws {
         let h = try await published()
         defer { cleanup(h) }
         let payload = try #require(h.panel.l2SelectionPayload(at: 0))
-        h.type(action == "typing" ? "h" : "\u{1b}")
+        if action == "focusLoss" {
+            h.controller.deactivateServer(h.client)
+        } else {
+            h.type(action == "typing" ? "h" : "\u{1b}")
+        }
         #expect(h.panel.l2Supplements.isEmpty)
         #expect(h.controller.selectCandidate(payload: payload))
+        #expect(h.client.insertions.isEmpty)
+        try h.host.persist()
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
+            .split(separator: "\n").filter { !$0.hasPrefix("#") }
+        #expect(rows.isEmpty)
+    }
+
+    @Test func wrongReadingCloudSupplementLeavesPureL1AfterRustCompletion() async throws {
+        // 我 reads wo, not ni. The provider nevertheless claims an exact ni match.
+        let response = #"{"schema_version":1,"words":[{"text":"我","pinyin":"ni","type":"exact","confidence":0.9}]}"#
+        let body = try JSONSerialization.data(withJSONObject: ["choices": [[
+            "index": 0, "finish_reason": "stop", "message": ["role": "assistant", "content": response]
+        ]]])
+        let h = try CloudL2HostHarness(settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
+            provider: .cloud, l2AssociationEnabled: false, l2ReplacementSlots: 1),
+            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false, selectionThreshold: 2)
+        defer { cleanup(h) }
+        h.type("ni")
+        let before = try #require(h.panel.currentFrame)
+        try #require(before.candidates.count > 1)
+        #expect(!before.candidates.contains { $0.text == "我" })
+
+        h.wake()
+        let request = try #require(h.bridge.batches.flatMap(\.effects).compactMap { effect in
+            if case let .l2Request(_, _, _, request) = effect { return request }
+            return nil
+        }.last)
+        // Wait for the actual terminal overlay, not just an empty panel or a network response.
+        let completed = await h.settle {
+            h.bridge.batches.flatMap(\.effects).contains { effect in
+                if case let .l2Overlay(_, overlay) = effect { return overlay.stamp == request.stamp }
+                return false
+            }
+        }
+        try #require(completed)
+        #expect(h.bridge.l2Deliveries == 1)
+        #expect(h.bridge.l2DeliveryErrors.isEmpty)
+        let terminal = try #require(h.bridge.batches.flatMap(\.effects).compactMap { effect in
+            if case let .l2Overlay(_, overlay) = effect, overlay.stamp == request.stamp {
+                return overlay
+            }
+            return nil
+        }.last)
+        #expect(terminal.candidates.isEmpty)
+        #expect(terminal.tokenIDs.isEmpty)
+        let after = try #require(h.panel.currentFrame)
+        #expect(after.candidates == before.candidates)
+        #expect(after.highlight == before.highlight)
+        #expect(after.promotionSnapshot == nil)
+        #expect(h.panel.l2Supplements.isEmpty)
+        #expect(h.panel.l2SelectionPayload(at: 0) == nil)
         #expect(h.client.insertions.isEmpty)
         try h.host.persist()
         let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)

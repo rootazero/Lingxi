@@ -5,9 +5,11 @@
 // 覆盖 brief：「保存失败保持旧运行配置」「RecordingBridge 不收到 ConfigChangedV2」。
 
 import AIHostBridge
+import AppKit
+import CloudAI
 import Foundation
-import HostSupport
-import InputController
+@testable import HostSupport
+@testable import InputController
 import RustHostBridge
 import XCTest
 
@@ -18,7 +20,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
     /// - IMKServer/Delegate/Client 全部传 nil（init 是 IUO，nil 不会触发构造失败）。
     /// - 用隔离 config.json（临时目录 + 隔离凭据存储）的 store 覆盖默认 l2SettingsStoreInternal。
     /// - bridge 初始化会失败（无 FFI），控制器进入「bridgeError」态但仍可承载 L2 路径。
-    private func makeController(store: L2SettingsStore) -> (InputController, RecordingBridgeForL2, ManualTimers) {
+    private func makeController(store: L2SettingsStore, gate: CloudGatekeeper? = nil) -> (InputController, RecordingBridgeForL2, TrackBCoordinator) {
         guard let controller = InputController(server: nil, delegate: nil, client: nil) else {
             XCTFail("InputController init returned nil"); fatalError()
         }
@@ -27,9 +29,12 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         // 2) 注入真实协调器（RecordingBridge 是协议替身，process 只记录事件）。
         let bridge = RecordingBridgeForL2()
         let timers = ManualTimers()
+        let provider = TrackBProviderPort(
+            rank: { _ in }, cancel: { _ in }, revoke: { _ in },
+            updateFacts: { facts, configuration in gate?.update(facts: facts, configuration: configuration) })
         let coordinator = TrackBCoordinator(
             bridge: bridge, handleEpoch: 1,
-            provider: RecordingProvider().port,
+            provider: provider,
             timers: timers, clock: { 1 }
         )
         coordinator.activate(session: 1, activation: 1, client: 1, config: .disabled, secure: false)
@@ -37,7 +42,337 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         controller.attachTrackBCoordinatorForTests(coordinator)
         // 清空 activate 阶段的 V1 configChanged，专注 V2。
         bridge.clearEvents()
-        return (controller, bridge, timers)
+        return (controller, bridge, coordinator)
+    }
+
+    private enum InjectedFailure: Error { case write }
+
+    func testFaultedActivationPreservesRealRustScheduling() throws {
+        for enabled in [false, true] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-real-l2-fault")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let fault = ConsentWriteSwitch()
+            let store = L2SettingsStore(configStore: LingxiConfigurationStore(
+                fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+                    if fault.enabled { throw InjectedFailure.write }
+                }))
+            let settings = L2Settings(aiMasterEnabled: true, l2Enabled: enabled, provider: .local)
+            let h = try CloudL2HostHarness(test: self, settings: settings, consent: nil, seed: false)
+            let controller = h.controller
+            XCTAssertTrue(h.bridge.events.contains {
+                if case .configChanged = $0 { return true }
+                return false
+            }, "Normal activation still sends legacy configuration")
+            controller.replaceL2SettingsStore(store)
+            try controller.applyL2Settings(settings, consent: nil)
+            let accepted = try XCTUnwrap(controller.currentL2Configuration)
+            let handle = try XCTUnwrap(controller.navigation?.handleIdentity)
+            fault.enabled = true
+            XCTAssertThrowsError(try controller.applyL2Settings(
+                L2Settings(aiMasterEnabled: false, l2Enabled: false, provider: .local), consent: nil))
+            XCTAssertNil(h.host.process(.reset(nowMs: h.clock.now))?.error)
+            controller.activatePrediction(session: 3, activation: 6, clientToken: 5, secure: false)
+            XCTAssertTrue(controller.bridge === h.host)
+            XCTAssertEqual(controller.navigation?.handleIdentity, handle)
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            try h.seedOwnContext()
+            let beforeInput = h.bridge.batches.count
+            h.type("ni")
+            XCTAssertEqual(!h.timers.pending.isEmpty, enabled)
+            h.wake()
+            let requests = h.bridge.batches.dropFirst(beforeInput).flatMap(\.effects).compactMap { effect in
+                if case let .l2Request(identity, _, _, request) = effect { return (identity, request) }
+                return nil
+            }
+            XCTAssertEqual(requests.count, enabled ? 1 : 0)
+            if enabled {
+                let (identity, request) = try XCTUnwrap(requests.first)
+                XCTAssertEqual(request.stamp.config_revision, accepted.configRevision)
+                XCTAssertEqual(request.stamp.privacy_revision, accepted.consentRevision)
+                XCTAssertEqual(request.privacy, .local)
+                XCTAssertEqual(identity.session_id, 3)
+                XCTAssertEqual(identity.activation_token, 6)
+                XCTAssertEqual(identity.client_token, 5)
+            }
+        }
+    }
+
+    /// Ordinary reactivation on a handle with accepted V2 replays V2 only: unchanged settings
+    /// keep the accepted revisions; disk changes advance them; no legacy config is sent.
+    func testOrdinaryReactivationKeepsRealRustSchedulingAcrossSaveFailureAndRevisionAdvance() throws {
+        for enabled in [false, true] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-real-l2-ordinary")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let fault = ConsentWriteSwitch()
+            let store = L2SettingsStore(configStore: LingxiConfigurationStore(
+                fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+                    if fault.enabled { throw InjectedFailure.write }
+                }))
+            let settings = L2Settings(aiMasterEnabled: true, l2Enabled: enabled, provider: .local)
+            let h = try CloudL2HostHarness(test: self, settings: settings, consent: nil, seed: false)
+            let controller = h.controller
+            controller.replaceL2SettingsStore(store)
+            try controller.applyL2Settings(settings, consent: nil)
+            let accepted = try XCTUnwrap(controller.currentL2Configuration)
+            let handle = try XCTUnwrap(controller.navigation?.handleIdentity)
+            var session: UInt64 = 10
+
+            func reactivate() {
+                XCTAssertNil(h.host.process(.reset(nowMs: h.clock.now))?.error)
+                let mark = h.bridge.events.count
+                session += 1
+                controller.activatePrediction(session: session, activation: session, clientToken: 5, secure: false)
+                XCTAssertTrue(controller.bridge === h.host)
+                XCTAssertEqual(controller.navigation?.handleIdentity, handle)
+                XCTAssertFalse(h.bridge.events.dropFirst(mark).contains {
+                    if case .configChanged = $0 { return true }
+                    return false
+                }, "Reactivation with accepted V2 must not send a legacy config")
+            }
+            func assertScheduling(_ expected: Bool, revision: UInt64, line: UInt = #line) throws {
+                h.timers.cancelAll() // drop timers re-armed by the previous round's wake
+                try h.seedOwnContext()
+                let before = h.bridge.batches.count
+                h.type("ni")
+                XCTAssertEqual(!h.timers.pending.isEmpty, expected, line: line)
+                h.wake()
+                let requests = h.bridge.batches.dropFirst(before).flatMap(\.effects).compactMap { effect in
+                    if case let .l2Request(identity, _, _, request) = effect { return (identity, request) }
+                    return nil
+                }
+                XCTAssertEqual(requests.count, expected ? 1 : 0, line: line)
+                if let (identity, request) = requests.first {
+                    XCTAssertEqual(request.stamp.config_revision, revision, line: line)
+                    XCTAssertEqual(identity.session_id, session, line: line)
+                    XCTAssertEqual(identity.activation_token, session, line: line)
+                }
+            }
+
+            // Ordinary activation after a successful revision advance, unchanged settings.
+            reactivate()
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            try assertScheduling(enabled, revision: accepted.configRevision)
+            // Second ordinary activation, then failed save, then faulted activation.
+            reactivate()
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            fault.enabled = true
+            XCTAssertThrowsError(try controller.applyL2Settings(
+                L2Settings(aiMasterEnabled: true, l2Enabled: !enabled, provider: .local), consent: nil))
+            reactivate()
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            try assertScheduling(enabled, revision: accepted.configRevision)
+            // External disk change: ordinary activation advances checked revisions.
+            fault.enabled = false
+            try controller.applyL2Settings(settings, consent: nil)
+            let reaccepted = try XCTUnwrap(controller.currentL2Configuration)
+            XCTAssertGreaterThan(reaccepted.configRevision, accepted.configRevision)
+            try store.save(L2Settings(aiMasterEnabled: true, l2Enabled: !enabled, provider: .local))
+            reactivate()
+            let changed = try XCTUnwrap(controller.currentL2Configuration)
+            XCTAssertEqual(changed.configRevision, reaccepted.configRevision + 1)
+            XCTAssertEqual(changed.capabilityRevision, reaccepted.capabilityRevision + 1)
+            try assertScheduling(!enabled, revision: changed.configRevision)
+        }
+    }
+
+    func testFaultedActivationWithoutAcceptedV2StartsDisabled() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-l2-fault-no-config")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = L2SettingsStore(configStore: LingxiConfigurationStore(
+            fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+                throw InjectedFailure.write
+            }))
+        let (controller, bridge, coordinator) = makeController(store: store)
+        XCTAssertThrowsError(try controller.applyL2Settings(
+            L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .local), consent: nil))
+        controller.activatePrediction(session: 2, activation: 2, clientToken: 2, secure: false)
+        XCTAssertNil(controller.currentL2Configuration)
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertTrue(bridge.v2Configs.isEmpty)
+        XCTAssertTrue(bridge.events.contains {
+            if case .configChanged(_, _, _, false, false, .disabled) = $0.event { return true }
+            return false
+        })
+    }
+
+    func testEndpointSaveAndReloadShowRuntimePausedUntilValidAIRetry() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-endpoint-fault")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fault = ConsentWriteSwitch()
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"),
+                                             beforeWrite: { _ in
+            if fault.enabled { throw InjectedFailure.write }
+        })
+        let (controller, _, _) = makeController(store: L2SettingsStore(configStore: store))
+        let initialEndpoint = "https://api.deepseek.com"
+        let editedEndpoint = "https://api.minimaxi.com"
+        let cloudStore = CloudAISettingsStore(configStore: store)
+        let runtimeStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(
+            in: directory.appendingPathComponent("runtime")))
+        try runtimeStore.save(CloudAISettings(endpoint: initialEndpoint, model: "deepseek-chat", apiKey: "sk-test"))
+        let persistence = MemoryCloudPersistence(store: runtimeStore)
+        controller.replaceCloudSettingsPersistence(persistence)
+        let settings = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
+        try controller.applyL2Settings(settings, consent: nil)
+        try cloudStore.save(CloudAISettings(
+            endpoint: editedEndpoint, model: "MiniMax-M2", apiKey: "sk-test"))
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                       activeController: { controller })
+        preferences.showWindow()
+        fault.enabled = true
+        XCTAssertThrowsError(try controller.applyL2Settings(settings, consent: nil))
+        _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton())
+        XCTAssertEqual(persistence.loadSettings().endpoint, editedEndpoint)
+        XCTAssertTrue(preferences.cloudStatusText.contains("已保存"))
+        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(preferences.l2StatusText.contains("运行已暂停"))
+        preferences.showWindow()
+        XCTAssertTrue(preferences.l2StatusText.contains("运行已暂停"))
+        fault.enabled = false
+        _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
+        XCTAssertFalse(controller.l2SettingsFault)
+        preferences.showWindow()
+        XCTAssertTrue(preferences.l2StatusText.contains("当前可用"))
+    }
+
+    func testAtomicSettingsFailurePreservesAcceptedStateAndRecoversWithOneWrite() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-atomic-settings")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let regularStore = LingxiConfigurationStore(fileURL: file)
+        let failSwitch = ConsentWriteSwitch()
+        let store = LingxiConfigurationStore(fileURL: file, beforeWrite: { _ in
+            failSwitch.writes += 1
+            if failSwitch.enabled { throw InjectedFailure.write }
+        })
+        let gate = CloudGatekeeper()
+        let (controller, bridge, coordinator) = makeController(store: L2SettingsStore(configStore: store), gate: gate)
+        controller.activatePrediction(session: 1, activation: 1, clientToken: 1, secure: false)
+        bridge.clearEvents()
+        controller.lastPrivacyDecision = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)
+        let origin = "https://api.deepseek.com"
+        let first = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
+        let consent = L2Consent(origin: origin, policyRevision: 1, fieldScope: "test", granted: true)
+        try controller.applyL2Settings(first, consent: consent)
+        XCTAssertEqual(failSwitch.writes, 1)
+        let acceptedBytes = try Data(contentsOf: file)
+        let published = try XCTUnwrap(controller.currentL2Configuration)
+        let revision = controller.l2ConfigRevision
+        let eventCount = bridge.v2Configs.count
+        XCTAssertEqual(eventCount, 1)
+        let target = try CloudL2Configuration(endpoint: origin + "/v1", model: "deepseek-chat", epoch: 1)
+        coordinator.updateCloudPolicy(CloudPolicy(
+            targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .cloud,
+            consentRevision: 1, origin: origin, fieldScope: "test", consentGranted: true,
+            configuration: target, provider: .cloud))
+        XCTAssertTrue(gate.isAdmissible())
+
+        var second = first
+        second.l2ReplacementSlots = 1
+        second.l3AutoSentenceCorrection = true
+        second.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin))
+        failSwitch.enabled = true
+        XCTAssertThrowsError(try controller.applyL2Settings(second, consent: nil))
+        XCTAssertEqual(failSwitch.writes, 2)
+        XCTAssertEqual(try Data(contentsOf: file), acceptedBytes)
+        XCTAssertEqual(controller.currentL2Configuration, published)
+        XCTAssertEqual(bridge.v2Configs.count, eventCount)
+
+        controller.refreshCloudPolicy()
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertFalse(gate.isAdmissible())
+        let endpointPersistence = RecordingCloudSettingsPersistence(
+            settings: CloudAISettings(endpoint: origin, model: "deepseek-chat", apiKey: "sk-test"))
+        controller.replaceCloudSettingsPersistence(endpointPersistence)
+        let changedEndpoint = CloudAISettings(endpoint: "https://api.minimaxi.com/v1", model: "MiniMax-M2", apiKey: "sk-test")
+        try controller.applyCloudSettings(changedEndpoint)
+        XCTAssertEqual(endpointPersistence.settings.endpoint, changedEndpoint.endpoint)
+        XCTAssertEqual(try Data(contentsOf: file), acceptedBytes)
+        controller.refreshCloudPolicy()
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertFalse(gate.isAdmissible())
+
+        XCTAssertEqual(controller.currentL2Configuration, published)
+        XCTAssertEqual(controller.l2ConfigRevision, revision)
+        XCTAssertEqual(controller.l2CapabilityRevision, published.capabilityRevision)
+        XCTAssertEqual(bridge.v2Configs.count, eventCount)
+        let preActivationEvents = bridge.events.count
+        controller.activatePrediction(session: 2, activation: 2, clientToken: 2, secure: false)
+        XCTAssertEqual(controller.currentL2Configuration, published)
+        XCTAssertEqual(controller.l2ConfigRevision, revision)
+        XCTAssertEqual(controller.l2CapabilityRevision, published.capabilityRevision)
+        XCTAssertEqual(Array(bridge.v2Configs.dropFirst(eventCount)), [published])
+        let legacyEvents = bridge.events.dropFirst(preActivationEvents).filter {
+            if case .configChanged = $0.event { return true }
+            return false
+        }
+        XCTAssertTrue(legacyEvents.isEmpty)
+        XCTAssertFalse(gate.isAdmissible())
+
+        failSwitch.enabled = false
+        try controller.applyL2Settings(second, consent: nil)
+        XCTAssertEqual(failSwitch.writes, 3)
+        XCTAssertEqual(try regularStore.load().l2Consent?.policyRevision, consent.policyRevision)
+        XCTAssertEqual(try regularStore.load().l3AutoConsent, second.l3AutoConsent)
+        XCTAssertEqual(coordinator.cloudPolicy?.origin, "https://api.minimaxi.com")
+        XCTAssertTrue(gate.isAdmissible())
+    }
+
+    func testPreferencesFirstWriteFailureClosesActiveCloudGate() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-preferences-first-write")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let fault = ConsentWriteSwitch()
+        let gate = CloudGatekeeper()
+        let store = LingxiConfigurationStore(fileURL: file, beforeWrite: { _ in
+            fault.writes += 1
+            if fault.enabled {
+                MainActor.assumeIsolated { XCTAssertFalse(gate.isAdmissible(), "Close the gate before attempting the write") }
+                throw InjectedFailure.write
+            }
+        })
+        let (controller, bridge, coordinator) = makeController(store: L2SettingsStore(configStore: store), gate: gate)
+        controller.currentClientToken = 1
+        controller.lastPrivacyDecision = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)
+        let origin = "https://api.deepseek.com"
+        controller.replaceCloudSettingsPersistence(RecordingCloudSettingsPersistence(
+            settings: CloudAISettings(endpoint: origin, model: "deepseek-chat", apiKey: "sk-test")))
+        var initial = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
+        initial.l3AutoSentenceCorrection = true
+        initial.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin))
+        try controller.applyL2Settings(initial, consent: nil)
+        XCTAssertTrue(gate.isAdmissible())
+        let config = controller.currentL2Configuration
+        let events = bridge.v2Configs
+        let bytes = try Data(contentsOf: file)
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                      activeController: { controller })
+        preferences.showWindow()
+        fault.enabled = true
+        _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
+        XCTAssertEqual(fault.writes, 2)
+        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertFalse(gate.isAdmissible())
+        XCTAssertEqual(controller.currentL2Configuration, config)
+        XCTAssertEqual(bridge.v2Configs, events)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let disable = NSButton()
+        disable.state = .off
+        _ = preferences.perform(NSSelectorFromString("l3AutoChanged:"), with: disable)
+        XCTAssertEqual(fault.writes, 3)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertTrue(preferences.l3AutoStatusText.contains("保存失败"))
+        XCTAssertTrue(controller.l2SettingsFault)
+
+        fault.enabled = false
+        _ = preferences.perform(NSSelectorFromString("l3AutoChanged:"), with: disable)
+        XCTAssertEqual(fault.writes, 4)
+        XCTAssertNil(try store.load().l3AutoConsent)
+        XCTAssertFalse(try store.load().l3AutoSentenceCorrection)
+        XCTAssertTrue(preferences.l3AutoStatusText.contains("授权已撤销"))
+        XCTAssertFalse(controller.l2SettingsFault)
+        XCTAssertTrue(gate.isAdmissible())
     }
 
     func testSaveFailureThrowsAndDoesNotPushV2() throws {
@@ -141,6 +476,20 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
             "失败后 currentL2Configuration 须保持上一次成功状态"
         )
     }
+}
+
+private final class ConsentWriteSwitch: @unchecked Sendable {
+    var enabled = false
+    var writes = 0
+}
+
+private final class RecordingCloudSettingsPersistence: CloudSettingsPersisting {
+    var settings: CloudAISettings
+
+    init(settings: CloudAISettings) { self.settings = settings }
+
+    func loadSettings() -> CloudAISettings { settings }
+    func saveSettings(_ settings: CloudAISettings) throws { self.settings = settings }
 }
 
 // MARK: - 复用 L2ConfigIntegrationTests 的 RecordingBridge

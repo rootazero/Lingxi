@@ -74,17 +74,20 @@ public final class AIL2ProviderDispatcher {
         if id.session_id != s.session_id || id.activation_token != s.activation_id {
             os_log(.error, log: Self.log, "[L2Dispatch] REJECT session-mismatch")
         }
-        if !(request.deadline_ms > clock()) {
-            os_log(.error, log: Self.log, "[L2Dispatch] REJECT deadline deadline=%{public}llu now=%{public}llu",
-                   request.deadline_ms, clock())
-        }
         if entries[s.request_id] != nil { os_log(.error, log: Self.log, "[L2Dispatch] REJECT duplicate") }
         guard !revoked, owner.handle_epoch == handleEpoch, !cancelled.contains(owner),
               s.request_id != 0, request.request_id == s.request_id,
               request.generation == s.generation, s.generation >= generation,
               id.request_id == s.request_id,
               id.session_id == s.session_id, id.activation_token == s.activation_id,
-              request.deadline_ms > clock(), entries[s.request_id] == nil else { return }
+              entries[s.request_id] == nil else { return }
+        let now = clock()
+        guard request.deadline_ms > now else {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT deadline deadline=%{public}llu now=%{public}llu",
+                   request.deadline_ms, now)
+            failed(owner)
+            return
+        }
         os_log(.error, log: Self.log, "[L2Dispatch] ACCEPT request_id=%{public}llu privacy=%{public}@ provider=%{public}@",
                s.request_id, String(describing: request.privacy),
                request.privacy == .cloud ? "cloud" : "local")

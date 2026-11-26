@@ -14,8 +14,8 @@ private actor FinalExpressionProvider: SpeechProvider {
             continuation.finish()
         }
     }
-    func stop() async {}
-    func cancel() async {}
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) async {}
 }
 
 @MainActor

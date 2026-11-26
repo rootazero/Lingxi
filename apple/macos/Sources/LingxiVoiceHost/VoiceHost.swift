@@ -18,6 +18,85 @@ public protocol VoiceRefinementLifecycle: AnyObject {
     func cancel(requestID: UUID)
 }
 
+private final class VoiceCleanupOperation: @unchecked Sendable {
+    private let lock = NSLock()
+    private let normalStopExpected: Bool
+    private var normalFinished: Bool
+    private var cancelRequested = false
+    private var cancelFinished = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(normalStopExpected: Bool) {
+        self.normalStopExpected = normalStopExpected
+        normalFinished = !normalStopExpected
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if isFinishedLocked { return true }
+                self.continuation = continuation
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func startNormalStop(provider: any SpeechProvider, capture: any AudioCapturing, take: VoiceTake) {
+        Task { [self] in
+            await provider.stop(take: take)
+            await capture.stop(take: take)
+            lock.withLock { normalFinished = true }
+            resumeIfFinished()
+        }
+    }
+
+    func cancel(provider: any SpeechProvider, capture: any AudioCapturing, take: VoiceTake) {
+        let shouldStart = lock.withLock {
+            guard !cancelRequested else { return false }
+            cancelRequested = true
+            return true
+        }
+        guard shouldStart else { return }
+        Task { [self] in
+            await provider.cancel(take: take)
+            if !normalStopExpected { await capture.stop(take: take) }
+            lock.withLock { cancelFinished = true }
+            resumeIfFinished()
+        }
+    }
+
+    private var isFinishedLocked: Bool {
+        normalFinished && (!cancelRequested || cancelFinished)
+    }
+
+    private func resumeIfFinished() {
+        let continuation: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard isFinishedLocked else { return nil }
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume()
+    }
+}
+
+private final class VoiceCleanupRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+    }
+
+    func complete(cleanupFinished: Bool) {
+        let continuation = lock.withLock {
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume(returning: cleanupFinished)
+    }
+}
+
 @MainActor
 public final class VoiceHost {
     public var settings: VoiceSettings
@@ -43,6 +122,8 @@ public final class VoiceHost {
     private var pipelineTask: Task<Void, Never>?
     private var publicationTask: Task<Void, Never>?
     private var cleanupTask: Task<Void, Never>?
+    private var cleanupOperation: VoiceCleanupOperation?
+    private var recognitionTerminatedTake: VoiceTake?
     private var generation: UInt64 = 0
     private lazy var executor = VoiceEffectExecutor(
         clock: clock,
@@ -109,9 +190,9 @@ public final class VoiceHost {
             fail(reason: "start_failed")
             return
         }
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.run(take: take, after: cleanup)
+        let task = Task { @MainActor [weak self] in
+            await self?.run(take: take, after: cleanup)
+            return ()
         }
         pipelineTask = task
     }
@@ -133,7 +214,7 @@ public final class VoiceHost {
                     terminalState: .failed(reason: "bridge_failed", text: session.fallbackText)
                 )
             }
-            Task { [provider] in await provider.stop() }
+            scheduleStopCleanup(take: session.take)
         case .finalizing, .awaitingRefinement, .publishing, .completed, .cancelled, .failed, .idle:
             break
         }
@@ -154,12 +235,8 @@ public final class VoiceHost {
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
         }
-        capture.cancel()
-        if take != nil {
-            cleanupTask = Task { [provider] in
-                await provider.cancel()
-                await provider.stop()
-            }
+        if let take {
+            scheduleCancelCleanup(take: take)
         }
         session = nil
         currentTake = nil
@@ -167,8 +244,7 @@ public final class VoiceHost {
     }
 
     private func run(take: VoiceTake, after cleanup: Task<Void, Never>?) async {
-        await cleanup?.value
-        guard isCurrent(take) else { return }
+        guard await waitForCleanup(cleanup, take: take), isCurrent(take) else { return }
         guard let session, session.take == take else { return }
         let locale = session.locale
         if let lifecycle = environment as? any VoiceTakeLifecycle,
@@ -189,8 +265,6 @@ public final class VoiceHost {
                 fail(reason: "model_unavailable")
                 return
             }
-            await capture.stop()
-            guard isCurrent(take) else { return }
             guard !environment.isSecureInputEnabled() else {
                 fail(reason: "secure_input")
                 return
@@ -211,6 +285,13 @@ public final class VoiceHost {
                 guard isCurrent(take) else { return }
                 handle(event, take: take)
             }
+            guard !Task.isCancelled, isCurrent(take), recognitionTerminatedTake != take else { return }
+            switch state {
+            case .preparing, .capturing, .finalizing:
+                fail(reason: "speech_stream_ended")
+            case .idle, .awaitingRefinement, .publishing, .completed, .cancelled, .failed:
+                return
+            }
         } catch is CancellationError {
             return
         } catch let failure as SpeechFailure {
@@ -220,6 +301,50 @@ public final class VoiceHost {
             guard isCurrent(take) else { return }
             handleFailure(.internalError(reason: String(describing: error)), take: take)
         }
+    }
+
+    private func scheduleStopCleanup(take: VoiceTake) {
+        guard cleanupOperation == nil else { return }
+        let operation = VoiceCleanupOperation(normalStopExpected: true)
+        cleanupOperation = operation
+        cleanupTask = Task { await operation.wait() }
+        operation.startNormalStop(provider: provider, capture: capture, take: take)
+    }
+
+    private func scheduleCancelCleanup(take: VoiceTake) {
+        capture.cancel(take: take)
+        if let cleanupOperation {
+            cleanupOperation.cancel(provider: provider, capture: capture, take: take)
+            return
+        }
+        let operation = VoiceCleanupOperation(normalStopExpected: false)
+        cleanupOperation = operation
+        cleanupTask = Task { await operation.wait() }
+        operation.cancel(provider: provider, capture: capture, take: take)
+    }
+
+    private func waitForCleanup(_ cleanup: Task<Void, Never>?, take: VoiceTake) async -> Bool {
+        guard let cleanup else { return true }
+        let finished = await withCheckedContinuation { continuation in
+            let race = VoiceCleanupRace(continuation: continuation)
+            let timeout = Task { [clock, race] in
+                await clock.sleep(milliseconds: 2_000)
+                race.complete(cleanupFinished: false)
+            }
+            Task { [cleanup, race, timeout] in
+                await cleanup.value
+                race.complete(cleanupFinished: true)
+                timeout.cancel()
+            }
+        }
+        if finished {
+            cleanupTask = nil
+            cleanupOperation = nil
+            return true
+        }
+        guard isCurrent(take) else { return false }
+        fail(reason: "audio_cleanup_pending")
+        return false
     }
 
     private func handle(_ event: SpeechEvent, take: VoiceTake) {
@@ -233,9 +358,11 @@ public final class VoiceHost {
             updateCommitted(text, take: take)
         case let .final(eventTake, text):
             guard eventTake == take else { return }
+            recognitionTerminatedTake = take
             processFinal(text, take: take)
         case let .failed(eventTake, failure):
             guard eventTake == take else { return }
+            recognitionTerminatedTake = take
             handleFailure(failure, take: take)
         }
     }
@@ -245,7 +372,11 @@ public final class VoiceHost {
         guard text.hasPrefix(session.committed) else { return }
         session.latestHypothesis = text
         self.session = session
-        state = .capturing(preview: text)
+        if case .finalizing = state {
+            state = .finalizing(preview: text)
+        } else {
+            state = .capturing(preview: text)
+        }
         process(payload, take: take)
     }
 
@@ -396,12 +527,7 @@ public final class VoiceHost {
         executor.cancelAll()
         _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
         _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
-        capture.cancel()
-        cleanupTask = Task { [capture, provider] in
-            await provider.cancel()
-            await capture.stop()
-            await provider.stop()
-        }
+        scheduleCancelCleanup(take: take)
     }
 
     private func publish(_ text: String, take: VoiceTake, terminalState: VoiceHostState? = nil) {
@@ -419,23 +545,36 @@ public final class VoiceHost {
         publishing.phase = .publishing
         self.session = publishing
         state = .publishing
-        let expectedGeneration = take.generation
-        let task = Task { [weak self] in
-            guard let self else { return }
-            let result = await self.output.publish(value, context: VoiceOutputContext(take: take, target: session.target))
-            guard !Task.isCancelled,
-                  self.isCurrent(take),
-                  self.currentTake?.generation == expectedGeneration,
-                  self.session?.phase == .publishing else { return }
-            self.publicationTask = nil
-            switch result {
-            case .accepted:
-                self.finish(take: take, state: terminalState ?? .completed(text: value))
-            case let .failed(reason):
-                self.finish(take: take, state: .failed(reason: reason, text: value))
-            }
+        let task = Task { @MainActor [weak self] in
+            await self?.runPublication(
+                value,
+                take: take,
+                target: session.target,
+                terminalState: terminalState
+            )
+            return ()
         }
         publicationTask = task
+    }
+
+    private func runPublication(
+        _ value: String,
+        take: VoiceTake,
+        target: VoiceTargetToken,
+        terminalState: VoiceHostState?
+    ) async {
+        let result = await output.publish(value, context: VoiceOutputContext(take: take, target: target))
+        guard !Task.isCancelled,
+              isCurrent(take),
+              currentTake?.generation == take.generation,
+              session?.phase == .publishing else { return }
+        publicationTask = nil
+        switch result {
+        case .accepted:
+            finish(take: take, state: terminalState ?? .completed(text: value))
+        case let .failed(reason):
+            finish(take: take, state: .failed(reason: reason, text: value))
+        }
     }
 
     private func completeWithoutOutput(take: VoiceTake) {
@@ -474,13 +613,8 @@ public final class VoiceHost {
         publicationTask?.cancel()
         publicationTask = nil
         executor.cancelAll()
-        capture.cancel()
+        scheduleCancelCleanup(take: take)
         _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
-        cleanupTask = Task { [capture, provider] in
-            await provider.cancel()
-            await capture.stop()
-            await provider.stop()
-        }
         _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
         self.state = state
         currentTake = nil

@@ -4,6 +4,15 @@ import Foundation
 
 /// Deterministic async gate: waiters suspend until `open()`; `enteredCount` lets tests observe
 /// that a call actually reached the gate before acting.
+final class TestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+
+    func set() { lock.withLock { value = true } }
+}
+
 final class TestGate: @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false

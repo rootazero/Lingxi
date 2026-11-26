@@ -108,6 +108,36 @@ import Testing
         replacement.invalidate()
     }
 
+    @Test @MainActor func requestExpiredBeforeProviderDispatchEndsCurrentOwner() async throws {
+        let provider = DispatchProvider()
+        var failures: [AIRequestStamp] = []
+        let (request, owner) = dispatchRequest()
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, local: provider,
+            clock: { request.deadline_ms }, deliver: { _ in Issue.record("Expired request delivered") },
+            failed: { failures.append($0) })
+        dispatcher.submit(request, owner: owner)
+        #expect(failures == [owner])
+        #expect(await provider.calls == 0)
+    }
+
+    @Test func duplicateAfterDeadlineDoesNotFailCurrentOwner() async throws {
+        let scorer = DispatchScorer(gated: true)
+        let clock = DispatchClock()
+        var failures: [AIRequestStamp] = []
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
+            clock: { clock.now }, deliver: { _ in Issue.record("Duplicate request delivered") },
+            failed: { failures.append($0) })
+        let (request, owner) = dispatchRequest()
+        dispatcher.submit(request, owner: owner)
+        try await dispatchWait { await scorer.calls == 1 }
+        clock.now = request.deadline_ms
+        dispatcher.submit(request, owner: owner)
+        #expect(failures.isEmpty)
+        #expect(await scorer.calls == 1)
+        dispatcher.invalidate()
+        try await dispatchWait { await scorer.cancelled == [request.request_id] }
+    }
+
     @Test func deadlineRejectsLateNativeCallback() async throws {
         let scorer = DispatchScorer(gated: true)
         let clock = DispatchClock()

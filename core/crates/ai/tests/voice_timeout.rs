@@ -48,6 +48,30 @@ fn finish_emits_wake_at_with_correct_deadline() {
 }
 
 #[test]
+fn repeated_finish_keeps_the_first_deadline() {
+    let mut rt = AiRuntime::default();
+    rt.apply_voice(start(1));
+    rt.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("原始预览".into()),
+    ));
+    let first = rt.apply_voice(finish(1, 3, 100));
+    let (wake_gen, deadline) = wake_info(&first).unwrap();
+    let repeated = rt.apply_voice(finish(1, 4, 500));
+    assert!(is_applied(&repeated));
+    assert!(repeated.effects.is_empty());
+    assert!(repeated.preview.is_none());
+    assert!(matches!(frame_state(&repeated), VoiceState::Finalizing));
+
+    let terminal = rt.apply_voice(timer_fired(1, 5, deadline, wake_gen));
+    assert!(is_applied(&terminal));
+    assert_eq!(terminal.final_text.as_ref().unwrap().text, "原始预览");
+    assert!(terminal.summary.is_some());
+}
+
+#[test]
 fn finalizing_timeout_with_preview_yields_preview_fallback() {
     let mut rt = AiRuntime::default();
     rt.apply_voice(start(1));

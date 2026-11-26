@@ -93,7 +93,9 @@ public actor AppleSpeechProvider: SpeechProvider {
         guard activeTake == nil else {
             throw SpeechFailure.internalError(reason: "speech take already active")
         }
-        startingTake?.task?.cancel()
+        if let startingTake {
+            await cancel(take: startingTake.take)
+        }
         startGeneration &+= 1
         let generation = startGeneration
         startingTake = StartingTake(take: take, generation: generation)
@@ -111,12 +113,7 @@ public actor AppleSpeechProvider: SpeechProvider {
         }
         startingTake?.task = startTask
         let started = await startTask.result
-        guard isCurrentStart(generation) else {
-            if case let .success(session) = started {
-                await session.cancelAndFinishNow()
-            }
-            throw SpeechFailure.cancelled
-        }
+        guard isCurrentStart(generation) else { throw SpeechFailure.cancelled }
         startingTake = nil
         guard case let .success(session) = started else {
             if case let .failure(error) = started { throw mapFailure(error) }
@@ -127,14 +124,14 @@ public actor AppleSpeechProvider: SpeechProvider {
 
     /// Stops input, drains accepted audio, finalizes the analyzer, drains results, then publishes
     /// exactly one take-level `.final`. A second stop, or a stop after cancel, is a no-op.
-    public func stop() async {
-        guard var active = activeTake, active.phase == .running else { return }
-        let take = active.take
+    public func stop(take: VoiceTake) async {
+        guard var active = activeTake, active.take == take,
+              active.generation == startGeneration, active.phase == .running else { return }
         let generation = active.generation
         active.phase = .stopping
         activeTake = active
 
-        await audioCapture?.stop()
+        await audioCapture?.stop(take: take)
         guard var stopping = currentActive(take: take, generation: generation) else { return }
         stopping.phase = .finalizing
         activeTake = stopping
@@ -154,23 +151,28 @@ public actor AppleSpeechProvider: SpeechProvider {
         activeTake = nil
         // The terminal yield is the newest element, so `bufferingNewest` cannot evict it.
         if case .terminated = drained.continuation.yield(.final(take, drained.transcript.finalText)) {
-            audioCapture?.cancel()
+            audioCapture?.cancel(take: take)
         }
         drained.continuation.finish()
     }
 
     /// Discards the current or starting take. Cancel wins over in-flight prepare, start, capture
     /// stop, and finalization; late native results are ignored because the identity is cleared first.
-    public func cancel() async {
+    public func cancel(take: VoiceTake) async {
         prepareGeneration &+= 1
-        startGeneration &+= 1
-        let starting = startingTake
-        let active = activeTake
-        startingTake = nil
-        activeTake = nil
-        starting?.task?.cancel()
+        let starting = startingTake?.take == take ? startingTake : nil
+        let active = activeTake?.take == take ? activeTake : nil
         guard starting != nil || active != nil else { return }
-        audioCapture?.cancel()
+        startGeneration &+= 1
+        if starting != nil { startingTake = nil }
+        if active != nil { activeTake = nil }
+        starting?.task?.cancel()
+        audioCapture?.cancel(take: take)
+        if let starting, let task = starting.task {
+            if case let .success(session) = await task.result {
+                await session.cancelAndFinishNow()
+            }
+        }
         guard let active else { return }
         active.continuation.finish()
         active.resultTask?.cancel()
@@ -250,7 +252,7 @@ public actor AppleSpeechProvider: SpeechProvider {
         guard let active = currentActive(take: take, generation: generation) else { return }
         activeTake = nil
         active.continuation.finish()
-        audioCapture?.cancel()
+        audioCapture?.cancel(take: take)
         await active.session.cancelAndFinishNow()
     }
 
@@ -260,7 +262,7 @@ public actor AppleSpeechProvider: SpeechProvider {
         activeTake = nil
         _ = active.continuation.yield(.failed(take, failure))
         active.continuation.finish()
-        audioCapture?.cancel()
+        audioCapture?.cancel(take: take)
         await active.session.cancelAndFinishNow()
     }
 

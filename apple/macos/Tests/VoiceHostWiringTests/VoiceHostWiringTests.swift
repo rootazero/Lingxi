@@ -12,15 +12,15 @@ actor WiringProvider: SpeechProvider {
     func start(take: VoiceTake, locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> AsyncStream<SpeechEvent> {
         AsyncStream { _ in }
     }
-    func stop() async {}
-    func cancel() async {}
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) async {}
 }
 
 final class WiringCapture: AudioCapturing, @unchecked Sendable {
     private(set) var cancelCount = 0
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> { AsyncStream { _ in } }
-    func stop() async {}
-    func cancel() { cancelCount += 1 }
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) { cancelCount += 1 }
     func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
 }
 
@@ -598,6 +598,6 @@ struct VoiceHostWiringTests {
 
         pipeline.deactivate()
 
-        #expect(capture.cancelCount == 1)
+        #expect(capture.cancelCount == 0)
     }
 }

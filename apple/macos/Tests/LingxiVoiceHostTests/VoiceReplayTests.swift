@@ -54,9 +54,10 @@ struct VoiceReplayTests {
         await session.emit("discard", final: false)
         try #require(await replayEventually { replay.host.state == .capturing(preview: "discard") })
         replay.source.feed()
+        let oldTake = try #require(replay.host.currentTake)
         replay.host.cancel()
         await session.emit("late", final: true)
-        await replay.provider.stop()
+        await replay.provider.stop(take: oldTake)
         #expect(replay.host.state == .cancelled)
         #expect(replay.output.texts.isEmpty)
         #expect(replay.source.isStopped)
@@ -106,9 +107,9 @@ struct VoiceReplayTests {
     func restartedTakeRejectsOldBackendResults() async throws {
         let replay = try VoiceReplay()
         let old = try await replay.start()
-        let oldTake = replay.host.currentTake
+        let oldTake = try #require(replay.host.currentTake)
         replay.host.cancel()
-        await replay.provider.cancel()
+        await replay.provider.cancel(take: oldTake)
         let current = try await replay.start()
         #expect(replay.host.currentTake != oldTake)
         await old.emit("old late text", final: true)

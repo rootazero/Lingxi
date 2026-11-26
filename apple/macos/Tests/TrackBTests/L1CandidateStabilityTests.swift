@@ -123,16 +123,20 @@ struct L1CandidateStabilityTests {
         try #require(completed)
         #expect(h.bridge.l2Deliveries == 1)
         #expect(h.bridge.l2DeliveryErrors.isEmpty)
+        let terminal = try #require(h.bridge.batches.flatMap(\.effects).compactMap { effect in
+            if case let .l2Overlay(_, overlay) = effect, overlay.stamp == request.stamp {
+                return overlay
+            }
+            return nil
+        }.last)
+        #expect(terminal.candidates.isEmpty)
+        #expect(terminal.tokenIDs.isEmpty)
         let after = try #require(h.panel.currentFrame)
         #expect(after.candidates == before.candidates)
         #expect(after.highlight == before.highlight)
+        #expect(after.promotionSnapshot == nil)
         #expect(h.panel.l2Supplements.isEmpty)
         #expect(h.panel.l2SelectionPayload(at: 0) == nil)
-        // The empty terminal overlay can be retained for readiness; it grants no selection authority.
-        if let overlay = h.controller.validatedL2Overlay {
-            #expect(overlay.candidates.isEmpty)
-            #expect(overlay.tokenIDs.isEmpty)
-        }
         #expect(h.client.insertions.isEmpty)
         try h.host.persist()
         let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)

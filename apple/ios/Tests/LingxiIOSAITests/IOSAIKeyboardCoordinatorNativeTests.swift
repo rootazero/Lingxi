@@ -166,11 +166,14 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
-    @Test("Canonical empty generation-zero frame can activate and the first real key arms Rust")
+    @Test("Configured empty frame can activate and the first real key arms Rust")
     func initialEmptyFrame() throws {
         let rig = try CoordinatorRig(initialReset: false)
         defer { try? rig.close() }
-        #expect(rig.frame.generation == 0 && rig.frame.sessionID == 0)
+        // Runtime configuration applies the scheme before the first published
+        // frame; the real FFI contract advances generation once and keeps the
+        // unstarted session at zero.
+        #expect(rig.frame.generation == 1 && rig.frame.sessionID == 0)
         try rig.input(.char(104, nowMs: rig.facts.now + 1))
         #expect(rig.frame.markedText == "h")
         #expect(rig.coordinator.pendingWakes.count == 1 && rig.local.calls == 0)

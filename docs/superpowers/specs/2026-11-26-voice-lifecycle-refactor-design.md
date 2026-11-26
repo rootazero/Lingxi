@@ -1,6 +1,6 @@
 # Lingxi 语音输入：会话所有权与可靠收尾
 
-状态：设计待用户批准；已完成独立施工审阅。基线：`f46f1d2e`，隔离分支 `refactor/voice-architecture`。
+状态：用户已批准；已完成独立施工审阅。基线：`f46f1d2e`，隔离分支 `refactor/voice-architecture`。
 
 ## 目标和边界
 

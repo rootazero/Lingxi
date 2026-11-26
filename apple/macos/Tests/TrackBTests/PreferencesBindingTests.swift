@@ -27,6 +27,27 @@ final class PreferencesBindingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.configurationFileURL), before)
     }
 
+    @MainActor
+    func testSuccessfulL3GrantRetainsCapabilityLabel() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var configuration = LingxiConfiguration.default
+        configuration.provider = .cloud
+        configuration.aiEnabled = true
+        try store.save(configuration)
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                      activeController: { nil })
+        preferences.showWindow()
+        preferences.grantL3Auto(origin: OfficialCloudProvider.defaultOrigin)
+        let saved = try store.load()
+        XCTAssertTrue(saved.l3AutoSentenceCorrection)
+        XCTAssertEqual(saved.l3AutoConsent?.origin, OfficialCloudProvider.defaultOrigin)
+        XCTAssertTrue(preferences.l3AutoStatusText.contains("未证实当前宿主"))
+        XCTAssertTrue(preferences.l3AutoStatusText.hasSuffix("当前生效：否"))
+        XCTAssertFalse(preferences.l3AutoStatusText.contains("已启用"))
+    }
+
     private func makeSnapshot(_ configure: (inout LingxiConfiguration) -> Void) -> PreferencesFieldSnapshot {
         var configuration = LingxiConfiguration.default
         configure(&configuration)

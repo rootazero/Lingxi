@@ -2860,9 +2860,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             showL3StatusText("已取消：未启用自动句界纠错。", error: false)
             return
         }
+        grantL3Auto(origin: origin)
+    }
+
+    /// Completes the grant after the user confirms the disclosure.
+    func grantL3Auto(origin: String) {
         loadedL2.l3AutoSentenceCorrection = true
         persistL3Auto(enable: true, origin: origin)
     }
+
+    var l3AutoStatusText: String { l3AutoStatusLabel.stringValue }
 
     private func disableL3Auto() {
         loadedL2.l3AutoSentenceCorrection = false
@@ -2911,7 +2918,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         loadedL3Consent = consent
         loadedL2.l3AutoConsent = consent
         do {
-            if let controller = InputController.active {
+            if let controller = activeController() {
                 // applyL2Settings 同时落盘 settings 与独立 L3 consent。
                 try controller.applyL2Settings(loadedL2, consent: nil)
             } else {
@@ -2920,7 +2927,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             l3AutoCheckbox.state = .on
             refreshL3Status()
-            showL3StatusText("自动句界纠错已启用（可随时关闭并撤回授权）。", error: false)
         } catch {
             // 未落盘就不宣称已启用。
             loadedL2.l3AutoSentenceCorrection = false
@@ -2936,14 +2942,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshL3Status() {
         // consent 只对当前选中供应商 origin 有效；Endpoint 无效时为空串（恒不授权）。
         let origin = currentCloudOrigin ?? ""
+        let hostAvailability = L3AutoConsentPolicy.currentHostAvailability()
         let status = L3AutoConsentPolicy.status(
+            aiMasterEnabled: loadedL2.aiMasterEnabled,
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
             consent: loadedL3Consent,
             origin: origin,
-            hostAvailability: L3AutoConsentPolicy.currentHostAvailability())
+            hostAvailability: hostAvailability)
         // 展示态使用与运行时相同的完整门槛；未证实宿主和关闭总开关都不能显示已生效。
-        let hostAvailability = L3AutoConsentPolicy.currentHostAvailability()
         let effective = L3AutoConsentPolicy.isEffective(
             aiMasterEnabled: loadedL2.aiMasterEnabled,
             enabled: loadedL2.l3AutoSentenceCorrection,

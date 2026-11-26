@@ -5,9 +5,10 @@
 // 覆盖 brief：「保存失败保持旧运行配置」「RecordingBridge 不收到 ConfigChangedV2」。
 
 import AIHostBridge
+import CloudAI
 import Foundation
-import HostSupport
-import InputController
+@testable import HostSupport
+@testable import InputController
 import RustHostBridge
 import XCTest
 
@@ -18,7 +19,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
     /// - IMKServer/Delegate/Client 全部传 nil（init 是 IUO，nil 不会触发构造失败）。
     /// - 用隔离 config.json（临时目录 + 隔离凭据存储）的 store 覆盖默认 l2SettingsStoreInternal。
     /// - bridge 初始化会失败（无 FFI），控制器进入「bridgeError」态但仍可承载 L2 路径。
-    private func makeController(store: L2SettingsStore) -> (InputController, RecordingBridgeForL2, ManualTimers) {
+    private func makeController(store: L2SettingsStore, gate: CloudGatekeeper? = nil) -> (InputController, RecordingBridgeForL2, TrackBCoordinator) {
         guard let controller = InputController(server: nil, delegate: nil, client: nil) else {
             XCTFail("InputController init returned nil"); fatalError()
         }
@@ -27,9 +28,12 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         // 2) 注入真实协调器（RecordingBridge 是协议替身，process 只记录事件）。
         let bridge = RecordingBridgeForL2()
         let timers = ManualTimers()
+        let provider = TrackBProviderPort(
+            rank: { _ in }, continuation: { _ in }, cancel: { _ in }, revoke: { _ in },
+            updateFacts: { facts, configuration in gate?.update(facts: facts, configuration: configuration) })
         let coordinator = TrackBCoordinator(
             bridge: bridge, handleEpoch: 1,
-            provider: RecordingProvider().port,
+            provider: provider,
             timers: timers, clock: { 1 }
         )
         coordinator.activate(session: 1, activation: 1, client: 1, config: .disabled, secure: false)
@@ -37,7 +41,71 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         controller.attachTrackBCoordinatorForTests(coordinator)
         // 清空 activate 阶段的 V1 configChanged，专注 V2。
         bridge.clearEvents()
-        return (controller, bridge, timers)
+        return (controller, bridge, coordinator)
+    }
+
+    private enum InjectedConsentFailure: Error { case l2, l3 }
+
+    func testL2ConsentWriteFailureKeepsGateClosedAndPublishedConfig() throws {
+        try assertConsentWriteFailure(.l2)
+    }
+
+    func testL3ConsentWriteFailureKeepsGateClosedAndPublishedConfig() throws {
+        try assertConsentWriteFailure(.l3)
+    }
+
+    private func assertConsentWriteFailure(_ failure: InjectedConsentFailure) throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-consent-write-failure")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let regularStore = LingxiConfigurationStore(fileURL: file)
+        let store = LingxiConfigurationStore(fileURL: file, beforeWrite: { config in
+            switch failure {
+            case .l2 where config.l2Consent != nil:
+                throw InjectedConsentFailure.l2
+            case .l3 where config.l2Consent != nil && config.l3AutoConsent != nil:
+                // Only fail after the L2 consent was saved, not while saving settings.
+                let persisted = try regularStore.load()
+                if persisted.l2Consent != nil { throw InjectedConsentFailure.l3 }
+            default:
+                break
+            }
+        })
+        let gate = CloudGatekeeper()
+        let (controller, bridge, coordinator) = makeController(store: L2SettingsStore(configStore: store), gate: gate)
+        let origin = "https://api.deepseek.com"
+        let first = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
+        try controller.applyL2Settings(first, consent: nil)
+        let published = try XCTUnwrap(controller.currentL2Configuration)
+        let revision = controller.l2ConfigRevision
+        let eventCount = bridge.v2Configs.count
+        XCTAssertEqual(eventCount, 1)
+        let target = try CloudL2Configuration(endpoint: origin + "/v1", model: "deepseek-chat", epoch: 1)
+        coordinator.updateCloudPolicy(CloudPolicy(
+            targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .cloud,
+            consentRevision: 1, origin: origin, fieldScope: "test", consentGranted: true,
+            configuration: target, provider: .cloud))
+        XCTAssertTrue(gate.isAdmissible())
+
+        var second = first
+        second.l2ReplacementSlots = 1
+        if failure == .l3 {
+            second.l3AutoSentenceCorrection = true
+            second.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin))
+        }
+        let consent = L2Consent(origin: origin, policyRevision: 1, fieldScope: "test", granted: true)
+        XCTAssertThrowsError(try controller.applyL2Settings(second, consent: consent)) {
+            XCTAssertEqual($0 as? InjectedConsentFailure, failure)
+        }
+        let persisted = try regularStore.load()
+        XCTAssertEqual(persisted.l2ReplacementSlots, second.l2ReplacementSlots,
+                       "The settings write must succeed before the consent failure")
+        XCTAssertEqual(persisted.l2Consent != nil, failure == .l3)
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertFalse(gate.isAdmissible())
+        XCTAssertEqual(controller.l2ConfigRevision, revision)
+        XCTAssertEqual(controller.currentL2Configuration, published)
+        XCTAssertEqual(bridge.v2Configs.count, eventCount)
     }
 
     func testSaveFailureThrowsAndDoesNotPushV2() throws {

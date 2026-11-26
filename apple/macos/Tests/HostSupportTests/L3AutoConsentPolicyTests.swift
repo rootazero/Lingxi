@@ -89,6 +89,14 @@ final class L3AutoConsentPolicyTests: XCTestCase {
 
     // MARK: - effective（完整能力门槛）
 
+    func testVerifiedHostWithMasterOffDoesNotDescribeL3AsEnabled() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
+        let status = L3AutoConsentPolicy.status(aiMasterEnabled: false, enabled: true,
+            provider: .cloud, consent: consent, origin: deepSeek, hostAvailability: .verified)
+        XCTAssertFalse(status.contains("已启用"))
+        XCTAssertTrue(status.contains("AI 总开关已关闭"))
+    }
+
     func testEffectiveStatusRequiresMasterCloudConsentAndVerifiedHost() throws {
         let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
         let effective = L3AutoConsentPolicy.isEffective(

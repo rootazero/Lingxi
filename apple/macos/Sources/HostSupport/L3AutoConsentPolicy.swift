@@ -94,13 +94,15 @@ public enum L3AutoConsentPolicy {
     public static var disclosure: String { disclosure(forOrigin: OfficialCloudProvider.defaultOrigin) }
 
     /// 当前状态的可读描述；`enabled` 是用户开关，`consent` 是独立授权记录。
-    public static func status(enabled: Bool,
+    public static func status(aiMasterEnabled: Bool = true,
+                              enabled: Bool,
                               provider: ProviderPolicy,
                               consent: L3AutoConsent?,
                               origin: String,
                               hostAvailability: L3AutoHostAvailability) -> String {
         guard enabled else { return "自动句界纠错：已关闭（默认）。" }
-        if provider == .local || hostAvailability == .unsupportedLocal {
+        guard aiMasterEnabled else { return "受限：AI 总开关已关闭。" }
+        if provider != .cloud || hostAvailability == .unsupportedLocal {
             return "受限：本地模式没有自动纠错能力，也不会改用云端。"
         }
         guard authorizes(consent, origin: origin) else {

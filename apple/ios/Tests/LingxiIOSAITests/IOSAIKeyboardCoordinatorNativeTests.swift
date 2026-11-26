@@ -170,9 +170,9 @@ import Testing
     func initialEmptyFrame() throws {
         let rig = try CoordinatorRig(initialReset: false)
         defer { try? rig.close() }
-        // Runtime configuration applies the scheme before the first published
-        // frame; the real FFI contract advances generation once and keeps the
-        // unstarted session at zero.
+        // The configured scheme is already active, so lx_host_set_scheme is a
+        // no-op; startup auxiliary unload publishes the empty frame and advances
+        // generation once, while the unstarted session remains at zero.
         #expect(rig.frame.generation == 1 && rig.frame.sessionID == 0)
         try rig.input(.char(104, nowMs: rig.facts.now + 1))
         #expect(rig.frame.markedText == "h")

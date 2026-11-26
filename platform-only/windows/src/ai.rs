@@ -7,7 +7,7 @@ pub const CLOUD_L2_FIELD_SCOPE: &str =
     "cloud-l2-v1:composition.keys,composition.candidates,context";
 pub const CLOUD_L3_AUTO_SCOPE: &str = "cloud-l3-auto-v1:produced-sentence";
 pub const CLOUD_REWRITE_SCOPE: &str = "cloud-rewrite-v1:produced-text";
-const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.deepseek.com/v1/chat/completions";
+const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.deepseek.com";
 const DEFAULT_CLOUD_MODEL: &str = "deepseek-flash";
 const DEFAULT_LOCAL_ENDPOINT: &str = "http://127.0.0.1:1234/v1/chat/completions";
 const DEFAULT_LOCAL_MODEL: &str = "local-model";
@@ -429,7 +429,7 @@ impl AiSettingsUpdate {
         preferences.replacement_slots = self.replacement_slots;
         preferences.local_endpoint = self.local_endpoint.trim().to_owned();
         preferences.local_model = self.local_model.trim().to_owned();
-        preferences.cloud_endpoint = cloud_completion_endpoint(&self.cloud_endpoint);
+        preferences.cloud_endpoint = self.cloud_endpoint.trim().to_owned();
         preferences.cloud_model = self.cloud_model.trim().to_owned();
         preferences.response_speed = self.response_speed;
         preferences.cloud_consent = self.cloud_consent;
@@ -608,18 +608,16 @@ fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.len() <= MAX_MODEL_BYTES && !model.chars().any(char::is_control)
 }
 
-fn cloud_completion_endpoint(value: &str) -> String {
-    let endpoint = value.trim();
+/// Expand conventional base URLs for the request without changing the saved setting.
+pub(crate) fn cloud_completion_endpoint(endpoint: &str) -> std::borrow::Cow<'_, str> {
     let Some(address) = endpoint.strip_prefix("https://") else {
-        return endpoint.to_owned();
+        return endpoint.into();
     };
-    // Only expand conventional base URLs. Leave provider-specific request paths intact.
+    let base = endpoint.trim_end_matches('/');
     match address.split_once('/') {
-        None | Some((_, "")) => format!("{}/v1/chat/completions", endpoint.trim_end_matches('/')),
-        Some(_) if endpoint.trim_end_matches('/').ends_with("/v1") => {
-            format!("{}/chat/completions", endpoint.trim_end_matches('/'))
-        }
-        _ => endpoint.to_owned(),
+        None | Some((_, "")) => format!("{base}/v1/chat/completions").into(),
+        Some(_) if base.ends_with("/v1") => format!("{base}/chat/completions").into(),
+        _ => endpoint.into(),
     }
 }
 
@@ -656,7 +654,6 @@ pub(crate) fn valid_cloud_key(key: &str) -> bool {
 
 /// Validated normalized HTTPS origin shared by native admission and settings UI.
 pub fn cloud_origin(endpoint: &str) -> Option<String> {
-    validate_cloud_endpoint(endpoint).ok()?;
     #[cfg(windows)]
     {
         Some(
@@ -667,6 +664,7 @@ pub fn cloud_origin(endpoint: &str) -> Option<String> {
     }
     #[cfg(not(windows))]
     {
+        validate_cloud_endpoint(endpoint).ok()?;
         Some(format!(
             "https://{}",
             endpoint
@@ -688,6 +686,10 @@ pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), AiConfigErro
     }
     #[cfg(not(windows))]
     {
+        if endpoint.len() > MAX_ENDPOINT_BYTES {
+            return Err(AiConfigError::InvalidEndpoint);
+        }
+        let endpoint = cloud_completion_endpoint(endpoint);
         if endpoint.len() > MAX_ENDPOINT_BYTES
             || endpoint.chars().any(char::is_control)
             || !endpoint.starts_with("https://")
@@ -755,28 +757,14 @@ mod tests {
     }
 
     #[test]
-    fn save_accepts_standard_cloud_base_urls_and_pasted_key() {
-        for (input, expected) in [
-            (
-                " https://api.example.com/\r\n",
-                "https://api.example.com/v1/chat/completions",
-            ),
-            (
-                "https://api.example.com/v1/",
-                "https://api.example.com/v1/chat/completions",
-            ),
-            (
-                "https://api.example.com/api/v1",
-                "https://api.example.com/api/v1/chat/completions",
-            ),
-            (
-                "https://api.example.com/v1/chat/completions",
-                "https://api.example.com/v1/chat/completions",
-            ),
-            (
-                "https://api.example.com/custom/chat/completions",
-                "https://api.example.com/custom/chat/completions",
-            ),
+    fn save_and_reload_preserve_cloud_url_entered_by_user() {
+        for input in [
+            "https://api.deepseek.com",
+            " https://api.deepseek.com/\r\n",
+            "https://api.deepseek.com/v1/",
+            "https://api.example.com/api/v1",
+            "https://api.deepseek.com/v1/chat/completions",
+            "https://api.example.com/custom/chat/completions",
         ] {
             let mut preferences = AiPreferences::default();
             AiSettingsUpdate {
@@ -795,7 +783,11 @@ mod tests {
             }
             .apply(&mut preferences)
             .unwrap();
-            assert_eq!(preferences.cloud_endpoint, expected);
+            assert_eq!(preferences.cloud_endpoint, input.trim());
+            let mut saved = Map::new();
+            preferences.merge_into_json(&mut saved);
+            let reloaded = AiPreferences::from_json(&Value::Object(saved)).unwrap();
+            assert_eq!(reloaded.cloud_endpoint, input.trim());
             assert_eq!(preferences.cloud_model, "example-chat");
             assert!(preferences.cloud_key() == Some("synthetic-canary"));
             assert!(!preferences.cloud_send_ready());

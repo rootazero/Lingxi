@@ -58,7 +58,10 @@ impl LocalEndpoint {
     }
 
     pub(crate) fn parse_cloud(value: &str) -> Result<Self, EndpointError> {
-        Self::parse_endpoint(value, true)
+        if value.len() > MAX_ENDPOINT_BYTES {
+            return Err(EndpointError::TooLong);
+        }
+        Self::parse_endpoint(&crate::ai::cloud_completion_endpoint(value), true)
     }
 
     fn parse_endpoint(value: &str, secure: bool) -> Result<Self, EndpointError> {
@@ -1516,6 +1519,26 @@ mod tests {
     }
 
     #[test]
+    fn cloud_request_paths_expand_base_urls_without_rewriting_complete_endpoints() {
+        for (url, path) in [
+            ("https://api.deepseek.com", "/v1/chat/completions"),
+            ("https://api.deepseek.com/", "/v1/chat/completions"),
+            ("https://api.deepseek.com/v1/", "/v1/chat/completions"),
+            ("https://api.example.com/api/v1", "/api/v1/chat/completions"),
+            (
+                "https://api.deepseek.com/v1/chat/completions",
+                "/v1/chat/completions",
+            ),
+            (
+                "https://api.example.com/custom/chat/completions",
+                "/custom/chat/completions",
+            ),
+        ] {
+            assert_eq!(LocalEndpoint::parse_cloud(url).unwrap().path, path, "{url}");
+        }
+    }
+
+    #[test]
     fn cloud_endpoint_and_owned_authorization_are_bounded_and_redacted() {
         let endpoint =
             LocalEndpoint::parse_cloud("https://API.Example:443/v1/chat/completions").unwrap();
@@ -1535,7 +1558,8 @@ mod tests {
         );
         for value in [
             "http://api.example/x",
-            "https://user@api.example/x",
+            "https://user@api.example",
+            "https://api.example?token=secret",
             "https://api.example/x#y",
             "https://api.example:65536/x",
             "https://[::gg]/x",

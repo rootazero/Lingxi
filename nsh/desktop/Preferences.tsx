@@ -716,7 +716,7 @@ export function Preferences(props: {
         </PreferenceSection>
         <PreferenceSection title="云端 AI（第三方服务）">
             <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
-            <Text style={secondaryStyle()}>支持 HTTPS Base URL（例如 https://api.example.com/v1）或完整的 Chat Completions 地址。</Text>
+            <Text style={secondaryStyle()}>填写 https://api.deepseek.com 即可，发送请求时会自动补全 /v1/chat/completions。也支持完整的 Chat Completions 地址。</Text>
             <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
             <AiInputRow label="API key" value={draft().cloudKey} onChange={cloudKey => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" })}
               masked placeholder={draft().hasCloudKey ? "已配置 · 留空保持不变" : "未配置"} />

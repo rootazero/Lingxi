@@ -902,11 +902,11 @@ test("production AI Preferences save and grant use the real generated native hos
   expect(app.texts().join(" · ")).toContain("请重新输入");
   expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
   await app.clear("Cloud Endpoint");
-  await app.type("Cloud Endpoint", "https://api.example.com/v1");
+  await app.type("Cloud Endpoint", "https://api.deepseek.com");
   await app.type("API key", "synthetic-ui-only-key");
   await app.press("保存 AI 设置");
   expect(app.texts()).toContain("AI 设置已保存。");
-  expect(app.value("Cloud Endpoint")).toBe("https://api.example.com/v1/chat/completions");
+  expect(app.value("Cloud Endpoint")).toBe("https://api.deepseek.com");
   expect(app.texts().join(" · ")).toContain("密钥：已配置（不回显）");
   expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
   await app.press("授权云端显式改写");

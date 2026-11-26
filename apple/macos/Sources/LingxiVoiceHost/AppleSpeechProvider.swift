@@ -16,6 +16,12 @@ public actor AppleSpeechProvider: SpeechProvider {
         var task: Task<any SpeechRecognitionSession, Error>?
     }
 
+    private struct TakeRelease {
+        let id: UUID
+        let task: Task<Void, Never>
+        var cancelWaiters = 0
+    }
+
     private struct ActiveTake {
         let take: VoiceTake
         let generation: UInt64
@@ -39,8 +45,15 @@ public actor AppleSpeechProvider: SpeechProvider {
     private var activeTake: ActiveTake?
     private var startingTake: StartingTake?
     private var preparedLocaleIdentifier: String?
+    private var releases: [VoiceTake: TakeRelease] = [:]
+    private var cancelledStarts: Set<VoiceTake> = []
+    private var lastRetiredTake: VoiceTake?
     private var prepareGeneration: UInt64 = 0
     private var startGeneration: UInt64 = 0
+
+    var startIntentCount: UInt64 { startGeneration }
+    var pendingReleaseCount: Int { releases.count }
+    func cancelWaiterCount(for take: VoiceTake) -> Int { releases[take]?.cancelWaiters ?? 0 }
 
     public init(
         backend: any SpeechRecognitionBackend = AppleSpeechRecognitionBackend(),
@@ -61,9 +74,8 @@ public actor AppleSpeechProvider: SpeechProvider {
     }
 
     /// Resolves the canonical locale and ensures its offline model is installed.
-    /// Cancel invalidates publication of an in-flight prepare (it throws `.cancelled`). A shared
-    /// AssetInventory download that already began is system-owned and may still complete afterwards;
-    /// that only installs the model and never activates a take.
+    /// A newer preparation invalidates the older result, independently of take cancellation.
+    /// A shared AssetInventory download may still complete; it never activates a take.
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
         prepareGeneration &+= 1
         let generation = prepareGeneration
@@ -90,20 +102,24 @@ public actor AppleSpeechProvider: SpeechProvider {
         locale: Locale,
         audio: AsyncStream<AudioSegment>
     ) async throws -> AsyncStream<SpeechEvent> {
+        // Reject canceled or duplicate registrations before advancing the current intent.
+        guard cancelledStarts.remove(take) == nil, !Task.isCancelled, lastRetiredTake != take,
+              releases[take] == nil, startingTake?.take != take else { throw SpeechFailure.cancelled }
         guard activeTake == nil else {
             throw SpeechFailure.internalError(reason: "speech take already active")
         }
-        if let startingTake {
-            await cancel(take: startingTake.take)
-        }
         startGeneration &+= 1
         let generation = startGeneration
+        if let previousStart = startingTake { _ = beginRelease(take: previousStart.take) }
         startingTake = StartingTake(take: take, generation: generation)
+        let pendingReleases = releases.values.map(\.task)
+        for release in pendingReleases { await release.value }
+        try checkStart(take: take, generation: generation)
 
         let canonical = await modelController.canonicalLocale(for: locale)
-        guard isCurrentStart(generation) else { throw SpeechFailure.cancelled }
+        try checkStart(take: take, generation: generation)
         guard let canonical, preparedLocaleIdentifier == canonical.identifier else {
-            startingTake = nil
+            if isCurrentStart(take: take, generation: generation) { startingTake = nil }
             throw SpeechFailure.modelUnavailable
         }
 
@@ -112,8 +128,13 @@ public actor AppleSpeechProvider: SpeechProvider {
             try await backend.start(locale: canonical, audio: audio)
         }
         startingTake?.task = startTask
-        let started = await startTask.result
-        guard isCurrentStart(generation) else { throw SpeechFailure.cancelled }
+        let started = await withTaskCancellationHandler {
+            await startTask.result
+        } onCancel: {
+            startTask.cancel()
+            Task { await self.releaseCancelledStart(take: take, generation: generation) }
+        }
+        try checkStart(take: take, generation: generation)
         startingTake = nil
         guard case let .success(session) = started else {
             if case let .failure(error) = started { throw mapFailure(error) }
@@ -148,35 +169,25 @@ public actor AppleSpeechProvider: SpeechProvider {
             await fail(take: take, generation: generation, failure: failure)
             return
         }
-        activeTake = nil
         // The terminal yield is the newest element, so `bufferingNewest` cannot evict it.
         if case .terminated = drained.continuation.yield(.final(take, drained.transcript.finalText)) {
-            audioCapture?.cancel(take: take)
+            await beginRelease(take: take)?.value
+            return
         }
+        activeTake = nil
+        lastRetiredTake = take
         drained.continuation.finish()
     }
 
-    /// Discards the current or starting take. Cancel wins over in-flight prepare, start, capture
-    /// stop, and finalization; late native results are ignored because the identity is cleared first.
+    /// Cancel wins over queued startup, capture stop and finalization for this take only.
     public func cancel(take: VoiceTake) async {
-        prepareGeneration &+= 1
-        let starting = startingTake?.take == take ? startingTake : nil
-        let active = activeTake?.take == take ? activeTake : nil
-        guard starting != nil || active != nil else { return }
-        startGeneration &+= 1
-        if starting != nil { startingTake = nil }
-        if active != nil { activeTake = nil }
-        starting?.task?.cancel()
-        audioCapture?.cancel(take: take)
-        if let starting, let task = starting.task {
-            if case let .success(session) = await task.result {
-                await session.cancelAndFinishNow()
-            }
+        if let release = beginRelease(take: take) {
+            releases[take]?.cancelWaiters += 1
+            await release.value
+        } else if lastRetiredTake != take {
+            // Take IDs are single-use. Remember a cancellation serviced before registration.
+            cancelledStarts.insert(take)
         }
-        guard let active else { return }
-        active.continuation.finish()
-        active.resultTask?.cancel()
-        await active.session.cancelAndFinishNow()
     }
 
     private func activate(
@@ -249,21 +260,15 @@ public actor AppleSpeechProvider: SpeechProvider {
 
     /// The event consumer went away: release the native session and capture for this take only.
     private func consumerDidLeave(take: VoiceTake, generation: UInt64) async {
-        guard let active = currentActive(take: take, generation: generation) else { return }
-        activeTake = nil
-        active.continuation.finish()
-        audioCapture?.cancel(take: take)
-        await active.session.cancelAndFinishNow()
+        guard currentActive(take: take, generation: generation) != nil else { return }
+        await beginRelease(take: take)?.value
     }
 
     /// Publishes one terminal failure and tears down the native session and capture/feed.
     private func fail(take: VoiceTake, generation: UInt64, failure: SpeechFailure) async {
         guard let active = currentActive(take: take, generation: generation) else { return }
-        activeTake = nil
         _ = active.continuation.yield(.failed(take, failure))
-        active.continuation.finish()
-        audioCapture?.cancel(take: take)
-        await active.session.cancelAndFinishNow()
+        await beginRelease(take: take)?.value
     }
 
     private func finalize(_ session: any SpeechRecognitionSession) async -> Result<Void, SpeechFailure> {
@@ -286,8 +291,57 @@ public actor AppleSpeechProvider: SpeechProvider {
         return activeTake
     }
 
-    private func isCurrentStart(_ generation: UInt64) -> Bool {
-        startGeneration == generation && startingTake?.generation == generation
+    private func isCurrentStart(take: VoiceTake, generation: UInt64) -> Bool {
+        startGeneration == generation && startingTake?.take == take &&
+            startingTake?.generation == generation
+    }
+
+    private func checkStart(take: VoiceTake, generation: UInt64) throws {
+        guard isCurrentStart(take: take, generation: generation) else { throw SpeechFailure.cancelled }
+        if Task.isCancelled {
+            releaseCancelledStart(take: take, generation: generation)
+            throw SpeechFailure.cancelled
+        }
+    }
+
+    private func releaseCancelledStart(take: VoiceTake, generation: UInt64) {
+        guard isCurrentStart(take: take, generation: generation) else { return }
+        _ = beginRelease(take: take)
+    }
+
+    /// Registers native release before any suspension. Every later cancel or consumer exit joins
+    /// this same operation instead of mistaking cleared publication state for released hardware.
+    private func beginRelease(take: VoiceTake) -> Task<Void, Never>? {
+        if let release = releases[take] { return release.task }
+        let starting = startingTake?.take == take ? startingTake : nil
+        let active = activeTake?.take == take ? activeTake : nil
+        guard starting != nil || active != nil else { return nil }
+        lastRetiredTake = take
+        if starting != nil { startingTake = nil }
+        if active != nil { activeTake = nil }
+        starting?.task?.cancel()
+        active?.continuation.finish()
+        active?.resultTask?.cancel()
+
+        let id = UUID()
+        let task = Task { [weak self, audioCapture] in
+            async let graph: Void = discardAudioGraph(audioCapture, take: take)
+            if let task = starting?.task, case let .success(session) = await task.result {
+                await session.cancelAndFinishNow()
+            }
+            if let active {
+                await active.session.cancelAndFinishNow()
+            }
+            await graph
+            await self?.finishRelease(take: take, id: id)
+        }
+        releases[take] = TakeRelease(id: id, task: task)
+        return task
+    }
+
+    private func finishRelease(take: VoiceTake, id: UUID) {
+        guard releases[take]?.id == id else { return }
+        releases[take] = nil
     }
 
     private func mapFailure(_ error: Error) -> SpeechFailure {

@@ -346,6 +346,10 @@ fn voice_repeated_finish_preserves_first_wake() {
         json!({"type": "final", "text": "迟到"}),
     );
     assert_ne!(late["status"], "ok");
+    assert!(late.get("final").is_none() || late["final"].is_null());
+    assert!(late.get("final_source").is_none() || late["final_source"].is_null());
+    assert_eq!(late["effects"], json!([]));
+    assert!(late.get("summary").is_none() || late["summary"].is_null());
     // SAFETY: host came from lx_voice_create and has not been destroyed.
     unsafe { lx_voice_destroy(host) };
 }

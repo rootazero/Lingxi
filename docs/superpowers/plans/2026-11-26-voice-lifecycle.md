@@ -30,7 +30,7 @@
 
 ### 任务 1（线 2）：固定 Rust 收尾期限及 FFI 行为
 
-**Files:** `core/crates/ai/src/runtime/voice.rs`（阶段），`core/crates/ai/tests/voice_timeout.rs`（确定性时钟），`core/crates/ffi/tests/voice_abi.rs`（线上帧回放）。不修改路由，除非回放证明问题在 `core/crates/ai/src/voice/session.rs` 的序号接收契约。
+**Files:** `core/crates/ai/src/runtime/voice.rs`（阶段），`core/crates/ai/tests/voice_timeout.rs`（确定性时钟），`core/crates/ffi/tests/voice_abi.rs`（线上帧回放）。保留 `core/crates/ai/src/voice/session.rs` 的 `SessionBusy` 防线及 `core/crates/ai/tests/voice_session.rs` 的 `second_start_while_active_is_session_busy`；新录音优先由宿主显式取消并释放旧 Rust 会话实现，不靠接受并发 `Start`。
 
 **Interfaces:** 保持 `fn apply_finish(&mut self, sequence: Sequence, now_ms: u64) -> VoiceFrame` 和现有 `lingxi_voice_event`。Swift 仍只用既有 `VoiceFrame`、`wake_at` 和终态。
 
@@ -58,7 +58,7 @@
 
 **Interfaces:** 保留 `IOSMainAppVoiceHost.start()/finish()/cancel()`；使用任务 2 同签名的 `SpeechProvider` 和音频图，在 `IOSVoiceCaptureDriving` 使用 `stop(take: VoiceTake) async` / `@discardableResult func cancel(take: VoiceTake) -> Bool`。`false` 明确表示旧资源尚未证实释放；复用 `cleanupErrorCode` 和共享 `owner` 保留旧 take / driver 以便显式重试。图先撤，`AVAudioSession` 停用后才返回释放成功，只有相关 take 可以重试其停用。宿主更换不能绕过这个 gate。
 
-- [ ] 写等价的 newest intent、ASR 启动未归还、正常排空、取消中重入、非法目标及关流回放；用 iOS 的测试时钟验证 1,999 ms 尚在等待、2,000 ms 报 `audio_cleanup_pending` 且释放晚到不开麦。扩充 `audioSessionCleanupErrorIsVisibleAndRetryable`：旧图已停，deactivate 失败后 `activations == 1`；起替换宿主，显式 Start 先重试同旧资源；持续失败仍无第二次激活；重试成功后才激活一次，且旧 stop/cancel 晚到不能停新会话。在 native suite 至少覆盖一次实际桥的取消、trace 无第二次写入。
+- [ ] 写等价的 newest intent、ASR 启动未归还、正常排空、取消中重入、非法目标及关流回放；用 iOS 的测试时钟验证 1,999 ms 尚在等待、2,000 ms 报 `audio_cleanup_pending` 且释放晚到不开麦。扩充 `audioSessionCleanupErrorIsVisibleAndRetryable`：旧图已停，deactivate 失败后 `activations == 1`；起替换宿主，显式 Start 先重试同旧资源；持续失败仍无第二次激活；重试成功后才激活一次，且旧 stop/cancel 晚到不能停新会话。在 native suite 断言 `Cancel(A) → Dispose(A) → Start(B)` 的调用顺序、B 被接受，且 A 的迟到结果不会再次写入。
 - [ ] 用基线归档执行 `swift test --package-path apple/ios --filter 'IOSVoice|IOSMainAppVoice' -Xswiftc -DLINGXI_IOS_NATIVE_FFI_TESTS -Xlinker "$VOICE_BASELINE_ARCHIVE"`，验证新增用例能区分坏路径；过滤结果须包含 native suites，不能只用 mock 报通过。
 - [ ] 迁移任务 2 的 take 归属、发布撤销、计时、关流规则。iOS 共享 owner 保留跨宿主清理记录；失败重试只执行旧 `deactivate`，不重开旧图；不变更目标、麦克风、配置、`updatePrivacy(.closed)`、host retirement 及云发送门的顺序边界。不得使用新的无归属 `owner.cleanup` 覆盖仍在进行的资源证明。
 - [ ] 重跑任务 3 的 native 过滤，确认停用重试、退后台、safe output、原文回退、provider 拒绝和软键盘不调用录音仍通过。记录被替换的旧路径，`git diff --check`；提交 `fix(voice): gate iOS restarts on native release`。

@@ -1,4 +1,5 @@
 import Foundation
+import RustVoiceBridgeFFI
 import Testing
 @testable import LingxiVoiceHost
 
@@ -8,9 +9,11 @@ final class VoiceHostTestBridge: VoiceHostBridge {
     var delivered: [VoiceProviderResult] = []
     var refinementText: String?
     var finalizationMode = false
+    var onCancel: (() -> Void)?
 
     func process(_ input: VoiceInput) throws -> VoiceFrame {
         inputs.append(input)
+        if case .cancel = input.payload { onCancel?() }
         switch input.payload {
         case .finish where finalizationMode:
             return VoiceFrame(
@@ -73,6 +76,7 @@ actor VoiceHostTestProvider: SpeechProvider {
     var preparedLocales: [String] = []
     var startedLocales: [String] = []
     var clearsTakeOnCancel = false
+    var releasedTakes: Set<VoiceTake> = []
 
     func prepare(locale: Locale) async throws -> SpeechModelStatus {
         preparedLocales.append(locale.identifier)
@@ -95,6 +99,7 @@ actor VoiceHostTestProvider: SpeechProvider {
         cancelCount += 1
         if clearsTakeOnCancel, self.take == take { self.take = nil }
         if let cancelGate { await cancelGate.wait() }
+        releasedTakes.insert(take)
     }
     func setCancelGate(_ gate: TestGate?, clearTake: Bool = false) {
         cancelGate = gate
@@ -116,11 +121,23 @@ actor VoiceHostTestProvider: SpeechProvider {
 
 final class VoiceHostTestCapture: AudioCapturing, @unchecked Sendable {
     var starts = 0
-    var stops = 0
-    var cancels = 0
+    private let lock = NSLock()
+    private var stoppedTakes: [VoiceTake] = []
+    private var cancelledTakes: [VoiceTake] = []
+    private var graphReleaseGate: (take: VoiceTake, entered: TestFlag, unblock: DispatchSemaphore)?
+    private let cancellations = AsyncStream<VoiceTake>.makeStream()
+    var stops: Int { lock.withLock { stoppedTakes.count } }
+    var cancels: Int { lock.withLock { cancelledTakes.count } }
     var startError: SpeechFailure?
     var stopGate: TestGate?
     var startedTakes: [VoiceTake] = []
+    func blockGraphRelease(for take: VoiceTake, entered: TestFlag, unblock: DispatchSemaphore) {
+        lock.withLock { graphReleaseGate = (take, entered, unblock) }
+    }
+    func waitForCancellation() async {
+        var iterator = cancellations.stream.makeAsyncIterator()
+        _ = await iterator.next()
+    }
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
         starts += 1
         startedTakes.append(take)
@@ -129,9 +146,16 @@ final class VoiceHostTestCapture: AudioCapturing, @unchecked Sendable {
     }
     func stop(take: VoiceTake) async {
         if let stopGate { await stopGate.wait() }
-        stops += 1
+        lock.withLock { stoppedTakes.append(take) }
     }
-    func cancel(take: VoiceTake) { cancels += 1 }
+    func cancel(take: VoiceTake) {
+        if let gate = lock.withLock({ graphReleaseGate }), gate.take == take {
+            gate.entered.set()
+            gate.unblock.wait()
+        }
+        lock.withLock { cancelledTakes.append(take) }
+        cancellations.continuation.yield(take)
+    }
     func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
 }
 
@@ -162,14 +186,16 @@ final class VoiceHostTestOutput: VoiceTextOutput {
 
 @MainActor
 final class GatedVoiceHostOutput: VoiceTextOutput {
-    let entered = TestGate()
+    let entered = TestFlag()
     let gate = TestGate()
     var calls: [VoiceTake] = []
+    var completionCount = 0
 
     func publish(_ text: String, context: VoiceOutputContext) async -> VoiceOutputResult {
         calls.append(context.take)
-        await entered.wait()
+        entered.set()
         await gate.wait()
+        completionCount += 1
         return .accepted
     }
 }
@@ -200,8 +226,10 @@ struct FailingVoiceHostRefiner: VoiceRefining {
 
 final class BlockingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
     let gate = TestGate()
+    let completed = TestFlag()
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
         await gate.wait()
+        completed.set()
         return "late"
     }
 }
@@ -223,7 +251,7 @@ final class BudgetBlockingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
 @MainActor
 struct VoiceHostTests {
     private func makeHost(
-        bridge: VoiceHostTestBridge = VoiceHostTestBridge(),
+        bridge: any VoiceHostBridge = VoiceHostTestBridge(),
         capture: VoiceHostTestCapture = VoiceHostTestCapture(),
         provider: VoiceHostTestProvider = VoiceHostTestProvider(),
         output: any VoiceTextOutput = VoiceHostTestOutput(),
@@ -299,8 +327,7 @@ struct VoiceHostTests {
         host.start()
         #expect(await eventually { await provider.started })
         await provider.emit(.final((await provider.take)!, "你好"))
-        try? await Task.sleep(for: .milliseconds(20))
-        #expect(output.texts == ["你好"])
+        #expect(await eventually { await MainActor.run { output.texts == ["你好"] } })
     }
 
     @Test
@@ -312,12 +339,12 @@ struct VoiceHostTests {
         #expect(await eventually { await provider.started })
         let oldTake = await provider.take!
         await provider.emit(.final(oldTake, "旧文本"))
-        #expect(await eventually { output.entered.enteredCount == 1 })
+        #expect(await eventually { output.entered.isSet })
         host.start()
         #expect(await eventually { await provider.take != oldTake })
         let newTake = await provider.take!
         output.gate.open()
-        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await eventually { await MainActor.run { output.completionCount == 1 } })
 
         #expect(output.calls == [oldTake])
         #expect(host.currentTake == newTake)
@@ -332,8 +359,7 @@ struct VoiceHostTests {
         host.start()
         #expect(await eventually { await provider.started })
         await provider.emit(.final((await provider.take)!, "原文"))
-        try? await Task.sleep(for: .milliseconds(30))
-        #expect(output.texts == ["精炼"])
+        #expect(await eventually { await MainActor.run { output.texts == ["精炼"] } })
     }
 
     @Test
@@ -356,7 +382,7 @@ struct VoiceHostTests {
         await blockingProvider.emit(.final((await blockingProvider.take)!, "原文"))
         #expect(await eventually { clock.sleeperCount == 1 })
         clock.advance(milliseconds: 749)
-        try? await Task.sleep(for: .milliseconds(5))
+        #expect(clock.sleeperCount == 1)
         #expect(blockingOutput.texts.isEmpty)
         clock.advance(milliseconds: 1)
         #expect(await eventually { await MainActor.run { blockingOutput.texts == ["原文"] } })
@@ -372,7 +398,7 @@ struct VoiceHostTests {
         await cloudProvider.emit(.final((await cloudProvider.take)!, "原文"))
         #expect(await eventually { cloudClock.sleeperCount == 1 })
         cloudClock.advance(milliseconds: 7_999)
-        try? await Task.sleep(for: .milliseconds(5))
+        #expect(cloudClock.sleeperCount == 1)
         #expect(cloudOutput.texts.isEmpty)
         cloudClock.advance(milliseconds: 1)
         #expect(await eventually { await MainActor.run { cloudOutput.texts == ["原文"] } })
@@ -408,7 +434,7 @@ struct VoiceHostTests {
         host.start()
         #expect(await eventually { await provider.started })
         await provider.emit(.final((await provider.take)!, ""))
-        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await eventually { await MainActor.run { host.state == .completed(text: nil) } })
         #expect(output.texts.isEmpty)
     }
 
@@ -427,7 +453,8 @@ struct VoiceHostTests {
         host.cancel()
         await provider.emit(.final(take, "过期"), for: take)
         refiner.gate.open()
-        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await eventually { await provider.cancelCount == 1 })
+        await Task.yield()
         #expect(output.texts.isEmpty)
     }
 
@@ -464,8 +491,9 @@ struct VoiceHostTests {
         host.stop()
         #expect(await eventually { clock.sleeperCount == 1 })
         host.cancel()
+        #expect(await eventually { await provider.cancelCount == 1 })
         clock.advance(milliseconds: 2_000)
-        try? await Task.sleep(for: .milliseconds(20))
+        await Task.yield()
         #expect(output.texts.isEmpty)
         #expect(host.state == .cancelled)
     }
@@ -483,7 +511,7 @@ struct VoiceHostTests {
         host.cancel()
         #expect(await eventually { await provider.cancelCount == 1 })
         refiner.gate.open()
-        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await eventually { refiner.completed.isSet })
         #expect(output.texts.isEmpty)
         #expect(host.state == .cancelled)
         #expect(await provider.cancelCount == 1)
@@ -501,7 +529,7 @@ struct VoiceHostTests {
         #expect(await eventually { await MainActor.run { host.state == .publishing } })
         host.cancel()
         output.gate?.open()
-        try? await Task.sleep(for: .milliseconds(20))
+        await Task.yield()
         #expect(output.texts.isEmpty)
         #expect(host.state == .cancelled)
     }
@@ -518,8 +546,8 @@ struct VoiceHostTests {
         await provider.emit(.preview(take, "原文"))
         await provider.emit(.failed(take, .backpressure))
         #expect(await eventually { await MainActor.run { output.texts == ["原文"] } })
+        await capture.waitForCancellation()
         #expect(capture.cancels > 0)
-        #expect(await eventually { capture.stops > 0 })
         #expect(await provider.cancelCount > 0)
     }
     @Test
@@ -545,53 +573,68 @@ struct VoiceHostTests {
     }
 
     @Test
-    func testRapidRestartWaitsForCaptureStopBeforeStartingNewTake() async throws {
+    func testRapidRestartWaitsForProviderReleaseBeforeStartingNewTake() async throws {
         let provider = VoiceHostTestProvider()
         let capture = VoiceHostTestCapture()
         let host = makeHost(capture: capture, provider: provider)
         host.start()
         #expect(await eventually { await provider.started })
         let oldTake = await provider.take!
-        let stopGate = TestGate()
-        capture.stopGate = stopGate
+        let releaseGate = TestGate()
+        await provider.setCancelGate(releaseGate)
         host.start()
-        #expect(await eventually { stopGate.enteredCount > 0 })
+        #expect(await eventually { releaseGate.enteredCount == 1 })
         #expect(capture.starts == 1)
         await provider.emit(.final(oldTake, "旧文本"), for: oldTake)
-        try? await Task.sleep(for: .milliseconds(10))
+        await Task.yield()
         #expect(capture.starts == 1)
-        stopGate.open()
+        releaseGate.open()
         #expect(await eventually { capture.starts == 2 })
         #expect(host.currentTake != oldTake)
     }
     @Test
-    func testCleanupTimeoutFailsWithoutOpeningOrAutoStartingAfterLateAudioRelease() async throws {
+    func testCleanupTimeoutFailsWithoutOpeningOrAutoStartingAfterLateRelease() async throws {
         let capture = VoiceHostTestCapture()
         let provider = VoiceHostTestProvider()
         let clock = ManualVoiceClock()
         let host = makeHost(capture: capture, provider: provider, clock: clock)
         host.start()
         #expect(await eventually { await provider.started })
-        let stopGate = TestGate()
-        capture.stopGate = stopGate
-        host.stop()
-        #expect(await eventually { stopGate.enteredCount == 1 })
+        let oldTake = try #require(host.currentTake)
+        let graphEntered = TestFlag()
+        let releaseGraph = DispatchSemaphore(value: 0)
+        var graphUnblocked = false
+        defer { if !graphUnblocked { releaseGraph.signal() } }
+        capture.blockGraphRelease(for: oldTake, entered: graphEntered, unblock: releaseGraph)
 
         host.start()
-        #expect(await eventually { clock.sleeperCount == 1 })
+        let middle = try #require(host.currentTake)
+        try #require(await eventually {
+            let asrReleased = await provider.releasedTakes.contains(oldTake)
+            return graphEntered.isSet && clock.sleeperCount == 1 && asrReleased
+        })
+        clock.advance(milliseconds: 500)
+        host.start()
+        let newest = try #require(host.currentTake)
+        try #require(await eventually {
+            await MainActor.run {
+                host.cleanupWaiterCount(for: middle) == 0 && host.cleanupWaiterCount(for: newest) == 1
+                    && clock.sleeperCount == 1
+            }
+        })
         clock.advance(milliseconds: 1_999)
         #expect(capture.starts == 1)
+        #expect(host.currentTake == newest)
         clock.advance(milliseconds: 1)
 
         #expect(await eventually {
-            await MainActor.run {
-                if case let .failed(reason, _) = host.state { return reason == "audio_cleanup_pending" }
-                return false
-            }
+            await MainActor.run { host.state == .failed(reason: "audio_cleanup_pending", text: nil) }
         })
         #expect(capture.starts == 1)
-        stopGate.open()
-        try? await Task.sleep(for: .milliseconds(20))
+        #expect(host.cleanupWaiterCount(for: newest) == 0)
+        releaseGraph.signal()
+        graphUnblocked = true
+        #expect(await eventually { await MainActor.run { host.cleanupIsReleased(for: oldTake) } })
         #expect(capture.starts == 1)
 
         host.start()
@@ -606,13 +649,24 @@ struct VoiceHostTests {
         let host = makeHost(capture: capture, provider: provider, clock: clock)
         host.start()
         #expect(await eventually { await provider.started })
-        let stopGate = TestGate()
-        await provider.setStopGate(stopGate)
-        host.stop()
-        #expect(await eventually { stopGate.enteredCount == 1 })
+        let oldTake = try #require(host.currentTake)
+        let releaseGate = TestGate()
+        defer { releaseGate.open() }
+        await provider.setCancelGate(releaseGate)
 
         host.start()
-        #expect(await eventually { clock.sleeperCount == 1 })
+        let middle = try #require(host.currentTake)
+        try #require(await eventually { releaseGate.enteredCount == 1 && clock.sleeperCount == 1 })
+        await capture.waitForCancellation()
+        #expect(capture.cancels == 1)
+        host.start()
+        let newest = try #require(host.currentTake)
+        try #require(await eventually {
+            await MainActor.run {
+                host.cleanupWaiterCount(for: middle) == 0 && host.cleanupWaiterCount(for: newest) == 1
+                    && clock.sleeperCount == 1
+            }
+        })
         clock.advance(milliseconds: 2_000)
         #expect(await eventually {
             await MainActor.run {
@@ -621,8 +675,8 @@ struct VoiceHostTests {
             }
         })
         #expect(capture.starts == 1)
-        stopGate.open()
-        try? await Task.sleep(for: .milliseconds(20))
+        releaseGate.open()
+        #expect(await eventually { await MainActor.run { host.cleanupIsReleased(for: oldTake) } })
         #expect(capture.starts == 1)
 
         host.start()
@@ -636,19 +690,26 @@ struct VoiceHostTests {
         let host = makeHost(capture: capture, provider: provider)
         host.start()
         #expect(await eventually { await provider.started })
-        let stopGate = TestGate()
-        await provider.setStopGate(stopGate)
+        let releaseGate = TestGate()
+        await provider.setCancelGate(releaseGate)
         host.stop()
-        #expect(await eventually { stopGate.enteredCount == 1 })
 
         host.start()
+        let middleTake = try #require(host.currentTake)
+        #expect(await eventually { await MainActor.run { host.cleanupWaiterCount(for: middleTake) == 1 } })
         host.start()
+        let newestTake = try #require(host.currentTake)
+        #expect(newestTake != middleTake)
+        #expect(await eventually {
+            await MainActor.run {
+                host.cleanupWaiterCount(for: middleTake) == 0 && host.cleanupWaiterCount(for: newestTake) == 1
+            }
+        })
         #expect(capture.starts == 1)
-        stopGate.open()
+        releaseGate.open()
 
         #expect(await eventually { capture.starts == 2 })
-        try? await Task.sleep(for: .milliseconds(20))
-        #expect(capture.starts == 2)
+        #expect(capture.startedTakes.last == newestTake)
         #expect(host.state == .capturing(preview: ""))
     }
 
@@ -675,17 +736,19 @@ struct VoiceHostTests {
     func testRecordingStreamEndingWithoutTerminalFailsOnce() async throws {
         let provider = VoiceHostTestProvider()
         let host = makeHost(provider: provider)
+        var failures = [VoiceHostState]()
+        host.onStateChange = { state in
+            if case .failed = state { failures.append(state) }
+        }
         host.start()
-        #expect(await eventually { await provider.started })
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
 
         await provider.endStream()
 
-        #expect(await eventually {
-            await MainActor.run {
-                if case let .failed(reason, _) = host.state { return reason == "speech_stream_ended" }
-                return false
-            }
-        })
+        try #require(await eventually { await provider.releasedTakes.contains(take) })
+        #expect(failures == [.failed(reason: "speech_stream_ended", text: nil)])
+        #expect(host.currentTake == nil)
     }
 
     @Test
@@ -715,18 +778,20 @@ struct VoiceHostTests {
         #expect(await eventually { await provider.started })
         let oldTake = try #require(await provider.take)
         let stopGate = TestGate()
+        defer { stopGate.open() }
         await provider.setStopGate(stopGate)
         host.stop()
-        #expect(await eventually { stopGate.enteredCount == 1 })
+        try #require(await eventually { stopGate.enteredCount == 1 })
         host.start()
-        stopGate.open()
-        #expect(await eventually { capture.starts == 2 })
-        let newTake = try #require(await provider.take)
+        let newTake = try #require(host.currentTake)
+        try #require(await eventually { await provider.take == newTake })
         #expect(newTake != oldTake)
+        #expect(capture.stops == 0)
         let stopCount = await provider.stopCount
 
+        stopGate.open()
+        try #require(await eventually { capture.stops == 1 })
         await provider.emit(.final(oldTake, "stale"), for: oldTake)
-        try? await Task.sleep(for: .milliseconds(20))
 
         #expect(capture.starts == 2)
         #expect(host.currentTake == newTake)
@@ -755,7 +820,7 @@ struct VoiceHostTests {
         #expect(host.currentTake != oldTake)
         #expect(host.state == .capturing(preview: ""))
         refiner.gate.open()
-        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await eventually { refiner.completed.isSet })
         #expect(output.texts.isEmpty)
     }
 
@@ -777,7 +842,225 @@ struct VoiceHostTests {
         #expect(restarted)
         #expect(host.state == .capturing(preview: ""))
         #expect(capture.startedTakes.count == 2)
+        guard capture.startedTakes.count == 2 else {
+            #expect(capture.startedTakes.count == 2)
+            return
+        }
         #expect(capture.startedTakes[0] != capture.startedTakes[1])
+    }
+
+    @Test
+    func testCancelReleaseDoesNotWaitForHungNormalFinalization() async throws {
+        let capture = VoiceHostTestCapture()
+        let provider = VoiceHostTestProvider()
+        let host = makeHost(capture: capture, provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let stopGate = TestGate()
+        await provider.setStopGate(stopGate)
+        host.stop()
+        #expect(await eventually { stopGate.enteredCount == 1 })
+
+        host.start()
+
+        #expect(await eventually { capture.starts == 2 })
+        #expect(stopGate.enteredCount == 1)
+        stopGate.open()
+    }
+
+    @Test
+    func testFinalizingEOFLeavesRustDeadlineForSingleFallbackPublication() async throws {
+        let bridge = try RustVoiceBridge()
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let clock = ManualVoiceClock()
+        let host = makeHost(bridge: bridge, provider: provider, output: output, clock: clock)
+        host.start()
+        try #require(await eventually { await provider.started })
+        let take = try #require(await provider.take)
+        await provider.emit(.preview(take, "ending preview"))
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "ending preview") } })
+        host.stop()
+        try #require(await eventually { clock.sleeperCount == 1 })
+
+        await provider.endStream()
+        try #require(await eventually { await MainActor.run { host.pipelineTake == nil } })
+        #expect(host.state == .finalizing(preview: "ending preview"))
+        #expect(output.texts.isEmpty)
+        clock.advance(milliseconds: 2_000)
+
+        #expect(await eventually { await MainActor.run { host.state == .completed(text: "ending preview") } })
+        #expect(output.texts == ["ending preview"])
+    }
+
+    @Test
+    func testPreparingCancellationCannotSubmitStaleRustStart() async throws {
+        let bridge = VoiceHostTestBridge()
+        let host = makeHost(bridge: bridge)
+        host.onStateChange = { state in
+            if state == .preparing { host.cancel() }
+        }
+
+        host.start()
+
+        #expect(host.currentTake == nil)
+        #expect(bridge.inputs.allSatisfy { input in
+            if case .start = input.payload { return false }
+            return true
+        })
+    }
+
+    @Test
+    func testPreparingReplacementCannotOverwriteNewestPipelineOrRustStart() async throws {
+        let bridge = VoiceHostTestBridge()
+        let provider = VoiceHostTestProvider()
+        let host = makeHost(bridge: bridge, provider: provider)
+        var replaced = false
+        host.onStateChange = { state in
+            guard state == .preparing, !replaced else { return }
+            replaced = true
+            host.start()
+        }
+
+        host.start()
+
+        #expect(await eventually { await provider.started })
+        let current = try #require(host.currentTake)
+        let starts = bridge.inputs.compactMap { input -> VoiceTake? in
+            if case .start = input.payload { return input.take }
+            return nil
+        }
+        #expect(starts == [current])
+        #expect(await provider.take == current)
+    }
+
+    @Test
+    func testCancellationNotificationReplacementKeepsNewestIdentity() async throws {
+        let bridge = VoiceHostTestBridge()
+        let provider = VoiceHostTestProvider()
+        let host = makeHost(bridge: bridge, provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        var replaced = false
+        host.onStateChange = { state in
+            guard state == .cancelled, !replaced else { return }
+            replaced = true
+            host.start()
+        }
+
+        host.start()
+
+        #expect(await eventually { await provider.take != nil })
+        let current = try #require(host.currentTake)
+        let starts = bridge.inputs.compactMap { input -> VoiceTake? in
+            if case .start = input.payload { return input.take }
+            return nil
+        }
+        #expect(starts.last == current)
+        #expect(starts.count == 2)
+        #expect(replaced)
+    }
+
+    @Test
+    func testRustCancellationReplacementWaitsForRegisteredOldRelease() async throws {
+        let bridge = VoiceHostTestBridge()
+        let provider = VoiceHostTestProvider()
+        let capture = VoiceHostTestCapture()
+        let host = makeHost(bridge: bridge, capture: capture, provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = try #require(await provider.take)
+        let release = TestGate()
+        await provider.setCancelGate(release)
+        bridge.onCancel = {
+            bridge.onCancel = nil
+            host.start()
+        }
+
+        host.cancel()
+
+        let current = try #require(host.currentTake)
+        #expect(current != oldTake)
+        #expect(host.state != .cancelled)
+        #expect(await eventually { release.enteredCount == 1 })
+        #expect(capture.starts == 1)
+        release.open()
+        #expect(await eventually { capture.starts == 2 })
+        #expect(await provider.take == current)
+    }
+
+    @Test
+    func testPublishingReplacementChecksIdentityBeforeOutput() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let host = makeHost(provider: provider, output: output)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = try #require(await provider.take)
+        var replaced = false
+        host.onStateChange = { state in
+            guard state == .publishing, !replaced else { return }
+            replaced = true
+            host.start()
+        }
+
+        await provider.emit(.final(oldTake, "stale"))
+
+        #expect(await eventually { await provider.take != oldTake })
+        #expect(output.texts.isEmpty)
+        #expect(host.currentTake != oldTake)
+    }
+
+    @Test
+    func testTerminalNotificationReplacementIsNotErasedByOldFinish() async throws {
+        let provider = VoiceHostTestProvider()
+        let host = makeHost(provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = try #require(await provider.take)
+        var replaced = false
+        host.onStateChange = { state in
+            guard case .completed = state, !replaced else { return }
+            replaced = true
+            host.start()
+        }
+
+        await provider.emit(.final(oldTake, "done"))
+
+        #expect(await eventually { await provider.take != oldTake })
+        #expect(host.currentTake != nil)
+        #expect(host.currentTake != oldTake)
+        #expect(await provider.take == host.currentTake)
+    }
+
+    @Test
+    func testRustCompletionReplacementKeepsNewestIdentityAndCleanupFence() async throws {
+        let bridge = VoiceHostTestBridge()
+        let provider = VoiceHostTestProvider()
+        let capture = VoiceHostTestCapture()
+        let host = makeHost(bridge: bridge, capture: capture, provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = try #require(await provider.take)
+        let release = TestGate()
+        await provider.setCancelGate(release)
+        bridge.onCancel = {
+            bridge.onCancel = nil
+            host.start()
+        }
+
+        await provider.emit(.final(oldTake, "done"))
+
+        #expect(await eventually { release.enteredCount == 1 })
+        let current = try #require(host.currentTake)
+        #expect(current != oldTake)
+        if case .completed = host.state {
+            #expect(Bool(false), "old completion replaced the new take's state")
+        }
+        #expect(capture.starts == 1)
+        release.open()
+        #expect(await eventually { capture.starts == 2 })
+        #expect(await provider.take == current)
     }
 
     @Test
@@ -791,7 +1074,7 @@ struct VoiceHostTests {
         host.start()
         #expect(await eventually { await provider.take != oldTake })
         await provider.emit(.final(oldTake, "旧文本"), for: oldTake)
-        try? await Task.sleep(for: .milliseconds(20))
+        await Task.yield()
         #expect(output.texts.isEmpty)
     }
 }

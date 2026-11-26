@@ -121,6 +121,26 @@ struct AudioCaptureTests {
         #expect(source.removeTapCount >= 2)
     }
 
+    @Test func testStaleStopAndCancelCannotReleaseReplacementGraph() async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        _ = try capture.start(take: oldTake)
+        capture.cancel(take: oldTake)
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let newStream = try capture.start(take: newTake)
+        let stopsBeforeStaleCalls = source.stopCount
+
+        capture.cancel(take: oldTake)
+        await capture.stop(take: oldTake)
+        source.emit()
+
+        #expect(source.stopCount == stopsBeforeStaleCalls)
+        await capture.stop(take: newTake)
+        #expect(await collectSequences(from: newStream) == [0])
+        #expect(source.stopCount == stopsBeforeStaleCalls + 1)
+    }
+
     @Test func testCancelAndStartIsolatedFromDelayedOldWorker() async throws {
         let source = FakeCaptureSource()
         let converter = DelayedConverter()

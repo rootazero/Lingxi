@@ -71,6 +71,20 @@ fn published_overlay_survives_navigation_without_weakening_stale_generation_chec
             },
             LxStatus::Ok
         );
+        let after_commit = host.inner().generation;
+        assert_ne!(
+            unsafe {
+                crate::ai_abi::lx_host_select_l2_candidate_with_intent(
+                    host.0,
+                    token,
+                    after_commit,
+                    1,
+                    &mut frame,
+                )
+            },
+            LxStatus::Ok,
+            "a committed token cannot be replayed even at the current generation"
+        );
         host.inner().engine.persist().unwrap();
         let rows = learning::tsv::read::load(&dir.path().join("learning"))
             .0
@@ -78,6 +92,34 @@ fn published_overlay_survives_navigation_without_weakening_stale_generation_chec
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].text.as_str(), rows[0].count), (L2_ONLY_WORD, 1));
     }
+}
+
+#[test]
+fn public_scheme_change_revokes_published_token_at_current_generation() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    assert_eq!(
+        host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+        LxStatus::Ok
+    );
+    let before = host.inner().generation;
+    let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+    assert_eq!(
+        unsafe { crate::host::lx_host_set_scheme(host.0, 1) },
+        LxStatus::Ok
+    );
+    let current = host.inner().generation;
+    assert!(current > before);
+    assert!(host.inner().l2_overlay.is_none());
+    let mut frame = ptr::null();
+    assert_ne!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate_with_intent(
+                host.0, token, current, 1, &mut frame,
+            )
+        },
+        LxStatus::Ok
+    );
 }
 
 #[test]

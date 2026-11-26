@@ -66,6 +66,31 @@ final class CloudCoordinatorTests: XCTestCase {
         XCTAssertEqual(f.publisher.publishedL2.flatMap(\.candidates).map(\.text), ["妳"])
     }
 
+    func testPublishedReplacementSurvivesFreezeAndLateOlderCompletion() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        try f.dispatchCurrentRequest()
+        let (requestB, ownerB) = try XCTUnwrap(f.recorder.requests.last)
+        XCTAssertEqual(ownerB.identity.generation, f.owner.identity.generation)
+        XCTAssertNotEqual(requestB.stamp, f.stamp)
+        f.bridge.overlay = try f.projection(for: requestB.stamp, text: "妳",
+                                            frameGeneration: ownerB.identity.frame_generation)
+        f.coordinator.deliverL2(try f.delivery(at: 1, text: "妳"))
+        let published = try XCTUnwrap(f.coordinator.l2Overlay)
+        XCTAssertEqual(published.stamp, requestB.stamp)
+        let clears = f.clears
+
+        f.coordinator.freezePendingL2()
+        f.coordinator.rejectL2(f.owner)
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [ownerB])
+        XCTAssertEqual(f.publisher.publishedL2.map(\.stamp), [requestB.stamp])
+        XCTAssertEqual(f.clears, clears)
+        XCTAssertEqual(f.coordinator.l2Overlay?.stamp, published.stamp)
+        XCTAssertEqual(f.coordinator.l2Overlay?.tokenIDs, published.tokenIDs)
+        XCTAssertEqual(f.coordinator.l2Overlay?.candidates.map(\.text), published.candidates.map(\.text))
+    }
+
     func testDeferredLocalFollowUpReplaysOnlyAfterAcceptedEmptyDelivery() throws {
         let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
         f.armDeferredReplacement()

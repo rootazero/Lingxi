@@ -74,12 +74,16 @@ struct L1CandidateStabilityTests {
         #expect(h.client.insertions.isEmpty)
     }
 
-    @Test(arguments: ["typing", "escape"])
+    @Test(arguments: ["typing", "escape", "focusLoss"])
     func actualInputChangesStillInvalidatePublishedTargets(action: String) async throws {
         let h = try await published()
         defer { cleanup(h) }
         let payload = try #require(h.panel.l2SelectionPayload(at: 0))
-        h.type(action == "typing" ? "h" : "\u{1b}")
+        if action == "focusLoss" {
+            h.controller.deactivateServer(h.client)
+        } else {
+            h.type(action == "typing" ? "h" : "\u{1b}")
+        }
         #expect(h.panel.l2Supplements.isEmpty)
         #expect(h.controller.selectCandidate(payload: payload))
         #expect(h.client.insertions.isEmpty)

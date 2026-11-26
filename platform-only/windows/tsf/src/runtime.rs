@@ -766,6 +766,8 @@ impl Runtime {
                 let view = candidate_view.as_ref().ok_or(E_FAIL)?;
                 let action = match view.validate_hit(hit).ok_or(E_FAIL)? {
                     CandidateHitAction::Select(index) => Action::Select(index),
+                    // No production L2 authority can issue a token yet.
+                    CandidateHitAction::SelectSupplement(_) => return Ok(()),
                     CandidateHitAction::ToggleExpanded => {
                         Action::Navigate(view.toggle_expanded().ok_or(E_FAIL)?)
                     }

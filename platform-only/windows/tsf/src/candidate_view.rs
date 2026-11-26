@@ -1,5 +1,8 @@
 use crate::{
-    candidate_layout::{layout_measured_candidate_popup, L1PageLayout, L1Rows},
+    candidate_layout::{
+        layout_candidate_supplements, layout_measured_candidate_popup, CellMeasure, L1PageLayout,
+        L1Rows, SupplementLayout,
+    },
     keys::{Draft, Key},
 };
 use std::{ops::Range, rc::Rc};
@@ -20,7 +23,20 @@ pub(crate) struct CandidateHit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateHitAction {
     Select(usize),
+    SelectSupplement(u64),
     ToggleExpanded,
+}
+
+// Opaque identity supplied by the validated L2 publication, never derived from text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SupplementCandidate {
+    pub token: u64,
+    pub text: String,
+}
+
+pub(crate) struct VisibleSupplements {
+    pub layout: SupplementLayout,
+    pub candidates: Vec<SupplementCandidate>,
 }
 
 pub(crate) struct CandidateView {
@@ -28,6 +44,7 @@ pub(crate) struct CandidateView {
     pub draft: Rc<Draft>,
     pub selection: Selection,
     pub layout: L1PageLayout,
+    pub supplements: Option<VisibleSupplements>,
     pub active_numbers: Range<usize>,
     pub current_page: usize,
     pages: Vec<Range<usize>>,
@@ -69,6 +86,7 @@ impl CandidateView {
             draft,
             selection,
             layout,
+            supplements: None,
             active_numbers,
             current_page,
             pages,
@@ -76,6 +94,52 @@ impl CandidateView {
             anchor,
             work,
         })
+    }
+
+    pub fn attach_supplements(&mut self, measured: Vec<(SupplementCandidate, CellMeasure)>) {
+        self.supplements = None;
+        if self.current_page != 0 {
+            return;
+        }
+        let first_row = self.rows.rows()[0].clone();
+        let mut accepted = Vec::new();
+        let mut measures = Vec::new();
+        for (candidate, measure) in measured {
+            if candidate.text.is_empty()
+                || self.draft.candidates[first_row.clone()].contains(&candidate.text)
+                || accepted.iter().any(|other: &SupplementCandidate| {
+                    other.token == candidate.token || other.text == candidate.text
+                })
+            {
+                continue;
+            }
+            accepted.push(candidate);
+            measures.push(measure);
+            if accepted.len() == 2 {
+                break;
+            }
+        }
+        let Some(layout) = layout_candidate_supplements(
+            &self.rows,
+            &self.layout,
+            &measures,
+            self.anchor,
+            self.work,
+            self.selection.expanded,
+        ) else {
+            return;
+        };
+        accepted.truncate(layout.cells.len());
+        self.supplements = Some(VisibleSupplements {
+            layout,
+            candidates: accepted,
+        });
+    }
+
+    pub fn chevron(&self) -> Option<RECT> {
+        self.supplements
+            .as_ref()
+            .map_or(self.layout.chevron, |overlay| overlay.layout.chevron)
     }
 
     pub fn matches(
@@ -138,7 +202,7 @@ impl CandidateView {
     }
 
     pub fn toggle_expanded(&self) -> Option<Selection> {
-        self.layout.chevron?;
+        self.chevron()?;
         Some(Selection {
             expanded: !self.selection.expanded,
             ..self.selection
@@ -147,8 +211,18 @@ impl CandidateView {
 
     pub fn hit_test(&self, x: i32, y: i32) -> Option<CandidateHit> {
         let contains = |r: RECT| r.left <= x && x < r.right && r.top <= y && y < r.bottom;
-        let action = if self.layout.chevron.is_some_and(contains) {
+        let supplement = self.supplements.as_ref().and_then(|overlay| {
+            let index = overlay
+                .layout
+                .cells
+                .iter()
+                .position(|cell| contains(cell.bounds))?;
+            Some(overlay.candidates.get(index)?.token)
+        });
+        let action = if self.chevron().is_some_and(contains) {
             CandidateHitAction::ToggleExpanded
+        } else if let Some(token) = supplement {
+            CandidateHitAction::SelectSupplement(token)
         } else {
             let offset = self
                 .layout
@@ -172,7 +246,17 @@ impl CandidateView {
             CandidateHitAction::Select(index) if self.layout.page.contains(&index) => {
                 Some(hit.action)
             }
-            CandidateHitAction::ToggleExpanded if self.layout.chevron.is_some() => Some(hit.action),
+            CandidateHitAction::SelectSupplement(token)
+                if self.supplements.as_ref().is_some_and(|overlay| {
+                    overlay
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.token == token)
+                }) =>
+            {
+                Some(hit.action)
+            }
+            CandidateHitAction::ToggleExpanded if self.chevron().is_some() => Some(hit.action),
             _ => None,
         }
     }

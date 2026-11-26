@@ -1,7 +1,7 @@
 use crate::candidate_layout::{
     pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout, Presentation,
 };
-use crate::candidate_view::{CandidateHit, CandidateView, Selection};
+use crate::candidate_view::{CandidateHit, CandidateView, Selection, SupplementCandidate};
 use crate::com::Object;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
@@ -23,6 +23,7 @@ thread_local! {
 }
 // DT_END_ELLIPSIS inserts three periods, not U+2026.
 const END_ELLIPSIS: [u16; 3] = [b'.' as u16; 3];
+const SUPPLEMENT_MARK: u16 = '✦' as u16;
 
 struct PopupItem {
     ordinal: Vec<u16>,
@@ -148,6 +149,7 @@ impl CandidatePopup {
     pub(crate) fn present(
         &self,
         draft: &Rc<Draft>,
+        supplements: &[SupplementCandidate],
         selection: Selection,
         anchor: RECT,
         work: RECT,
@@ -162,6 +164,7 @@ impl CandidatePopup {
         let revision = self.state.revision.get();
         let result = self.present_frame(
             draft,
+            supplements,
             selection,
             anchor,
             work,
@@ -178,6 +181,7 @@ impl CandidatePopup {
     fn present_frame(
         &self,
         draft: &Rc<Draft>,
+        supplements: &[SupplementCandidate],
         selection: Selection,
         anchor: RECT,
         work: RECT,
@@ -254,14 +258,16 @@ impl CandidatePopup {
                 self.hide();
                 return Ok(());
             };
-            if self
-                .view()
-                .is_some_and(|view| view.matches(draft, &rows, selection, anchor, work))
+            if supplements.is_empty()
+                && self.view().is_some_and(|view| {
+                    view.supplements.is_none()
+                        && view.matches(draft, &rows, selection, anchor, work)
+                })
             {
                 self.measured.replace(Some(measure));
                 return Ok(());
             }
-            let Some(view) =
+            let Some(mut view) =
                 CandidateView::new(next_id(), draft.clone(), rows, selection, anchor, work)
             else {
                 self.measured.replace(Some(measure));
@@ -278,10 +284,27 @@ impl CandidatePopup {
                 self.hide();
                 return Ok(());
             };
-            frame.chevron = view
-                .layout
-                .chevron
-                .map(|bounds| (bounds, selection.expanded));
+            // A failed optional measurement falls back to the already built L1 frame.
+            if !supplements.is_empty() {
+                if let Ok(measured) = measure.prepared.measure_supplements(hwnd, supplements) {
+                    view.attach_supplements(measured);
+                }
+            }
+            if let Some(overlay) = &view.supplements {
+                frame.layout.bounds = overlay.layout.bounds;
+                frame
+                    .layout
+                    .cells
+                    .extend(overlay.layout.cells.iter().cloned());
+                frame
+                    .items
+                    .extend(overlay.candidates.iter().map(|candidate| PopupItem {
+                        ordinal: vec![SUPPLEMENT_MARK],
+                        word: candidate.text.encode_utf16().collect(),
+                        selected: false,
+                    }));
+            }
+            frame.chevron = view.chevron().map(|bounds| (bounds, selection.expanded));
             let bounds = frame.layout.bounds;
             let height = bounds.bottom - bounds.top;
             let panel_width = bounds.right - bounds.left;
@@ -982,6 +1005,32 @@ impl PreparedL1Popup {
         })
     }
 
+    fn measure_supplements(
+        &self,
+        hwnd: HWND,
+        supplements: &[SupplementCandidate],
+    ) -> Result<Vec<(SupplementCandidate, CellMeasure)>> {
+        let dc = MeasureDc::new(hwnd)?;
+        let marker = [SUPPLEMENT_MARK];
+        let ordinal = measure_text(
+            dc.1,
+            &self.fonts.ordinal,
+            std::iter::once(marker.as_slice()),
+        )?
+        .pop()
+        .ok_or(E_FAIL)?;
+        let candidates = supplements.iter().take(2);
+        let words: Vec<Vec<u16>> = candidates
+            .clone()
+            .map(|candidate| candidate.text.encode_utf16().collect())
+            .collect();
+        let sizes = measure_text(dc.1, &self.fonts.word, words.iter().map(Vec::as_slice))?;
+        Ok(candidates
+            .cloned()
+            .zip(sizes.into_iter().map(|word| cell_measure(ordinal, word)))
+            .collect())
+    }
+
     pub(crate) fn pack(&self, work_width_px: i32) -> Option<L1Rows> {
         pack_l1_rows(
             &self.measures,
@@ -1469,6 +1518,87 @@ fn candidate_popup_native_accessible_name_numbers_only_the_active_row() {
 
 #[cfg(test)]
 #[test]
+fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
+    use crate::{candidate_view::CandidateHitAction, keys_tests::candidate_draft};
+
+    let owner = unsafe { GetForegroundWindow() };
+    let popup = CandidatePopup::new(owner, |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+    let work = info.rcWork;
+    let anchor = RECT {
+        left: work.left + 40,
+        top: work.top + 20,
+        right: work.left + 41,
+        bottom: work.top + 40,
+    };
+    let mut draft = candidate_draft();
+    draft.candidates = vec!["原词".into(), "次词".into()];
+    draft.annotations.clear();
+    draft.vertical = false;
+    let draft = Rc::new(draft);
+    let publish = |id, supplements: &[SupplementCandidate]| {
+        popup
+            .present(
+                &draft,
+                supplements,
+                Selection::default(),
+                anchor,
+                work,
+                96,
+                || id,
+                || true,
+            )
+            .unwrap();
+        popup.view().unwrap()
+    };
+    let baseline = publish(1, &[]);
+    let next = publish(
+        2,
+        &[
+            SupplementCandidate {
+                token: 40,
+                text: "原词".into(),
+            },
+            SupplementCandidate {
+                token: 41,
+                text: "补词".into(),
+            },
+        ],
+    );
+    let overlay = next.supplements.as_ref().unwrap();
+    assert_eq!(overlay.candidates.len(), 1);
+    assert_eq!(baseline.active_numbers, next.active_numbers);
+    assert_eq!(baseline.page_starts(), next.page_starts());
+    assert_eq!(next.number_target(1), Some(0));
+    assert_eq!(next.number_target(2), Some(1));
+    assert_eq!(next.number_target(3), None);
+    let bounds = overlay.layout.cells[0].bounds;
+    let hit = popup.state.hit(bounds.left, bounds.top).unwrap();
+    assert_eq!(
+        next.validate_hit(hit),
+        Some(CandidateHitAction::SelectSupplement(41))
+    );
+    let mut title = [0u16; 64];
+    let len = unsafe { GetWindowTextW(hwnd, &mut title) };
+    assert_eq!(
+        String::from_utf16_lossy(&title[..len as usize]),
+        "1 原词，2 次词，✦ 补词"
+    );
+
+    let retired = publish(3, &[]);
+    assert!(retired.supplements.is_none());
+    assert_eq!(retired.validate_hit(hit), None);
+    assert_eq!(popup.state.hit(bounds.left, bounds.top), None);
+}
+
+#[cfg(test)]
+#[test]
 fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow() {
     use crate::keys_tests::candidate_draft;
 
@@ -1527,6 +1657,7 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
         popup
             .present(
                 &Rc::new(draft),
+                &[],
                 Selection::default(),
                 anchor,
                 work,
@@ -1558,6 +1689,7 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
     assert!(popup
         .present(
             &retired,
+            &[],
             Selection::default(),
             anchor,
             work,
@@ -1586,6 +1718,7 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
     .as_bool());
     let interrupted = popup.present(
         &retired,
+        &[],
         Selection::default(),
         anchor,
         work,

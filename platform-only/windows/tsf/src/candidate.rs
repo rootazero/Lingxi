@@ -246,6 +246,7 @@ impl Candidates {
         let dpi = unsafe { GetDpiForWindow(self.owner) };
         self.list.popup.present(
             draft,
+            &[],
             selection,
             bounds,
             info.rcWork,

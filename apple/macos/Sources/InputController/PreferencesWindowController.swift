@@ -2881,60 +2881,44 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         CloudL2Configuration.canonicalOrigin(forEndpoint: settingsStore.load().endpoint)
     }
 
-    /// 落盘顺序：撤回时先删 consent（fail-closed），启用时先写 settings + consent 再下推。
+    /// 设置与授权在同一事务内保存；nil L3 授权明确撤销。
     private func persistL3Auto(enable: Bool, origin: String?) {
-        let store = activeStore()
-        if !enable {
-            loadedL2.l3AutoSentenceCorrection = false
-            loadedL2.l3AutoConsent = nil
-            do {
-                // 先删除授权文件，再落 false：中途失败也不会留下「开关关 + 授权在」之外的窗口。
-                try store.deleteL3AutoConsent()
-                loadedL3Consent = nil
-                if let controller = InputController.active {
-                    try controller.applyL2Settings(loadedL2, consent: nil)
-                } else {
-                    try store.save(loadedL2)
-                }
+        let consent: L3AutoConsent?
+        if enable {
+            guard let origin, let granted = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent,
+                                                                              origin: origin) else {
+                loadedL2.l3AutoSentenceCorrection = false
                 l3AutoCheckbox.state = .off
                 refreshL3Status()
-                showL3StatusText("自动句界纠错已关闭，授权已撤销。", error: false)
-            } catch {
-                // 删除失败就保持关闭意图可见，但状态标注为受限。
-                l3AutoCheckbox.state = .off
-                refreshL3Status()
-                showL3StatusText("关闭失败：授权未删除。\(Self.describe(error))", error: true)
+                showL3StatusText("启用失败：授权版本已耗尽。", error: true)
+                return
             }
-            return
+            consent = granted
+        } else {
+            consent = nil
         }
-        guard let origin, let consent = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent,
-                                                                          origin: origin) else {
-            loadedL2.l3AutoSentenceCorrection = false
-            l3AutoCheckbox.state = .off
-            refreshL3Status()
-            showL3StatusText("启用失败：授权版本已耗尽。", error: true)
-            return
-        }
-        loadedL3Consent = consent
+        loadedL2.l3AutoSentenceCorrection = enable
         loadedL2.l3AutoConsent = consent
+        let controller = activeController()
         do {
-            if let controller = activeController() {
-                // applyL2Settings 同时落盘 settings 与独立 L3 consent。
+            if let controller {
                 try controller.applyL2Settings(loadedL2, consent: nil)
             } else {
-                try store.save(loadedL2)
-                try store.saveL3AutoConsent(consent)
+                try activeStore().save(loadedL2)
             }
-            l3AutoCheckbox.state = .on
+            loadedL3Consent = consent
+            l3AutoCheckbox.state = enable ? .on : .off
             refreshL3Status()
+            if !enable {
+                showL3StatusText("已保存关闭设置，授权已撤销。", error: false)
+            }
         } catch {
-            // 未落盘就不宣称已启用。
-            loadedL2.l3AutoSentenceCorrection = false
-            loadedL2.l3AutoConsent = nil
-            loadedL3Consent = nil
-            l3AutoCheckbox.state = .off
-            refreshL3Status()
-            showL3StatusText("保存失败：L3 设置未落盘，保持关闭。\(Self.describe(error))", error: true)
+            let saved = (controller?.l2SettingsStore ?? activeStore()).load()
+            loadedL2.l3AutoSentenceCorrection = saved.l3AutoSentenceCorrection
+            loadedL2.l3AutoConsent = saved.l3AutoConsent
+            loadedL3Consent = saved.l3AutoConsent
+            l3AutoCheckbox.state = saved.l3AutoSentenceCorrection ? .on : .off
+            showL3StatusText("保存失败：未提交所请求的 L3 设置和授权变更。\(Self.describe(error))", error: true)
         }
     }
 
@@ -2951,7 +2935,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             origin: origin,
             hostAvailability: hostAvailability)
         // 展示态使用与运行时相同的完整门槛；未证实宿主和关闭总开关都不能显示已生效。
-        let effective = L3AutoConsentPolicy.isEffective(
+        let effective = activeController()?.l2SettingsFault != true && L3AutoConsentPolicy.isEffective(
             aiMasterEnabled: loadedL2.aiMasterEnabled,
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
@@ -2968,7 +2952,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func saveL2(_ sender: NSButton) {
-        let store = activeStore()
         // 尾槽只允许 1 / 2：内存值与下拉一致才允许写盘，否则一个字节都不写。
         guard let selectedSlots = PreferencesValidation.replacementSlots(
                 forPopupIndex: tailSlotsPopup.indexOfSelectedItem),
@@ -2977,21 +2960,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return
         }
         do {
-            try store.save(loadedL2)
-        } catch {
-            showAIStatus("保存失败：AI 设置未落盘。\(Self.describe(error))", error: true)
-            return
-        }
-        // 落盘成功 → 推送到当前控制器，让 V2 立即生效。
-        if let controller = InputController.active {
-            do {
+            if let controller = activeController() {
                 try controller.applyL2Settings(loadedL2, consent: nil)
-                showAIStatus("AI 设置已保存并生效。", error: false)
-            } catch {
-                showAIStatus("保存失败：AI 设置未下推。\(Self.describe(error))", error: true)
+                showAIStatus("AI 设置已保存，活动控制器已更新。", error: false)
+            } else {
+                try activeStore().save(loadedL2)
+                showAIStatus("AI 设置已保存。控制器未激活。", error: false)
             }
-        } else {
-            showAIStatus("AI 设置已保存。控制器未激活，下次激活时生效。", error: false)
+        } catch {
+            showAIStatus("保存失败：未提交所请求的 AI 设置。\(Self.describe(error))", error: true)
         }
         refreshL3Status()
     }

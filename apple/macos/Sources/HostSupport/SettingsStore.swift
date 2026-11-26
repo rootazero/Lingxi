@@ -146,6 +146,11 @@ public final class L2SettingsStore: @unchecked Sendable {
     }
 
     public func save(_ value: L2Settings) throws {
+        try save(value, consent: nil)
+    }
+
+    /// Nil L2 consent preserves the existing record; nil L3 consent revokes it.
+    public func save(_ value: L2Settings, consent: L2Consent?) throws {
         try value.validate()
         var config = (try? configStore.load()) ?? .default
         config.aiEnabled = value.aiMasterEnabled
@@ -158,6 +163,12 @@ public final class L2SettingsStore: @unchecked Sendable {
         config.l3AutoConsent = value.l3AutoConsent
         config.behaviorRevision = value.behaviorRevision
         config.aiResponseSpeed = value.aiResponseSpeed
+        if let consent {
+            config.l2Consent = L2ConsentRecord(origin: consent.origin,
+                                               policyRevision: consent.policyRevision,
+                                               fieldScope: consent.fieldScope,
+                                               granted: consent.granted)
+        }
         try configStore.save(config)
     }
 

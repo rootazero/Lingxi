@@ -308,6 +308,7 @@ extension InputController {
 
         config = updated
         reconcileWubiScheme(updated, client: nil)
+        guard !l2SettingsFault else { return }
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         if let coordinator = trackB {
@@ -348,10 +349,13 @@ extension InputController {
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
         try persistCloudSettings(settings)
-        l2ConfigRevision = configRevision
-        l2CapabilityRevision = capabilityRevision
         currentCloudSettings = settings
         cloudSettingsFault = false
+        // Persist the independent provider edits, but defer AI publication until
+        // a successful settings transaction clears the L2 fault.
+        guard !l2SettingsFault else { return }
+        l2ConfigRevision = configRevision
+        l2CapabilityRevision = capabilityRevision
         publishCloudSettingsChange(preserveCloudOwnership: preserveCloudOwnership)
     }
 

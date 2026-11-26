@@ -10,7 +10,7 @@ import AIHostBridge
 import AppKit
 @testable import CandidatePanelController
 import Foundation
-import HostSupport
+@testable import HostSupport
 @testable import InputController
 import InputMethodKit
 import RustHostBridge
@@ -99,6 +99,43 @@ final class InputControllerApplySettingsTests: XCTestCase {
     }
 
     // MARK: - Save before publish
+
+    func testSchemeAndJianpinSaveDoesNotPublishAIWhileSettingsFaultIsLatched() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-scheme-during-ai-fault")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let backend = ApplySettingsBackend()
+        let (controller, _) = makeController(store: store, backend: backend)
+        let recording = RecordingBridgeForL2()
+        let coordinator = TrackBCoordinator(bridge: recording, handleEpoch: 1,
+            provider: RecordingProvider().port, timers: ManualTimers(), clock: { 1 })
+        controller.attachTrackBCoordinatorForTests(coordinator)
+        controller.activatePrediction(session: 1, activation: 1, clientToken: 1, secure: false)
+        let accepted = try XCTUnwrap(controller.currentL2Configuration)
+        let events = recording.events.count
+        let rejectedStore = LingxiConfigurationStore(fileURL: store.configurationFileURL, beforeWrite: { _ in
+            throw CocoaError(.fileWriteNoPermission)
+        })
+        controller.replaceL2SettingsStore(L2SettingsStore(configStore: rejectedStore))
+        var rejected = controller.loadL2Settings().settings
+        rejected.l2ReplacementSlots = accepted.tailSlots == 1 ? 2 : 1
+        XCTAssertThrowsError(try controller.applyL2Settings(rejected, consent: nil))
+
+        try controller.applySettings(scheme: "xiaohe", jianpin: false)
+        XCTAssertEqual(try store.load().inputScheme, "xiaohe")
+        XCTAssertFalse(try store.load().jianpinEnabled)
+        XCTAssertEqual(backend.calls.suffix(2), [.scheme(HostConfig.schemeXiaohe), .jianpin(false)])
+        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertEqual(controller.currentL2Configuration, accepted)
+        XCTAssertEqual(controller.l2ConfigRevision, accepted.configRevision)
+        XCTAssertEqual(controller.l2CapabilityRevision, accepted.capabilityRevision)
+        XCTAssertFalse(recording.events.dropFirst(events).contains {
+            switch $0.event {
+            case .configChanged, .configChangedV2: return true
+            default: return false
+            }
+        })
+    }
 
     func testApplySettingsSavesBeforeCallingBridgeSetters() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-apply-settings")

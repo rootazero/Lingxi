@@ -14,7 +14,7 @@ For the cross-platform boundary and target status, see [the platform architectur
 
 ## System TSF candidate window
 
-When the TSF input method is installed, its horizontal candidate window uses the configured width in device-independent pixels (DIP), capped by the target monitor's work area. The collapsed list is a single measured row: **每行候选上限** caps how many candidates fit rather than forcing that many to appear. Use `[` / `↓` or the expand control to show more rows; use `]` / `↑` or the collapse control to return to one row. In the expanded list, the displayed numbers and number-key selection apply to the active row only. `-` / `=` page through candidates. Vertical layout uses one column, and **每页候选上限** caps the number of candidates per page. Both labels refer to the same stored setting, so switching orientation preserves the chosen value.
+When the TSF input method is installed, its horizontal candidate window uses the configured width in device-independent pixels (DIP), capped by the target monitor's work area. The collapsed list is a single measured row: **每行候选上限** caps how many candidates fit rather than forcing that many to appear. Use `[` / `↓` or the expand control to show more rows; use `]` / `↑` or the collapse control to return to one row. In the expanded list, the displayed numbers and number-key selection apply to the active row only. `-` / `=` page through candidates when enabled in **翻页键**. Vertical layout uses one column, and **每页候选上限** caps the number of candidates per page. Both labels refer to the same stored setting, so switching orientation preserves the chosen value.
 
 ## Validation and packaging
 

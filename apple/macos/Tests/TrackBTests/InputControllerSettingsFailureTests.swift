@@ -59,7 +59,9 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("config.json")
         let regularStore = LingxiConfigurationStore(fileURL: file)
+        let failSwitch = ConsentWriteSwitch()
         let store = LingxiConfigurationStore(fileURL: file, beforeWrite: { config in
+            guard failSwitch.enabled else { return }
             switch failure {
             case .l2 where config.l2Consent != nil:
                 throw InjectedConsentFailure.l2
@@ -73,6 +75,8 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         })
         let gate = CloudGatekeeper()
         let (controller, bridge, coordinator) = makeController(store: L2SettingsStore(configStore: store), gate: gate)
+        controller.currentClientToken = 1
+        controller.lastPrivacyDecision = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)
         let origin = "https://api.deepseek.com"
         let first = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
         try controller.applyL2Settings(first, consent: nil)
@@ -106,6 +110,34 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         XCTAssertEqual(controller.l2ConfigRevision, revision)
         XCTAssertEqual(controller.currentL2Configuration, published)
         XCTAssertEqual(bridge.v2Configs.count, eventCount)
+
+        // Omitting a previously failed L2 consent is an ordinary settings save,
+        // not recovery: the store contract preserves that consent record.
+        if failure == .l2 {
+            XCTAssertThrowsError(try controller.applyL2Settings(second, consent: nil)) {
+                XCTAssertNotNil($0)
+            }
+            XCTAssertEqual(bridge.v2Configs.count, eventCount)
+        }
+
+        // A later lifecycle/privacy refresh and an unrelated endpoint save must not
+        // reopen Cloud while the optional consent write remains incomplete.
+        controller.refreshCloudPolicy()
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertFalse(gate.isAdmissible())
+        let endpointPersistence = RecordingCloudSettingsPersistence(
+            settings: CloudAISettings(endpoint: origin, model: "deepseek-chat", apiKey: "sk-test"))
+        controller.replaceCloudSettingsPersistence(endpointPersistence)
+        try controller.applyCloudSettings(endpointPersistence.settings)
+        controller.refreshCloudPolicy()
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertFalse(gate.isAdmissible())
+
+        // Only the previously failed optional write completes the fault recovery.
+        failSwitch.enabled = false
+        try controller.applyL2Settings(second, consent: consent)
+        XCTAssertNotNil(coordinator.cloudPolicy)
+        XCTAssertTrue(gate.isAdmissible())
     }
 
     func testSaveFailureThrowsAndDoesNotPushV2() throws {
@@ -209,6 +241,19 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
             "失败后 currentL2Configuration 须保持上一次成功状态"
         )
     }
+}
+
+private final class ConsentWriteSwitch: @unchecked Sendable {
+    var enabled = true
+}
+
+private final class RecordingCloudSettingsPersistence: CloudSettingsPersisting {
+    var settings: CloudAISettings
+
+    init(settings: CloudAISettings) { self.settings = settings }
+
+    func loadSettings() -> CloudAISettings { settings }
+    func saveSettings(_ settings: CloudAISettings) throws { self.settings = settings }
 }
 
 // MARK: - 复用 L2ConfigIntegrationTests 的 RecordingBridge

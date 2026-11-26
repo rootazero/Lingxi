@@ -851,6 +851,10 @@ public final class InputController: IMKInputController {
     var currentCloudSettings: CloudAISettings?
     /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
     var cloudSettingsFault = false
+    /// L2/L3 设置的任一组成写入失败后保持 fail-closed；不能被生命周期刷新或 endpoint 保存绕过。
+    var l2SettingsFault = false
+    private var l2SettingsFaultNeedsL2Consent = false
+    private var l2SettingsFaultNeedsL3Consent = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
@@ -4479,6 +4483,10 @@ public final class InputController: IMKInputController {
         (l2SettingsStoreInternal.load(), l2SettingsStoreInternal.loadConsent())
     }
 
+    public enum L2SettingsApplyError: Error, Equatable {
+        case incompleteConsentPersistence
+    }
+
     /// 切换 L2 设置：先 atomic 落盘，失败抛错保留旧文件/旧运行值；成功才推 V2。
     /// - 若 `consent == nil`：**不**改动现有 consent 文件（独立保存）。
     /// - 若 `settings.l3AutoConsent == nil`：**不**改动现有 L3 consent 文件（独立保存）。
@@ -4489,14 +4497,34 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.closeCloud() }
         try settings.validate()
+        // Keep the fault latched across policy refreshes. L2 consent is preserved
+        // when omitted; a later nil therefore cannot repair a failed L2 write.
+        l2SettingsFault = true
         try l2SettingsStoreInternal.save(settings)
+        // SettingsStore.save writes a disabled/nil L3 consent as an explicit
+        // revocation in the same config file, so it safely repairs a prior L3
+        // consent-write failure. L2 consent remains independently preserved.
+        if settings.l3AutoConsent == nil {
+            l2SettingsFaultNeedsL3Consent = false
+        }
         if let consent {
+            l2SettingsFaultNeedsL2Consent = true
             try l2SettingsStoreInternal.saveConsent(consent)
+            l2SettingsFaultNeedsL2Consent = false
         }
         // L3 auto consent：与 L2 consent 独立文件（plan Task 5 强制独立）。
         if let l3Consent = settings.l3AutoConsent {
+            l2SettingsFaultNeedsL3Consent = true
             try l2SettingsStoreInternal.saveL3AutoConsent(l3Consent)
+            l2SettingsFaultNeedsL3Consent = false
         }
+        // A nil L2 optional preserves the prior record; it cannot repair a
+        // failed L2 consent write. Report that incomplete recovery instead of
+        // claiming the settings are effective while keeping the old snapshot.
+        if l2SettingsFaultNeedsL2Consent || l2SettingsFaultNeedsL3Consent {
+            throw L2SettingsApplyError.incompleteConsentPersistence
+        }
+        l2SettingsFault = false
         // 全部落盘成功后才递增 revision 并推 V2。
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1

@@ -8,7 +8,7 @@ pub const CLOUD_L2_FIELD_SCOPE: &str =
 pub const CLOUD_L3_AUTO_SCOPE: &str = "cloud-l3-auto-v1:produced-sentence";
 pub const CLOUD_REWRITE_SCOPE: &str = "cloud-rewrite-v1:produced-text";
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.deepseek.com/v1/chat/completions";
-const DEFAULT_CLOUD_MODEL: &str = "deepseek-chat";
+const DEFAULT_CLOUD_MODEL: &str = "deepseek-flash";
 const DEFAULT_LOCAL_ENDPOINT: &str = "http://127.0.0.1:1234/v1/chat/completions";
 const DEFAULT_LOCAL_MODEL: &str = "local-model";
 const MAX_ENDPOINT_BYTES: usize = 2048;
@@ -108,6 +108,11 @@ impl AiPreferences {
         result.local_model = optional_string(object, "localModel", &result.local_model)?;
         result.cloud_endpoint = optional_string(object, "cloudEndpoint", &result.cloud_endpoint)?;
         result.cloud_model = optional_string(object, "cloudModel", &result.cloud_model)?;
+        if cloud_origin(&result.cloud_endpoint).as_deref() == Some("https://api.deepseek.com")
+            && result.cloud_model == "deepseek-chat"
+        {
+            result.cloud_model = DEFAULT_CLOUD_MODEL.to_owned();
+        }
         if let Some(value) = object.get("ai_response_speed").filter(|value| !value.is_null()) {
             result.response_speed = serde_json::from_value(value.clone())
                 .map_err(|_| AiConfigError::InvalidResponseSpeed)?;
@@ -731,6 +736,23 @@ fn local_origin(endpoint: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn default_and_retired_official_deepseek_model_use_flash() {
+        assert_eq!(AiPreferences::default().cloud_model, "deepseek-flash");
+        for (endpoint, model, expected) in [
+            (DEFAULT_CLOUD_ENDPOINT, "deepseek-chat", "deepseek-flash"),
+            (DEFAULT_CLOUD_ENDPOINT, "deepseek-v4-pro", "deepseek-v4-pro"),
+            ("https://api.example.com/v1/chat/completions", "deepseek-chat", "deepseek-chat"),
+        ] {
+            let prefs = AiPreferences::from_json(&serde_json::json!({
+                "cloudEndpoint": endpoint,
+                "cloudModel": model,
+            })).unwrap();
+            assert_eq!(prefs.cloud_model, expected);
+            assert!(!prefs.cloud_send_ready());
+        }
+    }
 
     #[test]
     fn save_accepts_standard_cloud_base_urls_and_pasted_key() {

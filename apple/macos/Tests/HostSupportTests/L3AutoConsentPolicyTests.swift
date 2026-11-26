@@ -87,6 +87,49 @@ final class L3AutoConsentPolicyTests: XCTestCase {
         XCTAssertTrue(L3AutoConsentPolicy.authorizes(make(), origin: deepSeek))
     }
 
+    // MARK: - effective（完整能力门槛）
+
+    func testEffectiveStatusRequiresMasterCloudConsentAndVerifiedHost() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
+        let effective = L3AutoConsentPolicy.isEffective(
+            aiMasterEnabled: true, enabled: true, provider: .cloud, consent: consent,
+            origin: deepSeek, hostAvailability: .verified)
+        XCTAssertTrue(effective)
+
+        let disablingCases: [(String, Bool)] = [
+            ("AI 总开关关闭", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: false, enabled: true, provider: .cloud, consent: consent,
+                origin: deepSeek, hostAvailability: .verified)),
+            ("L3 开关关闭", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: true, enabled: false, provider: .cloud, consent: consent,
+                origin: deepSeek, hostAvailability: .verified)),
+            ("本地 provider", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: true, enabled: true, provider: .local, consent: consent,
+                origin: deepSeek, hostAvailability: .verified)),
+            ("缺少 consent", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: true, enabled: true, provider: .cloud, consent: nil,
+                origin: deepSeek, hostAvailability: .verified)),
+            ("origin 不一致", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: true, enabled: true, provider: .cloud, consent: consent,
+                origin: miniMax, hostAvailability: .verified)),
+            ("生产宿主未验证", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: true, enabled: true, provider: .cloud, consent: consent,
+                origin: deepSeek, hostAvailability: .unverified)),
+            ("本地宿主不支持", L3AutoConsentPolicy.isEffective(
+                aiMasterEnabled: true, enabled: true, provider: .cloud, consent: consent,
+                origin: deepSeek, hostAvailability: .unsupportedLocal))
+        ]
+        for (reason, value) in disablingCases {
+            XCTAssertFalse(value, reason)
+        }
+
+        let productionText = L3AutoConsentPolicy.status(
+            enabled: true, provider: .cloud, consent: consent, origin: deepSeek,
+            hostAvailability: .unverified)
+        XCTAssertTrue(productionText.contains("受限"))
+        XCTAssertFalse(productionText.contains("已启用"))
+    }
+
     // MARK: - status（不伪造能力）
 
     func testDisabledStatusMentionsDefault() {

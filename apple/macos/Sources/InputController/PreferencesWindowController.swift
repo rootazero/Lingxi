@@ -2794,12 +2794,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func aiEnabledChanged(_ sender: NSButton) {
         loadedL2.aiMasterEnabled = sender.state == .on
+        refreshL3Status()
     }
 
     @objc private func l2EnabledChanged(_ sender: NSButton) {
         loadedL2.l2Enabled = sender.state == .on
         // 旧联想开关已下线：不再有任何 UI / 存储路径把它重新拨回 true。
         loadedL2.l2AssociationEnabled = false
+        refreshL3Status()
     }
 
     @objc private func modeChanged(_ sender: NSPopUpButton) {
@@ -2940,10 +2942,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             consent: loadedL3Consent,
             origin: origin,
             hostAvailability: L3AutoConsentPolicy.currentHostAvailability())
-        // 展示态统一使用 `l3AutoCorrectionEffective` 口径（开关且有效 consent），
-        // 与配置层 / 门禁层的判定保持同一语义。
-        let effective = PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: loadedL2.l3AutoSentenceCorrection, consent: loadedL3Consent, origin: origin)
+        // 展示态使用与运行时相同的完整门槛；未证实宿主和关闭总开关都不能显示已生效。
+        let hostAvailability = L3AutoConsentPolicy.currentHostAvailability()
+        let effective = L3AutoConsentPolicy.isEffective(
+            aiMasterEnabled: loadedL2.aiMasterEnabled,
+            enabled: loadedL2.l3AutoSentenceCorrection,
+            provider: loadedL2.provider,
+            consent: loadedL3Consent,
+            origin: origin,
+            hostAvailability: hostAvailability)
         l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否")
         l3AutoStatusLabel.textColor = .secondaryLabelColor
     }

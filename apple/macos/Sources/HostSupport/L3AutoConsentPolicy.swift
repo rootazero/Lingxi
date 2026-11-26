@@ -54,6 +54,23 @@ public enum L3AutoConsentPolicy {
             && consent.origin == origin
     }
 
+    /// L3 是否实际具备自动替换能力；展示层和运行时都必须以此完整门槛判定。
+    ///
+    /// 总 AI 开关、L3 开关、Cloud provider、当前 origin 的独立授权以及已验证宿主
+    /// 缺一不可。`.unverified` 只能显示受限，不能宣称已生效。
+    public static func isEffective(aiMasterEnabled: Bool,
+                                   enabled: Bool,
+                                   provider: ProviderPolicy,
+                                   consent: L3AutoConsent?,
+                                   origin: String,
+                                   hostAvailability: L3AutoHostAvailability) -> Bool {
+        aiMasterEnabled
+            && enabled
+            && provider == .cloud
+            && authorizes(consent, origin: origin)
+            && hostAvailability == .verified
+    }
+
     /// 偏好窗口能取得的能力状态。
     ///
     /// capability 注册表按前台 client 身份绑定，且不属于本窗口职责，因此这里只会返回

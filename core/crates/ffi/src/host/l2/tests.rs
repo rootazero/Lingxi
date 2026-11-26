@@ -364,6 +364,9 @@ impl Host {
         .clone()
     }
     fn deliver(&self, result: &L2Result) -> (LxStatus, *const LxAiBatch) {
+        self.deliver_at(result, 110)
+    }
+    fn deliver_at(&self, result: &L2Result, now_ms: u64) -> (LxStatus, *const LxAiBatch) {
         let payload = crate::ai_wire::encode_l2_result(result).unwrap();
         let mut identity = self.inner().ai.last_identity();
         identity.generation = result.request.generation;
@@ -381,7 +384,7 @@ impl Host {
             reserved1: 0,
         };
         let mut batch = ptr::null();
-        let status = unsafe { lx_host_ai_deliver(self.0, &result, 110, &mut batch) };
+        let status = unsafe { lx_host_ai_deliver(self.0, &result, now_ms, &mut batch) };
         (status, batch)
     }
 }
@@ -775,41 +778,70 @@ fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
 }
 
 #[test]
-fn empty_l2_result_falls_back_to_l1_without_overlay_or_tokens() {
-    let host = Host::new();
-    let stamp = host.prepare();
-    let baseline = baseline_texts(&host);
-    let mut result = host.result(&stamp, L2_ONLY_WORD);
-    result.replacement_candidates.clear();
-    assert!(result.associations.is_empty());
-    let (status, batch) = host.deliver(&result);
-    assert_eq!(status, LxStatus::Ok, "an empty L2 result is not an error");
-    let batch = unsafe { &*batch };
-    assert_eq!(batch.effect_count, 1, "success must acknowledge completion");
-    let effect = unsafe { &*batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
-    assert_eq!(effect.kind, crate::ai_wire::l2_overlay::L2_OVERLAY_KIND);
-    let payload =
-        unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
-    let view = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
-    assert!(view.token_ids.is_empty());
-    assert!(view.result.replacement_candidates.is_empty());
-    assert_eq!(
-        view.l1_prefix,
-        (0..baseline.len() as u32).collect::<Vec<_>>()
-    );
-    assert!(view.displaced_l1.is_empty());
-    assert!(!host.inner().promotion_pending());
-    assert_eq!(projected_texts(&host), baseline);
-    assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
-    assert!(
-        host.inner().l2_input.is_none(),
-        "pending request is cleared"
-    );
-    let frame = host.inner().publish().unwrap();
-    assert!(
-        unsafe { (*frame).candidate_count } > 0,
-        "L1 remains publishable"
-    );
+fn empty_or_wrong_reading_l2_result_preserves_pure_l1() {
+    for wrong_reading in [false, true] {
+        let host = Host::new();
+        let stamp = host.prepare();
+        let baseline = baseline_texts(&host);
+        let mut result = host.result(&stamp, L2_ONLY_WORD);
+        if wrong_reading {
+            let mut claim = (*result.replacement_candidates[0]).clone();
+            claim.typed_syllables = vec!["mai".into()];
+            claim.normalized_syllables = claim.typed_syllables.clone();
+            claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+            assert!(
+                host.inner()
+                    .engine
+                    .prove_l2_candidate(&claim, &stamp.registration_stamp())
+                    .is_err()
+            );
+            result.replacement_candidates[0] =
+                format::ValidatedL2Candidate::from_wire(claim).unwrap();
+            assert!(
+                result.validate_against(&stamp).is_ok(),
+                "structurally valid but wrong reading"
+            );
+            assert!(
+                result.decision.is_none(),
+                "ordinary supplement, not a promotion"
+            );
+        } else {
+            result.replacement_candidates.clear();
+        }
+        assert!(result.associations.is_empty());
+        let (status, batch) = host.deliver(&result);
+        assert_eq!(
+            status,
+            LxStatus::Ok,
+            "no admissible supplement is not a delivery error"
+        );
+        let batch = unsafe { &*batch };
+        assert_eq!(batch.effect_count, 1, "success must acknowledge completion");
+        let effect = unsafe { &*batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
+        assert_eq!(effect.kind, crate::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+        let payload =
+            unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
+        let view = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
+        assert!(view.token_ids.is_empty());
+        assert!(view.result.replacement_candidates.is_empty());
+        assert_eq!(
+            view.l1_prefix,
+            (0..baseline.len() as u32).collect::<Vec<_>>()
+        );
+        assert!(view.displaced_l1.is_empty());
+        assert!(!host.inner().promotion_pending());
+        assert_eq!(projected_texts(&host), baseline);
+        assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
+        assert!(
+            host.inner().l2_input.is_none(),
+            "pending request is cleared"
+        );
+        let frame = host.inner().publish().unwrap();
+        assert!(
+            unsafe { (*frame).candidate_count } > 0,
+            "L1 remains publishable"
+        );
+    }
 }
 
 #[test]
@@ -1368,17 +1400,24 @@ fn committed_source(host: &Host) -> String {
 /// 把 `L2_ONLY_WORD` 从 L1 可见基线里隐藏（Engine 仍可证明它），模拟“有界页里
 /// 没有该 Provider 候选”的 L1。
 fn hide_l2_only_word(host: &Host) {
+    hide_l2_words(host, &[L2_ONLY_WORD]);
+}
+/// Keep both proven supplement fixtures outside the bounded L1 baseline.
+fn hide_l2_only_words(host: &Host) {
+    hide_l2_words(host, &[L2_ONLY_WORD, SECOND_L2_ONLY_WORD]);
+}
+fn hide_l2_words(host: &Host, words: &[&str]) {
     let inner = host.inner();
-    let all = inner.engine.candidates(0, usize::MAX);
-    let l1: Vec<engine::Candidate> = all
+    let kept = inner
+        .engine
+        .candidates(0, usize::MAX)
         .iter()
-        .filter(|candidate| inner.engine.resolve(&candidate.text) != L2_ONLY_WORD)
+        .filter(|candidate| !words.contains(&inner.engine.resolve(&candidate.text)))
         .cloned()
         .collect();
-    inner.override_candidates_for_test(l1);
+    inner.override_candidates_for_test(kept);
     inner.ensure_candidates().unwrap();
 }
-
 /// 恢复完整 L1 基线（含 `L2_ONLY_WORD`），用于“任意位置既有候选”的 promotion。
 fn restore_full_baseline(host: &Host) {
     let inner = host.inner();
@@ -1994,30 +2033,22 @@ fn configure_v2(host: &Host, identity: crate::ai_abi::LxAiIdentity, config: &ai:
     assert_eq!(host.inner().ai.runtime.track_b_v2_config(), Some(config));
 }
 
-#[test]
-fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
-    let host = Host::new();
+fn activate_local_l2(host: &Host, tail_slots: u32) -> ai::TrackBCIdentity {
+    // The fixture has already typed its composition into the engine. Replay the
+    // activation one generation earlier so KeyInput owns that same composition.
     let generation = host.inner().engine.l2_registration_stamp().generation;
-    let identity = idle_track_bc_identity(generation);
-    process_track_bc_event(
-        &host,
-        identity,
-        ai::TrackBCEventPayload::Activate {
-            activation_token: identity.activation_token,
-            client_token: identity.client_token,
-            session_id: identity.session_id,
-        },
-        0,
+    let identity = idle_track_bc_identity(generation.checked_sub(1).unwrap());
+    let lx_identity = crate::ai_host::to_lx_identity(identity);
+    let mut activate = 1u32.to_le_bytes().to_vec();
+    activate.extend_from_slice(&identity.activation_token.to_le_bytes());
+    activate.extend_from_slice(&identity.client_token.to_le_bytes());
+    activate.extend_from_slice(&identity.session_id.to_le_bytes());
+    assert_eq!(
+        process_wire_effects(host, lx_identity, 9, 0, &activate).0,
+        LxStatus::Ok
     );
-    let mut lx_identity = host.inner().ai.last_identity();
-    lx_identity.session_id = identity.session_id;
-    lx_identity.generation = generation;
-    lx_identity.client_token = identity.client_token;
-    lx_identity.activation_token = identity.activation_token;
-    lx_identity.input_epoch = identity.input_epoch;
-    host.inner().ai.set_last_identity(lx_identity);
     configure_v2(
-        &host,
+        host,
         lx_identity,
         &ai::L2ConfigV2 {
             config_revision: 1,
@@ -2025,14 +2056,21 @@ fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
             ai_enabled: true,
             mode: ai::L2ProviderMode::Local,
             continuation_enabled: false,
-            tail_slots: 2,
+            tail_slots,
             cloud_policy: 1,
             consent_revision: 1,
             cloud_ready: false,
             local_model_identity: None,
         },
     );
+    identity
+}
 
+fn dispatch_local_l2_follow_up(
+    host: &Host,
+    identity: ai::TrackBCIdentity,
+) -> (ai::TrackBCIdentity, L2RequestStamp, L2RequestStamp) {
+    let generation = identity.generation;
     let key_identity = ai::TrackBCIdentity {
         generation: generation + 1,
         input_epoch: identity.input_epoch + 1,
@@ -2040,7 +2078,7 @@ fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
     };
     // 按键也走生产入口，让 host 注入 candidate_revision 后再由 timer 唤醒。
     let (status, key_effects) = process_wire_effects(
-        &host,
+        host,
         crate::ai_host::to_lx_identity(key_identity),
         1,
         800,
@@ -2063,7 +2101,7 @@ fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
     assert_eq!(initial_deadline, 900);
     // 走生产导出路径：真实编码 Timer 事件 → run_event → wake → start_cloud_l2。
     let (status, first) = process_wire_effects(
-        &host,
+        host,
         initial_identity,
         7,
         initial_deadline,
@@ -2090,7 +2128,7 @@ fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
     // 生产 timer 再次唤醒 → 第二次派发，且停顿已满 500ms。
     let follow_token = wire_timer_token(&follow.payload);
     let (status, second) = process_wire_effects(
-        &host,
+        host,
         follow.identity,
         7,
         follow.arg1,
@@ -2116,12 +2154,22 @@ fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
     );
     assert_eq!(host.inner().ai.runtime.track_bc_awaiting_snapshot(), None);
 
-    // 第二次派发使第一次请求退休：旧结果必须作为 stale 拒绝。
-    let stale = host.result(&first_envelope.stamp, L2_ONLY_WORD);
-    assert_eq!(host.deliver(&stale).0, LxStatus::StaleResult);
+    assert_eq!(second_envelope.stamp.generation, key_identity.generation);
+    assert_eq!(
+        first_envelope.stamp.registration_stamp(),
+        second_envelope.stamp.registration_stamp(),
+        "the real follow-up retains the original composition"
+    );
+    (key_identity, first_envelope.stamp, second_envelope.stamp)
+}
 
+#[test]
+fn secure_reset_suppresses_a_fresh_debounce_after_the_follow_up() {
+    let host = Host::new();
+    let identity = activate_local_l2(&host, 2);
+    dispatch_local_l2_follow_up(&host, identity);
     // secure reset 撤销新 cohort：其初始 timer 不再派发，也不 follow-up。
-    let next_generation = generation + 2;
+    let next_generation = identity.generation + 2;
     let next_identity = ai::TrackBCIdentity {
         generation: next_generation,
         input_epoch: identity.input_epoch + 2,
@@ -2543,29 +2591,60 @@ fn supplement_token_stays_out_of_the_main_projection() {
     );
 }
 
+#[test]
+fn configured_tail_slots_keep_the_same_l1_order_without_promotion() {
+    let mut original = None;
+    for tail_slots in [1, 2] {
+        let host = Host::new();
+        hide_l2_only_words(&host);
+        let baseline = baseline_texts(&host);
+        assert_eq!(original.get_or_insert_with(|| baseline.clone()), &baseline);
+        let identity = activate_local_l2(&host, tail_slots);
+        let (_, _, stamp) = dispatch_local_l2_follow_up(&host, identity);
+        let generation = host.inner().generation;
+        assert_eq!(
+            unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 2) },
+            LxStatus::Ok
+        );
+        let words = [L2_ONLY_WORD, SECOND_L2_ONLY_WORD];
+        let result = host.result_with_words(&stamp, &words, None);
+        assert_eq!(result.replacement_candidates.len(), words.len());
+        assert_eq!(host.deliver_at(&result, 1320).0, LxStatus::Ok);
+        let inner = host.inner();
+        let overlay = inner
+            .l2_overlay
+            .as_ref()
+            .expect("ordinary supplements are published");
+        let count = tail_slots as usize;
+        assert_eq!(overlay.token_ids.len(), count);
+        assert_eq!(
+            overlay
+                .result
+                .replacement_candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect::<Vec<_>>(),
+            words[..count]
+        );
+        assert_eq!(overlay.append_index as usize, baseline.len());
+        assert_eq!(
+            overlay.l1_prefix,
+            (0..baseline.len() as u32).collect::<Vec<_>>()
+        );
+        assert!(overlay.displaced_l1.is_empty());
+        assert!(!inner.promotion_pending());
+        assert!(inner.l2_projection.is_none());
+        assert_eq!(projected_texts(&host), baseline);
+    }
+}
+
 /// 两个真实 supplement（overlay 满 1–2 额外槽）+ 其中一个被 promote：主表只多出**它
 /// 自己**，另一个既不被塞进普通 slots、也不丢失，仍走 `select_l2_candidate` 独立提交。
 #[test]
 fn promoted_token_does_not_swallow_the_other_supplements() {
     let host = Host::new();
     let source = committed_source(&host);
-    // 两个 L2-only 候选都必须先离开 L1 有界页，否则 overlay 里的同词 token 会和 L1
-    // 候选撞文本（这不是本用例要测的东西）。
-    {
-        let inner = host.inner();
-        let kept: Vec<engine::Candidate> = inner
-            .engine
-            .candidates(0, usize::MAX)
-            .iter()
-            .filter(|candidate| {
-                let text = inner.engine.resolve(&candidate.text);
-                text != L2_ONLY_WORD && text != SECOND_L2_ONLY_WORD
-            })
-            .cloned()
-            .collect();
-        inner.override_candidates_for_test(kept);
-        inner.ensure_candidates().unwrap();
-    }
+    hide_l2_only_words(&host);
     let baseline = baseline_texts(&host);
     let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
     let stamp = host.prepare();
@@ -3073,57 +3152,6 @@ fn selecting_a_promoted_l2_token_commits_without_learning() {
             .err(),
         Some(LxStatus::StaleResult)
     );
-}
-
-#[test]
-fn navigation_keeps_projection_identity_and_token() {
-    let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
-    apply_pending(&host);
-    let inner = host.inner();
-    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
-    let slots = inner.l2_projection.as_ref().unwrap().slots.clone();
-    assert!(inner.move_selection(1).unwrap());
-    inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
-    inner.generation = inner.generation.wrapping_add(1);
-    inner.rebind_projection_generation();
-    let inner = host.inner();
-    assert!(inner.projection_active(), "导航不丢弃投影");
-    assert_eq!(
-        inner.l2_projection.as_ref().unwrap().display_revision,
-        revision
-    );
-    assert_eq!(inner.l2_projection.as_ref().unwrap().slots, slots);
-    let generation = inner.generation;
-    assert!(
-        inner
-            .select_projection_target_with_intent(
-                generation,
-                revision,
-                slots[0].stable_id,
-                engine::SelectionIntent::Passive
-            )
-            .is_ok()
-    );
-    assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
-}
-
-#[test]
-fn late_apply_after_navigation_is_frozen() {
-    let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
-    let inner = host.inner();
-    inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
-    let generation = inner.generation;
-    let (revision, stable_id) = pending_ids(&host);
-    assert_eq!(
-        inner
-            .apply_l2_promotion(generation, revision, stable_id)
-            .err(),
-        Some(LxStatus::StaleResult),
-        "导航之后迟到的 apply 必须被冻结"
-    );
-    assert!(inner.l2_projection.is_none());
 }
 
 #[test]

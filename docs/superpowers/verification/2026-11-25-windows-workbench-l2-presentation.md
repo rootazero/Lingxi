@@ -8,3 +8,9 @@
 - Windows Rust 宿主 `host_l2`：22/22。覆盖真实 Core 注册 token 在 L1 高亮移动后更新代次、原代次和翻页后拒绝、Space 拒绝旧代次与重复输入、当前 token 只提交一次。点击和键盘都复用当前 token 校验，L2 输出不成为可信 L1 产物。
 
 NSH 驱动的组合键未在 Windows 测试中复现真实 Shift 修饰状态，因此实机键盘收据只计左方向键返回，不计 Shift+Tab；也未验证 Narrator 实际播报。没有签名安装、系统 TSF 测试或发布。
+
+## DeepSeek 云端接入
+
+- 在「AI 与云服务」启用 AI 和候选增强，选择「云端 API」，保存 DeepSeek API key、官方 endpoint `https://api.deepseek.com` 和模型 `deepseek-flash`，再为该目的域确认 L2 云端授权。不能只填 key：保存凭据不会授权发送。这里不需要额外安装 `.lx` AI 模型；L1 仍需要原有词库。
+- 官方 endpoint 上旧的 `deepseek-chat` 配置解析为 `deepseek-flash`；第三方兼容 endpoint 和显式选择的模型保持不变。官方请求显式启用 JSON 输出，按快／均衡／深度发送 `none`／`low`／`high`。
+- 当前模型默认与迁移 1/1、请求编码 1/1、云端 L2 投递与本地风险校验 3/3。网络测试用本机受控回包。本机没有配置有效 API key，未向真实 DeepSeek 账户发起请求；这些结果没有证明实际在线候选质量。

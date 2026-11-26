@@ -14,3 +14,4 @@ NSH 驱动的组合键未在 Windows 测试中复现真实 Shift 修饰状态，
 - 在「AI 与云服务」启用 AI 和候选增强，选择「云端 API」，保存 DeepSeek API key、官方 endpoint `https://api.deepseek.com` 和模型 `deepseek-flash`，再为该目的域确认 L2 云端授权。不能只填 key：保存凭据不会授权发送。这里不需要额外安装 `.lx` AI 模型；L1 仍需要原有词库。
 - 官方 endpoint 上旧的 `deepseek-chat` 配置解析为 `deepseek-flash`；第三方兼容 endpoint 和显式选择的模型保持不变。官方请求显式启用 JSON 输出，按快／均衡／深度发送 `none`／`low`／`high`。
 - 当前模型默认与迁移 1/1、请求编码 1/1、云端 L2 投递与本地风险校验 3/3。网络测试用本机受控回包。本机没有配置有效 API key，未向真实 DeepSeek 账户发起请求；这些结果没有证明实际在线候选质量。
+- 从 `1f81e245` 构建的 Windows 便携版不包含词库或 TSF DLL。用单独的 `APPDATA` 目录及已有 L1 词库启动，Windows UI Automation 确认打开原生偏好设置，并能进入云服务页看到 L2 开关、云端模式和 API key 控件；没有保存云配置或改动已安装的输入法。

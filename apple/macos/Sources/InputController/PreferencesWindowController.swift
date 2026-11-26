@@ -2381,7 +2381,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                                       apiKey: key,
                                       responseSpeed: selectedResponseSpeed())
         do {
-            if let controller = InputController.active {
+            if let controller = activeController() {
                 try controller.applyCloudSettings(settings)
             } else {
                 try Self.persistWithoutRuntime(settings)
@@ -2734,6 +2734,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 根据当前加载的 L2 设置 + endpoint 推导「当前不可用原因」。
     /// 映射与 `InputController.cloudPolicy(for:consent:endpoint:)` 一致：仅在主线程读写控件。
     private func updateL2Status(settings: L2Settings, endpoint: String) {
+        if activeController()?.l2SettingsFault == true {
+            showAIStatus("AI 运行已暂停：请重新保存 AI 设置。", error: true)
+            return
+        }
         let reason = Self.l2UnavailableReason(settings: settings, endpoint: endpoint)
         showAIStatus(reason, error: false)
     }
@@ -2972,6 +2976,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         refreshL3Status()
     }
+
+    var l2StatusText: String { l2StatusLabel.stringValue }
+    var cloudStatusText: String { cloudStatusLabel.stringValue }
 
     private func showAIStatus(_ text: String, error: Bool) {
         l2StatusLabel.stringValue = text

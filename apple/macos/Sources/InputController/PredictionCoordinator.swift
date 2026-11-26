@@ -304,6 +304,10 @@ public final class TrackBCoordinator {
     // MARK: - 生命周期
 
     public func activate(session: UInt64, activation: UInt64, client: UInt64, config: TrackBConfig, secure: Bool) {
+        activate(session: session, activation: activation, client: client, legacyConfig: config, secure: secure)
+    }
+
+    func activate(session: UInt64, activation: UInt64, client: UInt64, legacyConfig: TrackBConfig?, secure: Bool) {
         invalidateCloudRequests()
         cloudOwnCommitVerified = false
         host = (session, activation, client)
@@ -316,10 +320,12 @@ public final class TrackBCoordinator {
         let id = advance(frameGeneration: 0)
 
         run(.activate(identity: id, activation_token: activation, client_token: client, session_id: session), now)
-        configRevision &+= 1
-        run(.configChanged(identity: identity(frameGeneration: 0), config_revision: configRevision,
-                           provider_capability_revision: 1, local_enabled: config.localEnabled,
-                           continuation_enabled: config.continuationEnabled, cloud_policy: config.cloudPolicy), now)
+        if let config = legacyConfig {
+            configRevision &+= 1
+            run(.configChanged(identity: identity(frameGeneration: 0), config_revision: configRevision,
+                               provider_capability_revision: 1, local_enabled: config.localEnabled,
+                               continuation_enabled: config.continuationEnabled, cloud_policy: config.cloudPolicy), now)
+        }
         if secure { run(.secureChanged(identity: identity(frameGeneration: 0), secure: true), now) }
     }
 

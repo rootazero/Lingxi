@@ -47,6 +47,116 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
 
     private enum InjectedFailure: Error { case write }
 
+    func testFaultedActivationPreservesRealRustScheduling() throws {
+        for enabled in [false, true] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-real-l2-fault")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let fault = ConsentWriteSwitch()
+            let store = L2SettingsStore(configStore: LingxiConfigurationStore(
+                fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+                    if fault.enabled { throw InjectedFailure.write }
+                }))
+            let settings = L2Settings(aiMasterEnabled: true, l2Enabled: enabled, provider: .local)
+            let h = try CloudL2HostHarness(test: self, settings: settings, consent: nil, seed: false)
+            let controller = h.controller
+            XCTAssertTrue(h.bridge.events.contains {
+                if case .configChanged = $0 { return true }
+                return false
+            }, "Normal activation still sends legacy configuration")
+            controller.replaceL2SettingsStore(store)
+            try controller.applyL2Settings(settings, consent: nil)
+            let accepted = try XCTUnwrap(controller.currentL2Configuration)
+            let handle = try XCTUnwrap(controller.navigation?.handleIdentity)
+            fault.enabled = true
+            XCTAssertThrowsError(try controller.applyL2Settings(
+                L2Settings(aiMasterEnabled: false, l2Enabled: false, provider: .local), consent: nil))
+            XCTAssertNil(h.host.process(.reset(nowMs: h.clock.now))?.error)
+            controller.activatePrediction(session: 3, activation: 6, clientToken: 5, secure: false)
+            XCTAssertTrue(controller.bridge === h.host)
+            XCTAssertEqual(controller.navigation?.handleIdentity, handle)
+            XCTAssertEqual(controller.currentL2Configuration, accepted)
+            try h.seedOwnContext()
+            let beforeInput = h.bridge.batches.count
+            h.type("ni")
+            XCTAssertEqual(!h.timers.pending.isEmpty, enabled)
+            h.wake()
+            let requests = h.bridge.batches.dropFirst(beforeInput).flatMap(\.effects).compactMap { effect in
+                if case let .l2Request(identity, _, _, request) = effect { return (identity, request) }
+                return nil
+            }
+            XCTAssertEqual(requests.count, enabled ? 1 : 0)
+            if enabled {
+                let (identity, request) = try XCTUnwrap(requests.first)
+                XCTAssertEqual(request.stamp.config_revision, accepted.configRevision)
+                XCTAssertEqual(request.stamp.privacy_revision, accepted.consentRevision)
+                XCTAssertEqual(request.privacy, .local)
+                XCTAssertEqual(identity.session_id, 3)
+                XCTAssertEqual(identity.activation_token, 6)
+                XCTAssertEqual(identity.client_token, 5)
+            }
+        }
+    }
+
+    func testFaultedActivationWithoutAcceptedV2StartsDisabled() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-l2-fault-no-config")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = L2SettingsStore(configStore: LingxiConfigurationStore(
+            fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+                throw InjectedFailure.write
+            }))
+        let (controller, bridge, coordinator) = makeController(store: store)
+        XCTAssertThrowsError(try controller.applyL2Settings(
+            L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .local), consent: nil))
+        controller.activatePrediction(session: 2, activation: 2, clientToken: 2, secure: false)
+        XCTAssertNil(controller.currentL2Configuration)
+        XCTAssertNil(coordinator.cloudPolicy)
+        XCTAssertTrue(bridge.v2Configs.isEmpty)
+        XCTAssertTrue(bridge.events.contains {
+            if case .configChanged(_, _, _, false, false, .disabled) = $0.event { return true }
+            return false
+        })
+    }
+
+    func testEndpointSaveAndReloadShowRuntimePausedUntilValidAIRetry() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-endpoint-fault")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fault = ConsentWriteSwitch()
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"),
+                                             beforeWrite: { _ in
+            if fault.enabled { throw InjectedFailure.write }
+        })
+        let (controller, _, _) = makeController(store: L2SettingsStore(configStore: store))
+        let initialEndpoint = "https://api.deepseek.com"
+        let editedEndpoint = "https://api.minimaxi.com"
+        let cloudStore = CloudAISettingsStore(configStore: store)
+        let runtimeStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(
+            in: directory.appendingPathComponent("runtime")))
+        try runtimeStore.save(CloudAISettings(endpoint: initialEndpoint, model: "deepseek-chat", apiKey: "sk-test"))
+        let persistence = MemoryCloudPersistence(store: runtimeStore)
+        controller.replaceCloudSettingsPersistence(persistence)
+        let settings = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
+        try controller.applyL2Settings(settings, consent: nil)
+        try cloudStore.save(CloudAISettings(
+            endpoint: editedEndpoint, model: "MiniMax-M2", apiKey: "sk-test"))
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                       activeController: { controller })
+        preferences.showWindow()
+        fault.enabled = true
+        XCTAssertThrowsError(try controller.applyL2Settings(settings, consent: nil))
+        _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton())
+        XCTAssertEqual(persistence.loadSettings().endpoint, editedEndpoint)
+        XCTAssertTrue(preferences.cloudStatusText.contains("已保存"))
+        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(preferences.l2StatusText.contains("运行已暂停"))
+        preferences.showWindow()
+        XCTAssertTrue(preferences.l2StatusText.contains("运行已暂停"))
+        fault.enabled = false
+        _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
+        XCTAssertFalse(controller.l2SettingsFault)
+        preferences.showWindow()
+        XCTAssertTrue(preferences.l2StatusText.contains("当前可用"))
+    }
+
     func testAtomicSettingsFailurePreservesAcceptedStateAndRecoversWithOneWrite() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-atomic-settings")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -118,12 +228,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
             if case .configChanged = $0.event { return true }
             return false
         }
-        XCTAssertEqual(legacyEvents.count, 1)
-        if case .configChanged(_, _, _, let local, let continuation, let cloud) = legacyEvents.first?.event {
-            XCTAssertTrue(local)
-            XCTAssertFalse(continuation)
-            XCTAssertEqual(cloud, .cloud)
-        }
+        XCTAssertTrue(legacyEvents.isEmpty)
         XCTAssertFalse(gate.isAdmissible())
 
         failSwitch.enabled = false

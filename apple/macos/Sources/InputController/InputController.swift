@@ -853,7 +853,6 @@ public final class InputController: IMKInputController {
     var cloudSettingsFault = false
     /// L2/L3 设置的任一组成写入失败后保持 fail-closed；不能被生命周期刷新或 endpoint 保存绕过。
     var l2SettingsFault = false
-    private var acceptedPredictionLocalEnabled = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
@@ -2091,12 +2090,12 @@ public final class InputController: IMKInputController {
         if l2SettingsFault {
             // A new activation resets the coordinator. Replay only the accepted
             // snapshot (if any), without reading disk or advancing AI revisions.
+            // The bridge handle survives host reset. A legacy config would overwrite
+            // Rust's retained settings before an identical V2 replay (a no-op).
             let accepted = currentL2Config
             lastSecureForTrackB = secure
             coordinator.activate(session: session, activation: activation, client: clientToken,
-                                 config: TrackBConfig(localEnabled: acceptedPredictionLocalEnabled,
-                                                      continuationEnabled: false,
-                                                      cloudPolicy: accepted?.cloudPolicy.asAICloudPolicy ?? .disabled),
+                                 legacyConfig: accepted == nil ? TrackBConfig.disabled : nil,
                                  secure: secure)
             if let accepted { coordinator.updateL2Config(accepted, now_ms: coordinator.clock()) }
             refreshCloudPolicy()
@@ -2126,7 +2125,6 @@ public final class InputController: IMKInputController {
             cloudPolicy: v2.cloudPolicy.asAICloudPolicy
         )
         currentL2Config = v2
-        acceptedPredictionLocalEnabled = loaded.aiMasterEnabled
         currentProviderPolicy = loaded.provider
         currentL2Consent = consent
         l2ConfigRevision = 1
@@ -4520,7 +4518,6 @@ public final class InputController: IMKInputController {
             endpoint: (currentCloudSettings ?? cloudSettingsPersistence.loadSettings()).endpoint
         )
         currentL2Config = config
-        acceptedPredictionLocalEnabled = settings.aiMasterEnabled
         currentProviderPolicy = settings.provider
         currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
         let coordinator = trackB

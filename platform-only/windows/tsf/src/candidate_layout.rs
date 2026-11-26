@@ -36,6 +36,7 @@ pub(crate) struct L1Rows {
     outer: i64,
     inset: i64,
     gap: i64,
+    label_gap: i64,
     header_height: i64,
     chevron_width: i64,
     vertical_item_limit: Option<usize>,
@@ -178,6 +179,7 @@ pub(crate) fn pack_l1_rows(
         outer,
         inset,
         gap,
+        label_gap,
         header_height: i64::from(presentation.header_height.max(0)),
         chevron_width,
         vertical_item_limit: presentation.vertical.then_some(item_limit),
@@ -267,6 +269,107 @@ pub(crate) fn layout_measured_candidate_popup(
     })
 }
 
+pub(crate) struct SupplementLayout {
+    pub bounds: RECT,
+    pub cells: Vec<CellLayout>,
+    pub chevron: Option<RECT>,
+}
+
+// Overlay positions are relative to the popup, just like the immutable L1 cells.
+// A measured supplement that cannot be shown does not change the L1 page.
+pub(crate) fn layout_candidate_supplements(
+    packed: &L1Rows,
+    page: &L1PageLayout,
+    measures: &[CellMeasure],
+    anchor: RECT,
+    work: RECT,
+    expanded: bool,
+) -> Option<SupplementLayout> {
+    let (above, below) = packed.side_space(anchor, work)?;
+    let screen_width = (i64::from(work.right) - i64::from(work.left)).min(i64::from(i32::MAX));
+    let base = page.popup.bounds;
+    let base_height = i64::from(base.bottom) - i64::from(base.top);
+    let mut width = i64::from(packed.panel_width_px);
+    let mut height = base_height;
+    let mut cells = Vec::new();
+    let inline = !expanded && packed.vertical_item_limit.is_none() && page.page.start == 0;
+    let mut extra_row = !inline;
+    let last = page.popup.cells.last()?.bounds;
+    let mut x = if inline {
+        i64::from(last.right) + packed.gap
+    } else {
+        packed.outer
+    };
+    let mut y = if inline {
+        i64::from(last.top)
+    } else {
+        base_height - packed.outer + packed.gap
+    };
+    for measure in measures.iter().take(2) {
+        if measure.ordinal_width <= 0
+            || measure.word_width <= 0
+            || measure.height <= 0
+            || i64::from(measure.height) > packed.row_height
+        {
+            break;
+        }
+        let natural = 2 * packed.inset
+            + i64::from(measure.ordinal_width)
+            + packed.label_gap
+            + i64::from(measure.word_width);
+        if !extra_row && x + natural + packed.outer + packed.chevron_width > screen_width {
+            extra_row = true;
+            x = packed.outer;
+            y = base_height - packed.outer + packed.gap;
+        }
+        let height_needed = y + packed.row_height + packed.outer;
+        let width_needed =
+            x + natural + packed.outer + if extra_row { 0 } else { packed.chevron_width };
+        if width_needed > screen_width || height_needed > above.max(below).min(i64::from(i32::MAX))
+        {
+            break;
+        }
+        width = width.max(width_needed);
+        height = height.max(height_needed);
+        let mark_left = x + packed.inset;
+        let mark_right = mark_left + i64::from(measure.ordinal_width);
+        let word_left = mark_right + packed.label_gap;
+        let right = x + natural;
+        let bottom = y + packed.row_height;
+        cells.push(CellLayout {
+            bounds: rect(x, y, right, bottom),
+            ordinal: rect(mark_left, y, mark_right, bottom),
+            word: rect(word_left, y, right - packed.inset, bottom),
+        });
+        x = right + packed.gap;
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    let left = i64::from(base.left).min(i64::from(work.right) - width);
+    let top = if height == base_height {
+        i64::from(base.top)
+    } else if below >= height {
+        i64::from(anchor.bottom.max(work.top)) + packed.gap
+    } else {
+        i64::from(anchor.top.min(work.bottom)) - packed.gap - height
+    };
+    let chevron = page.chevron.map(|original| {
+        let right = width - packed.outer;
+        rect(
+            right - packed.chevron_width,
+            i64::from(original.top),
+            right,
+            i64::from(original.bottom),
+        )
+    });
+    Some(SupplementLayout {
+        bounds: rect(left, top, left + width, top + height),
+        cells,
+        chevron,
+    })
+}
+
 fn rect(left: i64, top: i64, right: i64, bottom: i64) -> RECT {
     RECT {
         left: left as i32,
@@ -295,6 +398,92 @@ mod tests {
             right: width,
             bottom: height,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn supplements_grow_only_to_work_edge_and_never_repack_l1() {
+        let anchor = RECT {
+            left: 390,
+            top: 80,
+            right: 391,
+            bottom: 100,
+        };
+        let area = work(470, 450);
+        let rows = pack_l1_rows(
+            &[measure(65), measure(65), measure(65)],
+            area.right,
+            96,
+            Presentation::default(),
+            8,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
+        let page = layout_measured_candidate_popup(&rows, 0..3, anchor, area).unwrap();
+        let packed = layout_candidate_supplements(
+            &rows,
+            &page,
+            &[measure(70), measure(70)],
+            anchor,
+            area,
+            false,
+        )
+        .unwrap();
+        assert_eq!(packed.cells.len(), 2);
+        assert_eq!(packed.cells[0].bounds.top, page.popup.cells[0].bounds.top);
+        assert!(packed.cells[0].bounds.left > page.popup.cells[2].bounds.right);
+        assert!(packed.cells[1].bounds.top > packed.cells[0].bounds.bottom);
+        assert_eq!(packed.bounds.right, area.right);
+        assert!(packed.bounds.right - packed.bounds.left > rows.panel_width_px());
+        assert!(packed.cells[0].bounds.right <= packed.chevron.unwrap().left);
+        assert_eq!(page.page, 0..3);
+        assert_eq!(
+            page.popup.cells[2].word.right - page.popup.cells[2].word.left,
+            65
+        );
+    }
+
+    #[test]
+    fn expanded_and_vertical_supplements_use_an_extra_row_or_disappear() {
+        let anchor = work(0, 20);
+        for vertical in [false, true] {
+            let area = work(700, 450);
+            let rows = pack_l1_rows(
+                &[measure(75), measure(75)],
+                area.right,
+                96,
+                Presentation {
+                    vertical,
+                    ..Default::default()
+                },
+                5,
+                ELLIPSIS_WIDTH_PX,
+            )
+            .unwrap();
+            let page = layout_measured_candidate_popup(&rows, 0..2, anchor, area).unwrap();
+            let packed = layout_candidate_supplements(
+                &rows,
+                &page,
+                &[measure(180), measure(180)],
+                anchor,
+                area,
+                true,
+            )
+            .unwrap();
+            assert_eq!(packed.cells.len(), 2);
+            assert!(packed.cells[0].bounds.top > page.popup.cells[1].bounds.bottom);
+            assert_eq!(packed.cells[0].bounds.top, packed.cells[1].bounds.top);
+            assert!(packed.bounds.right - packed.bounds.left > rows.panel_width_px());
+            let shallow = work(area.right, page.popup.bounds.bottom);
+            assert!(layout_candidate_supplements(
+                &rows,
+                &page,
+                &[measure(20)],
+                anchor,
+                shallow,
+                true,
+            )
+            .is_none());
         }
     }
 

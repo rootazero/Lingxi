@@ -18,18 +18,39 @@ const settings = signal<DesktopSettings>({
   candidateOrientation: host.params.vertical === true ? "vertical" : "horizontal",
   candidateHorizontalWidth: Number(host.params.width ?? 398), showPinyinInCandidates: host.params.showPinyin !== false,
 });
-const aiWords = signal<AiWord[]>((host.params.aiTexts as string[] ?? []).map((text, index) => ({ text, token: `ai-${index}`, generation: 1 })));
+const aiWords = signal<AiWord[]>(host.params.deferAi === true ? [] : fixtureWords());
+const availableWidth = signal<number | undefined>(undefined);
+function fixtureWords(): AiWord[] {
+  return (host.params.aiTexts as string[] ?? []).map((text, index) => ({ text, token: `ai-${index}`, generation: 1 }));
+}
 
 const ready = signal(false);
+const nativeSelection = signal("");
+const nativeFixture = host.params.nativeFixture === true;
 // Match Workbench's asynchronous startup: native measurement prepares first.
 setTimeout(() => ready.set(true), 0);
 mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
   <CandidateTextMeasurement />
-  <If when={ready()}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
-    aiPromoted={host.params.aiPromoted === true}
-    onSelect={index => host.post("applySettings", { index })} onPage={delta => host.post("reloadConfig", { delta })}
-    onSelectAi={(token, generation) => host.post("configureAi", { token, generation })}
-    onFirstRow={(generation, count) => host.post("persist", { generation, count })} /></If>
+  <View style={{ width: "100%", minWidth: 0, alignItems: "flex-start" }} onLayout={({ bounds }) => {
+    availableWidth.set(bounds.size.width);
+    if (!nativeFixture) host.post("reloadConfig", { fixtureWidth: bounds.size.width });
+  }}>
+    <If when={ready()}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
+      aiPromoted={host.params.aiPromoted === true}
+      availablePanelWidth={availableWidth()}
+      onSelect={index => {
+        if (nativeFixture) nativeSelection.set(`已选 L1：${index}`);
+        else host.post("applySettings", { index });
+      }} onPage={delta => { if (!nativeFixture) host.post("reloadConfig", { delta }); }}
+      onSelectAi={(token, generation) => {
+        if (nativeFixture) nativeSelection.set(`已选 AI：${token}/${generation}`);
+        else host.post("configureAi", { token, generation });
+      }}
+      onFirstRow={(generation, count) => { if (!nativeFixture) host.post("persist", { generation, count }); }} /></If>
+  </View>
+  <If when={nativeFixture}><Text>{nativeSelection()}</Text></If>
+  <Button onPress={() => aiWords.set(fixtureWords())}><Text>送达补充候选</Text></Button>
+  <Button onPress={() => snapshot.update(value => ({ ...value, windowStart: 8, highlight: 8 }))}><Text>切换测试候选页</Text></Button>
   <Button onPress={() => snapshot.update(value => ({ ...value, generation: value.generation + 1 }))}><Text>更新候选代次</Text></Button>
   <Button onPress={() => aiWords.update(value => value.map(word => ({ ...word, generation: 0 })))}><Text>设置过期 AI</Text></Button>
   <Button onPress={() => settings.update(value => ({ ...value, candidateHorizontalWidth: 280 }))}><Text>缩窄候选宽度</Text></Button>

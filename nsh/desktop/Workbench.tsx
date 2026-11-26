@@ -179,6 +179,7 @@ export function Workbench(props: {
   const supplementalSources = signal<SupplementalSources>(controller.state.supplementalSources);
   let focusCompositionInput = () => {};
   const windowRef = currentWindow();
+  const candidateContainerWidth = signal<number | undefined>(undefined);
   const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
   const dictionaryOperation = signal(controller.state.dictionaryOperation);
   const learning = signal(controller.state.learning);
@@ -701,25 +702,29 @@ export function Workbench(props: {
               </View>
             </View>}
           </If>
-          <CandidateView
-            preeditText={snapshot().auxiliaryActive
-              ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
-              : snapshot().displayPinyin || editingText(snapshot())}
-            aiWords={aiState().words}
-            aiPromoted={aiState().promoted}
-            onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}
-            onSelectAi={(token, generation) => { controller.adoptSnapshot(host.selectAi(token, generation)); synchronize(); }}
-            snapshot={snapshot()}
-            settings={settings()}
-            onSelect={(index) => {
-              controller.select(index);
-              synchronize();
-            }}
-            onPage={(delta) => {
-              controller.key(delta < 0 ? "pageup" : "pagedown");
-              synchronize();
-            }}
-          />
+          <View style={{ width: "100%", minWidth: 0, alignItems: "flex-start" }}
+            onLayout={({ bounds }) => candidateContainerWidth.set(bounds.size.width)}>
+            <CandidateView
+              availablePanelWidth={candidateContainerWidth()}
+              preeditText={snapshot().auxiliaryActive
+                ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
+                : snapshot().displayPinyin || editingText(snapshot())}
+              aiWords={aiState().words}
+              aiPromoted={aiState().promoted}
+              onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}
+              onSelectAi={(token, generation) => { controller.adoptSnapshot(host.selectAi(token, generation)); synchronize(); }}
+              snapshot={snapshot()}
+              settings={settings()}
+              onSelect={(index) => {
+                controller.select(index);
+                synchronize();
+              }}
+              onPage={(delta) => {
+                controller.key(delta < 0 ? "pageup" : "pagedown");
+                synchronize();
+              }}
+            />
+          </View>
           <View style={{ minHeight: 32, flexDirection: "column", gap: 8 }}>
             <View accessibilityLabel="本地语音预览" style={{ flexDirection: "column", gap: 8 }}>
               <Text style={{ fontSize: 14, fontWeight: "bold", color: theme().candidateText }}>本地语音输入</Text>

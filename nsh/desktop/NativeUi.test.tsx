@@ -2,6 +2,50 @@
 // AiWorkbench.fixture owns an isolated native config under the ignored test tree.
 import { expect, open, test } from "nsh/test";
 
+test("native candidate supplement overflow keeps L1 accessible", async () => {
+  const texts = Array.from({ length: 8 }, (_, index) => `候选${index}词语`);
+  const aiTexts = ["补充甲是一条需要测量的长候选", "补充乙是另一条需要测量的长候选"];
+  const app = await open("./CandidateView.fixture.tsx", { platform: "windows", width: 650, height: 620,
+    host: { params: { nativeFixture: true, width: 280, texts, aiTexts, deferAi: true } } });
+  try {
+    await app.waitFor("候选 1 候选0词语");
+    await app.setViewport(360, 620);
+    const labels = texts.map((word, index) => `候选 ${index + 1} ${word}`).filter(label => app.shows(label));
+    expect(labels.length).toBeGreaterThan(1);
+    await app.press("送达补充候选");
+    await app.waitFor("id:candidate-supplements");
+    expect(labels.every(label => app.shows(label))).toBe(true);
+    await app.press("展开更多候选");
+    expect(texts.every((word, index) => app.shows(`候选 ${index + 1} ${word}`))).toBe(true);
+    await app.press("候选 8 候选7词语");
+    await app.waitFor("已选 L1：7");
+    await app.press(`AI 候选 ${aiTexts[0]}`);
+    await app.waitFor("已选 AI：ai-0/1");
+    await app.press(`AI 候选 ${aiTexts[1]}`);
+    await app.waitFor("已选 AI：ai-1/1");
+    await app.press("更新候选代次");
+    expect(aiTexts.every(word => !app.shows(`AI 候选 ${word}`))).toBe(true);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("native Workbench preview selects a supplement without renumbering originals", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 820, height: 720,
+    host: { params: { aiWords: true, twoAiWords: true, width: 398 } } });
+  try {
+    await app.waitFor("候选 1 你好");
+    expect(app.shows("候选 2 你号")).toBe(true);
+    expect(app.shows("AI 候选 妮你")).toBe(true);
+    expect(app.shows("AI 候选 你妮")).toBe(true);
+    await app.press("AI 候选 妮你");
+    await app.waitFor("已提交：妮你");
+    expect(app.shows("AI 候选 妮你")).toBe(false);
+  } finally {
+    app.dispose();
+  }
+});
+
 test("native preferences smoke keeps ten pages and scheme choices usable", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
   await app.press("加载真实原生宿主");

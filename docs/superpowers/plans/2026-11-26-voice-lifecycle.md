@@ -28,7 +28,7 @@
 
 ---
 
-### 任务 1（线 2）：固定 Rust 收尾期限及 FFI 行为
+### Task 1: 线 2 · 固定 Rust 收尾期限及 FFI 行为
 
 **Files:** `core/crates/ai/src/runtime/voice.rs`（阶段），`core/crates/ai/tests/voice_timeout.rs`（确定性时钟），`core/crates/ffi/tests/voice_abi.rs`（线上帧回放）。保留 `core/crates/ai/src/voice/session.rs` 的 `SessionBusy` 防线及 `core/crates/ai/tests/voice_session.rs` 的 `second_start_while_active_is_session_busy`；新录音优先由宿主显式取消并释放旧 Rust 会话实现，不靠接受并发 `Start`。
 
@@ -40,7 +40,7 @@
 - [ ] 保留 route 接收的 sequence；已在 Finalizing 时从 `apply_finish` 返回原状态的空 effects 帧，不重新排 timer 或更改统计。第一次 Finish 路径不变。
 - [ ] 经 guard 跑 `cargo fmt --all -- --check`、`cargo test --locked -p ai --tests`、`cargo test --locked -p ffi --test voice_abi`。旧用例及新增回放全绿；`git diff --check`；仅提交本线文件：`fix(voice): preserve the first finalization deadline`。把帧实测及 SHA 报父会话，无需等待线 1。
 
-### 任务 2（线 1）：macOS 绑定资源归属与最新启动意图
+### Task 2: 线 1 · macOS 绑定资源归属与最新启动意图
 
 **Files:** `apple/macos/Sources/LingxiVoiceHost/{VoiceHost,SpeechProvider,AppleSpeechProvider,AudioCapture}.swift`，`apple/macos/Tests/LingxiVoiceHostTests/{VoiceHostTests,SpeechTestSupport,AppleSpeechProviderTests,AudioCaptureTests}.swift`。若协议参数变化，仅迁移现有 conformer 的签名（如 `apple/macos/Tests/VoiceHostWiringTests/{VoiceHostWiringTests,ExpressionLearningBypassTests}.swift`）；不得用默认全局 stop/cancel 绕过身份。
 
@@ -52,7 +52,7 @@
 - [ ] Provider 在 actor 内按 take 检查资源；处理中途失去归属的 native start 时，等它返回并在确认取消之后信号清理完成。保留 capture `stopGraphLocked` 的正常排空和取消丢弃语义。收尾 preview 不回退阶段；录制期无 `.final` / `.failed` 关流报告 `speech_stream_ended`，已经收尾则让 Rust deadline 决定。输出前保持目标证明与敏感输入门；无范围外 UI 变化。
 - [ ] 重跑同一过滤，加 `LingxiVoiceIMKTests|RustVoiceBridgeFFITests|VoiceHostWiringTests`；记录 live skip；确认无归属 `Task { [provider] in await provider.stop() }` 与取消后无条件 `stop()` 已移除，且原文回退和学习旁路保留。提交 `fix(voice): bind macOS capture and publication to a take`。
 
-### 任务 3（线 1）：将已验证的规则接到 iOS 主 App
+### Task 3: 线 1 · 将已验证的规则接到 iOS 主 App
 
 **Files:** `apple/ios/Sources/LingxiIOSVoice/{IOSVoiceRuntime,IOSVoiceAdapters,SpeechProvider,AppleSpeechProvider,AudioCapture}.swift`，`apple/ios/Tests/LingxiIOSVoiceTests/{IOSVoiceHostTests,IOSVoiceFailureTests,IOSVoiceIntegrationTests,IOSVoiceNativeSafetyTests}.swift`。若协议参数变化，迁移 `apple/ios/LingxiApp/MainAppVoiceCoordinator.swift` 及 `apple/ios/Tests/LingxiIOSAppTests/MainAppVoiceIntegrationTests.swift` 的现有 conformance/调用。
 
@@ -63,7 +63,7 @@
 - [ ] 迁移任务 2 的 take 归属、发布撤销、计时、关流规则。iOS 共享 owner 保留跨宿主清理记录；失败重试只执行旧 `deactivate`，不重开旧图；不变更目标、麦克风、配置、`updatePrivacy(.closed)`、host retirement 及云发送门的顺序边界。不得使用新的无归属 `owner.cleanup` 覆盖仍在进行的资源证明。
 - [ ] 重跑任务 3 的 native 过滤，确认停用重试、退后台、safe output、原文回退、provider 拒绝和软键盘不调用录音仍通过。记录被替换的旧路径，`git diff --check`；提交 `fix(voice): gate iOS restarts on native release`。
 
-### 任务 4（线 1）：在稳定链路补首帧诊断
+### Task 4: 线 1 · 在稳定链路补首帧诊断
 
 **Files:** 两端的 `AudioCapture.swift`，`apple/macos/Sources/LingxiVoiceHost/VoiceHost.swift`、`apple/ios/Sources/LingxiIOSVoice/{IOSVoiceRuntime,IOSVoiceAdapters}.swift` 和对应测试。复用已有的 `voiceDiagnosticsLog` 等接缝；只有确证相同语义才在 `apple/shared/Sources/LingxiVoiceContracts` 共用纯值类型。
 
@@ -73,7 +73,7 @@
 - [ ] 以任务 2、3 的过滤先验证新增断言失败；只在转换 worker/现有 yield 成功分支记录，实时 tap 不做额外日志、线程、复制、锁或 I/O；预览按仍有效的 take 计数。不泄露内容或将诊断送入 core。
 - [ ] 合并重跑两端过滤；核对日志和未新增权限、依赖及调用路径。提交 `feat(voice): distinguish capture start, first audio, and preview`。
 
-### 任务 5（父会话）：独立审查、集成并核验真实桥
+### Task 5: 父会话 · 独立审查、集成并核验真实桥
 
 **Files:** 父会话独写集成树；验证日志放被忽略的 `.superpowers/sdd/2026-11-26-voice-lifecycle/`，跟踪版结果放 `docs/superpowers/plans/2026-11-26-voice-lifecycle-verification.md`。维护按任务的 red/green 输出、SHA 和已知阻塞。
 

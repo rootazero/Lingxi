@@ -8,7 +8,9 @@ mod navigation_stability;
 mod selection_intent_tests;
 mod selection_preference;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
-use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
+use crate::ai_abi::{
+    LxAiBatch, LxAiEvent, LxAiIdentity, LxAiResult, lx_host_ai_deliver, lx_host_ai_process,
+};
 use crate::host::{LxHost, create_impl};
 use ai::l2_contract::{
     AssociationMode, L2ProviderRequest, L2ProviderResponse, L2ProviderWord, L2RequestStamp,
@@ -367,10 +369,18 @@ impl Host {
         self.deliver_at(result, 110)
     }
     fn deliver_at(&self, result: &L2Result, now_ms: u64) -> (LxStatus, *const LxAiBatch) {
-        let payload = crate::ai_wire::encode_l2_result(result).unwrap();
         let mut identity = self.inner().ai.last_identity();
         identity.generation = result.request.generation;
         identity.request_id = result.request.request_id;
+        self.deliver_with_identity_at(result, identity, now_ms)
+    }
+    fn deliver_with_identity_at(
+        &self,
+        result: &L2Result,
+        identity: LxAiIdentity,
+        now_ms: u64,
+    ) -> (LxStatus, *const LxAiBatch) {
+        let payload = crate::ai_wire::encode_l2_result(result).unwrap();
         let result = LxAiResult {
             size: size_of::<LxAiResult>() as u32,
             version: 1,
@@ -453,9 +463,16 @@ fn process_wire_effects(
     if status != LxStatus::Ok || batch.is_null() {
         return (status, Vec::new());
     }
-    let batch = unsafe { &*batch };
+    // SAFETY: The successful process call returned this batch and no ABI call intervened.
+    (status, unsafe { copy_wire_effects(batch) })
+}
+
+/// The batch and its effect/payload borrows must still be live (no intervening ABI call).
+unsafe fn copy_wire_effects(batch: *const LxAiBatch) -> Vec<WireEffect> {
+    let batch = unsafe { batch.as_ref() }.expect("successful call returns an ABI batch");
     let effects = batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>();
-    let effects = (0..batch.effect_count as usize)
+    assert!(batch.effect_count == 0 || !effects.is_null());
+    (0..batch.effect_count as usize)
         .map(|index| {
             let effect = unsafe { &*effects.add(index) };
             let payload = if effect.payload.len == 0 {
@@ -474,8 +491,7 @@ fn process_wire_effects(
                 payload,
             }
         })
-        .collect();
-    (status, effects)
+        .collect()
 }
 
 fn wire_key_input_payload(metadata_generation: u64) -> Vec<u8> {
@@ -2066,10 +2082,33 @@ fn activate_local_l2(host: &Host, tail_slots: u32) -> ai::TrackBCIdentity {
     identity
 }
 
+struct DispatchedL2Request {
+    identity: LxAiIdentity,
+    stamp: L2RequestStamp,
+}
+
+impl DispatchedL2Request {
+    fn capture(effect: &WireEffect, envelope: crate::ai_wire::L2RequestEnvelope) -> Self {
+        let identity = effect.identity;
+        let stamp = envelope.stamp;
+        assert_eq!(u64::from(effect.arg0), envelope.request_id);
+        assert_eq!(identity.request_id, envelope.request_id);
+        assert_eq!(identity.request_id, stamp.request_id);
+        assert_eq!(effect.arg1, envelope.generation);
+        assert_eq!(identity.generation, envelope.generation);
+        assert_eq!(identity.generation, stamp.generation);
+        Self { identity, stamp }
+    }
+}
+
 fn dispatch_local_l2_follow_up(
     host: &Host,
     identity: ai::TrackBCIdentity,
-) -> (ai::TrackBCIdentity, L2RequestStamp, L2RequestStamp) {
+) -> (
+    ai::TrackBCIdentity,
+    DispatchedL2Request,
+    DispatchedL2Request,
+) {
     let generation = identity.generation;
     let key_identity = ai::TrackBCIdentity {
         generation: generation + 1,
@@ -2113,7 +2152,6 @@ fn dispatch_local_l2_follow_up(
         .find(|effect| effect.kind == crate::ai_wire::L2_REQUEST_KIND)
         .expect("initial debounce dispatches one L2 request");
     let first_envelope = crate::ai_wire::decode_l2_request(&first_request.payload).unwrap();
-    assert_eq!(u64::from(first_request.arg0), first_envelope.request_id);
     assert!(
         !first_envelope.payload.timing_eligible,
         "first dispatch has not paused 500ms yet"
@@ -2160,7 +2198,11 @@ fn dispatch_local_l2_follow_up(
         second_envelope.stamp.registration_stamp(),
         "the real follow-up retains the original composition"
     );
-    (key_identity, first_envelope.stamp, second_envelope.stamp)
+    (
+        key_identity,
+        DispatchedL2Request::capture(first_request, first_envelope),
+        DispatchedL2Request::capture(second_request, second_envelope),
+    )
 }
 
 #[test]
@@ -2600,7 +2642,8 @@ fn configured_tail_slots_keep_the_same_l1_order_without_promotion() {
         let baseline = baseline_texts(&host);
         assert_eq!(original.get_or_insert_with(|| baseline.clone()), &baseline);
         let identity = activate_local_l2(&host, tail_slots);
-        let (_, _, stamp) = dispatch_local_l2_follow_up(&host, identity);
+        let (_, _, DispatchedL2Request { identity, stamp }) =
+            dispatch_local_l2_follow_up(&host, identity);
         let generation = host.inner().generation;
         assert_eq!(
             unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 2) },
@@ -2609,7 +2652,10 @@ fn configured_tail_slots_keep_the_same_l1_order_without_promotion() {
         let words = [L2_ONLY_WORD, SECOND_L2_ONLY_WORD];
         let result = host.result_with_words(&stamp, &words, None);
         assert_eq!(result.replacement_candidates.len(), words.len());
-        assert_eq!(host.deliver_at(&result, 1320).0, LxStatus::Ok);
+        assert_eq!(
+            host.deliver_with_identity_at(&result, identity, 1320).0,
+            LxStatus::Ok
+        );
         let inner = host.inner();
         let overlay = inner
             .l2_overlay

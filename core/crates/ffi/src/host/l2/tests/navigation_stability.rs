@@ -43,11 +43,11 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
             unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, before, 2) },
             LxStatus::Ok
         );
-        let stale = host.result(&a, SECOND_L2_ONLY_WORD);
+        let stale = host.result(&a.stamp, SECOND_L2_ONLY_WORD);
         let current = host.result_with(
-            &b,
+            &b.stamp,
             L2_ONLY_WORD,
-            Some(promote_claim(&b, L2_ONLY_WORD, "hao", &source)),
+            Some(promote_claim(&b.stamp, L2_ONLY_WORD, "hao", &source)),
         );
         assert_eq!(stale.replacement_candidates.len(), 1);
         let anchor = Box::leak(source.into_boxed_str());
@@ -57,21 +57,39 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
             vec![test_rule(anchor, L2_ONLY_WORD)],
         );
         if a_first {
-            let (status, batch) = host.deliver_at(&stale, 1310);
+            let (status, batch) = host.deliver_with_identity_at(&stale, a.identity, 1310);
             assert_eq!(status, LxStatus::StaleResult);
             assert!(batch.is_null(), "stale A must not publish effects");
             assert!(host.inner().l2_overlay.is_none());
             assert!(!host.inner().promotion_pending());
         }
         // Do not wait for A: the current request can immediately publish and mount B.
-        assert_eq!(host.deliver_at(&current, 1320).0, LxStatus::Ok);
+        let (status, batch) = host.deliver_with_identity_at(&current, b.identity, 1320);
+        assert_eq!(status, LxStatus::Ok);
+        // SAFETY: This is the batch returned by delivery; no other ABI call has run.
+        let effects = unsafe { copy_wire_effects(batch) };
+        let effect = effects
+            .iter()
+            .find(|effect| effect.kind == crate::ai_wire::l2_overlay::L2_OVERLAY_KIND)
+            .expect("B immediately publishes a host-visible overlay");
+        assert_eq!(effect.identity, b.identity);
+        let published = crate::ai_wire::l2_overlay::decode_l2_overlay(&effect.payload).unwrap();
+        assert_eq!(published.result.request, b.stamp);
+        assert_eq!(published.result.replacement_candidates.len(), 1);
+        assert_eq!(
+            published.result.replacement_candidates[0].text,
+            L2_ONLY_WORD
+        );
+        assert_eq!(published.token_ids.len(), 1);
+
         let overlay = host
             .inner()
             .l2_overlay
             .clone()
             .expect("B publishes its token");
-        assert_eq!(overlay.result.request, b);
+        assert_eq!(overlay.result.request, b.stamp);
         let token = overlay.token_ids[0];
+        assert_eq!(published.token_ids, [token]);
         let mut frame = ptr::null();
         let (revision, stable_id) = pending_ids(&host);
         assert_eq!(
@@ -114,13 +132,13 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
         assert!(nav.generation > before);
         assert_eq!(
             host.inner().engine.l2_registration_stamp(),
-            b.registration_stamp()
+            b.stamp.registration_stamp()
         );
         let rebound = host.inner().l2_promotion_snapshot(nav.generation).unwrap();
         assert_eq!(rebound.frame_generation, nav.generation);
         assert_eq!(rebound.display_revision, revision);
         assert_eq!(rebound.promoted_stable_id, stable_id);
-        assert_eq!(rebound.stamp, b);
+        assert_eq!(rebound.stamp, b.stamp);
         assert_eq!(rebound.slots, installed.slots);
         let mut expected_overlay = overlay;
         expected_overlay.frame_generation = nav.generation;
@@ -128,7 +146,7 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
 
         let snapshot = promotion_snapshot(&host, nav.generation);
         if !a_first {
-            let (status, batch) = host.deliver_at(&stale, 1340);
+            let (status, batch) = host.deliver_with_identity_at(&stale, a.identity, 1340);
             assert_eq!(status, LxStatus::StaleResult);
             assert!(batch.is_null(), "stale A must not publish effects");
         }
@@ -201,14 +219,16 @@ fn unpromoted_supplement_can_be_selected_after_public_navigation() {
 fn public_focus_exit_revokes_published_token_at_current_generation() {
     let host = Host::new();
     let identity = activate_local_l2(&host, 2);
-    let (key_identity, _, stamp) = dispatch_local_l2_follow_up(&host, identity);
+    let (key_identity, _, DispatchedL2Request { identity, stamp }) =
+        dispatch_local_l2_follow_up(&host, identity);
     let generation = host.inner().generation;
     assert_eq!(
         unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 2) },
         LxStatus::Ok
     );
     assert_eq!(
-        host.deliver_at(&host.result(&stamp, L2_ONLY_WORD), 1320).0,
+        host.deliver_with_identity_at(&host.result(&stamp, L2_ONLY_WORD), identity, 1320)
+            .0,
         LxStatus::Ok
     );
     let token = host.inner().overlay_token_ids()[0];
@@ -258,21 +278,27 @@ fn public_scheme_change_revokes_published_token_at_current_generation() {
     );
     let before = host.inner().generation;
     let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+    assert!(host.inner().engine.preview_l2_candidate(token).is_ok());
     assert_eq!(
         unsafe { crate::host::lx_host_set_scheme(host.0, 1) },
         LxStatus::Ok
     );
-    let current = host.inner().generation;
-    assert!(current > before);
     assert!(host.inner().l2_overlay.is_none());
+    assert!(host.inner().engine.preview_l2_candidate(token).is_err());
     let mut frame = ptr::null();
-    assert_ne!(
+    assert_eq!(
+        unsafe { crate::host::lx_host_current_frame(host.0, &mut frame) },
+        LxStatus::Ok
+    );
+    let current = unsafe { (*frame).generation };
+    assert!(current > before);
+    assert_eq!(
         unsafe {
             crate::ai_abi::lx_host_select_l2_candidate_with_intent(
                 host.0, token, current, 1, &mut frame,
             )
         },
-        LxStatus::Ok
+        LxStatus::StaleResult
     );
 }
 

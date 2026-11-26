@@ -60,7 +60,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     private var nativeSecure: Bool?
     private var measurement: (generation: UInt64, count: UInt32)?
     private var work: (token: UUID, request: AIL2Request, effect: IOSAIEffect)?
-    private var task: Task<Void, Never>?
+    // Tests can retain a work handle and join it after ownership has changed.
+    private(set) var task: Task<Void, Never>?
 
     public init(engine: any IOSRustAIEngine, configuration: IOSConfiguration, hostEpoch: UInt64,
                 clock: @escaping @MainActor @Sendable () -> UInt64,

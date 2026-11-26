@@ -864,6 +864,23 @@ impl DesktopHost {
         }
     }
 
+    /// Routes a captured navigation or Space event to the current L2 token only.
+    pub fn process_l2_key(
+        &mut self,
+        input: window_input::WindowInputObject,
+        token: String,
+        generation: u64,
+    ) -> DesktopSnapshotObject {
+        if !window_input::verified_workbench_target(Some(&input)) {
+            self.host.revoke_unverified_workbench_target();
+            return self.host.snapshot().into();
+        }
+        match (lingxi_windows::WindowInput::try_from(input), token.parse()) {
+            (Ok(input), Ok(token)) => self.host.process_verified_l2_key(input, token, generation).into(),
+            _ => self.host.snapshot().into(),
+        }
+    }
+
     /// Returns the native mode and effective punctuation policy.
     pub fn input_state(&mut self) -> InputStateObject {
         self.host.input_state().into()

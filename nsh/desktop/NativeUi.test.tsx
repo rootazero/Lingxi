@@ -130,6 +130,48 @@ test("native input preview opens the v toolbar and reports a missing catalog", a
   }
 });
 
+test("owned Workbench keyboard reaches both supplement slots and returns to L1", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 820, height: 720,
+    host: { params: { aiWords: true, twoAiWords: true, width: 398 } } });
+  try {
+    await app.waitFor("拼音输入框");
+    // Headless cannot capture Win32 keys. No other error is a successful run.
+    try {
+      await app.screenshot();
+    } catch (error) {
+      if (String(error).includes("a screenshot needs a real platform")) return;
+      throw error;
+    }
+    await app.press("展开更多候选");
+    await app.waitFor("候选 8 妮好");
+    await app.press("拼音输入框");
+    const aiBackground = (word: string) => app.viewStyle(`AI 候选 ${word}`)?.backgroundColor;
+    const idle = aiBackground("妮你");
+    expect(idle).toBeTruthy();
+    // Native measurement can replace the estimate during initial keystrokes.
+    for (let index = 0; index < 8 && aiBackground("妮你") === idle; index++) {
+      await app.keyboard.press("Tab");
+    }
+    const selected = aiBackground("妮你");
+    expect(selected).not.toBe(idle);
+    await app.keyboard.press("Tab");
+    expect(aiBackground("你妮")).toBe(selected);
+    await app.keyboard.press("left");
+    expect(aiBackground("妮你")).toBe(selected);
+    await app.keyboard.press("left");
+    expect(aiBackground("妮你")).toBe(idle);
+    expect(aiBackground("你妮")).toBe(idle);
+    await app.keyboard.press("Tab");
+    expect(aiBackground("妮你")).toBe(selected);
+    await app.keyboard.press("Tab");
+    await app.keyboard.press("space");
+    await app.waitFor("已提交：你妮");
+    expect(app.shows("AI 候选 你妮")).toBe(false);
+  } finally {
+    app.dispose();
+  }
+});
+
 // Run with --target windows --foreground to exercise the verified branch.
 // In background or headless tests, L1 works without recording private data.
 test("native L1 history and Core statistics require an owned foreground target", async () => {

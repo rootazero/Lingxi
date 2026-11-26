@@ -3120,6 +3120,17 @@ pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32)
     )
 }
 
+/// Copy the current L2 overlay for a Rust host. In-flight requests are never returned.
+///
+/// # Safety
+/// The pointer must refer to a live host exclusively accessed by the caller.
+pub unsafe fn current_l2_overlay(host: *mut LxHost) -> Option<crate::ai_wire::l2_overlay::L2OverlayView> {
+    let inner = unsafe { &*host.cast::<LxHostInner>() };
+    inner.l2_overlay.as_ref()
+        .filter(|view| view.frame_generation == inner.generation)
+        .cloned()
+}
+
 /// Stage Core's segmented usage until a Rust host verifies its owned output receipt.
 /// Existing C hosts keep their automatic per-frame accounting.
 ///

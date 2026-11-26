@@ -80,9 +80,13 @@ impl L2Adapter {
         self.scope_active = true;
     }
 
-    pub(crate) fn invalidate(&mut self) {
+    pub(crate) fn freeze_pending(&mut self) {
         self.wake = None;
         self.request = None;
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.freeze_pending();
         self.overlay = None;
     }
 
@@ -142,8 +146,8 @@ impl L2Adapter {
         }
     }
 
-    pub(crate) fn overlay(&self) -> Option<L2OverlayView> {
-        self.overlay.clone()
+    pub(crate) fn overlay(&self) -> Option<&L2OverlayView> {
+        self.overlay.as_ref()
     }
 
     pub(crate) fn clear_overlay(&mut self) {

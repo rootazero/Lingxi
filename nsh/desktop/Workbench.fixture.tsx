@@ -393,6 +393,16 @@ const fakeHost: WorkbenchHost = {
       frame = { ...frame, generation: frame.generation + 1, candidates: candidates.slice(0, 8), windowStart: 0, hasMore: true, commit: "" };
       return { ...frame };
     }
+    if (["Tab", "ArrowLeft", "ArrowRight"].includes(key.key) && frame.candidates.length) {
+      const backwards = key.key === "ArrowLeft" || (key.key === "Tab" && key.shift);
+      const highlight = Math.max(frame.windowStart, Math.min(frame.highlight + (backwards ? -1 : 1),
+        frame.windowStart + frame.candidates.length - 1));
+      const previous = frame.generation;
+      frame = { ...frame, generation: highlight === frame.highlight ? previous : previous + 1, highlight, commit: "" };
+      fixtureAi = { ...fixtureAi, words: fixtureAi.words.filter(word => word.generation === previous)
+        .map(word => ({ ...word, generation: frame.generation })) };
+      return { ...frame };
+    }
     if (key.key === "Escape") {
       frame = { ...frame, generation: frame.generation + 1, preedit: [], displayPinyin: "", rawInput: "", candidates: [], commit: "" };
       return { ...frame };
@@ -418,12 +428,15 @@ const fakeHost: WorkbenchHost = {
   },
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
   processInput: (input) => {
+    if (input.phase === "key_up" || (input.phase === "key_down" && !input.decodedText && input.logicalKey === "Unidentified")) return { ...frame };
     if (input.phase === "focus_lost") {
       if (host.params.observeFocusLost === true) focusLostCount.update((count) => count + 1);
       return { ...frame };
     }
     return fakeHost.processKey(fixtureInputKey(input));
   },
+  processL2Key: (input, token, generation) => input.phase === "text" && input.decodedText === " " && !input.repeat
+    ? fakeHost.selectAi(token, generation) : { ...frame },
   inputState: () => ({ mode: inputMode, punctuationMode: inputMode === "chinese" ? "fullwidth" : "halfwidth" } as InputState),
   setInputMode: (mode) => {
     inputMode = mode;

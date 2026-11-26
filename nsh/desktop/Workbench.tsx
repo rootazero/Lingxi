@@ -16,6 +16,7 @@ import type {
   AiProvider,
   AiSettingsDraft,
   AiSettingsUpdate,
+  AiWord,
   DictionaryRole,
   AuxiliaryImportOptions,
   LibraryDialogOperation,
@@ -110,6 +111,7 @@ export function Workbench(props: {
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
   function releaseNativeCapture() {
+    highlightedAi.set(null);
     captureGeneration += 1;
     releaseKeymap();
     captureEnabled.set(false);
@@ -145,6 +147,7 @@ export function Workbench(props: {
     releaseKeymap();
     if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
     const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
+      highlightedAi.set(null);
       controller.key(event.keystroke);
       synchronize();
     }, { when: "always" }));
@@ -180,6 +183,16 @@ export function Workbench(props: {
   let focusCompositionInput = () => {};
   const windowRef = currentWindow();
   const candidateContainerWidth = signal<number | undefined>(undefined);
+  const highlightedAi = signal<AiWord | null>(null);
+  let lastVisibleL1 = -1;
+  let visibleSupplements: AiWord[] = [];
+  function sameAiWord(first: AiWord, second: AiWord) {
+    return first.token === second.token && first.generation === second.generation;
+  }
+  function reportCandidateNavigation(lastL1: number, supplements: AiWord[]) {
+    lastVisibleL1 = lastL1;
+    visibleSupplements = supplements;
+  }
   const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
   const dictionaryOperation = signal(controller.state.dictionaryOperation);
   const learning = signal(controller.state.learning);
@@ -330,7 +343,40 @@ export function Workbench(props: {
   }
 
   function handleInput(input: { phase: string; logicalKey: string; decodedText: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean; capsLock: boolean; altGr: boolean; repeat: boolean }) {
-    controller.input({ ...input, phase: input.phase as WindowInput["phase"] });
+    const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
+    const unmodified = !input.ctrl && !input.alt && !input.meta && !input.altGr;
+    const focused = highlightedAi();
+    const navigation = unmodified && input.phase === "key_down"
+      && ["Tab", "ArrowLeft", "ArrowRight"].includes(input.logicalKey);
+    const space = unmodified && input.phase === "text" && input.decodedText === " ";
+    if (host.processL2Key && (navigation || (space && focused))) {
+      const frame = snapshot();
+      const supplements = visibleSupplements.filter(word => word.generation === frame.generation
+        && aiState().words.some(current => sameAiWord(word, current)));
+      const selected = focused ? supplements.findIndex(word => sameAiWord(word, focused)) : -1;
+      const backwards = input.logicalKey === "ArrowLeft" || (input.logicalKey === "Tab" && input.shift);
+      const entering = navigation && !backwards && frame.highlight === lastVisibleL1;
+      if (selected >= 0 || (entering && supplements.length > 0)) {
+        const next = space ? -1 : Math.min(selected + (backwards ? -1 : 1), supplements.length - 1);
+        const target = space ? supplements[selected] : supplements[Math.max(0, next)];
+        controller.adoptSnapshot(host.processL2Key(nativeInput, target.token, target.generation));
+        synchronize(false);
+        highlightedAi.set(next >= 0 && aiState().words.some(word => sameAiWord(word, target)) ? target : null);
+        return;
+      }
+      if (space && focused) {
+        // Consume a stale confirmation instead of sending Space to a different candidate.
+        controller.adoptSnapshot(host.processL2Key(nativeInput, focused.token, focused.generation));
+        synchronize(false);
+        highlightedAi.set(null);
+        return;
+      }
+    }
+    if (input.phase === "text" || input.phase === "focus_lost"
+      || (input.phase === "key_down" && !["Unidentified", "ShiftLeft", "ShiftRight"].includes(input.logicalKey))) {
+      highlightedAi.set(null);
+    }
+    controller.input(nativeInput);
     synchronize();
   }
 
@@ -347,6 +393,7 @@ export function Workbench(props: {
   }
 
   function setMode(mode: InputMode) {
+    highlightedAi.set(null);
     controller.setInputMode(mode);
     synchronize();
   }
@@ -711,15 +758,23 @@ export function Workbench(props: {
                 : snapshot().displayPinyin || editingText(snapshot())}
               aiWords={aiState().words}
               aiPromoted={aiState().promoted}
+              highlightedAi={highlightedAi()}
+              onNavigation={reportCandidateNavigation}
               onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}
-              onSelectAi={(token, generation) => { controller.adoptSnapshot(host.selectAi(token, generation)); synchronize(); }}
+              onSelectAi={(token, generation) => {
+                highlightedAi.set(null);
+                controller.adoptSnapshot(host.selectAi(token, generation));
+                synchronize();
+              }}
               snapshot={snapshot()}
               settings={settings()}
               onSelect={(index) => {
+                highlightedAi.set(null);
                 controller.select(index);
                 synchronize();
               }}
               onPage={(delta) => {
+                highlightedAi.set(null);
                 controller.key(delta < 0 ? "pageup" : "pagedown");
                 synchronize();
               }}

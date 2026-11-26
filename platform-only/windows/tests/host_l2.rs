@@ -6,6 +6,7 @@ use format::ai_contract::{
     ByteSpan, CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate,
 };
 use lingxi_windows::ai::{AiPreferences, AiSettingsUpdate, ProviderPreference, SecretUpdate};
+use lingxi_windows::input::{InputPhase, WindowInput};
 use lingxi_windows::{
     ConfigStore, DesktopConfig, DesktopKey, HostPaths, OutputSource, ResourcePaths, WindowsHost,
 };
@@ -322,20 +323,58 @@ fn duplicate_candidate_batch_is_suppressed_before_overlay_tokens_are_minted() {
 }
 
 #[test]
-fn navigation_and_page_movement_invalidate_the_current_l2_overlay_and_tokens() {
+fn highlight_movement_rebinds_published_token_but_paging_revokes_it() {
     let _guard = TEST_LOCK.lock().unwrap();
-    for page in [false, true] {
-        let dir = TestDir::new();
-        let mut host = host(&dir);
-        let (token_id, generation) = enable_and_publish(&mut host, 1);
-        if page {
-            host.move_page(1);
-        } else {
-            host.move_selection(1);
-        }
-        assert!(host.l2_overlay().is_none(), "page={page}");
-        assert!(host.select_l2_candidate(token_id, generation).is_err());
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    let (token_id, generation) = enable_and_publish(&mut host, 1);
+    let moved = host.process_verified_workbench_input(window_input(InputPhase::KeyDown, "Tab", ""));
+    assert_ne!(moved.generation, generation);
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.token_ids, vec![token_id]);
+    assert_eq!(overlay.frame_generation, moved.generation);
+    assert!(host.select_l2_candidate(token_id, generation).is_err());
+    host.move_page(1);
+    assert!(host.l2_overlay().is_none());
+    assert!(host.select_l2_candidate(token_id, moved.generation).is_err());
+}
+
+fn window_input(phase: InputPhase, logical_key: &str, text: &str) -> WindowInput {
+    WindowInput {
+        phase,
+        logical_key: logical_key.to_owned(),
+        decoded_text: text.to_owned(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        caps_lock: false,
+        alt_gr: false,
+        repeat: false,
     }
+}
+
+#[test]
+fn focused_l2_space_requires_current_token_and_commits_only_once() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    let (token, generation) = enable_and_publish(&mut host, 1);
+    host.process_verified_l2_key(window_input(InputPhase::KeyDown, "Tab", ""), token, generation);
+    host.process_verified_workbench_input(window_input(InputPhase::KeyDown, "Unidentified", ""));
+    let space = window_input(InputPhase::Text, " ", " ");
+    host.process_verified_l2_key(space.clone(), token, generation + 1);
+    assert!(host.output_snapshot().text.is_empty());
+    let mut repeat = space.clone();
+    repeat.repeat = true;
+    host.process_verified_l2_key(repeat.clone(), token, generation);
+    assert!(host.output_snapshot().text.is_empty());
+    host.process_verified_l2_key(space.clone(), token, generation);
+    assert_eq!(host.consume_commit(), "你妮");
+    host.process_verified_l2_key(space, token, generation);
+    host.process_verified_workbench_input(repeat);
+    assert_eq!(host.output_snapshot().text, "你妮");
+    assert!(host.consume_commit().is_empty());
 }
 
 #[test]

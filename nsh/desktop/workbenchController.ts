@@ -63,6 +63,7 @@ export type WorkbenchHost = {
   consumeCommit(): string;
   info(): InfoResult;
   processInput(input: WindowInput): DesktopSnapshot;
+  processL2Key?(input: WindowInput, token: string, generation: number): DesktopSnapshot;
   inputState(): InputState;
   setInputMode(mode: InputMode): DesktopSnapshot;
   persist(): string;

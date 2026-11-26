@@ -609,7 +609,12 @@ impl WindowsHost {
                 self.snapshot()
             }
             InputPhase::KeyDown => {
-                self.invalidate_ai_input_context();
+                // Win32 delivers a physical key before its decoded text. Keep published
+                // choices until the text arrives, and across ordinary L1 highlight moves.
+                let keep_overlay = input.decoded_text.is_empty()
+                    && (is_modifier_key(&input.logical_key)
+                        || matches!(input.logical_key.as_str(), "Unidentified" | "Tab" | "ArrowLeft" | "ArrowRight"));
+                self.invalidate_ai_input_context_with_overlay(keep_overlay);
                 if !input.repeat || input.logical_key != "Unidentified" {
                     self.last_candidate_repeat = None;
                 }
@@ -1433,9 +1438,17 @@ impl WindowsHost {
     }
 
     fn invalidate_ai_input_context(&mut self) {
+        self.invalidate_ai_input_context_with_overlay(false);
+    }
+
+    fn invalidate_ai_input_context_with_overlay(&mut self, keep_overlay: bool) {
         let identity_advanced = self.close_ai_admission();
         if let Some(engine) = self.engine.as_mut() {
-            engine.invalidate_l2();
+            if keep_overlay {
+                engine.freeze_pending_l2();
+            } else {
+                engine.invalidate_l2();
+            }
         }
         let requests_signalled = match self.signal_ai_requests() {
             Ok(()) => true,
@@ -1703,7 +1716,50 @@ impl WindowsHost {
     }
 
     pub fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
+        if !self.ai_workbench_allowed() || self.frame.window_start != 0 {
+            return None;
+        }
         self.engine.as_ref().and_then(FfiHost::l2_overlay)
+    }
+
+    /// Handle an authenticated preview key already directed to a visible supplement.
+    /// On rejection, never fall through to committing an unrelated L1 candidate.
+    pub fn process_verified_l2_key(
+        &mut self,
+        input: WindowInput,
+        token_id: u64,
+        generation: u64,
+    ) -> DesktopSnapshot {
+        if input.ctrl || input.alt || input.meta || input.alt_gr
+            || !self.ai_workbench_allowed()
+            || !self.current_l2_token(token_id, generation)
+        {
+            return self.snapshot();
+        }
+        match input.phase {
+            InputPhase::KeyDown if matches!(input.logical_key.as_str(), "Tab" | "ArrowLeft" | "ArrowRight") => {
+                self.mark_combined(&input.logical_key, false);
+                self.invalidate_ai_input_context_with_overlay(true);
+            }
+            InputPhase::Text if input.decoded_text == " " => {
+                self.mark_combined(&input.logical_key, true);
+                if !input.repeat {
+                    self.invalidate_ai_input_context_with_overlay(true);
+                    if let Ok(frame) = self.select_l2_candidate(token_id, generation) {
+                        self.last_candidate_repeat = Some(" ".to_owned());
+                        return frame;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.snapshot()
+    }
+
+    fn current_l2_token(&self, token_id: u64, generation: u64) -> bool {
+        self.l2_overlay().is_some_and(|view| {
+            view.frame_generation == generation && view.token_ids.contains(&token_id)
+        })
     }
 
     pub fn select_l2_candidate(
@@ -1711,7 +1767,9 @@ impl WindowsHost {
         token_id: u64,
         generation: u64,
     ) -> Result<DesktopSnapshot, String> {
-        if !self.ai_workbench_allowed() { return Err("此目标不允许 AI".into()); }
+        if !self.current_l2_token(token_id, generation) {
+            return Err("AI 候选已失效或此目标不允许 AI".into());
+        }
         let frame = self
             .engine
             .as_mut()
@@ -3429,9 +3487,11 @@ impl WindowsHost {
         if clears_navigation || (is_navigation && !had_candidates) {
             self.selection_navigated = false;
         }
-        if is_navigation {
-            if let Some(engine) = self.engine.as_mut() {
-                engine.invalidate_l2();
+        if let Some(engine) = self.engine.as_mut() {
+            match event {
+                HostEvent::MoveSelection(_) => engine.freeze_pending_l2(),
+                HostEvent::MovePage(_) => engine.invalidate_l2(),
+                _ => {}
             }
         }
         #[cfg(windows)]

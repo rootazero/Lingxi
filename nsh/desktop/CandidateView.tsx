@@ -17,6 +17,8 @@ export function CandidateView(props: {
   onPage: (delta: number) => void;
   aiWords?: AiWord[];
   aiPromoted?: boolean;
+  highlightedAi?: AiWord | null;
+  onNavigation?: (lastL1: number, supplements: AiWord[]) => void;
   onSelectAi?: (token: string, generation: number) => void;
   onFirstRow?: (generation: number, count: number) => void;
 }) {
@@ -79,7 +81,15 @@ export function CandidateView(props: {
     if (props.snapshot.windowStart === 0) props.onFirstRow?.(props.snapshot.generation,
       horizontal() ? baseline().rows[0]?.cells.length ?? 0 : baseItems().length);
   });
-  const selected = (index: number) => index === props.snapshot.highlight;
+  const visibleSupplements = computed(() => displayedRows().flatMap(row => row.cells.flatMap(cell => cell.word ? [cell.word] : [])));
+  effect(() => {
+    const last = l1Layout().rows.at(-1)?.cells.at(-1)?.absoluteIndex ?? -1;
+    props.onNavigation?.(last, visibleSupplements());
+  });
+  const isFocusedAi = (word: AiWord) => props.highlightedAi?.token === word.token
+    && props.highlightedAi.generation === word.generation;
+  const selected = (index: number, word?: AiWord) => word
+    ? isFocusedAi(word) : index === props.snapshot.highlight && !visibleSupplements().some(isFocusedAi);
   const controlStyle = () => ({ width: 24, height: 24, padding: 0, borderRadius: candidateMetrics.cellCornerRadius,
     backgroundColor: theme().panelBackground });
   return <If when={props.snapshot.candidates.length > 0}>
@@ -108,7 +118,7 @@ export function CandidateView(props: {
           <Each of={row().cells} key={cell => cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${cell.absoluteIndex}`}>{cell =>
             <Button accessibilityLabel={cell().word ? `AI 候选 ${cell().word?.text}`
                 : `${props.aiPromoted && cell().absoluteIndex === 0 ? "AI 推荐 · " : ""}候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
-              selected={selected(cell().absoluteIndex)}
+              selected={selected(cell().absoluteIndex, cell().word)}
               onPress={() => {
                 const { absoluteIndex, word } = cell();
                 if (absoluteIndex < 0) {
@@ -121,14 +131,14 @@ export function CandidateView(props: {
               }} focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}
               style={{ width: cell().availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH, minHeight: candidateMetrics.rowHeight,
                 borderRadius: candidateMetrics.cellCornerRadius, paddingLeft: 6, paddingRight: 6,
-                backgroundColor: selected(cell().absoluteIndex) ? theme().selectionBackground : theme().panelBackground }}>
+                backgroundColor: selected(cell().absoluteIndex, cell().word) ? theme().selectionBackground : theme().panelBackground }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                 <Text style={{ width: 10, fontSize: candidateMetrics.numberFontSize,
-                  color: selected(cell().absoluteIndex) ? theme().selectionText : theme().candidateSecondaryText }}>
+                  color: selected(cell().absoluteIndex, cell().word) ? theme().selectionText : theme().candidateSecondaryText }}>
                   {cell().absoluteIndex < 0 ? "✦" : cell().absoluteIndex - props.snapshot.windowStart + 1}
                 </Text>
                 <Text style={{ numberOfLines: 1, maxWidth: cell().availableTextWidth, fontSize: candidateMetrics.candidateFontSize,
-                  color: selected(cell().absoluteIndex) ? theme().selectionText : theme().candidateText }}>
+                  color: selected(cell().absoluteIndex, cell().word) ? theme().selectionText : theme().candidateText }}>
                   {props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{cell().word?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
                 </Text>
               </View>

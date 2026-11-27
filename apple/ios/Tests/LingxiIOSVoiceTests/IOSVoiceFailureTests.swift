@@ -91,6 +91,34 @@ import Testing
         #expect(replacementSource.stops == 0 && replacementSession.deactivations == 0)
         host.cancel()
     }
+    @Test func sameHostRestartRetriesDeactivationThatFailedDuringPriorFinish() async throws {
+        let rig = VoiceRig()
+        let gate = TestGate()
+        defer { gate.open() }
+        await rig.speech.holdCancellation(at: gate)
+        await rig.speech.suppressFinal()
+        let session = ControlledAudioSession(); let source = OwnedPCMSource()
+        let capture = IOSAudioCaptureDriver(session: session, makeSource: { (source, NoRouteMonitor()) })
+        let host = rig.makeHost(capture: capture)
+        host.start(); await settle { host.state == .listening }
+        session.failDeactivation = true
+        host.finish() // deactivate fails during Finish; A stays finalizing (suppressed final)
+        await settle { capture.cleanupErrorCode != nil }
+        #expect(source.stops == 1 && session.activations == 1 && session.deactivations == 1)
+        session.failDeactivation = false
+        host.start() // B displaces A on the same host while A is still finalizing
+        #expect(host.currentTake?.generation == 2)
+        // The already-failed deactivation must be retried immediately, not skipped because the
+        // outgoing take equals the displaced take.
+        #expect(session.deactivations == 2 && capture.cleanupErrorCode == nil)
+        await settle { await rig.speech.cancels == 1 } // release reached speech.cancel, still gated
+        gate.open()
+        await settle { host.state == .listening }
+        #expect(host.currentTake?.generation == 2 && session.activations == 2 && session.deactivations == 2)
+        host.cancel()
+        await settle { host.currentTake == nil }
+        #expect(session.deactivations == 3)
+    }
     @Test func continuousClockIsMonotonicAndCancellationDoesNotBlockSleep() async {
         let clock = ContinuousVoiceClock(); let before = clock.nowMilliseconds
         await clock.sleep(milliseconds: 1)

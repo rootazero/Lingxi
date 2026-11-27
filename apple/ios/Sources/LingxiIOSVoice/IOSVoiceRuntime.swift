@@ -101,6 +101,11 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
 
     var released: Bool { captureReleased && speechReleased }
 
+    /// True when the capture slot has a known deactivation failure a retry could resolve:
+    /// either the previous `release()` already failed (retryNeeded) or a prior Finish/stop
+    /// deactivation failed before this resource was ever released.
+    var captureNeedsRetry: Bool { retryNeeded || capture.cleanupErrorCode != nil }
+
     func finish() async {
         guard !releasing else { return }
         await capture.stop(take: take)
@@ -372,7 +377,10 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
         intent &+= 1
         let revision = intent
         let previousResource = owner.resource
-        let displacedTake = currentTake
+        // Snapshot whether the outgoing resource already had a known capture deactivation
+        // failure before this Start's own cleanup. A failure first produced by this Start's
+        // `revoke()` must not be retried immediately; a failure that already existed must be.
+        let retryPreviousCapture = previousResource?.captureNeedsRetry == true
         let now = clock.nowMilliseconds
         let deadline = now + min(2_000, UInt64.max - now)
         revoke()
@@ -386,8 +394,9 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
         let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: owner.counter)
         currentTake = take; target = live; preview = ""; finalText = nil
         finalSource = nil; refinementErrorCode = nil; microphoneAdmitted = false
-        // Retry only a previously failed deactivation, never an unowned driver or a new graph.
-        if previousResource?.take != displacedTake { previousResource?.retryCaptureRelease() }
+        // Retry only a previously failed deactivation (one that already failed before this
+        // Start), never a failure first produced by this Start's own cleanup.
+        if retryPreviousCapture { previousResource?.retryCaptureRelease() }
         guard currentTake == take else { return }
         guard isLive(take) else { cancel(); return }
         let old = owner.resource
@@ -577,6 +586,10 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
     }
     private func consume(_ frame: VoiceFrame, take: VoiceTake, refined: Bool = false) {
         guard check(take), frame.take == take else { return }
+        // A dropped input (e.g. the finish timer firing after the recognition session already
+        // sealed) changes nothing: its `terminal` flag only echoes the completed session and
+        // must not end the take.
+        if case .dropped = frame.outcome { return }
         if let text = frame.preview { preview = text; onStateChange?() }
         for effect in frame.effects {
             guard check(take) else { return }
@@ -597,6 +610,9 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
         if let text = frame.final {
             if !refined, frame.finalSource == .recognized, configuration.aiMasterEnabled,
                configuration.settings.refinementEnabled, canRefine {
+                // A recognized final seals the session: the pending finish deadline must not fire
+                // and surface as a dropped terminal before refinement resolves.
+                wake?.cancel(); wake = nil; wakeToken = nil
                 state = .refining
                 send(.refine(text: text, localeIdentifier: selectedLocale?.identifier ?? configuration.settings.localeIdentifier), take)
             } else {

@@ -166,6 +166,31 @@ import Testing
         #expect(rig.host.state != .finalizing)
         #expect(rig.clock.count == 0)
     }
+    @Test func actualNativeRecognizedFinalBeforeDeadlineInvalidatesWakeAndRefines() async throws {
+        let rig = try NativeVoiceRig(); let refiner = HeldLocalRefiner()
+        rig.refiner = refiner; rig.configuration = refinedConfiguration()
+        defer { rig.owner.close() }
+        await rig.speech.suppressFinal()
+        rig.host.start(); await settle { rig.host.state == .listening }
+        let take = try #require(rig.host.currentTake)
+        rig.host.finish()
+        await settle { rig.clock.count == 1 }
+        rig.clock.advance(1_999)
+        await rig.speech.send(.final(take, "raw"))
+        await settle { await refiner.calls == 1 && rig.clock.count > 0 }
+        // Accepting the recognized final before the Finish deadline must invalidate the
+        // completion wake; only the refinement timeout may remain armed.
+        #expect(rig.clock.count == 1)
+        #expect(rig.host.currentTake == take && rig.host.state == .refining)
+        #expect(rig.writes.isEmpty)
+        rig.clock.advance(1)
+        for _ in 0..<100 { await Task.yield() }
+        #expect(rig.host.currentTake == take && rig.host.state == .refining)
+        #expect(rig.writes.isEmpty)
+        await refiner.resolve("raw.")
+        await settle { rig.writes.count == 1 }
+        #expect(rig.writes == ["raw."] && rig.host.state == .completed)
+    }
     @Test func actualNativeLocalTimeoutRetainsPhysicalSlotAcrossHostReplacement() async throws {
         let rig = try NativeVoiceRig(); let refiner = HeldLocalRefiner(); rig.refiner = refiner; rig.configuration = refinedConfiguration()
         defer { rig.owner.close() }

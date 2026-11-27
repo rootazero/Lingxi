@@ -16,7 +16,10 @@ final class KeyboardSpeechCoordinator {
     private let locale: @MainActor () -> Locale
     private let insertText: @MainActor (String) -> Void
     private var take: VoiceTake?
+    private var speechDispatched = false
+    private var speechReady = false
     private var task: Task<Void, Never>?
+    private var finishTask: Task<Void, Never>?
     private var generation: UInt64 = 0
 
     var status: Status = .idle
@@ -56,12 +59,11 @@ final class KeyboardSpeechCoordinator {
         let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: generation)
         self.take = take
         status = .listening
-        onChange()
-        task?.cancel()
         task = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrent(take) else { return }
             await self.run(take: take)
         }
+        onChange()
     }
 
     private func run(take: VoiceTake) async {
@@ -81,11 +83,15 @@ final class KeyboardSpeechCoordinator {
                 return
             }
             let audio = try capture.start(take: take)
+            guard isCurrent(take) else { return }
+            speechDispatched = true
             let events = try await speech.start(take: take, locale: selectedLocale, audio: audio)
+            guard isCurrent(take) else { return }
+            speechReady = true
             for await event in events {
                 guard isCurrent(take) else { return }
-                if case let .final(eventTake, text) = event, eventTake == take, !text.isEmpty {
-                    insertText(text)
+                if case let .final(eventTake, text) = event, eventTake == take {
+                    if !text.isEmpty { insertText(text) }
                     await stopCurrent(take)
                     return
                 }
@@ -94,6 +100,7 @@ final class KeyboardSpeechCoordinator {
                     return
                 }
             }
+            fail(take: take, message: "语音识别失败。")
         } catch is CancellationError {
             return
         } catch {
@@ -102,15 +109,14 @@ final class KeyboardSpeechCoordinator {
     }
 
     private func finish() {
-        guard let take else { return }
-        task = Task { [weak self] in
-            guard let self else { return }
+        guard let take, finishTask == nil else { return }
+        guard speechReady else { cancel(); return }
+        finishTask = Task { [weak self] in
+            guard let self, self.isCurrent(take) else { return }
             await capture.stop(take: take)
+            guard self.isCurrent(take) else { return }
+            // Leave the take current so the consumer can handle the queued final.
             await speech.stop(take: take)
-            guard isCurrent(take) else { return }
-            self.take = nil
-            self.status = .idle
-            self.onChange()
         }
     }
 
@@ -119,31 +125,37 @@ final class KeyboardSpeechCoordinator {
         await speech.stop(take: take)
         guard isCurrent(take) else { return }
         self.take = nil
+        speechDispatched = false
+        speechReady = false
         task = nil
+        finishTask = nil
         status = .idle
         onChange()
     }
 
     private func cancel(message: String?) {
-        task?.cancel()
-        task = nil
-        if let take {
-            capture.cancel(take: take)
-            Task { await speech.cancel(take: take) }
-        }
+        let retiredTake = take
+        let cancelSpeech = speechDispatched
         take = nil
+        speechDispatched = false
+        speechReady = false
+        task?.cancel()
+        finishTask?.cancel()
+        task = nil
+        finishTask = nil
+        if let retiredTake {
+            capture.cancel(take: retiredTake)
+            if cancelSpeech {
+                Task { [speech] in await speech.cancel(take: retiredTake) }
+            }
+        }
         status = message.map(Status.failed) ?? .idle
         onChange()
     }
 
     private func fail(take: VoiceTake, message: String) {
         guard isCurrent(take) else { return }
-        capture.cancel(take: take)
-        Task { await speech.cancel(take: take) }
-        self.take = nil
-        task = nil
-        status = .failed(message)
-        onChange()
+        cancel(message: message)
     }
 
     private func isCurrent(_ take: VoiceTake) -> Bool {

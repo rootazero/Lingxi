@@ -139,6 +139,52 @@ struct AppleSpeechProviderTests {
         #expect(!(await provider.isActive))
     }
 
+    @Test func testCancelledDispatchDoesNotRegisterAStart() async throws {
+        let fixture = try await Fixture.prepared()
+        let provider = fixture.provider
+        let take = makeVoiceTake()
+        let queue = TestGate()
+        defer { queue.open() }
+        let starting = Task {
+            await queue.wait()
+            return try await provider.start(take: take, locale: french, audio: openAudio().stream)
+        }
+        try #require(await eventually { queue.enteredCount == 1 })
+        starting.cancel()
+        await provider.cancel(take: take)
+        queue.open()
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await starting.value }
+        #expect(await provider.startIntentCount == 0)
+        #expect(await fixture.backend.startCount == 0)
+    }
+
+    @Test func testUnknownCancelDoesNotFenceIndependentStart() async throws {
+        let fixture = try await Fixture.prepared()
+        let take = makeVoiceTake()
+        await fixture.provider.cancel(take: take)
+        _ = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+        #expect(await fixture.backend.startCount == 1)
+        await fixture.provider.cancel(take: take)
+    }
+
+    @Test func testFailedStartsAndCleanupDoNotLeavePersistentFences() async throws {
+        let failures = 32
+        let fixture = try await Fixture.prepared(startMode: .failFirst(failures))
+        let provider = fixture.provider
+        let first = makeVoiceTake()
+        for attempt in 0..<failures {
+            let take = attempt == 0 ? first : makeVoiceTake()
+            await #expect(throws: SpeechFailure.modelUnavailable) {
+                _ = try await provider.start(take: take, locale: french, audio: openAudio().stream)
+            }
+            await provider.cancel(take: take)
+        }
+        #expect(await provider.pendingReleaseCount == 0)
+        // Production IDs are single-use; probing the first ID detects a retained fence.
+        _ = try await provider.start(take: first, locale: french, audio: openAudio().stream)
+        #expect(await fixture.backend.startCount == failures + 1)
+        await provider.cancel(take: first)
+    }
 
     // MARK: - Aggregation by audio-time range
 
@@ -637,6 +683,7 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
     enum StartMode: Sendable {
         case immediate
         case gated([TestGate])
+        case failFirst(Int)
         case waitForFirstAudio
     }
 
@@ -665,6 +712,8 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
             break
         case let .gated(gates):
             await gates[index].wait()
+        case let .failFirst(count):
+            if index < count { throw SpeechFailure.modelUnavailable }
         case .waitForFirstAudio:
             waitingForAudio = true
             var received = false

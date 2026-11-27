@@ -46,7 +46,6 @@ public actor AppleSpeechProvider: SpeechProvider {
     private var startingTake: StartingTake?
     private var preparedLocaleIdentifier: String?
     private var releases: [VoiceTake: TakeRelease] = [:]
-    private var cancelledStarts: Set<VoiceTake> = []
     private var lastRetiredTake: VoiceTake?
     private var prepareGeneration: UInt64 = 0
     private var startGeneration: UInt64 = 0
@@ -102,8 +101,8 @@ public actor AppleSpeechProvider: SpeechProvider {
         locale: Locale,
         audio: AsyncStream<AudioSegment>
     ) async throws -> AsyncStream<SpeechEvent> {
-        // Reject canceled or duplicate registrations before advancing the current intent.
-        guard cancelledStarts.remove(take) == nil, !Task.isCancelled, lastRetiredTake != take,
+        // The dispatch task carries pre-registration cancellation across the actor hop.
+        guard !Task.isCancelled, lastRetiredTake != take,
               releases[take] == nil, startingTake?.take != take else { throw SpeechFailure.cancelled }
         guard activeTake == nil else {
             throw SpeechFailure.internalError(reason: "speech take already active")
@@ -119,7 +118,8 @@ public actor AppleSpeechProvider: SpeechProvider {
         let canonical = await modelController.canonicalLocale(for: locale)
         try checkStart(take: take, generation: generation)
         guard let canonical, preparedLocaleIdentifier == canonical.identifier else {
-            if isCurrentStart(take: take, generation: generation) { startingTake = nil }
+            startingTake = nil
+            lastRetiredTake = take
             throw SpeechFailure.modelUnavailable
         }
 
@@ -136,11 +136,13 @@ public actor AppleSpeechProvider: SpeechProvider {
         }
         try checkStart(take: take, generation: generation)
         startingTake = nil
-        guard case let .success(session) = started else {
-            if case let .failure(error) = started { throw mapFailure(error) }
-            throw SpeechFailure.internalError(reason: "speech start failed")
+        switch started {
+        case let .success(session):
+            return activate(take: take, generation: generation, session: session)
+        case let .failure(error):
+            lastRetiredTake = take
+            throw mapFailure(error)
         }
-        return activate(take: take, generation: generation, session: session)
     }
 
     /// Stops input, drains accepted audio, finalizes the analyzer, drains results, then publishes
@@ -179,15 +181,12 @@ public actor AppleSpeechProvider: SpeechProvider {
         drained.continuation.finish()
     }
 
-    /// Cancel wins over queued startup, capture stop and finalization for this take only.
+    /// Release registered startup, capture or finalization for this take only. The caller
+    /// cancels the task invoking `start` to fence work still queued before registration.
     public func cancel(take: VoiceTake) async {
-        if let release = beginRelease(take: take) {
-            releases[take]?.cancelWaiters += 1
-            await release.value
-        } else if lastRetiredTake != take {
-            // Take IDs are single-use. Remember a cancellation serviced before registration.
-            cancelledStarts.insert(take)
-        }
+        guard let release = beginRelease(take: take) else { return }
+        releases[take]?.cancelWaiters += 1
+        await release.value
     }
 
     private func activate(

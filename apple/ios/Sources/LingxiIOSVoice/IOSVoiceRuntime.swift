@@ -267,6 +267,7 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
     private var intent: UInt64 = 0
     private var retired = false
     private var microphoneAdmitted = false
+    private var readiness: VoiceReadinessRecorder?
 
     public init(owner: IOSVoiceEngineOwner, configuration: IOSMainAppVoiceConfiguration,
                 permissions: any IOSVoicePermissions, inventory: any SpeechAssetInventory,
@@ -460,6 +461,14 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
             guard permissions.microphone == .authorized else { fail("permission_denied", take: take); return }
             let resource = IOSVoiceResource(take: take, capture: capture, speech: speech)
             owner.resource = resource
+            let clock = self.clock
+            let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
+            readiness = recorder
+            if let reporting = capture as? any IOSVoiceCaptureReadinessReporting {
+                reporting.onFirstAcceptedPCM = { [weak recorder] eventTake in
+                    recorder?.record(.firstAcceptedPCM, take: eventTake)
+                }
+            }
             let audio = try capture.start(take: take)
             guard check(take) else { return }
             resource.speechDispatched = true
@@ -507,6 +516,7 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
         let take = currentTake
         let oldNativeTake = nativeTake
         let resource = owner.resource
+        retireReadiness()
         currentTake = nil
         nativeTake = nil
         // Tighten native admission synchronously before physical cleanup or teardown.
@@ -540,8 +550,21 @@ private final class IOSVoiceReleaseRace: @unchecked Sendable {
     }
     private func send(_ payload: VoicePayload, _ take: VoiceTake) {
         guard check(take), let bridge = owner.engine else { return }
-        do { consume(try bridge.process(input(payload, take)), take: take) }
-        catch { fail("bridge_failed", take: take) }
+        do {
+            let frame = try bridge.process(input(payload, take))
+            if case let .hypothesis(text) = payload, !text.isEmpty,
+               frame.take == take, frame.outcome == .applied {
+                readiness?.record(.firstPreview, take: take)
+            }
+            consume(frame, take: take)
+        } catch { fail("bridge_failed", take: take) }
+    }
+    private func retireReadiness() {
+        let summary = readiness?.retire()
+        readiness = nil
+        if let summary {
+            voiceDiagnosticsLog.notice("voice readiness first_pcm_ms=\(summary.firstPCM, privacy: .public) first_preview_ms=\(summary.firstPreview, privacy: .public)")
+        }
     }
     private func receive(_ event: SpeechEvent, take: VoiceTake) {
         switch event {

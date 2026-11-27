@@ -11,7 +11,13 @@ import os
 }
 
 /// AudioCapture owns/copies tap buffers; this owner adds iOS session activation and interruption policy.
-@MainActor public final class IOSAudioCaptureDriver: IOSVoiceCapture {
+@MainActor protocol IOSVoiceCaptureReadinessReporting: AnyObject {
+    var onFirstAcceptedPCM: (@Sendable (VoiceTake) -> Void)? { get set }
+}
+
+@MainActor public final class IOSAudioCaptureDriver: IOSVoiceCapture, IOSVoiceCaptureReadinessReporting {
+    var onFirstAcceptedPCM: (@Sendable (VoiceTake) -> Void)?
+
     public var onInterruption: (@MainActor () -> Void)?
     public private(set) var cleanupErrorCode: String?
     private let session: any IOSVoiceAudioSession
@@ -49,6 +55,7 @@ import os
             // Preserve the actual route's PCM rate; the analyzer feeder negotiates its own exact target.
             let value = AudioCapture(source: source, converter: AudioFormatConverter(outputFormat: format), routeMonitor: monitor)
             capture = value
+            value.onFirstAcceptedPCM = onFirstAcceptedPCM
             value.onFailure = { [weak self, weak value] _ in
                 Task { @MainActor [weak self, weak value] in
                     guard let self, let value, self.capture === value else { return }

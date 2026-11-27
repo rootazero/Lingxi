@@ -58,19 +58,23 @@ private final class AudioCaptureTake: @unchecked Sendable {
     private var reason: AudioTakeStopReason = .running
     private var graphStopped = false
     private var streamFinished = false
+    // Initialized before the worker starts; only this take’s conversion worker consumes it.
+    private var firstPCMHook: (@Sendable (VoiceTake) -> Void)?
 
     init(
         generation: UInt64,
         voiceTake: VoiceTake,
         ring: AudioRingBuffer,
         channel: BoundedAudioChannel,
-        continuation: AsyncStream<AudioSegment>.Continuation
+        continuation: AsyncStream<AudioSegment>.Continuation,
+        firstPCMHook: (@Sendable (VoiceTake) -> Void)?
     ) {
         self.generation = generation
         self.voiceTake = voiceTake
         self.ring = ring
         self.channel = channel
         self.continuation = continuation
+        self.firstPCMHook = firstPCMHook
     }
 
     func receive(buffer: AVAudioPCMBuffer, time: AVAudioTime) {
@@ -151,6 +155,13 @@ private final class AudioCaptureTake: @unchecked Sendable {
         return true
     }
 
+    func observeAcceptedPCM(nonempty: Bool) {
+        guard nonempty, let hook = firstPCMHook else { return }
+        firstPCMHook = nil
+        guard !isCancelled() else { return }
+        hook(voiceTake)
+    }
+
     func finishStream() {
         stateLock.lock()
         guard !streamFinished else {
@@ -169,6 +180,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
     static let slotDurationSeconds = 0.2
 
     public var onAudioLevel: (@Sendable (VoiceTake, Double) -> Void)?
+    var onFirstAcceptedPCM: (@Sendable (VoiceTake) -> Void)?
     public var onFailure: (@Sendable (VoiceTake) -> Void)?
 
     private let source: AudioCaptureSource
@@ -223,7 +235,8 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
                 )
             ),
             channel: BoundedAudioChannel(capacity: Self.convertedQueueCapacity),
-            continuation: streamContinuation
+            continuation: streamContinuation,
+            firstPCMHook: onFirstAcceptedPCM
         )
         activeTake = takeState
         terminalBackpressureTake = nil
@@ -376,11 +389,13 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
             let converted = try converter.convert(buffer)
             guard !take.isCancelled() else { return }
             reportAudioLevel(for: converted, take: take.voiceTake)
+            let nonempty = converted.frameLength > 0
             let segment = AudioSegment(buffer: converted, sequence: sequence, hostTime: hostTime)
             try take.channel.enqueue(segment)
             while let segment = take.channel.dequeue() {
                 switch take.continuation.yield(segment) {
                 case .enqueued:
+                    take.observeAcceptedPCM(nonempty: nonempty)
                     continue
                 case .dropped, .terminated:
                     take.markBackpressure()

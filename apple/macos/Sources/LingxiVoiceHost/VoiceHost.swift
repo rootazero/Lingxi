@@ -148,6 +148,7 @@ public final class VoiceHost {
     private var publicationTake: VoiceTake?
     private var cleanupOperations: [VoiceTake: VoiceCleanupOperation] = [:]
     private var recognitionTerminatedTake: VoiceTake?
+    private var readiness: VoiceReadinessRecorder?
     private var generation: UInt64 = 0
     private lazy var executor = VoiceEffectExecutor(
         clock: clock,
@@ -212,6 +213,7 @@ public final class VoiceHost {
 
         let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: intent)
         let oldTake = currentTake
+        retireReadiness()
         currentTake = take
         session = VoiceSessionState(
             take: take,
@@ -286,6 +288,7 @@ public final class VoiceHost {
         publicationTask = nil
         publicationTake = nil
         executor.cancelAll()
+        retireReadiness()
         currentTake = nil
         session = nil
         if let take {
@@ -333,6 +336,14 @@ public final class VoiceHost {
             guard !environment.isSecureInputEnabled() else {
                 fail(reason: "secure_input")
                 return
+            }
+            let clock = self.clock
+            let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
+            readiness = recorder
+            if let reporting = capture as? any AudioReadinessReporting {
+                reporting.onFirstAcceptedPCM = { [weak recorder] eventTake in
+                    recorder?.record(.firstAcceptedPCM, take: eventTake)
+                }
             }
             let audio = try capture.start(take: take)
             guard isCurrent(take) else { return }
@@ -427,6 +438,14 @@ public final class VoiceHost {
         cleanupOperations[operation.take] = nil
     }
 
+    private func retireReadiness() {
+        let summary = readiness?.retire()
+        readiness = nil
+        if let summary {
+            voiceDiagnosticsLog.notice("voice readiness first_pcm_ms=\(summary.firstPCM, privacy: .public) first_preview_ms=\(summary.firstPreview, privacy: .public)")
+        }
+    }
+
     private func handle(_ event: SpeechEvent, take: VoiceTake) {
         guard isCurrent(take) else { return }
         switch event {
@@ -450,6 +469,7 @@ public final class VoiceHost {
     private func updateHypothesis(_ text: String, take: VoiceTake, payload: VoicePayload) {
         guard var session, session.take == take else { return }
         guard text.hasPrefix(session.committed) else { return }
+        if !text.isEmpty { readiness?.record(.firstPreview, take: take) }
         session.latestHypothesis = text
         self.session = session
         if case .finalizing = state {
@@ -716,6 +736,7 @@ public final class VoiceHost {
         publicationTask = nil
         publicationTake = nil
         executor.cancelAll()
+        retireReadiness()
         currentTake = nil
         session = nil
         scheduleCancelCleanup(take: take)

@@ -225,12 +225,50 @@ struct AppleSpeechProviderTests {
     @Test func testCancelBeforeQueuedStartRegistrationPreventsNativeStart() async throws {
         let fixture = try await Fixture.prepared()
         let take = makeVoiceTake()
-        await fixture.provider.cancel(take: take)
-
-        await #expect(throws: SpeechFailure.cancelled) {
-            _ = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+        let enqueue = TestGate()
+        defer { enqueue.open() }
+        let start = Task {
+            await enqueue.wait()
+            return try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
         }
+        try #require(await eventually { enqueue.enteredCount == 1 })
+        // As in VoiceHost, cancel the exact dispatch task before awaiting provider cleanup.
+        start.cancel()
+        await fixture.provider.cancel(take: take)
+        enqueue.open()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await start.value }
+        #expect(await fixture.provider.startIntentCount == 0)
         #expect(await fixture.backend.startCount == 0)
+    }
+
+    @Test func testUnknownCancelDoesNotFenceAnIndependentStart() async throws {
+        let fixture = try await Fixture.prepared()
+        let unknown = makeVoiceTake()
+        for _ in 0..<64 { await fixture.provider.cancel(take: makeVoiceTake()) }
+        await fixture.provider.cancel(take: unknown)
+
+        _ = try await fixture.provider.start(take: unknown, locale: french, audio: openAudio().stream)
+        #expect(await fixture.backend.startCount == 1)
+        await fixture.provider.cancel(take: unknown)
+    }
+
+    @Test func testFailedStartsAndCleanupDoNotLeavePersistentFences() async throws {
+        let failures = 32
+        let fixture = try await Fixture.prepared(startMode: .failFirst(failures))
+        let first = makeVoiceTake()
+        for attempt in 0..<failures {
+            let take = attempt == 0 ? first : makeVoiceTake()
+            await #expect(throws: SpeechFailure.modelUnavailable) {
+                _ = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+            }
+            // Mirror the host cleanup call after a dispatched provider start throws.
+            await fixture.provider.cancel(take: take)
+        }
+        // Probe an older ID only to detect a retained fence; production take IDs are single-use.
+        _ = try await fixture.provider.start(take: first, locale: french, audio: openAudio().stream)
+        #expect(await fixture.backend.startCount == failures + 1)
+        await fixture.provider.cancel(take: first)
     }
 
     @Test func testABCStartSupersessionCannotOpenNativeResourcesDuringRelease() async throws {
@@ -253,10 +291,17 @@ struct AppleSpeechProviderTests {
         startGates[0].open()
         try #require(await eventually { cancelGate.enteredCount == 1 })
         let queued = makeVoiceTake()
-        await provider.cancel(take: queued)
-        await #expect(throws: SpeechFailure.cancelled) {
-            _ = try await provider.start(take: queued, locale: french, audio: openAudio().stream)
+        let enqueue = TestGate()
+        defer { enqueue.open() }
+        let startQueued = Task {
+            await enqueue.wait()
+            return try await provider.start(take: queued, locale: french, audio: openAudio().stream)
         }
+        try #require(await eventually { enqueue.enteredCount == 1 })
+        startQueued.cancel()
+        await provider.cancel(take: queued)
+        enqueue.open()
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await startQueued.value }
         #expect(await provider.startIntentCount == 2)
 
         let startC = Task { try await provider.start(take: c, locale: french, audio: openAudio().stream) }
@@ -768,6 +813,7 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
     enum StartMode: Sendable {
         case immediate
         case gated([TestGate])
+        case failFirst(Int)
         case waitForFirstAudio
     }
 
@@ -801,6 +847,8 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
             break
         case let .gated(gates):
             await gates[index].wait()
+        case let .failFirst(count):
+            if index < count { throw SpeechFailure.modelUnavailable }
         case .waitForFirstAudio:
             waitingForAudio = true
             var received = false

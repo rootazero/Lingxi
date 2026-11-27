@@ -164,16 +164,21 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         panel.orderOut(nil)
     }
     public func start() {
+        // Never reuse a previous take's anchor unless a new snapshot was supplied.
+        start(anchor: hasPendingAnchor ? anchor : nil)
+    }
+
+    public func start(anchor: VoiceOverlayAnchor?, replacingCurrentTake: Bool = false) {
         dismissTimer?.invalidate()
         dismissTimer = nil
-        guard host.currentTake == nil else { show(); return }
-        // Keep this take's latest anchor through terminal display, but never reuse it
-        // for a new take unless the caller supplies a fresh snapshot before starting.
-        if !hasPendingAnchor { anchor = nil }
+        guard replacingCurrentTake || host.currentTake == nil else { show(); return }
+        self.anchor = anchor
         hasPendingAnchor = false
         displayState = VoiceOverlayDisplayState(modelStatus: displayState.modelStatus)
         show()
         host.start()
+        // Retirement of the previous take must not leave the new capsule hidden.
+        if host.currentTake != nil && !isShown { show() }
     }
     public func stop() { host.stop() }
     public func cancel() { host.cancel(); hide() }

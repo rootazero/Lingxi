@@ -838,9 +838,10 @@ struct VoiceHostTests {
 
         host.start()
 
-        #expect(await eventually { capture.starts == 2 })
+        #expect(await eventually {
+            await MainActor.run { capture.starts == 2 && host.state == .capturing(preview: "") }
+        })
         #expect(restarted)
-        #expect(host.state == .capturing(preview: ""))
         #expect(capture.startedTakes.count == 2)
         guard capture.startedTakes.count == 2 else {
             #expect(capture.startedTakes.count == 2)

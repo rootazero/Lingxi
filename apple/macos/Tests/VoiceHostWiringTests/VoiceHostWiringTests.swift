@@ -39,10 +39,14 @@ final class WiringEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     private(set) var admissionCount = 0
     private(set) var discardCount = 0
     private let target = VoiceTargetToken()
+    var beforeTargetRead: (() -> Void)?
 
     func requestPermissions() async -> VoicePermissionStatus { .authorized }
     func isSecureInputEnabled() -> Bool { false }
-    func currentTarget() -> VoiceTargetToken? { target }
+    func currentTarget() -> VoiceTargetToken? {
+        beforeTargetRead?()
+        return target
+    }
     func admitTake(_ take: VoiceTake) async -> Bool {
         admissionCount += 1
         return true
@@ -624,8 +628,10 @@ struct VoiceHostWiringTests {
         #expect(pipeline.settingsMenuItem().isEnabled)
     }
 
-    @Test(arguments: [false, true])
-    func testProductionHotkeyPressAfterReleaseSupersedesTake(waitForRefinement: Bool) async throws {
+    enum ReplacementPhase: CaseIterable { case drain, refinement, publication }
+
+    @Test(arguments: ReplacementPhase.allCases)
+    func testProductionHotkeyPressAfterReleaseSupersedesTake(phase: ReplacementPhase) async throws {
         let driver = FakeVoiceHotkeyEventTapDriver()
         let modifiers: UInt64 = 1 << 20
         let hotkey = VoiceHotkey(keyCode: 40, modifiers: modifiers)
@@ -633,12 +639,13 @@ struct VoiceHostWiringTests {
         let provider = WiringProvider()
         let output = WiringOutput()
         let refiner = WiringReplayRefiner()
+        let environment = WiringEnvironment()
         defer { Task { await refiner.releaseOldResponse() } }
         let host = VoiceHost(
             bridge: WiringBridge(), capture: WiringCapture(), provider: provider,
-            environment: WiringEnvironment(), output: output, clock: WiringReplayClock(),
+            environment: environment, output: output, clock: WiringReplayClock(),
             refiner: refiner,
-            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: waitForRefinement, hotkey: hotkey)
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: phase == .refinement, hotkey: hotkey)
         )
         let pipeline = VoicePipeline(
             host: host,
@@ -659,7 +666,7 @@ struct VoiceHostWiringTests {
         #expect(host.currentTake == old)
         #expect(driver.send(release))
         #expect(host.state == .finalizing(preview: ""))
-        if waitForRefinement {
+        if phase == .refinement {
             await provider.finish(take: old, text: "old")
             try await waitForWiring { await refiner.isWaiting }
             #expect(host.state == .awaitingRefinement)
@@ -667,14 +674,30 @@ struct VoiceHostWiringTests {
         #expect(!driver.send(.keyRepeat(keyCode: 40))) // Not a fresh press after release.
         #expect(host.currentTake == old)
 
-        #expect(driver.send(press))
-        let newest = try #require(host.currentTake)
+        var replacement: VoiceTake?
+        if phase == .publication {
+            var pressed = false
+            environment.beforeTargetRead = { [weak host] in
+                guard let host, host.state == .publishing, !pressed else { return }
+                // This target read is inside the queued publisher, before output is invoked.
+                pressed = true
+                #expect(driver.send(press))
+                replacement = host.currentTake
+            }
+            await provider.finish(take: old, text: "old")
+            try await waitForWiring { pressed }
+            environment.beforeTargetRead = nil
+        } else {
+            #expect(driver.send(press))
+            replacement = host.currentTake
+            #expect(pipeline.overlay.displayState.phase == .preparing)
+        }
+        let newest = try #require(replacement)
         try #require(newest != old)
         #expect(pipeline.overlay.isShown)
-        #expect(pipeline.overlay.displayState.phase == .preparing)
-        if waitForRefinement {
+        if phase == .refinement {
             await refiner.releaseOldResponse()
-        } else {
+        } else if phase == .drain {
             await provider.finish(take: old, text: "old")
         }
         try await waitForWiring { host.state == .capturing(preview: "") }

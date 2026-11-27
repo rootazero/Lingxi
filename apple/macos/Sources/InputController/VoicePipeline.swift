@@ -288,7 +288,7 @@ public final class VoicePipeline: NSObject {
 
     private static func hotkeyCanReplaceTake(in state: VoiceHostState) -> Bool {
         switch state {
-        case .finalizing, .awaitingRefinement: true
+        case .finalizing, .awaitingRefinement, .publishing: true
         default: false
         }
     }

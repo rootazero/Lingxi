@@ -20,10 +20,11 @@ import Testing
         #expect(rig.writes.isEmpty && rig.engine.privacy == .closed)
     }
     @Test(arguments: ["cancel", "background", "secure", "target", "suspend", "locale"])
-    func pendingPermissionCannotResurrect(reason: String) async {
+    func pendingPermissionCannotResurrect(reason: String) async throws {
         let rig = VoiceRig(); rig.permission.microphone = .notDetermined
         rig.host.start()
         await settle { rig.permission.pending != nil }
+        let oldPipeline = try #require(rig.host.pipeline)
         switch reason {
         case "cancel": rig.host.cancel()
         case "suspend": rig.host.suspendAdmission()
@@ -34,7 +35,10 @@ import Testing
             rig.host.environmentDidChange()
         }
         rig.permission.resolve(.authorized)
-        await settle { await rig.speech.cancels > 0 }
+        await oldPipeline.value
+        #expect(rig.host.currentTake == nil)
+        #expect(await !rig.speech.isStarted)
+        #expect(await rig.speech.cancels == 0)
         #expect(rig.capture.starts == 0 && rig.writes.isEmpty && rig.engine.privacy == .closed)
     }
     @Test(arguments: [SpeechModelStatus.requiresDownload, .unavailable(reason: "missing")])

@@ -3,8 +3,8 @@ import Foundation
 
 public protocol AudioCapturing: Sendable {
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment>
-    func stop() async
-    func cancel()
+    func stop(take: VoiceTake) async
+    func cancel(take: VoiceTake)
     func backpressure(for take: VoiceTake) -> AudioBackpressure?
 }
 
@@ -262,14 +262,15 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
         return stream
     }
 
-    public func stop() async {
-        guard let task = requestStopForCurrentTake() else { return }
-        await task.value
+    public func stop(take: VoiceTake) async {
+        let takeState = stateLock.withLock { activeTake }
+        guard let takeState, takeState.voiceTake == take else { return }
+        await requestStop(for: takeState)?.value
     }
 
-    public func cancel() {
+    public func cancel(take: VoiceTake) {
         stateLock.lock()
-        guard let takeState = activeTake else {
+        guard let takeState = activeTake, takeState.voiceTake == take else {
             stateLock.unlock()
             return
         }
@@ -297,14 +298,6 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, @unchecked
     private func stop(take: AudioCaptureTake) async {
         let task = requestStop(for: take)
         await task?.value
-    }
-
-    private func requestStopForCurrentTake() -> Task<Void, Never>? {
-        stateLock.lock()
-        let takeState = activeTake
-        stateLock.unlock()
-        guard let takeState else { return nil }
-        return requestStop(for: takeState)
     }
 
     private func requestStop(for take: AudioCaptureTake) -> Task<Void, Never>? {
@@ -645,6 +638,18 @@ public final class AVAudioEngineRouteMonitor: AudioRouteMonitoring, @unchecked S
         if let observer {
             notificationCenter.removeObserver(observer)
             self.observer = nil
+        }
+    }
+}
+
+/// AVAudioEngine graph teardown is synchronous and can block. Keep that call off both the
+/// main actor and Swift's cooperative executor; only its return acknowledges graph release.
+func discardAudioGraph(_ capture: (any AudioCapturing)?, take: VoiceTake) async {
+    guard let capture else { return }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global(qos: .userInitiated).async {
+            capture.cancel(take: take)
+            continuation.resume()
         }
     }
 }

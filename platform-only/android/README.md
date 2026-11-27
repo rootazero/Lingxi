@@ -1,0 +1,51 @@
+# 灵犀 Android
+
+Android 系统键盘使用 Kotlin，候选、全拼、双拼和九宫格使用共享 Rust 引擎。APK 中的管理页由 NSH 渲染，可以打开 Android 输入法设置、选择灵犀、切换输入方案和安装词库。词库单独安装，设置和词库在同一个应用私有目录中。
+
+## 构建
+
+安装 Android SDK 36、Build Tools 36.0.0、NDK 28.2.13676358、JDK 25、仓库 `rust-toolchain.toml` 指定的 Rust 和 NSH 0.6.0。确保 `cargo` 和 `nsh` 在 PATH 上。
+
+```powershell
+rustup target add aarch64-linux-android x86_64-linux-android
+nsh component add android
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
+```
+
+Android Studio 可直接打开本目录。Gradle 使用 Wrapper 9.3.1，APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，支持 Android 8.0（API 26）以上的 ARM64 和 x86_64。可选环境变量 `LINGXI_NSH_ANDROID_ARCHIVE` 指向预先下载的官方 `nsh-embed-android.zip`，构建会核对固定 SHA-256。
+
+构建有正式词库渠道的版本时，传入 `-PlingxiDictionaryChannel=https://host.example/channels/stable.json`，将示例地址换成已上线的灵犀 v1 词库通道。管理页下载清单与发布资源，核对长度和 SHA-256，并在共享引擎校验通过后切换当前版本。调试 APK 也支持通过系统文件选择器导入 `core/data/out` 的有效基础 `.lx`。安装完成后可断网输入。
+
+## 连接设备测试
+
+在本机模拟器或已授权的测试设备安装调试 APK 和独立编辑器。打开「灵犀输入法」，在系统设置启用并选择灵犀，再从管理页导入基础 `.lx`。输入测试使用合成文本。
+
+```powershell
+.\gradlew.bat :app:installDebug :ime-test-editor:installDebug
+.\gradlew.bat :app:connectedDebugAndroidTest
+```
+
+也可以直接运行打包好的设备测试。以下命令依赖已经安装的 Debug APK 和独立编辑器，以 `emulator-5554` 为例。将 `.lx` 路径替换为本机的有效基础词库。测试通过应用的校验和激活路径安装词库，并恢复之前的系统输入法和软键盘显示设置。
+
+```powershell
+.\gradlew.bat :app:assembleDebugAndroidTest
+adb -s emulator-5554 install -r .\app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk
+adb -s emulator-5554 push D:\path\to\base.lx /data/local/tmp/lingxi-qa-base.lx
+adb -s emulator-5554 shell run-as dev.lingxi.android mkdir -p files
+adb -s emulator-5554 shell run-as dev.lingxi.android cp /data/local/tmp/lingxi-qa-base.lx files/qa-base.lx
+adb -s emulator-5554 shell rm /data/local/tmp/lingxi-qa-base.lx
+adb -s emulator-5554 shell am instrument -w -r -e qaDictionary qa-base.lx dev.lingxi.android.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+在启用 WHPX 的 Windows 虚拟机中，可用以下命令启动 API 36 AVD，并用 `adb -s emulator-5554 shell getprop sys.boot_completed` 检查启动状态。值为 `1` 时 Android 已完成启动。
+
+```powershell
+emulator -accel-check
+emulator -avd Lingxi_API_36 -port 5554 -accel on -gpu off -feature -Vulkan -no-window -no-snapshot -no-audio -no-boot-anim
+```
+
+Google APIs 镜像的系统服务频繁无响应时，可为自动化改用 API 36 AOSP ATD。本机已创建 `Lingxi_API_36_ATD`，用以下命令启动，并在 ADB 命令中将序列号替换为 `emulator-5556`。
+
+```powershell
+emulator -avd Lingxi_API_36_ATD -port 5556 -accel on -gpu off -feature -Vulkan -cores 4 -memory 4096 -no-window -no-snapshot -no-audio -no-boot-anim
+```

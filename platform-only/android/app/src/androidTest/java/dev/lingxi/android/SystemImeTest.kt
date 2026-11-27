@@ -1,0 +1,195 @@
+package dev.lingxi.android
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class SystemImeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(instrumentation)
+    private val resources = LingxiResources.store(instrumentation.targetContext.filesDir)
+
+    @Before fun installQaDictionary() {
+        val path = InstrumentationRegistry.getArguments().getString("qaDictionary") ?: return
+        require(path.matches(Regex("[a-zA-Z0-9_-]+\\.lx")))
+        File(instrumentation.targetContext.filesDir, path).inputStream().use {
+            DictionaryInstall(resources).install(it, "Android QA")
+        }
+    }
+
+    @Test fun commitReachesExternalEditorAndNoLearningField() {
+        withEditor(InputScheme.Quanpin, learning = true) {
+            val beforeLearning = learningGeneration()
+            find("First editor").click()
+            awaitKeyboard()
+            typeNihaoAndSelect()
+            assertEquals("你好", find("First editor").text)
+            find("Second editor").click()
+            awaitKeyboard()
+            val learned = checkNotNull(learningGeneration()) { "Ordinary field did not persist learning" }
+            assertTrue("Ordinary field did not add a learning generation", learned != beforeLearning)
+            typeNihaoAndSelect()
+            assertEquals("你好", find("First editor").text)
+            assertEquals("你好", find("Second editor").text)
+            find("Password editor").click()
+            awaitKeyboard()
+            "ni".forEach { click(it.toString()) }
+            assertFalse(device.hasObject(By.descStartsWith("候选 ")))
+            find("First editor").click()
+            awaitKeyboard()
+            assertEquals("Flagged field changed persisted learning", learned, learningGeneration())
+        }
+    }
+
+    @Test fun nineKeySoftKeysPinPinyinAndCommitChinese() {
+        withEditor(InputScheme.NineKey) {
+            click("First editor")
+            awaitKeyboard()
+            click("6 MNO")
+            click("确认")
+            click("清空")
+            assertFalse("Confirm committed a raw digit", find("First editor").text.orEmpty().contains('6'))
+
+            click("Second editor")
+            awaitKeyboard()
+            click("6 MNO")
+            click("4 GHI")
+            click("拼音 ni")
+            click("4 GHI")
+            click("2 ABC")
+            click("6 MNO")
+            click("候选 你好")
+            assertEquals("你好", find("Second editor").text)
+        }
+    }
+
+    @Test fun panelSwitchLanguageSwitchAndEditorRestartPreserveText() {
+        withEditor(InputScheme.Quanpin) {
+            val editor = find("First editor")
+            editor.click()
+            awaitKeyboard()
+            "ni".forEach { click(it.toString()) }
+            assertEquals("ni", editor.text)
+            find("123").click()
+            assertEquals("ni", editor.text)
+            find("ABC").click()
+            find("中").click()
+            assertEquals("ni", editor.text)
+            find("英").click()
+            "hao".forEach { click(it.toString()) }
+            find("Restart first editor").click()
+            awaitKeyboard()
+            "ni".forEach { click(it.toString()) }
+            find("确认").click()
+            assertEquals("nihaoni", editor.text)
+        }
+    }
+
+    private fun learningGeneration(): String? = File(resources.learningDirectory(), "learning-current")
+        .takeIf(File::isFile)?.readText()
+
+    private fun withEditor(scheme: InputScheme, learning: Boolean = false, exercise: () -> Unit) {
+        dictionary()
+        val previousSettings = resources.read()
+        val previousIme = device.executeShellCommand("settings get secure default_input_method").trim()
+        val ime = "dev.lingxi.android/.LingxiInputMethodService"
+        val wasEnabled = device.executeShellCommand("ime list -s").lineSequence().any { it.trim() == ime }
+        val previousShowSoftKeyboard = device.executeShellCommand("settings get secure show_ime_with_hard_keyboard").trim()
+        resources.update(scheme, learning)
+        try {
+            device.executeShellCommand("settings put secure show_ime_with_hard_keyboard 1")
+            device.executeShellCommand("ime enable $ime")
+            device.executeShellCommand("ime set $ime")
+            device.executeShellCommand("am start -W -S -n dev.lingxi.testeditor/.TestEditorActivity")
+            exercise()
+        } finally {
+            resources.update(previousSettings.scheme, previousSettings.learningEnabled)
+            if (previousIme.matches(Regex("[a-zA-Z0-9_.$/-]+")) && previousIme != "null") {
+                device.executeShellCommand("ime set $previousIme")
+            }
+            if (!wasEnabled) device.executeShellCommand("ime disable $ime")
+            when (previousShowSoftKeyboard) {
+                "0", "1" -> device.executeShellCommand("settings put secure show_ime_with_hard_keyboard $previousShowSoftKeyboard")
+                "null" -> device.executeShellCommand("settings delete secure show_ime_with_hard_keyboard")
+            }
+        }
+    }
+
+    @Test fun doublePinyinEnterCommitsRaw() {
+        RustSession.open(dictionary(), InputScheme.Xiaohe).use { session ->
+            val input = "nihc"
+            var frame: InputFrame? = null
+            input.forEach { frame = session.process(InputEvent(EventKind.Char, it.code)) }
+            assertEquals("nihao", checkNotNull(frame).displayPinyin)
+            assertEquals(input, session.process(InputEvent(EventKind.Enter)).commit)
+        }
+    }
+
+    @Test fun nineKeyCanPinPinyinAndDoesNotCommitRawDigits() {
+        RustSession.open(dictionary(), InputScheme.NineKey).use { session ->
+            session.process(InputEvent(EventKind.Digit, 6))
+            assertEquals(null, session.process(InputEvent(EventKind.Enter)).commit)
+            assertFalse("Confirm committed a raw digit", session.process(InputEvent(EventKind.Space)).commit == "6")
+            session.process(InputEvent(EventKind.Reset))
+            var frame = session.process(InputEvent(EventKind.Digit, 6))
+            frame = session.process(InputEvent(EventKind.Digit, 4))
+            val ni = frame.pinyinChoices.indexOf("ni")
+            assertTrue("Expected ni in ${frame.pinyinChoices.contentToString()}", ni >= 0)
+            session.process(InputEvent(EventKind.SelectPinyin, ni))
+            for (key in "426") frame = session.process(InputEvent(EventKind.Digit, key.digitToInt()))
+            assertTrue("Expected 你好 in ${frame.candidates.contentToString()}", "你好" in frame.candidates)
+            val candidate = frame.windowStart + frame.candidates.indexOf("你好")
+            assertEquals("你好", session.process(InputEvent(EventKind.Select, candidate)).commit)
+        }
+    }
+
+    @Test fun failedImportPreservesWorkingDictionary() {
+        val before = resources.read().dictionary
+        assertNotNull(before)
+        val result = runCatching { DictionaryInstall(resources).install("invalid".byteInputStream()) }
+        assertTrue(result.isFailure)
+        assertEquals(before, resources.read().dictionary)
+        assertTrue(dictionary().isFile)
+    }
+
+    private fun dictionary(): File = checkNotNull(resources.read().dictionary?.file?.takeIf { it.isFile }) {
+        "Import a real .lx dictionary in the debug settings, or set qaDictionary to an app-private test fixture"
+    }
+
+    private fun awaitKeyboard() {
+        assertNotNull(device.wait(Until.findObject(By.desc("空格")), 10_000))
+        assertTrue(device.wait(Until.gone(By.text("正在加载词库…")), 20_000))
+    }
+
+    private fun typeNihaoAndSelect() {
+        "nihao".forEach { click(it.toString()) }
+        click("候选 你好")
+    }
+
+    private fun click(description: String) {
+        repeat(3) { attempt ->
+            try {
+                find(description).click()
+                return
+            } catch (error: StaleObjectException) {
+                if (attempt == 2) throw error
+            }
+        }
+    }
+
+    private fun find(description: String): UiObject2 =
+        checkNotNull(device.wait(Until.findObject(By.desc(description)), 8_000)) { "Missing $description" }
+}

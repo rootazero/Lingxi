@@ -1956,7 +1956,11 @@ fn process_decoded(
                         return inner.commit_target_with_intent(target, intent);
                     }
                     let selected = inner.current_selection()?.unwrap_or(0);
-                    KeyEvent::Select(inner.base_index(selected))
+                    let index = inner.base_index(selected);
+                    if !inner.engine.can_confirm_candidate(index) {
+                        return inner.publish();
+                    }
+                    KeyEvent::Select(index)
                 }
                 DecodedEvent::Select { index, .. } => {
                     if inner.is_wubi86() {

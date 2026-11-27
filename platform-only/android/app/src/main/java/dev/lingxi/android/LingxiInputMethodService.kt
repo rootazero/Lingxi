@@ -1,0 +1,333 @@
+package dev.lingxi.android
+
+import android.content.Intent
+import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import java.util.concurrent.Executors
+
+class LingxiInputMethodService : InputMethodService() {
+    private val main = Handler(Looper.getMainLooper())
+    private val engineLoader = Executors.newSingleThreadExecutor()
+    private var keyboard: KeyboardView? = null
+    private var editor: AndroidInputConnectionAdapter? = null
+    private var editorInfo: EditorInfo? = null
+    private var editorGeneration = 0L
+    private var engine: RustSession? = null
+    private var frame: InputFrame? = null
+    private var loadRequest = 0L
+    private var loading = false
+    private var destroyed = false
+    private var chinese = true
+    private var shifted = false
+    private var layer = KeyLayer.Letters
+    private var scheme = InputScheme.Quanpin
+    private val store by lazy { LingxiResources.store(filesDir) }
+    private var resources: SettingsSnapshot? = null
+    private var learningAllowed = false
+    private var learningDirty = false
+    private val settingsChanged: () -> Unit = {
+        main.post {
+            if (!destroyed) {
+                refreshResources()
+                updateLearning()
+                render()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        store.addListener(settingsChanged)
+    }
+
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onCreateInputView(): View = KeyboardView(
+        this, ::press, ::select, ::page, ::openSettings,
+    ).also {
+        keyboard = it
+        render()
+    }
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        if (restarting) activeEditor()?.finish()
+        super.onStartInput(attribute, restarting)
+        editor = null
+        resetEngine()
+        if (learningDirty) retireEngine()
+        editorInfo = attribute
+        val connection = currentInputConnection
+        if (attribute != null && connection != null) {
+            editor = AndroidInputConnectionAdapter(connection, attribute.initialSelStart, attribute.initialSelEnd)
+        }
+        shifted = false
+        layer = when (attribute?.inputType?.and(InputType.TYPE_MASK_CLASS)) {
+            InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> KeyLayer.Numbers
+            else -> KeyLayer.Letters
+        }
+        refreshResources(retry = true)
+        updateLearning()
+        render()
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        refreshResources()
+        render()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        if (!finishingInput) {
+            activeEditor()?.finish()
+            resetEngine()
+            render()
+        }
+    }
+
+    override fun onFinishInput() {
+        activeEditor()?.finish()
+        editor = null
+        editorInfo = null
+        resetEngine()
+        if (learningDirty) retireEngine()
+        updateLearning()
+        render()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int,
+    ) {
+        val target = activeEditor() ?: return
+        if (!target.updateSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)) {
+            target.finish()
+            resetEngine()
+            render()
+        }
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        store.removeListener(settingsChanged)
+        loadRequest++
+        retireEngine()
+        engineLoader.shutdown()
+        keyboard = null
+        super.onDestroy()
+    }
+
+    private fun activeEditor(): AndroidInputConnectionAdapter? =
+        editor?.takeIf { it.isBoundTo(currentInputConnection) }
+
+    private fun policy(): EditorPolicy = EditorPolicy.from(
+        editorInfo?.inputType ?: InputType.TYPE_NULL, editorInfo?.imeOptions ?: 0,
+        activeEditor() != null, resources?.learningEnabled == true,
+    )
+
+    private fun canCompose() = policy().canCompose
+
+    private fun updateLearning() {
+        val consent = try { store.read().learningEnabled } catch (_: Exception) { false }
+        val allowed = consent && policy().canLearn
+        if (allowed == learningAllowed) return
+        val session = engine ?: return
+        try {
+            session.setLearning(allowed)
+            learningAllowed = allowed
+        } catch (_: NativeImeException) {
+            session.close()
+            engine = null
+            frame = null
+            learningAllowed = false
+        }
+    }
+
+    private fun retireEngine() {
+        val previous = engine ?: return
+        val persist = learningDirty
+        learningAllowed = false
+        learningDirty = false
+        engine = null
+        engineLoader.execute {
+            previous.use {
+                if (persist) try { it.persist() } catch (_: NativeImeException) { }
+            }
+        }
+    }
+
+    private fun refreshResources(retry: Boolean = false) {
+        if (frame?.active == true) return
+        val next = try { store.read() } catch (_: Exception) { return }
+        if (next == resources && (loading || engine != null || !retry)) return
+        resources = next
+        scheme = next.scheme
+        retireEngine()
+        frame = null
+        val request = ++loadRequest
+        val dictionary = next.dictionary
+        loading = dictionary != null
+        if (dictionary == null) return
+        engineLoader.execute {
+            val prepared = try {
+                val learning = if (next.learningEnabled) store.learningDirectory() else null
+                RustSession.open(dictionary, next.scheme, learning)
+            } catch (_: Exception) {
+                null
+            } catch (_: LinkageError) {
+                null
+            }
+            main.post {
+                if (request != loadRequest || destroyed) prepared?.close()
+                else {
+                    loading = false
+                    engine = prepared
+                    updateLearning()
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun press(key: Key) {
+        val target = activeEditor() ?: return
+        val active = frame?.active == true
+        when (key.action) {
+            KeyAction.Language -> {
+                if (active) {
+                    process(InputEvent(EventKind.Enter))
+                    if (frame?.active == true) return
+                }
+                chinese = !chinese
+                shifted = false
+                layer = KeyLayer.Letters
+            }
+            KeyAction.Layer -> {
+                layer = if (layer == KeyLayer.Letters) KeyLayer.Numbers else KeyLayer.Letters
+            }
+            KeyAction.Shift -> shifted = !shifted
+            KeyAction.Picker -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
+            KeyAction.Escape -> clear(target)
+            KeyAction.Backspace -> if (active) process(InputEvent(EventKind.Backspace)) else target.deleteBackward()
+            KeyAction.Space -> if (active) process(InputEvent(EventKind.Space)) else target.commit(" ")
+            KeyAction.Confirm -> when {
+                active && scheme == InputScheme.NineKey -> process(InputEvent(EventKind.Space))
+                active -> process(InputEvent(EventKind.Enter))
+                else -> confirmEditor(target)
+            }
+            KeyAction.Text -> {
+                val code = key.value.singleOrNull()
+                val compose = chinese && layer == KeyLayer.Letters && engine != null && canCompose()
+                when {
+                    compose && scheme == InputScheme.NineKey && code != null && code in '1'..'9' ->
+                        process(InputEvent(EventKind.Digit, code.digitToInt()))
+                    compose && code != null && code in 'a'..'z' -> process(InputEvent(EventKind.Char, code.code))
+                    else -> {
+                        if (active) process(InputEvent(EventKind.Space))
+                        if (frame?.active != true && activeEditor() === target) {
+                            if (target.commit(key.value) && code?.isUpperCase() == true) shifted = false
+                        }
+                    }
+                }
+            }
+        }
+        render()
+    }
+
+    private fun clear(target: AndroidInputConnectionAdapter) {
+        if (!target.replaceCompositionWithEmpty()) target.finish()
+        resetEngine()
+    }
+
+    private fun confirmEditor(target: AndroidInputConnectionAdapter) {
+        val info = editorInfo ?: return
+        val options = info.imeOptions
+        val action = options and EditorInfo.IME_MASK_ACTION
+        if (options and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0 &&
+            action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED &&
+            target.performAction(action)) return
+        target.commit("\n")
+    }
+
+    private fun select(token: CandidateToken) {
+        val current = frame ?: return
+        if (!token.matches(editorGeneration, current)) return
+        val kind = if (token.pinyin) EventKind.SelectPinyin else EventKind.Select
+        process(InputEvent(kind, token.index))
+        render()
+    }
+
+    private fun page(delta: Int, editor: Long, session: Long, generation: Long) {
+        val current = frame ?: return
+        if (!current.active || editor != editorGeneration || session != current.sessionId ||
+            generation != current.generation) return
+        process(InputEvent(EventKind.Page, delta))
+        render()
+    }
+
+    private fun process(event: InputEvent) {
+        val target = activeEditor() ?: return
+        if (!canCompose()) return
+        updateLearning()
+        val session = engine ?: return
+        val next = try { session.process(event) } catch (_: NativeImeException) {
+            target.finish()
+            learningDirty = false
+            retireEngine()
+            frame = null
+            editorGeneration++
+            refreshAfterFailure()
+            return
+        }
+        val applied = if (next.commit != null && !target.commit(next.commit)) false else when {
+            next.active -> target.compose(next.displayPinyin.ifEmpty { next.rawInput })
+            next.commit != null -> true
+            else -> target.replaceCompositionWithEmpty()
+        }
+        if (applied) {
+            if (learningAllowed && next.commit != null &&
+                (event.kind == EventKind.Select || event.kind == EventKind.Space)) learningDirty = true
+            frame = next.takeIf { it.active }
+            if (frame == null) main.post { if (!destroyed) { refreshResources(); render() } }
+        } else {
+            target.finish()
+            // Discard in-memory learning when the host rejects a potential commit.
+            if (learningAllowed && next.commit != null) {
+                learningDirty = false
+                retireEngine()
+                refreshAfterFailure()
+            }
+            resetEngine()
+        }
+    }
+
+    private fun refreshAfterFailure() {
+        main.post { if (!destroyed) { refreshResources(retry = true); render() } }
+    }
+
+    private fun resetEngine() {
+        frame = null
+        editorGeneration++
+        try { engine?.process(InputEvent(EventKind.Reset)) } catch (_: NativeImeException) {
+            engine?.close()
+            engine = null
+        }
+    }
+
+    private fun render() {
+        val chineseLayout = chinese && canCompose() && (engine != null || scheme != InputScheme.NineKey)
+        val message = when {
+            !chinese || !canCompose() || engine != null -> null
+            loading -> "正在加载词库…"
+            else -> "打开设置安装基础词库"
+        }
+        keyboard?.render(editorGeneration, frame, KeyboardLayout.rows(chineseLayout, scheme, layer, shifted), message)
+    }
+
+    private fun openSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}

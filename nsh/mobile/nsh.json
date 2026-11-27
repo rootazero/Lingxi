@@ -1,0 +1,13 @@
+{
+  "name": "lingxi-mobile",
+  "id": "dev.lingxi.android",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": "=0.6.0",
+  "capabilities": {
+    "host": [
+      "imeStatus", "openImeSettings", "showImePicker", "settings",
+      "applySettings", "dictionaryStatus", "dictionaryCommand"
+    ]
+  }
+}

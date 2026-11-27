@@ -10,7 +10,7 @@
 
 ## NSH cross-platform desktop and IME boundary (2026-11-13)
 
-The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md). It records a shared desktop TSX surface for Windows/Linux and an independent Android IME surface. The current implementation status is deliberately asymmetric: Windows desktop is implemented and tested; Linux and Android are design-defined but native implementation and acceptance are blocked by unavailable target environments.
+The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-11-13-nsh-cross-platform-ui-design.md). Windows desktop is implemented and tested. Android has a native IME and an NSH settings surface, with emulator verification recorded below. Linux remains design-defined and awaits a native runner and display backend.
 
 ### Shared contract and ownership
 
@@ -18,7 +18,7 @@ The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-1
 - The desktop contract retains `DesktopHost`, `DesktopSnapshot`, `DesktopSettings`, `SettingsResult`, `DesktopInfo`, `InfoResult`, `CandidateItem`, `DesktopKey`, and `DesktopStatus`, with `snapshot()`, `processKey(key)`, `select(index)`, `settings()`, `applySettings(settings)`, `reloadConfig()`, `info()`, `persist()`, and one-shot `consumeCommit()` semantics. Snapshots are owned values, candidate selection uses absolute indices, and `rawInput` remains distinct from `displayPinyin`.
 - `platform-only/windows` owns Windows lifecycle, `%APPDATA%/Lingxi` configuration, FFI lifetime and the process dictionary worker. Production resources come from a verified compatible release in `dict/`; `core/data/out` remains a development/test input and the independent data build source.
 - Future `platform-only/linux` owns XDG configuration/data paths, Linux resource resolution, lifecycle, and a host implementing the same logical desktop contract after a Linux runner and display backend are available.
-- Future Android code owns `LingxiInputMethodService`, mobile layout, and `AndroidInputConnectionAdapter`. It shares typed input/frame/settings values and core/FFI semantics only; it does not share desktop windows, resize events, workbench initialization, or fixed desktop candidate widths.
+- `platform-only/android` owns `LingxiInputMethodService`, mobile layout, app-private resources, and `AndroidInputConnectionAdapter`. The Kotlin host uses the shared Track A FFI via JNI. `nsh/mobile` renders management and settings through the Android `NshView` host contract.
 - `core/` and `core/crates/ffi` remain platform-independent. Platform hosts may copy ABI results into owned frames, but platform UI types and borrowed C pointers do not cross into TypeScript or Kotlin.
 
 ### 桌面候选框导航
@@ -31,7 +31,7 @@ The approved NSH boundary is [the 2026-11-13 design](../superpowers/specs/2026-1
 | --- | --- | --- |
 | Windows desktop | Implemented and tested | Windows Rust tests, `nsh check`, `nsh test`, release package, real input/settings/visual evidence, and resource/config failure evidence. The real-screen first-candidate P95 is still 33.9529 ms, above the 20 ms target; installer and signing remain incomplete. |
 | Linux desktop | Design-defined; blocked | A runnable Linux environment and display backend; Linux host/resource/config tests; real window input/settings/resize; screenshots; and separate P50/P95/P99 measurements. Windows cross-build or headless output cannot satisfy this gate. |
-| Android IME | Design-defined; blocked | Reproducible JDK/Gradle/Kotlin/SDK/NDK versions; JVM, emulator, and device lifecycle/input tests; real `InputConnection` composition/commit evidence; screenshots; and separate P50/P95/P99 measurements. |
+| Android IME | Implemented with x86_64 emulator coverage | [Android verification](../superpowers/verification/2026-11-27-android-ime-nsh.md) records toolchain, builds, device results, and remaining support gates for lifecycle, real `InputConnection` input, accessibility, and P50/P95/P99 measurements. |
 
 Unsupported or unverified local toolchains stop at the corresponding gate. The complete evidence ledger is [the cross-platform validation report](../superpowers/verification/2026-11-13-nsh-cross-platform-ui.md).
 
@@ -39,7 +39,7 @@ Unsupported or unverified local toolchains stop at the corresponding gate. The c
 
 - 完整词库独立构建，规范输入仍为 `core/data/out/base.lx` + `domain.lx` 与配套词表、辅助码及许可；App 不内置词库，`seed.lx` 仅作显式开发 / 测试输入。该规则替代早期 bundle 资源契约。
 - 发布渠道与兼容协议见 [独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)。宿主下载、校验和原子安装，输入路径与 iOS 键盘不下载；Swift 的 `LingxiDictionaryStorage` 仅提供本地协议与安装读取，联网的 `LingxiDictionaryDistribution` 只进入宿主。
-- 安装目录与 `config.json` 同根：macOS Application Support/Lingxi、Windows `%APPDATA%/Lingxi`、Linux XDG config/lingxi、iOS App Group、Android 私有 filesDir；统一 `dict/base`、`dict/extensions`、`dict/auxiliary`，官方版本和用户导入分开，持久引用相对根目录。Linux / Android 当前只规定契约，尚无运行实现。
+- 安装目录与 `config.json` 同根：macOS Application Support/Lingxi、Windows `%APPDATA%/Lingxi`、Linux XDG config/lingxi、iOS App Group、Android 私有 filesDir；统一 `dict/base`、`dict/extensions`、`dict/auxiliary`，官方版本和用户导入分开，持久引用相对根目录。Android 已实现应用私有目录下的验证和原子激活。Linux 仍遵循上述资源契约。
 - App 构建 gate 拒绝混入词库；独立资源发布 gate 校验版本、依赖、原生格式、SHA-256、大小与许可。生产打包必须显式提供 HTTPS `LINGXI_DICTIONARY_CHANNEL_URL`；本地测试不伪造生产渠道。
 - iOS 键盘扩展在资源不可用时必须明确失败并保留可诊断信息，不能静默切到空引擎；学习目录不可用只关闭学习，不关闭 L1。
 

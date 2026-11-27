@@ -706,7 +706,7 @@ impl Engine {
                 }
                 None
             }
-            KeyEvent::Space if nine && !self.nine_key_has_covering_candidate() => None,
+            KeyEvent::Space if !self.can_confirm_candidate(0) => None,
             KeyEvent::Space => self.select(0, intent),
             KeyEvent::Select(index) => self.select(index, intent),
             KeyEvent::Enter
@@ -870,9 +870,13 @@ impl Engine {
         self.relattice();
     }
 
-    fn nine_key_has_covering_candidate(&self) -> bool {
+    /// Implicit confirmation in nine-key mode requires a candidate covering the entire input.
+    pub fn can_confirm_candidate(&self, index: u32) -> bool {
+        if self.config.scheme != InputScheme::NineKey {
+            return true;
+        }
         let (sentences, candidates) = self.candidate_list();
-        candidates.first().is_some_and(|c| {
+        candidates.get(index as usize).is_some_and(|c| {
             usize::from(c.key_span) == self.composition.keys.len()
                 && !matches!(c.kind, CandidateKind::English)
                 && (!matches!(c.kind, CandidateKind::Raw)

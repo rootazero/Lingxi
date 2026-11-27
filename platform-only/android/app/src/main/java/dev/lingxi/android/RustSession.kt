@@ -1,0 +1,107 @@
+package dev.lingxi.android
+
+import android.os.SystemClock
+import java.io.File
+
+internal enum class InputScheme(val abiValue: Int, val label: String) {
+    Quanpin(0, "全拼 26 键"), Xiaohe(1, "小鹤双拼"), Ziranma(2, "自然码双拼"),
+    Microsoft(3, "微软双拼"), Sogou(4, "搜狗双拼"), Abc(5, "智能 ABC 双拼"),
+    Jiajia(6, "拼音加加双拼"), Ziguang(7, "紫光双拼"), NineKey(8, "全拼九宫格"),
+}
+
+internal enum class EventKind(val abiValue: Int) {
+    Char(1), Backspace(2), Space(3), Enter(4), Select(5), Page(7), Reset(9), Digit(10), SelectPinyin(11),
+}
+
+internal data class InputEvent(val kind: EventKind, val argument: Int = 0)
+
+internal data class InputFrame(
+    val sessionId: Long,
+    val generation: Long,
+    val preedit: String,
+    val rawInput: String,
+    val displayPinyin: String,
+    val commit: String?,
+    val candidates: Array<String>,
+    val pinyinChoices: Array<String>,
+    val windowStart: Int,
+    val hasMore: Boolean,
+    val active: Boolean,
+)
+
+internal data class CandidateToken(
+    val editorGeneration: Long,
+    val sessionId: Long,
+    val generation: Long,
+    val index: Int,
+    val pinyin: Boolean,
+) {
+    fun matches(currentEditor: Long, frame: InputFrame): Boolean {
+        if (editorGeneration != currentEditor || sessionId != frame.sessionId || generation != frame.generation) {
+            return false
+        }
+        return if (pinyin) index in frame.pinyinChoices.indices
+            else index - frame.windowStart in frame.candidates.indices
+    }
+}
+
+internal class RustSession private constructor(private var handle: Long) : AutoCloseable {
+    fun process(event: InputEvent): InputFrame =
+        NativeIme.process(handle, event.kind.abiValue, event.argument, SystemClock.uptimeMillis())
+
+    fun setLearning(enabled: Boolean) = NativeIme.setLearning(handle, enabled)
+
+    fun persist() = NativeIme.persist(handle)
+
+    override fun close() {
+        if (handle != 0L) {
+            NativeIme.destroy(handle)
+            handle = 0L
+        }
+    }
+
+    companion object {
+        fun dictionaryEntryCount(dictionary: File): Int =
+            NativeIme.dictionaryEntryCount(dictionary.absolutePath.toByteArray(Charsets.UTF_8))
+
+        fun modificationTime(file: File): LongArray = NativeIme.modificationTime(file.absolutePath.utf8())
+
+        fun open(dictionary: File, scheme: InputScheme, learnDir: File? = null): RustSession =
+            RustSession(NativeIme.create(dictionary.absolutePath.utf8(), scheme.abiValue, learnDir?.absolutePath?.utf8()))
+
+        fun open(dictionary: InstalledDictionary, scheme: InputScheme, learnDir: File? = null): RustSession {
+            val root = dictionary.distributionRoot ?: return open(dictionary.file, scheme, learnDir)
+            val receipts = DistributionReceipt.read(root)
+            val paths = receipts.flatMap { receipt ->
+                listOf(receipt.id.utf8(), receipt.relativePath.utf8(), receipt.sha256.utf8(),
+                    if (receipt.sidecarRole == 0L) byteArrayOf() else File(root, receipt.relativePath).absolutePath.utf8())
+            }.toTypedArray()
+            val metadata = receipts.flatMap { listOf(it.size, it.modifiedSeconds, it.modifiedNanoseconds, it.sidecarRole) }
+            return RustSession(NativeIme.createDistribution(
+                dictionary.file.absolutePath.utf8(), root.absolutePath.utf8(),
+                File(root, "manifest.json").readBytes(), dictionary.version.utf8(),
+                scheme.abiValue, learnDir?.absolutePath?.utf8(), paths, metadata.toLongArray(),
+            ))
+        }
+
+        private fun String.utf8() = toByteArray(Charsets.UTF_8)
+    }
+}
+
+internal class NativeImeException(message: String) : IllegalStateException(message)
+
+internal object NativeIme {
+    init { System.loadLibrary("lingxi_android") }
+
+    external fun create(path: ByteArray, scheme: Int, learnDir: ByteArray?): Long
+    external fun createDistribution(
+        base: ByteArray, root: ByteArray, manifest: ByteArray, releaseId: ByteArray, scheme: Int, learnDir: ByteArray?,
+        fields: Array<ByteArray>, metadata: LongArray,
+    ): Long
+    external fun modificationTime(path: ByteArray): LongArray
+    external fun dictionaryEntryCount(path: ByteArray): Int
+    external fun setLearning(handle: Long, enabled: Boolean)
+    external fun persist(handle: Long)
+    external fun process(handle: Long, kind: Int, argument: Int, uptime: Long): InputFrame
+    external fun destroy(handle: Long)
+}

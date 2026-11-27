@@ -64,7 +64,10 @@ public final class VoicePipeline: NSObject {
         self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
         Self.startupLog.notice("created \(String(describing: ObjectIdentifier(self)), privacy: .public) enabled=\(host.settings.enabled)")
-        self.hotkeyMonitor?.onStart = { [weak self] in self?.start() }
+        self.hotkeyMonitor?.onStart = { [weak self] in
+            guard let self else { return }
+            self.start(replacingCurrentTake: Self.hotkeyCanReplaceTake(in: self.host.state))
+        }
         self.hotkeyMonitor?.onStop = { [weak self] in self?.stop() }
         self.hotkeyMonitor?.onCancel = { [weak self] in self?.cancel() }
         self.hotkeyMonitor?.onStatusChange = { [weak self] status in
@@ -148,15 +151,18 @@ public final class VoicePipeline: NSObject {
     }
 
     public func start() {
+        start(replacingCurrentTake: false)
+    }
+
+    private func start(replacingCurrentTake: Bool) {
         Self.startupLog.notice("trigger \(String(describing: ObjectIdentifier(self)), privacy: .public) active=\(self.isActivated) target=\(self.targetAdapter.isAvailable)")
         refreshRefinementRoute()
         guard host.settings.enabled else { return }
-        guard host.currentTake == nil else {
+        guard replacingCurrentTake || host.currentTake == nil else {
             overlay.show()
             return
         }
         let anchor = targetAdapter.currentOverlayAnchor()
-        overlay.show(anchor: anchor)
         if let modelController {
             let locale = Locale(identifier: host.settings.selectedLocaleIdentifier)
             Task { [weak self] in
@@ -164,7 +170,7 @@ public final class VoicePipeline: NSObject {
                 self?.overlay.updateModelStatus(status)
             }
         }
-        overlay.start()
+        overlay.start(anchor: anchor, replacingCurrentTake: replacingCurrentTake)
     }
 
     public func stop() {
@@ -273,15 +279,18 @@ public final class VoicePipeline: NSObject {
             lastLoggedPhase = phase
             Self.startupLog.notice("host state=\(Self.diagnosticDescription(of: state), privacy: .public)")
         }
-        let active: Bool
-        switch state {
-        case .idle, .completed, .cancelled, .failed:
-            active = false
-        case .preparing, .capturing, .finalizing, .awaitingRefinement, .publishing:
-            active = true
-        }
-        hotkeyMonitor?.setTakeActive(active)
+        // On supersession the host reports A's cancellation with B already installed.
+        // Do not reset the reducer or lose B's key-up during that intermediate state.
+        let active = host.currentTake != nil
+        hotkeyMonitor?.setTakeActive(active, allowsNewPress: Self.hotkeyCanReplaceTake(in: state))
         if !active { overlay.updateAudioLevel(0) }
+    }
+
+    private static func hotkeyCanReplaceTake(in state: VoiceHostState) -> Bool {
+        switch state {
+        case .finalizing, .awaitingRefinement: true
+        default: false
+        }
     }
 
     /// Phase and failure reason only; never transcript text.

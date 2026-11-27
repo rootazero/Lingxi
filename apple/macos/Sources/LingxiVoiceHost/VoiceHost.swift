@@ -352,8 +352,8 @@ public final class VoiceHost {
                 return
             }
             guard isCurrent(take) else { return }
-            // Publish the dispatch intent before crossing the actor boundary, so a cancel which
-            // wins that race still fences the pending provider registration.
+            // Record that native work may need releasing. This call stays in pipelineTask,
+            // whose cancellation also fences registration if it hasn't reached the provider.
             dispatchedProviderTake = take
             let events = try await provider.start(take: take, locale: locale, audio: audio)
             guard isCurrent(take) else { return }

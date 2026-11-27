@@ -15,6 +15,7 @@ public enum VoiceHotkeyMonitorStatus: Equatable, Sendable {
 @MainActor
 public enum VoiceHotkeyMonitorEvent: Equatable, Sendable {
     case keyDown(keyCode: UInt16, modifiers: UInt64)
+    case keyRepeat(keyCode: UInt16)
     case keyUp(keyCode: UInt16, modifiers: UInt64)
     case flagsChanged(modifiers: UInt64)
     case escape
@@ -93,6 +94,9 @@ public final class SystemVoiceHotkeyEventTapDriver: VoiceHotkeyEventTapDriver {
         case .keyDown:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             if keyCode == 53 { return handler?(.escape) ?? false }
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+                return handler?(.keyRepeat(keyCode: keyCode)) ?? false
+            }
             return handler?(.keyDown(keyCode: keyCode, modifiers: event.flags.rawValue)) ?? false
         case .keyUp:
             return handler?(.keyUp(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), modifiers: event.flags.rawValue)) ?? false
@@ -118,6 +122,7 @@ public final class VoiceHotkeyMonitor {
     private var reducer: VoiceHotkeyReducer
     private var paused = false
     private var takeActive = false
+    private var allowsNewPress = false
     // Preserve the consumed key-up even when the required modifier is released first.
     private var triggerKeyConsumed = false
 
@@ -180,8 +185,9 @@ public final class VoiceHotkeyMonitor {
         return true
     }
 
-    public func setTakeActive(_ active: Bool) {
+    public func setTakeActive(_ active: Bool, allowsNewPress: Bool = false) {
         takeActive = active
+        self.allowsNewPress = active && allowsNewPress
         if !active {
             reducer.reset()
             triggerKeyConsumed = false
@@ -203,6 +209,8 @@ public final class VoiceHotkeyMonitor {
             return true
         case let .keyDown(keyCode, modifiers):
             return handle(.keyDown(keyCode: keyCode, modifiers: modifiers))
+        case let .keyRepeat(keyCode):
+            return keyCode == hotkey.keyCode && triggerKeyConsumed
         case let .keyUp(keyCode, modifiers):
             return handle(.keyUp(keyCode: keyCode, modifiers: modifiers))
         case let .flagsChanged(modifiers):
@@ -227,8 +235,11 @@ public final class VoiceHotkeyMonitor {
         guard let action else { return consumed }
         switch action {
         case .start:
-            guard !takeActive else { return consumed }
+            // A released take may still own Esc while draining or refining. The reducer's
+            // next press is a separate intent, not a continuation of that take.
+            guard !takeActive || allowsNewPress else { return consumed }
             takeActive = true
+            allowsNewPress = false
             onStart?()
         case .stop:
             guard takeActive else { return consumed }
@@ -243,6 +254,7 @@ public final class VoiceHotkeyMonitor {
         triggerKeyConsumed = false
         guard takeActive else { return }
         takeActive = false
+        allowsNewPress = false
         onCancel?()
     }
 

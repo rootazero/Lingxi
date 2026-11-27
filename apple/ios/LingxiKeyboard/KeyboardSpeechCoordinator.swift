@@ -105,8 +105,8 @@ final class KeyboardSpeechCoordinator {
         guard let take else { return }
         task = Task { [weak self] in
             guard let self else { return }
-            await capture.stop()
-            await speech.stop()
+            await capture.stop(take: take)
+            await speech.stop(take: take)
             guard isCurrent(take) else { return }
             self.take = nil
             self.status = .idle
@@ -115,8 +115,8 @@ final class KeyboardSpeechCoordinator {
     }
 
     private func stopCurrent(_ take: VoiceTake) async {
-        await capture.stop()
-        await speech.stop()
+        await capture.stop(take: take)
+        await speech.stop(take: take)
         guard isCurrent(take) else { return }
         self.take = nil
         task = nil
@@ -127,8 +127,10 @@ final class KeyboardSpeechCoordinator {
     private func cancel(message: String?) {
         task?.cancel()
         task = nil
-        capture.cancel()
-        Task { await speech.cancel() }
+        if let take {
+            capture.cancel(take: take)
+            Task { await speech.cancel(take: take) }
+        }
         take = nil
         status = message.map(Status.failed) ?? .idle
         onChange()
@@ -136,8 +138,8 @@ final class KeyboardSpeechCoordinator {
 
     private func fail(take: VoiceTake, message: String) {
         guard isCurrent(take) else { return }
-        capture.cancel()
-        Task { await speech.cancel() }
+        capture.cancel(take: take)
+        Task { await speech.cancel(take: take) }
         self.take = nil
         task = nil
         status = .failed(message)

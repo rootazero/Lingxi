@@ -17,7 +17,7 @@ struct AudioCaptureTests {
 
         #expect(probe.converterCallsDuringCallback == 0)
         await waitUntil { converter.count > 0 }
-        await capture.stop()
+        await capture.stop(take: take)
         for await _ in stream {}
     }
 
@@ -26,9 +26,10 @@ struct AudioCaptureTests {
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
         let levels = LevelProbe()
         capture.onAudioLevel = { _, level in levels.record(level) }
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let stream = try capture.start(take: take)
         source.emit(marker: 0.75)
-        await capture.stop()
+        await capture.stop(take: take)
         for await _ in stream {}
         #expect(abs((levels.latest ?? 0) - 0.75) < 0.001)
     }
@@ -67,7 +68,8 @@ struct AudioCaptureTests {
     func testOversizedTapBuffersAreDeliveredWithoutLoss(frames: AVAudioFrameCount, callbacks: Int) async throws {
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let stream = try capture.start(take: take)
         // Consume concurrently like the recognizer feeder; the converted queue is deliberately bounded.
         let collected = Task {
             var samples: [Float] = []
@@ -81,7 +83,7 @@ struct AudioCaptureTests {
             source.emitRamp(frames: frames, offset: Float(callback) * Float(frames))
         }
 
-        await capture.stop()
+        await capture.stop(take: take)
 
         #expect(await collected.value == (0..<Int(frames) * callbacks).map(Float.init))
     }
@@ -95,7 +97,7 @@ struct AudioCaptureTests {
         source.emit()
         source.emit()
 
-        await capture.stop()
+        await capture.stop(take: take)
 
         let sequences = await collectSequences(from: stream)
         #expect(sequences == [0, 1, 2])
@@ -110,12 +112,12 @@ struct AudioCaptureTests {
         let oldStream = try capture.start(take: oldTake)
         source.emit()
         converter.waitUntilFirstConversionStarted()
-        capture.cancel()
+        capture.cancel(take: oldTake)
 
         let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
         let newStream = try capture.start(take: newTake)
         source.emit()
-        await capture.stop()
+        await capture.stop(take: newTake)
         converter.releaseFirstConversion()
 
         let oldSequences = await collectSequences(from: oldStream)
@@ -131,15 +133,16 @@ struct AudioCaptureTests {
         let source = FakeCaptureSource()
         let converter = DelayedConverter()
         let capture = AudioCapture(source: source, converter: converter, routeMonitor: FakeRouteMonitor())
-        let oldStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let oldStream = try capture.start(take: oldTake)
         source.emit()
         converter.waitUntilFirstConversionStarted()
 
-        capture.cancel()
+        capture.cancel(take: oldTake)
         let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
         let newStream = try capture.start(take: newTake)
         source.emit()
-        await capture.stop()
+        await capture.stop(take: newTake)
         converter.releaseFirstConversion()
 
         #expect((await collectSequences(from: oldStream)).isEmpty)
@@ -159,13 +162,13 @@ struct AudioCaptureTests {
         source.emit(marker: 1)
         converter.waitUntilFirstConversionStarted()
 
-        capture.cancel()
+        capture.cancel(take: oldTake)
         let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
         let newStream = try capture.start(take: newTake)
         source.emit(marker: 2)
         source.emitLate(handlerIndex: 0, marker: 9)
         converter.releaseFirstConversion()
-        await capture.stop()
+        await capture.stop(take: newTake)
 
         #expect(await collectSequences(from: oldStream).isEmpty)
         #expect(await collectFirstSamples(from: newStream) == [2])

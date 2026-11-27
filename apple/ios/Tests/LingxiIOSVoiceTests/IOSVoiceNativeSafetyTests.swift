@@ -4,6 +4,51 @@ import Testing
 @testable import LingxiIOSVoice
 
 @MainActor struct IOSVoiceNativeSafetyTests {
+    @Test(arguments: [false, true])
+    func actualNativeRestartWaitsForReleaseAtDeadline(timesOut: Bool) async throws {
+        let bridge = RecordingNativeVoiceEngine(try IOSRustVoiceBridge())
+        let owner = IOSVoiceEngineOwner(factory: { bridge })
+        let clock = HostManualVoiceClock()
+        let capture = TestCapture(); let speech = TestSpeech(); let gate = TestGate()
+        let target = VoiceTargetToken(); var writes: [String] = []
+        await speech.holdCancellation(at: gate)
+        defer { gate.open(); owner.close() }
+        let host = IOSMainAppVoiceHost(owner: owner,
+            configuration: IOSMainAppVoiceConfiguration(settings: IOSVoiceSettings(enabled: true), revision: 1),
+            permissions: TestPermission(), inventory: TestInventory(value: .ready), capture: capture, speech: speech,
+            clock: clock, environment: { IOSVoiceEnvironment(foreground: true, secure: false, target: target, targetRevision: 1) },
+            output: { text, _ in writes.append(text); return .accepted })
+        host.start(); await settle { host.state == .listening }
+        let a = try #require(host.currentTake)
+        let staleStream = await speech.continuation
+        host.start(); await settle { gate.enteredCount == 1 && clock.count == 1 }
+        let b = try #require(host.currentTake)
+        clock.advance(1_999)
+        #expect(host.state == .preparing && host.currentTake == b && capture.starts == 1)
+        #expect(bridge.lifecycle == [.start, .cancel, .dispose])
+        #expect(bridge.lifecycleTakes == [a, a, a])
+        if timesOut {
+            clock.advance(1)
+            await settle { host.state == .failed("audio_cleanup_pending") }
+            #expect(host.currentTake == nil && capture.starts == 1)
+            gate.open(); await settle { owner.resource?.released == true }
+            #expect(capture.starts == 1 && bridge.lifecycle == [.start, .cancel, .dispose])
+            host.start(); await settle { host.state == .listening }
+            #expect(host.currentTake != b && capture.starts == 2)
+            #expect(bridge.lifecycle == [.start, .cancel, .dispose, .start])
+            return
+        }
+        gate.open(); await settle { host.state == .listening }
+        #expect(host.currentTake == b && capture.starts == 2)
+        #expect(bridge.lifecycle == [.start, .cancel, .dispose, .start])
+        #expect(bridge.lifecycleTakes == [a, a, a, b] && bridge.startOutcomes == [.applied, .applied])
+        staleStream?.yield(.final(a, "discarded old stream"))
+        await speech.send(.final(a, "discarded mismatched take"))
+        host.finish(); await settle { host.state == .completed }
+        #expect(writes == ["raw"])
+        #expect(bridge.finalTakes == [b])
+    }
+
     @Test(arguments: ["cancel", "suspend", "interrupt", "environment", "reconfigure", "refresh", "download", "finish", "start"])
     func retiredLifecycleCannotTouchReplacementNativeTake(action: String) async throws {
         let rig = try NativeVoiceRig(); let inventory = LifecycleInventory(); rig.inventory = inventory
@@ -142,6 +187,7 @@ import Testing
         let rig = try NativeVoiceRig(); rig.permission.microphone = .notDetermined
         defer { rig.owner.close() }
         rig.host.start(); await settle { rig.permission.pending != nil }
+        let oldPipeline = try #require(rig.host.pipeline)
         switch reason {
         case "cancel": rig.host.cancel()
         case "suspend": rig.host.suspendAdmission()
@@ -153,16 +199,23 @@ import Testing
         }
         #expect(rig.bridge.privacy == .closed)
         rig.permission.resolve(.authorized)
-        await settle { await rig.speech.cancels > 0 }
+        await oldPipeline.value
+        #expect(rig.host.currentTake == nil)
+        #expect(await !rig.speech.isStarted)
+        #expect(await rig.speech.cancels == 0)
         #expect(rig.capture.starts == 0 && rig.writes.isEmpty)
     }
     @Test func actualNativeModelWaitCannotResumeAfterCancellation() async throws {
         let rig = try NativeVoiceRig(); let inventory = HeldInventory(); rig.inventory = inventory
         defer { rig.owner.close() }
         rig.host.start(); await settle { await inventory.waiting }
+        let oldPipeline = try #require(rig.host.pipeline)
         rig.host.cancel()
         await inventory.resolve()
-        await settle { await rig.speech.cancels > 0 }
+        await oldPipeline.value
+        #expect(rig.host.currentTake == nil)
+        #expect(await !rig.speech.isStarted)
+        #expect(await rig.speech.cancels == 0)
         #expect(rig.capture.starts == 0 && rig.writes.isEmpty && rig.bridge.privacy == .closed)
     }
     @Test(arguments: [VoicePermissionStatus.denied, .restricted, .notDetermined])
@@ -189,6 +242,31 @@ import Testing
         rig.host.finish(); rig.host.cancel()
         #expect(rig.writes == ["raw"])
     }
+}
+
+@MainActor private final class RecordingNativeVoiceEngine: IOSVoiceEngine {
+    let bridge: IOSRustVoiceBridge
+    var lifecycle: [VoicePayload] = []
+    var lifecycleTakes: [VoiceTake] = []
+    var startOutcomes: [VoiceOutcome] = []
+    var finalTakes: [VoiceTake] = []
+    init(_ bridge: IOSRustVoiceBridge) { self.bridge = bridge }
+    var privacy: VoicePrivacySnapshot { bridge.privacy }
+    var generation: UInt64 { bridge.generation }
+    func close() { bridge.close() }
+    func updatePrivacy(_ value: VoicePrivacySnapshot) throws -> VoicePrivacyUpdateResult { try bridge.updatePrivacy(value) }
+    func process(_ input: VoiceInput) throws -> VoiceFrame {
+        let frame = try bridge.process(input)
+        switch input.payload {
+        case .start, .cancel, .dispose:
+            lifecycle.append(input.payload); lifecycleTakes.append(input.take)
+        case .final: finalTakes.append(input.take)
+        default: break
+        }
+        if input.payload == .start { startOutcomes.append(frame.outcome) }
+        return frame
+    }
+    func deliver(_ result: VoiceProviderResult) throws -> VoiceFrame { try bridge.deliver(result) }
 }
 
 @MainActor final class NativeVoiceRig {

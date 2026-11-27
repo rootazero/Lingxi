@@ -19,6 +19,9 @@ fn real_tsf_replaces_only_the_owned_inline_range_once() {
                 let inline = Inline::start(&edit, cookie, &caret)?;
                 inline.replace(cookie, &"nihao".encode_utf16().collect::<Vec<_>>())?;
                 inline.move_caret_to_end(&edit, cookie)?;
+                if inline.replace_if(cookie, &[0x4f60], || false)? {
+                    return Err(windows::Win32::Foundation::E_FAIL.into());
+                }
                 if !inline.owns_caret(cookie, &selection(&edit, cookie)?, b"nihao")?
                     || attempt.enter_write(1) != Admission::Write
                 {

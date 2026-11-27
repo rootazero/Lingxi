@@ -352,7 +352,8 @@ export function Preferences(props: {
     return (
       <>
         <PreferenceSection title="候选">
-          <GeneralNumberChoice label="每页候选数" testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
+          <GeneralNumberChoice label={props.settings.candidateOrientation === "vertical" ? "每页候选上限" : "每行候选上限"}
+            testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
             onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
           <PreferenceFormRow label="翻页键">
             <Select testID="settings-paging-keys" accessibilityLabel="翻页键"
@@ -715,7 +716,7 @@ export function Preferences(props: {
         </PreferenceSection>
         <PreferenceSection title="云端 AI（第三方服务）">
             <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
-            <Text style={secondaryStyle()}>支持 HTTPS Base URL（例如 https://api.example.com/v1）或完整的 Chat Completions 地址。</Text>
+            <Text style={secondaryStyle()}>填写 https://api.deepseek.com 即可，发送请求时会自动补全 /v1/chat/completions。也支持完整的 Chat Completions 地址。</Text>
             <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
             <AiInputRow label="API key" value={draft().cloudKey} onChange={cloudKey => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" })}
               masked placeholder={draft().hasCloudKey ? "已配置 · 留空保持不变" : "未配置"} />

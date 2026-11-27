@@ -1,3 +1,4 @@
+use crate::candidate_view::{CandidateView, Selection};
 use crate::l1::LocalPinyin;
 use lingxi_windows_offline_settings::{OfflineOptions, PagingKeys};
 
@@ -13,6 +14,10 @@ pub(crate) enum Key {
     Number(usize),
     Next,
     Previous,
+    Up,
+    Down,
+    Expand,
+    Collapse,
     PageForward,
     PageBackward,
     Punctuation(u8),
@@ -26,28 +31,17 @@ pub(crate) struct Draft {
     pub auxiliary_trigger: Option<u8>,
     pub auxiliary_active: bool,
     pub accepts_semicolon: bool,
-    pub highlighted: usize,
     pub page_size: usize,
     pub pinyin: String,
     pub vertical: bool,
     pub width_dip: u32,
 }
 
-impl Draft {
-    pub fn page_start(&self) -> usize {
-        self.highlighted / self.page_size * self.page_size
-    }
-
-    pub fn visible(&self) -> &[String] {
-        let start = self.page_start();
-        &self.candidates[start..self.candidates.len().min(start + self.page_size)]
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Update(Draft),
-    Highlight(Draft),
+    Navigate(Selection),
+    Select(usize),
     Finish(String),
 }
 
@@ -75,6 +69,15 @@ impl Key {
                     Self::PageForward
                 })
             }
+            Self::Down if current.is_some_and(|draft| !draft.vertical) => Some(Self::Expand),
+            Self::Up if current.is_some_and(|draft| !draft.vertical) => Some(Self::Collapse),
+            Self::Punctuation(b'[' | b']') if current.is_some_and(|draft| !draft.vertical) => {
+                Some(if matches!(self, Self::Punctuation(b'[')) {
+                    Self::Expand
+                } else {
+                    Self::Collapse
+                })
+            }
             Self::Punctuation(b'[' | b']')
                 if current.is_some()
                     && matches!(options.paging_keys, PagingKeys::Both | PagingKeys::Brackets) =>
@@ -90,7 +93,24 @@ impl Key {
         }
     }
 
-    pub fn accepts(self, current: Option<&Draft>) -> bool {
+    pub fn candidate_target(
+        self,
+        view: Option<&CandidateView>,
+        fallback: Selection,
+    ) -> Option<usize> {
+        match self {
+            Self::Space => Some(view.map_or(fallback.index, |view| view.selection.index)),
+            Self::Number(number) => view?.number_target(number),
+            _ => None,
+        }
+    }
+
+    pub fn accepts(
+        self,
+        current: Option<&Draft>,
+        view: Option<&CandidateView>,
+        fallback: Selection,
+    ) -> bool {
         match self {
             Self::Letter(letter) => {
                 (letter.is_ascii_lowercase()
@@ -104,16 +124,18 @@ impl Key {
                                 || draft.auxiliary_trigger == Some(letter))
                     })
             }
-            Self::Space => {
-                current.is_some_and(|draft| draft.candidates.get(draft.highlighted).is_some())
+            Self::Space | Self::Number(_) => {
+                self.candidate_target(view, fallback).is_some_and(|index| {
+                    current.is_some_and(|draft| draft.candidates.get(index).is_some())
+                })
             }
-            Self::Number(number) => {
-                current.is_some_and(|draft| number > 0 && number <= draft.visible().len())
-            }
-            Self::Next | Self::Previous => current.is_some_and(|draft| draft.candidates.len() > 1),
-            Self::PageBackward => current.is_some_and(|draft| draft.page_start() > 0),
-            Self::PageForward => current
-                .is_some_and(|draft| draft.page_start() + draft.page_size < draft.candidates.len()),
+            Self::Next
+            | Self::Previous
+            | Self::Expand
+            | Self::Collapse
+            | Self::PageBackward
+            | Self::PageForward => view.is_some_and(|view| view.navigate(self).is_some()),
+            Self::Up | Self::Down => false,
             Self::Backspace | Self::Enter | Self::Escape => current.is_some(),
             Self::Punctuation(_) => current.is_none(),
         }
@@ -123,11 +145,13 @@ impl Key {
 pub(crate) fn plan(
     current: Option<&Draft>,
     key: Key,
+    view: Option<&CandidateView>,
+    fallback: Selection,
     engine: &mut LocalPinyin,
     options: &OfflineOptions,
 ) -> Option<Action> {
     let key = key.with_options(current, options)?;
-    if !key.accepts(current) {
+    if !key.accepts(current, view, fallback) {
         return None;
     }
     match key {
@@ -149,7 +173,6 @@ pub(crate) fn plan(
                 auxiliary_trigger: state.auxiliary_trigger,
                 auxiliary_active: state.auxiliary_active,
                 accepts_semicolon: state.accepts_semicolon,
-                highlighted: 0,
                 page_size: usize::from(options.page_size),
                 pinyin: if options.show_pinyin {
                     state.pinyin
@@ -163,39 +186,17 @@ pub(crate) fn plan(
                 width_dip: options.horizontal_width,
             }))
         }
-        Key::Space => {
-            let draft = current?;
-            Some(Action::Finish(
-                draft.candidates.get(draft.highlighted)?.clone(),
-            ))
-        }
-        Key::Number(number) => Some(Action::Finish(
-            current?.visible().get(number.checked_sub(1)?)?.clone(),
-        )),
+        Key::Space | Key::Number(_) => Some(Action::Select(key.candidate_target(view, fallback)?)),
         Key::Enter => Some(Action::Finish(
             String::from_utf8(current?.raw.clone()).ok()?,
         )),
         Key::Escape => Some(Action::Finish(String::new())),
-        Key::Next | Key::Previous => {
-            let mut draft = current?.clone();
-            let count = draft.candidates.len();
-            let step = if matches!(key, Key::Next) {
-                1
-            } else {
-                count - 1
-            };
-            draft.highlighted = (draft.highlighted + step) % count;
-            Some(Action::Highlight(draft))
-        }
-        Key::PageForward | Key::PageBackward => {
-            let mut draft = current?.clone();
-            draft.highlighted = if matches!(key, Key::PageForward) {
-                draft.page_start() + draft.page_size
-            } else {
-                draft.page_start() - draft.page_size
-            };
-            Some(Action::Highlight(draft))
-        }
-        Key::Punctuation(_) => None,
+        Key::Next
+        | Key::Previous
+        | Key::Expand
+        | Key::Collapse
+        | Key::PageBackward
+        | Key::PageForward => Some(Action::Navigate(view?.navigate(key)?)),
+        Key::Punctuation(_) | Key::Up | Key::Down => None,
     }
 }

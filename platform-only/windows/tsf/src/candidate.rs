@@ -1,8 +1,9 @@
-use crate::candidate_popup::CandidatePopup;
+use crate::candidate_popup::{CandidatePopup, PopupCommand};
+use crate::candidate_view::{CandidateView, Selection};
 use crate::com::Object;
 use crate::keys::Draft;
-use std::cell::{Cell, RefCell};
-use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, HWND, RECT};
+use std::{cell::Cell, rc::Rc};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL,
 };
@@ -18,7 +19,6 @@ use windows_core::{implement, ComObject, Interface, Result, BOOL, BSTR, GUID};
 #[implement(ITfCandidateListUIElement)]
 struct List {
     document: ITfDocumentMgr,
-    draft: RefCell<Draft>,
     allowed: Cell<bool>,
     popup: CandidatePopup,
     _object: Object,
@@ -39,7 +39,7 @@ impl ITfUIElement_Impl for List_Impl {
         Ok(())
     }
     fn IsShown(&self) -> Result<BOOL> {
-        Ok(self.popup.is_shown().into())
+        Ok(self.popup.view().is_some().into())
     }
 }
 
@@ -56,14 +56,22 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
         Ok(self.document.clone())
     }
     fn GetCount(&self) -> Result<u32> {
-        Ok(self.draft.borrow().candidates.len() as u32)
+        Ok(self
+            .popup
+            .view()
+            .map_or(0, |view| view.draft.candidates.len() as u32))
     }
     fn GetSelection(&self) -> Result<u32> {
-        Ok(self.draft.borrow().highlighted as u32)
+        self.popup
+            .view()
+            .map(|view| view.selection.index as u32)
+            .ok_or_else(|| E_FAIL.into())
     }
     fn GetString(&self, index: u32) -> Result<BSTR> {
-        self.draft
-            .borrow()
+        self.popup
+            .view()
+            .ok_or(E_INVALIDARG)?
+            .draft
             .candidates
             .get(index as usize)
             .map(|text| BSTR::from(text.as_str()))
@@ -73,12 +81,14 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
         if count.is_null() || (capacity > 0 && indexes.is_null()) {
             return Err(E_INVALIDARG.into());
         }
-        let draft = self.draft.borrow();
-        let pages = draft.candidates.len().div_ceil(draft.page_size);
+        let starts = self
+            .popup
+            .view()
+            .map_or_else(Vec::new, |view| view.page_starts());
         unsafe {
-            count.write(pages as u32);
-            for index in 0..pages.min(capacity as usize) {
-                indexes.add(index).write((index * draft.page_size) as u32);
+            count.write(starts.len() as u32);
+            for (index, start) in starts.into_iter().take(capacity as usize).enumerate() {
+                indexes.add(index).write(start);
             }
         }
         Ok(())
@@ -87,8 +97,10 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
         Err(E_NOTIMPL.into())
     }
     fn GetCurrentPage(&self) -> Result<u32> {
-        let draft = self.draft.borrow();
-        Ok((draft.page_start() / draft.page_size) as u32)
+        self.popup
+            .view()
+            .map(|view| view.current_page as u32)
+            .ok_or_else(|| E_FAIL.into())
     }
 }
 
@@ -96,6 +108,7 @@ pub(crate) struct Candidates {
     manager: ITfUIElementMgr,
     list: ComObject<List>,
     id: u32,
+    notified_view: Cell<Option<u64>>,
     owner: HWND,
 }
 
@@ -104,17 +117,25 @@ impl Candidates {
         manager: &ITfThreadMgr,
         document: ITfDocumentMgr,
         owner: HWND,
-        draft: Draft,
+        dispatch: impl Fn(PopupCommand) + 'static,
     ) -> Result<Self> {
-        let manager: ITfUIElementMgr = manager.cast()?;
         let owner = unsafe { GetAncestor(owner, GA_ROOT) };
         if owner.is_invalid() || owner != unsafe { GetForegroundWindow() } {
             return Err(E_INVALIDARG.into());
         }
-        let popup = CandidatePopup::new(owner)?;
+        Self::begin(manager, document, owner, dispatch)
+    }
+
+    fn begin(
+        manager: &ITfThreadMgr,
+        document: ITfDocumentMgr,
+        owner: HWND,
+        dispatch: impl Fn(PopupCommand) + 'static,
+    ) -> Result<Self> {
+        let manager: ITfUIElementMgr = manager.cast()?;
+        let popup = CandidatePopup::new(owner, dispatch)?;
         let list = List {
             document,
-            draft: RefCell::new(draft),
             allowed: Cell::new(true),
             popup,
             _object: Object::new(),
@@ -129,9 +150,10 @@ impl Candidates {
             manager,
             list,
             id,
+            notified_view: Cell::new(None),
             owner,
         };
-        if !allowed.as_bool() {
+        if !allowed.as_bool() || !result.list.allowed.get() {
             return Err(E_NOTIMPL.into());
         }
         Ok(result)
@@ -141,26 +163,74 @@ impl Candidates {
         self.list.popup.hide();
     }
 
-    pub fn show(&self, draft: &Draft, bounds: RECT) -> Result<()> {
-        let result = self.update_and_present(draft, bounds);
-        if result.is_err() {
-            self.hide();
+    pub fn allowed(&self) -> bool {
+        self.list.allowed.get() && self.owner == unsafe { GetForegroundWindow() }
+    }
+
+    pub fn revoke_layout(&self) {
+        self.list.popup.revoke_layout();
+    }
+
+    pub fn queue_reflow(&self) {
+        self.list.popup.queue_reflow();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_for_test(
+        manager: &ITfThreadMgr,
+        document: ITfDocumentMgr,
+        owner: HWND,
+    ) -> Result<Self> {
+        Self::begin(manager, document, owner, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_view(&self, view: Rc<CandidateView>) {
+        self.list.popup.set_test_view(view);
+    }
+
+    pub fn view(&self) -> Option<Rc<CandidateView>> {
+        self.list.popup.view()
+    }
+
+    pub fn show(
+        &self,
+        draft: &Rc<Draft>,
+        selection: Selection,
+        bounds: RECT,
+        next_id: impl Fn() -> u64,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        let result = self.update_and_present(draft, selection, bounds, next_id, &current);
+        if result.is_err() && current() {
+            self.unavailable();
         }
         result
     }
 
-    fn update_and_present(&self, draft: &Draft, bounds: RECT) -> Result<()> {
-        if self.owner != unsafe { GetForegroundWindow() } || !self.list.allowed.get() {
-            return Err(E_INVALIDARG.into());
+    pub fn unavailable(&self) {
+        self.hide();
+        let _ = self.notify();
+    }
+
+    fn notify(&self) -> Result<()> {
+        let view = self.view().map(|view| view.view_id);
+        if self.notified_view.replace(view) != view {
+            unsafe { self.manager.UpdateUIElement(self.id)? };
         }
-        self.list.draft.replace(draft.clone());
-        unsafe { self.manager.UpdateUIElement(self.id)? };
-        if !self.list.allowed.get() || self.owner != unsafe { GetForegroundWindow() } {
+        Ok(())
+    }
+
+    fn update_and_present(
+        &self,
+        draft: &Rc<Draft>,
+        selection: Selection,
+        bounds: RECT,
+        next_id: impl Fn() -> u64,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        if !current() || !self.allowed() {
             return Err(E_INVALIDARG.into());
-        }
-        if draft.candidates.is_empty() {
-            self.hide();
-            return Ok(());
         }
         if bounds.right < bounds.left || bounds.bottom <= bounds.top {
             return Err(E_INVALIDARG.into());
@@ -174,9 +244,25 @@ impl Candidates {
             return Err(E_INVALIDARG.into());
         }
         let dpi = unsafe { GetDpiForWindow(self.owner) };
-        self.list.popup.present(draft, bounds, info.rcWork, dpi)?;
+        self.list.popup.present(
+            draft,
+            &[],
+            selection,
+            bounds,
+            info.rcWork,
+            dpi,
+            next_id,
+            &current,
+        )?;
+        if !current() {
+            return Err(E_INVALIDARG.into());
+        }
+        self.notify()?;
+        if !current() || !self.allowed() {
+            return Err(E_INVALIDARG.into());
+        }
         #[cfg(feature = "local-diagnostic")]
-        if self.list.popup.is_shown() {
+        if self.view().is_some() {
             crate::trace("Candidate window shown");
         }
         Ok(())
@@ -185,9 +271,13 @@ impl Candidates {
 
 impl Drop for Candidates {
     fn drop(&mut self) {
-        self.hide();
+        self.list.popup.close();
         unsafe {
             let _ = self.manager.EndUIElement(self.id);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "candidate_tests.rs"]
+mod tests;

@@ -90,9 +90,35 @@ impl Inline {
                 .all(|(&unit, &ascii)| unit == u16::from(ascii)))
     }
 
+    pub fn is_live(&self) -> bool {
+        self.1.get()
+    }
+
     pub fn replace(&self, cookie: u32, text: &[u16]) -> Result<()> {
+        if self.replace_if(cookie, text, || true)? {
+            Ok(())
+        } else {
+            Err(E_FAIL.into())
+        }
+    }
+
+    pub fn replace_if(
+        &self,
+        cookie: u32,
+        text: &[u16],
+        admit: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        if !self.is_live() {
+            return Ok(false);
+        }
+        // GetRange is another COM boundary; check current authority afterwards,
+        // immediately before entering the write and issuing SetText.
         let range = unsafe { self.0.GetRange()? };
-        unsafe { range.SetText(cookie, 0, text) }
+        if !self.is_live() || !admit() {
+            return Ok(false);
+        }
+        unsafe { range.SetText(cookie, 0, text)? };
+        Ok(true)
     }
 
     pub fn move_caret_to_end(&self, context: &ITfContext, cookie: u32) -> Result<()> {

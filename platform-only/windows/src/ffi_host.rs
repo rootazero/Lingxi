@@ -441,6 +441,10 @@ impl FfiHost {
         self.l2.invalidate();
     }
 
+    pub(crate) fn freeze_pending_l2(&mut self) {
+        self.l2.freeze_pending();
+    }
+
     pub(crate) fn deactivate_l2_input_scope(&mut self) -> Result<(), String> {
         let identity = self.l2.identity();
         let mut payload = Vec::with_capacity(16);
@@ -552,7 +556,13 @@ impl FfiHost {
     }
 
     pub(crate) fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
-        self.l2.overlay()
+        let publication = self.l2.overlay()?;
+        if publication.token_ids.is_empty() {
+            // Empty publications carry a completed decision, not a selectable target.
+            return Some(publication.clone());
+        }
+        // SAFETY: this host owns the live handle and all calls are serial.
+        unsafe { ffi::host::current_l2_overlay(self.handle.as_ptr()) }
     }
 
     pub(crate) fn select_l2(

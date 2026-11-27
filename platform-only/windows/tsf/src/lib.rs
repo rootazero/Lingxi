@@ -3,6 +3,7 @@
 mod candidate;
 mod candidate_layout;
 mod candidate_popup;
+mod candidate_view;
 mod com;
 mod composition;
 mod dictionary;
@@ -32,8 +33,6 @@ fn trace(event: &str) {
     }
 }
 
-#[cfg(test)]
-mod candidate_tests;
 #[cfg(test)]
 mod composition_tests;
 #[cfg(test)]

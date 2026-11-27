@@ -5,10 +5,46 @@ import {
   HORIZONTAL_CELL_SPACING,
   MAX_HORIZONTAL_PANEL_WIDTH,
   MIN_HORIZONTAL_PANEL_WIDTH,
+  appendCandidateSupplements,
   layoutCandidates,
 } from "./candidate-layout";
 import type { CandidateLayoutItem } from "./candidate-layout";
 import { candidateMetrics } from "../theme";
+
+test("supplements preserve original cells ordinals and measured widths", () => {
+  const tail = candidateMetrics.tailControlWidth;
+  const baseline = layoutCandidates({ items: candidates(8, 50), orientation: "horizontal",
+    expanded: false, panelWidth: 280, firstRowTrailingWidth: tail });
+  const supplements = [{ absoluteIndex: -1, measuredWidth: 60 }, { absoluteIndex: -2, measuredWidth: 70 }];
+  const input = { baseline, supplements, orientation: "horizontal" as const, expanded: false, firstRowTrailingWidth: tail };
+  const originals = baseline.rows[0].cells;
+  const leftAndRight = candidateMetrics.contentInsets.left + candidateMetrics.contentInsets.right;
+  const originalWidth = originals.reduce((width, cell) => width + cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH, 0)
+    + (originals.length - 1) * HORIZONTAL_CELL_SPACING;
+  const oneFits = leftAndRight + originalWidth + tail + HORIZONTAL_CELL_SPACING + 60 + CANDIDATE_CELL_RESERVED_WIDTH;
+  const twoFit = oneFits + HORIZONTAL_CELL_SPACING + 70 + CANDIDATE_CELL_RESERVED_WIDTH;
+  for (const [budget, appended] of [[280, 0], [oneFits, 1], [twoFit, 2]]) {
+    const result = appendCandidateSupplements({ ...input, maxPanelWidth: budget });
+    expect(result.rows[0].cells.slice(0, originals.length)).toEqual(originals);
+    expect(result.rows[0].cells.slice(originals.length).map(cell => cell.absoluteIndex)).toEqual(supplements.slice(0, appended).map(item => item.absoluteIndex));
+    expect((result.supplementRow?.cells ?? []).map(cell => cell.absoluteIndex)).toEqual(supplements.slice(appended).map(item => item.absoluteIndex));
+    expect(result.panelWidth).toBe(budget);
+  }
+  expect(appendCandidateSupplements({ ...input, supplements: [], maxPanelWidth: 800 })).toBe(baseline);
+  expect(appendCandidateSupplements({ ...input, supplements: [{ absoluteIndex: -1, measuredWidth: 5000 }], maxPanelWidth: 280 })
+    .supplementRow?.cells[0].availableTextWidth).toBe(280 - leftAndRight - CANDIDATE_CELL_RESERVED_WIDTH);
+});
+
+test("expanded and vertical L1 keep all rows before their supplements", () => {
+  for (const orientation of ["horizontal", "vertical"] as const) {
+    const baseline = layoutCandidates({ items: candidates(8, 50), orientation, expanded: true, panelWidth: 280 });
+    const result = appendCandidateSupplements({ baseline, orientation, expanded: true, maxPanelWidth: 800,
+      supplements: [{ absoluteIndex: -1, measuredWidth: 50 }, { absoluteIndex: -2, measuredWidth: 50 }] });
+    expect(result.rows).toBe(baseline.rows);
+    expect(result.panelWidth).toBe(280);
+    expect(result.supplementRow?.cells.map(cell => cell.absoluteIndex)).toEqual([-1, -2]);
+  }
+});
 
 test("first-row tail reservation changes only horizontal first row", () => {
   const items = candidates(8, 50);

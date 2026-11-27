@@ -12,6 +12,10 @@ For the cross-platform boundary and target status, see [the platform architectur
 - Set `LINGXI_DICTIONARY_CHANNEL_URL` to the published HTTPS dictionary channel in the build shell. The packaged app downloads dictionaries independently on first use; the installer does not contain dictionaries.
 - The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx` and the supplemental outputs needed by the tests. Generate missing outputs with the existing core workflow; these are development and test inputs only.
 
+## System TSF candidate window
+
+When the TSF input method is installed, its horizontal candidate window uses the configured width in device-independent pixels (DIP), capped by the target monitor's work area. The collapsed list is a single measured row: **每行候选上限** caps how many candidates fit rather than forcing that many to appear. Use `[` / `↓` or the expand control to show more rows; use `]` / `↑` or the collapse control to return to one row. In the expanded list, the displayed numbers and number-key selection apply to the active row only. `-` / `=` page through candidates when enabled in **翻页键**. Vertical layout uses one column, and **每页候选上限** caps the number of candidates per page. Both labels refer to the same stored setting, so switching orientation preserves the chosen value.
+
 ## Validation and packaging
 
 The release workflow does not enforce locked dependency resolution. Both standalone Cargo locks (`platform-only/windows/Cargo.lock` and `nsh/desktop/Cargo.lock`) are ignored local files; the root `Cargo.lock` does not lock those workspaces. The exact NSH crate pins do not pin every transitive dependency or validate the NSH executable on `PATH`. This workflow is not a guarantee of identical dependency resolution or build bytes across machines.

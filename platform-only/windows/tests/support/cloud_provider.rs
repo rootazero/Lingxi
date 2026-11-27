@@ -249,6 +249,22 @@ fn cloud_canonical_request_omits_raw_optional_context_keys_and_endpoint() {
     }
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["model"], "synthetic-cloud-model");
+    assert!(body.get("response_format").is_none());
+    let mut deepseek = preferences.clone();
+    deepseek.cloud_endpoint = "https://api.deepseek.com/v1/chat/completions".into();
+    deepseek.cloud_model = "deepseek-flash".into();
+    for (speed, effort) in [
+        (crate::ai::AiResponseSpeed::Fast, "none"),
+        (crate::ai::AiResponseSpeed::Balanced, "low"),
+        (crate::ai::AiResponseSpeed::Deep, "high"),
+    ] {
+        deepseek.response_speed = speed;
+        let deepseek_body: Value =
+            serde_json::from_slice(&encode_request(&deepseek, &request).unwrap()).unwrap();
+        assert_eq!(deepseek_body["model"], "deepseek-flash");
+        assert_eq!(deepseek_body["reasoning_effort"], effort);
+        assert_eq!(deepseek_body["response_format"]["type"], "json_object");
+    }
     let user: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(user["normalized_pinyin"], "ni");

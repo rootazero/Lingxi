@@ -179,6 +179,16 @@ pub(crate) fn encode_request(
                 Balanced => "medium",
                 Deep => "high",
             });
+        } else if crate::ai::cloud_origin(&preferences.cloud_endpoint).as_deref()
+            == Some("https://api.deepseek.com")
+            && model.starts_with("deepseek-")
+        {
+            body["reasoning_effort"] = json!(match speed {
+                Fast => "none",
+                Balanced => "low",
+                Deep => "high",
+            });
+            body["response_format"] = json!({"type": "json_object"});
         } else if model.contains("deepseek") {
             body["reasoning_effort"] = json!(match speed {
                 Fast => "none",

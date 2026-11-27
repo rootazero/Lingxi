@@ -26,6 +26,7 @@ export interface CandidateLayoutInput {
   readonly orientation: CandidateOrientation;
   readonly expanded: boolean;
   readonly panelWidth?: number;
+  readonly availablePanelWidth?: number;
   readonly firstRowTrailingWidth?: number;
 }
 
@@ -44,21 +45,88 @@ export interface CandidateLayoutResult {
   readonly rows: readonly CandidateLayoutRow[];
 }
 
+export interface CandidateSupplementInput {
+  readonly baseline: CandidateLayoutResult;
+  readonly supplements: readonly CandidateLayoutItem[];
+  readonly orientation: CandidateOrientation;
+  readonly expanded: boolean;
+  readonly maxPanelWidth: number;
+  readonly firstRowTrailingWidth?: number;
+}
+
+export interface CandidateSupplementLayout extends CandidateLayoutResult {
+  readonly supplementRow?: CandidateLayoutRow;
+}
+
+export function appendCandidateSupplements(input: CandidateSupplementInput): CandidateSupplementLayout {
+  const { baseline } = input;
+  const firstRow = baseline.rows[0];
+  if (!firstRow?.cells.length || !input.supplements.length) return baseline;
+
+  const insets = candidateMetrics.contentInsets.left + candidateMetrics.contentInsets.right;
+  const maxWidth = Number.isFinite(input.maxPanelWidth)
+    ? Math.max(baseline.panelWidth, Math.min(MAX_HORIZONTAL_PANEL_WIDTH, input.maxPanelWidth))
+    : baseline.panelWidth;
+  const measured = (item: CandidateLayoutItem) => Number.isFinite(item.measuredWidth)
+    ? Math.max(0, item.measuredWidth) : 0;
+  const supplements = input.supplements.slice(0, 2);
+  const appended: CandidateLayoutCell[] = [];
+  let panelWidth = baseline.panelWidth;
+  if (input.orientation === "horizontal" && !input.expanded) {
+    const tail = input.firstRowTrailingWidth ?? 0;
+    let occupied = insets + (Number.isFinite(tail) ? Math.max(0, tail) : 0)
+      + firstRow.cells.reduce((width, cell) => width + cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH, 0)
+      + (firstRow.cells.length - 1) * HORIZONTAL_CELL_SPACING;
+    for (const item of supplements) {
+      const width = measured(item);
+      const next = occupied + HORIZONTAL_CELL_SPACING + CANDIDATE_CELL_RESERVED_WIDTH + width;
+      if (width === 0 || next > maxWidth) break;
+      appended.push({ itemIndex: firstRow.cells.length + appended.length, absoluteIndex: item.absoluteIndex, availableTextWidth: width });
+      occupied = next;
+    }
+    if (appended.length) panelWidth = Math.max(panelWidth, occupied);
+  }
+
+  const overflow = supplements.slice(appended.length).filter(item => measured(item) >= 1);
+  const contentWidth = panelWidth - insets;
+  const minimumCellWidth = CANDIDATE_CELL_RESERVED_WIDTH + 1;
+  const count = Math.min(overflow.length, Math.floor((contentWidth + HORIZONTAL_CELL_SPACING) / (minimumCellWidth + HORIZONTAL_CELL_SPACING)));
+  const cells: CandidateLayoutCell[] = [];
+  let remainingText = contentWidth - count * CANDIDATE_CELL_RESERVED_WIDTH - (count - 1) * HORIZONTAL_CELL_SPACING;
+  for (let index = 0; index < count; index += 1) {
+    const item = overflow[index];
+    const remainingItems = count - index;
+    const availableTextWidth = remainingItems === 1 ? Math.min(measured(item), remainingText)
+      : Math.min(measured(item), Math.max(remainingText / remainingItems, remainingText - measured(overflow[index + 1])));
+    cells.push({ itemIndex: index, absoluteIndex: item.absoluteIndex, availableTextWidth });
+    remainingText -= availableTextWidth;
+  }
+  return {
+    panelWidth,
+    rows: appended.length ? [{ cells: [...firstRow.cells, ...appended] }, ...baseline.rows.slice(1)] : baseline.rows,
+    supplementRow: cells.length ? { cells } : undefined,
+  };
+}
+
 export function layoutCandidates(
   input: CandidateLayoutInput,
 ): CandidateLayoutResult {
   const requestedWidth = input.panelWidth;
-  const panelWidth =
+  const configuredWidth =
     requestedWidth === undefined || Number.isNaN(requestedWidth)
       ? DEFAULT_HORIZONTAL_PANEL_WIDTH
       : Math.min(
           MAX_HORIZONTAL_PANEL_WIDTH,
           Math.max(MIN_HORIZONTAL_PANEL_WIDTH, requestedWidth),
         );
+  const availableWidth = input.availablePanelWidth;
+  const panelWidth = availableWidth !== undefined && Number.isFinite(availableWidth)
+    ? Math.min(configuredWidth, Math.max(0, availableWidth)) : configuredWidth;
   const contentWidth =
     panelWidth -
     candidateMetrics.contentInsets.left -
     candidateMetrics.contentInsets.right;
+  if (contentWidth < CANDIDATE_CELL_RESERVED_WIDTH) return { panelWidth, rows: [] };
   const trailingWidth = Number.isFinite(input.firstRowTrailingWidth) && (input.firstRowTrailingWidth ?? 0) > 0
     ? Math.min(input.firstRowTrailingWidth ?? 0, contentWidth - CANDIDATE_CELL_RESERVED_WIDTH) : 0;
   const maximumRows =

@@ -38,10 +38,10 @@ final class VoiceLiveTests: XCTestCase {
             return result
         }
         source.feed()
-        await provider.stop()
+        await provider.stop(take: take)
         let result = await collected.value
         XCTAssertTrue(source.isStopped)
         XCTAssertTrue(result.contains { if case .final = $0 { return true }; return false }, "Expected terminal final (possibly empty); tones do not test ASR accuracy. Events: \(result)")
-        await provider.cancel()
+        await provider.cancel(take: take)
     }
 }

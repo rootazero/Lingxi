@@ -134,6 +134,47 @@ struct IMKVoiceEnvironmentTests {
 
         #expect(environment.status(for: secondTake) == .active)
     }
+    @Test func testLateAuthorizationCannotReclaimDiscardedAdmission() async {
+        let target = VoiceTargetToken()
+        let permissions = GatedIMKPermissions()
+        let environment = IMKVoiceEnvironment(permissions: permissions, target: FakeTarget(target: target, secureInput: false))
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let oldAdmission = Task { await environment.beginTake(oldTake) }
+        await permissions.waitForRequestCount(1)
+        environment.discardTake(oldTake)
+        let newAdmission = Task { await environment.beginTake(newTake) }
+        await permissions.waitForRequestCount(2)
+
+        permissions.resumeRequest(at: 1, with: .authorized)
+        #expect(await newAdmission.value == .started(target))
+        permissions.status = .authorized
+        permissions.resumeRequest(at: 0, with: .authorized)
+        #expect(await oldAdmission.value != .started(target))
+        #expect(environment.status(for: newTake) == .active)
+        #expect(environment.currentTarget() == target)
+    }
+
+    @Test func testLateDenialCannotInvalidateReplacementAdmission() async {
+        let target = VoiceTargetToken()
+        let permissions = GatedIMKPermissions()
+        let environment = IMKVoiceEnvironment(permissions: permissions, target: FakeTarget(target: target, secureInput: false))
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let oldAdmission = Task { await environment.beginTake(oldTake) }
+        await permissions.waitForRequestCount(1)
+        environment.discardTake(oldTake)
+        let newAdmission = Task { await environment.beginTake(newTake) }
+        await permissions.waitForRequestCount(2)
+
+        permissions.resumeRequest(at: 1, with: .authorized)
+        #expect(await newAdmission.value == .started(target))
+        permissions.status = .authorized
+        permissions.resumeRequest(at: 0, with: .denied)
+        #expect(await oldAdmission.value != .started(target))
+        #expect(environment.status(for: newTake) == .active)
+    }
+
     @Test func testPermissionRevocationCancelsActiveTake() async {
         let permissions = FakePermissions(status: .authorized)
         let environment = IMKVoiceEnvironment(
@@ -167,6 +208,31 @@ final class FakePermissions: IMKVoicePermissionSource {
         let result = requestedStatus ?? status
         status = result
         return result
+    }
+}
+
+@MainActor
+final class GatedIMKPermissions: IMKVoicePermissionSource {
+    var status: VoicePermissionStatus = .notDetermined
+    private var requests: [CheckedContinuation<VoicePermissionStatus, Never>] = []
+    private var requestWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func permissionStatus() -> VoicePermissionStatus { status }
+
+    func requestPermissions() async -> VoicePermissionStatus {
+        requestWaiters.forEach { $0.resume() }
+        requestWaiters.removeAll()
+        return await withCheckedContinuation { requests.append($0) }
+    }
+
+    func waitForRequestCount(_ count: Int) async {
+        while requests.count < count {
+            await withCheckedContinuation { requestWaiters.append($0) }
+        }
+    }
+
+    func resumeRequest(at index: Int, with status: VoicePermissionStatus) {
+        requests[index].resume(returning: status)
     }
 }
 

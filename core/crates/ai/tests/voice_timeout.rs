@@ -48,6 +48,70 @@ fn finish_emits_wake_at_with_correct_deadline() {
 }
 
 #[test]
+fn repeated_finish_keeps_the_first_deadline() {
+    let mut rt = AiRuntime::default();
+    rt.apply_voice(start(1));
+    rt.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("原始预览".into()),
+    ));
+    let first = rt.apply_voice(finish(1, 3, 100));
+    let (wake_gen, deadline) = wake_info(&first).unwrap();
+    let repeated = rt.apply_voice(finish(1, 4, 500));
+    assert!(is_applied(&repeated));
+    assert!(repeated.effects.is_empty());
+    assert!(repeated.preview.is_none());
+    assert!(matches!(frame_state(&repeated), VoiceState::Finalizing));
+    assert_eq!(repeated.generation, first.generation);
+    let duplicate = rt.apply_voice(finish(1, 4, 501));
+    assert!(is_dropped(&duplicate, DropReason::DuplicateSequence));
+    let old = rt.apply_voice(finish(1, 2, 502));
+    assert!(is_dropped(&old, DropReason::DuplicateSequence));
+
+    let terminal = rt.apply_voice(timer_fired(1, 5, deadline, wake_gen));
+    assert!(is_applied(&terminal));
+    assert_eq!(terminal.final_text.as_ref().unwrap().text, "原始预览");
+    assert_eq!(
+        terminal.final_text.as_ref().unwrap().origin,
+        FinalOrigin::PreviewFallback
+    );
+    assert_eq!(
+        terminal.summary.as_ref().unwrap().finish_to_final_ms,
+        Some(VOICE_FINAL_TIMEOUT_MS)
+    );
+    let late = rt.apply_voice(voice_input(
+        1,
+        6,
+        deadline + 1,
+        VoicePayload::Final("迟到".into()),
+    ));
+    assert!(is_dropped(&late, DropReason::AfterTerminal));
+    assert!(late.final_text.is_none());
+
+    // A preview arriving before the original deadline may advance generation, but never moves
+    // the deadline or causes a repeated Finish to emit another wake.
+    let mut with_preview = AiRuntime::default();
+    with_preview.apply_voice(start(2));
+    let first = with_preview.apply_voice(finish(2, 2, 100));
+    let (first_gen, first_deadline) = wake_info(&first).unwrap();
+    let preview = with_preview.apply_voice(voice_input(
+        2,
+        3,
+        200,
+        VoicePayload::Hypothesis("补充预览".into()),
+    ));
+    let (preview_gen, preview_deadline) = wake_info(&preview).unwrap();
+    assert!(preview_gen > first_gen);
+    assert_eq!(preview_deadline, first_deadline);
+    let repeated = with_preview.apply_voice(finish(2, 4, 300));
+    assert!(is_applied(&repeated));
+    assert!(repeated.effects.is_empty());
+    assert_eq!(wake_info(&repeated), None);
+}
+
+#[test]
 fn finalizing_timeout_with_preview_yields_preview_fallback() {
     let mut rt = AiRuntime::default();
     rt.apply_voice(start(1));

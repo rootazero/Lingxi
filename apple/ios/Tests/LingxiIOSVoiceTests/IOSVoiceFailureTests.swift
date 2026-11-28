@@ -58,16 +58,66 @@ import Testing
         #expect(rig.writes == ["native:raw"] && rig.engine.deliveries.count == 1)
         #expect(rig.owner.localOccupant == nil)
     }
-    @Test func audioSessionCleanupErrorIsVisibleAndRetryable() throws {
+    @Test(arguments: [false, true])
+    func audioSessionCleanupErrorIsVisibleAndRetryable(finishBeforeRetirement: Bool) async throws {
+        let rig = VoiceRig()
         let session = ControlledAudioSession(); let source = OwnedPCMSource()
         let capture = IOSAudioCaptureDriver(session: session, makeSource: { (source, NoRouteMonitor()) })
-        _ = try capture.start(take: makeVoiceTake())
+        let old = rig.makeHost(capture: capture)
+        old.start(); await settle { old.state == .listening }
+        let a = try #require(old.currentTake)
         session.failDeactivation = true
-        capture.cancel()
-        #expect(capture.cleanupErrorCode != nil && source.stops == 1)
+        if finishBeforeRetirement {
+            old.finish(); await settle { old.state == .completed }
+            #expect(rig.writes == ["native:raw"])
+        }
+        let replacementSession = ControlledAudioSession(); let replacementSource = OwnedPCMSource()
+        let replacement = IOSAudioCaptureDriver(session: replacementSession, makeSource: { (replacementSource, NoRouteMonitor()) })
+        let host = rig.makeHost(capture: replacement) // retirement owns A's release
+        #expect(capture.cleanupErrorCode != nil && source.stops == 1 && session.activations == 1)
+        #expect(session.deactivations == 1)
+        #expect(throws: AudioCaptureError.self) { try capture.start(take: makeVoiceTake()) }
+        host.start(); await settle { host.state == .failed("audio_cleanup_pending") }
+        #expect(session.deactivations == 2 && session.activations == 1 && source.stops == 1)
+        #expect(replacementSession.activations == 0)
         session.failDeactivation = false
-        capture.cancel()
-        #expect(session.deactivations == 2)
+        host.start(); await settle { host.state == .listening }
+        #expect(capture.cleanupErrorCode == nil && session.deactivations == 3 && session.activations == 1)
+        #expect(replacementSession.activations == 1)
+        await capture.stop(take: a)
+        #expect(capture.cancel(take: a))
+        await replacement.stop(take: a)
+        #expect(replacement.cancel(take: a))
+        #expect(replacementSource.stops == 0 && replacementSession.deactivations == 0)
+        host.cancel()
+    }
+    @Test func sameHostRestartRetriesDeactivationThatFailedDuringPriorFinish() async throws {
+        let rig = VoiceRig()
+        let gate = TestGate()
+        defer { gate.open() }
+        await rig.speech.holdCancellation(at: gate)
+        await rig.speech.suppressFinal()
+        let session = ControlledAudioSession(); let source = OwnedPCMSource()
+        let capture = IOSAudioCaptureDriver(session: session, makeSource: { (source, NoRouteMonitor()) })
+        let host = rig.makeHost(capture: capture)
+        host.start(); await settle { host.state == .listening }
+        session.failDeactivation = true
+        host.finish() // deactivate fails during Finish; A stays finalizing (suppressed final)
+        await settle { capture.cleanupErrorCode != nil }
+        #expect(source.stops == 1 && session.activations == 1 && session.deactivations == 1)
+        session.failDeactivation = false
+        host.start() // B displaces A on the same host while A is still finalizing
+        #expect(host.currentTake?.generation == 2)
+        // The already-failed deactivation must be retried immediately, not skipped because the
+        // outgoing take equals the displaced take.
+        #expect(session.deactivations == 2 && capture.cleanupErrorCode == nil)
+        await settle { await rig.speech.cancels == 1 } // release reached speech.cancel, still gated
+        gate.open()
+        await settle { host.state == .listening }
+        #expect(host.currentTake?.generation == 2 && session.activations == 2 && session.deactivations == 2)
+        host.cancel()
+        await settle { host.currentTake == nil }
+        #expect(session.deactivations == 3)
     }
     @Test func continuousClockIsMonotonicAndCancellationDoesNotBlockSleep() async {
         let clock = ContinuousVoiceClock(); let before = clock.nowMilliseconds

@@ -149,6 +149,13 @@ impl AiRuntime {
         let Some(session) = self.session_store.active_mut() else {
             return self.invalid_state_frame();
         };
+        if session.state == VoiceState::Finalizing {
+            // Finish is idempotent while waiting for the original deadline. The route has
+            // already accepted a newer sequence, but must not replace the first timer or
+            // re-emit its effects.
+            session.sequence = sequence;
+            return self.frame(VoiceOutcome::Applied, None, None);
+        }
         if !session.state.is_active() {
             return self.invalid_state_frame();
         }

@@ -8,10 +8,11 @@ import Testing
         let session = ControlledAudioSession()
         let source = OwnedPCMSource()
         let driver = IOSAudioCaptureDriver(session: session, makeSource: { (source, NoRouteMonitor()) })
-        let audio = try driver.start(take: makeVoiceTake())
+        let take = makeVoiceTake()
+        let audio = try driver.start(take: take)
         source.emit(marker: 0.75)
         source.emit(marker: 0.25)
-        await driver.stop()
+        await driver.stop(take: take)
         var samples: [Float] = []
         for await value in audio {
             let buffer = try #require(value.consumeBuffer())
@@ -59,7 +60,7 @@ import Testing
         let take = makeVoiceTake(); let audio = try capture.start(take: take)
         source.emitWrongFormat()
         #expect(await eventually { capture.backpressure(for: take) != nil })
-        capture.cancel()
+        capture.cancel(take: take)
         var count = 0
         for await _ in audio { count += 1 }
         #expect(count == 0 && source.stops == 1)
@@ -99,14 +100,11 @@ import Testing
         #expect(await speech.preparations == 1)
         #expect(await speech.starts == 1)
         #expect(second.enteredCount == 0)
-        first.open(); await settle { second.enteredCount == 1 }
-        #expect(b.state == .preparing && capture.starts == 1)
-        #expect(await speech.starts == 1)
         if ending == "cancel_waiting" { b.cancel() }
         if ending == "close_waiting" { owner.close() }
-        second.open()
+        first.open()
         if ending != "finish" {
-            await settle { await speech.cancellations == 3 }
+            #expect(await speech.cancellations == 1)
             for _ in 0..<500 { await Task.yield() }
             #expect(b.currentTake == nil && capture.starts == 1 && writes.isEmpty)
             #expect(bridge.privacy == .closed)
@@ -122,7 +120,8 @@ import Testing
         await session.emit(start: 0, end: 100, text: "shared cleanup final", final: true)
         await settle { b.preview == "shared cleanup final" }
         b.finish(); await settle { b.state == .completed }
-        await settle { await speech.cancellations == 3 }
+        await settle { await speech.cancellations == 2 }
+        second.open()
         #expect(writes.count == 1 && writes.first?.0 == "shared cleanup final")
         #expect(writes.first?.1 == VoiceOutputContext(take: take, target: target))
         #expect(await session.cancellations == 0)
@@ -130,6 +129,49 @@ import Testing
         #expect(await speech.starts == 2)
         #expect(capture.stops == 1)
     }
+    @Test(arguments: [false, true])
+    func restartWaitsForLateASRStartButNotForOldFinalization(holdStartup: Bool) async throws {
+        let bridge = try IOSRustVoiceBridge(); let owner = IOSVoiceEngineOwner(factory: { bridge })
+        let gate = TestGate()
+        defer { gate.open(); owner.close() }
+        let capture = TestCapture(); let inventory = TestInventory(value: .ready)
+        let backend = ControlledRecognitionBackend(startGate: holdStartup ? gate : nil,
+                                                   finalizeGate: holdStartup ? nil : gate)
+        let provider = AppleSpeechProvider(backend: backend, modelController: SpeechModelController(assetInventory: inventory))
+        let target = VoiceTargetToken(); var writes: [String] = []
+        let host = IOSMainAppVoiceHost(owner: owner,
+            configuration: IOSMainAppVoiceConfiguration(settings: IOSVoiceSettings(enabled: true), revision: 1),
+            permissions: TestPermission(), inventory: inventory, capture: capture, speech: provider,
+            clock: TestClock(), environment: { IOSVoiceEnvironment(foreground: true, secure: false, target: target, targetRevision: 1) },
+            output: { text, _ in writes.append(text); return .accepted })
+        host.start()
+        if !holdStartup {
+            await settle { host.state == .listening }
+            host.finish(); host.finish()
+        }
+        await settle { gate.enteredCount == 1 }
+        let a = try #require(host.currentTake)
+        let oldSession = try #require(await backend.session)
+        host.start()
+        #expect(host.currentTake != a && capture.starts == 1 && writes.isEmpty)
+        if holdStartup {
+            await settle { await provider.cancelWaiterCount(for: a) > 0 }
+            #expect(host.state == .preparing && capture.starts == 1)
+            gate.open()
+        }
+        await settle { host.state == .listening }
+        #expect(await oldSession.cancellations == 1)
+        #expect(await oldSession.finalizations == (holdStartup ? 0 : 1))
+        #expect(capture.starts == 2 && writes.isEmpty)
+        gate.open()
+        await oldSession.emit(start: 0, end: 100, text: "old", final: true)
+        let newSession = try #require(await backend.session)
+        await newSession.emit(start: 0, end: 100, text: "new", final: true)
+        await settle { host.preview == "new" }
+        host.finish(); await settle { host.state == .completed }
+        #expect(writes == ["new"])
+    }
+
     @Test func delayedOldCaptureStopCannotStopReplacementAppleSpeech() async throws {
         let bridge = try IOSRustVoiceBridge(); let owner = IOSVoiceEngineOwner(factory: { bridge })
         defer { owner.close() }
@@ -278,11 +320,11 @@ final class NoRouteMonitor: AudioRouteMonitoring {
         starts += 1
         return AsyncStream { $0.finish() }
     }
-    func stop() async {
+    func stop(take: VoiceTake) async {
         stops += 1
         if stops == 1 { await gate.wait(); oldStopReturned = true }
     }
-    func cancel() { cancels += 1 }
+    func cancel(take: VoiceTake) -> Bool { cancels += 1; return true }
 }
 actor CleanupGateSpeech: SpeechProvider {
     let provider: AppleSpeechProvider
@@ -297,19 +339,26 @@ actor CleanupGateSpeech: SpeechProvider {
         starts += 1
         return try await provider.start(take: take, locale: locale, audio: audio)
     }
-    func stop() async { stops += 1; await provider.stop() }
-    func cancel() async {
+    func stop(take: VoiceTake) async { stops += 1; await provider.stop(take: take) }
+    func cancel(take: VoiceTake) async {
         let index = cancellations; cancellations += 1
-        await provider.cancel()
+        await provider.cancel(take: take)
         if index < gates.count { await gates[index].wait() }
     }
 }
 actor ControlledRecognitionBackend: SpeechRecognitionBackend {
     var session: ControlledRecognitionSession?
     var consumedPCM = 0
+    let startGate: TestGate?
+    let finalizeGate: TestGate?
+    init(startGate: TestGate? = nil, finalizeGate: TestGate? = nil) {
+        self.startGate = startGate; self.finalizeGate = finalizeGate
+    }
     func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
     func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession {
-        let value = ControlledRecognitionSession(); session = value
+        let first = session == nil
+        let value = ControlledRecognitionSession(finalizeGate: first ? finalizeGate : nil); session = value
+        if first { await startGate?.wait() }
         Task {
             for await segment in audio {
                 if let buffer = segment.consumeBuffer() { consumedPCM += Int(buffer.frameLength) }
@@ -322,10 +371,18 @@ actor ControlledRecognitionSession: SpeechRecognitionSession {
     nonisolated let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
     let continuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
     var finalizations = 0; var cancellations = 0
-    init() { (results, continuation) = AsyncThrowingStream.makeStream() }
+    let finalizeGate: TestGate?
+    init(finalizeGate: TestGate?) {
+        self.finalizeGate = finalizeGate
+        (results, continuation) = AsyncThrowingStream.makeStream()
+    }
     func emit(start: Int64, end: Int64, text: String, final: Bool) {
         continuation.yield(SpeechRecognitionResult(range: SpeechTimeRange(startMicroseconds: start, endMicroseconds: end), text: text, isFinal: final))
     }
-    func finalizeAndFinishThroughEndOfInput() async throws { finalizations += 1; continuation.finish() }
+    func finalizeAndFinishThroughEndOfInput() async throws {
+        finalizations += 1
+        await finalizeGate?.wait()
+        continuation.finish()
+    }
     func cancelAndFinishNow() async { cancellations += 1; continuation.finish() }
 }

@@ -547,8 +547,8 @@ private final class TestVoiceCapture: IOSVoiceCapture {
     private(set) var cancelCount = 0
 
     func start(take _: VoiceTake) throws -> AsyncStream<AudioSegment> { AsyncStream { _ in } }
-    func stop() async {}
-    func cancel() { cancelCount += 1 }
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) -> Bool { cancelCount += 1; return true }
 }
 
 private actor TestSpeechProvider: SpeechProvider {
@@ -560,11 +560,13 @@ private actor TestSpeechProvider: SpeechProvider {
         activeTake = take
         return AsyncStream { continuation = $0 }
     }
-    func stop() async {
-        if let activeTake { continuation?.yield(.final(activeTake, "hello")) }
+    func stop(take: VoiceTake) async {
+        guard activeTake == take else { return }
+        continuation?.yield(.final(take, "hello"))
         continuation?.finish()
     }
-    func cancel() async {
+    func cancel(take: VoiceTake) async {
+        guard activeTake == take else { return }
         continuation?.finish()
         continuation = nil
         activeTake = nil

@@ -4,6 +4,48 @@ import Testing
 @testable import LingxiIOSVoice
 
 @MainActor struct IOSVoiceHostTests {
+    @Test func synchronousCancelReentryPreservesOnlyNewestStart() async throws {
+        let rig = VoiceRig()
+        rig.host.start(); await settle { rig.host.state == .listening }
+        let old = try #require(rig.host.currentTake)
+        rig.capture.onCancel = {
+            rig.capture.onCancel = nil
+            rig.host.start()
+            rig.host.start()
+        }
+        rig.host.start()
+        let newest = try #require(rig.host.currentTake)
+        await settle { rig.host.state == .listening }
+        #expect(newest.generation == old.generation + 2 && rig.host.currentTake == newest)
+        #expect(rig.capture.starts == 2 && rig.engine.inputs.filter { $0.payload == .start }.map(\.take) == [old, newest])
+        rig.host.cancel()
+    }
+
+    @Test func invalidReplacementStillRevokesOldTakeWithoutNativeStart() async throws {
+        let rig = VoiceRig()
+        rig.host.start(); await settle { rig.host.state == .listening }
+        let old = try #require(rig.host.currentTake)
+        rig.environment = IOSVoiceEnvironment(foreground: true, secure: true, target: rig.environment.target, targetRevision: 1)
+        rig.host.start()
+        await rig.speech.send(.final(old, "late"))
+        await settle { await rig.speech.cancels == 1 }
+        let lifecycle = rig.engine.inputs.map(\.payload)
+        #expect(lifecycle == [.start, .ready, .cancel, .dispose])
+        #expect(rig.host.currentTake == nil && rig.host.state == .failed("invalid_target"))
+        #expect(rig.capture.starts == 1 && rig.capture.cancels == 1 && rig.writes.isEmpty && rig.engine.privacy == .closed)
+    }
+
+    @Test func closedRecognitionStreamWithoutTerminalReleasesTake() async {
+        let rig = VoiceRig()
+        rig.host.start(); await settle { rig.host.state == .listening }
+        await rig.speech.endStream()
+        await settle { rig.host.state == .failed("speech_stream_ended") }
+        #expect(rig.host.currentTake == nil && rig.capture.cancels == 1 && rig.engine.privacy == .closed && rig.writes.isEmpty)
+        rig.host.start(); await settle { rig.host.state == .listening }
+        #expect(rig.capture.starts == 2)
+        rig.host.cancel()
+    }
+
     @Test func nativeConfirmedFinalIsTheOnlyWrite() async throws {
         let rig = VoiceRig()
         rig.host.start()
@@ -51,19 +93,27 @@ struct TestInventory: SpeechAssetInventory {
     var stops = 0
     var fail = false
     var onCancel: (() -> Void)?
+    var active: VoiceTake?
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
         starts += 1
+        active = take
         if fail { throw SpeechFailure.audio }
         return AsyncStream { $0.finish() }
     }
-    func stop() async { stops += 1 }
-    func cancel() { cancels += 1; onCancel?() }
+    func stop(take: VoiceTake) async { if active == take { stops += 1 } }
+    func cancel(take: VoiceTake) -> Bool {
+        guard active == take else { return true }
+        active = nil; cancels += 1; onCancel?(); return true
+    }
 }
 actor TestSpeech: SpeechProvider {
     var continuation: AsyncStream<SpeechEvent>.Continuation?
     var take: VoiceTake?
     var cancels = 0
     var producesFinal = true
+    private var cancelGate: TestGate?
+    func holdCancellation(at gate: TestGate) { cancelGate = gate }
+    func endStream() { continuation?.finish() }
     func suppressFinal() { producesFinal = false }
     var isStarted: Bool { take != nil }
     func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
@@ -72,10 +122,14 @@ actor TestSpeech: SpeechProvider {
         return AsyncStream { continuation = $0 }
     }
     func send(_ event: SpeechEvent) { continuation?.yield(event) }
-    func stop() async {
-        if let take, producesFinal { continuation?.yield(.final(take, "raw")); continuation?.finish() }
+    func stop(take: VoiceTake) async {
+        if self.take == take, producesFinal { continuation?.yield(.final(take, "raw")); continuation?.finish() }
     }
-    func cancel() async { cancels += 1; take = nil; continuation?.finish() }
+    func cancel(take: VoiceTake) async {
+        guard self.take == take else { return }
+        cancels += 1; self.take = nil; continuation?.finish()
+        await cancelGate?.wait()
+    }
 }
 struct TestClock: VoiceClock {
     var nowMilliseconds: UInt64 { 10 }
@@ -145,9 +199,9 @@ struct TestClock: VoiceClock {
     var clock: any VoiceClock = TestClock()
     lazy var owner = IOSVoiceEngineOwner(factory: { self.engine })
     lazy var host = makeHost()
-    func makeHost() -> IOSMainAppVoiceHost {
+    func makeHost(capture driver: (any IOSVoiceCapture)? = nil) -> IOSMainAppVoiceHost {
         IOSMainAppVoiceHost(owner: owner, configuration: configuration,
-            permissions: permission, inventory: inventory, capture: capture, speech: speech,
+            permissions: permission, inventory: inventory, capture: driver ?? capture, speech: speech,
             localRefiner: refiner, clock: clock, environment: { self.environment },
             output: { text, _ in self.writes.append(text); return self.outputResult })
     }

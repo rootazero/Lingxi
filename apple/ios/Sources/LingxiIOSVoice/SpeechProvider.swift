@@ -33,8 +33,8 @@ public protocol SpeechProvider: Actor {
         locale: Locale,
         audio: AsyncStream<AudioSegment>
     ) async throws -> AsyncStream<SpeechEvent>
-    func stop() async
-    func cancel() async
+    func stop(take: VoiceTake) async
+    func cancel(take: VoiceTake) async
 }
 
 public protocol VoiceClock: Sendable {

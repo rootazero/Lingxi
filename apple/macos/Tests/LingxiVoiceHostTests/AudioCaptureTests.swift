@@ -17,8 +17,92 @@ struct AudioCaptureTests {
 
         #expect(probe.converterCallsDuringCallback == 0)
         await waitUntil { converter.count > 0 }
-        await capture.stop()
+        await capture.stop(take: take)
         for await _ in stream {}
+    }
+
+    @Test func testReadinessUsesBoundHookAndFirstAcceptedNonemptyPCM() async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: ReadinessConverter(), routeMonitor: FakeRouteMonitor())
+        let clock = ManualVoiceClock()
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let other = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        clock.advance(milliseconds: 100)
+        let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
+        let replacement = VoiceReadinessRecorder(take: other, nowMilliseconds: { clock.nowMilliseconds })
+        recorder.record(.firstPreview, take: other)
+        capture.onFirstAcceptedPCM = { identity in
+            recorder.record(.firstAcceptedPCM, take: identity)
+            clock.advance(milliseconds: 1)
+        }
+        let stream = try capture.start(take: take)
+        capture.onFirstAcceptedPCM = { _ in replacement.record(.firstAcceptedPCM, take: other) }
+        source.emit(marker: 0)
+        var iterator = stream.makeAsyncIterator()
+        let empty = await iterator.next()?.consumeBuffer()
+        #expect(empty?.frameLength == 0)
+        clock.advance(milliseconds: 7)
+        source.emit(marker: 1)
+        source.emit(marker: 2)
+        await capture.stop(take: take)
+        #expect(clock.nowMilliseconds == 108)
+        clock.advance(milliseconds: 3)
+        recorder.record(.firstPreview, take: take)
+        clock.advance(milliseconds: 4)
+        recorder.record(.firstPreview, take: take)
+        let summary = recorder.retire()
+        #expect(summary?.firstPCM == "7")
+        #expect(summary?.firstPreview == "11")
+        #expect(replacement.retire()?.firstPCM == "not_observed")
+        recorder.record(.firstAcceptedPCM, take: take)
+        #expect(recorder.retire() == nil)
+    }
+
+    @Test func testReadinessDoesNotCountTerminatedYield() async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
+        let clock = ManualVoiceClock()
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
+        capture.onFirstAcceptedPCM = { recorder.record(.firstAcceptedPCM, take: $0) }
+        let stream = try capture.start(take: take)
+        let cancelledConsumer = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            var iterator = stream.makeAsyncIterator()
+            return await iterator.next()
+        }
+        #expect(await cancelledConsumer.value == nil)
+        source.emit()
+        await capture.stop(take: take)
+        let summary = recorder.retire()
+        #expect(summary?.firstPCM == "not_observed")
+        #expect(summary?.firstPreview == "not_observed")
+    }
+
+    @Test func testReadinessIgnoresOldTapAndDroppedNonemptyPCM() async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: ReadinessConverter(), routeMonitor: FakeRouteMonitor())
+        let clock = ManualVoiceClock()
+        let old = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let oldStream = try capture.start(take: old)
+        await capture.stop(take: old)
+        let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
+        capture.onFirstAcceptedPCM = { recorder.record(.firstAcceptedPCM, take: $0) }
+        let stream = try capture.start(take: take)
+        source.emitLate(handlerIndex: 0, marker: 9)
+        // Fill bufferingOldest with empty PCM; its first nonempty segment is dropped.
+        for _ in 0..<AudioCapture.convertedQueueCapacity { source.emit(marker: 0) }
+        source.emit(marker: 1)
+        await capture.stop(take: take)
+
+        #expect(await collectSequences(from: oldStream).isEmpty)
+        var lengths: [AVAudioFrameCount] = []
+        for await segment in stream {
+            if let buffer = segment.consumeBuffer() { lengths.append(buffer.frameLength) }
+        }
+        #expect(lengths == Array(repeating: 0, count: AudioCapture.convertedQueueCapacity))
+        #expect(recorder.retire()?.firstPCM == "not_observed")
     }
 
     @Test func testAudioLevelReportsFromConversionWorker() async throws {
@@ -26,9 +110,10 @@ struct AudioCaptureTests {
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
         let levels = LevelProbe()
         capture.onAudioLevel = { _, level in levels.record(level) }
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let stream = try capture.start(take: take)
         source.emit(marker: 0.75)
-        await capture.stop()
+        await capture.stop(take: take)
         for await _ in stream {}
         #expect(abs((levels.latest ?? 0) - 0.75) < 0.001)
     }
@@ -59,7 +144,8 @@ struct AudioCaptureTests {
     func testOversizedTapBuffersAreDeliveredWithoutLoss(frames: AVAudioFrameCount, callbacks: Int) async throws {
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let stream = try capture.start(take: take)
         // Consume concurrently like the recognizer feeder; the converted queue is deliberately bounded.
         let collected = Task {
             var samples: [Float] = []
@@ -73,7 +159,7 @@ struct AudioCaptureTests {
             source.emitRamp(frames: frames, offset: Float(callback) * Float(frames))
         }
 
-        await capture.stop()
+        await capture.stop(take: take)
 
         #expect(await collected.value == (0..<Int(frames) * callbacks).map(Float.init))
     }
@@ -87,7 +173,7 @@ struct AudioCaptureTests {
         source.emit()
         source.emit()
 
-        await capture.stop()
+        await capture.stop(take: take)
 
         let sequences = await collectSequences(from: stream)
         #expect(sequences == [0, 1, 2])
@@ -102,12 +188,12 @@ struct AudioCaptureTests {
         let oldStream = try capture.start(take: oldTake)
         source.emit()
         converter.waitUntilFirstConversionStarted()
-        capture.cancel()
+        capture.cancel(take: oldTake)
 
         let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
         let newStream = try capture.start(take: newTake)
         source.emit()
-        await capture.stop()
+        await capture.stop(take: newTake)
         converter.releaseFirstConversion()
 
         let oldSequences = await collectSequences(from: oldStream)
@@ -119,19 +205,40 @@ struct AudioCaptureTests {
         #expect(source.removeTapCount >= 2)
     }
 
+    @Test func testStaleStopAndCancelCannotReleaseReplacementGraph() async throws {
+        let source = FakeCaptureSource()
+        let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        _ = try capture.start(take: oldTake)
+        capture.cancel(take: oldTake)
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let newStream = try capture.start(take: newTake)
+        let stopsBeforeStaleCalls = source.stopCount
+
+        capture.cancel(take: oldTake)
+        await capture.stop(take: oldTake)
+        source.emit()
+
+        #expect(source.stopCount == stopsBeforeStaleCalls)
+        await capture.stop(take: newTake)
+        #expect(await collectSequences(from: newStream) == [0])
+        #expect(source.stopCount == stopsBeforeStaleCalls + 1)
+    }
+
     @Test func testCancelAndStartIsolatedFromDelayedOldWorker() async throws {
         let source = FakeCaptureSource()
         let converter = DelayedConverter()
         let capture = AudioCapture(source: source, converter: converter, routeMonitor: FakeRouteMonitor())
-        let oldStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let oldStream = try capture.start(take: oldTake)
         source.emit()
         converter.waitUntilFirstConversionStarted()
 
-        capture.cancel()
+        capture.cancel(take: oldTake)
         let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
         let newStream = try capture.start(take: newTake)
         source.emit()
-        await capture.stop()
+        await capture.stop(take: newTake)
         converter.releaseFirstConversion()
 
         #expect((await collectSequences(from: oldStream)).isEmpty)
@@ -151,13 +258,13 @@ struct AudioCaptureTests {
         source.emit(marker: 1)
         converter.waitUntilFirstConversionStarted()
 
-        capture.cancel()
+        capture.cancel(take: oldTake)
         let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
         let newStream = try capture.start(take: newTake)
         source.emit(marker: 2)
         source.emitLate(handlerIndex: 0, marker: 9)
         converter.releaseFirstConversion()
-        await capture.stop()
+        await capture.stop(take: newTake)
 
         #expect(await collectSequences(from: oldStream).isEmpty)
         #expect(await collectFirstSamples(from: newStream) == [2])
@@ -445,5 +552,12 @@ private struct FailingConverter: AudioConverting, Sendable {
 private struct PassthroughConverter: AudioConverting, Sendable {
     func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
         buffer
+    }
+}
+
+private struct ReadinessConverter: AudioConverting, Sendable {
+    func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+        if buffer.floatChannelData![0][0] == 0 { buffer.frameLength = 0 }
+        return buffer
     }
 }

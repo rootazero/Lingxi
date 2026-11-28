@@ -11,21 +11,28 @@ import os
 }
 
 /// AudioCapture owns/copies tap buffers; this owner adds iOS session activation and interruption policy.
-@MainActor public final class IOSAudioCaptureDriver: IOSVoiceCapture {
+@MainActor protocol IOSVoiceCaptureReadinessReporting: AnyObject {
+    var onFirstAcceptedPCM: (@Sendable (VoiceTake) -> Void)? { get set }
+}
+
+@MainActor public final class IOSAudioCaptureDriver: IOSVoiceCapture, IOSVoiceCaptureReadinessReporting {
+    var onFirstAcceptedPCM: (@Sendable (VoiceTake) -> Void)?
+
     public var onInterruption: (@MainActor () -> Void)?
     public private(set) var cleanupErrorCode: String?
     private let session: any IOSVoiceAudioSession
     private let makeSource: () -> (any AudioCaptureSource, any AudioRouteMonitoring)
     private var capture: AudioCapture?
-    private var sessionOccupied = false
+    private var sessionTake: VoiceTake?
 
     public init(session: any IOSVoiceAudioSession,
                 makeSource: @escaping () -> (any AudioCaptureSource, any AudioRouteMonitoring)) {
         self.session = session
         self.makeSource = makeSource
         session.onInterruption = { [weak self] in
-            self?.onInterruption?()
-            self?.cancel()
+            guard let self, let take = self.sessionTake else { return }
+            self.onInterruption?()
+            if self.capture != nil { self.cancel(take: take) }
         }
     }
     #if os(iOS)
@@ -37,10 +44,10 @@ import os
     }
     #endif
     public func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
-        guard capture == nil else { throw AudioCaptureError.alreadyStarted }
+        guard sessionTake == nil else { throw AudioCaptureError.alreadyStarted }
         cleanupErrorCode = nil
         do {
-            sessionOccupied = true
+            sessionTake = take
             try session.activate()
             let (source, monitor) = makeSource()
             let format = source.inputFormat
@@ -48,37 +55,44 @@ import os
             // Preserve the actual route's PCM rate; the analyzer feeder negotiates its own exact target.
             let value = AudioCapture(source: source, converter: AudioFormatConverter(outputFormat: format), routeMonitor: monitor)
             capture = value
+            value.onFirstAcceptedPCM = onFirstAcceptedPCM
             value.onFailure = { [weak self, weak value] _ in
                 Task { @MainActor [weak self, weak value] in
                     guard let self, let value, self.capture === value else { return }
                     self.onInterruption?()
-                    self.cancel()
+                    if self.capture === value { self.cancel(take: take) }
                 }
             }
             return try value.start(take: take)
         } catch {
-            cancel()
+            cancel(take: take)
             throw error
         }
     }
-    public func stop() async {
-        let value = capture
-        await value?.stop()
-        guard capture === value else { return }
+    public func stop(take: VoiceTake) async {
+        guard sessionTake == take, let value = capture else { return }
+        await value.stop(take: take)
+        guard sessionTake == take, capture === value else { return }
         capture = nil
-        deactivate()
+        _ = deactivate(take: take)
     }
-    public func cancel() {
-        capture?.cancel()
+    @discardableResult public func cancel(take: VoiceTake) -> Bool {
+        guard sessionTake == take else { return true }
+        capture?.cancel(take: take)
         capture = nil
-        deactivate()
+        return deactivate(take: take)
     }
-    private func deactivate() {
-        guard sessionOccupied else { return }
-        do { try session.deactivate(); sessionOccupied = false }
-        catch {
+    private func deactivate(take: VoiceTake) -> Bool {
+        guard sessionTake == take else { return true }
+        do {
+            try session.deactivate()
+            sessionTake = nil
+            cleanupErrorCode = nil
+            return true
+        } catch {
             cleanupErrorCode = voiceDiagnosticErrorCode(error)
             voiceDiagnosticsLog.error("audio session cleanup failed \(self.cleanupErrorCode ?? "unknown", privacy: .public)")
+            return false
         }
     }
 }

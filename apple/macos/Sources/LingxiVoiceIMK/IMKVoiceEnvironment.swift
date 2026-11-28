@@ -26,6 +26,7 @@ public enum IMKVoiceStartRejection: Equatable, Sendable {
     case secureInput
     case permission(VoicePermissionStatus)
     case noTarget
+    case superseded
 }
 
 public enum IMKVoiceStartResult: Equatable, Sendable {
@@ -49,6 +50,8 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     private let permissions: any IMKVoicePermissionSource
     private let target: any IMKVoiceTargetSource
     private var activeTake: VoiceTake?
+    private var admissionTake: VoiceTake?
+    private var admissionGeneration: UInt64 = 0
     private var boundTarget: VoiceTargetToken?
     private var boundTargetRevision: UInt64 = 0
     private var authorizedTake = false
@@ -86,14 +89,27 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     }
 
     public func beginTake(_ take: VoiceTake) async -> IMKVoiceStartResult {
+        guard !Task.isCancelled else { return .rejected(.superseded) }
+        admissionGeneration &+= 1
+        let generation = admissionGeneration
+        admissionTake = take
+        defer {
+            if admissionGeneration == generation { admissionTake = nil }
+        }
         guard !target.isSecureInputEnabled() else {
             return .rejected(.secureInput)
         }
 
         let initialStatus = permissions.permissionStatus()
+        guard admissionGeneration == generation, admissionTake == take, !Task.isCancelled else {
+            return .rejected(.superseded)
+        }
         let permission = initialStatus == .notDetermined
             ? await permissions.requestPermissions()
             : initialStatus
+        guard admissionGeneration == generation, admissionTake == take, !Task.isCancelled else {
+            return .rejected(.superseded)
+        }
         guard permission == .authorized else {
             return .rejected(.permission(permission))
         }
@@ -104,10 +120,15 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
             return .rejected(.noTarget)
         }
 
+        let revision = target.targetRevision
+        let anchor = target.currentOverlayAnchor()
+        guard admissionGeneration == generation, admissionTake == take, !Task.isCancelled else {
+            return .rejected(.superseded)
+        }
         self.activeTake = take
         boundTarget = currentTarget
-        boundTargetRevision = target.targetRevision
-        boundOverlayAnchor = target.currentOverlayAnchor()
+        boundTargetRevision = revision
+        boundOverlayAnchor = anchor
         authorizedTake = true
         takeInvalidated = false
         return .started(currentTarget)
@@ -158,6 +179,10 @@ public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     }
 
     public func cancelTake(_ take: VoiceTake) {
+        if admissionTake == take {
+            admissionGeneration &+= 1
+            admissionTake = nil
+        }
         guard activeTake == take else {
             return
         }

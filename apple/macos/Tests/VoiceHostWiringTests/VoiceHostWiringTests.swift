@@ -8,19 +8,29 @@ import Testing
 @testable import InputController
 
 actor WiringProvider: SpeechProvider {
+    private var continuations: [VoiceTake: AsyncStream<SpeechEvent>.Continuation] = [:]
+
     func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
     func start(take: VoiceTake, locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> AsyncStream<SpeechEvent> {
-        AsyncStream { _ in }
+        let (events, continuation) = AsyncStream<SpeechEvent>.makeStream()
+        continuations[take] = continuation
+        return events
     }
-    func stop() async {}
-    func cancel() async {}
+
+    func finish(take: VoiceTake, text: String) {
+        let continuation = continuations.removeValue(forKey: take)
+        continuation?.yield(.final(take, text))
+        continuation?.finish()
+    }
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) async {}
 }
 
 final class WiringCapture: AudioCapturing, @unchecked Sendable {
     private(set) var cancelCount = 0
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> { AsyncStream { _ in } }
-    func stop() async {}
-    func cancel() { cancelCount += 1 }
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) { cancelCount += 1 }
     func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
 }
 
@@ -28,10 +38,15 @@ final class WiringCapture: AudioCapturing, @unchecked Sendable {
 final class WiringEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     private(set) var admissionCount = 0
     private(set) var discardCount = 0
+    private let target = VoiceTargetToken()
+    var beforeTargetRead: (() -> Void)?
 
     func requestPermissions() async -> VoicePermissionStatus { .authorized }
     func isSecureInputEnabled() -> Bool { false }
-    func currentTarget() -> VoiceTargetToken? { VoiceTargetToken() }
+    func currentTarget() -> VoiceTargetToken? {
+        beforeTargetRead?()
+        return target
+    }
     func admitTake(_ take: VoiceTake) async -> Bool {
         admissionCount += 1
         return true
@@ -41,13 +56,46 @@ final class WiringEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
 
 @MainActor
 final class WiringOutput: VoiceTextOutput {
-    func publish(_ text: String, context: VoiceOutputContext) async -> VoiceOutputResult { .accepted }
+    private(set) var texts: [String] = []
+
+    func publish(_ text: String, context: VoiceOutputContext) async -> VoiceOutputResult {
+        texts.append(text)
+        return .accepted
+    }
 }
 
 @MainActor
 final class WiringBridge: VoiceHostBridge {
-    func process(_ input: VoiceInput) throws -> VoiceFrame { VoiceFrame(take: input.take) }
-    func deliver(_ result: VoiceProviderResult) throws -> VoiceFrame { VoiceFrame(take: result.take) }
+    func process(_ input: VoiceInput) throws -> VoiceFrame {
+        switch input.payload {
+        case let .final(text):
+            return completed(take: input.take, text: text, source: .recognized)
+        case let .refine(text, locale):
+            let request = VoiceProviderRequest(
+                requestID: UUID(), generation: input.take.generation, localeIdentifier: locale, text: text
+            )
+            return VoiceFrame(
+                take: input.take, status: .ok, state: .completed, terminal: false,
+                preview: nil, raw: text, final: nil, finalSource: nil, outcome: .applied,
+                failure: nil, providerErrorCode: nil, effects: [.providerRequest(request)]
+            )
+        default:
+            return VoiceFrame(take: input.take)
+        }
+    }
+
+    func deliver(_ result: VoiceProviderResult) throws -> VoiceFrame {
+        guard case let .succeeded(text) = result.status else { return VoiceFrame(take: result.take) }
+        return completed(take: result.take, text: text, source: .refined)
+    }
+
+    private func completed(take: VoiceTake, text: String, source: VoiceFinalSource) -> VoiceFrame {
+        VoiceFrame(
+            take: take, status: .ok, state: .completed, terminal: true,
+            preview: nil, raw: text, final: text, finalSource: source, outcome: .applied,
+            failure: nil, providerErrorCode: nil, effects: []
+        )
+    }
 }
 
 struct WiringRouteRefiner: VoiceRefining {
@@ -59,6 +107,33 @@ struct WiringRouteRefiner: VoiceRefining {
 struct WiringClock: VoiceClock {
     var nowMilliseconds: UInt64 { 0 }
     func sleep(milliseconds: UInt64) async {}
+}
+
+private struct WiringReplayClock: VoiceClock {
+    var nowMilliseconds: UInt64 { 0 }
+    func sleep(milliseconds: UInt64) async { try? await Task.sleep(for: .seconds(5)) }
+}
+
+private actor WiringReplayRefiner: VoiceRefining {
+    let timeout: Duration = .seconds(5)
+    let isLocalOnly = true
+    private var oldResponse: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    var isWaiting: Bool { oldResponse != nil }
+
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        if text == "old", !released {
+            await withCheckedContinuation { oldResponse = $0 }
+        }
+        return text
+    }
+
+    func releaseOldResponse() {
+        released = true
+        oldResponse?.resume()
+        oldResponse = nil
+    }
 }
 
 @MainActor
@@ -553,6 +628,102 @@ struct VoiceHostWiringTests {
         #expect(pipeline.settingsMenuItem().isEnabled)
     }
 
+    enum ReplacementPhase: CaseIterable { case drain, refinement, publication }
+
+    @Test(arguments: ReplacementPhase.allCases)
+    func testProductionHotkeyPressAfterReleaseSupersedesTake(phase: ReplacementPhase) async throws {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let modifiers: UInt64 = 1 << 20
+        let hotkey = VoiceHotkey(keyCode: 40, modifiers: modifiers)
+        let monitor = VoiceHotkeyMonitor(hotkey: hotkey, driver: driver)
+        let provider = WiringProvider()
+        let output = WiringOutput()
+        let refiner = WiringReplayRefiner()
+        let environment = WiringEnvironment()
+        defer { Task { await refiner.releaseOldResponse() } }
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: provider,
+            environment: environment, output: output, clock: WiringReplayClock(),
+            refiner: refiner,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: phase == .refinement, hotkey: hotkey)
+        )
+        let pipeline = VoicePipeline(
+            host: host,
+            settingsStore: VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            targetAdapter: VoicePipelineTargetAdapter(secureInputProvider: { false }),
+            overlayPresentation: .headless,
+            hotkeyMonitor: monitor
+        )
+        let client = WiringTextInput()
+        pipeline.activate(client: client)
+        defer { pipeline.deactivate() }
+        let press = VoiceHotkeyMonitorEvent.keyDown(keyCode: 40, modifiers: modifiers)
+        let release = VoiceHotkeyMonitorEvent.keyUp(keyCode: 40, modifiers: modifiers)
+        #expect(driver.send(press))
+        let old = try #require(host.currentTake)
+        try await waitForWiring { host.state == .capturing(preview: "") }
+        #expect(driver.send(.keyRepeat(keyCode: 40)))
+        #expect(host.currentTake == old)
+        #expect(driver.send(release))
+        #expect(host.state == .finalizing(preview: ""))
+        if phase == .refinement {
+            await provider.finish(take: old, text: "old")
+            try await waitForWiring { await refiner.isWaiting }
+            #expect(host.state == .awaitingRefinement)
+        }
+        #expect(!driver.send(.keyRepeat(keyCode: 40))) // Not a fresh press after release.
+        #expect(host.currentTake == old)
+
+        var replacement: VoiceTake?
+        if phase == .publication {
+            var pressed = false
+            environment.beforeTargetRead = { [weak host] in
+                guard let host, host.state == .publishing, !pressed else { return }
+                // This target read is inside the queued publisher, before output is invoked.
+                pressed = true
+                #expect(driver.send(press))
+                replacement = host.currentTake
+            }
+            await provider.finish(take: old, text: "old")
+            try await waitForWiring { pressed }
+            environment.beforeTargetRead = nil
+        } else {
+            #expect(driver.send(press))
+            replacement = host.currentTake
+            #expect(pipeline.overlay.displayState.phase == .preparing)
+        }
+        let newest = try #require(replacement)
+        try #require(newest != old)
+        #expect(pipeline.overlay.isShown)
+        if phase == .refinement {
+            await refiner.releaseOldResponse()
+        } else if phase == .drain {
+            await provider.finish(take: old, text: "old")
+        }
+        try await waitForWiring { host.state == .capturing(preview: "") }
+        #expect(driver.send(release))
+        #expect(host.state == .finalizing(preview: ""))
+        await provider.finish(take: newest, text: "new")
+        try await waitForWiring { host.currentTake == nil }
+        #expect(output.texts == ["new"])
+        #expect(driver.send(.escape) == false)
+
+        #expect(driver.send(press))
+        try await waitForWiring { host.state == .capturing(preview: "") }
+        #expect(driver.send(release))
+        #expect(driver.send(.escape)) // A released take still owns Esc while draining.
+        #expect(host.currentTake == nil)
+        #expect(!pipeline.overlay.isShown)
+    }
+
+    private func waitForWiring(_ predicate: @MainActor () async -> Bool) async throws {
+        for _ in 0..<200 {
+            if await predicate() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await predicate())
+    }
+
     @Test
     func testTargetAdapterUsesLineRectThenFirstRectForOverlayAnchor() {
         let client = WiringTextInput()
@@ -598,6 +769,6 @@ struct VoiceHostWiringTests {
 
         pipeline.deactivate()
 
-        #expect(capture.cancelCount == 1)
+        #expect(capture.cancelCount == 0)
     }
 }

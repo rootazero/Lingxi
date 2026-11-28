@@ -48,20 +48,18 @@ struct AppleSpeechProviderTests {
         #expect(await fixture.backend.startCount == 0)
     }
 
-    @Test func testCancelWinsInFlightPrepare() async throws {
+    @Test func testTakeCancelDoesNotInvalidateIndependentPrepare() async throws {
         let gate = TestGate()
         let fixture = Fixture(status: .requiresDownload, downloadGate: gate)
         let provider = fixture.provider
         let preparing = Task { try await provider.prepare(locale: french) }
 
         #expect(await eventually { gate.enteredCount == 1 })
-        await provider.cancel()
+        await provider.cancel(take: makeVoiceTake())
         gate.open()
 
-        await #expect(throws: SpeechFailure.cancelled) { _ = try await preparing.value }
-        await #expect(throws: SpeechFailure.modelUnavailable) {
-            _ = try await provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream)
-        }
+        #expect(try await preparing.value == .ready)
+        _ = try await provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream)
     }
 
     // MARK: - Start races
@@ -70,10 +68,11 @@ struct AppleSpeechProviderTests {
         let fixture = try await Fixture.prepared(startMode: .waitForFirstAudio)
         let provider = fixture.provider
         let audio = openAudio()
-        let starting = Task { try await provider.start(take: makeVoiceTake(), locale: french, audio: audio.stream) }
+        let take = makeVoiceTake()
+        let starting = Task { try await provider.start(take: take, locale: french, audio: audio.stream) }
 
         #expect(await eventually { await fixture.backend.waitingForAudio })
-        await provider.cancel()
+        await provider.cancel(take: take)
 
         await #expect(throws: SpeechFailure.cancelled) { _ = try await starting.value }
         #expect(await fixture.backend.sessions.isEmpty)
@@ -90,25 +89,30 @@ struct AppleSpeechProviderTests {
         let stale = Task { try await provider.start(take: staleTake, locale: french, audio: openAudio().stream) }
         #expect(await eventually { gates[0].enteredCount == 1 })
         let current = Task { try await provider.start(take: currentTake, locale: french, audio: openAudio().stream) }
-        #expect(await eventually { gates[1].enteredCount == 1 })
+        #expect(await eventually { await provider.startIntentCount == 2 })
+        #expect(gates[1].enteredCount == 0)
 
+        gates[0].open()
+        #expect(await eventually { gates[1].enteredCount == 1 })
         gates[1].open()
         let events = try await current.value
-        gates[0].open()
 
         await #expect(throws: SpeechFailure.cancelled) { _ = try await stale.value }
-        // Sessions are recorded in completion order: the current start's gate opened first.
+        // The stale native session is fully cancelled before the current native start may complete.
         let sessions = await fixture.backend.sessions
-        #expect(sessions.count == 2)
-        let currentSession = sessions[0]
-        let staleSession = sessions[1]
+        guard sessions.count == 2 else {
+            #expect(sessions.count == 2)
+            return
+        }
+        let staleSession = sessions[0]
+        let currentSession = sessions[1]
         #expect(await staleSession.cancelCount == 1)
         #expect(await currentSession.cancelCount == 0)
         #expect(await provider.isActive)
 
         await currentSession.queueResultOnFinalize(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
         let collected = EventCollector(events)
-        await provider.stop()
+        await provider.stop(take: currentTake)
         let values = await collected.values()
         #expect(values.last == .final(currentTake, "bonjour"))
         #expect(!values.contains { $0.take == staleTake })
@@ -118,17 +122,200 @@ struct AppleSpeechProviderTests {
         let gate = TestGate()
         let fixture = try await Fixture.prepared(startMode: .gated([gate]))
         let provider = fixture.provider
-        let starting = Task { try await provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream) }
+        let take = makeVoiceTake()
+        let starting = Task { try await provider.start(take: take, locale: french, audio: openAudio().stream) }
         #expect(await eventually { gate.enteredCount == 1 })
 
-        await provider.cancel()
+        let cancelling = Task { await provider.cancel(take: take) }
         gate.open()
+        await cancelling.value
 
         await #expect(throws: SpeechFailure.cancelled) { _ = try await starting.value }
         let sessions = await fixture.backend.sessions
+        let session = try #require(sessions.first)
         #expect(sessions.count == 1)
-        #expect(await sessions[0].cancelCount == 1)
+        #expect(await session.cancelCount == 1)
         #expect(!(await provider.isActive))
+    }
+
+    @Test func testCancelDoesNotReturnUntilLateNativeSessionIsCancelled() async throws {
+        let gate = TestGate()
+        let fixture = try await Fixture.prepared(startMode: .gated([gate]))
+        let provider = fixture.provider
+        let take = makeVoiceTake()
+        let starting = Task { try await provider.start(take: take, locale: french, audio: openAudio().stream) }
+        #expect(await eventually { gate.enteredCount == 1 })
+        let returned = TestFlag()
+        let cancelling = Task {
+            await provider.cancel(take: take)
+            returned.set()
+        }
+
+        #expect(await eventually { await provider.pendingReleaseCount == 1 })
+        #expect(!returned.isSet)
+        #expect(await fixture.backend.sessions.isEmpty)
+        gate.open()
+        await cancelling.value
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await starting.value }
+        let session = try #require(await fixture.backend.sessions.first)
+        #expect(await session.cancelCount == 1)
+        #expect(returned.isSet)
+    }
+
+    @Test func testRepeatedCancelJoinsNativeRelease() async throws {
+        let (fixture, take, session, _) = try await Fixture.started()
+        let cancelGate = TestGate()
+        await session.setCancelGate(cancelGate)
+        let provider = fixture.provider
+        defer { cancelGate.open() }
+        let first = Task { await provider.cancel(take: take) }
+        try #require(await eventually { cancelGate.enteredCount == 1 })
+        let secondReturned = TestFlag()
+        let second = Task {
+            await provider.cancel(take: take)
+            secondReturned.set()
+        }
+        try #require(await eventually {
+            let waiters = await provider.cancelWaiterCount(for: take)
+            return secondReturned.isSet || waiters == 2
+        })
+        #expect(!secondReturned.isSet)
+        cancelGate.open()
+        await first.value
+        await second.value
+        #expect(await session.cancelCount == 1)
+    }
+
+    @Test func testFailureReleaseBlocksReplacementUntilNativeCancelReturns() async throws {
+        let (fixture, _, session, _) = try await Fixture.started()
+        let cancelGate = TestGate()
+        defer { cancelGate.open() }
+        await session.setCancelGate(cancelGate)
+        await session.fail(SpeechRecognitionBackendError.incompatibleAudioFormat)
+        try #require(await eventually { cancelGate.enteredCount == 1 })
+
+        let replacement = Task { try await fixture.provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream) }
+        try #require(await eventually { await fixture.provider.startIntentCount == 2 })
+        #expect(await fixture.backend.startCount == 1)
+        cancelGate.open()
+        _ = try await replacement.value
+        #expect(await fixture.backend.startCount == 2)
+    }
+
+    @Test func testConsumerExitReleaseBlocksReplacementUntilNativeCancelReturns() async throws {
+        let fixture = try await Fixture.prepared()
+        let take = makeVoiceTake()
+        let cancelGate = TestGate()
+        defer { cancelGate.open() }
+        await fixture.backend.setSessionCancelGate(cancelGate)
+        let events = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+        let consumer = Task { for await _ in events {} }
+        consumer.cancel()
+        try #require(await eventually { cancelGate.enteredCount == 1 })
+
+        let replacement = Task { try await fixture.provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream) }
+        try #require(await eventually { await fixture.provider.startIntentCount == 2 })
+        #expect(await fixture.backend.startCount == 1)
+        cancelGate.open()
+        _ = try await replacement.value
+        #expect(await fixture.backend.startCount == 2)
+    }
+
+    @Test func testCancelBeforeQueuedStartRegistrationPreventsNativeStart() async throws {
+        let fixture = try await Fixture.prepared()
+        let take = makeVoiceTake()
+        let enqueue = TestGate()
+        defer { enqueue.open() }
+        let start = Task {
+            await enqueue.wait()
+            return try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+        }
+        try #require(await eventually { enqueue.enteredCount == 1 })
+        // As in VoiceHost, cancel the exact dispatch task before awaiting provider cleanup.
+        start.cancel()
+        await fixture.provider.cancel(take: take)
+        enqueue.open()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await start.value }
+        #expect(await fixture.provider.startIntentCount == 0)
+        #expect(await fixture.backend.startCount == 0)
+    }
+
+    @Test func testUnknownCancelDoesNotFenceAnIndependentStart() async throws {
+        let fixture = try await Fixture.prepared()
+        let unknown = makeVoiceTake()
+        for _ in 0..<64 { await fixture.provider.cancel(take: makeVoiceTake()) }
+        await fixture.provider.cancel(take: unknown)
+
+        _ = try await fixture.provider.start(take: unknown, locale: french, audio: openAudio().stream)
+        #expect(await fixture.backend.startCount == 1)
+        await fixture.provider.cancel(take: unknown)
+    }
+
+    @Test func testFailedStartsAndCleanupDoNotLeavePersistentFences() async throws {
+        let failures = 32
+        let fixture = try await Fixture.prepared(startMode: .failFirst(failures))
+        let first = makeVoiceTake()
+        for attempt in 0..<failures {
+            let take = attempt == 0 ? first : makeVoiceTake()
+            await #expect(throws: SpeechFailure.modelUnavailable) {
+                _ = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+            }
+            // Mirror the host cleanup call after a dispatched provider start throws.
+            await fixture.provider.cancel(take: take)
+        }
+        // Probe an older ID only to detect a retained fence; production take IDs are single-use.
+        _ = try await fixture.provider.start(take: first, locale: french, audio: openAudio().stream)
+        #expect(await fixture.backend.startCount == failures + 1)
+        await fixture.provider.cancel(take: first)
+    }
+
+    @Test func testABCStartSupersessionCannotOpenNativeResourcesDuringRelease() async throws {
+        let startGates = [TestGate(), TestGate(), TestGate()]
+        let cancelGate = TestGate()
+        defer {
+            startGates.forEach { $0.open() }
+            cancelGate.open()
+        }
+        let fixture = try await Fixture.prepared(startMode: .gated(startGates))
+        await fixture.backend.setSessionCancelGate(cancelGate)
+        let provider = fixture.provider
+        let a = makeVoiceTake()
+        let b = makeVoiceTake()
+        let c = makeVoiceTake()
+        let startA = Task { try await provider.start(take: a, locale: french, audio: openAudio().stream) }
+        try #require(await eventually { startGates[0].enteredCount == 1 })
+        let startB = Task { try await provider.start(take: b, locale: french, audio: openAudio().stream) }
+        try #require(await eventually { await provider.startIntentCount == 2 })
+        startGates[0].open()
+        try #require(await eventually { cancelGate.enteredCount == 1 })
+        let queued = makeVoiceTake()
+        let enqueue = TestGate()
+        defer { enqueue.open() }
+        let startQueued = Task {
+            await enqueue.wait()
+            return try await provider.start(take: queued, locale: french, audio: openAudio().stream)
+        }
+        try #require(await eventually { enqueue.enteredCount == 1 })
+        startQueued.cancel()
+        await provider.cancel(take: queued)
+        enqueue.open()
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await startQueued.value }
+        #expect(await provider.startIntentCount == 2)
+
+        let startC = Task { try await provider.start(take: c, locale: french, audio: openAudio().stream) }
+        try #require(await eventually { await provider.startIntentCount == 3 })
+        #expect(startGates[1].enteredCount == 0)
+        cancelGate.open()
+        try #require(await eventually { startGates[1].enteredCount == 1 })
+        startGates[1].open()
+        startGates[2].open()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await startA.value }
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await startB.value }
+        _ = try await startC.value
+        #expect(await fixture.backend.startCount == 2)
     }
 
     // MARK: - Aggregation by audio-time range
@@ -147,7 +334,7 @@ struct AppleSpeechProviderTests {
         #expect(beforeStop.contains(.preview(take, "bonjour le")))
         #expect(beforeStop.contains(.stable(take, "bonjour")))
 
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
         #expect(await collected.values().last == .final(take, "bonjour monde"))
     }
 
@@ -156,7 +343,7 @@ struct AppleSpeechProviderTests {
 
         await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "salut", isFinal: false))
         await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "salut", isFinal: true))
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         let values = await collected.values()
         #expect(values.last == .final(take, "salut"))
@@ -168,7 +355,7 @@ struct AppleSpeechProviderTests {
 
         await session.emit(SpeechRecognitionResult(range: range(500, 1_000), text: " monde", isFinal: true))
         await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         #expect(await collected.values().last == .final(take, "bonjour monde"))
     }
@@ -178,7 +365,7 @@ struct AppleSpeechProviderTests {
 
         await session.emit(SpeechRecognitionResult(range: range(0, 400), text: "bon jour", isFinal: true))
         await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         #expect(await collected.values().last == .final(take, "bonjour"))
     }
@@ -186,7 +373,7 @@ struct AppleSpeechProviderTests {
     @Test func testSilentInputDoesNotInventFinalText() async throws {
         let (fixture, take, _, collected) = try await Fixture.started()
 
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         #expect(await collected.values() == [.final(take, "")])
     }
@@ -197,7 +384,7 @@ struct AppleSpeechProviderTests {
         let (fixture, take, session, collected) = try await Fixture.started()
         await session.queueResultOnFinalize(SpeechRecognitionResult(range: range(0, 500), text: "fin", isFinal: true))
 
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         let values = await collected.values()
         #expect(values.last == .final(take, "fin"))
@@ -211,10 +398,10 @@ struct AppleSpeechProviderTests {
         let (fixture, take, session, collected) = try await Fixture.started()
         await session.setFinalizeGate(gate)
         let provider = fixture.provider
-        let first = Task { await provider.stop() }
+        let first = Task { await provider.stop(take: take) }
         #expect(await eventually { gate.enteredCount == 1 })
 
-        await provider.stop()
+        await provider.stop(take: take)
         gate.open()
         await first.value
 
@@ -224,12 +411,12 @@ struct AppleSpeechProviderTests {
 
     @Test func testCancelDuringCaptureStopNeverFinalizes() async throws {
         let stopGate = TestGate()
-        let (fixture, _, session, collected) = try await Fixture.started(captureStopGate: stopGate)
+        let (fixture, take, session, collected) = try await Fixture.started(captureStopGate: stopGate)
         let provider = fixture.provider
-        let stopping = Task { await provider.stop() }
+        let stopping = Task { await provider.stop(take: take) }
         #expect(await eventually { stopGate.enteredCount == 1 })
 
-        await provider.cancel()
+        await provider.cancel(take: take)
         await stopping.value
 
         #expect(await session.finalizeCount == 0)
@@ -240,16 +427,16 @@ struct AppleSpeechProviderTests {
 
     @Test func testCancelDuringFinalizationPublishesNoFinal() async throws {
         let gate = TestGate()
-        let (fixture, _, session, collected) = try await Fixture.started()
+        let (fixture, take, session, collected) = try await Fixture.started()
         await session.setFinalizeGate(gate)
         let provider = fixture.provider
-        let stopping = Task { await provider.stop() }
+        let stopping = Task { await provider.stop(take: take) }
         #expect(await eventually { gate.enteredCount == 1 })
 
-        await provider.cancel()
+        await provider.cancel(take: take)
         gate.open()
         await stopping.value
-        await provider.stop()
+        await provider.stop(take: take)
 
         #expect(await session.finalizeCount == 1)
         #expect(await session.cancelCount == 1)
@@ -258,9 +445,9 @@ struct AppleSpeechProviderTests {
     }
 
     @Test func testCancelStopsCaptureAndIgnoresLateResults() async throws {
-        let (fixture, _, session, collected) = try await Fixture.started()
+        let (fixture, take, session, collected) = try await Fixture.started()
 
-        await fixture.provider.cancel()
+        await fixture.provider.cancel(take: take)
         await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "tard", isFinal: true))
 
         #expect(!(await fixture.provider.isActive))
@@ -281,7 +468,7 @@ struct AppleSpeechProviderTests {
             await session.emit(SpeechRecognitionResult(range: range(0, 10_000), text: "mot\(index)", isFinal: false))
         }
         await session.queueResultOnFinalize(SpeechRecognitionResult(range: range(0, 10_000), text: "fini", isFinal: true))
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         let values = await EventCollector(events).values()
         #expect(values.count <= AppleSpeechProvider.eventBufferLimit)
@@ -291,8 +478,9 @@ struct AppleSpeechProviderTests {
 
     @Test func testConsumerTerminationReleasesSessionAndCapture() async throws {
         let fixture = try await Fixture.prepared()
+        let take = makeVoiceTake()
         var events: AsyncStream<SpeechEvent>? = try await fixture.provider.start(
-            take: makeVoiceTake(),
+            take: take,
             locale: french,
             audio: openAudio().stream
         )
@@ -305,7 +493,7 @@ struct AppleSpeechProviderTests {
         consumer.cancel()
 
         #expect(await eventually { await session.cancelCount == 1 })
-        #expect(fixture.capture.cancelCount == 1)
+        #expect(await eventually { fixture.capture.cancelCount == 1 })
         #expect(!(await fixture.provider.isActive))
     }
 
@@ -316,8 +504,8 @@ struct AppleSpeechProviderTests {
         await session.finishUnexpectedly()
 
         #expect(await collected.values() == [.failed(take, .backpressure)])
-        #expect(await session.cancelCount == 1)
-        #expect(fixture.capture.cancelCount == 1)
+        #expect(await eventually { await session.cancelCount == 1 })
+        #expect(await eventually { fixture.capture.cancelCount == 1 })
         #expect(!(await fixture.provider.isActive))
     }
 
@@ -327,9 +515,9 @@ struct AppleSpeechProviderTests {
         await session.fail(SpeechRecognitionBackendError.incompatibleAudioFormat)
 
         #expect(await collected.values() == [.failed(take, .audio)])
-        #expect(await session.cancelCount == 1)
-        #expect(fixture.capture.cancelCount == 1)
-        await fixture.provider.stop()
+        #expect(await eventually { await session.cancelCount == 1 })
+        #expect(await eventually { fixture.capture.cancelCount == 1 })
+        await fixture.provider.stop(take: take)
         #expect(await session.finalizeCount == 0)
     }
 
@@ -337,7 +525,7 @@ struct AppleSpeechProviderTests {
         let (fixture, take, session, collected) = try await Fixture.started()
         await session.setFinalizeError(SpeechRecognitionBackendError.backpressure)
 
-        await fixture.provider.stop()
+        await fixture.provider.stop(take: take)
 
         #expect(await collected.values() == [.failed(take, .backpressure)])
         #expect(await session.cancelCount == 1)
@@ -625,6 +813,7 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
     enum StartMode: Sendable {
         case immediate
         case gated([TestGate])
+        case failFirst(Int)
         case waitForFirstAudio
     }
 
@@ -634,6 +823,7 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
     private(set) var startedLocales: [String] = []
     private(set) var sessions: [FakeSpeechRecognitionSession] = []
     private(set) var waitingForAudio = false
+    private var sessionCancelGate: TestGate?
 
     init(startMode: StartMode) {
         self.startMode = startMode
@@ -642,6 +832,10 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
     func prepare(locale: Locale) async throws -> SpeechModelStatus {
         prepareCount += 1
         return .ready
+    }
+
+    func setSessionCancelGate(_ gate: TestGate?) {
+        sessionCancelGate = gate
     }
 
     func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession {
@@ -653,6 +847,8 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
             break
         case let .gated(gates):
             await gates[index].wait()
+        case let .failFirst(count):
+            if index < count { throw SpeechFailure.modelUnavailable }
         case .waitForFirstAudio:
             waitingForAudio = true
             var received = false
@@ -663,7 +859,7 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
             waitingForAudio = false
             guard received, !Task.isCancelled else { throw CancellationError() }
         }
-        let session = FakeSpeechRecognitionSession()
+        let session = FakeSpeechRecognitionSession(cancelGate: sessionCancelGate)
         sessions.append(session)
         return session
     }
@@ -674,11 +870,13 @@ private actor FakeSpeechRecognitionSession: SpeechRecognitionSession {
     private let continuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
     private var queuedOnFinalize: [SpeechRecognitionResult] = []
     private var finalizeGate: TestGate?
+    private var cancelGate: TestGate?
     private var finalizeError: Error?
     private(set) var finalizeCount = 0
     private(set) var cancelCount = 0
 
-    init() {
+    init(cancelGate: TestGate? = nil) {
+        self.cancelGate = cancelGate
         (results, continuation) = AsyncThrowingStream<SpeechRecognitionResult, Error>.makeStream()
     }
 
@@ -698,6 +896,10 @@ private actor FakeSpeechRecognitionSession: SpeechRecognitionSession {
         finalizeError = error
     }
 
+    func setCancelGate(_ gate: TestGate?) {
+        cancelGate = gate
+    }
+
     func finalizeAndFinishThroughEndOfInput() async throws {
         finalizeCount += 1
         await finalizeGate?.wait()
@@ -708,6 +910,7 @@ private actor FakeSpeechRecognitionSession: SpeechRecognitionSession {
 
     func cancelAndFinishNow() async {
         cancelCount += 1
+        await cancelGate?.wait()
         continuation.finish()
     }
 
@@ -742,13 +945,13 @@ private final class FakeCapture: AudioCapturing, @unchecked Sendable {
         AsyncStream { $0.finish() }
     }
 
-    func stop() async {
+    func stop(take: VoiceTake) async {
         lock.withLock { stops += 1 }
         await stopGate?.wait()
     }
 
     /// Mirrors AudioCapture: cancel releases a pending stop drain.
-    func cancel() {
+    func cancel(take: VoiceTake) {
         lock.withLock { cancellations += 1 }
         stopGate?.open()
     }

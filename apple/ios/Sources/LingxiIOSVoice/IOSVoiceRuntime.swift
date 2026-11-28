@@ -37,9 +37,14 @@ public struct IOSVoiceEnvironment: Equatable, Sendable {
 
 @MainActor public protocol IOSVoiceCapture: AnyObject {
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment>
-    func stop() async
-    func cancel()
+    func stop(take: VoiceTake) async
+    @discardableResult func cancel(take: VoiceTake) -> Bool
     var onInterruption: (@MainActor () -> Void)? { get set }
+    var cleanupErrorCode: String? { get }
+}
+
+extension IOSVoiceCapture {
+    public var cleanupErrorCode: String? { nil }
 }
 
 @MainActor public protocol IOSVoiceRefinementLifecycle: AnyObject {
@@ -78,14 +83,138 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     }
 }
 
-/// Retain across controller replacements: native handle, host counter, driver cleanup chain and physical Local slot.
+/// One physical slot, retained by the shared owner even when the publishing host retires.
+@MainActor final class IOSVoiceResource {
+    let take: VoiceTake
+    private let capture: any IOSVoiceCapture
+    private let speech: any SpeechProvider
+    var speechDispatched = false
+    private var releasing = false
+    private var captureReleased = false
+    private var speechReleased = false
+    private var retryNeeded = false
+    private var waiters: [VoiceTake: IOSVoiceReleaseRace] = [:]
+
+    init(take: VoiceTake, capture: any IOSVoiceCapture, speech: any SpeechProvider) {
+        self.take = take; self.capture = capture; self.speech = speech
+    }
+
+    var released: Bool { captureReleased && speechReleased }
+
+    /// True when the capture slot has a known deactivation failure a retry could resolve:
+    /// either the previous `release()` already failed (retryNeeded) or a prior Finish/stop
+    /// deactivation failed before this resource was ever released.
+    var captureNeedsRetry: Bool { retryNeeded || capture.cleanupErrorCode != nil }
+
+    func finish() async {
+        guard !releasing else { return }
+        await capture.stop(take: take)
+        guard !releasing else { return }
+        await speech.stop(take: take)
+    }
+
+    func release() {
+        guard !releasing else { return }
+        releasing = true
+        // Stop or start rollback may already have removed the graph and failed deactivation.
+        // Do not retry that system call until the next explicit Start.
+        captureReleased = capture.cleanupErrorCode == nil && capture.cancel(take: take)
+        retryNeeded = !captureReleased
+        if speechDispatched {
+            Task {
+                await speech.cancel(take: take)
+                speechReleased = true
+                signalWaiters()
+            }
+        } else {
+            speechReleased = true
+            signalWaiters()
+        }
+    }
+
+    func retryCaptureRelease() {
+        guard retryNeeded else { return }
+        retryNeeded = false
+        captureReleased = capture.cancel(take: take)
+        retryNeeded = !captureReleased
+        signalWaiters()
+    }
+
+    private func signalWaiters() {
+        guard speechReleased, captureReleased || retryNeeded else { return }
+        let pending = waiters.values
+        waiters.removeAll()
+        pending.forEach { $0.complete(cleanupFinished: released) }
+    }
+
+    func wait(for intent: VoiceTake, until deadline: UInt64, clock: any VoiceClock) async -> Bool {
+        if speechReleased, captureReleased || retryNeeded { return released }
+        let race = IOSVoiceReleaseRace()
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.attach(continuation)
+                waiters[intent] = race
+                race.armTimeout(Task {
+                    let now = clock.nowMilliseconds
+                    if now < deadline { await clock.sleep(milliseconds: deadline - now) }
+                    race.complete(cleanupFinished: false)
+                })
+            }
+        } onCancel: {
+            race.complete(cleanupFinished: false)
+        }
+        waiters[intent] = nil
+        return result
+    }
+}
+
+private final class IOSVoiceReleaseRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var timeout: Task<Void, Never>?
+    private var completed: Bool?
+
+    func attach(_ continuation: CheckedContinuation<Bool, Never>) {
+        let completed: Bool? = lock.withLock { () -> Bool? in
+            if let completed { return completed }
+            self.continuation = continuation
+            return nil
+        }
+        if let completed { continuation.resume(returning: completed) }
+    }
+
+    func armTimeout(_ timeout: Task<Void, Never>) {
+        let completed = lock.withLock {
+            if completed != nil { return true }
+            self.timeout = timeout
+            return false
+        }
+        if completed { timeout.cancel() }
+    }
+
+    func complete(cleanupFinished: Bool) {
+        let result: (CheckedContinuation<Bool, Never>?, Task<Void, Never>?) = lock.withLock {
+            if completed != nil { return (nil, nil) }
+            completed = cleanupFinished
+            let continuation = self.continuation
+            let timeout = self.timeout
+            self.continuation = nil
+            self.timeout = nil
+            return (continuation, timeout)
+        }
+        result.1?.cancel()
+        result.0?.resume(returning: cleanupFinished)
+    }
+}
+
+/// Retain across controller replacements: native handle, host counter, take-scoped resource proof and physical Local slot.
 @MainActor public final class IOSVoiceEngineOwner {
     let factory: @MainActor () throws -> any IOSVoiceEngine
     var engine: (any IOSVoiceEngine)?
     var counter: UInt64 = 0
     var invalidateHost: (() -> Void)?
     var localOccupant: UUID?
-    var cleanup: Task<Void, Never>?
+    var resource: IOSVoiceResource?
     public init(factory: @escaping @MainActor () throws -> any IOSVoiceEngine) { self.factory = factory }
     #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
     public convenience init() { self.init(factory: { try IOSRustVoiceBridge() }) }
@@ -132,7 +261,7 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     // Synchronous on MainActor: the consumer validates context and writes atomically, without an await.
     private let output: @MainActor (String, VoiceOutputContext) -> VoiceOutputResult
     private var target: IOSVoiceEnvironment?
-    private var pipeline: Task<Void, Never>?
+    private(set) var pipeline: Task<Void, Never>?
     private var wake: Task<Void, Never>?
     private var wakeToken: UUID?
     private var refinement: Task<Void, Never>?
@@ -140,8 +269,10 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     private var pending: VoiceProviderRequest?
     private var admittedLifecycle: (any IOSVoiceRefinementLifecycle)?
     private var statusEpoch: UInt64 = 0
+    private var intent: UInt64 = 0
     private var retired = false
     private var microphoneAdmitted = false
+    private var readiness: VoiceReadinessRecorder?
 
     public init(owner: IOSVoiceEngineOwner, configuration: IOSMainAppVoiceConfiguration,
                 permissions: any IOSVoicePermissions, inventory: any SpeechAssetInventory,
@@ -164,7 +295,7 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
         self.environment = environment
         self.output = output
         owner.invalidateHost?()
-        owner.invalidateHost = { [weak self] in self?.cancel(); self?.retired = true }
+        owner.invalidateHost = { [weak self] in self?.retire() }
         capture.onInterruption = { [weak self] in self?.interrupt() }
     }
 
@@ -207,7 +338,10 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     }
     public func interrupt() {
         guard !retired else { return }
-        cancel(); state = .failed("interrupted")
+        intent &+= 1
+        let revision = intent
+        revoke()
+        if intent == revision { state = .failed("interrupted") }
     }
 
     public func refreshModelStatus() async {
@@ -240,31 +374,72 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
 
     public func start() {
         guard !retired else { return }
-        cancel()
+        intent &+= 1
+        let revision = intent
+        let previousResource = owner.resource
+        // Snapshot whether the outgoing resource already had a known capture deactivation
+        // failure before this Start's own cleanup. A failure first produced by this Start's
+        // `revoke()` must not be retried immediately; a failure that already existed must be.
+        let retryPreviousCapture = previousResource?.captureNeedsRetry == true
+        let now = clock.nowMilliseconds
+        let deadline = now + min(2_000, UInt64.max - now)
+        revoke()
+        guard intent == revision, !retired else { return }
         guard admissionOpen, configuration.settings.enabled else { state = .failed("disabled"); return }
         let live = environment()
+        guard intent == revision, !retired else { return }
         guard live.foreground, !live.secure, live.target != nil else { state = .failed("invalid_target"); return }
         guard owner.counter < UInt64.max else { state = .failed("take_counter_exhausted"); return }
         owner.counter += 1
         let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: owner.counter)
         currentTake = take; target = live; preview = ""; finalText = nil
         finalSource = nil; refinementErrorCode = nil; microphoneAdmitted = false
+        // Retry only a previously failed deactivation (one that already failed before this
+        // Start), never a failure first produced by this Start's own cleanup.
+        if retryPreviousCapture { previousResource?.retryCaptureRelease() }
+        guard currentTake == take else { return }
+        guard isLive(take) else { cancel(); return }
+        let old = owner.resource
+        if old != nil, clock.nowMilliseconds >= deadline {
+            fail("audio_cleanup_pending", take: take); return
+        }
+        if old == nil || old?.released == true {
+            if owner.resource === old { owner.resource = nil }
+            guard beginNative(take) else { return }
+            state = .preparing
+            guard check(take) else { return }
+            pipeline = Task { [weak self] in await self?.prepare(take) }
+        } else if let old {
+            state = .preparing
+            guard check(take) else { return }
+            pipeline = Task { [weak self, clock] in
+                let released = await old.wait(for: take, until: deadline, clock: clock)
+                guard let self, self.check(take) else { return }
+                guard released, clock.nowMilliseconds < deadline else {
+                    self.fail("audio_cleanup_pending", take: take); return
+                }
+                if self.owner.resource === old { self.owner.resource = nil }
+                guard self.beginNative(take) else { return }
+                await self.prepare(take)
+            }
+        }
+    }
+
+    private var nativeTake: VoiceTake?
+
+    private func beginNative(_ take: VoiceTake) -> Bool {
         do {
             let bridge = try owner.bridge()
             _ = try bridge.updatePrivacy(effectivePrivacy)
+            nativeTake = take
             let frame = try bridge.process(input(.start, take))
             guard frame.take == take, frame.status == .ok, frame.state == .preparing,
-                  frame.outcome == .applied, !frame.terminal else { fail("native_start_rejected", take: take); return }
+                  frame.outcome == .applied, !frame.terminal else {
+                fail("native_start_rejected", take: take); return false
+            }
             consume(frame, take: take)
-        } catch { fail("bridge_failed", take: take); return }
-        guard currentTake == take else { return }
-        state = .preparing
-        pipeline = Task { [weak self] in
-            guard let self else { return }
-            await self.owner.cleanup?.value
-            guard self.check(take) else { return }
-            await self.prepare(take)
-        }
+            return check(take)
+        } catch { fail("bridge_failed", take: take); return false }
     }
 
     private var effectivePrivacy: VoicePrivacySnapshot {
@@ -272,6 +447,7 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
                              secureInput: false, fullAccess: configuration.provider == .cloud && cloudAdmission())
     }
     private func prepare(_ take: VoiceTake) async {
+        guard check(take) else { return }
         var permission = permissions.microphone
         if permission == .notDetermined {
             permission = await permissions.requestMicrophone()
@@ -292,7 +468,19 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
             guard check(take) else { return }
             guard prepared == .ready else { modelStatus = prepared; fail("model_not_ready", take: take); return }
             guard permissions.microphone == .authorized else { fail("permission_denied", take: take); return }
+            let resource = IOSVoiceResource(take: take, capture: capture, speech: speech)
+            owner.resource = resource
+            let clock = self.clock
+            let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
+            readiness = recorder
+            if let reporting = capture as? any IOSVoiceCaptureReadinessReporting {
+                reporting.onFirstAcceptedPCM = { [weak recorder] eventTake in
+                    recorder?.record(.firstAcceptedPCM, take: eventTake)
+                }
+            }
             let audio = try capture.start(take: take)
+            guard check(take) else { return }
+            resource.speechDispatched = true
             let events = try await speech.start(take: take, locale: canonical, audio: audio)
             guard check(take) else { return }
             send(.ready, take)
@@ -301,6 +489,9 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
             for await event in events {
                 guard check(take) else { return }
                 receive(event, take: take)
+            }
+            if !Task.isCancelled, check(take), state == .listening {
+                fail("speech_stream_ended", take: take)
             }
         } catch {
             guard currentTake == take else { return }
@@ -314,38 +505,44 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
         guard check(take) else { return }
         state = .finalizing
         send(.finish, take)
-        Task { [weak self, capture, speech] in
-            guard let self, self.check(take) else { return }
-            await capture.stop()
-            guard self.check(take) else { return }
-            await speech.stop()
-            _ = self.check(take)
-        }
+        guard check(take), let resource = owner.resource, resource.take == take else { return }
+        Task { await resource.finish() }
     }
     public func cancel() {
         guard !retired else { return }
+        intent &+= 1
+        revoke()
+    }
+    private func retire() {
+        guard !retired else { return }
+        retired = true
+        intent &+= 1
+        revoke()
+    }
+    private func revoke() {
+        let revision = intent
         statusEpoch &+= 1
         let take = currentTake
+        let oldNativeTake = nativeTake
+        let resource = owner.resource
+        retireReadiness()
         currentTake = nil
+        nativeTake = nil
         // Tighten native admission synchronously before physical cleanup or teardown.
         if let bridge = owner.engine {
             do {
                 _ = try bridge.updatePrivacy(.closed)
-                if let take {
-                    _ = try bridge.process(input(.cancel, take))
-                    _ = try bridge.process(input(.dispose, take))
+                if let oldNativeTake {
+                    _ = try bridge.process(input(.cancel, oldNativeTake))
+                    _ = try bridge.process(input(.dispose, oldNativeTake))
                 }
             } catch { bridge.close(); owner.engine = nil }
         }
         pipeline?.cancel(); pipeline = nil
         wake?.cancel(); wake = nil; wakeToken = nil
         cancelRefinement()
-        capture.cancel()
-        if take != nil {
-            let previous = owner.cleanup
-            owner.cleanup = Task { [speech] in await previous?.value; await speech.cancel() }
-            state = .cancelled
-        }
+        if let take, resource?.take == take { resource?.release() }
+        if take != nil, intent == revision { state = .cancelled }
     }
     private func isLive(_ take: VoiceTake) -> Bool {
         currentTake == take && admissionOpen && !retired && configuration.settings.enabled && environment() == target
@@ -362,8 +559,21 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     }
     private func send(_ payload: VoicePayload, _ take: VoiceTake) {
         guard check(take), let bridge = owner.engine else { return }
-        do { consume(try bridge.process(input(payload, take)), take: take) }
-        catch { fail("bridge_failed", take: take) }
+        do {
+            let frame = try bridge.process(input(payload, take))
+            if case let .hypothesis(text) = payload, !text.isEmpty,
+               frame.take == take, frame.outcome == .applied {
+                readiness?.record(.firstPreview, take: take)
+            }
+            consume(frame, take: take)
+        } catch { fail("bridge_failed", take: take) }
+    }
+    private func retireReadiness() {
+        let summary = readiness?.retire()
+        readiness = nil
+        if let summary {
+            voiceDiagnosticsLog.notice("voice readiness first_pcm_ms=\(summary.firstPCM, privacy: .public) first_preview_ms=\(summary.firstPreview, privacy: .public)")
+        }
     }
     private func receive(_ event: SpeechEvent, take: VoiceTake) {
         switch event {
@@ -376,8 +586,13 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     }
     private func consume(_ frame: VoiceFrame, take: VoiceTake, refined: Bool = false) {
         guard check(take), frame.take == take else { return }
+        // A dropped input (e.g. the finish timer firing after the recognition session already
+        // sealed) changes nothing: its `terminal` flag only echoes the completed session and
+        // must not end the take.
+        if case .dropped = frame.outcome { return }
         if let text = frame.preview { preview = text; onStateChange?() }
         for effect in frame.effects {
+            guard check(take) else { return }
             switch effect {
             case let .wakeAt(generation, deadline):
                 wake?.cancel()
@@ -391,10 +606,13 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
             case let .cancelRequest(request): if pending == request { cancelRefinement() }
             }
         }
-        guard currentTake == take else { return }
+        guard check(take) else { return }
         if let text = frame.final {
             if !refined, frame.finalSource == .recognized, configuration.aiMasterEnabled,
                configuration.settings.refinementEnabled, canRefine {
+                // A recognized final seals the session: the pending finish deadline must not fire
+                // and surface as a dropped terminal before refinement resolves.
+                wake?.cancel(); wake = nil; wakeToken = nil
                 state = .refining
                 send(.refine(text: text, localeIdentifier: selectedLocale?.identifier ?? configuration.settings.localeIdentifier), take)
             } else {
@@ -456,8 +674,9 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
     private func cancelRefinement() {
         refinement?.cancel(); refinement = nil
         timeout?.cancel(); timeout = nil
-        if let pending { admittedLifecycle?.cancel(requestID: pending.requestID) }
+        let request = pending; let lifecycle = admittedLifecycle
         pending = nil; admittedLifecycle = nil
+        if let request { lifecycle?.cancel(requestID: request.requestID) }
     }
     private func deliver(_ status: VoiceProviderStatus, request: VoiceProviderRequest, take: VoiceTake) {
         guard check(take), let bridge = owner.engine else { return }
@@ -469,11 +688,16 @@ public struct IOSVoiceRefinementContext: Equatable, Sendable {
         guard check(take), let target = target?.target else { return }
         finalText = text
         let result = text.isEmpty ? VoiceOutputResult.accepted : output(text, VoiceOutputContext(take: take, target: target))
-        cancel()
+        guard currentTake == take else { return }
+        let revision = intent
+        revoke()
+        guard intent == revision else { return }
         state = result == .accepted ? .completed : .failed("output_rejected")
     }
     private func fail(_ reason: String, take: VoiceTake) {
         guard currentTake == take else { return }
-        cancel(); state = .failed(reason)
+        let revision = intent
+        revoke()
+        if intent == revision { state = .failed(reason) }
     }
 }

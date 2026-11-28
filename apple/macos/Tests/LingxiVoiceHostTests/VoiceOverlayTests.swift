@@ -129,7 +129,7 @@ struct VoiceOverlayTests {
     }
 
     @Test(arguments: [VoiceHostState.preparing, .capturing(preview: ""), .finalizing(preview: ""), .awaitingRefinement, .completed(text: nil), .failed(reason: "audio", text: nil)])
-    func windowCloseUsesPhaseAwareClose(state: VoiceHostState) {
+    func windowCloseUsesPhaseAwareClose(state: VoiceHostState) async {
         let capture = VoiceHostTestCapture()
         let host = makeHost(capture: capture)
         let overlay = VoiceOverlayController(host: host, presentation: .headless)
@@ -143,6 +143,7 @@ struct VoiceOverlayTests {
 
         #expect(!overlay.isShown)
         #expect(host.currentTake == nil)
+        if active { await capture.waitForCancellation() }
         #expect(capture.cancels == cancels + (active ? 1 : 0))
     }
 

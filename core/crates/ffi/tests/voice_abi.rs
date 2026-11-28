@@ -316,6 +316,45 @@ fn voice_privacy_secure_input_cancels_preparing_and_finalizing_sessions() {
 }
 
 #[test]
+fn voice_repeated_finish_preserves_first_wake() {
+    let host = lx_voice_create();
+    assert!(!host.is_null());
+    start(host);
+    let first = voice_event(host, 7, 2, 100, json!({"type": "finish"}));
+    assert_eq!(first["state"], "finalizing");
+    assert_eq!(first["effects"].as_array().unwrap().len(), 1);
+    let wake = first["effects"][0].clone();
+    assert_eq!(wake["type"], "wake_at");
+    let repeated = voice_event(host, 7, 3, 900, json!({"type": "finish"}));
+    assert_eq!(repeated["status"], "ok");
+    assert_eq!(repeated["state"], "finalizing");
+    assert_eq!(repeated["effects"], json!([]));
+    assert_eq!(repeated["wake_at"], Value::Null);
+    let terminal = voice_event(
+        host,
+        7,
+        4,
+        number_field(&wake, "deadline_ms"),
+        json!({"type": "timer_fired", "generation": wake["generation"]}),
+    );
+    assert_eq!(terminal["state"], "failed");
+    let late = voice_event(
+        host,
+        7,
+        5,
+        number_field(&wake, "deadline_ms") + 1,
+        json!({"type": "final", "text": "迟到"}),
+    );
+    assert_ne!(late["status"], "ok");
+    assert!(late.get("final").is_none() || late["final"].is_null());
+    assert!(late.get("final_source").is_none() || late["final_source"].is_null());
+    assert_eq!(late["effects"], json!([]));
+    assert!(late.get("summary").is_none() || late["summary"].is_null());
+    // SAFETY: host came from lx_voice_create and has not been destroyed.
+    unsafe { lx_voice_destroy(host) };
+}
+
+#[test]
 fn voice_privacy_secure_input_cancels_issued_cloud_refinement_and_rejects_late_delivery() {
     let host = lx_voice_create();
     assert!(!host.is_null());

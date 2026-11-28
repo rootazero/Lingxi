@@ -3128,9 +3128,13 @@ pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32)
 ///
 /// # Safety
 /// The pointer must refer to a live host exclusively accessed by the caller.
-pub unsafe fn current_l2_overlay(host: *mut LxHost) -> Option<crate::ai_wire::l2_overlay::L2OverlayView> {
+pub unsafe fn current_l2_overlay(
+    host: *mut LxHost,
+) -> Option<crate::ai_wire::l2_overlay::L2OverlayView> {
     let inner = unsafe { &*host.cast::<LxHostInner>() };
-    inner.l2_overlay.as_ref()
+    inner
+        .l2_overlay
+        .as_ref()
         .filter(|view| view.frame_generation == inner.generation)
         .cloned()
 }

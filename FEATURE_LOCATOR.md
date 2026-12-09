@@ -19,6 +19,6 @@
 | 完整码查询、选词回放与每键 P50/P95/P99 | [`lingxi query`](core/crates/cli/src/commands/query.rs)、[`lingxi eval`](core/crates/cli/src/commands/eval/mod.rs)、[候选诊断](core/crates/cli/src/commands/eval/diagnostics.rs) |
 | 云端 L2 请求、现行读音证明、补充与选择 token | [macOS `PredictionCoordinator`](apple/macos/Sources/InputController/PredictionCoordinator.swift)、[ProviderDispatcher](apple/macos/Sources/AIProvider/ProviderDispatcher.swift)、[Rust FFI L2](core/crates/ffi/src/host/l2.rs)、[引擎 proof](core/crates/engine/src/engine/l2.rs) |
 | 默认本地 L2 的候选重排范围 | [本地候选预览与严格 proof](core/crates/ffi/src/host/local_context_score.rs)、[macOS 本地上下文模型](apple/macos/Sources/LocalContextModel/LocalContextSession.swift) |
-| L2 受控响应的调度、发布、可见及选择回归 | [Rust FFI 云端回放](core/crates/ffi/tests/cloud_l2_end_to_end.rs)、[macOS 面板选择](apple/macos/Tests/PanelGeometryTests/L2SelectionPanelTests.swift)、[Track B 测试](apple/macos/Tests/TrackBTests) |
+| L2 受控响应的调度、发布、可见及选择回归 | [Rust FFI 云端回放](core/crates/ffi/tests/cloud_l2_end_to_end.rs)、[macOS 端到端补词](apple/macos/Tests/TrackBTests/CloudIntegrationTests.swift)、[macOS 面板选择](apple/macos/Tests/PanelGeometryTests/L2SelectionPanelTests.swift) |
 | macOS 即时键盘输入到 AppKit 绘制 | [原生 `MixedInputUILatencyTests`](apple/macos/Tests/TrackBTests/MixedInputUILatencyTests.swift) |
 | 共享输入行为与发布候选验收 | [键盘输入规范 v2.0](docs/superpowers/plans/2026-10-20-keyboard-input-v2-spec.md)、[候选质量门槛](docs/superpowers/specs/2026-11-20-candidate-quality-design.md)、[2026-12-09 回放记录](docs/eval/2026-12-09-dictionary-coverage-l2.md) |

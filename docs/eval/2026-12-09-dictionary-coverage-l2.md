@@ -12,7 +12,7 @@
 | pinyin-data 与 phrase-pinyin-data 基础层词与音节对 | 55,679 | 55,422 | 55,422 |
 | THUOCL 类别词形 | 148,032 | 145,827 | 145,827 |
 
-来源有交集。THUOCL 只提供词形，本列与带读音的词条列分开统计。`merge-vocab` 有按词形决定覆盖优先级的现有契约。表内 257 个未合入的基础词与音节对有待逐义项审计。[固定版本及许可](../../core/tools/corpus/sources.toml) · [合并与打包](../../core/Makefile)
+来源有交集。THUOCL 只提供词形，本列与带读音的词条列分开统计。`merge-vocab` 按词形决定覆盖优先级。基础层未合入的 257 对均在合并表有同词形，其中 221 个词形两边各只有一个读音且彼此不同。按词长分布为一字 35、二字 141、三字 28、四字及以上 53。逐义项校验前保留现行优先级。 [固定版本及许可](../../core/tools/corpus/sources.toml) · [合并与打包](../../core/Makefile)
 
 雾凇对照为 `158d8a218b974383336d4e2e7c919affc570d410`。只统计每个汉字对应一个规范拼音音节的词与读音对，`ü` 与 `u:` 统一为 `v`。按下表顺序为每对判定归因。
 
@@ -98,7 +98,9 @@ Apple M3 Max，macOS 27.2.1。使用同一 release Rust 静态库、同一 Swift
 
 Rust 受控回放使用手写单字词库，给出「施、害、者」各自读音并刻意缺整词。实际按键先产出 wake，timer 推进后派发生产 kind 27 请求，request 携带 `shi hai zhe`。注入同请求身份的云端 Exact 回包，Rust 发布 kind 28 overlay，保留原 L1 顺序并返回非零选择 token。该 token 能提交「施害者」，重复使用会过期。错读、首行重复、继续输入、安全状态切换和明确选词后的旧包均有回归覆盖。
 
-云端 Exact 兼容未知单字的既有行为与本地重排的严格读音证明分别保留。默认本地 scorer 只在最多 12 个现有 L1 候选里重排，所以缺整词时无法靠它生成候选。这次只回放受控响应，原截图时的实际授权、派发与模型回包情况没有历史证据。[Rust C ABI 回归](../../core/crates/ffi/tests/cloud_l2_end_to_end.rs) · [本地重排入口](../../core/crates/ffi/src/host/local_context_score.rs)
+云端 Exact 兼容未知单字的既有行为与本地重排的严格读音证明分别保留。默认本地 scorer 只在最多 12 个现有 L1 候选里重排，所以缺整词时无法靠它生成候选。这次只回放受控响应，原截图时的实际授权、派发与模型回包情况没有历史证据。 [Rust C ABI 回归](../../core/crates/ffi/tests/cloud_l2_end_to_end.rs) · [本地重排入口](../../core/crates/ffi/src/host/local_context_score.rs)
+
+macOS Track B 同一条回放从合成按键开始，经过真实调度、`URLProtocol` 受控响应、Rust 校验和 AppKit 候选框。保留 L1 候选和对应组件，匹配 generation 与请求身份，验证狭窄布局中的星标、可见窗口和数字槽位，然后调用实际输入控制器选择并提交一次。Rust 回归覆盖相同词的安全撤销与旧回包。macOS 相邻夹具另行覆盖选词失效、隐私变化、关闭 AI 和折行。macOS 两组验证共 68 项通过。这次未复现生产接线错误。 [原生端到端回归](../../apple/macos/Tests/TrackBTests/CloudIntegrationTests.swift)
 
 ## 复跑构建
 
@@ -125,4 +127,4 @@ core/target/release/lx-build filter-vocab \
 
 集成分支 Rust workspace 2,580 项通过、0 失败、11 忽略，另通过定向 `filter-vocab`、`lx-build` Clippy 与最终 `cargo fmt --all --check`。实际构建候选通过 `lingxi validate-resources`；同一加载器拒绝截断实验包，报告 `section SYLL lies outside the file`。许可检查的 Make 入口被 Python 依赖下载阻断，直接运行同一 `corpus.policy` 检查器通过 10 项。持续使用 Guard 检查 Cargo 内存门槛。
 
-词库生产变化限于 `lx-build`，筛词代码和报告净增加 86 行；按键引擎、宿主生产代码没有变更。独立回归增加了可复用的 Cloud 调度、候选选择、旧回包，以及扩展预算和原生上屏验证。原扩展过滤的统计改为从同一份保留集合推导，避免实验模式另算一份落选条件。
+词库生产变化限于 `lx-build`，筛词代码和报告净增加 86 行。按键引擎及宿主的生产代码变更为 0 行。测试净新增 394 行，用于扩展预算、原生上屏、Cloud 调度、候选选择和旧回包。原扩展过滤的统计改为从同一份保留集合推导，避免实验模式另算一份落选条件。

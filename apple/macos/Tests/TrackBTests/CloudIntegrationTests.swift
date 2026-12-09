@@ -9,6 +9,7 @@ import CloudAI
 import Foundation
 import HostSupport
 @testable import InputController
+import RustHostBridge
 import XCTest
 
 @MainActor
@@ -114,6 +115,14 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
     }
     func testVerifiedRecentHistoryReachesProviderAndSelectionOnce() async throws {
+        try await verifyRecentHistoryAndSelection(scheme: HostConfig.schemeQuanpin, keys: "shihaizhe")
+    }
+
+    func testVerifiedRecentHistoryReachesXiaoheProviderAndSelectionOnce() async throws {
+        try await verifyRecentHistoryAndSelection(scheme: HostConfig.schemeXiaohe, keys: "uihdve")
+    }
+
+    private func verifyRecentHistoryAndSelection(scheme: UInt32, keys: String) async throws {
         let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"施害者\",\"pinyin\":\"shi hai zhe\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
         let dictionaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2-exact-context-\(UUID().uuidString).tsv")
@@ -121,10 +130,10 @@ final class CloudL2IntegrationTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: dictionaryURL) }
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
             consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body),
-            dictionaryPath: dictionaryURL.path)
-        h.type("s")
+            dictionaryPath: dictionaryURL.path, scheme: scheme)
+        h.type(String(keys.prefix(1)))
         h.panel.layoutPreferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
-        h.type("hihaizhe")
+        h.type(String(keys.dropFirst()))
         let l1 = try XCTUnwrap(h.panel.currentFrame)
         XCTAssertFalse(l1.candidates.contains { $0.text == "施害者" })
         let baseLayout = try XCTUnwrap(h.panel.listView.currentLayout())

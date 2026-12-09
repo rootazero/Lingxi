@@ -331,6 +331,7 @@ final class CloudL2HostHarness {
          seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
          selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
+         scheme: UInt32 = HostConfig.schemeQuanpin,
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -344,7 +345,7 @@ final class CloudL2HostHarness {
         }
         test?.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
         let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
-                                learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
+                                learnDir: learn.path, pageSize: 45, scheme: scheme)
         host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
                               backend: try RustFFIBackend(config: config,
                                 englishPath: temp.appendingPathComponent("none-en").path,

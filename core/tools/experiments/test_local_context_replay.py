@@ -1,5 +1,6 @@
 """Original toys only; run with python -I (no third-party text fixtures)."""
 import importlib.util
+import json
 import pathlib
 import unittest
 
@@ -49,6 +50,60 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(replay.metrics([rows[1]])["accuracy_when_changed"])
         with self.assertRaises(ValueError):
             replay.metrics([])
+
+    def test_request_window_keeps_whole_segments_newest_first_in_order(self):
+        segments = [{"segment_id": 1, "text": "甲" * 10}, {"segment_id": 2, "text": "乙" * 10},
+                    {"segment_id": 3, "text": "丙" * 30}]
+        window = replay.request_window(segments, max_segments=2, max_bytes=512)
+        self.assertEqual([segment["segment_id"] for segment in window], [2, 3])
+        budget = replay.request_window(segments, max_segments=8, max_bytes=60)
+        self.assertEqual(budget, [],
+                         "最新段放不下时必须整段丢弃，绝不截断，也不回退到更早的段")
+        self.assertEqual([segment["segment_id"] for segment in
+                          replay.request_window(segments, max_segments=8, max_bytes=100)], [3],
+                         "整段原样返回，绝不截断")
+        self.assertEqual([segment["segment_id"] for segment in
+                          replay.request_window(segments, max_segments=8, max_bytes=120)], [2, 3])
+        self.assertEqual(replay.request_window([], max_segments=8, max_bytes=512), [])
+
+    def test_model_window_keeps_the_last_64_scalars_and_rejects_blank(self):
+        long = "甲" * 70
+        self.assertEqual(replay.model_window([{"segment_id": 1, "text": long}]), "甲" * 64)
+        self.assertEqual(replay.model_window([{"segment_id": 1, "text": "甲"}], "乙"), "甲乙")
+        self.assertIsNone(replay.model_window([], ""))
+        self.assertIsNone(replay.model_window([{"segment_id": 1, "text": "  "}], ""))
+
+    def test_corpus_problems_report_window_label_and_leak_breaks(self):
+        good = {"id": "ok", "kind": "case", "category": "candidate_absent", "target": "施害者",
+                "target_in_dictionary": False, "controlled_target_in_dictionary": True,
+                "l1_frame_candidates": ["失败者"], "controlled_l1_frame_candidates": ["施害者"],
+                "segments": [{"segment_id": 1, "text": "材料里称作"}], "long_term_segments": [],
+                "bounded_segments": [{"segment_id": 1, "text": "材料里称作"}],
+                "selected_prefix": "", "expected_context": "材料里称作"}
+        self.assertEqual(replay.corpus_problems([good]), [])
+        broken = json.loads(json.dumps(good))
+        broken["expected_context"] = "别的窗口"
+        self.assertTrue(replay.corpus_problems([broken]))
+        leaked = json.loads(json.dumps(good))
+        leaked["segments"][0]["text"] = "施害者在这里"
+        self.assertTrue(any("leaks" in problem for problem in replay.corpus_problems([leaked])))
+        labelled = json.loads(json.dumps(good))
+        labelled["l1_frame_candidates"] = ["施害者"]
+        self.assertTrue(replay.corpus_problems([labelled]))
+        unknown = json.loads(json.dumps(good))
+        unknown["category"] = "mystery"
+        self.assertTrue(replay.corpus_problems([unknown]))
+
+    def test_check_corpus_accepts_the_frozen_corpus_directory(self):
+        directory = pathlib.Path(__file__).with_name("typing_context")
+        problems, report = replay.check_corpus(directory)
+        self.assertEqual(problems, [])
+        self.assertEqual(report["shared_clusters"], [])
+        self.assertGreater(report["dev"]["cases"], 0)
+        self.assertGreater(report["heldout"]["cases"], 0)
+        self.assertEqual(
+            set(report["dev"]["categories"]),
+            {"candidate_absent", "strict_preview_absent", "model_unknown_character", "semantic"})
 
     def test_cluster_resampling_is_paired_case_weighted_not_independent(self):
         import numpy as np

@@ -1,7 +1,33 @@
 use crate::constants::{
-    LOCAL_CONTEXT_MAX_TEXT_SCALARS, LOCAL_CONTEXT_MIN_MARGIN, LOCAL_CONTEXT_MIN_TEXT_SCALARS,
-    LOCAL_CONTEXT_PREVIEW_ITEMS,
+    LOCAL_CONTEXT_MAX_CONTEXT_SCALARS, LOCAL_CONTEXT_MAX_TEXT_SCALARS, LOCAL_CONTEXT_MIN_MARGIN,
+    LOCAL_CONTEXT_MIN_TEXT_SCALARS, LOCAL_CONTEXT_PREVIEW_ITEMS,
 };
+use crate::types::ContextRecord;
+
+/// Freezes the model window shared by the production FFI path and the offline replay harness.
+///
+/// The input is the request-window record (already bounded by the host) plus the selected prefix;
+/// the frozen model input is their concatenation truncated to the last 64 Unicode scalars.
+/// Returns `None` when the frozen window carries no usable context, so callers never score an
+/// empty window and never disagree about where the window starts.
+pub fn local_context_model_input(context: &ContextRecord, selected_prefix: &str) -> Option<String> {
+    let joined: String = context
+        .segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .chain([selected_prefix])
+        .collect();
+    let start = joined
+        .char_indices()
+        .rev()
+        .nth(LOCAL_CONTEXT_MAX_CONTEXT_SCALARS - 1)
+        .map_or(0, |(index, _)| index);
+    let window = joined.get(start..)?.to_owned();
+    if window.trim().is_empty() {
+        return None;
+    }
+    Some(window)
+}
 
 /// Scores for one candidate in the already-bounded local preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,7 +108,21 @@ pub fn local_context_winner(context: &str, scores: &[LocalContextScore<'_>]) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalContextScore, local_context_winner};
+    use super::{LocalContextScore, local_context_model_input, local_context_winner};
+    use crate::types::{ContextRecord, ContextSegment};
+
+    fn record(texts: &[&str]) -> ContextRecord {
+        ContextRecord {
+            segments: texts
+                .iter()
+                .enumerate()
+                .map(|(index, text)| ContextSegment {
+                    segment_id: index as u64 + 1,
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        }
+    }
 
     fn score(text: &str, with_context: f32, without_context: f32) -> LocalContextScore<'_> {
         LocalContextScore {
@@ -209,6 +249,46 @@ mod tests {
 
         let extreme = [score("原词", -f32::MAX, 0.0), score("新词", f32::MAX, 0.0)];
         assert_eq!(local_context_winner("前文", &extreme), None);
+    }
+
+    #[test]
+    fn model_input_joins_segments_and_prefix_without_separator() {
+        assert_eq!(
+            local_context_model_input(&record(&["前文", "，乙"]), "丙"),
+            Some("前文，乙丙".to_owned())
+        );
+        assert_eq!(
+            local_context_model_input(&record(&[]), "前缀"),
+            Some("前缀".to_owned())
+        );
+    }
+
+    #[test]
+    fn model_input_keeps_the_last_sixty_four_unicode_scalars() {
+        let long = format!("{}，😀！", "甲".repeat(70));
+        let window = local_context_model_input(&record(&[&long]), "").unwrap();
+        assert_eq!(window, format!("{}，😀！", "甲".repeat(61)));
+        // The cut lands on a scalar boundary, never inside a surrogate pair.
+        assert_eq!(window.chars().count(), 64);
+        assert!(window.is_char_boundary(window.len()));
+    }
+
+    #[test]
+    fn model_input_counts_scalars_not_bytes_or_graphemes() {
+        // A combining mark and a non-BMP scalar each count as one scalar.
+        let window = local_context_model_input(&record(&["é", "😀"]), "").unwrap();
+        assert_eq!(window, "é😀");
+        assert_eq!(window.chars().count(), 2);
+    }
+
+    #[test]
+    fn model_input_rejects_empty_and_blank_windows() {
+        assert_eq!(local_context_model_input(&record(&[]), ""), None);
+        assert_eq!(
+            local_context_model_input(&record(&["  \n\u{3000}"]), ""),
+            None
+        );
+        assert_eq!(local_context_model_input(&record(&[""]), ""), None);
     }
 
     #[test]

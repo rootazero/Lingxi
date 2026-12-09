@@ -1,5 +1,7 @@
 # 词库数据许可调查报告（四上游：qingjian / librime / rime-ice / rime-wanxiang）
 
+> 本文保存 2026-10-21 的调查结论及当时的分发决策。现行配方自 2026-10-22 起使用万象作为大而全词源，雾凇用于研究对照。本文表格里的雾凇下载分发条款仅适用于当时的方案。 [Rust 数据约束](../../../core/CLAUDE.md) · [现行固定词源](../../../core/tools/corpus/sources.toml) · [2026-12-09 覆盖核对](../../eval/2026-12-09-dictionary-coverage-l2.md)
+
 - 日期：2026-10-21
 - 范围：许可取证 **+ 迁移落地**。本文记录四上游的逐源裁决与落库决策；迁移本身已按这些决策执行完毕，实际落地的文件、命令与产物见 §5.5。
 - 事实源：词库注册表 `core/dictionaries.toml`（三层词库与数据资产的唯一事实源）与 `docs/governance/dictionary-management.md`（词库管理标准流程 SOP）。注册表文首注释提到的 `make check-policy` / `core/tools/corpus/corpus/policy.py` **已实现**（10 项机器校验，见 SOP §6.1 / §6.3），另有 `make check-nesting` 校验产物层的嵌套关系。本文的任何表述与这两处冲突时，以它们为准。

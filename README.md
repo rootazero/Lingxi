@@ -8,10 +8,12 @@
 
 - `Cargo.toml`、`Cargo.lock`：仓库根目录的 Rust workspace manifest 与锁文件；`core/` 保留 crates、工具和相对路径数据。
 - `core/crates/{engine,ai,format,pinyin,dict,lm,learning,cli}/`：短名 Cargo package / Rust crate；CLI 二进制仍叫 `lingxi`。
-- `core/crates/ffi/`：未来唯一 C ABI 边界，尚未实现，不创建空目录。
-- `core/tools/`、`core/assets/`：离线工具、受许可约束的数据样例；Rust 文档统一位于 `docs/`。
+- `core/crates/ffi/`：平台宿主共用的 Rust C ABI 边界。
+- `core/tools/`、`core/assets/`：离线工具、受许可约束的数据样例。Rust 文档位于 `docs/`。
 - `docs/`：平台、仓库治理、决定与研究文档。
-- `apple/`：未来 Swift 宿主边界，尚未落地，不创建空目录。
+- `apple/`：macOS 与 iOS 宿主、Apple 共享模块及构建脚本。
+
+词源、客户端加载、输入候选与验收入口见[功能定位](FEATURE_LOCATOR.md)。
 
 ## NSH cross-platform UI status
 

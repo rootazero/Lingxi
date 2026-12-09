@@ -19,7 +19,7 @@
 ## 审阅重点
 
 - L1 缺整词但单字读音齐全，合法建议应可通过。任务 1 验证正例。
-- 读音不符或完全未知的单字不通过实际严格证明。任务 1 验证反例。
+- 已知字读音不符时，实际云端 Exact 路径应拒绝。任务 1 同时记录云端 Exact 的未知字兼容行为，以及本地重排严格证明的不同要求。
 - 同词已在 L1 首行时去重，保留 L1 顺序和可选性。任务 1 验证重复。
 - 续输、用户选中与授权撤销会使旧回包无效。任务 1 用已有生命周期覆盖并确认补词场景。
 - Token 已登记但不可选，或页面宽度使尾槽星标丢失。任务 2 验证投影与选择。
@@ -29,7 +29,7 @@
 **文件归属**：`core/crates/ffi/tests/cloud_l2_end_to_end.rs` 及现有测试支持，生产代码只在复现后定位修改。
 
 - [ ] 用现有 `typed_cloud_with`、合成字词和 fake timer。增补 `cloud_l2_exact_missing_word_survives_tail_publication`，断言 L1 无目标，`shihaizhe` 发出 `shi hai zhe`，单字读音为 `施/shi`、`害/hai`、`者/zhe`。注入带原请求 stamp 的 exact suggestion。断言登记、发布、L1 顺序、补充槽、一次选择上屏。使用手写权重和用户给出的报障词。
-- [ ] 换错误读音、未知字符、首行已有同词和晚回包，复用邻近生命周期测试。区分唤醒失败、请求未出、proof rejection 与 overlay 不可见。用 `apple/Scripts/cargo-guarded.sh cargo test --locked -p ffi --test cloud_l2_end_to_end` 跑目标及全文件。确认默认本地 scorer 的输入上限与实际故障配置可确认的边界。
+- [ ] 换已知错误读音、首行已有同词和晚回包，复用邻近生命周期测试。记录未知字在云端 Exact 和本地重排严格证明中的现行差异。区分唤醒失败、请求未出、proof rejection 与 overlay 不可见。用 `apple/Scripts/cargo-guarded.sh cargo test --locked -p ffi --test cloud_l2_end_to_end` 跑目标及全文件。确认默认本地 scorer 的输入上限与实际故障配置可确认的边界。
 - [ ] 仅在回放出现真实缺陷时修复最窄 owner。重新运行目标及全文件测试，保持所有 L1 候选可用。将发布失败原因和可确认的阶段记录给集成线。
 
 ### Task 2: macOS 显示与选择

@@ -13,7 +13,7 @@
 >
 > 同文提到的"换掉 GPL 词源后 `base.lx` 可变成全宽松许可包"也随之搁置。
 >
-> **当前唯一有效结论以 `docs/data/reports/2026-10-21-data-licensing-survey.md` 为准**；准入规则见 `docs/governance/licensing-redlines.md`「数据许可准入规则」与 `docs/governance/dictionary-management.md` §3 与 §9.1。
+> 当天订正取证见 [2026-10-21 许可调查](../data/reports/2026-10-21-data-licensing-survey.md)。现行配方采用固定版本的 `amzxyz/rime-wanxiang` 词典。版本、文件级来源与许可见 [词源注册表](../../core/tools/corpus/sources.toml) 和 [万象文件核验](../../core/assets/licenses/rime-wanxiang/SOURCE.md)。实际覆盖对照见 [2026-12-09 回放](../eval/2026-12-09-dictionary-coverage-l2.md#缺口与词源)。
 
 ---
 

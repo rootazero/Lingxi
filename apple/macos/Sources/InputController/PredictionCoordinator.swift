@@ -247,6 +247,13 @@ public final class TrackBCoordinator {
     private var contextRevision: UInt64 = 0
     /// 最近一次成功送达的上下文（去重；force 时忽略）。
     private var lastPushedContext: AIContextRecord?
+    /// 历史失效（到期 / 清空 / 目标变化）后到达的上下文代际：低于该代际的
+    /// L2 回包与发布一律撤销（不得用过期上下文重新打 stamp 或清掉更新的候选）。
+    private var historyRevocationRevision: UInt64 = 0
+    /// 宿主提供的证据复核：对**有界自产范围**逐字节回读比对。
+    /// 返回 false 表示该范围已不成立（文档被改写 / 选区非空 / 读回失败）。
+    /// 由 `InputController` 在激活时注入（绑定当次客户端对象）。
+    var userHistoryEvidenceVerifier: ((AIUtf16Span, String) -> Bool)?
     private var shown: UInt64?
     private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp, deferFollowUp: Bool, deadline: UInt64)?
     /// Retain the existing debounce token while Local exact owns the physical slot.
@@ -313,7 +320,10 @@ public final class TrackBCoordinator {
         host = (session, activation, client)
         currentL2Config = nil
         let now = clock()
-        userHistoryContext = UserHistoryContext.loadFromFile(eventNow: now)
+        // 生产激活只建立**空**的历史状态：磁盘里的历史文件不再参与生产推理，
+        // 旧格式读取仅保留为兼容入口（`UserHistoryContext.loadFromFile`）。
+        userHistoryContext = UserHistoryContext()
+        userHistoryContext.bind(target: .init(session: session, activation: activation, client: client))
         UserHistoryPersistence.cleanup(config: UserHistoryPersistence.configFromStoredConfiguration())
         lastPushedContext = AIContextRecord(segments: [])
         cloudSecure = secure
@@ -383,7 +393,8 @@ public final class TrackBCoordinator {
         compositionRevision &+= 1
         let id = advance(frameGeneration: frameGeneration)
         let now = clock()
-        pushUserHistoryContext(force: false, now: now)
+        // 逐键路径只读冻结快照并做 O(1) 失效检查：只有 TTL 到期才推送一次空上下文。
+        refreshExpiredUserHistory(now: now)
         switch input {
         case let .key(kind):
             ingestKeyMetadata(.keyInput(identity: id, key: kind, metadata_generation: id.generation), now_ms: now)
@@ -402,13 +413,15 @@ public final class TrackBCoordinator {
     }
 
     /// 宿主上屏回执：回读核实成功 → Success + proof；否则 Unknown + nil（fail-closed）。
-    public func committed(frameGeneration: UInt64, receipt: OwnCommitReceipt?) {
-        committed(frameGeneration: frameGeneration, outcome: receipt == nil ? .unknown : .success, receipt: receipt)
+    public func committed(frameGeneration: UInt64, receipt: OwnCommitReceipt?, entersHistory: Bool = true) {
+        committed(frameGeneration: frameGeneration, outcome: receipt == nil ? .unknown : .success, receipt: receipt,
+                  entersHistory: entersHistory)
     }
 
     /// 普通 L1 上屏的平台回执（OwnCommit）；`outcome` 只能来自真实平台结果，不伪造 proof。
     /// proof 只在 Success 且有核实回执时附带（Rust 拒绝 Failure/Unknown + proof）。
-    public func committed(frameGeneration: UInt64, outcome: AICommitOutcome, receipt: OwnCommitReceipt? = nil) {
+    public func committed(frameGeneration: UInt64, outcome: AICommitOutcome, receipt: OwnCommitReceipt? = nil,
+                           entersHistory: Bool = true) {
         guard host != nil else { return }
         // Preserve in-flight L2 requests; Rust generation/stamp checks reject stale results naturally.
         discardPendingL2Surface()
@@ -432,11 +445,35 @@ public final class TrackBCoordinator {
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
                                     segment_id: segmentCounter, proof: proof), now_ms: now)
         // 只有平台回执核实成功（proof）且非 secure 的自有 L1 上屏才进入历史。
-        // 失败/未知回执、secure 输入与续写（recordContinuationPublication）都不记录。
-        if outcome == .success, proof != nil, !cloudSecure, let receipt {
-            userHistoryContext.append(text: receipt.text, receipt: receipt, now: now)
+        // 失败/未知回执、secure 输入、AI/L2 上屏与续写都不记录，并打断连续链。
+        if entersHistory, outcome == .success, proof != nil, !cloudSecure, let receipt {
+            let accepted = userHistoryContext.accept(receipt, now: now)
+            if userHistoryContext.revoked {
+                // 敏感命中 / 单笔超限：撤销线上上下文，后续上下文从下一笔新验证的提交重建。
+                userHistoryContext.clear()
+                pushUserHistoryContext(force: true, now: now)
+                historyRevocationRevision = contextRevision
+            } else if accepted {
+                pushUserHistoryContext(force: false, now: now)
+            }
+        } else {
+            userHistoryContext.breakChain()
             pushUserHistoryContext(force: false, now: now)
         }
+    }
+
+    /// 证据复核：当前链上的每一条回执都必须在文档里逐字节仍然成立。
+    /// 任一失配（文档被改写 / 选区非空 / 读回失败）→ 清空链并标记线上上下文已撤销。
+    @discardableResult
+    private func revokeHistoryIfEvidenceStale() -> Bool {
+        guard let verifier = userHistoryEvidenceVerifier else { return false }
+        let entries = userHistoryContext.liveEntries
+        guard !entries.isEmpty else { return false }
+        for entry in entries where !verifier(entry.range, entry.text) {
+            userHistoryContext.clear()
+            return true
+        }
+        return false
     }
 
     /// 普通 L1 用户导航。V2 导航尚未接入时必须终结旧 publication；
@@ -544,6 +581,20 @@ public final class TrackBCoordinator {
             return
         }
         let s = result.stamp
+        // 结果使用前复核证据：文档被改写 / 选区非空 → 撤销（推空上下文 + 取消本回包）。
+        if revokeHistoryIfEvidenceStale() {
+            pushUserHistoryContext(force: false, now: clock())
+            provider.cancel(result.owner)
+            if deferredL2FollowUp?.owner == result.owner { deferredL2FollowUp = nil }
+            return
+        }
+        // 历史已失效（TTL 到期 / 断链 / 清空）：基于旧上下文代际的回包一律撤销，
+        // 不得重新打 stamp，也不得清掉更新的候选。
+        guard result.owner.identity.context_revision >= historyRevocationRevision else {
+            provider.cancel(result.owner)
+            if deferredL2FollowUp?.owner == result.owner { deferredL2FollowUp = nil }
+            return
+        }
         Self.log.error("[Coordinator] deliverL2 ENTER gen=\(result.owner.identity.generation, privacy: .public) curGen=\(self.generation, privacy: .public) pending=\(self.pendingL2 != nil ? 1 : 0, privacy: .public)")
         guard let host, result.owner.handle_epoch == handleEpoch,
               pendingL2?.owner == result.owner, pendingL2?.stamp == s,
@@ -709,6 +760,18 @@ public final class TrackBCoordinator {
             clock())
     }
 
+    /// 当前 provider 模式：历史投影必须跟随当前 provider（本地 = 完整回执；云端 = 完整语义段）。
+    var currentL2ProviderMode: L2ProviderMode { cloudPolicy?.mode ?? .local }
+    /// TTL 到期推进上下文 revision：逐键路径只做 O(1) 检查，到期才推送一次空上下文。
+    private func refreshExpiredUserHistory(now: UInt64) {
+        guard let expiresAt = userHistoryContext.expiresAt, now >= expiresAt else { return }
+        // TTL 到达（含恰好 300_000 ms）：推进上下文 revision 并撤销旧上下文；
+        // 基于旧上下文的回包与发布一律不再落地。
+        userHistoryContext.clear()
+        pushUserHistoryContext(force: true, now: now)
+        historyRevocationRevision = contextRevision
+        discardPendingL2Surface()
+    }
     // MARK: - 已确认上屏历史 → L2 上下文
 
     /// 把当前已上屏历史推给 Rust；只有 host 已 Activate 后才发送，且 revision 严格 +1。
@@ -722,8 +785,28 @@ public final class TrackBCoordinator {
             // 无安全 host/生命周期：本地已清空，保守跳过发送。
             return
         }
-        let record = userHistoryContext.record(now: now)
+        userHistoryContext.expire(now: now)
+        // 请求发出前复核证据：文档被改写 / 选区非空 / 读回失败 → 撤销旧上下文。
+        if revokeHistoryIfEvidenceStale() {
+            // 撤销后仍要把空上下文推下去（让 Rust 侧旧快照失效）。
+            let empty = userHistoryContext.snapshot(mode: currentL2ProviderMode)
+            let next = contextRevision &+ 1
+            do {
+                let id = identity(frameGeneration: 0, contextRevision: next)
+                let batch = try bridge.process(.contextChanged(identity: id, context_revision: next, context: empty),
+                                               now_ms: now)
+                contextRevision = next
+                lastPushedContext = empty
+                historyRevocationRevision = next
+                handle(batch, now: now, trusted: true)
+            } catch {
+                reject(error)
+            }
+            return
+        }
+        let record = userHistoryContext.snapshot(mode: currentL2ProviderMode)
         if !force, record == lastPushedContext { return }
+        let previous = lastPushedContext
         let next = contextRevision &+ 1
         do {
             // Rust 校验 `context_revision == identity.context_revision`，因此本次事件
@@ -733,6 +816,11 @@ public final class TrackBCoordinator {
                                            now_ms: now)
             contextRevision = next
             lastPushedContext = record
+            // 上下文被清空（到期 / 撤销 / 断链）：记录失效代际，基于旧上下文的
+            // 回包与发布不得再落地。
+            if record.segments.isEmpty, (previous?.segments.isEmpty == false) {
+                historyRevocationRevision = next
+            }
             handle(batch, now: now, trusted: true)
         } catch {
             reject(error)

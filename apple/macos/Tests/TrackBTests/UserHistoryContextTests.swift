@@ -1,173 +1,183 @@
 import AIHostBridge
 import Foundation
 import XCTest
-
 @testable import InputController
 
+/// L2 打字上下文：只使用**已回读核实**的完整回执；窗口 8 段 / 512 字节；TTL 300 s。
 final class UserHistoryContextTests: XCTestCase {
-    private func receipt(_ text: String, location: UInt64 = 0) -> OwnCommitReceipt {
-        OwnCommitReceipt(text: text, range: AIUtf16Span(location: location, length: UInt64(text.utf16.count)))
+    /// 构造一条已核实的回执：`location` 是它写入文档后的 UTF-16 起始位置。
+    private func receipt(_ text: String, at location: UInt64) -> OwnCommitReceipt? {
+        let units = text.utf16.count
+        return OwnCommitReceipt.verify(
+            text: text,
+            postInsertSelection: NSRange(location: Int(location) + units, length: 0),
+            readback: { range in range.location == Int(location) ? text : nil })
     }
 
-    private func append(_ history: inout UserHistoryContext, _ text: String, now: UInt64) {
-        history.append(text: text, receipt: receipt(text, location: now), now: now)
-    }
-
-    func testConsecutiveCommitsMergeIntoOneOpenSegment() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "你好", now: 1)
-        append(&history, "世界", now: 2)
-        append(&history, "朋友", now: 3)
-
-        XCTAssertEqual(history.segmentTexts, ["你好世界朋友"], "连续提交必须并入当前开放段，而不是逐词成段")
-        let record = history.record(now: 3)
-        XCTAssertEqual(record.segments.count, 1)
-        XCTAssertEqual(record.segments.first?.text, "你好世界朋友")
-        XCTAssertEqual(record.segments.first?.segment_id, 1)
-    }
-
-    func testSentenceEndClosesSegmentAndNextCommitStartsNewOne() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "今天天气不错", now: 1)
-        append(&history, "。", now: 2)
-        append(&history, "我们去公园", now: 3)
-
-        XCTAssertEqual(history.segmentTexts, ["今天天气不错。", "我们去公园"])
-        let record = history.record(now: 3)
-        XCTAssertEqual(record.segments.map(\.segment_id), [1, 2], "段 id 单调递增且时间正序")
-    }
-
-    func testASCIIQuestionAndEnterAlsoCloseSegment() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "are you ready", now: 1)
-        append(&history, "?", now: 2)
-        append(&history, "ok", now: 3)
-        append(&history, "\n", now: 4)
-        append(&history, "next", now: 5)
-
-        XCTAssertEqual(history.segmentTexts, ["are you ready?", "ok\n", "next"])
-    }
-
-    func testPlainPunctuationAndWhitespaceCloseVerifiedSemanticSegment() {
-        for boundary in [",", "，", " ", "\n"] {
-            var history = UserHistoryContext(persist: false)
-            append(&history, "你好", now: 1)
-            append(&history, boundary, now: 2)
-            append(&history, "世界", now: 3)
-            XCTAssertEqual(history.segmentTexts, ["你好" + boundary, "世界"])
+    @discardableResult
+    private func accept(_ history: inout UserHistoryContext, _ text: String,
+                        at location: UInt64, now: UInt64) -> Bool {
+        guard let receipt = receipt(text, at: location) else {
+            XCTFail("测试回执构造失败：\(text)")
+            return false
         }
+        return history.accept(receipt, now: now)
     }
 
-    func testNativeBoundaryClosesWithoutFabricatingTextOrReceipt() {
+    /// 请求模式只取完整回执 / 完整语义段，绝不截断。
+    func testRequestModeUsesCompleteReceiptsOrCompleteSegments() {
         var history = UserHistoryContext(persist: false)
-        append(&history, "你好", now: 1)
-        history.closeSegment()
-        history.closeSegment()
-        XCTAssertEqual(history.segmentTexts, ["你好"])
-        append(&history, "世界", now: 2)
-        XCTAssertEqual(history.segmentTexts, ["你好", "世界"])
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        XCTAssertTrue(accept(&history, "。", at: 2, now: 2))
+
+        let local = history.snapshot(mode: .local)
+        XCTAssertEqual(local.segments.map(\.text), ["你好", "。"],
+                       "请求模式必须是两条完整回执，不得拼接、不得截断")
+        let cloud = history.snapshot(mode: .cloud)
+        XCTAssertEqual(cloud.segments.map(\.text), ["你好。"],
+                       "云端模式必须按完整语义段（句末闭合）投影")
+
+        // 未闭合的尾部同样以完整文本出现。
+        XCTAssertTrue(accept(&history, "我们", at: 3, now: 3))
+        XCTAssertEqual(history.snapshot(mode: .local).segments.map(\.text), ["你好", "。", "我们"])
+        XCTAssertEqual(history.snapshot(mode: .cloud).segments.map(\.text), ["你好。", "我们"])
     }
 
-    func testDuplicateReceiptIsIgnoredEvenAfterAnotherCommit() {
+    /// 完整回执按字节上限整段保留：接近上限的回执不得被裁成半截。
+    func testCompleteReceiptNearByteCapIsKeptWhole() {
         var history = UserHistoryContext(persist: false)
-        let first = receipt("你好", location: 10)
-        history.append(text: first.text, receipt: first, now: 1)
-        append(&history, "世界", now: 2)
-        history.append(text: first.text, receipt: first, now: 3)
-
-        XCTAssertEqual(history.segmentTexts, ["你好世界"], "重复回执不得再次追加同一段文本")
+        let text = String(repeating: "字", count: 170) // 510 UTF-8 字节
+        XCTAssertTrue(accept(&history, text, at: 0, now: 1))
+        let local = history.snapshot(mode: .local)
+        XCTAssertEqual(local.segments.count, 1)
+        XCTAssertEqual(local.segments.first?.text, text, "接近上限的回执必须完整保留")
     }
 
-    func testUnverifiedOrMismatchedReceiptIsIgnored() {
+    /// 单笔超限：整笔作废，并且不得跨过该笔倒取更旧的上下文。
+    func testSingleOversizedReceiptCannotBorrowOldContext() {
         var history = UserHistoryContext(persist: false)
-        history.append(text: "偷偷", receipt: nil, now: 1)
-        history.append(text: "偷偷", receipt: receipt("别的"), now: 2)
-        history.append(text: "", receipt: receipt(""), now: 3)
-
-        XCTAssertTrue(history.isEmpty, "只有文本一致的非空 verified receipt 才能进入历史")
-    }
-
-    func testSingleSegmentOverByteCapIsDiscardedWholeWithoutTruncation() {
-        var history = UserHistoryContext(persist: false)
-        let tooLong = String(repeating: "字", count: UserHistoryContext.maxSegmentBytes / 3 + 1)
-        append(&history, tooLong, now: 1)
-        XCTAssertTrue(history.isEmpty, "单段超 1024 bytes 必须整段丢弃")
-
-        append(&history, String(repeating: "甲", count: 300), now: 2) // 900 bytes，开放段
-        append(&history, String(repeating: "乙", count: 100), now: 3) // 合并 1200 bytes
-        XCTAssertTrue(history.isEmpty, "合并后超单段上限必须整段丢弃，绝不截断")
-    }
-
-    func testTotalByteCapEvictsOldestCompleteSegmentOnly() {
-        var history = UserHistoryContext(persist: false)
-        let chunk = String(repeating: "文", count: 133) + "。" // 402 bytes，句末关闭
-        append(&history, chunk, now: 1)
-        append(&history, chunk, now: 2)
-        append(&history, chunk, now: 3)
-
-        XCTAssertEqual(history.segmentCount, 2, "总预算超限时必须从最旧完整段淘汰")
-        XCTAssertEqual(history.totalBytes, 804)
-        XCTAssertEqual(history.record(now: 3).segments.map(\.segment_id), [2, 3])
-    }
-
-    func testSegmentCountCapKeepsNewestSixteenSegments() {
-        var history = UserHistoryContext(persist: false)
-        for index in 1...17 {
-            append(&history, "a\(index).", now: UInt64(index))
-        }
-
-        XCTAssertEqual(history.segmentCount, UserHistoryContext.maxSegments)
-        XCTAssertEqual(history.segmentTexts.first, "a2.")
-        XCTAssertEqual(history.segmentTexts.last, "a17.")
-    }
-
-    func testTTLExpiresOldSegmentsAndClosesOpenSegment() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "旧句子。", now: 1_000)
-        append(&history, "新句子", now: 301_000)
-
-        let record = history.record(now: 301_000)
-        XCTAssertEqual(record.segments.map(\.text), ["新句子"], "超过 TTL 的段必须丢弃")
-        XCTAssertLessThanOrEqual(history.totalBytes, UserHistoryContext.maxTotalBytes)
-    }
-
-    func testAppendAfterTTLStartsNewOpenSegment() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "未完成", now: 1_000)
-        append(&history, "后续", now: 301_000)
-
-        XCTAssertEqual(history.segmentTexts, ["后续"], "过期开放段不得在 append 时被重新唤醒并合并")
-    }
-
-    func testSensitiveHistoryIsFilteredFromContextRecord() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "Bearer sk-abc。", now: 1)
-        append(&history, "明天开会", now: 2)
-
-        XCTAssertEqual(history.record(now: 2).segments.map(\.text), ["明天开会"],
-                       "敏感历史不得进入推送给 Rust 的上下文")
-    }
-
-    func testClearDropsEverything() {
-        var history = UserHistoryContext(persist: false)
-        append(&history, "保留", now: 1)
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
         XCTAssertFalse(history.isEmpty)
 
-        history.clear()
-        XCTAssertTrue(history.isEmpty)
-        XCTAssertTrue(history.record(now: 1).segments.isEmpty)
-
-        append(&history, "重新开始", now: 2)
-        XCTAssertEqual(history.record(now: 2).segments.map(\.segment_id), [2], "clear 不复用旧段 id")
+        let oversized = String(repeating: "字", count: UserHistoryContext.maxSegmentBytes / 3 + 1)
+        XCTAssertFalse(accept(&history, oversized, at: 2, now: 2), "超限回执必须被拒绝")
+        XCTAssertTrue(history.revoked, "单笔超限必须撤销线上上下文")
+        XCTAssertTrue(history.isEmpty, "超限后不得保留任何旧回执")
+        XCTAssertTrue(history.snapshot(mode: .local).segments.isEmpty, "超限后不得借用旧上下文")
+        XCTAssertTrue(history.snapshot(mode: .cloud).segments.isEmpty, "超限后不得借用旧上下文")
     }
 
-    func testRecordIsChronologicalAndBounded() {
+    /// 敏感文本被拆成多次上屏时也必须命中：拼接后的链尾文本同样受筛查。
+    func testSplitSensitiveTextClearsPendingContext() {
         var history = UserHistoryContext(persist: false)
-        for index in 1...20 {
-            append(&history, "段\(index)。", now: UInt64(index))
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        XCTAssertTrue(accept(&history, "我的密", at: 2, now: 2))
+        XCTAssertFalse(history.isEmpty)
+
+        // 单独看 "码是1234" 不含敏感关键词；与链尾拼接后 "…密码…" 才暴露。
+        XCTAssertFalse(accept(&history, "码是1234", at: 5, now: 3))
+        XCTAssertTrue(history.revoked, "拆分后的敏感文本必须撤销线上上下文")
+        XCTAssertTrue(history.isEmpty, "敏感命中后必须清空待用上下文")
+        XCTAssertTrue(history.snapshot(mode: .local).segments.isEmpty)
+        XCTAssertTrue(history.snapshot(mode: .cloud).segments.isEmpty)
+
+        // 撤销后由下一笔新验证的提交重建。
+        XCTAssertTrue(accept(&history, "重新开始", at: 11, now: 4))
+        XCTAssertEqual(history.snapshot(mode: .local).segments.map(\.text), ["重新开始"])
+    }
+
+    /// 单笔敏感文本同样撤销上下文。
+    func testSingleSensitiveReceiptClearsPendingContext() {
+        var history = UserHistoryContext(persist: false)
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        XCTAssertFalse(accept(&history, "密码是123456", at: 2, now: 2))
+        XCTAssertTrue(history.revoked)
+        XCTAssertTrue(history.isEmpty)
+    }
+
+    /// TTL：恰好 300_000 ms 到期，回执不再进入发送或发布。
+    func testTTLExpiresExactlyAtThreeHundredSeconds() {
+        var history = UserHistoryContext(persist: false)
+        XCTAssertTrue(accept(&history, "旧句子。", at: 0, now: 1_000))
+        XCTAssertEqual(history.snapshot(mode: .local).segments.count, 1)
+
+        history.expire(now: 1_000 + UserHistoryContext.ttlMilliseconds - 1)
+        XCTAssertFalse(history.isEmpty, "到期前一毫秒仍然有效")
+        history.expire(now: 1_000 + UserHistoryContext.ttlMilliseconds)
+        XCTAssertTrue(history.isEmpty, "恰好 300_000 ms 必须到期")
+        XCTAssertTrue(history.snapshot(mode: .local).segments.isEmpty)
+    }
+
+    /// 窗口上限：最多 8 段 / 512 字节，超出的最旧完整段被淘汰（不截断）。
+    func testWindowKeepsEightSegmentsAndWholeReplies() {
+        var history = UserHistoryContext(persist: false)
+        let sentences = ["第一句。", "第二句。", "第三句。", "第四句。", "第五句。",
+                         "第六句。", "第七句。", "第八句。", "第九句。", "第十句。"]
+        var location: UInt64 = 0
+        for (index, text) in sentences.enumerated() {
+            XCTAssertTrue(accept(&history, text, at: location, now: UInt64(index + 1)))
+            location += UInt64(text.utf16.count)
         }
-        let record = history.record(now: 20)
-        XCTAssertEqual(record.segments.count, UserHistoryContext.maxSegments)
-        XCTAssertEqual(record.segments.map(\.segment_id), Array(5...20).map(UInt64.init))
+        let local = history.snapshot(mode: .local)
+        XCTAssertEqual(local.segments.count, UserHistoryContext.maxSegments)
+        XCTAssertEqual(local.segments.first?.text, "第三句。")
+        XCTAssertEqual(local.segments.last?.text, "第十句。")
+        for segment in local.segments {
+            XCTAssertTrue(segment.text.hasSuffix("。"), "任何被保留的段都必须是完整回执")
+        }
+    }
+
+    /// 非相邻的回执说明链被外部编辑打断：旧链必须断开，新回执从零起链，不得拼接。
+    func testNonAdjacentReceiptBreaksChain() {
+        var history = UserHistoryContext(persist: false)
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        XCTAssertTrue(accept(&history, "世界", at: 99, now: 2))
+        XCTAssertEqual(history.segmentTexts, ["世界"], "不连续的范围不得与旧链拼接")
+    }
+
+    /// 英文 / 数字等非中文上屏不进入上下文，并打断连续链。
+    func testNonAdmissibleTextBreaksChainAndIsNotStored() {
+        var history = UserHistoryContext(persist: false)
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        XCTAssertFalse(accept(&history, "hello", at: 2, now: 2))
+        XCTAssertTrue(history.isEmpty, "英文不得进入上下文，且打断连续链")
+    }
+
+    /// 重复回执（同一位置 / 范围 / 文本）不得重复入链。
+    func testDuplicateReceiptIsIgnored() {
+        var history = UserHistoryContext(persist: false)
+        guard let first = receipt("你好", at: 0) else { return XCTFail("回执构造失败") }
+        XCTAssertTrue(history.accept(first, now: 1))
+        XCTAssertFalse(history.accept(first, now: 2))
+        XCTAssertEqual(history.entryCount, 1)
+    }
+
+    /// 绑定目标变化（应用切换 / 重新激活）立即清空旧链。
+    func testBindingNewTargetClearsHistory() {
+        var history = UserHistoryContext(persist: false)
+        history.bind(target: .init(session: 1, activation: 2, client: 3))
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        XCTAssertFalse(history.isEmpty)
+        history.bind(target: .init(session: 1, activation: 2, client: 4))
+        XCTAssertTrue(history.isEmpty, "编辑目标变化必须清空旧历史")
+    }
+
+    /// 断链（非中文、粘贴、原始回车等）后，下一笔提交从零开始。
+    func testBreakChainResetsChain() {
+        var history = UserHistoryContext(persist: false)
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        history.breakChain()
+        XCTAssertTrue(history.isEmpty)
+        XCTAssertTrue(accept(&history, "世界", at: 99, now: 2), "断链后新提交可以重新起链")
+        XCTAssertEqual(history.snapshot(mode: .local).segments.map(\.text), ["世界"])
+    }
+
+    /// 清空后上下文彻底归零，不复用旧段 id 语义。
+    func testClearDropsEverything() {
+        var history = UserHistoryContext(persist: false)
+        XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
+        history.clear()
+        XCTAssertTrue(history.isEmpty)
+        XCTAssertTrue(history.snapshot(mode: .local).segments.isEmpty)
     }
 }

@@ -577,3 +577,89 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
         throw CancellationError()
     }
 }
+
+/// L2 上下文证据复核：文档被改写或 TTL 到期时，基于旧上下文的 L2 必须撤销。
+@MainActor
+final class UserHistoryEvidenceRevocationTests: XCTestCase {
+    private func receipt(_ text: String, at location: UInt64) -> OwnCommitReceipt? {
+        let units = text.utf16.count
+        return OwnCommitReceipt.verify(
+            text: text,
+            postInsertSelection: NSRange(location: Int(location) + units, length: 0),
+            readback: { range in range.location == Int(location) ? text : nil })
+    }
+
+    /// 一次编辑边界只推进一次确认的 context revision：上屏提交推送一次，
+    /// 随后的组成变化不得二次提交（按键路径不重推）。
+    func testOneCommitAdvancesContextRevisionExactlyOnce() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        f.coordinator.userHistoryEvidenceVerifier = { _, _ in true }
+        let first = try XCTUnwrap(receipt("你好", at: 0))
+        f.coordinator.committed(frameGeneration: 1, receipt: first)
+        func contexts() -> [AIContextRecord] {
+            f.bridge.events.compactMap { event -> AIContextRecord? in
+                if case let .contextChanged(_, _, context) = event { return context }
+                return nil
+            }
+        }
+        XCTAssertEqual(contexts().count, 1, "一次上屏只推进一次上下文")
+        XCTAssertEqual(contexts().first?.segments.count, 1)
+        f.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        XCTAssertEqual(contexts().count, 1, "组成变化不得二次提交上下文")
+        // 第二次上屏（与链尾相接）推进到第二个 revision。
+        let second = try XCTUnwrap(receipt("世界", at: 2))
+        f.coordinator.committed(frameGeneration: 3, receipt: second)
+        XCTAssertEqual(contexts().count, 2, "第二次上屏推进一次上下文")
+        XCTAssertEqual(contexts().last?.segments.count, 2)
+    }
+
+    /// 文档证据失配与 TTL 到期都必须撤销旧上下文上的 L2 结果，且不得发布任何候选。
+    func testDocumentEvidenceMismatchAndExpiryRevokeL2() throws {
+        // 1) 文档被改写（同一客户端、同一范围文本被换掉）→ 回包必须被取消且不得发布。
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        f.coordinator.userHistoryEvidenceVerifier = { _, _ in true }
+        let firstReceipt = try XCTUnwrap(receipt("你好", at: 0))
+        f.coordinator.committed(frameGeneration: 1, receipt: firstReceipt)
+        f.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        try f.dispatchCurrentRequest()
+        XCTAssertEqual(f.recorder.requests.count, 2, "提交后必须重新派发一次 L2")
+        f.coordinator.userHistoryEvidenceVerifier = { _, _ in false }
+        let stale = try f.delivery(at: 1)
+        f.coordinator.deliverL2(stale)
+        XCTAssertTrue(f.publisher.publishedL2.isEmpty, "证据失配时不得发布任何候选")
+        XCTAssertTrue(f.recorder.cancels.contains(stale.owner), "证据失配的回包必须被取消")
+        // 2) TTL 到期（恰好 300_000 ms）→ 旧上下文不得再发送，已在途的回包不得落地。
+        let g = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        g.coordinator.userHistoryEvidenceVerifier = { _, _ in true }
+        g.clock.now = 0
+        let secondReceipt = try XCTUnwrap(receipt("旧句子。", at: 0))
+        g.coordinator.committed(frameGeneration: 1, receipt: secondReceipt)
+        g.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        try g.dispatchCurrentRequest()
+        let pending = try g.delivery(at: 1)
+        let contextCountBefore = g.bridge.events.compactMap { event -> AIContextRecord? in
+            if case let .contextChanged(_, _, context) = event { return context }
+            return nil
+        }.count
+        // 299_999 ms：尚未到期，旧上下文仍在，不得提前淘汰。
+        g.clock.now = 299_999
+        g.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        let contextsBeforeExpiry = g.bridge.events.compactMap { event -> AIContextRecord? in
+            if case let .contextChanged(_, _, context) = event { return context }
+            return nil
+        }
+        XCTAssertEqual(contextsBeforeExpiry.count, contextCountBefore, "TTL 未到不得提前淘汰上下文")
+        // 300_000 ms：恰好到期 → 推送空上下文，在途回包被撤销且不得发布。
+        g.clock.now = 300_000
+        g.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        let contextsAfterExpiry = g.bridge.events.compactMap { event -> AIContextRecord? in
+            if case let .contextChanged(_, _, context) = event { return context }
+            return nil
+        }
+        XCTAssertEqual(contextsAfterExpiry.count, contextCountBefore + 1, "到期必须推送一次空上下文")
+        XCTAssertTrue(contextsAfterExpiry.last?.segments.isEmpty == true, "到期后上下文必须为空")
+        g.coordinator.deliverL2(pending)
+        XCTAssertTrue(g.publisher.publishedL2.isEmpty, "TTL 到期后不得发布任何候选")
+        XCTAssertTrue(g.recorder.cancels.contains(pending.owner), "已过期的回包必须被撤销")
+}
+}

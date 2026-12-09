@@ -16,10 +16,14 @@ final class MixedInputUILatencyTests: XCTestCase {
     func testProductionInputToPanelLatency() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["LINGXI_UI_PERF"] == "1" else { throw XCTSkip("Explicit UI latency measurement only") }
-        guard !SecureInputState.isSecure() else {
-            throw XCTSkip("UI latency measurement requires secure input disabled; production policy intentionally hides the panel in secure fields")
+        let shortCoverageExpectation = env["LINGXI_UI_PERF_EXPECT_SHORT_COVERAGE"]
+        if let expectation = shortCoverageExpectation {
+            XCTAssertTrue(["0", "1"].contains(expectation))
+        } else if SecureInputState.isSecure() {
+            throw XCTSkip("Mixed-input measurement requires secure input disabled")
         }
         let dict = try XCTUnwrap(env["LINGXI_UI_PERF_DICT"])
+        let domain = env["LINGXI_UI_PERF_DOMAIN"]
         let english = try XCTUnwrap(env["LINGXI_UI_PERF_ENGLISH"])
         let emoji = try XCTUnwrap(env["LINGXI_UI_PERF_EMOJI"])
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_UI_PERF_REPORT"]))
@@ -35,7 +39,8 @@ final class MixedInputUILatencyTests: XCTestCase {
             for orientation in [CandidateOrientation.horizontal, .vertical] {
                 let preferences = CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 420)
                 let panel = CandidatePanelController(readPreferences: { preferences }, presentation: .offscreen)
-                let config = HostConfig(dictPath: dict, learnDir: "", pageSize: 8, scheme: scheme)
+                let config = HostConfig(dictPath: dict, learnDir: "", pageSize: 8, scheme: scheme,
+                    domainPath: domain ?? "")
                 let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
                     backend: try RustFFIBackend(config: config, englishPath: english, emojiPath: emoji))
                 let client = LatencyClient()
@@ -43,11 +48,15 @@ final class MixedInputUILatencyTests: XCTestCase {
                 var configuration = LingxiConfiguration()
                 configuration.learningPaused = true
                 try store.save(configuration)
+                // This controller receives synthetic events for LatencyClient only.
                 let controller = InputController(bridge: bridge, panel: panel, client: client, configStore: store)
                 defer { panel.hide() }
                 let quanpin = scheme == HostConfig.schemeQuanpin
-                let keys = ["app", "net", "application", "wall", "can", "an", quanpin ? "nihao" : "nihc",
-                    "ok", "haha", quanpin ? "shuiguo" : "uvgo"]
+                let shortCoverageKeys = quanpin ? "shihaizhe" : "uihdve"
+                let keys = shortCoverageExpectation == nil
+                    ? ["app", "net", "application", "wall", "can", "an", quanpin ? "nihao" : "nihc",
+                        "ok", "haha", quanpin ? "shuiguo" : "uvgo"]
+                    : [quanpin ? "nihao" : "nihc", shortCoverageKeys]
                 for word in keys {
                     var handler: [Double] = []
                     var drawn: [Double] = []
@@ -114,6 +123,13 @@ final class MixedInputUILatencyTests: XCTestCase {
                         XCTAssertFalse(panel.currentFrame?.candidates.first?.isEnglish ?? true)
                     }
                     if word == "nihao" || word == "nihc" { XCTAssertEqual(candidates.first, "你好") }
+                    if word == shortCoverageKeys {
+                        XCTAssertEqual(candidates.first == "施害者", shortCoverageExpectation == "1")
+                        if shortCoverageExpectation == "1" {
+                            XCTAssertTrue(controller.handle(try keyEvent(" "), client: client))
+                            XCTAssertEqual(client.insertedText, "施害者")
+                        }
+                    }
                     let label = "\(scheme)-\(orientation)-\(word)"
                     if let bitmap = panel.listView.bitmapImageRepForCachingDisplay(in: panel.listView.bounds) {
                         panel.listView.cacheDisplay(in: panel.listView.bounds, to: bitmap)
@@ -129,13 +145,19 @@ final class MixedInputUILatencyTests: XCTestCase {
                 }
             }
         }
-        let report: [String: Any] = ["scope": "NSEvent through production controller, FFI, layout, AppKit drawing and CATransaction.flush; excludes OS event dispatch, external IMK IPC and display scanout",
+        var report: [String: Any] = ["scope": "NSEvent through production controller, FFI, layout, AppKit drawing and CATransaction.flush; excludes OS event dispatch, external IMK IPC and display scanout",
             "os": ProcessInfo.processInfo.operatingSystemVersionString, "ai": "disabled; no provider attached", "learning": "paused; no learning directory",
+            "input_client": "synthetic non-secure client",
             "page_size": 8, "horizontal_width": 420, "sample_method": "25 warmup compositions then the recorded repetitions per group; nearest-rank quantiles; no inter-key sleeps",
             "dictionary": dict, "dictionary_sha256": SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: dict))).map { String(format: "%02x", $0) }.joined(),
             "emoji": emoji, "emoji_sha256": SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: emoji))).map { String(format: "%02x", $0) }.joined(),
             "english": english, "english_sha256": SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: english))).map { String(format: "%02x", $0) }.joined(),
             "records": records]
+        if let domain {
+            report["domain"] = domain
+            report["domain_sha256"] = SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: domain)))
+                .map { String(format: "%02x", $0) }.joined()
+        }
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output)
     }
 }
@@ -150,14 +172,15 @@ private func quantiles(_ samples: [Double]) -> [String: Double] {
 private func keyEvent(_ text: String) throws -> NSEvent {
     let codes: [String: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
         "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
-        "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46]
+        "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, " ": 49]
     return try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
         isARepeat: false, keyCode: try XCTUnwrap(codes[text])))
 }
 
 private final class LatencyClient: NSObject, IMKTextInput {
-    func insertText(_ string: Any!, replacementRange: NSRange) {}
+    private(set) var insertedText: String?
+    func insertText(_ string: Any!, replacementRange: NSRange) { insertedText = string as? String }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
     func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }

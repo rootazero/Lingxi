@@ -188,9 +188,11 @@ pub struct FilterStats {
     pub input_texts: usize,
     /// 留下的词条数（行）。
     pub kept_entries: usize,
+    /// 在常规字符数门槛下额外保留的三字词。
+    pub short_coverage_entries: usize,
     /// 留下的词形数（不同文本数）。
     pub kept_texts: usize,
-    /// 被筛掉的词条数（行）：文本字符数 < 门槛。
+    /// 被筛掉的词条数（行）。
     pub dropped_entries: usize,
     /// 被筛掉的词形数（不同文本数）。
     pub dropped_texts: usize,
@@ -204,6 +206,12 @@ pub fn render_filter_report(stats: &FilterStats) -> String {
     out.push_str(&format!("| input entries | {} |\n", stats.input_entries));
     out.push_str(&format!("| input unique texts | {} |\n", stats.input_texts));
     out.push_str(&format!("| kept entries | {} |\n", stats.kept_entries));
+    if stats.short_coverage_entries > 0 {
+        out.push_str(&format!(
+            "| short coverage entries | {} |\n",
+            stats.short_coverage_entries
+        ));
+    }
     out.push_str(&format!("| kept unique texts | {} |\n", stats.kept_texts));
     out.push_str(&format!(
         "| dropped entries (text shorter than threshold) | {} |\n",

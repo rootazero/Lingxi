@@ -2,6 +2,7 @@
 mod common;
 use common::*;
 
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 /// 输入：1/2/3/4/5 字各一条，外加「渊海子平」两个读音（先验 0.6 + 0.4）。
@@ -190,6 +191,55 @@ fn empty_result_fails_without_writing_output() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("99"), "{stderr}");
     assert!(!paths.out.exists(), "空结果不该产出输出文件");
+}
+
+/// 实验先排除基础库已有文本及非单一显式读音，再按原始计数取有界前缀。
+#[test]
+fn short_coverage_keeps_attested_explicit_triples_within_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_inputs(dir.path());
+    let retained = dir.path().join("base-retained.tsv");
+    let unigram = dir.path().join("unigram.tsv");
+    std::fs::write(
+        &retained,
+        "# lx-build vocab v1\n打印机\tda yin ji\t1\t1.000000\t0\n",
+    )
+    .unwrap();
+    let mut vocab = format!(
+        "{VOCAB}纸风车\tzhi feng che\t1\t1.000000\t0\n薄荷糖\tbo he tang\t1\t0.600000\t0\n薄荷糖\tbao he tang\t1\t0.400000\t0\n水彩笔\tshui cai bi\t1\t1.000000\t1\n山茶花\tshan cha hua\t1\t1.000000\t0\n"
+    );
+    let mut counts = String::from("打印机\t80\n纸风车\t80\n薄荷糖\t90\n水彩笔\t90\n山茶花\t19\n");
+    let first = char::from_u32(0x5100).unwrap();
+    for index in (0..65_536).rev() {
+        let second = char::from_u32(0x5200 + index / 256).unwrap();
+        let third = char::from_u32(0x5300 + index % 256).unwrap();
+        writeln!(vocab, "{first}{second}{third}\ta a a\t1\t1.000000\t0").unwrap();
+        writeln!(counts, "{first}{second}{third}\t20").unwrap();
+    }
+    std::fs::write(&paths.vocab, vocab).unwrap();
+    std::fs::write(&unigram, counts).unwrap();
+    let summary = run_filter(
+        &paths,
+        &[
+            "--short-coverage-base",
+            retained.to_str().unwrap(),
+            "--short-coverage-unigram",
+            unigram.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        summary.contains("short coverage entries: 65536"),
+        "{summary}"
+    );
+    let filtered = std::fs::read_to_string(&paths.out).unwrap();
+    assert!(filtered.contains("\n纸风车\t"));
+    for excluded in ["打印机", "薄荷糖", "水彩笔", "山茶花"] {
+        assert!(!filtered.contains(&format!("\n{excluded}\t")), "{excluded}");
+    }
+    let last_selected = format!("\n{first}{}{}\t", '\u{52ff}', '\u{53fe}');
+    let first_omitted = format!("\n{first}{}{}\t", '\u{52ff}', '\u{53ff}');
+    assert!(filtered.contains(&last_selected));
+    assert!(!filtered.contains(&first_omitted));
 }
 
 /// 表头不对直接报错：领域词表要和 base 词表同格式，不能靠下游猜。
